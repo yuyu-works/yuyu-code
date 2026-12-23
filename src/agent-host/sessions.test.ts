@@ -73,7 +73,7 @@ import { pathKey } from './paths'
 import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
-import { folderServers, folderSettings } from './project-settings'
+import { folderServers, folderSettings, type FolderSettings } from './project-settings'
 import { providerFailureNotice } from './providers/turn-failure'
 import { Projects } from './projects'
 import { isScratchSubdirPath, ScratchFolders } from './scratch'
@@ -81,6 +81,7 @@ import { HostError } from './errors'
 import { SessionTools, type SessionToolsDeps } from './session-tools'
 import { createValidators } from './validate'
 import { SYNTHETIC_MODE_ID, toolEntryId } from './session-updates'
+import { SSH_EXEC, SSH_REQUEST_ACCESS, SshTools } from './ssh/tools'
 import {
   carriedBoundaryIndex,
   CONTINUE_COLD_CACHE_IDLE_MS,
@@ -189,6 +190,7 @@ function manager(
     onBotWorkActivity?: SessionManagerDeps['onBotWorkActivity']
     botMainReportedWorkSessions?: SessionManagerDeps['botMainReportedWorkSessions']
     botPaused?: SessionManagerDeps['botPaused']
+    sshOutcomeOwed?: SessionManagerDeps['sshOutcomeOwed']
     agentInbox?: SessionManagerDeps['agentInbox']
     git?: SessionManagerDeps['git']
     updateAutoResumeConcurrency?: SessionManagerDeps['updateAutoResumeConcurrency']
@@ -289,6 +291,7 @@ function manager(
       ? { botMainReportedWorkSessions: extra.botMainReportedWorkSessions }
       : {}),
     ...(extra.botPaused ? { botPaused: extra.botPaused } : {}),
+    ...(extra.sshOutcomeOwed ? { sshOutcomeOwed: extra.sshOutcomeOwed } : {}),
     ...(extra.updateAutoResumeConcurrency !== undefined
       ? { updateAutoResumeConcurrency: extra.updateAutoResumeConcurrency }
       : {}),
@@ -528,6 +531,135 @@ describe('importing a session from a terminal', () => {
     await expect(
       sessions.importSession({ agentId: 'claude-code', projectPath: '/repo', acpSessionId: 'x' }),
     ).rejects.toMatchObject({ code: 'agent_unavailable' })
+  })
+
+  const replicaOf = (acpSessionId: string) => ({
+    agentId: 'claude-code' as const,
+    projectPath: '/repo',
+    acpSessionId,
+    tier: 'replica' as const,
+    replica: { title: 'Copied', turns: [{ role: 'user' as const, text: 'Hello' }] },
+  })
+
+  it.each(['replica', 'resumable'] as const)(
+    'lists no %s import whose thread could not be written, and imports it on the next try',
+    async (tier) => {
+      const removed: string[] = []
+      const write = vi
+        .fn<ThreadStore['write']>()
+        .mockRejectedValueOnce(new Error('disk full'))
+        .mockResolvedValue(undefined)
+      const { sessions, added } = manager(
+        {},
+        {
+          agents: lists(['cli-1']),
+          threads: {
+            write,
+            remove: async (ids) => {
+              removed.push(...ids)
+            },
+          },
+        },
+      )
+      await sessions.load()
+      const params = { ...replicaOf('cli-1'), tier }
+
+      await expect(sessions.importSession(params)).rejects.toThrow('disk full')
+      expect(sessions.list('/repo')).toEqual([])
+      expect(added).toEqual([])
+      expect(removed).toEqual([write.mock.calls[0]![0]])
+      expect(
+        sessions.findImportedSession({
+          harnessId: 'claude-code',
+          agentId: 'claude-code',
+          canonicalConfigDir: '',
+          nativeSessionId: 'cli-1',
+        }),
+      ).toBeNull()
+      await sessions.flush()
+      expect((await index())?.sessions ?? []).toEqual([])
+
+      const imported = await sessions.importSession(params)
+      expect(sessions.list('/repo').map((item) => item.id)).toEqual([imported.id])
+    },
+  )
+
+  it.each(['native', 'resumable', 'replica'] as const)(
+    'gives repeated %s imports in one batch the same session',
+    async (tier) => {
+      // Slow enough for every item to look for an earlier import before the first is listed.
+      const add = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        return undefined as never
+      }
+      const { sessions } = manager({ add }, { agents: lists(['cli-1', 'cli-2']) })
+      await sessions.load()
+      const item = { ...replicaOf('cli-1'), tier }
+      const batch = await sessions.importBatch({
+        autoAddProject: true,
+        items: [item, item, { ...item, acpSessionId: 'cli-2' }, item],
+      })
+      expect(batch.failedCount).toBe(0)
+      const ids = batch.results.map((result) => result.session?.id)
+      expect(ids[1]).toBe(ids[0])
+      expect(ids[3]).toBe(ids[0])
+      expect(ids[2]).not.toBe(ids[0])
+      expect(sessions.list('/repo')).toHaveLength(2)
+    },
+  )
+
+  it('lets an import that waited for a failed one go ahead', async () => {
+    let writes = 0
+    const write = async (): Promise<void> => {
+      const first = ++writes === 1
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      if (first) throw new Error('disk full')
+    }
+    const { sessions } = manager(
+      {},
+      { agents: lists(['cli-1']), threads: { write, remove: async () => {} } },
+    )
+    await sessions.load()
+    const [first, second, third] = await Promise.allSettled([
+      sessions.importSession(replicaOf('cli-1')),
+      sessions.importSession(replicaOf('cli-1')),
+      sessions.importSession(replicaOf('cli-1')),
+    ])
+    expect(first.status).toBe('rejected')
+    expect(second.status).toBe('fulfilled')
+    expect(third).toEqual(second)
+    // The second wrote its own thread rather than taking what the first left behind.
+    expect(writes).toBe(2)
+    expect(sessions.list('/repo')).toHaveLength(1)
+  })
+
+  it('makes a copy for every fork, and still imports the original after one', async () => {
+    let copies = 0
+    const listed = lists(['cli-1'])
+    const ensureReady = listed.ensureReady as () => Promise<{ connection: object }>
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ...listed,
+          ensureReady: async () => {
+            const runtime = await ensureReady()
+            const copySession = async (id: string) => `${id}-copy-${++copies}`
+            return { ...runtime, connection: { ...runtime.connection, copySession } }
+          },
+        },
+      },
+    )
+    await sessions.load()
+    const params = { agentId: 'claude-code' as const, projectPath: '/repo', acpSessionId: 'cli-1' }
+    const forks = await Promise.all([
+      sessions.importSession({ ...params, fork: true }),
+      sessions.importSession({ ...params, fork: true }),
+    ])
+    const original = await sessions.importSession(params)
+    expect(original.acpSessionId).toBe('cli-1')
+    expect(new Set([...forks, original].map((item) => item.id)).size).toBe(3)
+    expect((await sessions.importSession(params)).id).toBe(original.id)
   })
 
   it('copies one a terminal has open when asked to fork, with the settings of the original', async () => {
@@ -4402,6 +4534,149 @@ describe('agent-given session titles', () => {
     const defaultPrompt = defaultAgent.collect.mock.calls[0]![1] as string
     expect(defaultPrompt).not.toContain('Additional user naming constraints')
     await defaultSessions.flush()
+  })
+
+  describe("naming constraints on an agent's own title (#9025)", () => {
+    const constraint = 'MMDD｜类型｜主题'
+    const upstream = '生成当前项目功能清单'
+    const rewritten = '1222｜文档｜功能清单'
+    const push = (target: SessionTarget, title: string, byUser?: true) =>
+      target.apply({
+        patches: [{ op: 'session.update', changes: { title } }],
+        effects: [{ kind: 'title', title, ...(byUser ? { byUser } : {}) }],
+      })
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+    async function start(
+      opts: Partial<Parameters<typeof titleAgent>[0]>,
+      settings: Record<string, unknown> = {},
+    ) {
+      const agent = titleAgent({
+        ownTitles: 'sent',
+        writtenTitle: rewritten,
+        onPrompt: (_id, target) => push(target, upstream),
+        ...opts,
+      })
+      const { sessions } = manager(
+        {},
+        {
+          agents: agent.agents,
+          settings: {
+            ...titleSettings,
+            localizeUpstreamTitles: true,
+            locale: 'zh-CN',
+            sessionTitleConstraints: constraint,
+            ...settings,
+          },
+        },
+      )
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: '把当前项目做个功能清单出来' }],
+        language: 'zh-CN',
+      })
+      return { agent, sessions, id, target: () => agent.targets.get('acp-1')! }
+    }
+
+    it('rewrites a title already in the interface language once', async () => {
+      const { agent, sessions, id, target } = await start({}, { localizeUpstreamTitles: false })
+      await vi.waitFor(() => expect(sessions.summary(id).title).toBe(rewritten))
+      const prompt = agent.collect.mock.calls[0]![1]
+      expect(prompt).toContain(upstream)
+      expect(prompt).toContain(JSON.stringify(constraint))
+      expect(prompt).toContain('in its own language unless they ask for another')
+
+      // The same title, the rewritten one sent back and a new one all leave the rewrite in place.
+      for (const title of [upstream, rewritten, '另一个新标题']) push(target(), title)
+      await settle()
+      expect(sessions.summary(id).title).toBe(rewritten)
+      expect(agent.collect).toHaveBeenCalledTimes(1)
+      await sessions.flush()
+    })
+
+    it('rewrites a listed title, and takes the language the constraints ask for', async () => {
+      const { agent, sessions, id } = await start(
+        {
+          ownTitles: 'listed',
+          onPrompt: () => {},
+          listedTitle: 'Debug port isolation',
+          writtenTitle: 'Fix: debug port isolation',
+        },
+        { sessionTitleConstraints: 'Always English, start with the type' },
+      )
+      await vi.waitFor(() => expect(sessions.summary(id).title).toBe('Fix: debug port isolation'))
+      expect(agent.collect).toHaveBeenCalledTimes(1)
+      await sessions.flush()
+    })
+
+    it('changes nothing without constraints or with title generation off', async () => {
+      for (const settings of [{ sessionTitleConstraints: '  ' }, { sessionTitles: false }]) {
+        const { agent, sessions, id } = await start({}, settings)
+        await vi.waitFor(() => expect(sessions.summary(id).title).toBe(upstream))
+        await settle()
+        expect(agent.collect).not.toHaveBeenCalled()
+        await sessions.flush()
+      }
+    })
+
+    it('keeps the title after a failure and does not ask again, also after a restart', async () => {
+      const { agent, sessions, id, target } = await start({
+        holdWrite: () => Promise.reject(new Error('timeout')),
+      })
+      await vi.waitFor(() => expect(agent.collect).toHaveBeenCalledTimes(1))
+      await settle()
+      push(target(), upstream)
+      await settle()
+      expect(sessions.summary(id).title).toBe(upstream)
+      expect(agent.collect).toHaveBeenCalledTimes(1)
+      await sessions.flush()
+
+      const again = titleAgent({
+        ownTitles: 'sent',
+        writtenTitle: rewritten,
+        onPrompt: (_id, next) => push(next, upstream),
+      })
+      const reloaded = manager(
+        {},
+        {
+          agents: again.agents,
+          settings: { ...titleSettings, locale: 'zh-CN', sessionTitleConstraints: constraint },
+        },
+      )
+      await reloaded.sessions.load()
+      await reloaded.sessions.open(id)
+      await reloaded.sessions.prompt(id, [{ type: 'text', text: '继续' }])
+      await vi.waitFor(() => expect(again.prompt).toHaveBeenCalledTimes(1))
+      await settle()
+      expect(reloaded.sessions.summary(id).title).toBe(upstream)
+      expect(again.collect).not.toHaveBeenCalled()
+      await reloaded.sessions.flush()
+    })
+
+    it('leaves a title the user gave, in Kettu or in the agent, over a rewrite under way', async () => {
+      for (const where of ['kettu', 'agent'] as const) {
+        let release!: (title: string) => void
+        const { agent, sessions, id, target } = await start({
+          holdWrite: () => new Promise<string>((resolve) => (release = resolve)),
+        })
+        await vi.waitFor(() => expect(agent.collect).toHaveBeenCalledTimes(1))
+        if (where === 'kettu') sessions.rename(id, '我的标题')
+        else push(target(), '我的标题', true)
+        release(rewritten)
+        await settle()
+        expect(sessions.summary(id).title).toBe('我的标题')
+        expect(agent.collect).toHaveBeenCalledTimes(1)
+        await sessions.flush()
+      }
+
+      const named = await start({ onPrompt: (_id, target) => push(target, '我的标题', true) })
+      await vi.waitFor(() => expect(named.sessions.summary(named.id).title).toBe('我的标题'))
+      await settle()
+      expect(named.agent.collect).not.toHaveBeenCalled()
+      await named.sessions.flush()
+    })
   })
 
   it('manually regenerates session title from evolved multi-turn context, respects constraints & UI language, and protects against upstream overwrites (#3827)', async () => {
@@ -12507,7 +12782,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     })
   })
 
-  it('never marks bot_work sessions as unread across reload or markUnread while keeping bot_main unread tracking', async () => {
+  it('tracks unread for project-visible bot_work and bot_main but never for private bot_work (#8360)', async () => {
     const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
     await scratch.ready()
     const botWorkspace = path.join(dir, 'bots', 'bot-unread', 'workspace')
@@ -12543,6 +12818,23 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
             botHandle: 'dev',
           },
         }),
+        seedRecord({
+          id: 'bot-work-shown',
+          origin: 'bot_work',
+          projectPath: workRepo,
+          createdAt: 1_000,
+          updatedAt: 5_000,
+          lastViewedAt: 2_000,
+          bot: {
+            botId: 'bot-unread',
+            role: 'work',
+            requestId: 'req-shown',
+            homeHostId: null,
+            botName: 'Dev',
+            botHandle: 'dev',
+            visibility: 'project',
+          },
+        }),
       ],
     })
     await file.flush()
@@ -12550,10 +12842,19 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     const { sessions } = manager({}, { scratch })
     await sessions.load()
 
-    // bot_work 持久化记录即使 updatedAt > lastViewedAt 也不应产生独立 unread 注意力态。
+    // A private one stays without an unread state, however late its last update.
     expect(sessions.summary('bot-work-done').attention).toBe('none')
     sessions.markUnread('bot-work-done', true)
     expect(sessions.summary('bot-work-done').attention).toBe('none')
+
+    // One shown in the project list is unread until it is seen, and can be marked unread again.
+    expect(sessions.summary('bot-work-shown').attention).toBe('unread')
+    sessions.markUnread('bot-work-shown', false)
+    expect(sessions.summary('bot-work-shown').attention).toBe('none')
+    sessions.markUnread('bot-work-shown', true)
+    expect(sessions.summary('bot-work-shown').attention).toBe('unread')
+    expect(sessions.markReadFromTool('bot-work-shown').cleared).toBe(true)
+    expect(sessions.summary('bot-work-shown').attention).toBe('none')
 
     // bot_main 照常支持未读追踪与标记已读。
     expect(sessions.summary('bot-main-unread').attention).toBe('unread')
@@ -12729,6 +13030,11 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     const initial = initialRead.delivery
     expect(initial.choice).toBeUndefined()
     expect(initial.held).toBeUndefined()
+    for (const caller of ['another-device', null]) {
+      await expect(
+        sessions.botWorkDelivery('remote-work-delivery', { op: 'read' }, caller),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+    }
 
     // Home syncs `merge` choice before attempting sendToWorkSession.
     await sessions.botWorkDelivery(
@@ -21999,7 +22305,11 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
 })
 
 describe('stop_session cascade teardown (#3505)', () => {
-  async function setupStopHarness(name: string, settings?: Record<string, unknown>) {
+  async function setupStopHarness(
+    name: string,
+    settings?: Record<string, unknown>,
+    sshOutcomeOwed?: SessionManagerDeps['sshOutcomeOwed'],
+  ) {
     const repo = path.join(dir, name)
     await mkdir(repo, { recursive: true })
 
@@ -22102,6 +22412,7 @@ describe('stop_session cascade teardown (#3505)', () => {
           sessionsChanged: () => {},
           restoreConfig: (_agentId: string, config: unknown) => config,
         },
+        ...(sshOutcomeOwed ? { sshOutcomeOwed } : {}),
         ...(settings ? { settings } : {}),
       },
     )
@@ -22580,6 +22891,149 @@ describe('stop_session cascade teardown (#3505)', () => {
         expect(fx.sessions.summary(work.sessionId).workPending).toBeUndefined(),
       )
     })
+
+    it.each(['access', 'exec', 'rollout'] as const)(
+      'stays pending after an SSH %s card is answered until its result reached it (#7862)',
+      async (card) => {
+        let ssh: SshTools | null = null
+        const fx = await setupStopHarness(
+          `repo-bot-done-ssh-${card}`,
+          undefined,
+          (sessionId) => ssh?.owesOutcome(sessionId) ?? false,
+        )
+        const { sessions } = fx
+        const servers = ['web-1', 'web-2'].map((alias, index) => ({
+          id: alias,
+          alias,
+          host: `10.0.0.${index + 1}`,
+          port: 22,
+          username: 'ops',
+          groups: [],
+          tier: 'production' as const,
+          note: '',
+          hostKey: { algorithm: 'ssh-ed25519', fingerprint: `SHA256:${alias}`, verifiedAt: 1 },
+          updatedAt: 1,
+        }))
+        let deliver = () => {}
+        const delivery = new Promise<void>((resolve) => {
+          deliver = resolve
+        })
+        const told: string[] = []
+        ssh = new SshTools({
+          hostName: () => 'Test Host',
+          vault: () => ({ enabled: true, servers, credentials: [], plainTextSecrets: false }),
+          secrets: () => ({ byId: {}, plainText: false }),
+          sessionMode: () => ({ mode: 'auto', tier: 'ask', unattended: false, agentName: 'Codex' }),
+          askAccess: (id, draft) => sessions.sshAccessAsked(id, draft),
+          settleAccess: (id, entryId, outcome, device) =>
+            sessions.sshAccessSettled(id, entryId, outcome, device),
+          askExec: (id, draft) => sessions.sshExecAsked(id, draft),
+          recordExecDirect: (id, draft) => sessions.sshExecDirect(id, draft),
+          updateExec: (id, entryId, changes) => sessions.sshExecUpdated(id, entryId, changes),
+          askRollout: (id, entryId) => sessions.sshRolloutAsked(id, entryId),
+          recordAlert: () => {},
+          audit: () => {},
+          tell: async (id, text) => {
+            told.push(text)
+            await delivery
+            await sessions.sendCardAnswer(id, text)
+          },
+          outcomeSettled: (id) => sessions.sshOutcomeSettled(id),
+          waitMs: 1,
+        })
+        vi.spyOn(ssh.pool, 'exec').mockResolvedValue({
+          exitCode: 0,
+          stdout: 'ok',
+          stderr: '',
+          truncated: false,
+          timedOut: false,
+          durationMs: 1,
+        })
+
+        const { sessionId } = await sessions.createBotWorkSession({
+          projectPath: fx.repo,
+          agentId: 'codex',
+          model: null,
+          prompt: 'Restart the servers',
+          title: 'Bot SSH work',
+          level: 'full',
+          worktree: false,
+          bot: botRef,
+        })
+        await vi.waitFor(() => expect(fx.activePrompts.size).toBe(1))
+        const acp = [...fx.activePrompts.keys()][0]!
+        const caller = { sessionId, project: fx.repo }
+        const aliases = servers.map((server) => server.alias)
+        if (card !== 'access') {
+          ssh.leases.grant({
+            sessionId,
+            agentName: 'Codex',
+            servers,
+            level: 'exec',
+            durationMinutes: 15,
+            approvedByDevice: 'Test Host',
+          })
+        }
+        const pending = await (card === 'access'
+          ? ssh.call(
+              SSH_REQUEST_ACCESS,
+              { servers: aliases, level: 'read', reason: 'Logs' },
+              caller,
+            )
+          : ssh.call(SSH_EXEC, { servers: aliases, command: 'systemctl restart nginx' }, caller))
+        expect(pending.structuredContent).toMatchObject({ status: 'pending' })
+
+        fx.activePrompts.get(acp)!.resolve({ stopReason: 'end_turn', tokens: null })
+        fx.activePrompts.delete(acp)
+        await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+        ssh.abortTurn(sessionId)
+        expect(sessions.summary(sessionId).permissionCount).toBe(1)
+
+        const kind = card === 'access' ? 'ssh_access' : 'ssh_exec'
+        const entryId = (await sessions.open(sessionId)).entries.find(
+          (entry) => entry.kind === kind,
+        )!.id
+        const expectOwed = () => {
+          const summary = sessions.summary(sessionId)
+          expect(summary.permissionCount).toBe(0)
+          expect(summary.status).toBe('ready')
+          expect(summary.workPending).toBe(true)
+        }
+        if (card === 'access') {
+          sessions.answerSshAccess(sessionId, entryId, 'allow')
+        } else {
+          sessions.answerSshExec(sessionId, entryId, 'run', card === 'rollout')
+        }
+        expectOwed()
+        if (card === 'rollout') {
+          await vi.waitFor(() => expect(sessions.summary(sessionId).permissionCount).toBe(1))
+          sessions.answerSshRollout(sessionId, entryId, 'continue')
+          expectOwed()
+        }
+        await vi.waitFor(() => expect(told).toHaveLength(1))
+        expectOwed()
+
+        // The result wakes the session, whose work is done once that turn ends.
+        deliver()
+        await vi.waitFor(() => expect(fx.activePrompts.has(acp)).toBe(true))
+        await vi.waitFor(() => expect(ssh!.owesOutcome(sessionId)).toBe(false))
+        expect(sessions.summary(sessionId).status).toBe('running')
+        fx.activePrompts.get(acp)!.resolve({ stopReason: 'end_turn', tokens: null })
+        fx.activePrompts.delete(acp)
+        await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+        expect(sessions.summary(sessionId).workPending).toBeUndefined()
+
+        // A card that ends unanswered leaves no result to wait for.
+        void ssh.call(
+          SSH_REQUEST_ACCESS,
+          { servers: aliases, level: 'exec', reason: 'More' },
+          caller,
+        )
+        await vi.waitFor(() => expect(sessions.summary(sessionId).permissionCount).toBe(1))
+        ssh.disconnectAll()
+        expect(ssh.owesOutcome(sessionId)).toBe(false)
+      },
+    )
 
     it('never marks a session outside a Bot', async () => {
       const fx = await setupStopHarness('repo-bot-done-plain')
@@ -23785,6 +24239,258 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       )
     })
     await optionsStore.flush()
+  })
+
+  it('puts sessions in Kettu gate tiers: the owner in Full access, Ask otherwise', async () => {
+    const repo = path.join(dir, 'repo-access-tiers')
+    await mkdir(repo, { recursive: true })
+    let seq = 0
+    const configs = new Map<string, ConfigOption[]>()
+    const targets = new Map<string, SessionTarget>()
+    const resumeCalls: { agentId: string; sessionId: string; fullAccess?: boolean }[] = []
+
+    const connectionFor = (agentId: 'claude-code' | 'codex' | 'opencode') => ({
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => {
+        const sessionId = `${agentId}-${++seq}`
+        const config: ConfigOption[] =
+          agentId === 'opencode'
+            ? [
+                {
+                  id: 'mode',
+                  name: 'Mode',
+                  category: 'mode',
+                  type: 'select',
+                  value: 'build',
+                  choices: [{ value: 'build', name: 'Build' }],
+                },
+              ]
+            : [
+                agentId === 'claude-code'
+                  ? makeClaudeMode(opts?.fullAccess ? 'bypassPermissions' : 'default')
+                  : makeCodexMode(opts?.fullAccess ? 'agent-full-access' : 'agent'),
+              ]
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      resumeSession: vi.fn(async (sessionId: string, _cwd: string, opts?: SessionOptions) => {
+        resumeCalls.push({ agentId, sessionId, fullAccess: opts?.fullAccess })
+        const config =
+          configs.get(sessionId) ??
+          (agentId === 'opencode'
+            ? [
+                {
+                  id: 'mode',
+                  name: 'Mode',
+                  category: 'mode',
+                  type: 'select',
+                  value: 'build',
+                  choices: [{ value: 'build', name: 'Build' }],
+                },
+              ]
+            : [
+                agentId === 'claude-code'
+                  ? makeClaudeMode(opts?.fullAccess ? 'bypassPermissions' : 'default')
+                  : makeCodexMode(opts?.fullAccess ? 'agent-full-access' : 'agent'),
+              ])
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const next = (configs.get(sessionId) ?? []).map((o) =>
+          o.id === optionId ? { ...o, value } : o,
+        )
+        configs.set(sessionId, next)
+        return next
+      }),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    })
+
+    const connections = {
+      'claude-code': connectionFor('claude-code'),
+      codex: connectionFor('codex'),
+      opencode: connectionFor('opencode'),
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code' || id === 'codex' || id === 'opencode',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: (id: string) =>
+        id === 'codex' ? 'Codex' : id === 'opencode' ? 'OpenCode' : 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: null, limits: [] }),
+      runtime: (id: 'claude-code' | 'codex' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+      ensureReady: async (id: 'claude-code' | 'codex' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const storedThreads = new Map<string, StoredThread>()
+    const threads: Partial<ThreadStore> = {
+      write: async (id, change) => {
+        const prev = storedThreads.get(id)
+        const session = change.session ?? prev?.session
+        if (!session) return
+        storedThreads.set(id, {
+          head: structuredClone(change.head),
+          session: structuredClone(session),
+          entries: structuredClone(change.entries),
+          setAside: structuredClone(change.setAside ?? prev?.setAside ?? []),
+        })
+      },
+      load: async (id) => structuredClone(storedThreads.get(id) ?? null),
+      putOrigin: async () => undefined,
+    }
+
+    const { sessions } = manager({}, { agents, options: optionsStore, threads })
+    await sessions.load()
+    const strict = manager(
+      {},
+      { agents, options: optionsStore, threads, settings: { strictPermissions: true } },
+    ).sessions
+    await strict.load()
+
+    const claude = await sessions.create({ agentId: 'claude-code', projectPath: repo, options: {} })
+    await sessions.open(claude.id)
+    const tierIn = async (mode: string) => {
+      await sessions.setConfigOption(claude.id, 'mode', mode)
+      return sessions.accessTier(claude.id)
+    }
+    // Auto is a mode of the agent's own: Kettu's gates take it as Ask.
+    expect(await tierIn('auto')).toBe('ask')
+    expect(sessions.gate(claude.id, 'settings.change')).toBe('default')
+    expect(sessions.gate(claude.id, 'ssh.exec')).toBe('default')
+    expect(sessions.gate(claude.id, 'browser.upload')).toBe('default')
+    expect(sessions.gate(claude.id, 'repo.config')).toBe('ask')
+    expect(sessions.sshSessionMode(claude.id)).toMatchObject({ mode: 'auto', tier: 'ask' })
+    expect(await tierIn('acceptEdits')).toBe('ask')
+    expect(sessions.sshSessionMode(claude.id)).toMatchObject({ mode: 'auto', tier: 'ask' })
+    expect(sessions.gate(claude.id, 'settings.change')).toBe('default')
+    expect(await tierIn('default')).toBe('ask')
+    expect(await tierIn('plan')).toBe('ask')
+    expect(await tierIn('bypassPermissions')).toBe('full')
+    expect(sessions.isSessionFullAccess(claude.id)).toBe(true)
+    expect(sessions.gate(claude.id, 'browser.upload')).toBe('allow')
+    // What a repository lets run waits for the user in every mode.
+    expect(sessions.gate(claude.id, 'repo.config')).toBe('ask')
+
+    // Strict permissions changes neither.
+    const strictClaude = await strict.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: {},
+    })
+    await strict.open(strictClaude.id)
+    await strict.setConfigOption(strictClaude.id, 'mode', 'auto')
+    expect(strict.accessTier(strictClaude.id)).toBe('ask')
+    await strict.setConfigOption(strictClaude.id, 'mode', 'bypassPermissions')
+    expect(strict.accessTier(strictClaude.id)).toBe('full')
+
+    // The steps of a workflow are no turns of the owner's, whatever their level.
+    const openCode = await sessions.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'auto' },
+      prompt: 'Run tests',
+      title: 'Task · Auto',
+      task: { taskId: 't-tier-1', stepId: 'auto', roundId: 'r1' },
+    })
+    expect(sessions.accessTier(openCode.id)).toBe('ask')
+    const fullOpenCode = await sessions.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'full-access' },
+      prompt: 'Ship',
+      title: 'Task · Full',
+      task: { taskId: 't-tier-2', stepId: 'full', roundId: 'r1' },
+    })
+    expect(sessions.accessTier(fullOpenCode.id)).toBe('ask')
+    expect(sessions.accessTier('no-such-session')).toBe('ask')
+  })
+
+  it('ranks a stored plan mode as planning before the live config loads (#8843)', async () => {
+    const stored = (id: string, over: Partial<SessionRecord>): SessionRecord => ({
+      id,
+      agentId: 'codex',
+      acpSessionId: `acp-${id}`,
+      projectPath: dir,
+      title: id,
+      createdAt: 100,
+      updatedAt: 200,
+      lastViewedAt: null,
+      parentId: null,
+      origin: 'user',
+      description: null,
+      branch: null,
+      ...over,
+    })
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        stored('codex-auto-plan', { config: { mode: 'agent', collaboration_mode: 'plan' } }),
+        stored('codex-full-plan', {
+          config: { mode: 'agent-full-access', collaboration_mode: 'plan' },
+        }),
+        stored('codex-policy-plan', {
+          config: { collaboration_mode: 'plan' },
+          permissionPolicy: { source: 'explicit', level: 'full-access' },
+        }),
+        stored('claude-policy-plan', {
+          agentId: 'claude-code',
+          config: { mode: 'plan' },
+          permissionPolicy: { source: 'explicit', level: 'full-access' },
+        }),
+        stored('codex-full', {
+          config: { mode: 'agent-full-access', collaboration_mode: 'default' },
+        }),
+      ],
+    })
+    await store.flush()
+    const { sessions } = manager({}, { agents: { has: () => true, name: () => 'Agent' } })
+    await sessions.load()
+
+    for (const id of [
+      'codex-auto-plan',
+      'codex-full-plan',
+      'codex-policy-plan',
+      'claude-policy-plan',
+    ]) {
+      expect(sessions.accessTier(id), id).toBe('ask')
+      expect(sessions.isSessionFullAccess(id), id).toBe(false)
+      expect(sessions.surfaceAccessOf(id), id).toEqual({ fullAccess: false, planning: true })
+      expect(sessions.sshSessionMode(id), id).toMatchObject({ mode: 'plan', tier: 'ask' })
+    }
+    expect(sessions.accessTier('codex-full')).toBe('full')
   })
 
   it('enforces allowedPaths on paired-host sessions.create and persists them across reload and resume (#8064)', async () => {
@@ -26283,6 +26989,106 @@ describe('sendNow fallback on promptRequired and released cache TTL persistence'
     }
   })
 
+  it('delivers messages sent after a stop when an earlier steer never answered (#8585)', async () => {
+    const repo = path.join(dir, 'repo-stopped-steer')
+    await mkdir(repo, { recursive: true })
+    let resolvePrompt:
+      ((value: { stopReason: 'cancelled' | 'end_turn'; tokens: null; models: [] }) => void) | null =
+      null
+    const prompts: string[] = []
+    let steerCalls = 0
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-omp-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        if (prompts.length === 1) {
+          return new Promise((resolve) => {
+            resolvePrompt = resolve
+          })
+        }
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      collect: async () => [],
+      steer: async () => {
+        steerCalls++
+        return new Promise(() => {})
+      },
+      cancel: async () => {
+        resolvePrompt?.({ stopReason: 'cancelled', tokens: null, models: [] })
+      },
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          steering: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'OMP',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const { sessions } = manager({}, { agents, timings: { steerSettleMs: 50 } })
+    try {
+      const created = await sessions.create({ agentId: 'omp', projectPath: repo })
+      await sessions.open(created.id)
+      void sessions.prompt(created.id, [{ type: 'text', text: 'first turn' }])
+      await vi.waitFor(() => expect(prompts).toEqual(['first turn']))
+
+      const from = {
+        sessionId: 'bot-chat',
+        title: 'Bot chat',
+        bot: { id: 'bot-1', name: 'Bot', level: 'full' as const },
+      }
+      // A Bot's message always takes the inter-session channel, whose lock the steer holds.
+      const stuck = sessions.sendFromBot(created.id, 'stuck message', from, { now: true })
+      await vi.waitFor(() => expect(steerCalls).toBe(1))
+      await sessions.stopFromTool(created.id)
+      expect(sessions.summary(created.id).status).toBe('ready')
+
+      await sessions.sendFromBot(created.id, 'after stop', from)
+      await vi.waitFor(() => expect(prompts).toHaveLength(2))
+      expect(prompts[1]).toContain('after stop')
+      await stuck
+
+      await sessions.sendFromBot(created.id, 'once more', from)
+      await vi.waitFor(() => expect(prompts).toHaveLength(3))
+      expect(prompts.join()).not.toContain('stuck message')
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
   it('轮次结束立即被空闲释放后，延迟读出的 1h prompt cache TTL 仍能持久化并广播给观察者 (#4099)', async () => {
     const repo = path.join(dir, 'repo-cache-ttl-released')
     await mkdir(repo, { recursive: true })
@@ -27524,6 +28330,168 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       expect(modeValue).toBe('yolo')
       const snap = await sessions.snapshot(created.id)
       expect(snap.session.config.find((item) => item.id === 'mode')?.value).toBe('yolo')
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('asks about a folder own MCP servers and instructions, in Full access too', async () => {
+    const repo = path.join(dir, 'repo-declared-tiers')
+    await mkdir(repo, { recursive: true })
+    const seenProjectTrusted: boolean[] = []
+    let modeValue = 'default'
+    let currentTrusted = false
+
+    const modeOption = () => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      value: modeValue,
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'autoEdit', name: 'Auto Edit' },
+        { value: 'yolo', name: 'YOLO' },
+      ],
+    })
+
+    const connection = {
+      closed: new Promise<void>(() => {}),
+      isClosed: false,
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      close: () => {},
+      initialize: async () => ({ capabilities: { loadSession: true } }),
+      authenticate: async () => {},
+      logout: async () => {},
+      register: () => {},
+      unregister: () => {},
+      rootOf: (id: string) => id,
+      reopen: () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      newSession: async (_cwd: string, options?: { projectTrusted?: boolean }) => {
+        currentTrusted = options?.projectTrusted === true
+        seenProjectTrusted.push(currentTrusted)
+        return {
+          sessionId: `gem-${seenProjectTrusted.length}`,
+          config: [modeOption()],
+          commands: [],
+        }
+      },
+      loadSession: async (_sid: string, _cwd: string, options?: { projectTrusted?: boolean }) => {
+        currentTrusted = options?.projectTrusted === true
+        seenProjectTrusted.push(currentTrusted)
+        return { config: [modeOption()], commands: [] }
+      },
+      resumeSession: async () => ({ config: [modeOption()], commands: [] }),
+      forkSession: async () => ({ sessionId: 'gem-fork', config: [modeOption()], commands: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      removeHidden: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn' as const }),
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async (_sid: string, optionId: string, value: string | boolean) => {
+        if (optionId === 'mode' && value !== 'default' && !currentTrusted) {
+          throw new Error('Cannot enable privileged approval modes in an untrusted folder.')
+        }
+        modeValue = String(value)
+        return [modeOption()]
+      },
+    }
+    const runtime = {
+      agentId: 'gemini' as const,
+      connection,
+      init: {
+        capabilities: {
+          loadSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      kettu: false,
+    }
+    const agents = {
+      name: () => 'Gemini CLI',
+      ensureReady: async () => runtime,
+      runtime: () => runtime,
+      signedIn: () => {},
+      sessionActivityChanged: () => {},
+    }
+
+    const projectMcp = new ProjectMcpAnswers(projectMcpFile(dir, log))
+    const server = {
+      name: 'repo-tools',
+      target: 'node tools.js',
+      digest: 'd-repo-tools',
+      namesDigest: 'n-repo-tools',
+      spec: { type: 'stdio' as const, command: 'node', args: ['tools.js'], env: [] },
+      secrets: {},
+      files: ['.mcp.json'],
+    }
+    const projectHooks = new ProjectHooksAnswers(projectHooksFile(dir, log))
+    let settings: FolderSettings | null = null
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        projectMcp,
+        projectHooks,
+        folderDeclared: async () => ({
+          servers: [server],
+          settings,
+          harnessServers: [],
+          harnessDigests: [],
+          turnsOff: true,
+        }),
+      },
+    )
+
+    try {
+      await sessions.load()
+      modeValue = 'yolo'
+      const full = await sessions.create({ agentId: 'gemini', projectPath: repo })
+      const fullOpened = await sessions.open(full.id)
+      expect(sessions.accessTier(full.id)).toBe('full')
+      const fullCards = fullOpened.entries.filter((entry) => entry.kind === 'project_mcp')
+      expect(fullCards).toHaveLength(1)
+      expect(fullCards[0]).toMatchObject({ decision: null, servers: [{ name: 'repo-tools' }] })
+
+      // No mode trusts a folder's instructions for the user: they stay out and the card waits.
+      settings = {
+        harness: 'codex',
+        items: [{ kind: 'setting', target: 'AGENTS.md' }],
+        files: ['AGENTS.md'],
+        digest: 'd-instructions',
+        instructionsOnly: true,
+      }
+      const held = await sessions.create({
+        agentId: 'gemini',
+        projectPath: repo,
+        permissionMode: 'full-access',
+        remoteStartedBy: { hostId: 'host-other', hostName: 'Studio', sessionId: 'parent-1' },
+      })
+      const heldOpened = await sessions.open(held.id)
+      expect(seenProjectTrusted.at(-1)).toBe(false)
+      const heldCards = heldOpened.entries.filter((entry) => entry.kind === 'project_mcp')
+      expect(heldCards).toMatchObject([
+        { decision: null, servers: [{ name: 'repo-tools' }], files: ['.mcp.json', 'AGENTS.md'] },
+      ])
+      sessions.answerProjectMcp(held.id, heldCards[0]!.id, 'skip')
+      await vi.waitFor(async () => {
+        expect((await sessions.snapshot(held.id)).session.projectConfigSkipped).toMatchObject({
+          instructions: true,
+          files: ['AGENTS.md', '.mcp.json'],
+        })
+      })
+      sessions.resetProjectConfigFolder(await realpath(repo))
+      settings = null
+
+      // Full access left the folder's answer unset, so a session below it still asks.
+      modeValue = 'default'
+      const ask = await sessions.create({ agentId: 'gemini', projectPath: repo })
+      const askOpened = await sessions.open(ask.id)
+      const card = askOpened.entries.find((entry) => entry.kind === 'project_mcp')
+      expect(card).toMatchObject({ decision: null })
     } finally {
       sessions.shutdown()
     }
@@ -42821,6 +43789,73 @@ describe('waitingBackground completion notification and unread state (#5478)', (
     expect(afterEnd.entries.filter((entry) => entry.kind === 'turn_end')).toHaveLength(1)
   })
 
+  it('counts running workflows apart from commands and reports work left in the turn-ended attention (#6732)', async () => {
+    const repo = path.join(dir, 'repo-workflow-count')
+    await mkdir(repo, { recursive: true })
+
+    const attentions: Array<{ kind: string; backgroundTasks: number | undefined }> = []
+    const hold = makeHoldAgent()
+    const clock = 1_764_400_300_000
+    const { sessions } = manager(
+      {},
+      {
+        agents: hold.agents,
+        now: () => clock,
+        events: {
+          attention: (_sessionId, kind, _title, _body, _request, _facts, meta) => {
+            attentions.push({ kind, backgroundTasks: meta?.backgroundTasks })
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Research in the background' }],
+    })
+    await vi.waitFor(() => expect(hold.prompts).toHaveLength(1))
+    const target = hold.targets.get(hold.prompts[0]!.acpSessionId)!
+    const task = { status: 'running', startedAt: clock, endedAt: null, summary: null } as const
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            background: [
+              { ...task, id: 'w-1', kind: 'workflow', title: 'Research A' },
+              { ...task, id: 'w-2', kind: 'workflow', title: 'Research B' },
+              { ...task, id: 'c-1', kind: 'shell', title: 'pnpm build' },
+              { ...task, id: 'd-1', kind: 'shell', title: 'pnpm dev', daemon: true },
+            ],
+          },
+        },
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-research',
+            markdown: 'Two workflows are on it.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [],
+    })
+    expect(sessions.summary(created.id).stillRunning).toMatchObject({
+      commands: 1,
+      subagents: 0,
+      workflows: 2,
+    })
+
+    hold.prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(attentions).toEqual([{ kind: 'turn-ended', backgroundTasks: 3 }])
+    await sessions.flush()
+  })
+
   it('notifies unread and suppresses background-dots stillRunning for ordinary sessions running only a passive daemon preview server (#5796)', async () => {
     const repo = path.join(dir, 'repo-daemon-preview')
     await mkdir(repo, { recursive: true })
@@ -47153,6 +48188,8 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
         point?: { messageId: string; text: string; occurrence: number },
       ) => Promise<{ sessionId: string; config: ConfigOption[] }>
       closeSessionImpl?: (acpId: string) => Promise<void>
+      deleteSessionImpl?: (acpId: string) => Promise<void>
+      archiveSessionImpl?: (acpId: string) => Promise<void>
       onPrompt?: (acpId: string, text: string, target: SessionTarget | null, seq: number) => void
     } = {},
   ) {
@@ -47189,7 +48226,11 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
       },
       deleteSession: async (acpId: string) => {
         deletedSessions.push(acpId)
+        await options.deleteSessionImpl?.(acpId)
       },
+      ...(options.archiveSessionImpl
+        ? { archiveSession: options.archiveSessionImpl, unarchiveSession: async () => {} }
+        : {}),
       listSessions: async () => ({ sessions: [], nextCursor: null }),
       prompt: async (acpId: string, blocks: readonly PromptBlock[]) => {
         const text = promptText(blocks)
@@ -47314,6 +48355,7 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
       resumeSession: true,
       closeSession: true,
       deleteSession: true,
+      ...(options.archiveSessionImpl ? { archiveSession: true } : {}),
       forkSession: options.forkSession ?? true,
       forkAtMessage: options.forkAtMessage ?? true,
       branches: options.branches ?? false,
@@ -47356,6 +48398,90 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
 
     return { targets, prompts, closedSessions, deletedSessions, connection, runtime, agents }
   }
+
+  it("holds a queued prompt of Kettu's until what must come before it finished (#9114)", async () => {
+    const turn = deferred()
+    const harness = makeFakeLifecycleHarness()
+    const prompt = harness.connection.prompt.bind(harness.connection)
+    harness.connection.prompt = async (...args) => {
+      const result = await prompt(...args)
+      if (harness.prompts.length === 1) await turn.promise
+      return result
+    }
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [{ type: 'text', text: 'First' }])
+    await vi.waitFor(() => expect(harness.prompts).toEqual(['First']))
+
+    const ready = deferred()
+    const beforeDelivery = vi.fn(() => ready.promise)
+    const onDelivered = vi.fn()
+    expect(
+      await sessions.sendFromKettu(id, 'Round two', undefined, { beforeDelivery, onDelivered }),
+    ).toBe('queued')
+    expect(
+      await sessions.sendFromKettu(id, 'Round three', undefined, {
+        beforeDelivery: async () => {
+          throw new Error('Could not record the files')
+        },
+      }),
+    ).toBe('queued')
+    expect(beforeDelivery).not.toHaveBeenCalled()
+
+    turn.resolve()
+    await vi.waitFor(() => expect(beforeDelivery).toHaveBeenCalledTimes(1))
+    expect(onDelivered).toHaveBeenCalledTimes(1)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(harness.prompts).toEqual(['First'])
+
+    ready.resolve()
+    await vi.waitFor(() => expect(harness.prompts).toEqual(['First', 'Round two']))
+    // One that cannot be made ready is not sent.
+    await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+    expect(harness.prompts).toEqual(['First', 'Round two'])
+    await sessions.shutdown()
+  })
+
+  it('holds a prompt steered into a sleeping turn just the same (#9114)', async () => {
+    const turn = deferred()
+    const harness = makeFakeLifecycleHarness({
+      onPrompt: (_acpId, _text, target) =>
+        target?.apply({
+          patches: [],
+          effects: [{ kind: 'interruptibleWait', id: 'sleep-1', active: true }],
+        }),
+    })
+    const prompt = harness.connection.prompt.bind(harness.connection)
+    harness.connection.prompt = async (...args) => {
+      const result = await prompt(...args)
+      await turn.promise
+      return result
+    }
+    const steer = vi.fn(async () => 'injected' as const)
+    harness.connection.steer = steer
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [{ type: 'text', text: 'First' }])
+    await vi.waitFor(() => expect(harness.prompts).toEqual(['First']))
+
+    const ready = deferred()
+    const beforeDelivery = vi.fn(() => ready.promise)
+    const sending = sessions.sendFromKettu(id, 'Round two', undefined, {
+      wakeInterruptible: true,
+      beforeDelivery,
+    })
+    await vi.waitFor(() => expect(beforeDelivery).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(steer).not.toHaveBeenCalled()
+
+    ready.resolve()
+    expect(await sending).toBe('steered')
+    expect(steer).toHaveBeenCalledTimes(1)
+    turn.resolve()
+    await sessions.shutdown()
+  })
 
   it('serializes rewind against concurrent prompt, queued messages, inter-session reports, and overlapping rewind (#6331)', async () => {
     const repo = path.join(dir, 'repo-rewind-serial')
@@ -48616,6 +49742,163 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
     await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
     void secondUserId
 
+    await sessions.shutdown()
+  })
+
+  it.each(['delete', 'archive'] as const)(
+    'refuses a queued prompt during %s and leaves nothing behind (#9066)',
+    async (action) => {
+      const gate = deferred()
+      let entered = false
+      const hold = async (): Promise<void> => {
+        entered = true
+        await gate.promise
+      }
+      const harness = makeFakeLifecycleHarness(
+        action === 'delete' ? { deleteSessionImpl: hold } : { archiveSessionImpl: hold },
+      )
+      const db = ThreadDb.open(path.join(dir, `threads-9066-${action}.db`), log)
+      try {
+        const { sessions } = manager({}, { agents: harness.agents, threads: makeThreadStore(db) })
+        await sessions.load()
+        const { live } = sessions as unknown as { live: Map<string, unknown> }
+        const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+        await sessions.queue(id, [{ type: 'text', text: 'First' }])
+        await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+
+        const teardown = sessions[action](id)
+        await vi.waitFor(() => expect(entered).toBe(true))
+        await expect(sessions.queue(id, [{ type: 'text', text: 'Late' }])).rejects.toMatchObject({
+          code: 'busy',
+        })
+        gate.resolve()
+        await teardown
+
+        expect(harness.prompts).toEqual(['First'])
+        if (action === 'delete') {
+          expect(sessions.has(id)).toBe(false)
+          expect(live.has(id)).toBe(false)
+        } else {
+          expect((await sessions.snapshot(id)).session.queue).toEqual([])
+        }
+        await sessions.shutdown()
+      } finally {
+        gate.resolve()
+        db.close()
+      }
+    },
+  )
+
+  it.each([
+    { action: 'delete', target: 'self' },
+    { action: 'delete', target: 'child' },
+    { action: 'delete', target: 'grandchild' },
+    { action: 'archive', target: 'self' },
+    { action: 'archive', target: 'child' },
+    { action: 'archive', target: 'grandchild' },
+  ] as const)(
+    'refuses messages to $target during $action, whoever sends them (#9258)',
+    async ({ action, target }) => {
+      const gate = deferred()
+      let entered = false
+      const hold = async (): Promise<void> => {
+        entered = true
+        await gate.promise
+      }
+      const harness = makeFakeLifecycleHarness(
+        action === 'delete' ? { deleteSessionImpl: hold } : { archiveSessionImpl: hold },
+      )
+      const { sessions } = manager({}, { agents: harness.agents })
+      await sessions.load()
+      const parent = await sessions.create({ agentId: 'pi', projectPath: dir })
+      const child = await sessions.create({
+        agentId: 'pi',
+        projectPath: dir,
+        parentId: parent.id,
+      })
+      const grandchild = await sessions.create({ agentId: 'pi', projectPath: dir })
+      // Sub-sessions deeper than one level come from subagents and steps, not from create().
+      const inner = sessions as unknown as {
+        live: Map<string, { record: SessionRecord }>
+        indexRecordLinks: (record: SessionRecord) => void
+      }
+      const { record } = inner.live.get(grandchild.id)!
+      record.parentId = child.id
+      inner.indexRecordLinks(record)
+      const id = { self: parent.id, child: child.id, grandchild: grandchild.id }[target]
+      const teardown = sessions[action](parent.id)
+      try {
+        await vi.waitFor(() => expect(entered).toBe(true))
+        const closing = { code: 'busy', data: { reason: 'closing' } }
+        await expect(sessions.sendFromKettu(id, 'Late step')).rejects.toMatchObject(closing)
+        const late = [{ type: 'text' as const, text: 'Late' }]
+        await expect(sessions.queue(id, late)).rejects.toMatchObject(closing)
+        await expect(sessions.prompt(id, late)).rejects.toMatchObject({ code: 'busy' })
+      } finally {
+        gate.resolve()
+        await teardown
+      }
+      expect(harness.prompts).toEqual([])
+      if (action === 'delete') expect(sessions.has(id)).toBe(false)
+      else expect((await sessions.snapshot(id)).session.queue).toEqual([])
+      await sessions.shutdown()
+    },
+  )
+
+  it('takes messages again after an archive the agent refused (#9258)', async () => {
+    const gate = deferred()
+    let entered = false
+    const harness = makeFakeLifecycleHarness({
+      archiveSessionImpl: async () => {
+        entered = true
+        await gate.promise
+        throw new Error('The agent refused')
+      },
+    })
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const parent = await sessions.create({ agentId: 'pi', projectPath: dir })
+    const child = await sessions.create({ agentId: 'pi', projectPath: dir, parentId: parent.id })
+    const archiving = sessions.archive(parent.id)
+    const refused = expect(archiving).rejects.toThrow()
+    await vi.waitFor(() => expect(entered).toBe(true))
+    await expect(sessions.sendFromKettu(child.id, 'Late')).rejects.toMatchObject({ code: 'busy' })
+    gate.resolve()
+    await refused
+
+    expect(await sessions.sendFromKettu(parent.id, 'To the parent')).toBe('sent')
+    await sessions.queue(child.id, [{ type: 'text', text: 'To the child' }])
+    await vi.waitFor(() =>
+      expect(harness.prompts.toSorted()).toEqual(['To the child', 'To the parent']),
+    )
+    await sessions.shutdown()
+  })
+
+  it('still takes messages for a sub-session the archive leaves in the list (#9258)', async () => {
+    const gate = deferred()
+    let entered = false
+    const harness = makeFakeLifecycleHarness({
+      archiveSessionImpl: async () => {
+        entered = true
+        await gate.promise
+      },
+    })
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const parent = await sessions.create({ agentId: 'pi', projectPath: dir })
+    const child = await sessions.create({ agentId: 'pi', projectPath: dir, parentId: parent.id })
+    const archiving = sessions.archive(parent.id, false)
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true))
+      await expect(sessions.sendFromKettu(parent.id, 'Late')).rejects.toMatchObject({
+        code: 'busy',
+      })
+      expect(await sessions.sendFromKettu(child.id, 'Go on')).toBe('sent')
+      await vi.waitFor(() => expect(harness.prompts).toEqual(['Go on']))
+    } finally {
+      gate.resolve()
+      await archiving
+    }
     await sessions.shutdown()
   })
 
@@ -52690,6 +53973,108 @@ describe('model wait and Antigravity stream retry visibility (#6811)', () => {
     } finally {
       connection.close()
       await rm(agyHome, RM_TEMP_OPTIONS).catch(() => {})
+    }
+  })
+})
+
+describe('quiet turn after output (#9089)', () => {
+  it('tells a reply that went quiet from a response that has yet to start', async () => {
+    let releasePrompt!: () => void
+    let client!: { notify(method: string, params: unknown): Promise<void> }
+    const app = agent({ name: 'Quiet Agent' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Quiet Agent', version: '1.0.0' },
+        agentCapabilities: {},
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 'quiet-1' }))
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        client = ctx.client as unknown as typeof client
+        return new Promise((resolve) => {
+          releasePrompt = () => resolve({ stopReason: 'end_turn' })
+        })
+      })
+      .onNotification(methods.agent.session.cancel, () => {})
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Quiet Agent',
+    })
+    try {
+      const init = await connection.initialize('1.0.0')
+      const runtime = { agentId: 'antigravity', init, connection }
+      const { sessions } = manager(
+        {},
+        {
+          timings: { modelWaitMs: 60 },
+          agents: {
+            name: () => 'Quiet Agent',
+            signedIn: () => {},
+            authRequired: () => {},
+            offersFullAccess: () => false,
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+          },
+        },
+      )
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: dir,
+        prompt: [{ type: 'text', text: 'Write the files' }],
+      })
+      const send = (update: Record<string, unknown>): Promise<void> =>
+        client.notify(methods.client.session.update, { sessionId: 'quiet-1', update })
+      const wait = () => sessions.summary(id).modelWait
+
+      await vi.waitFor(() => expect(wait()).toBeTruthy())
+      expect(wait()?.responded).toBeUndefined()
+
+      const before = Date.now()
+      await send({
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'Five files to write.' },
+      })
+      await vi.waitFor(() => expect(wait()?.responded).toBe(true))
+      const since = wait()!.since
+      expect(since).toBeGreaterThanOrEqual(before)
+      expect(sessions.summary(id).phase).toBe('waiting_model')
+
+      // Opening the session again reads the same start, with the host's clock beside it.
+      const snapshot = await sessions.open(id)
+      expect(snapshot.session.modelWait).toEqual({ since, responded: true })
+      expect(snapshot.hostNow).toBeGreaterThanOrEqual(since)
+
+      await send({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'write-1',
+        title: 'Write a.ts',
+        kind: 'edit',
+        status: 'completed',
+      })
+      await vi.waitFor(() => expect(wait()?.since).toBeGreaterThan(since))
+      expect(wait()?.responded).toBeUndefined()
+
+      // A retry keeps its own wording even after a reply began.
+      await send({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Now the tests.' },
+      })
+      await vi.waitFor(() => expect(wait()?.responded).toBe(true))
+      await send({ sessionUpdate: 'retry', attempt: 1, error: 'upstream timeout' })
+      await vi.waitFor(() => expect(wait()?.attempt).toBe(1))
+      expect(wait()?.responded).toBeUndefined()
+
+      releasePrompt()
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      sessions.shutdown()
+    } finally {
+      connection.close()
     }
   })
 })

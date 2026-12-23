@@ -14,7 +14,10 @@
     "working": "Working",
     "waiting": "Waiting on {{work}}",
     "waitingBackground": "Waiting on background tasks",
+    "subSessionsRunning_one": "{{count}} sub-session running",
+    "subSessionsRunning_other": "{{count}} sub-sessions running",
     "waitingModel": "Waiting for model response",
+    "preparingNext": "Preparing the next step",
     "retryingModel": "Waiting for model · retry {{attempt}}",
     "interrupted": "Interrupted",
     "finished": "Finished"

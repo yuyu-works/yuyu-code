@@ -2,6 +2,7 @@
 // so it always needs confirmation, even when other changes apply directly.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import type { GateAction, GateDecision } from '../permission-gates'
 import type { AgentOptions, AgentStatus, RoutineList } from '@shared/agent-host'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import type { BotGrantLevel } from '@shared/bots'
@@ -394,8 +395,11 @@ export interface RoutineToolsDeps {
    * (interactive / owner-direct session when Strict permissions is off). Never applies to delete.
    */
   directApply?(sessionId: string): boolean
-  /** Whether Full access lets this caller create, update or run a Routine directly. */
-  fullAccess?(sessionId: string): boolean
+  /**
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies create, update and run
+   * directly; `default` keeps `directApply`. Deleting asks whatever it says.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
   /** Records an inline receipt entry for a Routine action applied directly without a card. */
   recordApplied?(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null
   now?(): number
@@ -708,9 +712,10 @@ export class RoutineTools {
               ? await this.planDelete(input)
               : await this.planRun(input)
       if ('result' in plan) return plan.result
+      const gate = this.deps.gate?.(caller.sessionId, 'routine.change') ?? 'default'
       if (
         plan.ask.action !== 'delete' &&
-        (this.deps.fullAccess?.(caller.sessionId) || this.deps.directApply?.(caller.sessionId))
+        (gate === 'allow' || (gate === 'default' && this.deps.directApply?.(caller.sessionId)))
       ) {
         return await this.applyDirectly(caller.sessionId, plan)
       }

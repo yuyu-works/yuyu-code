@@ -4,22 +4,28 @@ import type { HostParams } from './agent-host'
 const SHOWN_SESSIONS = 9
 export const SESSION_ID_CHARS = 256
 
+const isSessionId = (id: unknown): id is string =>
+  typeof id === 'string' && id.length > 0 && id.length <= SESSION_ID_CHARS
+
 /** Also validate before a background device's list is replaced with an empty one. */
 export function parseShownSessions(params: unknown): HostParams<'sessions.show'> | string {
   if (!params || typeof params !== 'object' || Array.isArray(params))
     return 'params must be an object'
-  const { sessionIds, focused } = params as Record<string, unknown>
+  const { sessionIds, focused, opened } = params as Record<string, unknown>
   if (!Array.isArray(sessionIds)) return 'sessionIds must be a list'
   if (sessionIds.length > SHOWN_SESSIONS) return `sessionIds holds more than ${SHOWN_SESSIONS}`
   if (focused !== undefined && typeof focused !== 'boolean') return 'focused must be a boolean'
-  const ids: string[] = []
-  for (const id of sessionIds) {
-    if (typeof id !== 'string' || !id.length || id.length > SESSION_ID_CHARS) {
-      return `sessionId must be a string of 1 to ${SESSION_ID_CHARS} characters`
-    }
-    ids.push(id)
+  if (opened !== undefined && !(Array.isArray(opened) && opened.length <= SHOWN_SESSIONS)) {
+    return `opened must be a list of at most ${SHOWN_SESSIONS}`
   }
-  return { sessionIds: ids, ...(focused !== undefined ? { focused } : {}) }
+  if (!sessionIds.every(isSessionId) || opened?.every(isSessionId) === false) {
+    return `sessionId must be a string of 1 to ${SESSION_ID_CHARS} characters`
+  }
+  return {
+    sessionIds: [...sessionIds],
+    ...(focused !== undefined ? { focused } : {}),
+    ...(opened !== undefined ? { opened: [...opened] } : {}),
+  }
 }
 
 /**
@@ -36,6 +42,8 @@ export interface FrontSessionsSyncInput {
   sessionIds: string[]
   key: string
   unreadSessionIds?: readonly string[]
+  /** Those the user opened just now, which the host has to hear of even when it shows them. */
+  openedSessionIds?: readonly string[]
   force?: boolean
   send: (sessionIds: string[]) => Promise<unknown>
   onClearUnread?: (sessionIds: readonly string[]) => void
@@ -52,6 +60,7 @@ export class FrontSessionsTracker {
     const shouldSend =
       input.force === true ||
       hasUnread ||
+      (input.openedSessionIds?.length ?? 0) > 0 ||
       (input.key !== this.acknowledgedKey && input.key !== this.inFlightKey)
     if (!shouldSend) return false
 
@@ -82,6 +91,47 @@ export class FrontSessionsTracker {
     this.acknowledgedKey = null
     this.inFlightKey = null
     this.seq++
+  }
+}
+
+export interface OpenedSessionsInput {
+  /** The sessions in view. */
+  shown: readonly string[]
+  /** Those of every pane, the ones folded for lack of room included. */
+  held: readonly string[]
+  /** The session of the pane in focus. */
+  focused: string | null
+  /** The app changed the view itself, such as when it restores the last one. */
+  automatic?: boolean
+}
+
+/**
+ * Tells a session the user opened from one that only came into view: a restored layout, or a pane
+ * that unfolds as the window grows. A window that hides must not report, so that its return opens
+ * nothing.
+ */
+export class OpenedSessionsTracker {
+  private shown = new Set<string>()
+  private held = new Set<string>()
+  /** Opened in a pane that is not in view yet. */
+  private readonly pending = new Set<string>()
+
+  note({ shown, held, focused, automatic = false }: OpenedSessionsInput): string[] {
+    const all = new Set([...held, ...shown])
+    for (const id of this.pending) if (!all.has(id)) this.pending.delete(id)
+    if (automatic) {
+      this.shown = all
+      this.held = all
+      return []
+    }
+    for (const id of all) if (!this.held.has(id)) this.pending.add(id)
+    const opened = shown.filter(
+      (id) => this.pending.has(id) || (id === focused && !this.shown.has(id)),
+    )
+    for (const id of opened) this.pending.delete(id)
+    this.shown = new Set(shown)
+    this.held = all
+    return opened
   }
 }
 

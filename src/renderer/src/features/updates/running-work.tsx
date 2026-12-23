@@ -53,7 +53,7 @@ export function RunningWorkList({
           )}
           {s.turnStartedAt !== null ? (
             <span className="flex shrink-0 items-center gap-1.5 text-small text-tertiary tabular">
-              <RingSpinner aria-hidden />
+              <RingSpinner data-running-mark aria-hidden />
               {runningFor(now - s.turnStartedAt)}
             </span>
           ) : (

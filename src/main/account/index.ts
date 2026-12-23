@@ -268,7 +268,8 @@ export class Account {
   /** Changes whenever the stored sign-in is replaced or forgotten, so late answers are dropped. */
   private generation = 0
   private daemonInvalidations = 0
-  private signingOut = false
+  /** Sign-ins ended here; a request sent before the last one gets no token of a later sign-in. */
+  private endedSignIns = 0
   private stopped = false
   /** Last client metadata confirmed by PATCH for the active sign-in generation. */
   private syncedClientMetadata: ClientMetadataTarget | null = null
@@ -369,7 +370,7 @@ export class Account {
   }
 
   marketAccount(): MarketAccount | null {
-    if (!this.stored || this.signingIn || this.signingOut || !this.options.cloud()) return null
+    if (!this.stored || this.signingIn || !this.options.cloud()) return null
     const { name, email } = this.stored.profile
     return { name, email, publishing: this.marketPublishing }
   }
@@ -390,13 +391,15 @@ export class Account {
     refused: (error: unknown) => boolean,
   ): Promise<T> {
     if (!this.stored || !this.options.cloud()) throw new NotSignedIn()
-    const token = await this.serviceToken(null)
+    const generation = this.generation
+    const ended = this.endedSignIns
+    const token = await this.serviceToken(null, generation, ended)
     try {
       return await call(token)
     } catch (error) {
       if (!refused(error)) throw error
     }
-    const fresh = await this.serviceToken(token)
+    const fresh = await this.serviceToken(token, generation, ended)
     try {
       return await call(fresh)
     } catch (error) {
@@ -407,12 +410,20 @@ export class Account {
   }
 
   /** An access token for `withAccessToken`, signing out here when the service ended the sign-in. */
-  private async serviceToken(refused: string | null): Promise<string> {
+  private async serviceToken(
+    refused: string | null,
+    generation: number,
+    ended: number,
+  ): Promise<string> {
+    if (ended !== this.endedSignIns) throw new NotSignedIn()
     try {
-      return await this.accessToken(refused)
+      const token = await this.accessToken(refused)
+      if (ended !== this.endedSignIns) throw new NotSignedIn()
+      return token
     } catch (error) {
+      if (ended !== this.endedSignIns) throw new NotSignedIn()
       if (isTransientRefreshError(error)) throw error
-      await this.failed(error)
+      await this.failed(error, generation)
       throw this.stored ? error : new NotSignedIn()
     }
   }
@@ -475,8 +486,7 @@ export class Account {
    * when it shows. A sign-in the service ended signs out here and says why.
    */
   async check(): Promise<AccountStatus> {
-    if (!this.stored || this.signingIn || this.signingOut || !this.options.cloud())
-      return this.status()
+    if (!this.stored || this.signingIn || !this.options.cloud()) return this.status()
     const generation = this.generation
     const check = ++this.checkSequence
     let forceAvatar = false
@@ -494,7 +504,7 @@ export class Account {
       if (generation !== this.generation || check !== this.checkSequence) return this.status()
       this.lastCheckFailed = true
       this.clearMarketPublishing()
-      await this.failed(error)
+      await this.failed(error, generation)
     }
     this.loadAvatar(forceAvatar)
     return this.status()
@@ -652,50 +662,30 @@ export class Account {
   }
 
   /**
-   * Signs out at the service, then forgets the sign-in here, even when the service is away; with
-   * Kettu's services off, here alone. A service that failed or could not be reached is asked once
-   * more, only after the sign-in is gone here, so quitting meanwhile cannot leave it behind.
+   * Forgets the sign-in here at once, then ends it at the service, even when that is away or slow;
+   * with Kettu's services off, here alone. Whatever a request of the sign-in still brings back,
+   * such as a refusal because of the revocation, finds it gone and changes nothing. A service that
+   * failed or could not be reached is asked once more.
    */
   async signOut(): Promise<AccountStatus> {
     if (this.signingIn || this.startingSignIn) {
       this.cancelSignIn()
       return this.status()
     }
-    this.signingOut = true
-    this.clearMarketPublishing()
-    this.daemonInvalidations++
-    this.options.daemonLoginChanged?.()
-    let unrevoked: string | null
-    try {
-      unrevoked = await this.finishSignOut()
-    } finally {
-      this.signingOut = false
-      this.options.daemonLoginChanged?.()
-    }
-    if (unrevoked) await this.revokeAgain(unrevoked)
-    return this.status()
-  }
-
-  /** Resolves with the refresh token when the service should be asked once more to revoke it. */
-  private async finishSignOut(): Promise<string | null> {
-    // Stop any scheduled retry backoff immediately, then wait for an in-flight HTTP refresh or
-    // reload so the token revoked is the newest.
-    this.refreshBackoffAbort?.abort()
-    this.clearPendingPersistTimer()
-    await this.reloadPending?.catch(() => undefined)
-    await this.refreshing?.catch(() => undefined)
-    await this.flushingPendingPersist?.catch(() => undefined)
+    // Signed out so far, but a reload may be about to bring in a sign-in.
+    if (!this.stored) await this.reloadPending?.catch(() => undefined)
     const stored = this.stored
-    if (!stored) return null
-    const generation = this.generation
+    if (!stored) return this.status()
+    const unsaved =
+      this.pendingPersist?.generation === this.generation ? this.pendingPersist.refreshToken : null
+    const refreshing = this.refreshing
+    const forgotten = this.forget(null)
+    this.options.daemonLoginChanged?.()
     let unrevoked: string | null = null
     if (this.options.cloud()) {
       let refreshToken: string | null = null
       try {
-        refreshToken =
-          this.pendingPersist && this.pendingPersist.generation === generation
-            ? this.pendingPersist.refreshToken
-            : await openToken(stored, this.options.cipher)
+        refreshToken = unsaved ?? (await openToken(stored, this.options.cipher))
         await this.options.api.revoke(this.client, refreshToken)
       } catch (error) {
         const unavailable =
@@ -705,8 +695,12 @@ export class Account {
         this.warnNotRevoked(error, unavailable ? '; asking once more' : '')
       }
     }
-    if (this.stored === stored && this.generation === generation) await this.forget(null)
-    return unrevoked
+    // A refresh still out revokes the token it brings back, which needs the services on: callers
+    // that turn them off next wait for this.
+    await refreshing?.catch(() => undefined)
+    await forgotten
+    if (unrevoked) await this.revokeAgain(unrevoked)
+    return this.status()
   }
 
   private async revokeAgain(refreshToken: string): Promise<void> {
@@ -739,12 +733,13 @@ export class Account {
     refused?: string | null,
   ): Promise<{ token: string; expiresAt: number } | null> {
     if (!this.stored || this.signingIn || !this.options.cloud()) return null
+    const generation = this.generation
     try {
       const token = await this.accessToken(refused ?? null)
       const access = this.access
       return access?.token === token ? { token, expiresAt: access.expiresAt } : null
     } catch (error) {
-      await this.failed(error)
+      await this.failed(error, generation)
       return null
     }
   }
@@ -850,7 +845,6 @@ export class Account {
       this.stored &&
       !this.stopped &&
       !this.signingIn &&
-      !this.signingOut &&
       this.options.cloud()
       ? this.generation + this.daemonInvalidations
       : null
@@ -866,6 +860,8 @@ export class Account {
     const login = this.daemonLogin
     const accountId = this.stored?.profile.id
     if (login === null || !accountId) return { ok: false, reason: 'signed_out' }
+    const generation = this.generation
+    const ended = this.endedSignIns
     const signedIn = () =>
       login === this.daemonLogin &&
       this.stored?.profile.id === accountId &&
@@ -882,7 +878,7 @@ export class Account {
       options,
       now: this.now,
       signedIn,
-      token: (refused) => this.serviceToken(refused),
+      token: (refused) => this.serviceToken(refused, generation, ended),
       ready: async () => {
         const disk = await peekAccount(file)
         return (
@@ -909,9 +905,13 @@ export class Account {
         await (this.refreshing ?? this.flushingPendingPersist)?.catch(() => undefined)
       }
       const apply = (async () => {
+        // A sign-out may still be removing the file, or happen while it is read.
+        await this.persisting
+        const generation = this.generation
         const stored = await readAccount(this.options.file, (message) =>
           this.options.log.warn(message),
         ).catch(() => null)
+        if (generation !== this.generation) return
         const same =
           stored?.profile.id === this.stored?.profile.id &&
           stored?.profile.avatarUrl === this.stored?.profile.avatarUrl &&
@@ -1291,8 +1291,11 @@ export class Account {
       if (error instanceof SignedOut || generation !== this.generation) {
         return { ok: false, reason: 'signed_out' }
       }
-      if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) await this.failed(error)
-      else this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
+      if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) {
+        await this.failed(error, generation)
+      } else {
+        this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
+      }
       return submitFailure(error)
     }
   }
@@ -1355,45 +1358,47 @@ export class Account {
     if (this.stopped) return Promise.reject(new AccountStopped())
     this.refreshPhase = 'starting'
     const run = (async () => {
-      try {
-        if (this.reloading) {
-          await this.reloading.catch(() => undefined)
-          if (!this.options.cloud()) throw new SignedOut()
-          const reloadedAccess = this.access
-          if (
-            reloadedAccess &&
-            reloadedAccess.token !== refused &&
-            reloadedAccess.expiresAt > this.now()
-          ) {
-            if (this.hasPendingPersist()) {
-              this.refreshPhase = 'persisting'
-              await this.flushPendingPersist({ retries: false })
-              if (
-                !this.options.cloud() ||
-                !this.stored ||
-                this.access?.token !== reloadedAccess.token
-              ) {
-                throw new SignedOut()
-              }
+      if (this.reloading) {
+        await this.reloading.catch(() => undefined)
+        if (!this.options.cloud()) throw new SignedOut()
+        const reloadedAccess = this.access
+        if (
+          reloadedAccess &&
+          reloadedAccess.token !== refused &&
+          reloadedAccess.expiresAt > this.now()
+        ) {
+          if (this.hasPendingPersist()) {
+            this.refreshPhase = 'persisting'
+            await this.flushPendingPersist({ retries: false })
+            if (
+              !this.options.cloud() ||
+              !this.stored ||
+              this.access?.token !== reloadedAccess.token
+            ) {
+              throw new SignedOut()
             }
-            return reloadedAccess.token
           }
-          if (this.refreshCooldownUntil > this.now()) {
-            throw (
-              this.lastTransientError ??
-              new AccountNetworkError('Could not reach the account service; retrying shortly')
-            )
-          }
+          return reloadedAccess.token
         }
-        return await this.refresh(refused)
-      } finally {
-        this.refreshing = null
-        this.refreshPhase = 'idle'
-        this.refreshAttemptStartedAt = null
+        if (this.refreshCooldownUntil > this.now()) {
+          throw (
+            this.lastTransientError ??
+            new AccountNetworkError('Could not reach the account service; retrying shortly')
+          )
+        }
       }
-    })()
+      return await this.refresh(refused)
+    })().finally(() => {
+      if (this.refreshing === run) this.resetRefreshing()
+    })
     this.refreshing = run
     return run
+  }
+
+  private resetRefreshing(): void {
+    this.refreshing = null
+    this.refreshPhase = 'idle'
+    this.refreshAttemptStartedAt = null
   }
 
   /**
@@ -1495,8 +1500,10 @@ export class Account {
               rotated = true
               return { kind: 'rotated' as const, tokens, seal }
             } finally {
-              this.refreshAttemptStartedAt = null
-              this.refreshPhase = rotated ? 'persisting' : 'starting'
+              if (generation === this.generation) {
+                this.refreshAttemptStartedAt = null
+                this.refreshPhase = rotated ? 'persisting' : 'starting'
+              }
             }
           },
           {
@@ -1507,7 +1514,9 @@ export class Account {
           },
         )
       } catch (error) {
-        if (isTransientRefreshError(error) && generation === this.generation && this.stored) {
+        // An account signed in meanwhile may have joined this refresh; its error is not theirs.
+        if (generation !== this.generation) throw new SignedOut()
+        if (isTransientRefreshError(error) && this.stored) {
           this.recordTransientRefreshFailure(error)
         }
         throw error
@@ -1587,7 +1596,7 @@ export class Account {
         this.clearPendingPersist()
         return { kind: 'ok' as const }
       })
-      if (committed.kind === 'stale') {
+      if (committed.kind === 'stale' || generation !== this.generation) {
         if (this.options.cloud()) {
           void this.options.api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
         }
@@ -1806,7 +1815,9 @@ export class Account {
     }
   }
 
-  private async failed(error: unknown): Promise<void> {
+  /** Acts on the error of a request sent in sign-in `generation`; a sign-in since is left alone. */
+  private async failed(error: unknown, generation: number): Promise<void> {
+    if (generation !== this.generation) return
     if (error instanceof SignedOut || error instanceof AccountStopped) return
     if (error instanceof TokenUnreadable) {
       // Keep the stored sign-in intact: OS keychain / DPAPI decryption can fail transiently after
@@ -1863,7 +1874,10 @@ export class Account {
     this.resetClientNameSync()
     if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
     this.generation++
+    this.endedSignIns++
     this.stored = null
+    // The next sign-in must not join a refresh of this one.
+    this.resetRefreshing()
     this.lastPersistedToken = null
     this.access = null
     this.clearAvatar()
@@ -2013,7 +2027,8 @@ export class Account {
           error instanceof SignedOut ||
           error instanceof AccountStopped
         ) {
-          return
+          // Another sign-in may have asked for its own sync meanwhile.
+          continue
         }
         if (
           error instanceof AccountServiceError &&

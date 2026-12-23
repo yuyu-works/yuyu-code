@@ -773,7 +773,7 @@ export class SessionMapper {
       return
     }
     if (text === '') return
-    const id = messageEntryId(ctx, 'agent', key)!
+    const id = messageEntryId(ctx, 'agent', key) ?? ctx.nextId()
     addEntry(ctx, out, {
       kind: 'agent',
       id,
@@ -828,7 +828,7 @@ export class SessionMapper {
       return
     }
     if (text.trim() === '') return
-    const id = messageEntryId(ctx, 'thought', key, { preferSuffix: true })!
+    const id = messageEntryId(ctx, 'thought', key, { preferSuffix: true }) ?? ctx.nextId()
     const live = streaming && !ctx.replaying
     addEntry(ctx, out, { kind: 'thought', id, markdown: text, streaming: live })
     if (live) ctx.scope.thoughts.set(id, ctx.now)
@@ -1067,7 +1067,7 @@ export class SessionMapper {
     text: string,
     files: readonly MessageFile[],
   ): void {
-    const id = messageEntryId(ctx, 'user', messageId, { preferSuffix: true })!
+    const id = messageEntryId(ctx, 'user', messageId, { preferSuffix: true }) ?? ctx.nextId()
     if (ctx.thread.byId[id]) return
     let content: UserContent[] = []
     const said = withoutAhead(text)

@@ -75,6 +75,8 @@
     "chooseMcpbFile": "选择本地 MCP 包（.mcpb）",
     "chooseExtensionFile": "选择扩展文件（.zip / .json / .yaml / .mcpb）",
     "choosePublishZip": "选择压缩包（.zip）",
+    "chooseMigrationFolder": "选择外部工具目录",
+    "chooseMigrationPackage": "选择标准迁移目录或 Bot 导出包（.zip）",
     "chooseEditor": "选择编辑器",
     "chooseSshKey": "选择 SSH 密钥文件",
     "chooseInboxDir": "选择文件收件箱接收目录",
@@ -122,6 +124,7 @@
     "quit": "退出"
   },
   "notifications": {
+    "stillRunning_other": "后台仍有 {{count}} 个任务运行 · {{body}}",
     "testTitle": "Kettu",
     "testBody": "通知已开启。智能体需要你时，会这样提醒你。",
     "onHost": "{{host}} · {{title}}",
@@ -246,6 +249,7 @@
     "noPreviews": "这台电脑不生成预览图",
     "noRender": "这台电脑不渲染页面",
     "noPrint": "这台电脑不支持打印",
+    "pdfTooLarge": "这个 PDF 太大，没法发送到这台设备",
     "noReports": "这台电脑不生成问题报告",
     "noSubmit": "这台电脑不提交问题报告",
     "noReverseHost": "这台电脑没能把另一台加为主机",
@@ -281,7 +285,8 @@
     "hostExportFailed": "导出失败",
     "hostSentNoFiles": "那台电脑没有发来文件",
     "printNotReady": "打印还没准备好",
-    "printClosed": "打印窗口已关闭"
+    "printClosed": "打印窗口已关闭",
+    "printTimedOut": "页面打印超时"
   },
   "media": {
     "goneHere": "这个文件在这里已经用不了了",
@@ -305,6 +310,7 @@
     "openFailed": "没能用 {{editor}} 打开：{{reason}}"
   },
   "shell": {
+    "gone": "“{{name}}”已不在原处，可能已被移动或删除。",
     "notFound": "无法打开“{{name}}”：文件已不存在",
     "notFile": "无法打开“{{name}}”：只能用默认应用打开普通文件",
     "executable": "无法打开“{{name}}”：不能直接打开可执行文件或脚本",
@@ -332,6 +338,7 @@
     "nothingToDownload": "没有可下载的更新",
     "nothingReady": "没有可以安装的更新",
     "readOnlyVolume": "应用在只读磁盘上的“应用程序”文件夹里",
+    "moveByHand": "Kettu 在另一块磁盘的“应用程序”文件夹里。请先退出，在访达中把它移到这台 Mac 启动磁盘的“应用程序”文件夹，再更新。",
     "stalled": "下载已经 {{seconds}} 秒没有进展",
     "corruptPackage": "更新包校验没通过，没有安装。请稍后再试，或去官网下载。",
     "noDiskImage": "这个更新没有适用于这台 Mac 的安装程序",

@@ -113,6 +113,7 @@ import {
   addTokenTotals,
   findMessageEntryId,
   findToolEntryId,
+  hasToolContent,
   isEntryOccupied,
   isStopReason,
   mergeConfig,
@@ -272,6 +273,7 @@ import {
   agySkillCommandNames,
   readAgyContextSnapshot,
   readAgyMaxGenIdx,
+  readAgyMcpConfig,
   scanAgySkillsOnDisk,
 } from './agy-context'
 import {
@@ -312,7 +314,6 @@ import {
 } from './agy-store'
 import { AgySwarm, stripAgySwarmDeadHint } from './agy-swarm'
 import { inferSwarmWorkerRole } from '@shared/swarm'
-import { mcpCallOf } from '@shared/mcp-call'
 import {
   AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT,
   AgyNotFoundRetryState,
@@ -327,16 +328,22 @@ import {
 import { addModels, PromptChain, steersAgy, type ChainAnswer } from './agy-steering'
 import {
   agyAutoAllowed,
-  agyMcpOrigin,
   agyPlanUpdate,
   fromAgy,
   inWholeFile,
+  mcpServerNames,
   onAgyOwnFiles,
+  permissionMcpTool,
+  resolveAgyMcpIdentity,
+  titledMcpTool,
   unwrapAgyMcpTool,
+  type AgyMcpIdentity,
   type AgyAutoAllow,
 } from './agy-tools'
 import { fromCodeMode } from './code-mode'
 import {
+  CODEBUDDY_CLIENT_META,
+  codebuddyCallSpeed,
   codebuddyModelSelection,
   fromCodebuddy,
   isCodebuddyModelDependentOption,
@@ -352,6 +359,7 @@ import {
 } from './cursor-config'
 import { runWithCursorWorkspaceTrust } from './cursor-trust'
 import { resolveCrowMcpSessionError, type AcpStderrTracker } from './crow-mcp'
+import { nameDevinModels } from './devin-models'
 import {
   SESSION_MODELS_META,
   mergeHermesModelConfig,
@@ -380,6 +388,7 @@ import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
 import { applyOpenedProviderModel } from './provider-model'
 import { formatRpcErrorMessage } from './rpc-error'
+import { devecoSignedOut } from './deveco'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
 
 /** A message-level stream to an agent, from a process's stdio or an in-process agent. */
@@ -619,6 +628,11 @@ const CURSOR_CLIENT_CAPABILITIES = {
   },
 }
 
+const CODEBUDDY_CLIENT_CAPABILITIES = {
+  ...CLIENT_CAPABILITIES,
+  _meta: { ...CLIENT_CAPABILITIES._meta, ...CODEBUDDY_CLIENT_META },
+}
+
 /** Client capabilities advertised during an ACP v1 `initialize` handshake for `agentId`. */
 export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
   const harness = agentId ? harnessOf(agentId) : undefined
@@ -627,6 +641,7 @@ export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown>
   if (harness === 'droid') return { ...CLIENT_CAPABILITIES, elicitation: DROID_ELICITATION }
   if (harness === 'goose') return GOOSE_CLIENT_CAPABILITIES
   if (harness === 'cursor') return CURSOR_CLIENT_CAPABILITIES
+  if (harness === 'codebuddy') return CODEBUDDY_CLIENT_CAPABILITIES
   return CLIENT_CAPABILITIES
 }
 
@@ -1085,6 +1100,8 @@ export class AcpConnection implements AgentConnection {
   private droidElicitationSeq = 0
   /** Cursor 被规范化为布尔开关的字符串下拉选项编码表，供 `setConfigOption` 还原线上字符串值。 */
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
+  /** The effort options of Devin's models, by model id, as its sessions showed them. */
+  private readonly devinEfforts = new Map<string, ConfigOption>()
   /** Sessions whose model selector came from legacy ACP `models` (`SessionModelState`) or Hermes config fallback. */
   private readonly legacyModelSessions = new Set<string>()
   /** Latest known config snapshot for Hermes and legacy-model sessions, used after `session/set_model`. */
@@ -1128,6 +1145,10 @@ export class AcpConnection implements AgentConnection {
   private readonly healingSubagents = new Set<string>()
   /** Backoff timestamps avoiding tight retry loops when self-heal cannot re-attach a child. */
   private readonly healRetryAfter = new Map<string, number>()
+  /** The names of the MCP servers each agy session was opened with. */
+  private readonly agyMcpServers = new Map<string, readonly string[]>()
+  /** Servers seen in agy's own configuration, kept once seen since a running agy keeps them. */
+  private readonly agyConfigServers = new Set<string>()
   /** Where each agy session was opened and with which servers, which its sub-agents load with. */
   private readonly agyOpened = new Map<string, { cwd: string; options: SessionOptions }>()
   /** Working directory recorded before session/load or session/resume so mid-resume commands tag immediately. */
@@ -1286,8 +1307,11 @@ export class AcpConnection implements AgentConnection {
         let agyDecision: ReturnType<typeof evaluateAgyPermission> | null = null
         let agyGrants: AgySessionGrants | undefined
         let pluginChecked = false
+        let agyMcp: AgyMcpIdentity | null | undefined
 
         if (this.agy) {
+          await this.readAgyConfigServers()
+          agyMcp = resolveAgyMcpIdentity(asked, this.agyKnownMcpServers(ctx.params.sessionId))
           const rootId = this.agyRootOf(ctx.params.sessionId)
           const isRequestedFullAccess = (current: AgyAccess | undefined): boolean =>
             current?.switching === FULL_ACCESS ||
@@ -1320,6 +1344,7 @@ export class AcpConnection implements AgentConnection {
                 autoMode,
                 allowed: this.autoAllowed.get(ctx.params.sessionId),
                 sessionGrants: agyGrants,
+                mcp: agyMcp,
                 userAskRules,
                 platform: evalPlatform,
                 shell: evalShell,
@@ -1338,6 +1363,7 @@ export class AcpConnection implements AgentConnection {
               cwd,
               autoMode: false,
               allowed: this.autoAllowed.get(ctx.params.sessionId),
+              mcp: agyMcp,
               platform: evalPlatform,
               shell: evalShell,
               agentHome: this.hooks.home,
@@ -1554,51 +1580,9 @@ export class AcpConnection implements AgentConnection {
           if (insertAt >= 0) options.splice(insertAt + 1, 0, sessionOption)
           else options.unshift(sessionOption)
         }
-        const resolvedMcpTool = (():
-          { server: string; tool: string; rawInput?: unknown } | undefined => {
-          const origin = agyMcpOrigin(asked)
-          if (origin) {
-            return {
-              server: origin.server,
-              tool: origin.tool,
-              ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
-            }
-          }
-          const rawName = (asked as { name?: unknown }).name
-          const name = typeof rawName === 'string' ? rawName.trim() : ''
-          const claudeCall =
-            mcpCallOf(name) ??
-            (typeof toolCall.title === 'string' ? mcpCallOf(toolCall.title) : null)
-          if (claudeCall && claudeCall.direct) {
-            return {
-              server: claudeCall.server,
-              tool: claudeCall.tool,
-              ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
-            }
-          }
-          if (this.agy && name.startsWith('mcp_')) {
-            const rest = name.slice(4)
-            const knownServers = [...(knownMcpServers ?? [])].sort((a, b) => b.length - a.length)
-            for (const server of knownServers) {
-              if (rest.startsWith(`${server}_`) && rest.length > server.length + 1) {
-                return {
-                  server,
-                  tool: rest.slice(server.length + 1),
-                  ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
-                }
-              }
-            }
-            const split = rest.indexOf('_')
-            if (split > 0 && split < rest.length - 1) {
-              return {
-                server: rest.slice(0, split),
-                tool: rest.slice(split + 1),
-                ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
-              }
-            }
-          }
-          return undefined
-        })()
+        const mcpTool = this.agy
+          ? permissionMcpTool(asked, agyMcp ?? null)
+          : titledMcpTool(asked, toolCall.title)
         this.agyWait?.onCardStart(ctx.params.sessionId)
         this.ompWait?.onCardStart(ctx.params.sessionId)
         let answer: PermissionAnswer
@@ -1614,7 +1598,7 @@ export class AcpConnection implements AgentConnection {
             toolEntryId: entryId,
             output,
             options,
-            ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
+            ...(mcpTool !== undefined ? { mcpTool } : {}),
             ...(riskDecision
               ? {
                   risk: riskDecision.risk,
@@ -2172,24 +2156,28 @@ export class AcpConnection implements AgentConnection {
 
   private allowWithoutAsking(sessionId: string, options: SessionOptions): void {
     if (this.agy) this.autoAllowed.set(sessionId, agyAutoAllowed(options.mcpServers))
+    this.rememberAgyMcpServers(sessionId, options)
   }
 
-  /** Known MCP server names configured on an agy session (HTTP and stdio), for accurate flat-name splitting. */
+  private rememberAgyMcpServers(sessionId: string, options: SessionOptions): void {
+    if (this.agy) this.agyMcpServers.set(sessionId, mcpServerNames(options))
+  }
+
+  /** Adds the servers agy's own configuration declares, which it runs beside Kettu's. */
+  private async readAgyConfigServers(): Promise<void> {
+    const servers = await readAgyMcpConfig(this.hooks.home ?? os.homedir())
+    for (const server of servers) this.agyConfigServers.add(server.name)
+  }
+
+  /** The names of every MCP server configured for an agy session. */
   private agyKnownMcpServers(sessionId: string): string[] {
-    const names = new Set<string>()
-    const rootId = this.agyRootOf(sessionId)
-    for (const server of this.agyOpened.get(rootId)?.options.mcpServers ?? []) {
-      if (server.name) names.add(server.name)
-    }
-    for (const server of this.autoAllowed.get(sessionId)?.byServer.keys() ?? []) {
-      if (server) names.add(server)
-    }
-    if (rootId !== sessionId) {
-      for (const server of this.autoAllowed.get(rootId)?.byServer.keys() ?? []) {
-        if (server) names.add(server)
-      }
-    }
-    return [...names]
+    return [
+      ...new Set([
+        ...(this.agyMcpServers.get(sessionId) ?? []),
+        ...(this.agyMcpServers.get(this.agyRootOf(sessionId)) ?? []),
+        ...this.agyConfigServers,
+      ]),
+    ]
   }
 
   /** 沿子智能体父链查找 agy 会话对应的根会话 ID。 */
@@ -2265,6 +2253,10 @@ export class AcpConnection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'cursor'
   }
 
+  private get devin(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'devin'
+  }
+
   private get gemini(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'gemini'
   }
@@ -2288,7 +2280,11 @@ export class AcpConnection implements AgentConnection {
         if (selection) this.codebuddyUnsyncedModels.set(sessionId, selection)
       }
       if (
-        (this.cursor || this.agy || this.hermes || this.legacyModelSessions.has(sessionId)) &&
+        (this.cursor ||
+          this.devin ||
+          this.agy ||
+          this.hermes ||
+          this.legacyModelSessions.has(sessionId)) &&
         update.sessionUpdate === 'config_option_update'
       ) {
         const mapped = this.config(update.configOptions, null)
@@ -2372,7 +2368,11 @@ export class AcpConnection implements AgentConnection {
       if (plan !== null) return mapSessionUpdate({ sessionUpdate: 'plan', ...plan }, ctx)
     }
     const shaped = this.agy
-      ? fromAgy(unwrapAgyMcpTool(update, ctx.scope), this.agyKnownMcpServers(sessionId))
+      ? fromAgy(
+          unwrapAgyMcpTool(update, ctx.scope),
+          this.agyKnownMcpServers(sessionId),
+          update.content == null && hasToolContent(ctx, update.toolCallId),
+        )
       : this.codebuddy
         ? fromCodebuddy(update, ctx)
         : this.naming === 'code'
@@ -2810,6 +2810,13 @@ export class AcpConnection implements AgentConnection {
         ) {
           const done = update.status === 'completed' || update.status === 'failed'
           this.acpMetrics.onToolState(sessionId, update.toolCallId, done)
+        } else if (
+          this.codebuddy &&
+          update.sessionUpdate === 'usage_update' &&
+          this.prompting.has(sessionId)
+        ) {
+          const call = codebuddyCallSpeed(update)
+          if (call) this.acpMetrics.onTimedCall(sessionId, call)
         }
       }
       return
@@ -3117,6 +3124,7 @@ export class AcpConnection implements AgentConnection {
     }
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
+    if (this.devin) return nameDevinModels(mapped, this.devinEfforts)
     return mapped
   }
 
@@ -3385,6 +3393,7 @@ export class AcpConnection implements AgentConnection {
     this.appendsSystemPrompt = this.agy && takesSystemPromptAppend(result.version, caps)
     this.supportsAdditionalDirectories = result.capabilities.additionalDirectories === true
     this.naming = mcpNaming(init.agentInfo)
+    if (this.agy) await this.readAgyConfigServers()
     this.applyRouterFlags(this.routerCapabilitiesMeta ?? init._meta)
     this.subagents?.stop()
     this.subagents =
@@ -3780,6 +3789,15 @@ export class AcpConnection implements AgentConnection {
       full = false
       response = await open(false)
     }
+    if (
+      this.hooks.agentId &&
+      harnessOf(this.hooks.agentId) === 'deveco' &&
+      devecoSignedOut(response.configOptions)
+    ) {
+      // yuyu: its process serves this session alone, so it must not stay behind.
+      if (this.canCloseSession) await this.closeSession(response.sessionId).catch(() => {})
+      throw new AgentRequestError('auth_required', t('deveco.auth.required'), AUTH_REQUIRED)
+    }
     this.readPlan(response._meta)
     this.recordSessionProcess(response.sessionId, response._meta)
     this.allowWithoutAsking(response.sessionId, options)
@@ -3867,6 +3885,7 @@ export class AcpConnection implements AgentConnection {
       )
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) this.agySkillCwds.set(sessionId, cwd)
+    this.rememberAgyMcpServers(sessionId, options)
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response: Awaited<ReturnType<typeof sendLoad>>
     let modelFallback: SessionSetup['modelFallback']
@@ -4012,6 +4031,7 @@ export class AcpConnection implements AgentConnection {
     }
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) this.agySkillCwds.set(sessionId, cwd)
+    this.rememberAgyMcpServers(sessionId, options)
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response: Awaited<ReturnType<typeof open>>
     let modelFallback: SessionSetup['modelFallback']
@@ -4549,6 +4569,7 @@ export class AcpConnection implements AgentConnection {
     this.agyPromptUsageCapture.delete(sessionId)
     this.agyBoundProbed.delete(sessionId)
     this.agyOpened.delete(sessionId)
+    this.agyMcpServers.delete(sessionId)
     this.agyRawCommands.delete(sessionId)
     this.agySuppressedMessages.delete(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
@@ -5015,12 +5036,12 @@ export class AcpConnection implements AgentConnection {
         this.prompting.delete(sessionId)
         this.agyWait?.onPromptEnd(sessionId)
         this.agyStreamRetry?.onPromptEnd(sessionId)
-        this.ompWait?.onPromptEnd(sessionId)
+        const aborted = failed || answer?.response.stopReason === 'cancelled'
+        this.ompWait?.onPromptEnd(sessionId, aborted)
         chunked = this.chunkUsage.get(sessionId) ?? null
         this.chunkUsage.delete(sessionId)
         called = this.gooseCalls.get(sessionId)?.tokens ?? null
         this.gooseCalls.delete(sessionId)
-        const aborted = failed || answer?.response.stopReason === 'cancelled'
         this.carryCommands(sessionId, aborted)
         this.subagents?.turnEnded(sessionId)
         this.agySwarm?.onPromptEnd(sessionId)
