@@ -66,6 +66,7 @@ import {
   isFailedWithoutSession,
   minutesLabel,
   pauseNotice,
+  pausePercent,
   routineState,
   runDuration,
   runEntries,
@@ -944,7 +945,7 @@ function BotRoutineBody({
               agent: agentName(state.pause.agentId, routineHost(routine.id)),
             })}
           >
-            {pauseNotice(state.pause, now, routineHost(routine.id))}
+            {pauseNotice(state.pause, pausePercent(routine), now, routineHost(routine.id))}
           </Notice>
         )}
         {error && (

@@ -68,6 +68,8 @@ final class CompanyServerWatch {
       if (try? await Task.sleep(for: .seconds(10))) != nil { self?.slow = true }
     }
     let found = await app.checkCompanyServer()
+    // A renewal waits longer after each failure, but not once the server answers again or the user asks.
+    if found == nil, asked || app.account.renewal.trouble == .unreachable { await app.account.wake() }
     late.cancel()
     // One the user asked for is seen to happen, however fast it fails.
     if asked { try? await Task.sleep(until: began + .seconds(0.6)) }
@@ -77,9 +79,15 @@ final class CompanyServerWatch {
     asked = false
     slow = false
     failures = found == nil ? 0 : failures + 1
+    guard found == nil else { return [5, 15, 30, 60][min(failures, 4) - 1] }
+    switch app.account.status {
     // The sign-in may have ended there, or run out here.
-    if found == nil && app.account.isSignedIn { await app.account.refresh() }
-    return found == nil ? 60 : [5, 15, 30, 60][min(failures, 4) - 1]
+    case .signedIn: await app.account.refresh()
+    // One could not begin while the server did not answer. It can now, so nothing is left to say of that.
+    case .signedOut(_, .network?), .signedOut(_, .serverError?): await app.account.forgetFailure()
+    default: break
+    }
+    return 60
   }
 
   #if DEBUG
@@ -115,12 +123,16 @@ extension AppModel {
     if case .signedOut(_, let failure?) = account.status { return CompanyTrouble(failure, policy: instancePolicy) }
     guard companyWatch.answered else { return nil }
     switch account.status {
-    case .signedIn: return nil
+    case .signedIn: return account.renewal.trouble.map(CompanyTrouble.init)
     case .signingIn: return companyWatch.whileSigningIn ?? .signedOut
-    case .signedOut(.disabled?, _): return .disabled
-    case .signedOut(nil, _): return .signedOut
-    case .signedOut: return .expired
+    case .signedOut(let reason, _): return reason.map(CompanyTrouble.init) ?? .signedOut
     }
+  }
+
+  /// When the company server in use asks for the browser again, once that is near and nothing else is wrong.
+  var companySignInEnds: Date? {
+    guard activeInstance.isPrivate, companyTrouble == nil, account.isSignedIn else { return nil }
+    return account.renewal.endsSoon
   }
 
   /// The company server in use and the ones that are not, as a list says them.
@@ -202,7 +214,26 @@ extension AppModel {
   @discardableResult
   func signInToCompany(using session: WebAuthenticationSession) async -> AccountStatus {
     companyWatch.whileSigningIn = companyTrouble
-    return await account.signIn(using: session)
+    let outcome = await account.signIn(using: session)
+    // While the last sign-in is still good, no page says that a new one did not finish.
+    if account.isSignedIn, case .signedOut(_, let failure?) = outcome {
+      let trouble = CompanyTrouble(failure, policy: instancePolicy)
+      let server = activeInstance.displayTitle
+      let message =
+        switch trouble {
+        case .unreachable:
+          yuyuText(
+            "Can’t connect to \(server). Check that you’re on your company’s network or VPN, then try again in a bit.")
+        case .serverError:
+          yuyuText(
+            "Something went wrong on \(server). It’s not on your side. Try again in a bit, and tell IT if it keeps happening."
+          )
+        case .signIn(.wrongServer): yuyuText("Couldn’t sign in. Try again.")
+        default: words(for: trouble).title
+        }
+      toast = Toast(message: message, action: String(localized: "OK"), seconds: 8) {}
+    }
+    return outcome
   }
 
   /// Whether the server in use can be asked now.

@@ -3,6 +3,11 @@
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN, AUTOFIX_MAX_FAILURES } from './autofix'
 import { BOT_GLOBAL_CONCURRENT_MAX, BOT_GLOBAL_CONCURRENT_MIN } from './bots'
 import {
+  DEFAULT_ROUTINE_PAUSE_PERCENT,
+  ROUTINE_PAUSE_PERCENT_MAX,
+  ROUTINE_PAUSE_PERCENT_MIN,
+} from './routines'
+import {
   CODE_SIZE_MAX,
   CODE_SIZE_MIN,
   CODE_SIZE_PRESETS,
@@ -256,6 +261,14 @@ export const AUTOFIX_FAILURES_NUMBER_FIELD: NumberFieldSpec = {
   presets: [1, 2, 3, 5, 10, 20],
 }
 
+export const ROUTINE_PAUSE_NUMBER_FIELD: NumberFieldSpec = {
+  min: ROUTINE_PAUSE_PERCENT_MIN,
+  max: ROUTINE_PAUSE_PERCENT_MAX,
+  defaultValue: DEFAULT_ROUTINE_PAUSE_PERCENT,
+  unit: '%',
+  presets: [50, 60, 70, 75, 80, 85, 90, 95, 100],
+}
+
 /** All Settings number-field specs, exported for invariant tests (preset count, bounds, defaults). */
 export const ALL_SETTINGS_NUMBER_FIELDS: Readonly<Record<string, NumberFieldSpec>> = {
   zoom: ZOOM_NUMBER_FIELD,
@@ -268,4 +281,5 @@ export const ALL_SETTINGS_NUMBER_FIELDS: Readonly<Record<string, NumberFieldSpec
   botConcurrent: BOT_CONCURRENT_NUMBER_FIELD,
   workflowSteps: WORKFLOW_STEPS_NUMBER_FIELD,
   autoFixFailures: AUTOFIX_FAILURES_NUMBER_FIELD,
+  routinePause: ROUTINE_PAUSE_NUMBER_FIELD,
 }

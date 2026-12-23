@@ -76,6 +76,10 @@ describe('local repository binding inspection', () => {
     expect(await hasSubmodules(dir, git('rev-parse', 'HEAD').trim())).toBe(true)
     expect(await hasSubmodules(dir, plain)).toBe(false)
     await expect(hasSubmodules(dir, 'f'.repeat(40))).rejects.toThrow()
+    // These name a commit too, but not always the same one.
+    for (const name of ['main', 'HEAD', plain.slice(0, 12)]) {
+      await expect(hasSubmodules(dir, name)).rejects.toThrow()
+    }
   })
 
   it('never runs a git that lies in the chosen folder on Windows', async () => {

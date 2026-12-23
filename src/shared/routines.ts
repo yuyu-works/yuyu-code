@@ -126,6 +126,13 @@ export const DEFAULT_ROUTINE_REPORT_POLICY: RoutineReportPolicy = 'always'
 export const KEPT_RUN_SESSIONS = [10, 25, 50, 100, 200] as const
 export type KeptRunSessions = (typeof KEPT_RUN_SESSIONS)[number]
 
+/** The use of a plan limit, in percent, that pauses an agent's routines: what the user may set. */
+export const ROUTINE_PAUSE_PERCENT_MIN = 50
+export const ROUTINE_PAUSE_PERCENT_MAX = 100
+
+/** Also what a host without the setting goes by, and a skip recorded before it. */
+export const DEFAULT_ROUTINE_PAUSE_PERCENT = 90
+
 export const PROMPT_CHARS = 100_000
 export const ROUTINE_NAME_CHARS = 120
 export const ROUTINE_NAME_FROM_PROMPT = 60
@@ -212,6 +219,7 @@ export interface RoutineRun {
   count: number // scheduled times it stands for: more than 1 for a catch-up or merged skips
   status: RunStatus
   reason: 'overlap' | 'plan_limit' | 'bot_limit' | 'bot_unavailable' | null // why it was skipped
+  pausePercent?: number // for 'plan_limit', the view's `pausePercent` then; absent on older skips
   sessionId: string | null // null for a skip, and once the session is deleted or removed
   startedAt: number | null
   endedAt: number | null
@@ -252,6 +260,7 @@ export function runDigest(run: RoutineRun): RunDigest {
     count: run.count,
     status: run.status,
     reason: run.reason,
+    ...(run.pausePercent === undefined ? {} : { pausePercent: run.pausePercent }),
     sessionId: run.sessionId,
     startedAt: run.startedAt,
     endedAt: run.endedAt,
@@ -279,6 +288,8 @@ export interface RoutineView extends Routine {
     usedPercent: number | null // null when the window is reached
     resetsAt: number | null // null when the window gives no reset; the pause then lasts an hour
   } | null
+  /** The use of a plan limit, in percent, that pauses its routines; older hosts send none. */
+  pausePercent?: number
   activeRun: RoutineRun | null
   lastRun: RoutineRun | null
   unseen: { failed: number; ended: number } // runs not seen since they ended
@@ -452,6 +463,7 @@ export function isRoutineRun(value: unknown): value is RoutineRun {
       run.reason === 'plan_limit' ||
       run.reason === 'bot_limit' ||
       run.reason === 'bot_unavailable') &&
+    (run.pausePercent === undefined || typeof run.pausePercent === 'number') &&
     (run.sessionId === null || typeof run.sessionId === 'string') &&
     time(run.startedAt) &&
     time(run.endedAt) &&

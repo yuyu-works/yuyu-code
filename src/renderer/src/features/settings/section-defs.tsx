@@ -214,6 +214,7 @@ import {
   RememberedSitesList,
   RestoreAttachmentsOnCancel,
   RestorePromptOnCancel,
+  RoutinePausePercent,
   RunningSend,
   SendKey,
   ShellPicker,
@@ -1199,7 +1200,11 @@ export function useUsageSection(): SectionDef {
 export function useAgentsSection(): SectionDef {
   const { t } = useTranslation(['settings', 'yuyu'])
   const onHost = useHostContext()
-  const { useAgentsStore } = useHostScope()
+  const { useAgentsStore, useSettingsStore } = useHostScope()
+  // A host from before the setting sends none, and would not follow a change.
+  const setsRoutinePause = useSettingsStore(
+    (s) => s.settings.general.routinePausePercent !== undefined,
+  )
   const agentMetaKey = useAgentsStore((s) =>
     sortAgentsForSettingsList(usableAgents(s.order, s.byId))
       .map((status) => {
@@ -1359,6 +1364,16 @@ export function useAgentsSection(): SectionDef {
               },
             ] satisfies RowDef[])),
         ...sessionRows,
+        ...(setsRoutinePause
+          ? ([
+              {
+                id: 'routine-pause-percent',
+                setting: 'general.routine-pause-percent',
+                group: sessions,
+                render: () => <RoutinePausePercent />,
+              },
+            ] satisfies RowDef[])
+          : []),
         ...idleRows,
         ...startedRows,
         ...workflowRows,
@@ -1367,7 +1382,17 @@ export function useAgentsSection(): SectionDef {
       ],
       itemPage: (agentId) => <AgentPage agentId={agentId as AgentId} />,
     }
-  }, [agentMetaKey, t, onHost, idleRows, startedRows, workflowRows, botRows, userCommandsRolesRows])
+  }, [
+    agentMetaKey,
+    t,
+    onHost,
+    setsRoutinePause,
+    idleRows,
+    startedRows,
+    workflowRows,
+    botRows,
+    userCommandsRolesRows,
+  ])
 }
 
 export function useHarnessesSection(): SectionDef {

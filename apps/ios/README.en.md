@@ -18,8 +18,9 @@
 </div>
 
 > [!NOTE]
-> Yuyu Code for iPhone and iPad has no release yet, on TestFlight or the App Store. To try it,
-> build it from source.
+> Yuyu Code for iPhone and iPad is in public beta on
+> [TestFlight](https://testflight.apple.com/join/pRDaYPyp). It needs iOS 18 or later and is not on
+> the App Store yet. To build it from source, see [Development](#development).
 
 ## Based on Kettu for iOS
 

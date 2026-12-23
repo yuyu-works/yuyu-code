@@ -481,7 +481,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...under(defaultGroup, take(agents, ['default-agent', 'light-model'])),
         ...startedRows,
         ...(started ? under(started, take(conversation, ['auto-archive-finished-sessions'])) : []),
-        ...under(limits, take(agents, ['continue-after-limit'])),
+        ...under(limits, take(agents, ['continue-after-limit', 'routine-pause-percent'])),
         ...idleRows,
         ...userCommandsRows,
       ],

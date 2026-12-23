@@ -3218,6 +3218,7 @@ export class AppStore {
       state: routine.state,
       nextRunAt: routine.nextRunAt,
       pause: routine.pause,
+      pausePercent: routine.pausePercent,
       activeRun,
       lastRun,
       unseen: routine.unseen,

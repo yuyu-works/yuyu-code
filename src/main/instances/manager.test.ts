@@ -335,6 +335,14 @@ async function loadWithTrustedServers() {
   return { manager, userDataPath, inspectCertificate, idOf, probe, trust }
 }
 
+/** Where the browser goes once the server that `startUrl` is at has signed the user in. */
+function wayBack(startUrl: string): string {
+  const { origin, searchParams } = new URL(startUrl)
+  const state = searchParams.get('state')!
+  const answer = new URLSearchParams({ code: 'test-code', iss: origin, state })
+  return `${searchParams.get('redirect_uri')!}?${answer}`
+}
+
 /** A registry with one company server, which this computer is signed in to. */
 async function signedInTo(server: MockCompanyServer, userDataPath: string) {
   const { origin, instanceId, certSha256: expectedSha256 } = server
@@ -343,9 +351,7 @@ async function signedInTo(server: MockCompanyServer, userDataPath: string) {
     clientVersion: '0.2.5',
     officialAccountOrigin: ACCOUNT_URL,
     openBrowser: async (url) => {
-      const query = new URL(url).searchParams
-      const back = `${query.get('redirect_uri')}?code=test-code&state=${query.get('state')}`
-      void fetch(back).catch(() => {})
+      void fetch(wayBack(url)).catch(() => {})
     },
     bringToFront: () => {},
     failureText: () => 'failed',
@@ -402,12 +408,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
         lastBrowserUrl = url
         // Simulate IdP redirecting back to local loopback callback asynchronously,
         // matching real shell.openExternal() which returns before the browser finishes sign-in.
-        const parsed = new URL(url)
-        const redirectUri = parsed.searchParams.get('redirect_uri')!
-        const stateParam = parsed.searchParams.get('state')!
-        void fetch(
-          `${redirectUri}?state=${encodeURIComponent(stateParam)}&code=one-time-code`,
-        ).catch(() => undefined)
+        void fetch(wayBack(url)).catch(() => undefined)
       },
       bringToFront: () => {},
       failureText: () => 'failed',
@@ -810,12 +811,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
         officialAccountOrigin: ACCOUNT_URL,
         openBrowser: async (url) => {
           startUrls.push(url)
-          const parsed = new URL(url)
-          const redirectUri = parsed.searchParams.get('redirect_uri')!
-          const state = parsed.searchParams.get('state')!
-          void fetch(`${redirectUri}?code=test-code&state=${encodeURIComponent(state)}`).catch(
-            () => {},
-          )
+          void fetch(wayBack(url)).catch(() => {})
         },
         bringToFront: () => {},
         failureText: () => 'failed',
@@ -924,12 +920,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
         if (shouldFailOpen) throw new Error('no browser')
         // Capture snapshot right when openBrowser runs (during signing-in)
         signInSnapshotDuringOpen = manager.snapshot().accounts[server.instanceId]?.signInUrl
-        const parsed = new URL(url)
-        const redirectUri = parsed.searchParams.get('redirect_uri')!
-        const state = parsed.searchParams.get('state')!
-        void fetch(`${redirectUri}?code=test-code&state=${encodeURIComponent(state)}`).catch(
-          () => {},
-        )
+        void fetch(wayBack(url)).catch(() => {})
       },
       bringToFront: () => {},
       failureText: () => 'failed',

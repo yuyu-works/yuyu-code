@@ -200,6 +200,8 @@ object YuyuInstanceStrings {
         "Copy this address into your browser." to "把这个地址复制到浏览器里打开。",
         "Copy address" to "复制地址",
         "Sign-in didn’t finish" to "登录没完成",
+        "Couldn’t sign in" to "没登录成功",
+        "Try again." to "再试一次。",
         "Your browser didn’t come back within 10 minutes." to "等了 10 分钟，没等到浏览器回来。",
         "%@ didn’t accept this sign-in. Try again, and ask IT if it keeps happening." to
             "%@没收下这次登录。再试一次，还不行就找 IT。",

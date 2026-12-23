@@ -31,6 +31,7 @@ import {
   MAX_SAVED_OWN_RELAYS,
   type RelayRoutingMode,
 } from './remote/relay'
+import { DEFAULT_ROUTINE_PAUSE_PERCENT } from './routines'
 import type { CustomShortcutOverrides } from './shortcuts'
 import type { HostWorkspace } from './host-workspaces'
 
@@ -277,6 +278,7 @@ export interface SettingsFile {
     sessionTitles: boolean // a small model titles a session its agent leaves untitled
     promptSuggestions: boolean // the agent guesses the next message after a turn, filled with Tab
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
+    routinePausePercent: number // the use of a plan limit, in percent, that pauses routines
     /** Automatically resume interrupted sessions after an app update restart (on by default). */
     autoResumeAfterUpdate: boolean
     /** Legacy setting retained for compatibility. Account changes require an explicit retry. */
@@ -1264,6 +1266,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sessionTitles: true,
     promptSuggestions: true,
     continueAfterLimit: true,
+    routinePausePercent: DEFAULT_ROUTINE_PAUSE_PERCENT,
     autoResumeAfterUpdate: true,
     autoSwitchAccountOnLimit: false,
     autoArchiveFinishedSessions: true,
@@ -1630,6 +1633,8 @@ export interface HostSettings {
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   promptSuggestions: boolean // ask the agent for a guess at the next message after each turn
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
+  /** The use of a plan limit that pauses routines; `DEFAULT_ROUTINE_PAUSE_PERCENT` when omitted. */
+  routinePausePercent?: number
   sponsoredProviders?: boolean // yuyu: `providers.presets` lists sponsored presets; omitted lists them
   /** Automatically resume interrupted sessions after an app update restart; omitted/true means enabled. */
   autoResumeAfterUpdate?: boolean

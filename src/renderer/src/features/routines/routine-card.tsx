@@ -45,6 +45,7 @@ import {
   lastEnded,
   nextProgress,
   pauseNotice,
+  pausePercent,
   routineProject,
   routineState,
   routineUnseenCount,
@@ -675,7 +676,9 @@ function NextLine({
             {runNow}
           </span>
           {state.pause && (
-            <small className="k-rk__sub">{pauseNotice(state.pause, now, hostId)}</small>
+            <small className="k-rk__sub">
+              {pauseNotice(state.pause, pausePercent(routine), now, hostId)}
+            </small>
           )}
         </>
       )
@@ -877,7 +880,9 @@ function SlotTip({
           <b>{t('card.paused')}</b>
         </div>
         {state.pause && (
-          <div className="k-rstrip__tip-meta">{pauseNotice(state.pause, now, hostId)}</div>
+          <div className="k-rstrip__tip-meta">
+            {pauseNotice(state.pause, pausePercent(routine), now, hostId)}
+          </div>
         )}
         {runNow(t('tip.runAnyway'))}
       </>

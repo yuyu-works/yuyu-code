@@ -34,7 +34,7 @@ export function syncDomainName(key: string, language: string): string {
     case 'botPersonas': return zh ? 'Bot 人设' : 'Bot personas';
     case 'routines': return zh ? '定时任务模板' : 'Routines templates';
     case 'sshBookmarks': return zh ? 'SSH 服务器书签' : 'SSH server bookmarks';
-    case 'modelProviders': return zh ? '模型供应商' : 'Model providers';
+    case 'modelProviders': return zh ? '模型服务商' : 'Model providers';
     case 'optional': return zh ? '扩展内容' : 'Extra content';
     default: return zh ? '其他内容' : 'Other content';
   }

@@ -24,6 +24,7 @@ import {
 } from './notification-sounds'
 import type { Platform } from './platform'
 import { PLUGIN_SETTING_CHARS } from './plugins'
+import { ROUTINE_PAUSE_PERCENT_MAX, ROUTINE_PAUSE_PERCENT_MIN } from './routines'
 import {
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
@@ -707,6 +708,21 @@ const ENTRIES = {
     part: 'host',
     access: 'change',
     ...flag('general', 'continueAfterLimit', (file) => file.general.continueAfterLimit),
+  },
+  'general.routine-pause-percent': {
+    section: 'agents',
+    row: 'routine-pause-percent',
+    group: 'agents.groups.limits',
+    name: 'general.routinePausePercent.name',
+    description: 'general.routinePausePercent.description',
+    keywords: 'general.routinePausePercent.keywords',
+    part: 'host',
+    access: 'change',
+    kind: 'number',
+    min: ROUTINE_PAUSE_PERCENT_MIN,
+    max: ROUTINE_PAUSE_PERCENT_MAX,
+    get: (file) => file.general.routinePausePercent,
+    patch: (value) => ({ general: { routinePausePercent: Number(value) } }),
   },
   'general.prompt-suggestions': {
     section: 'conversation',

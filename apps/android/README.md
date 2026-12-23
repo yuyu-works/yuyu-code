@@ -17,7 +17,7 @@
 </div>
 
 > [!NOTE]
-> 鱼鱼 Code Android 版尚未发布，可从源码构建体验。应用 ID 为 `com.anzhiyu.yuyucode.android`。
+> 鱼鱼 Code Android 版的安装包在[下载页](https://code.anzhiyu.com/download/)，需要 Android 8.0 或更高。应用 ID 为 `com.anzhiyu.yuyucode.android`。
 
 ## 基于 Kettu Android 版
 

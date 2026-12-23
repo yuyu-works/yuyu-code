@@ -2602,7 +2602,7 @@ class AppModel(val context: Context) {
             // One that was cancelled a moment ago gives the account up before the next one takes it.
             target.account.cancelSignIn()
             var timedOut = false
-            val status = target.account.signIn { address ->
+            val status = target.account.signIn(isWanted = { companySignInAttempt === attempt }) { address ->
                 if (companySignInAttempt !== attempt) throw SignInCancelledException()
                 withTimeoutOrNull(COMPANY_SIGN_IN_TIMEOUT_MS) {
                     awaitCallback { showCompanySignInPage(activityContext, CompanySignIn(instanceKey, address = address)) }

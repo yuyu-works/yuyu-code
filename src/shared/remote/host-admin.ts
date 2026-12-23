@@ -113,6 +113,7 @@ export const HOST_SETTING_KEYS = {
     'sessionTitles',
     'promptSuggestions',
     'continueAfterLimit',
+    'routinePausePercent',
     'autoResumeAfterUpdate',
     'autoSwitchAccountOnLimit',
     'autoArchiveFinishedSessions',
@@ -207,6 +208,8 @@ export interface HostSettingsPart {
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'
   > & {
+    /** The use of a plan limit that pauses routines; absent from older hosts, where it is fixed. */
+    routinePausePercent?: SettingsFile['general']['routinePausePercent']
     /** Require confirmation cards for non-dangerous guardrails; absent from older hosts (defaults to false). */
     strictPermissions?: SettingsFile['general']['strictPermissions']
     /** Absent from older hosts, which save no document into its project by themselves. */

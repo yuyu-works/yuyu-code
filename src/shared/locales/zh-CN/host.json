@@ -265,7 +265,7 @@
     },
     "outOfCredit": {
       "title": "{{model}} 余额不足",
-      "titleNoModel": "{{agent}} 的模型服务商 余额不足"
+      "titleNoModel": "{{agent}} 的模型服务商余额不足"
     },
     "contextOverflow": {
       "title": "上下文窗口已满",
@@ -488,6 +488,7 @@
     "pausedUsedNoReset": "{{limit}}限额已用 {{percent}}%",
     "pausedLeftNoReset": "{{limit}}限额剩余 {{percent}}%",
     "pausedReachedNoReset": "{{limit}}限额已用完",
+    "pausesAt": "用到 {{percent}}% 就停",
     "schedulePast": "单次定时任务的时间必须在未来",
     "scheduleNever": "这个定时计划在未来五年内不会触发",
     "scheduleFrequent": "定时任务的运行间隔不能短于 5 分钟",

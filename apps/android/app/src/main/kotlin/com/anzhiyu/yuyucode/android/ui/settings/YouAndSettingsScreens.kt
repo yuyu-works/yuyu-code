@@ -385,6 +385,11 @@ internal fun SignInFailure.localizedNotice(): String = when (this) {
     } else {
         "Could not open the browser sign-in flow on this device."
     }
+    SignInFailure.WRONG_SERVER -> if (YuyuStrings.isChinese()) {
+        "没登录成功，再试一次。"
+    } else {
+        "Couldn’t sign in. Try again."
+    }
     // Only a company server ends a sign-in like this, and its own page says why.
     SignInFailure.UPGRADE_REQUIRED,
     SignInFailure.CERTIFICATE_CHANGED,

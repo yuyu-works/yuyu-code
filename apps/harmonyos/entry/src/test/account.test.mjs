@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
 import { DaemonRequests } from '../main/ets/state/DaemonRequests.ts';
 import { AccountService, AccountError, ACCOUNT_CLIENT_ID, ACCOUNT_REDIRECT_URI, ACCOUNT_ORIGIN } from '../../../yuyu_kit/src/main/ets/protocol/AccountClient.ts';
-import { AccountSession, accountCallback } from '../../../yuyu_kit/src/main/ets/protocol/AccountClient.ts';
+import { AccountSession, accountCallback, defaultAccountInstanceConfig } from '../../../yuyu_kit/src/main/ets/protocol/AccountClient.ts';
 import { SessionRenewal } from '../../../yuyu_kit/src/main/ets/protocol/SessionRenewal.ts';
 
 const client = { kind: 'harmonyos', name: 'Harmony phone', os: 'HarmonyOS 6.1', arch: 'arm64', version: '0.0.1' };
@@ -31,7 +31,12 @@ const gate = () => {
 };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup() {
+const companyId = '550e8400-e29b-41d4-a716-446655440010';
+const companyOrigin = 'https://yuyu.corp.example';
+/** What an answer says of the servers it is from. */
+const from = (...named) => named.map((name) => `&iss=${encodeURIComponent(name)}`).join('');
+
+function setup(server = defaultAccountInstanceConfig()) {
   const vault = {
     value: null,
     fail: false,
@@ -41,7 +46,7 @@ function setup() {
       this.value = value;
     },
   };
-  const fixture = { vault, requests: [], now: 100000, url: '', states: [], respond: null };
+  const fixture = { vault, requests: [], now: 100000, url: '', states: [], logged: [], respond: null };
   const transport = {
     async request(path, method, headers, body) {
       const request = { path, method, headers, fields: Object.fromEntries(new URLSearchParams(body)) };
@@ -52,13 +57,20 @@ function setup() {
       return { status: 200, body: JSON.stringify(result) };
     },
   };
-  fixture.service = new AccountService(transport, () => fixture.now);
+  fixture.service = new AccountService(transport, () => fixture.now, server);
   fixture.newSession = () => new AccountSession(fixture.service, vault, crypto,
-    (state) => fixture.states.push(state), () => fixture.now);
+    (state) => fixture.states.push(state), () => fixture.now, null, (line) => fixture.logged.push(line));
   fixture.session = fixture.newSession();
   fixture.begin = async () => {
     await fixture.session.signIn(client, async (url) => { fixture.url = url; });
     return JSON.parse(vault.value).pending;
+  };
+  /** The app starts again over what it kept, with the start of the sign-in written down as `origin` or not at all. */
+  fixture.restart = (origin) => {
+    const saved = JSON.parse(vault.value);
+    saved.pending.origin = origin;
+    vault.value = JSON.stringify(saved);
+    fixture.session = fixture.newSession();
   };
   fixture.callback = (state, suffix = 'code=authorization-code') =>
     `${ACCOUNT_REDIRECT_URI}?state=${state}&${suffix}`;
@@ -114,6 +126,7 @@ function platformSetup(options = {}) {
     utf8Encode: (text) => Buffer.from(text),
     hilog: {
       error: (...args) => { f.logErrors.push(args); },
+      warn: (...args) => { f.logged.push(args.at(-1)); },
     },
     http: {
       RequestMethod: { GET: 'GET', POST: 'POST', DELETE: 'DELETE' },
@@ -195,6 +208,107 @@ test('callbacks require the exact path, query and matching state, with no duplic
   }
   assert.equal(f.requests.length, 0);
   assert.equal(accountCallback(f.callback(pending.state, 'code=one+two')).code, 'one two');
+});
+
+test('a sign-in does not count when another server answered', async () => {
+  for (const named of [
+    [companyOrigin], [`${ACCOUNT_ORIGIN}/`], [ACCOUNT_ORIGIN.replace('code', 'Code')], [`${ACCOUNT_ORIGIN}:443`], [''],
+    [ACCOUNT_ORIGIN, ACCOUNT_ORIGIN], [ACCOUNT_ORIGIN, companyOrigin], [companyOrigin, ACCOUNT_ORIGIN],
+  ]) {
+    for (const outcome of ['code=authorization-code', 'error=device_limit']) {
+      for (const isRestarted of [false, true]) {
+        const f = setup();
+        const pending = await f.begin();
+        if (isRestarted) f.session = f.newSession();
+        const label = `${named}, ${outcome}, restarted: ${isRestarted}`;
+        assert.equal(await f.session.completeSignIn(f.callback(pending.state, outcome + from(...named))), true, label);
+        assert.deepEqual([f.session.state.status, f.session.state.error], ['signedOut', 'wrong_server'], label);
+        assert.equal(JSON.parse(f.vault.value).pending, null, label);
+        assert.deepEqual(f.logged, ['A sign-in came back from another server'], label);
+        // It is over, so the right answer comes too late, and the user has to begin another.
+        const late = f.callback(pending.state, `code=authorization-code${from(ACCOUNT_ORIGIN)}`);
+        assert.equal(await f.session.completeSignIn(late), false, label);
+        assert.equal(f.requests.length, 0, label);
+        await f.login();
+        assert.equal(f.session.state.status, 'signedIn', label);
+      }
+    }
+  }
+});
+
+test('a sign-in goes on as ever when its server answered or none is named', async () => {
+  for (const named of [[], [ACCOUNT_ORIGIN]]) {
+    // Older versions did not write down where it began.
+    for (const restart of [() => {}, (f) => f.restart(ACCOUNT_ORIGIN), (f) => f.restart(undefined)]) {
+      const f = setup();
+      const pending = await f.begin();
+      assert.equal(pending.origin, ACCOUNT_ORIGIN);
+      restart(f);
+      await f.session.completeSignIn(f.callback(pending.state, `error=device_limit${from(...named)}`));
+      assert.deepEqual([f.session.state.status, f.session.state.error], ['signedOut', 'device_limit']);
+      assert.equal(f.requests.length, 0);
+
+      const { state, verifier } = await f.begin();
+      restart(f);
+      await f.session.completeSignIn(f.callback(state, `code=authorization-code${from(...named)}`));
+      assert.equal(f.session.state.status, 'signedIn');
+      assert.deepEqual(f.requests[0].fields, {
+        grant_type: 'authorization_code', client_id: ACCOUNT_CLIENT_ID, redirect_uri: ACCOUNT_REDIRECT_URI,
+        code: 'authorization-code', code_verifier: verifier,
+      });
+      assert.deepEqual(f.logged, []);
+    }
+  }
+});
+
+test('a sign-in goes on only at the address it began at', async () => {
+  for (const named of [[], [ACCOUNT_ORIGIN], [companyOrigin]]) {
+    const f = setup();
+    const pending = await f.begin();
+    f.restart(companyOrigin);
+    await f.session.completeSignIn(f.callback(pending.state, `code=authorization-code${from(...named)}`));
+    assert.deepEqual([f.session.state.status, f.session.state.error], ['signedOut', 'wrong_server']);
+    assert.equal(f.requests.length, 0);
+  }
+});
+
+test('an added server has to name itself, whatever it says of itself', async () => {
+  for (const added of [
+    { instanceId: companyId, origin: companyOrigin }, { origin: companyOrigin }, { instanceId: companyId },
+  ]) {
+    const server = { ...defaultAccountInstanceConfig(), ...added };
+    assert.equal(server.mode, 'hosted');
+    const f = setup(server);
+    let pending = await f.begin();
+    await f.session.completeSignIn(f.callback(pending.state));
+    assert.deepEqual([f.session.state.status, f.session.state.error], ['signedOut', 'wrong_server']);
+    assert.deepEqual(f.logged, ['A sign-in came back without its server']);
+    // Nor does it count where nobody wrote down that it began there.
+    const answer = `code=authorization-code${from(server.origin)}`;
+    pending = await f.begin();
+    f.restart(undefined);
+    await f.session.completeSignIn(f.callback(pending.state, answer));
+    assert.deepEqual([f.session.state.status, f.session.state.error], ['signedOut', 'wrong_server']);
+    assert.equal(f.requests.length, 0);
+    pending = await f.begin();
+    await f.session.completeSignIn(f.callback(pending.state, answer));
+    assert.equal(f.session.state.status, 'signedIn');
+  }
+});
+
+test('a sign-in that another server answered is over even where that cannot be stored', async () => {
+  const f = setup();
+  const pending = await f.begin();
+  f.vault.fail = true;
+  await f.session.completeSignIn(f.callback(pending.state, `code=authorization-code${from(companyOrigin)}`));
+  assert.equal(f.session.state.error, 'storage');
+  f.vault.fail = false;
+  const late = f.callback(pending.state, `code=authorization-code${from(ACCOUNT_ORIGIN)}`);
+  assert.equal(await f.session.completeSignIn(late), false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.session.cancel(), true);
+  await f.login();
+  assert.equal(f.session.state.status, 'signedIn');
 });
 
 test('pending sign-in survives process restart and is consumed only once', async () => {
@@ -916,6 +1030,15 @@ test('AppVersion aligns fallback with AppScope/app.json5, handles bundle failure
     const text = source(page);
     assert.doesNotMatch(text, /confirmAccountSignOut\([^)]*\)\.catch\(\(\)\s*=>\s*\{\s*\}\)/);
   }
+});
+
+test('the user hears when another server answered a sign-in, and the log only that one did', async () => {
+  const f = platformSetup();
+  const pending = await f.begin();
+  await f.session.completeSignIn(f.callback(pending.state, `code=authorization-code${from(companyOrigin)}`));
+  assert.equal(f.platform.accountMessage(f.session.state, true), '没登录成功，再试一次。');
+  assert.equal(f.platform.accountMessage(f.session.state, false), 'Couldn’t sign in. Try again.');
+  assert.deepEqual(f.logged, ['A sign-in came back from another server']);
 });
 
 test('server sign-out reasons reach localized UI with unknown details hidden', async () => {
