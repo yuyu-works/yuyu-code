@@ -260,8 +260,8 @@ kettu.on('yuyu.page.result', (result) => {
   `value.items`. `declined` means the user closed the picker, which is no error, and `expired` that 15
   minutes went by. `failed` means none of the images was taken: the app tells the user why, and
   `failureCode` tells the script (`unsupported_type`, `too_large`, `busy`, `unavailable` or `failed`).
-  Images chosen before stay. The app reads the page again once the script has heard, unless the picker
-  was closed. A page that closed meanwhile is told nothing.
+  Images chosen before stay. The app reads the page again when the listener is done, or after 30
+  seconds, unless the picker was closed. A page that closed meanwhile is told nothing.
 - **References**: an item has `ref`, `mime`, `width`, `height`, `bytes` and `expiresAt`. The type and
   size are what the file really holds, whatever its name says, and an animated image is refused. Put
   `ref` in a component that shows images, such as `mediaPicker`, or in the `refs` of

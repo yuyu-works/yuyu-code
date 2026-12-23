@@ -292,19 +292,21 @@ export function usePluginPage(
         if (pick.pluginId !== pluginId || pick.instance !== instance.current) return
         if (pick.state === 'importing') {
           showPicking({ action: pick.action, count: pick.count })
-          return
-        }
-        if (pick.problem) {
+        } else if (pick.state === 'failed') {
+          showPicking(null)
           toast(t('pick.none'), undefined, {
             tone: 'warning',
             description: t(`pick.${pick.problem}`, PICK_LIMITS),
           })
+        } else if (visible.current) {
+          // The new images take the places kept for them in the same step.
+          void read(false).then(() => {
+            if (mounted.current) showPicking(null)
+          })
+        } else {
+          pending.current = true
+          showPicking(null)
         }
-        // The new images take the places kept for them in the same step.
-        if (!visible.current) pending.current = true
-        void (visible.current ? read(false) : Promise.resolve()).then(() => {
-          if (mounted.current) showPicking(null)
-        })
       }),
     [hostId, pluginId, read, showPicking, t],
   )
@@ -340,9 +342,11 @@ export function usePluginPage(
     const id = instance.current
     if (!id || refs.length === 0) return
     for (const ref of refs) media.current.delete(ref)
-    // The page is read again, since its script is told of none that went.
     void hostAt(hostId, 'plugins.pageMediaRelease', { pluginId, instance: id, refs })
-      .then(reload)
+      .then(({ released }) => {
+        // The script is told of none that went, so its page is read again.
+        if (released > 0 && instance.current === id) reload()
+      })
       .catch(() => {})
   }, [hostId, pluginId, reload])
 

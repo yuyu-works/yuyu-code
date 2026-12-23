@@ -3501,10 +3501,11 @@ export interface HostContract {
     params: { pluginId: string; instance: string; ref: string }
     result: { dataUrl: string } | null
   }
-  // The user took images off the window's page: the host lets go of those it holds for it.
+  // The user took images off the window's page: the host lets go of those it holds for it, and
+  // says how many those were.
   'plugins.pageMediaRelease': {
     params: { pluginId: string; instance: string; refs: string[] }
-    result: void
+    result: { released: number }
   }
   // Pending dedicated cost confirmation cards for managed plugin jobs on this host.
   'plugins.pendingJobConsents': { params: void; result: { asks: PluginJobConsentAsk[] } }

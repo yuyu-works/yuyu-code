@@ -86,7 +86,10 @@ async function probe(name: string): Promise<string> {
         await run(call, call, input)
         setTimeout(() => run('in a timer', 'yuyu.files.pick'), 0)
       })
-      kettu.on('yuyu.page.result', (result) => heard('result', result))
+      kettu.on('yuyu.page.result', async (result) => {
+        await new Promise((done) => setTimeout(done, 50))
+        heard('result', result)
+      })
     `,
   )
   return folder
@@ -264,7 +267,7 @@ it('puts the images the user chose on the page of the sample plugin', async () =
     dataUrl: `data:image/webp;base64,${THUMBNAIL.toString('base64')}`,
   })
   // One the user takes off the page goes at once, and the script draws the page without it.
-  await page.remove([items[0]!.ref])
+  expect(await page.remove([items[0]!.ref, 'pm_0123456789abcdef'])).toEqual({ released: 1 })
   expect(await page.shown(items[0]!.ref)).toBeNull()
   expect(strip(await page.read()).items).toEqual([{ ...items[1], alt: 'Reference 1' }])
   expect(await page.press('use', { images: [items[1]!.ref] })).toMatchObject({
@@ -274,7 +277,8 @@ it('puts the images the user chose on the page of the sample plugin', async () =
 })
 
 it('asks only for a press on a page, and tells the script no path, name or image', async () => {
-  const { images, install, open, asks, decide, pickers, picker, heard, next } = await start()
+  const { window, images, install, open, asks, decide, pickers, picker, heard, next } =
+    await start()
   const plugin = await install(await probe('one'))
   const page = await open(plugin)
   expect(heard(plugin, 'capabilities')).toEqual([
@@ -305,6 +309,11 @@ it('asks only for a press on a page, and tells the script no path, name or image
   // Allowed by now, and still not outside a press.
   expect(await next(plugin, 'in a timer', 2)).toBe('permission_denied')
   first.choose(images[0]!)
+  // The window hears that it is over once the script is done with the images, and not before.
+  await window.until(() =>
+    window.events.some((event) => event.type === 'plugins.pagePick' && event.state === 'done'),
+  )
+  expect(heard(plugin, 'result')).toHaveLength(1)
   const { instance } = page
   expect(await next(plugin, 'result', 1)).toEqual({
     instance,
@@ -360,7 +369,8 @@ it('gives images to no other plugin, page or window, and to no one once the page
   const elsewhere = connect(8)
   for (const shown of [other.shown(ref), beside.shown(ref), page.shown(ref, elsewhere)])
     expect(await shown).toBeNull()
-  await Promise.all([other.remove([ref]), beside.remove([ref]), page.remove([ref], elsewhere)])
+  for (const removed of [other.remove([ref]), beside.remove([ref]), page.remove([ref], elsewhere)])
+    expect(await removed).toEqual({ released: 0 })
   await page.run('yuyu.media.describe', { refs: [ref] })
   expect(heard(one, 'yuyu.media.describe').at(-1)).toMatchObject({ items: [{ ref }] })
 

@@ -28,7 +28,10 @@ export interface PluginFilePicksDeps {
   /** Asks main for the picker; it answers through `answer`. */
   open(request: PluginPickRequest): void
   media: Pick<PluginMedia, 'full' | 'pick'>
-  /** Tells the plugin's script, while it runs, with `yuyu.page.result`; settles once it has heard. */
+  /**
+   * Tells the plugin's script, while it runs, with `yuyu.page.result`. Settles once its listeners
+   * are done with it, or have had their time.
+   */
   tell(pluginId: string, result: PluginPageResultEvent): Promise<void>
   /** Tells the window of the page what came of the picker that `action` opened. */
   show(page: MediaOrigin, action: string, progress: PluginPickProgress): void
@@ -217,13 +220,12 @@ export class PluginFilePicks {
     const told = this.deps.tell(pluginId, { instance, pending: id, ...result })
     // The user knows of the picker they closed.
     if (result.outcome === 'declined') return
-    if (result.outcome === 'accepted') {
-      // The page keeps the places of the new images until its script can name them.
-      await told
-      this.deps.show(origin, action, { state: 'done' })
-    } else {
+    if (result.outcome !== 'accepted') {
       const problem = result.outcome === 'failed' ? result.failureCode : result.outcome
-      this.deps.show(origin, action, { state: 'done', problem })
+      this.deps.show(origin, action, { state: 'failed', problem })
     }
+    // The page keeps the places of new images until its script can name them.
+    await told
+    this.deps.show(origin, action, { state: 'done' })
   }
 }
