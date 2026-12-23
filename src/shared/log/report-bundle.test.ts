@@ -594,6 +594,73 @@ describe('settingsForReport', () => {
     })
   })
 
+  it("holds an MCP server's address, command and names without the keys in them", async () => {
+    const spec = {
+      type: 'http',
+      transport: 'streamable-http',
+      url: 'https://mcp.example.com/notes?team=blue&api_key=fixture-query-0001',
+      headers: [
+        { name: 'X-Notes-Key', value: 'fixture-header-0001' },
+        {
+          name: 'X-Team',
+          input: true,
+          secret: true,
+          required: true,
+          default: 'fixture-default-0001',
+        },
+      ],
+    }
+    const command = {
+      type: 'stdio',
+      command: 'npx',
+      args: ['-y', 'notes-mcp', '--api-key', 'fixture-arg-0001', '--verbose'],
+      env: [{ name: 'NOTES_TOKEN', value: 'fixture-env-0001' }],
+    }
+    const server = (id: string, own: unknown): Record<string, unknown> => ({
+      id,
+      name: id,
+      spec: own,
+      keyTargets: { NOTES_TOKEN: ['["NOTES_URL=fixture-variable-0001","npx"]'] },
+    })
+    const servers = [server('notes', spec), server('local', command), 'fixture-broken-0001']
+    const patches = [
+      { marketplace: { mcp: servers } },
+      { marketplace: { mcpEdit: { put: servers, remove: ['old'] } } },
+    ]
+    const base = await parts([])
+    base.settings = {
+      ...settings,
+      marketplace: { ...settings.marketplace, mcp: servers },
+    } as unknown as SettingsFile
+    const log = path.join(base.logDir!, 'main.log')
+    const records = patches.map((patch) => ({
+      time: new Date(NOW).toISOString(),
+      source: 'action',
+      message: 'settings.update',
+      data: { patch },
+    }))
+    await writeFile(log, records.map((record) => JSON.stringify(record)).join('\n'))
+    await utimes(log, new Date(NOW), new Date(NOW))
+
+    const files = await buildReportFiles(base)
+    const logged = JSON.stringify(patches.map((patch) => settingsPatchForLog(patch)))
+    expect(text(files) + logged).not.toMatch(/fixture-\w+-0001/)
+    const shown = JSON.parse(files.get('settings.json') as string).marketplace.mcp
+    expect(shown[0].spec).toMatchObject({
+      url: 'https://mcp.example.com/notes?team=blue',
+      headers: [
+        { name: 'X-Notes-Key', value: '<set>' },
+        { name: 'X-Team', input: true },
+      ],
+    })
+    expect(shown[1].spec).toMatchObject({
+      command: 'npx',
+      args: ['-y', 'notes-mcp', '--api-key', '<REDACTED>', '--verbose'],
+      env: [{ name: 'NOTES_TOKEN', value: '<set>' }],
+    })
+    expect(shown[1].keyTargets).toEqual(['NOTES_TOKEN'])
+  })
+
   it('redacts renamed default agent names in agentForReport while keeping unchanged harness names', () => {
     const baseAgent = host.agents[0]!
     const renamed = agentForReport({
