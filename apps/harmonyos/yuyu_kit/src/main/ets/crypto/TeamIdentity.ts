@@ -39,6 +39,7 @@ const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const DECIMAL_UINT_RE = /^(0|[1-9][0-9]*)$/;
 const FIVE_DIGITS_RE = /^[0-9]{5}$/;
+const SCAN_PREFIX = 'yuyu-team-enroll:';
 
 export interface TeamApplicant {
   instance: Uint8Array;
@@ -54,6 +55,13 @@ export interface TeamEnrollment extends TeamApplicant {
   commitment: Uint8Array;
   invite?: Uint8Array;
   mac?: Uint8Array;
+}
+
+/** What a new device shows to another one of the same account: its request, and a secret made for that one alone. */
+export interface TeamScanCode {
+  body: Uint8Array;
+  enrollment: TeamEnrollment;
+  secret: Uint8Array;
 }
 
 export interface TeamParsedInvite {
@@ -97,20 +105,11 @@ export async function signTeamEnrollment(
   return record;
 }
 
-export async function verifyTeamEnrollment(
-  record: TeamSignedRecord,
-  primitives: CryptoPrimitives = currentCryptoPrimitives()
-): Promise<TeamEnrollment> {
-  const m = decodeTeamCbor(record.body).asMap([0, 1, 2, 3, 4, 5, 6, 7], [8, 9]);
+/** Reads what a device asked for, whoever wrote it. */
+function readEnrollment(body: Uint8Array): TeamEnrollment {
+  const m = decodeTeamCbor(body).asMap([0, 1, 2, 3, 4, 5, 6, 7], [8, 9]);
   teamCryptoCheck(!m.has(9) || m.has(8), 'invalid_format');
   const keys = parseTeamDeviceKeys(m.get(3), m.get(4));
-  const ok = await teamEd25519Verify(
-    keys.sign,
-    teamDomainMessage('enroll-request', [record.body]),
-    record.signature,
-    primitives
-  );
-  teamCryptoCheck(ok, 'invalid_signature');
   return {
     instance: (m.get(0) as TeamCborValue).asBytes(16),
     team: (m.get(1) as TeamCborValue).asBytes(16),
@@ -123,6 +122,74 @@ export async function verifyTeamEnrollment(
     invite: m.has(8) ? (m.get(8) as TeamCborValue).asBytes(16) : undefined,
     mac: m.has(9) ? (m.get(9) as TeamCborValue).asBytes(32) : undefined,
   };
+}
+
+export async function verifyTeamEnrollment(
+  record: TeamSignedRecord,
+  primitives: CryptoPrimitives = currentCryptoPrimitives()
+): Promise<TeamEnrollment> {
+  const enrollment = readEnrollment(record.body);
+  const ok = await teamEd25519Verify(
+    enrollment.sign,
+    teamDomainMessage('enroll-request', [record.body]),
+    record.signature,
+    primitives
+  );
+  teamCryptoCheck(ok, 'invalid_signature');
+  return enrollment;
+}
+
+/** Whether a text is meant to be the code of a new device, also when it is damaged. */
+export function isTeamScanCode(text: string): boolean {
+  return text.startsWith(SCAN_PREFIX);
+}
+
+export function encodeTeamScanCode(body: Uint8Array, secret: Uint8Array): string {
+  return `${SCAN_PREFIX}${encodeBase64Url(body)}.${encodeBase64Url(checkTeamBytes(secret, 16))}`;
+}
+
+/** Reads a code. It proves nothing before it is compared with the signed request that the server has. */
+export function parseTeamScanCode(text: string): TeamScanCode {
+  teamCryptoCheck(isTeamScanCode(text), 'invalid_format');
+  const parts = text.slice(SCAN_PREFIX.length).split('.');
+  teamCryptoCheck(parts.length === 2, 'invalid_format');
+  const body = decodeCanonicalBase64Url(parts[0]);
+  const secret = decodeCanonicalBase64Url(parts[1], 16);
+  return { body, enrollment: readEnrollment(body), secret };
+}
+
+/**
+ * What a device of the account answers once it has read the code of a request. The new device can tell by it which
+ * one that was.
+ */
+export async function teamScanAnswer(
+  enrollment: TeamEnrollment,
+  secret: Uint8Array,
+  approver: TeamDeviceKeys,
+  primitives: CryptoPrimitives = currentCryptoPrimitives()
+): Promise<Uint8Array> {
+  checkTeamBytes(secret, 16);
+  const key = await teamDeriveKey(secret, 'scan-key', [], primitives);
+  try {
+    const context = TeamCborValue.fields([
+      TeamCborValue.bytes(checkTeamBytes(enrollment.instance, 16)),
+      TeamCborValue.bytes(checkTeamBytes(enrollment.team, 16)),
+      TeamCborValue.bytes(checkTeamBytes(enrollment.request, 16)),
+      TeamCborValue.bytes(checkTeamBytes(enrollment.account, 16)),
+      TeamCborValue.array([
+        TeamCborValue.bytes(checkTeamBytes(enrollment.sign, 32)),
+        TeamCborValue.bytes(checkTeamBytes(enrollment.kem, 32)),
+      ]),
+      TeamCborValue.array([
+        TeamCborValue.bytes(checkTeamBytes(approver.sign, 32)),
+        TeamCborValue.bytes(checkTeamBytes(approver.kem, 32)),
+      ]),
+    ]);
+    const mac = await primitives.hmacSha256(key, teamDomainMessage('scan-mac', [encodeTeamCbor(context)]));
+    return mac.slice(0, 16);
+  } finally {
+    key.fill(0);
+  }
 }
 
 export async function teamSafetyCode(
@@ -219,14 +286,15 @@ export async function verifyTeamInvite(
   teamCryptoCheck(bytesEqual(enrollment.mac as Uint8Array, expectedMac), 'invalid_signature');
 }
 
-function decodeCanonicalBase64Url(encoded: string, expectedBytes: number): Uint8Array {
-  const expectedChars = Math.ceil((expectedBytes * 8) / 6);
-  teamCryptoCheck(encoded.length === expectedChars && BASE64URL_RE.test(encoded), 'invalid_format');
-  const decoded = decodeBase64Url(encoded);
+/** Without `expectedBytes` any number of them will do, but there has to be one. */
+function decodeCanonicalBase64Url(encoded: string, expectedBytes?: number): Uint8Array {
   teamCryptoCheck(
-    decoded !== null && decoded.length === expectedBytes && encodeBase64Url(decoded) === encoded,
+    BASE64URL_RE.test(encoded) &&
+      (expectedBytes === undefined || encoded.length === Math.ceil((expectedBytes * 8) / 6)),
     'invalid_format'
   );
+  const decoded = decodeBase64Url(encoded);
+  teamCryptoCheck(decoded !== null && encodeBase64Url(decoded) === encoded, 'invalid_format');
   return decoded as Uint8Array;
 }
 
