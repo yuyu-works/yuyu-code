@@ -400,6 +400,10 @@ final class RemoteDesktopStream {
     inputs.clear()
     stickyModifiers.clear()
     releaseLocalCursorControl()
+    // A request waits for the one before, so a key that just went up may be among what was dropped.
+    guard usingLegacyRpc, mode == .control, let currentViewerId = viewerId else { return }
+    let client = client
+    Task { try? await client.releaseAll(viewerId: currentViewerId) }
   }
 
   /// Pauses video and releases P2P / Data Lane sockets when the app goes to the background, then
