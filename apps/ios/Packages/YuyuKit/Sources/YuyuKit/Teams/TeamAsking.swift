@@ -155,7 +155,7 @@ extension TeamSync {
   }
 
   /// Makes a request with keys of its own and keeps it.
-  private func begin(_ held: Held, model: String?) async throws(TeamObstacle) {
+  func begin(_ held: Held, model: String?) async throws(TeamObstacle) {
     guard let identity = await identity(), let team = TeamIDs.bytes(held.saved.detail.id) else { throw .unreached }
     let id = UUID().uuidString.lowercased()
     let device = TeamSuite.generateDevice()
@@ -163,15 +163,21 @@ extension TeamSync {
     // Somebody who came by a link that says nothing of the team has nobody to scan it either.
     let isScannable = !held.saved.needsDigits && held.invite?.preview == nil
     do {
+      let applicant = TeamApplicant(
+        instance: identity.instance, team: team, account: account.bytes, keys: device.keys,
+        kind: UInt64(TeamDeviceKind.phone.rawValue))
+      let invite = held.invite?.id.flatMap(TeamIDs.bytes)
+      var mac: Data?
+      if let invite, let secret = held.invite?.secret {
+        mac = try TeamIdentity.enrollMac(applicant: applicant, invite: invite, secret: secret.bytes)
+      }
       let signed = try TeamIdentity.signEnrollment(
         TeamEnrollment(
-          applicant: TeamApplicant(
-            instance: identity.instance, team: team, account: account.bytes, keys: device.keys,
-            kind: UInt64(TeamDeviceKind.phone.rawValue)),
-          commitment: try TeamIdentity.nonceCommit(nonce), request: TeamIDs.bytes(id) ?? Data()),
+          applicant: applicant, commitment: try TeamIdentity.nonceCommit(nonce), request: TeamIDs.bytes(id) ?? Data(),
+          invite: invite, mac: mac),
         seed: device.signSeed)
       let request = TeamVault.Request(
-        id: id, device: TeamVault.Device(device), nonce: TeamSecret(nonce),
+        id: id, isByInvite: mac != nil, device: TeamVault.Device(device), nonce: TeamSecret(nonce),
         scan: isScannable ? TeamSecret(Self.random()) : nil, body: signed.body, signature: signed.signature,
         model: model)
       try vault.write(request, as: .request, of: held.place)
@@ -192,7 +198,7 @@ extension TeamSync {
   static func random() -> Data { SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) } }
 
   /// Sends the request that is kept. One that came through before may be sent again.
-  private func send(_ held: Held, _ api: TeamServer) async throws(TeamObstacle) {
+  func send(_ held: Held, _ api: TeamServer) async throws(TeamObstacle) {
     guard let request = held.request else { return }
     let team = held.saved.detail.id
     do {
@@ -206,6 +212,13 @@ extension TeamSync {
       // Without an answer the server may well have it.
       guard case .refused(let refusal) = error else { throw TeamObstacle(error) }
       if held.request?.id == request.id { finish(held, nil) }
+      if refusal.status == 400, var invite = held.invite, invite.id != nil {
+        // An invite is good for two days, also for one who took it. Then it takes digits.
+        (invite.id, invite.secret) = (nil, nil)
+        do { try change(held, to: invite) } catch { throw .cannotKeep }
+        try await begin(held, model: request.model)
+        return try await send(held, api)
+      }
       guard refusal.code == "rate_limited" else { throw TeamObstacle(error) }
       // Asked anew, since a server that wants some peace is left alone for the rest of a sync.
       let waiting = (try? await account.api.forOneSync().requests(team))?.filter { $0.accountId == account.id }
@@ -424,16 +437,23 @@ extension TeamSync {
     held.saved.detail.wasApproved = false
     (held.saved.end, held.saved.facts, held.readInFullAt) = (nil, nil, nil)
     forgetRequest(held)
-    held.invite = nil
-    do { try vault.delete(.invite, of: held.place) } catch {
+    do { try change(held, to: nil) } catch {
       Logger.teams.error("Could not forget an invite: \(error.localizedDescription)")
     }
   }
 
   /// Gives the request up because nothing shows that this team let this phone in, or because the user says so. From
-  /// here on only digits will do.
+  /// here on only digits will do, whatever an invite said.
   private func stop(_ held: Held, _ end: TeamJoining.End?, alarm: TeamErrorReason? = nil) {
     held.saved.needsDigits = true
+    if var invite = held.invite {
+      (invite.id, invite.secret, invite.anchor) = (nil, nil, nil)
+      // The user gets to see how the team differs, and looks at it again if they ask once more.
+      if case .changed? = end { invite.preview = nil }
+      do { try change(held, to: invite) } catch {
+        Logger.teams.error("Could not forget an invite: \(error.localizedDescription)")
+      }
+    }
     if let request = held.request { held.saved.dropped.insert(request.id) }
     if let alarm { raise(alarm, held, nil) }
     finish(held, end)
@@ -471,11 +491,14 @@ extension TeamSync {
     guard held.device == nil else { return nil }
     if let end = held.saved.end { return TeamJoining(step: .over(end)) }
     guard let request = held.request else { return nil }
+    // Nobody can approve it either once the invite is over.
+    let expiry = request.expiresAt.map { min($0, held.invite?.expiresAt ?? $0) }
     return TeamJoining(
       step: step(of: request, held),
       request: TeamJoining.Request(
-        id: request.id, fingerprint: TeamIdentity.fingerprint(request.device.publicKeys),
-        expiresAt: request.expiresAt, isScannable: request.scan != nil))
+        id: request.id, fingerprint: TeamIdentity.fingerprint(request.device.publicKeys), expiresAt: expiry,
+        isScannable: request.scan != nil, isByInvite: request.isByInvite),
+      inviter: held.invite?.inviter)
   }
 
   private func step(of request: TeamVault.Request, _ held: Held) -> TeamJoining.Step {

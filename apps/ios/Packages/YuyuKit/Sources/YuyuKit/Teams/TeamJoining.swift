@@ -6,6 +6,8 @@ public struct TeamJoining: Equatable, Sendable {
   public var step: Step
   /// The request, for as long as somebody may still approve it.
   public var request: Request?
+  /// The account that sent the invite which this one came by.
+  public var inviter: String?
 
   public struct Request: Equatable, Identifiable, Sendable {
     public var id: String
@@ -13,8 +15,11 @@ public struct TeamJoining: Equatable, Sendable {
     public var fingerprint: String
     /// Nil until the server said that it has the request.
     public var expiresAt: Date?
-    /// Whether another phone of the account can scan it. Otherwise digits have to be compared.
+    /// Whether another phone of the account can scan it.
     public var isScannable: Bool
+    /// Whether one tap is enough for whoever sent the invite, on the computer they sent it from. Where neither of
+    /// these holds, digits have to be compared.
+    public var isByInvite: Bool
   }
 
   public enum Step: Equatable, Sendable {
@@ -149,6 +154,13 @@ public enum TeamObstacle: Error, Hashable, Sendable {
   case paused
   /// The server says no, and nothing better can be said of why.
   case refused
+
+  // These two stop an invite before it is taken.
+
+  /// It names another record than the server has for the team.
+  case anotherTeam
+  /// The record that the server has for the team does not pass its check.
+  case badRecord
 
   // The rest is for letting others in.
 

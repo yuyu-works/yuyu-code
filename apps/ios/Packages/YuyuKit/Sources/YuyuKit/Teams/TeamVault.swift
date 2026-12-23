@@ -77,6 +77,8 @@ struct TeamVault: Sendable {
     }
 
     var id: String
+    /// Whether it shows whoever sent the invite that it comes from the one the invite was for.
+    var isByInvite = false
     /// The phone's own keys once it is approved.
     var device: Device
     /// This phone's part of the digits, which nobody gets before the device to compare them with was picked.
@@ -94,7 +96,7 @@ struct TeamVault: Sendable {
     var reviewed: TeamFacts?
   }
 
-  /// What the invite that the account came by says of the team.
+  /// The invite that the account came by, until this phone is in the team.
   struct Invite: Codable, Equatable, Sendable {
     /// An entry that the team's record has to have.
     struct Anchor: Codable, Equatable, Sendable {
@@ -102,9 +104,19 @@ struct TeamVault: Sendable {
       var hash: Data
     }
 
+    /// Whether the server took it. It is kept before that is known.
+    var isTaken = false
+    /// As a request names it. Nil when the server did not say, and once it does not take that any more.
+    var id: String?
+    /// Only whoever sent the invite has it as well, so it shows them whose request this is.
+    var secret: TeamSecret?
     var anchor: Anchor?
     /// What the user was told before they joined, when nothing of it could be checked.
     var preview: TeamRecovery?
+    /// The account that sent it.
+    var inviter: String?
+    /// Until when somebody can let the account in. Nil for an invite to nobody else, which is as good as being in.
+    var expiresAt: Date?
   }
 
   /// Comparing digits with another device that asks to be let in. Each device gets to do that once for a request, so

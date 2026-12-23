@@ -166,6 +166,25 @@ enum TeamWire {
     }
   }
 
+  /// What an invite is for, as the server tells whoever has it.
+  struct Preview: Decodable, Sendable {
+    var instanceId: String
+    var teamId: String
+    var name: String
+    var inviterId: String
+    var inviterDisplayName: String?
+    /// How the server calls the project that comes with it, whose name it does not know.
+    var projectCode: String?
+    /// Whether the first to come may take it, and somebody still has to say yes to them.
+    var requiresConfirmation: Bool
+    var expiresAt: String
+  }
+
+  struct Claim: Decodable, Sendable {
+    var teamId: String
+    var inviteId: String
+  }
+
   struct Rekey: Decodable, Sendable {
     var id: String
     var projectId: String?

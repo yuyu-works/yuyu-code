@@ -302,8 +302,7 @@ extension TeamSync {
       case "not_found" where invite != nil:
         // The server does not say that a project comes with an invite to somebody who is not in it.
         return .needsLead(by: invite?.inviterId)
-      case "rate_limited" where refusal.retryAfter.map { $0 <= 1 } == true:
-        // It is only busy.
+      case _ where refusal.isBusy:
         try? await time.sleep(time.now() + .seconds(1))
         return .tooOften
       default: throw obstacle(error)

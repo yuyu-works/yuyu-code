@@ -27,6 +27,9 @@ public struct TeamRefusal: Error, Equatable, Hashable, Sendable {
     self.retryAfter = retryAfter
   }
 
+  /// Whether the server only had something else to do, and takes the same again a second later.
+  var isBusy: Bool { code == "rate_limited" && retryAfter.map { $0 <= 1 } == true }
+
   /// Whether what was asked for is not there for this account. The last two refuse the device or the age of the
   /// sign-in, which says nothing of the thing asked for.
   public var deniesAccess: Bool {
@@ -292,6 +295,32 @@ extension TeamServer {
   func reveal(_ nonce: Data, for request: String, in team: String) async throws(TeamServerError) {
     let body: JSONValue = ["nonce": .string(nonce.base64EncodedString())]
     let _: JSONValue = try await post("\(Self.path(request: request, in: team))/reveal", body)
+  }
+}
+
+// MARK: - Coming by an invite
+
+extension TeamServer {
+  private static func about(_ token: String, _ more: [String: JSONValue] = [:]) -> JSONValue {
+    .object(more.merging(["token": .string(token)]) { $1 })
+  }
+
+  func preview(_ token: String) async throws(TeamServerError) -> TeamWire.Preview {
+    try await post("/api/v1/team-invites/preview", Self.about(token))
+  }
+
+  /// The record of the team that an invite is for, from commit `seq` on, a page of it.
+  func chain(for token: String, from seq: Int) async throws(TeamServerError) -> TeamWire.Chain {
+    try await post("/api/v1/team-invites/chain", Self.about(token, ["fromSeq": .int(seq)]))
+  }
+
+  /// Takes an invite, which works once.
+  func claim(_ token: String) async throws(TeamServerError) -> TeamWire.Claim {
+    try await post("/api/v1/team-invites/claim", Self.about(token))
+  }
+
+  func turnDown(_ token: String) async throws(TeamServerError) {
+    let _: JSONValue = try await post("/api/v1/team-invites/decline", Self.about(token))
   }
 }
 

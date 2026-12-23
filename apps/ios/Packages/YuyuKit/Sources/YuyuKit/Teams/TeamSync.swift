@@ -282,13 +282,9 @@ public actor TeamSync {
       guard let held = teams[team], !isOver, held.saved.detail.ending != nil || held.saved.end == .inviteGone else {
         return
       }
-      do {
-        try vault.forget(held.place)
-        try files.forget(held.place)
-        marks.remove(held.place)
-        teams[team] = nil
-        try keep(order: (order ?? []).filter { $0 != team })
-      } catch { Logger.teams.error("Could not take a team off the list: \(error.localizedDescription)") }
+      do { try drop(held) } catch {
+        Logger.teams.error("Could not take a team off the list: \(error.localizedDescription)")
+      }
       publish()
     }
   }
@@ -397,6 +393,14 @@ public actor TeamSync {
       if error.deniesAccess, look.listed == nil { return await wentMissing(held, identity, look) }
       return show(held, error, look)
     }
+    if var invite = held.invite, !invite.isTaken {
+      // Nobody else gets to read it, so the server took the invite although its answer never came.
+      invite.isTaken = true
+      do { try change(held, to: invite) } catch {
+        Logger.teams.error("Could not keep an invite: \(error.localizedDescription)")
+        return look.missed(nil)
+      }
+    }
 
     let scope = TeamScope(instance: identity.instance, team: TeamIDs.bytes(id) ?? Data())
     do {
@@ -459,18 +463,20 @@ public actor TeamSync {
   /// except for the owner, whom nobody can remove.
   private func wentMissing(_ held: Held, _ identity: Identity, _ look: Look) async {
     let id = held.saved.detail.id
-    if held.device == nil, held.invite != nil {
+    if held.device == nil,
+      held.invite?.expiresAt != nil && held.invite?.isTaken == true || held.saved.end == .inviteGone
+    {
+      // Nobody can let the account in any more. It says so until somebody has read it.
       held.saved.detail.reach = .current
-      return finish(held, .inviteGone)
+      finish(held, .inviteGone)
+      do { try change(held, to: nil) } catch {
+        Logger.teams.error("Could not forget an invite: \(error.localizedDescription)")
+      }
+      return
     }
-    if held.device == nil, held.commits.team.isEmpty {
+    if held.device == nil, held.commits.team.isEmpty || held.invite?.isTaken == false {
       // This phone never had anything of it.
-      do {
-        try vault.forget(held.place)
-        try files.forget(held.place)
-        teams[id] = nil
-        try keep(order: (order ?? []).filter { $0 != id })
-      } catch { Logger.teams.error("Could not forget a team: \(error.localizedDescription)") }
+      do { try drop(held) } catch { Logger.teams.error("Could not forget a team: \(error.localizedDescription)") }
       return publish()
     }
     var known = held.record
@@ -530,9 +536,17 @@ public actor TeamSync {
   func pull(_ api: TeamServer, _ team: String, project: String? = nil, from start: Int)
     async throws(TeamServerError) -> (commits: [TeamRecord.Commit], end: TeamWire.Head?)
   {
+    try await pull(from: start) { (seq) async throws(TeamServerError) in
+      try await api.chain(team, project: project, from: seq)
+    }
+  }
+
+  func pull(from start: Int, _ page: (Int) async throws(TeamServerError) -> TeamWire.Chain)
+    async throws(TeamServerError) -> (commits: [TeamRecord.Commit], end: TeamWire.Head?)
+  {
     var commits: [TeamRecord.Commit] = []
     while true {
-      let page = try await api.chain(team, project: project, from: start + commits.count)
+      let page = try await page(start + commits.count)
       let before = commits.count
       for commit in page.commits where commit.seq >= start + commits.count { commits.append(commit) }
       if !page.hasMore || commits.count == before { return (commits, page.head) }
@@ -701,6 +715,28 @@ public actor TeamSync {
     }
   }
 
+  /// Puts a team on the list before the server has it there.
+  ///
+  /// - Returns: whether it was not there.
+  func add(_ team: String) throws -> Bool {
+    if order == nil { load() }
+    // Without the ones that are saved the list would lose them.
+    guard let order else { throw TeamFiles.Trouble.damaged }
+    guard !order.contains(team) else { return false }
+    try keep(order: order + [team])
+    return true
+  }
+
+  /// Forgets a team, and that it was ever here.
+  func drop(_ held: Held) throws {
+    let id = held.saved.detail.id
+    try vault.forget(held.place)
+    try files.forget(held.place)
+    marks.remove(held.place)
+    teams[id] = nil
+    try keep(order: (order ?? []).filter { $0 != id })
+  }
+
   private func keep(order: [String]) throws {
     guard !isOver else { return }
     self.order = order
@@ -731,7 +767,8 @@ public actor TeamSync {
   }
 
   private func publish() {
-    let all = (order ?? []).compactMap { teams[$0]?.saved.detail }
+    // Whether the account is in a team is not known before the server has taken its invite.
+    let all = (order ?? []).compactMap { teams[$0] }.filter { $0.invite?.isTaken != false }.map(\.saved.detail)
     guard all != shown, !isOver else { return }
     shown = all
     publisher.yield(all)

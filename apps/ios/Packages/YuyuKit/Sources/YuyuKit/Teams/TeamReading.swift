@@ -97,7 +97,7 @@ extension TeamSync {
     }
   }
 
-  private static func role(of account: Data, in state: TeamChainState) -> TeamRole {
+  static func role(of account: Data, in state: TeamChainState) -> TeamRole {
     state.owner == account ? .owner : state.members[account]?.role == 1 ? .admin : .member
   }
 

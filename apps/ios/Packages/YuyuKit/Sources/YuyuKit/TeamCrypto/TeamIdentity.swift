@@ -369,8 +369,13 @@ public enum TeamIdentity {
   ) throws -> TeamInviteLink {
     try TeamCBOR.check(isCanonicalLowercaseUUIDv4(instance))
     let prefix = "yuyu://team/invite/\(instance)#"
-    let fragment = input.hasPrefix(prefix) ? String(input.dropFirst(prefix.count)) : input
-    let parts = fragment.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+    return try parseInviteCode(
+      input.hasPrefix(prefix) ? String(input.dropFirst(prefix.count)) : input, directed: directed)
+  }
+
+  /// Parses what an invite says besides the server it is for.
+  static func parseInviteCode(_ code: String, directed: Bool) throws -> TeamInviteLink {
+    let parts = code.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
     try TeamCBOR.check(!parts.isEmpty)
     let token = try decodeStrictBase64URL(parts[0], byteLength: 32)
     if parts.count == 1 {

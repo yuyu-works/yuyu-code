@@ -33,10 +33,7 @@ extension TeamRecord {
   ) -> TeamVerdict {
     guard let device = state.devices[request.device.id] else { return .none }
     if device.revoked { return .revoked }
-    if let anchor = invite?.anchor {
-      let named = verified.first { $0.commit.seq == anchor.seq }
-      guard let named, TeamSuite.constantTimeEqual(named.hash, anchor.hash) else { return .refused(.chainConflict) }
-    }
+    if let anchor = invite?.anchor, !has(anchor) { return .refused(.chainConflict) }
     guard device.account == account, device.kind == UInt64(TeamDeviceKind.phone.rawValue),
       let (entry, method) = addition(of: request.device.id), let id = Int(exactly: entry.commit.seq),
       let signer = states[id].devices[entry.commit.signer]
@@ -59,6 +56,12 @@ extension TeamRecord {
     if let before = invite?.preview, before != recovery { return .changed(from: before, to: recovery) }
     let facts = facts(approver: signer, wasPreviewed: invite?.preview != nil)
     return request.reviewed == facts ? .good : .unreviewed(facts)
+  }
+
+  /// Whether the entry that an invite names is in here.
+  func has(_ anchor: TeamVault.Invite.Anchor) -> Bool {
+    let named = verified.first { $0.commit.seq == anchor.seq }
+    return named.map { TeamSuite.constantTimeEqual($0.hash, anchor.hash) } ?? false
   }
 
   /// Who can open the team's content besides its members' devices.

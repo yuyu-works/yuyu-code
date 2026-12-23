@@ -67,11 +67,28 @@ final class TeamWorld: Sendable {
   /// An invite that the first to come may take, or somebody in particular.
   struct Invite: Sendable {
     let id: String
+    var token = ""
     var inviter: String
     var target: String?
     var project: String?
     var claimedBy: String?
     var isOver = false
+    /// In seconds since the start.
+    var expiresAt: TimeInterval = 48 * 3600
+  }
+
+  /// An invite as somebody passes it on.
+  struct Sent: Sendable {
+    let id: String
+    let server: String
+    let token: String
+    /// What the app of whoever sent it adds: a secret between the two, and where the record stood.
+    var secret = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+    var head: TeamHead
+
+    var code: String { [token, secret.base64URL, String(head.seq), head.hash.base64URL].joined(separator: ".") }
+    var app: String { "yuyu://team/invite/\(server)#\(code)" }
+    var web: String { "\(TeamWorld.url)/team/invite#\(token)" }
   }
 
   struct State: Sendable {
@@ -201,6 +218,29 @@ final class TeamWorld: Sendable {
       state.people[person.id]!.devices.append(device)
       guard handsOver else { return }
       for project in state.chains.keys { state.handOver(project, to: device.keys) }
+    }
+  }
+
+  /// Somebody who has an account and nothing to do with the team.
+  func somebody(_ name: String) -> Person {
+    change { state in
+      let person = Person(id: state.nextID(), name: name, devices: [])
+      state.people[person.id] = person
+      return person
+    }
+  }
+
+  /// Invites somebody, or whoever comes first.
+  func invite(_ person: Person? = nil, project: String? = nil, by inviter: Person? = nil) -> Sent {
+    let inviter = inviter ?? owner
+    return change { state in
+      let token = Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64URL
+      let invite = Invite(
+        id: state.nextID(), token: token, inviter: inviter.id, target: person?.id, project: project,
+        expiresAt: state.elapsed + 48 * 3600)
+      state.invites.append(invite)
+      return Sent(
+        id: invite.id, server: TeamIDs.text(state.instance), token: token, head: state.chains[nil]!.states.last!.head!)
     }
   }
 
@@ -693,8 +733,10 @@ extension TeamWorld.State {
       ]
       return .json(200, ["teams": isMember ? [row] : []])
     }
+    // What the path of an invite has left without the one of the teams.
+    if path.hasPrefix("invites/") { return inviteAnswer(path, body!, as: account) }
     var parts = path.split(separator: "/").map(String.init)
-    guard parts.removeFirst() == id, isMember || claimants.contains(account) && Self.isForClaimants(method, parts)
+    guard parts.removeFirst() == id, isMember || isGuest(account) && Self.isForClaimants(method, parts)
     else {
       return .refusal(404, "not_found")
     }
@@ -738,6 +780,47 @@ extension TeamWorld.State {
     parts[0] == "chain" || parts == ["devices"]
       || parts.starts(with: ["devices", "requests"]) && parts != ["devices", "requests"]
       || method == "POST" && parts == ["devices", "requests"]
+  }
+
+  /// Whether somebody took an open invite that still counts.
+  private func isGuest(_ account: String) -> Bool {
+    claimants.contains(account)
+      && !invites.contains { $0.claimedBy == account && ($0.isOver || $0.expiresAt <= elapsed) }
+  }
+
+  /// Answers whoever has an invite. All that is wrong with one is told in the same way.
+  private mutating func inviteAnswer(_ path: String, _ body: JSONValue, as account: String) -> TeamWorld.Answer {
+    guard let index = invites.firstIndex(where: { $0.token == body["token"]?.stringValue }),
+      case let invite = invites[index], !invite.isOver, invite.claimedBy == nil, invite.expiresAt > elapsed,
+      invite.target == nil || invite.target == account, standing[account] == nil
+    else { return .refusal(404, "not_found") }
+    let id = TeamIDs.text(team)
+    switch path {
+    case "invites/preview":
+      return .json(
+        200,
+        [
+          "instanceId": .string(TeamIDs.text(instance)), "teamId": .string(id), "name": .string(name),
+          "recovery": "members-only", "policyVersion": 1, "inviterId": .string(invite.inviter),
+          "inviterDisplayName": .string(people[invite.inviter]!.name),
+          "projectCode": .string(invite.project.map { "P-\($0.suffix(3))" } ?? ""),
+          "requiresConfirmation": .bool(invite.target == nil), "expiresAt": time(invite.expiresAt),
+        ])
+    case "invites/chain": return chainPage(nil, from: body["fromSeq"]!.intValue!)
+    case "invites/decline":
+      invites[index].isOver = true
+      return .json(200, ["declined": true])
+    default:
+      if invite.target != nil, !tasks.isEmpty { return .refusal(409, "rekey_pending") }
+      invites[index].claimedBy = account
+      if invite.target == nil { claimants.insert(account) } else { standing[account] = "active" }
+      return .json(
+        200,
+        [
+          "teamId": .string(id), "inviteId": .string(invite.id),
+          "status": invite.target == nil ? "pending" : "active",
+        ])
+    }
   }
 
   func index(_ request: String) -> Int { requests.firstIndex { $0.id == request }! }
@@ -1057,6 +1140,10 @@ extension TeamWorld.State {
       enrollment.applicant.instance == instance, enrollment.applicant.account == TeamIDs.bytes(account),
       !isOld || body["deviceModel"] == nil
     else { return .refusal(400, "invalid_request") }
+    if let named = enrollment.invite.map(TeamIDs.text) {
+      let invite = invites.first { $0.id == named && !$0.isOver && $0.expiresAt > elapsed && $0.claimedBy == account }
+      guard let invite, enrollment.mac == nil || invite.target != nil else { return .refusal(400, "invalid_request") }
+    }
     guard
       !requests.contains(where: { $0.enrollment.request == enrollment.request || $0.keys == enrollment.applicant.keys })
     else { return .refusal(409, "team_conflict") }
@@ -1170,6 +1257,13 @@ extension TeamWorld.State {
     let version = parts.dropLast().last == "versions" ? UInt64(parts.last!)! : UInt64(versions.count)
     guard let object = versions[version] else { return .refusal(404, "not_found") }
     return .json(200, object)
+  }
+}
+
+extension Data {
+  /// As links write it.
+  fileprivate var base64URL: String {
+    base64EncodedString().replacing("+", with: "-").replacing("/", with: "_").replacing("=", with: "")
   }
 }
 
