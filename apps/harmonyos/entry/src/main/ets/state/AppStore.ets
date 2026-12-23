@@ -377,6 +377,7 @@ import {
   QuestionAnswer,
   RELAY_REGIONS_FEATURE,
   SPONSORS_CHANNEL_FEATURE,
+  SponsorNode,
   RelayAttempt,
   RelayEndpoint,
   relayPreferenceRaw,
@@ -10728,7 +10729,14 @@ export class AppStore {
           return;
         }
         if (value['type'] === 'relay.sponsors') {
-          if (this.connections.get(id) === link) void relayRegions.adoptHostSponsors(value);
+          if (this.connections.get(id) === link) {
+            void relayRegions.adoptHostSponsors(this.savedHosts.get(id)?.relay?.id ?? id, value).then((): void => {
+              if (this.connections.get(id) === link) {
+                this.refreshHostRelayLabels();
+                link.relayRegionsChanged();
+              }
+            });
+          }
           return;
         }
         if (value['type'] === 'relay.regions') {
@@ -10836,6 +10844,8 @@ export class AppStore {
       getMainRelayToken: (refused?: string): Promise<string | null> =>
         relayRegions.mainCredential(refused ?? ''),
       getRelayPin: (origin: string): string | null => relayRegions.officialPinOf(origin),
+      getSponsorNode: (origin: string): SponsorNode | null => relayRegions.sponsorNode(origin),
+      isRelayBarred: (origin: string): boolean => relayRegions.isRelayBarred(origin),
       isOfficialRelayAllowed: (): boolean =>
         relayRegions.relayOn && accountSession.state.status === 'signedIn' &&
         (this.isOfficialRelayAllowedByPolicy === null || this.isOfficialRelayAllowedByPolicy()),
@@ -11047,6 +11057,8 @@ export class AppStore {
     // Region or timing changes resend `relay.prefer` to every connected host.
     if (relayRegions.onStateChange === null) {
       let relayOn = relayRegions.relayOn;
+      let officialOnly = relayRegions.officialOnly;
+      let nodeTokens = relayRegions.nodeTokensRevision;
       let preference = relayPreferenceRaw(relayRegions.preferring);
       let signedPayload = relayRegions.signedList()?.payload ?? '';
       relayRegions.onStateChange = (): void => {
@@ -11056,13 +11068,19 @@ export class AppStore {
         const nextSignedPayload = relayRegions.signedList()?.payload ?? '';
         const listChanged = nextSignedPayload.length > 0 && nextSignedPayload !== signedPayload;
         signedPayload = nextSignedPayload;
+        const nodeTokensCame = nodeTokens !== relayRegions.nodeTokensRevision;
+        nodeTokens = relayRegions.nodeTokensRevision;
+        const officialOnlyChanged = officialOnly !== relayRegions.officialOnly;
+        officialOnly = relayRegions.officialOnly;
         if (relayOn !== relayRegions.relayOn) {
           relayOn = relayRegions.relayOn;
           for (const link of this.connections.values()) link.relayChanged();
           void this.refreshDevices();
         } else if (preferenceChanged) {
           for (const link of this.connections.values()) link.relayChanged(true);
-        } else if (listChanged) {
+        } else if (officialOnlyChanged) {
+          for (const link of this.connections.values()) link.relayChanged();
+        } else if (listChanged || nodeTokensCame) {
           for (const link of this.connections.values()) link.relayRegionsChanged();
         }
         for (const id of Array.from(this.connections.keys())) {
