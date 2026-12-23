@@ -106,6 +106,7 @@ export function MediaViewer({ node }: { node: PageMediaViewer }) {
   const [canvasSize, setCanvasSize] = useState<Size>({ width: 0, height: 0 })
   const [viewport, setViewport] = useState<MinimapRect>(FULL_MINIMAP)
   const [panning, setPanning] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLDivElement>(null)
   const swipeStart = useRef<number | null>(null)
@@ -216,7 +217,7 @@ export function MediaViewer({ node }: { node: PageMediaViewer }) {
   // Opened, moved on or done with an action, it takes the focus when that is nowhere else, as after
   // the button that had it went away or was turned off.
   useEffect(() => {
-    if (document.activeElement === document.body) canvasRef.current?.focus({ preventScroll: true })
+    if (document.activeElement === document.body) rootRef.current?.focus({ preventScroll: true })
   }, [index, page.busy])
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -290,6 +291,7 @@ export function MediaViewer({ node }: { node: PageMediaViewer }) {
 
   return (
     <div
+      ref={rootRef}
       className="kpp-viewer"
       data-narrow={narrow || undefined}
       data-zoomed={zoomed || undefined}
