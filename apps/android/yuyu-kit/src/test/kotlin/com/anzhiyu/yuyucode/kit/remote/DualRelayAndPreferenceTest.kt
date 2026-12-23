@@ -454,7 +454,7 @@ class DualRelayAndPreferenceTest {
 
                 // If official is turned off locally, includeOfficial = false excludes all official endpoints.
                 val ownOnly = service.rankedEndpoints(hostId, hostRelay, includeOfficial = false)
-                assertEquals(listOf(RelayEndpoint(ownOrigin, ownPin, sendsToken = false)), ownOnly)
+                assertEquals(listOf(RelayEndpoint(ownOrigin, ownPin, sendsToken = false, rttMs = 30)), ownOnly)
             } finally {
                 service.close()
             }

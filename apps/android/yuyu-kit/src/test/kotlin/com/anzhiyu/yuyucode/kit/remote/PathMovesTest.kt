@@ -1,21 +1,31 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 /**
  * When a session leaves the path it is on for another one. A handshake or a ping may only have been
@@ -31,8 +41,20 @@ class PathMovesTest {
         /** How often this device opened it. */
         var dials = 0
 
+        /** When the pings came that this device sent there. */
+        val pinged = ArrayList<Long>()
+
+        /** Whether nothing that the computer sends comes any more. */
+        var hangs = false
+
         /** The computer's end of its last connection. */
         lateinit var end: MemoryTransport
+
+        /** Has the computer send something there, behind what it sent before. */
+        lateinit var say: (NoiseChannel.Message) -> Unit
+
+        /** How long the relay takes to say that the computer is there. */
+        var joinMs = 0L
 
         fun takes(): Long = heldUp.removeFirstOrNull() ?: ms
     }
@@ -40,11 +62,16 @@ class PathMovesTest {
     private val peer = RemoteChannelReconnectTest()
     private val hostKey = NoiseKeyPair.generate()
     private val deviceKey = NoiseKeyPair.generate()
+    private val relayId = Relay.hostId(hostKey.publicKey)
 
     /** The relay that the device was on last, and so asks first. */
     private val here = Line(REGION, 40)
     private val there = Line(Relay.MAIN, 60)
     private val lan = Line("lan", 5)
+    private var relays = listOf(here, there)
+
+    /** How often the computer sends something on its own, if it does. */
+    private var newsEveryMs = 0L
     private lateinit var channel: RemoteChannel
 
     @Test
@@ -223,6 +250,382 @@ class PathMovesTest {
         assertEquals(1, here.dials)
     }
 
+    @Test
+    fun `leaves a relay within 15 seconds once it slows, whatever the computer sends`() {
+        for (everyMs in listOf(0L, 2_000L, 8_000L)) {
+            val seconds = slowestMove(from = 60, to = 400, beside = 90, everyMs = everyMs)
+            assertTrue(seconds <= 15, "$seconds s with something sent every $everyMs ms")
+        }
+    }
+
+    @Test
+    fun `leaves a relay within 40 seconds once it takes longer, though less than twice as long`() {
+        for (everyMs in listOf(0L, 2_000L, 8_000L)) {
+            val seconds = slowestMove(from = 150, to = 290, beside = 120, everyMs = everyMs)
+            assertTrue(seconds <= 40, "$seconds s with something sent every $everyMs ms")
+        }
+    }
+
+    @Test
+    fun `tries another relay once when its own gets slower for good, and that is still the best`() = onTestClock {
+        here.ms = 100
+        there.ms = 160
+        newsEveryMs = 2_000
+        connect()
+        delay(60_000)
+        val tries = there.dials
+        here.ms = 170
+        delay(1_200_000)
+        assertEquals(tries + 1, there.dials)
+        assertEquals(here.name, path())
+    }
+
+    @Test
+    fun `stays on a relay for a slow ping now and then, whatever the computer sends`() {
+        here.ms = 60
+        there.ms = 20
+        for (everyMs in listOf(0L, 2_000L)) onTestClock {
+            newsEveryMs = everyMs
+            connect()
+            delay(60_000)
+            val tries = there.dials
+            repeat(60) {
+                here.heldUp += 560L
+                delay(30_000)
+            }
+            assertEquals(0, here.heldUp.size)
+            assertEquals(tries, there.dials)
+            assertEquals(here.name, path())
+        }
+    }
+
+    /** What pings and their answers wait behind: parts of one message, a picture, or one that the computer takes. */
+    private enum class Traffic { MESSAGES, PICTURE, UPLOAD }
+
+    @Test
+    fun `stays on a relay while pings wait behind something long`() {
+        there.ms = 20
+        newsEveryMs = 2_000
+        val text = Base64Url.encode(Random(1).nextBytes(8 * NoiseChannel.MAX_PAYLOAD))
+        val message = NoiseChannel.Message.Json(jsonObj("type" to "event", "event" to jsonObj("type" to "text", "text" to text)))
+        for (traffic in Traffic.entries) for (second in 0L until 12L) onTestClock {
+            here.ms = 60
+            connect()
+            delay(60_000 + second * 1_000)
+            val tries = there.dials
+            when (traffic) {
+                // Each takes longer than that to come, so there is always more to wait behind.
+                Traffic.MESSAGES -> repeat(6) {
+                    here.say(message)
+                    delay(10_000)
+                }
+                Traffic.PICTURE -> {
+                    here.ms = 1_200
+                    repeat(120) {
+                        here.say(NoiseChannel.Message.Bytes(1u, ByteArray(9)))
+                        delay(500)
+                    }
+                }
+                Traffic.UPLOAD -> {
+                    here.ms = 1_200
+                    repeat(40) {
+                        here.say(NoiseChannel.Message.Json(pingMessage()))
+                        delay(1_500)
+                    }
+                }
+            }
+            here.ms = 60
+            delay(60_000)
+            assertEquals(tries, there.dials, "$traffic after $second s")
+            assertEquals(here.name, path(), "$traffic after $second s")
+        }
+    }
+
+    @Test
+    fun `pings a computer every ten seconds though it keeps sending`() = onTestClock {
+        here.ms = 50
+        newsEveryMs = 100
+        connect()
+        val began = currentTime
+        delay(61_000)
+        assertEquals(6, here.pinged.count { it > began })
+    }
+
+    @Test
+    fun `pings a computer every ten seconds though one request follows another`() = onTestClock {
+        here.ms = 50
+        connect()
+        val began = currentTime
+        backgroundScope.launch {
+            while (true) {
+                delay(1_000)
+                channel.request("sessions.list", JsonObject(emptyMap()))
+            }
+        }
+        delay(61_000)
+        assertEquals(6, here.pinged.count { it > began })
+    }
+
+    @Test
+    fun `pings an idle computer no more often than it looks for a sign of life`() = onTestClock {
+        here.ms = 50
+        connect()
+        val began = currentTime
+        delay(600_000)
+        // Each goes ten seconds after the answer to the one before.
+        assertEquals(List(59) { 10_000L + it * 10_050L }, here.pinged.filter { it > began }.map { it - began })
+    }
+
+    @Test
+    fun `gives up a computer that stops while it sends as soon as any other`() {
+        newsEveryMs = 500
+        for (second in 0L until 12L) onTestClock {
+            here.ms = 50
+            here.hangs = false
+            connect()
+            delay(60_000 + second * 1_000)
+            // What is due by now still comes.
+            runCurrent()
+            here.hangs = true
+            val end = here.end
+            delay(14_999)
+            assertFalse(end.isClosed)
+            delay(2)
+            assertTrue(end.isClosed)
+        }
+    }
+
+    @Test
+    fun `slow pings wait two minutes after a comparison that they asked for, not after any other`() = onTestClock {
+        here.ms = 60
+        there.ms = 600
+        connect()
+        delay(300_000)
+        channel.comparePaths()
+        val tries = there.dials
+        here.heldUp += listOf(500L, 500L)
+        until { there.dials > tries }
+
+        // Neither does one meanwhile make that longer.
+        delay(60_000)
+        channel.comparePaths()
+        assertEquals(tries + 2, there.dials)
+        here.heldUp += listOf(500L, 500L)
+        delay(58_000)
+        assertEquals(0, here.heldUp.size)
+        assertEquals(tries + 2, there.dials)
+        delay(3_000)
+        assertEquals(tries + 3, there.dials)
+        assertEquals(here.name, path())
+    }
+
+    /**
+     * For Pro the premium node ranks first, though it would save too little to move for. The ordinary
+     * one would save enough, so it is tried first, as the desktop does.
+     */
+    @Test
+    fun `leaves a relay for the node worth moving to, though another ranks first`() {
+        val nodes = YuyuNodesTest()
+        for (mode in RelayRoutingMode.entries) nodes.withProNodes { catalog, _ ->
+            val main = Line(catalog.main, 120)
+            val premium = Line(catalog.ordinary, 60)
+            val ordinary = Line(catalog.secondOrdinary, 40)
+            relays = listOf(main, premium, ordinary)
+            val policy = RelayPolicy(mode = mode, order = listOf("community"))
+            val relay = HostRelay(id = relayId, urls = listOf(main.name), policy = policy)
+            val hostId = peer.testHost(hostKey, emptyList(), relay).id
+            // It measures the nodes by a clock of its own, so not on that of the test.
+            nodes.tellDistances(catalog, hostId)
+            val ranked = catalog.service.rankedEndpoints(hostId, relay, includeOfficial = true)
+            assertEquals(listOf(premium, ordinary, main).map { it.name }, ranked.map { it.origin })
+            assertEquals(listOf(60, 40, 110), ranked.map { it.rttMs })
+            onTestClock {
+                // The session begins on the main relay, as neither node has found the computer yet.
+                premium.joinMs = 5_000
+                ordinary.joinMs = 5_000
+                connect(
+                    by = main,
+                    relay = relay,
+                    access = RemoteChannel.RelayAccess(
+                        main = main.name,
+                        token = { catalog.service.token(it) },
+                        regions = catalog.service,
+                    ),
+                    staggerMs = 1,
+                )
+                premium.joinMs = 0
+                ordinary.joinMs = 0
+                premium.dials = 0
+
+                channel.comparePaths()
+                delay(1_000)
+                assertEquals(ordinary.name, path(), "$mode")
+                assertEquals(0, premium.dials, "$mode")
+            }
+        }
+    }
+
+    @Test
+    fun `stays on its relay while a desktop is open, and leaves it once that closes`() = onTestClock {
+        here.ms = 250
+        there.ms = 20
+        connect()
+        val states = states()
+        val lost = CountDownLatch(1)
+        val desktop = openDesktop(lost::countDown)
+        repeat(20) { channel.comparePaths() }
+        delay(600_000)
+        assertEquals(0, there.dials)
+        assertEquals(here.name, path())
+        assertEquals(1, lost.count)
+
+        channel.cancelRdRelay(desktop)
+        delay(2_000)
+        assertEquals(1, there.dials)
+        assertEquals(there.name, path())
+        // By a move, with no drop for the screens to see.
+        assertEquals(listOf<ConnectionState>(ConnectionState.Online), states)
+    }
+
+    @Test
+    fun `tries the other relay once a desktop closed, and stays where that is no faster`() = onTestClock {
+        here.ms = 250
+        there.ms = 250
+        connect()
+        val desktop = openDesktop()
+        // The comparison that follows connecting is put off as well.
+        delay(60_000)
+        assertEquals(0, there.dials)
+
+        channel.cancelRdRelay(desktop)
+        delay(60_000)
+        // Once, and again as its first handshake may only have been held up.
+        assertEquals(2, there.dials)
+        assertEquals(here.name, path())
+    }
+
+    @Test
+    fun `stays on its relay while a window is shown, and leaves it once that is not`() {
+        here.ms = 250
+        there.ms = 20
+        for (isLeft in listOf(true, false)) onTestClock {
+            connect()
+            channel.subscribeComputerLive("window", "session")
+            delay(60_000)
+            assertEquals(0, there.dials)
+            assertEquals(here.name, path())
+
+            if (isLeft) {
+                channel.unsubscribeComputerLive("window")
+            } else {
+                val ended = jsonObj(
+                    "type" to "computer.live.status", "requestId" to "window",
+                    "viewerId" to "f06e5b63-86e6-430e-bcac-f9d0f065681c", "state" to "ended", "rev" to 1, "retryable" to false,
+                )
+                here.say(NoiseChannel.Message.Json(ended))
+            }
+            delay(2_000)
+            assertEquals(there.name, path())
+        }
+    }
+
+    /** Why the session leaves its relay though that ends a desktop. */
+    private enum class Cause(val withinMs: Long) {
+        DROP(2_000), DRAIN(2_000), PICK(2_000), UNANSWERED(7_000),
+
+        /** Before the ping that follows it is given up. */
+        NETWORK_CHANGE(2_500),
+    }
+
+    @Test
+    fun `leaves its relay at once, though a desktop is open, for a cause that cannot wait`() {
+        val own = Line("https://own.example.com", 20)
+        relays = listOf(here, own)
+        for (cause in Cause.entries) onTestClock {
+            here.ms = 250
+            here.hangs = false
+            connect(relay = HostRelay(id = relayId, urls = listOf(here.name), own = OwnRelayEndpoint(own.name)))
+            val lost = CountDownLatch(1)
+            openDesktop(lost::countDown)
+            // One is put off already, which none of these waits for.
+            channel.comparePaths()
+            delay(1_000)
+            assertEquals(0, own.dials)
+
+            when (cause) {
+                Cause.DROP -> here.end.close()
+                Cause.DRAIN -> here.end.send(OUT_OF_SERVICE)
+                Cause.PICK -> channel.setRelayRoutePreference(HostRelayPreference.OWN)
+                Cause.UNANSWERED -> {
+                    here.hangs = true
+                    backgroundScope.launch { runCatching { channel.request("sessions.list", JsonObject(emptyMap())) } }
+                }
+                Cause.NETWORK_CHANGE -> {
+                    here.hangs = true
+                    channel.networkChanged()
+                    // However often it is asked to compare meanwhile.
+                    backgroundScope.launch { while (true) channel.comparePaths().also { delay(500) } }
+                }
+            }
+            delay(cause.withinMs)
+            assertEquals(own.name, path(), "$cause")
+            // It hears so on a thread of its own, for which the clock of the test does not wait.
+            assertTrue(lost.await(10, TimeUnit.SECONDS), "$cause")
+        }
+    }
+
+    @Test
+    fun `waits for a desktop that opens while it tries the other relay`() = onTestClock {
+        here.ms = 250
+        there.ms = 100
+        connect()
+        backgroundScope.launch { channel.comparePaths() }
+        until { there.dials == 1 }
+        val desktop = openDesktop()
+        delay(5_000)
+        assertEquals(here.name, path())
+
+        channel.cancelRdRelay(desktop)
+        delay(2_000)
+        assertEquals(there.name, path())
+    }
+
+    /**
+     * The most seconds until the session leaves [here] once a round trip there goes from [from] ms to
+     * [to], whenever that is between two pings.
+     */
+    private fun slowestMove(from: Long, to: Long, beside: Long, everyMs: Long): Int {
+        there.ms = beside
+        newsEveryMs = everyMs
+        return (0L until 12L).maxOf { second ->
+            var waited = 0
+            onTestClock {
+                here.ms = from
+                connect()
+                delay(300_000 + second * 1_000)
+                assertEquals(here.name, path())
+                here.ms = to
+                while (path() == here.name && waited < 300) {
+                    delay(1_000)
+                    waited += 1
+                }
+            }
+            waited
+        }
+    }
+
+    /** Opens a desktop through a node of its own, in use until it is cancelled. */
+    private suspend fun openDesktop(lost: () -> Unit = {}): RdRelayBinding {
+        val desktop = RdRelayBinding("example", 42, "desktop")
+        assertNull(channel.prepareRdRelay(desktop, checkNotNull(channel.dataLaneContext().rdSession), lost))
+        return desktop
+    }
+
+    /** What the connection has been from now on. */
+    private fun TestScope.states(): List<ConnectionState> = ArrayList<ConnectionState>().also { states ->
+        backgroundScope.launch { channel.connectionState.collect { states += it } }
+    }
+
     private fun onTestClock(test: suspend TestScope.() -> Unit) = runTest {
         try {
             test()
@@ -235,22 +638,28 @@ class PathMovesTest {
     /** Waits for [done], which takes less than a minute. */
     private suspend fun until(done: () -> Boolean) = withTimeout(60_000) { while (!done()) delay(1) }
 
-    /** The device goes online by [here], and may dial the computer at [addresses] as well. */
-    private suspend fun TestScope.connect(vararg addresses: DirectAddress) {
-        val relay = HostRelay(id = Relay.hostId(hostKey.publicKey), urls = listOf(there.name, here.name))
+    /** The device goes online by [by], and may dial the computer at [addresses] as well. */
+    private suspend fun TestScope.connect(
+        vararg addresses: DirectAddress,
+        by: Line = here,
+        relay: HostRelay = HostRelay(id = relayId, urls = listOf(there.name, here.name)),
+        access: RemoteChannel.RelayAccess = RemoteChannel.RelayAccess(token = { "token" }),
+        staggerMs: Long = 60_000,
+    ) {
+        for (line in relays) line.dials = 0
         channel = RemoteChannel(
-            host = peer.testHost(hostKey, addresses.toList(), relay).copy(lastRelay = here.name),
+            host = peer.testHost(hostKey, addresses.toList(), relay).copy(lastRelay = by.name),
             client = peer.testClient,
             deviceKey = { deviceKey },
-            relay = RemoteChannel.RelayAccess(
-                token = { "token" },
-                staggerMs = 60_000L,
+            relay = access.copy(
+                staggerMs = staggerMs,
                 open = { url, _ ->
-                    val line = if (REGION.substringAfter("//") in url) here else there
+                    val line = relays.first { it.name.substringAfter("//") in url }
                     val socket = RemoteChannelReconnectTest.MemoryRelaySocket(serve(line, relay, addresses.toList()))
                     object : RelaySocket by socket {
                         override suspend fun receive(): RelaySocketMessage {
                             val message = socket.receive()
+                            if (message is RelaySocketMessage.Text && Relay.isJoined(message.text)) delay(line.joinMs)
                             val isNotice = (message as? RelaySocketMessage.Data)?.data?.isEmpty() == true
                             return if (isNotice) RelaySocketMessage.Text("""{"type":"drain"}""") else message
                         }
@@ -263,7 +672,7 @@ class PathMovesTest {
         )
         channel.start()
         channel.connectionState.first { it is ConnectionState.Online }
-        assertEquals(here.name, path())
+        assertEquals(by.name, path())
     }
 
     /** The path that the session is on. */
@@ -286,14 +695,41 @@ class PathMovesTest {
                 val wire = peer.acceptHostHandshake(far, hostKey)
                 suspend fun next(): JsonElement? = (wire.open(end.receive()) as? NoiseChannel.Message.Json)?.value
 
+                val outbox = Channel<NoiseChannel.Message>(Channel.UNLIMITED)
+                fun say(message: NoiseChannel.Message) {
+                    if (!line.hangs) outbox.trySend(message)
+                }
+                line.say = ::say
+                launch {
+                    for (message in outbox) for ((part, frame) in wire.seal(message).withIndex()) {
+                        if (part > 0) delay(PART_MS)
+                        runCatching { end.send(frame) }
+                    }
+                }
+
                 val resumed = if (next().obj("resume") == null) null else 0
-                val welcome = peer.welcomeJson(resumedRequest = resumed, features = emptyList(), addresses = addresses)
+                val welcome = peer.welcomeJson(resumedRequest = resumed, features = FEATURES, addresses = addresses)
                 val named = Json.encodeToJsonElement(HostRelay.serializer(), relay)
-                peer.sendJson(end, wire, JsonObject(welcome + ("relay" to named)))
+                say(NoiseChannel.Message.Json(JsonObject(welcome + ("relay" to named))))
+                if (newsEveryMs > 0) launch {
+                    while (!end.isClosed) {
+                        delay(newsEveryMs)
+                        say(NEWS)
+                    }
+                }
                 while (true) {
-                    if (next().str("type") != "ping") continue
+                    val message = next() as? JsonObject ?: continue
+                    val answer = when (message.str("type")) {
+                        "ping" -> pongMessage().also { line.pinged += currentTime }
+                        "request" -> jsonObj("type" to "response", "id" to message["id"], "result" to JsonObject(emptyMap()))
+                        "rd.prepare" -> {
+                            say(NoiseChannel.Message.Json(JsonObject(message + ("type" to JsonPrimitive("rd.prepared")))))
+                            continue
+                        }
+                        else -> continue
+                    }
                     delay(line.takes())
-                    peer.sendJson(end, wire, pongMessage())
+                    say(NoiseChannel.Message.Json(answer))
                 }
             }
         }
@@ -303,6 +739,14 @@ class PathMovesTest {
     private companion object {
         const val REGION = "https://hk.yuyu-code-relay.anzhiyu.com"
         const val NEVER = Long.MAX_VALUE
+
+        val FEATURES = listOf(DATA_LANE_FEATURE, RD_RELAY_FEATURE, COMPUTER_LIVE_FEATURE)
+
+        /** How long after one part of a message the next comes. */
+        const val PART_MS = 1_500L
+        val NEWS = NoiseChannel.Message.Json(
+            jsonObj("type" to "event", "event" to jsonObj("type" to "session.updated", "id" to "s-1")),
+        )
 
         /** Stands for the word of a relay that it goes out of service. */
         val OUT_OF_SERVICE = ByteArray(0)
