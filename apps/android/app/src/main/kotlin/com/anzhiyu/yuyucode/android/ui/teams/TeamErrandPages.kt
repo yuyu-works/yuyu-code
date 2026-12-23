@@ -3,7 +3,6 @@ package com.anzhiyu.yuyucode.android.ui.teams
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -25,10 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,6 +42,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.Reach
 import com.anzhiyu.yuyucode.android.ui.common.ReachDots
+import com.anzhiyu.yuyucode.android.ui.common.SaysChanges
 import com.anzhiyu.yuyucode.android.ui.common.StepAction
 import com.anzhiyu.yuyucode.android.ui.common.StepNote
 import com.anzhiyu.yuyucode.android.ui.common.StepPage
@@ -256,20 +251,18 @@ internal fun TroublePage(place: ErrandPlace, trouble: TeamTrouble, retry: (() ->
     )
 }
 
-/** What to know before one of the buttons is pressed, the first of [lines] on top. */
+/** What to know before one of the buttons is pressed, the first of [lines] on top, and below them how long there is. */
 @Composable
-internal fun StepNotes(vararg lines: String?) {
+internal fun StepNotes(vararg lines: String?, timeLeft: String? = null) {
     val said = lines.filterNotNull()
-    if (said.isEmpty()) return
-    Column(
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) { said.forEach { StepNote(it) } }
+    SaysChanges(said.joinToString(" "))
+    val shown = said + listOfNotNull(timeLeft)
+    if (shown.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { shown.forEach { StepNote(it) } }
 }
 
 /** What is being waited for, with dots that move. */
 @Composable
-internal fun WaitingLine(text: String, untilMs: Long? = null, nowMs: Long = 0L) {
+internal fun WaitingLine(text: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -285,23 +278,18 @@ internal fun WaitingLine(text: String, untilMs: Long? = null, nowMs: Long = 0L) 
             textAlign = TextAlign.Center,
             modifier = Modifier.weight(1f, fill = false),
         )
-        if (untilMs != null) TimeCall(untilMs, nowMs)
     }
 }
 
-/** Says how little time is left to whoever cannot see it count down. */
+/** Has a screen reader say when there are three minutes left until [untilMs], and one. */
 @Composable
-private fun TimeCall(untilMs: Long, nowMs: Long) {
-    val minutes = minutesLeft(untilMs, nowMs)
-    if (minutes !in 1..CALLED_FIRST) return
-    val text = minutesText(if (minutes == 1L) minutes else CALLED_FIRST)
-    Box(
-        modifier = Modifier
-            .size(1.dp)
-            .semantics {
-                contentDescription = text
-                liveRegion = LiveRegionMode.Polite
-            },
+internal fun SaysTimeLeft(untilMs: Long, nowMs: Long) {
+    SaysChanges(
+        when (minutesLeft(untilMs, nowMs)) {
+            1L -> minutesText(1)
+            in 2..CALLED_FIRST -> minutesText(CALLED_FIRST)
+            else -> null
+        },
     )
 }
 

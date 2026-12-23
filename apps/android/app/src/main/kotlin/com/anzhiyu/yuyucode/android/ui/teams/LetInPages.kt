@@ -196,6 +196,7 @@ private fun AwaitDigitsPage(place: ErrandPlace, device: WaitingDevice, check: Ap
     val team = place.view
     val now = rememberNow(CHECKING_CLOCK_MS)
     LookAtCheck(place, device)
+    SaysTimeLeft(check.expiresAtMs, now)
     StepPage(
         reach = Reach.Connecting,
         marks = YuyuIcon.Phone to device.kind.icon,
@@ -251,6 +252,7 @@ private fun TypingPage(place: ErrandPlace, device: WaitingDevice, check: Approva
     val minutes = minutesLeft(check.expiresAtMs, now)
     // The request may be taken back or let in by somebody else meanwhile.
     LookAfter(app, view.id, WAITING_PAUSE_MS)
+    SaysTimeLeft(check.expiresAtMs, now)
 
     fun approve() = owner.before(t("Confirm it’s you before approving this device")) {
         app.teams.approve(view.id, device.request, groups, device.project)

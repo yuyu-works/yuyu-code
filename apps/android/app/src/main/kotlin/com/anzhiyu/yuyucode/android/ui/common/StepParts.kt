@@ -25,17 +25,19 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -179,6 +181,19 @@ internal fun StepChoices(choices: List<StepChoice>, modifier: Modifier = Modifie
     }
 }
 
+/** Has a screen reader say what [text] has become since the page appeared, as that takes no tap of the user's. */
+@Composable
+internal fun SaysChanges(text: String?) {
+    val view = LocalView.current
+    var last by remember { mutableStateOf(text) }
+    LaunchedEffect(text) {
+        if (text == last) return@LaunchedEffect
+        last = text
+        @Suppress("DEPRECATION")
+        if (!text.isNullOrEmpty()) view.announceForAccessibility(text)
+    }
+}
+
 /** What to know about what is above it, in small type. */
 @Composable
 internal fun StepRemark(text: String, modifier: Modifier = Modifier) {
@@ -189,7 +204,6 @@ internal fun StepRemark(text: String, modifier: Modifier = Modifier) {
         textAlign = TextAlign.Center,
         modifier = modifier
             .fillMaxWidth()
-            .semantics { liveRegion = LiveRegionMode.Polite }
             .padding(vertical = 14.dp),
     )
 }
@@ -280,14 +294,8 @@ internal fun StepDialog(
                     style = YuyuType.body.copy(fontSize = 15.sp, lineHeight = 22.sp),
                     color = colors.ink2,
                 )
-                if (note != null) {
-                    Text(
-                        text = note,
-                        style = YuyuType.facts,
-                        color = colors.ink3,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                }
+                SaysChanges(note)
+                if (note != null) Text(text = note, style = YuyuType.facts, color = colors.ink3)
                 Row(
                     modifier = Modifier.padding(top = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

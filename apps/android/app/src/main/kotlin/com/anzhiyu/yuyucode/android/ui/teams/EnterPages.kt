@@ -42,6 +42,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.FadesIn
 import com.anzhiyu.yuyucode.android.ui.common.Reach
+import com.anzhiyu.yuyucode.android.ui.common.SaysChanges
 import com.anzhiyu.yuyucode.android.ui.common.ScreenStaysOn
 import com.anzhiyu.yuyucode.android.ui.common.StepAction
 import com.anzhiyu.yuyucode.android.ui.common.StepChoice
@@ -171,7 +172,7 @@ private fun CodePage(place: ErrandPlace, request: RequestView?, onDigits: () -> 
         note = {
             StepNotes(
                 place.waitingNote(request),
-                if (untilMs == null || minutesLeft(untilMs, now) > FRESH_MINUTES) {
+                timeLeft = if (untilMs == null || minutesLeft(untilMs, now) > FRESH_MINUTES) {
                     t("Good for 48 hours. You can leave this page.")
                 } else {
                     timeLeft(untilMs, now)
@@ -260,7 +261,7 @@ private fun StartElsewherePage(place: ErrandPlace, request: RequestView?, hasCom
         ),
         secondary = notNow(place.app),
         plain = StepAction(t("Don’t have any of them?")) { place.app.teams.begin(TeamErrand.WithoutDevices(place.view.id)) },
-        note = { StepNotes(place.waitingNote(request), request?.expiresAtMs?.let { timeLeft(it, now) }) },
+        note = { StepNotes(place.waitingNote(request), timeLeft = request?.expiresAtMs?.let { timeLeft(it, now) }) },
     ) {
         WaitingLine(YuyuTeamStrings.tf("Waiting for %@…", t(if (hasComputer) "your computer" else "your other phone")))
         OwnFingerprint(request)
@@ -303,7 +304,7 @@ private fun WaitForSomebodyPage(place: ErrandPlace, request: RequestView?) {
             run = reminding.open,
         ),
         secondary = notNow(place.app),
-        note = { StepNotes(place.waitingNote(request), left) },
+        note = { StepNotes(place.waitingNote(request), timeLeft = left) },
     ) {
         StepFacts(
             listOfNotNull(
@@ -390,7 +391,7 @@ private fun CheckPage(place: ErrandPlace, request: RequestView, check: DeviceChe
         },
         secondary = notNow(place.app),
         onBack = onBack.takeUnless { isChosen },
-        note = { StepNotes(place.offlineNote(), timeLeft(check.expiresAtMs, now)) },
+        note = { StepNotes(place.offlineNote(), timeLeft = timeLeft(check.expiresAtMs, now)) },
     ) {
         StepFacts(
             listOfNotNull(
@@ -413,6 +414,8 @@ private fun DigitsPage(place: ErrandPlace, request: RequestView, check: DeviceCh
     val isLate = minutesLeft(check.expiresAtMs, now) == 0L
     val texts = digitsTexts(check)
     ScreenStaysOn()
+    SaysTimeLeft(check.expiresAtMs, now)
+    SaysChanges(texts.movesOn.takeIf { isMatched } ?: texts.isLate.takeIf { isLate })
     StepPage(
         reach = Reach.Connecting,
         marks = YuyuIcon.Phone to check.kind.icon,
@@ -433,9 +436,7 @@ private fun DigitsPage(place: ErrandPlace, request: RequestView, check: DeviceCh
             // It may well be approved by now, which the user has to hear from the other side.
             isLate -> StepRemark(texts.isLate)
             else -> WaitingLine(
-                text = YuyuTeamStrings.tf("Waiting for %@… %@ min left", check.who, minutesLeft(check.expiresAtMs, now)),
-                untilMs = check.expiresAtMs,
-                nowMs = now,
+                YuyuTeamStrings.tf("Waiting for %@… %@ min left", check.who, minutesLeft(check.expiresAtMs, now)),
             )
         }
     }
