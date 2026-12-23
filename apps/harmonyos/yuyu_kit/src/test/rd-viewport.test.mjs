@@ -17,6 +17,24 @@ test('trackpad gain is nonlinear, direction-preserving and capped for quick swip
   assert.deepEqual(accelerate(1, 0, -1), accelerate(1, 0));
 });
 
+test('trackpad gain goes by how fast the finger is, not by how often it is told of', () => {
+  const accelerate = TrackpadViewport.accelerateDelta;
+  const frame = 1000 / 60;
+  const usual = accelerate(3, -4);
+  near(accelerate(3, -4, 1, frame).x, usual.x);
+  for (const share of [0.25, 0.5, 2, 3]) {
+    const step = accelerate(3 * share, -4 * share, 1, frame * share);
+    near(step.x / share, usual.x);
+    near(step.y / share, usual.y);
+  }
+  assert.ok(accelerate(3, -4, 1, 2 * frame).x < usual.x);
+  for (const ms of [0, -1, NaN, Infinity]) assert.deepEqual(accelerate(3, -4, 1, ms), usual);
+  const start = new TrackpadViewport();
+  const slow = start.applyTrackpadDelta(10, 0, 1000, 1000, 1000, 1000, 2, 500);
+  near(slow.remoteDx, 2 * accelerate(10, 0, 1, 500).x);
+  near(slow.state.cursorX, 0.5 + slow.remoteDx / 1000);
+});
+
 test('trackpad scales logical deltas by zoom and clamps local cursor independently', () => {
   const start = new TrackpadViewport({ cursorX: 0.95, cursorY: 0.05 });
   const move = start.applyTrackpadDelta(600, -600, 1000, 1000, 1920, 1080);
@@ -122,4 +140,23 @@ test('modifier taps keep per-key timing, consume one-shots and retain locks in w
   assert.equal(keys.modeOf('meta'), 'locked');
   keys.clearAll();
   assert.deepEqual(keys.activeModifiers(), []);
+});
+
+test('held modifiers go with a press or a key, and one that was tapped once is used up by it', () => {
+  const keys = new RemoteDesktopStickyModifiers();
+  const press = extra => ({ kind: 'mouseButton', button: 'left', action: 'down', ...extra });
+  const sent = event => {
+    const used = keys.attach(event);
+    return [used, event.modifiers];
+  };
+  assert.deepEqual(sent(press()), [false, undefined]);
+  assert.deepEqual(sent(press({ modifiers: ['alt'] })), [false, ['alt']]);
+  keys.tap('shift', 0, true);
+  keys.tap('meta', 10);
+  assert.deepEqual(sent(press({ action: 'up' })), [false, undefined]);
+  assert.deepEqual(sent({ kind: 'mouseMove', x: 0, y: 0 }), [false, undefined]);
+  // Another modifier key joins them.
+  assert.deepEqual(sent({ kind: 'key', code: 'ControlLeft', action: 'down' }), [false, ['meta', 'shift']]);
+  assert.deepEqual(sent(press({ modifiers: ['meta', 'alt'] })), [true, ['meta', 'shift', 'alt']]);
+  assert.deepEqual(sent({ kind: 'key', code: 'KeyA', action: 'press' }), [true, ['shift']]);
 });

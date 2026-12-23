@@ -83,6 +83,7 @@ import {
   isSchedule,
   isTimeLimit,
   isKeptRunSessions,
+  keptRunFields,
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_ROUTINE_REPORT_POLICY,
   routineSourceOf,
@@ -1118,6 +1119,9 @@ function routineOf(value: unknown): Routine | null {
   if (value.inheritBotAgent !== undefined && typeof value.inheritBotAgent !== 'boolean') {
     return null
   }
+  // Only a plain no lets sessions go: anything else that is there may stand for keeping them all.
+  const keepAll = value.keepAllRunSessions
+  const kept = keepAll === undefined || keepAll === false ? keptRunSessions : 'all'
   // Only a label: one that cannot be read is not worth setting the routines aside for.
   const syncedFrom = routineSourceOf(value.syncedFrom)
   return {
@@ -1146,7 +1150,10 @@ function routineOf(value: unknown): Routine | null {
       ? { reportPolicy: value.reportPolicy }
       : {}),
     timeLimitMinutes: value.timeLimitMinutes,
-    keptRunSessions,
+    ...keptRunFields(kept, keepAll === false ? { keepAllRunSessions: false } : undefined),
+    ...(isKeptRunSessions(value.syncedKeptRunSessions)
+      ? { syncedKeptRunSessions: value.syncedKeptRunSessions }
+      : {}),
     ...(syncedFrom ? { syncedFrom } : {}),
     enabled: value.enabled,
     createdAt: value.createdAt,

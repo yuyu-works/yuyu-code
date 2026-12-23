@@ -4405,12 +4405,9 @@ export class AgentHost {
       botWorkPermission: (sessionId) =>
         this.bots?.workPermissionForSession(null, sessionId) ?? null,
       sessionInUse: (sessionId) =>
-        this.openWorkUnread() ||
-        this.agentInbox.hasOpenFor(sessionId) ||
-        this.dispatcher.hasOpenDispatchFrom(sessionId) ||
-        this.tasks.hasOpenTaskOf(sessionId) ||
-        this.bots.hasOpenWorkFrom(sessionId) ||
-        this.bots.hasActiveWorkForMainSession(sessionId),
+        this.agentInbox.hasOpenFor(sessionId) || this.hasOpenWork(sessionId),
+      sessionHasOpenWork: (sessionId) =>
+        this.agentInbox.hasOpenFor(sessionId, 'hand_off') || this.hasOpenWork(sessionId),
       terminalsOpen: (sessionId) => this.terminalsOpen(sessionId),
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
@@ -4687,6 +4684,7 @@ export class AgentHost {
         },
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
         delete: (sessionId) => this.sessions.delete(sessionId),
+        mustStay: (sessionId) => this.sessions.mustStay(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
         summary: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
@@ -10773,6 +10771,17 @@ export class AgentHost {
       this.dispatcher.unread ||
       this.bots.workUnread ||
       this.cardFiles.some((file) => file.unread)
+    )
+  }
+
+  /** Whether work a session handed on is still open, or some record of such work is not known. */
+  private hasOpenWork(sessionId: string): boolean {
+    return (
+      this.openWorkUnread() ||
+      this.dispatcher.hasOpenDispatchFrom(sessionId) ||
+      this.tasks.hasOpenTaskOf(sessionId) ||
+      this.bots.hasOpenWorkFrom(sessionId) ||
+      this.bots.hasActiveWorkForMainSession(sessionId)
     )
   }
 

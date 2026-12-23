@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -34,6 +35,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrame
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameGate
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostStatus
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
@@ -41,6 +43,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenEventBuffer
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenResult
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPermissions
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import java.util.Base64
@@ -328,6 +331,53 @@ class RemoteDesktopClientTest {
         assertEquals("text", text.str("kind"))
         assertEquals("你好世界", text.str("text"))
     }
+
+    @Test
+    fun `a button names its click in a row only when it is given one`() {
+        fun clicks(clicks: Int?) = RemoteDesktopInputEvent.MouseButton(
+            button = RemoteDesktopMouseButton.LEFT,
+            action = RemoteDesktopMouseAction.CLICK,
+            clicks = clicks,
+        ).toJson()["clicks"]
+        assertNull(clicks(null), "a computer that does not know it is told nothing new")
+        assertEquals(JsonPrimitive(1), clicks(1))
+        assertEquals(JsonPrimitive(3), clicks(3))
+        // The computer takes no other count.
+        assertEquals(JsonPrimitive(9), clicks(10))
+        assertEquals(JsonPrimitive(1), clicks(0))
+    }
+
+    @Test
+    fun `what a computer takes is read from both ways to open a session`() {
+        val ways = mapOf<JsonObject, (JsonObject) -> List<String>?>(
+            buildJsonObject {
+                put("viewerId", "v-1")
+                put("mode", "control")
+                put("codec", "h264")
+            } to { RemoteDesktopOpenResult.fromJson(it)?.capabilities },
+            buildJsonObject {
+                put("type", "session.ready")
+                put("viewerId", "v-1")
+                put("mode", "control")
+                put("codec", "h264")
+            } to { (RemoteDesktopHostToViewerControl.fromJson(it) as? RemoteDesktopHostToViewerControl.SessionReady)?.capabilities },
+        )
+        for ((message, read) in ways) {
+            fun of(capabilities: JsonElement) = read(JsonObject(message + ("capabilities" to capabilities)))
+            assertEquals(emptyList<String>(), read(message), "an older one names nothing")
+            assertEquals(listOf("input.clicks", "later"), of(names("input.clicks", "later")))
+            assertEquals(emptyList<String>(), of(names()))
+
+            // Nothing a computer gets wrong here keeps the session from opening.
+            for (wrong in listOf(JsonNull, JsonPrimitive("input.clicks"), JsonPrimitive(1), buildJsonObject {})) {
+                assertEquals(emptyList<String>(), of(wrong), "$wrong")
+            }
+            val mixed = JsonArray(listOf(JsonPrimitive(7), JsonNull, buildJsonObject {}, JsonPrimitive("input.clicks")))
+            assertEquals(listOf("input.clicks"), of(mixed))
+        }
+    }
+
+    private fun names(vararg names: String) = JsonArray(names.map(::JsonPrimitive))
 
     @Test
     fun `frame event decodes both $bytes stream objects and standard base64 strings`() = runTest {

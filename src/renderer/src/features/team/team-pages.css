@@ -788,9 +788,23 @@
   gap: 4px;
 }
 
+/* Text this long needs the width, so in a narrow window its buttons go below it. */
+.yy-team-banner__content:has(> .yy-team-banner__list) {
+  flex-basis: 340px;
+}
+
 .yy-team-banner__content > b {
   font-weight: var(--weight-medium);
   color: var(--ink);
+}
+
+.yy-team-banner__list {
+  display: grid;
+  gap: 2px;
+  max-height: 160px;
+  padding-left: 16px;
+  overflow-y: auto;
+  list-style: disc;
 }
 
 .yy-team-tabs {

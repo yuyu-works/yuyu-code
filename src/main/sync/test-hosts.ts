@@ -56,6 +56,7 @@ export async function host(
   deviceId: string,
   shareKeyWith?: TestHost,
   enabledDomains: ConfigSyncDomain[] = ['memory', 'optional', 'tasks-board'],
+  threads: RoutinesDeps['threads'] = null,
 ): Promise<TestHost> {
   const computer = await device()
   const root = computer.dir
@@ -77,7 +78,7 @@ export async function host(
     const routines = new RoutinesManager({
       file: routinesFile(root, log),
       userDataPath: root,
-      threads: null,
+      threads,
       sessions: {},
       agents: { limits: () => [], modelOption: () => undefined },
       log,

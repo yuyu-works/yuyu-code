@@ -269,9 +269,15 @@
     "timeLimitDescription": "运行到达这个时间后自动中止，等待批准的时间一并计入。",
     "limits": "限制",
     "keptRuns": "保留的运行会话",
-    "keptRunsDescription": "更早的运行会话会被移除，结果仍留在运行记录里。",
+    "keptRunsDescription": "更早的运行会话会被移除，结果仍留在运行记录里。置顶的、你接着聊过的、还在跑或等你回应的、工作树里有改动没提交或没合并的会一直留着，也不占个数。",
     "keptRunsOption": "最近 {{count}} 次",
-    "keptConfirm_other": "只保留最近 {{count}} 次；这些运行的结果仍留在运行记录里。",
+    "keptRunsAll": "全部保留",
+    "keptRunsAllDescription": "每次运行的会话都留着，不会自动移除。",
+    "keptAskedTitle": "同步来的设置只保留最近 {{count}} 次的运行会话",
+    "keptAskedDescription": "更早的会被移除。你选好之前，一个都不会移除。",
+    "keptAskedAccept": "只留最近 {{count}} 次",
+    "keptAskedDecline": "保持不变",
+    "keptConfirm_other": "只保留最近 {{count}} 次。置顶的、你接着聊过的、还在跑或等你回应的、工作树里有改动没提交或没合并的也会留着。这些运行的结果仍留在运行记录里。",
     "keptConfirmAction": "移除",
     "schedule": "计划",
     "scheduleHint": "按本地时间",
@@ -301,7 +307,7 @@
     "deleteSynced": "定时任务同步已开启，其他同步的电脑上也会一起删掉。",
     "deleteConfirm": "删除",
     "deleteFailed": "无法删除定时任务：{{error}}",
-    "keptConfirmTitle_other": "移除 {{count}} 个更早的运行会话？"
+    "keptConfirmTitle_other": "最多移除 {{count}} 个更早的运行会话？"
   },
   "runsHint": {
     "now": "立即运行可以先试一次。",
