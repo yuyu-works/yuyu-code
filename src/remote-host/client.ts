@@ -48,6 +48,7 @@ import {
   Keepalive,
   KEEPALIVE_VERSION,
   keepaliveMessage,
+  RELAY_WAITING_EARLY_COMPARE_MS,
   type KeepaliveTimings,
   type Ping,
   type Pong,
@@ -968,6 +969,11 @@ class HostLink {
   /** Somebody picked a relay here, and no comparison has looked at it yet. */
   private asked = false
   private pickTimer: ReturnType<typeof setTimeout> | null = null
+  /** The remote desktops open on relays of their own, which end with the session's connection. */
+  private desktops = 0
+  /** A comparison waits until nothing in use would end with a move, and when to look again. */
+  private putOff = false
+  private useTimer: ReturnType<typeof setTimeout> | null = null
   private joining = false
   private readonly compares = new CompareTimer((again) => {
     // A relay picked meanwhile makes it a comparison like any other.
@@ -1007,6 +1013,7 @@ class HostLink {
       ...(client.options.isForwardPortReserved
         ? { isPortReserved: client.options.isForwardPortReserved }
         : {}),
+      released: () => this.useEnded(),
       log: client.options.log,
     })
     this.requests = new LinkRequests({
@@ -1438,6 +1445,7 @@ class HostLink {
     this.joinTimer = null
     if (this.pickTimer) clearTimeout(this.pickTimer)
     this.pickTimer = null
+    this.stopPutOff()
     this.clearFailbackTimer()
     if (this.wslKeepalive) {
       this.wslKeepalive.stop()
@@ -1593,6 +1601,61 @@ class HostLink {
     if (!this.closed) this.compares.soon(delay)
   }
 
+  /** A remote desktop runs on a relay of its own until `ended`, bound to this session. */
+  useDesktop(ended: AbortSignal): void {
+    if (ended.aborted) return
+    this.desktops++
+    ended.addEventListener(
+      'abort',
+      () => {
+        this.desktops--
+        this.useEnded()
+      },
+      { once: true },
+    )
+  }
+
+  /** Whether a move would cut off something in use: a remote desktop, or a forward's transfer. */
+  private get inUse(): boolean {
+    return this.desktops > 0 || this.forwards.usedFor() > 0
+  }
+
+  /**
+   * Has the paths compared once nothing is in use, rather than now. No path is tried meanwhile,
+   * however often a comparison is asked for.
+   */
+  private putOffCompare(session: HostSession): void {
+    this.putOff = true
+    this.useEnded()
+    if (!session.pingPending) return
+    // As after the network changed: a connection that went is left before its ping is given up.
+    const timer = setTimeout(() => {
+      if (this.session === session && session.pingPending) void this.compareEarly(session)
+    }, RELAY_WAITING_EARLY_COMPARE_MS)
+    timer.unref?.()
+  }
+
+  /** Something in use may have ended: a comparison put off begins, or waits for the rest. */
+  private useEnded(): void {
+    if (!this.putOff || this.closed || !this.session?.open || this.desktops > 0) return
+    if (this.useTimer) clearTimeout(this.useTimer)
+    this.useTimer = null
+    const ms = this.forwards.usedFor()
+    if (ms > 0) {
+      this.useTimer = setTimeout(() => this.useEnded(), ms)
+      this.useTimer.unref?.()
+      return
+    }
+    this.putOff = false
+    this.compareSoon(0)
+  }
+
+  private stopPutOff(): void {
+    this.putOff = false
+    if (this.useTimer) clearTimeout(this.useTimer)
+    this.useTimer = null
+  }
+
   /** One comparison at a time: one asked while another runs gets false. */
   private compare(failing = false, earlySession?: HostSession, again = false): Promise<boolean> {
     if (this.comparing) return Promise.resolve(false)
@@ -1614,6 +1677,8 @@ class HostLink {
    * Tries the host's other paths, each to a finished handshake, and moves the session to the best
    * when it is clearly better by composite score. Respects manual relay preference while always
    * allowing direct LAN routes to win over relays. With `again`, tries only the paths left in doubt.
+   * While a move would cut off something in use, only a failing path is left, or one for the relay
+   * somebody just picked; any other comparison waits.
    */
   private async compareNow(
     failing: boolean,
@@ -1629,6 +1694,10 @@ class HostLink {
     this.asked = false
     if (this.closed || !session?.open || !host || host.ssh || host.wsl) return false
     if (!this.resumable || this.resumeToken === null) return false
+    if (!suspect && !asked && this.inUse) {
+      this.putOffCompare(session)
+      return false
+    }
     const preferred = this.preferredRelayUrl(host)
     const candidates = this.candidates(host, session.via, suspect, asked).filter(
       ({ key }) => !again || this.times.inDoubt(key),
@@ -1740,6 +1809,12 @@ class HostLink {
       move = rankPaths(better, this.times)[0] ?? null
       target = opened.find((path) => path === move) ?? null
     }
+    // The path answered after all, or its use began during the handshakes.
+    const waits = move !== null && !effectiveFailing && !asked && this.inUse
+    if (waits) {
+      move = null
+      target = null
+    }
     for (const path of opened) {
       if (path === target) continue
       path.channel.close()
@@ -1756,7 +1831,8 @@ class HostLink {
       this.promote(standby)
       return true
     }
-    this.times.settled(current.key)
+    if (waits) this.putOffCompare(session)
+    else this.times.settled(current.key)
     return false
   }
 
@@ -2365,6 +2441,7 @@ class HostLink {
       return this.set({ state: 'stopped', reason: 'other_account' })
     }
     this.failures = 0
+    this.stopPutOff()
     this.client.clearHealedRelays(this.id)
     this.set(this.online(session.via, welcome.terminal, welcome.features))
     // The host read main's requests up to the one it names; the rest go again.
@@ -7163,6 +7240,7 @@ export class HostClient {
     const lifetime = new AbortController()
     const active = AbortSignal.any([signal, lifetime.signal, session.rd.signal])
     const binding = { viewerId: meta.viewerId, regionId: grant.id, generation: grant.generation }
+    link?.useDesktop(active)
     let streamOpened = false
     let dropped: 'busy' | 'account-limit' | 'failed' | 'forbidden' | undefined
     relay.watch(grant, () => lifetime.abort(), active)
