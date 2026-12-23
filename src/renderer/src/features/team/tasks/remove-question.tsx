@@ -1,94 +1,68 @@
-// Asks before a company server is removed. With it goes all that the app knows of the runs of its
-// tasks, so the copies of the code they left on this computer have to be decided on first.
+// Asks before a company server or a team is taken off this computer. With it goes all that the app
+// knows of the runs of its tasks, so the copies of the code they left here are decided on first.
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Folder01Icon } from '@hugeicons/core-free-icons'
-import type { TeamTaskRef, TeamTaskRun } from '@shared/teams'
+import type { TeamTaskRef } from '@shared/teams'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { CopyAction } from '@renderer/features/settings/controls'
-import { platform } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
-import { useTeamsForInstance } from '@renderer/stores/teams'
 import { useTeamText } from '../team-i18n'
 import { Button, TeamIcon, TeamItem, TeamMono } from '../team-parts'
-import { ask } from './client'
 import { OpenCopy } from './copies'
-import { changesText, holdsWork, lookInto, type Look } from './look'
+import { clearLeft, findLeft, mayBeSome, type Left, type LeftFailure } from './left'
+import { changesText, holdsWork } from './look'
 import { mayGoOn } from './model'
 import { useTaskTitle } from './store'
 import { useTaskText } from './text'
 import './tasks.css'
 
-interface Left {
-  run: TeamTaskRun
-  /** Not of a run that is still starting, which has no copy yet. */
-  look?: Look
-}
+const TEXT = {
+  server: {
+    body: 'leave.body',
+    only: 'leave.onlyServer',
+    notStopped: 'leave.notStopped',
+    notDeleted: 'leave.notDeleted',
+  },
+  team: {
+    body: 'leave.bodyTeam',
+    only: 'leave.onlyTeam',
+    notStopped: 'leave.notStoppedTeam',
+    notDeleted: 'leave.notDeletedTeam',
+  },
+} as const
 
-/** What these teams' tasks left here or still run here. Null when that could not be read. */
-async function findLeft(teamIds: readonly string[]): Promise<Left[] | null> {
-  const runs = await ask((client) => client.runs())
-  if (!runs.ok) return null
-  const left = runs.data.map(async (run): Promise<Left[]> => {
-    if (!teamIds.includes(run.teamId)) return []
-    const look = run.runId ? await lookInto(run.runId) : undefined
-    const isKept = look && look.found?.exists !== false && run.run?.worktreePreserved !== false
-    return isKept || run.endedAt === null ? [{ run, look }] : []
-  })
-  return (await Promise.all(left)).flat()
-}
-
-type Doing = 'server' | 'all'
-type Failure = 'leave.notStopped' | 'leave.notDeleted'
-
-/** Stops what still runs, since nothing could afterwards, and deletes the copies when asked to. */
-async function clear(
-  left: readonly Left[],
-  teamIds: readonly string[],
-  deletes: boolean,
-): Promise<Failure | null> {
-  for (const { run } of left) {
-    if (run.endedAt !== null) continue
-    const { teamId, projectId, taskId, attemptId } = run
-    const stopped = await ask((client) => client.stop({ teamId, projectId, taskId, attemptId }))
-    if (!stopped.ok) return 'leave.notStopped'
-  }
-  if (!deletes) return null
-  // One that was still starting may have its copy by now.
-  const now = await findLeft(teamIds)
-  if (!now) return 'leave.notDeleted'
-  for (const { runId } of now.map(({ run }) => run)) {
-    if (!runId) continue
-    const deleted = await ask((client) => client.removeWorktree({ runId }))
-    if (!deleted.ok && deleted.code !== 'not_found') return 'leave.notDeleted'
-  }
-  return null
-}
+type Doing = 'only' | 'all'
 
 /** What follows the text of the question: what is left here, and the answers. */
-export function RemoveServer({
-  instanceId,
-  isSignedOut,
+export function RemoveQuestion({
+  of,
+  teams,
+  isSignedOut = false,
+  action,
   onCancel,
   onRemove,
 }: {
-  instanceId: string
-  /** The app then knows neither its teams nor what their tasks left here. */
-  isSignedOut: boolean
+  of: keyof typeof TEXT
+  /** The IDs of the teams that go. */
+  teams: readonly string[]
+  /** The app then knows neither a server's teams nor what their tasks left here. */
+  isSignedOut?: boolean
+  /** What the button says when there is nothing to decide on. */
+  action: string
   onCancel: () => void
-  /** Removes the server. Answers whether that worked. */
+  /** Removes it. Answers whether that worked. */
   onRemove: () => Promise<boolean>
 }) {
   const t = useTaskText()
   const { t: tt } = useTeamText()
-  const ids = useTeamsForInstance(instanceId)
-    .map((team) => team.teamId)
-    .join('\n')
+  const text = TEXT[of]
+  const ids = teams.join('\n')
   const teamIds = useMemo(() => ids.split('\n'), [ids])
   // Undefined while it is being read.
   const [left, setLeft] = useState<Left[] | null | undefined>()
   const [doing, setDoing] = useState<Doing | null>(null)
-  const [failure, setFailure] = useState<Failure | null>(null)
+  const [failure, setFailure] = useState<LeftFailure | null>(null)
   const [knows, setKnows] = useState(false)
 
   const read = useCallback(async () => setLeft(await findLeft(teamIds)), [teamIds])
@@ -110,8 +84,6 @@ export function RemoveServer({
     return () => window.removeEventListener('keydown', stay, true)
   }, [doing])
 
-  // Tasks run on Linux only, so elsewhere there is nothing to miss.
-  const mayBeSome = platform === 'linux'
   const isReading = left === undefined && !isSignedOut
   const isUnknown = mayBeSome && (isSignedOut || left === null)
   const copies = left ?? []
@@ -125,7 +97,7 @@ export function RemoveServer({
   const remove = async (what: Doing) => {
     setDoing(what)
     setFailure(null)
-    const failed = await clear(copies, teamIds, what === 'all')
+    const failed = await clearLeft(copies, teamIds, what === 'all')
     if (failed) {
       setFailure(failed)
       await read()
@@ -145,7 +117,7 @@ export function RemoveServer({
           ) : (
             <>
               <b role="status">{t('leave.title', { count: copies.length })}</b>
-              <p>{t('leave.body')}</p>
+              <p>{t(text.body)}</p>
             </>
           )}
           <RunsFolder />
@@ -156,7 +128,7 @@ export function RemoveServer({
       )}
       {failure && (
         <p role="alert" className="yy-task-left__failed">
-          {t(failure)}
+          {t(text[failure])}
         </p>
       )}
       {copies.length > 0 && !isStuck && loses && (
@@ -196,10 +168,10 @@ export function RemoveServer({
           size="md"
           variant={isAsked ? 'secondary' : 'destructive'}
           disabled={doing !== null || isReading}
-          loading={doing === 'server'}
-          onClick={() => void remove('server')}
+          loading={doing === 'only'}
+          onClick={() => void remove('only')}
         >
-          {isAsked ? t('leave.onlyServer') : tt('teamInstances.info.removeConfirm')}
+          {isAsked ? t(text.only) : action}
         </Button>
         {copies.length > 0 && !isStuck && (
           <Button

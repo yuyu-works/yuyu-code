@@ -18,9 +18,9 @@ import {
   signOutInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
-import { useTeamsStore } from '@renderer/stores/teams'
+import { useTeamsForInstance, useTeamsStore } from '@renderer/stores/teams'
 import { goBack, openNewSession, useViewStore } from '@renderer/stores/view'
-import { RemoveServer } from './tasks/remove-server'
+import { RemoveQuestion } from './tasks/remove-question'
 import {
   Button,
   FingerprintHex,
@@ -51,6 +51,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
   const session = instance ? (snapshot?.accounts[instance.id] ?? null) : null
   const policy = snapshot?.effectivePolicy ?? null
   const teamsSnap = useTeamsStore((s) => s.snapshot)
+  const teams = useTeamsForInstance(instanceId)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [copiedFp, setCopiedFp] = useState(false)
@@ -336,9 +337,11 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
                   </p>
                 )}
                 {TEAM_TASKS && !isWeb ? (
-                  <RemoveServer
-                    instanceId={instance.id}
+                  <RemoveQuestion
+                    of="server"
+                    teams={teams.map((team) => team.teamId)}
                     isSignedOut={!session?.account}
+                    action={t('teamInstances.info.removeConfirm')}
                     onCancel={() => setConfirmRemove(false)}
                     onRemove={handleRemove}
                   />
