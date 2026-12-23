@@ -7,17 +7,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,13 +22,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -160,7 +153,7 @@ private fun LazyListScope.teamContent(
     val view = team.view
     val stop = view.stop
     items(view.notices.filterNot { it.isRead }, key = { "team_notice_${it.id}" }) { notice ->
-        TeamBanner(icon = notice.icon, title = notice.title, text = notice.text, modifier = Modifier.animateItem()) {
+        HomeBanner(icon = notice.icon, title = notice.title, text = notice.text, modifier = Modifier.animateItem()) {
             YuyuButton(
                 text = YuyuTeamStrings.t("Got it"),
                 onClick = { app.teams.markRead(view.id, notice.id) },
@@ -170,10 +163,10 @@ private fun LazyListScope.teamContent(
         }
     }
     if (stop != null) {
-        item(key = "team_stop") { StopCard(app, view, stop, Modifier.animateItem()) }
+        item(key = "team_stop") { StopCard(app, view, stop, Modifier.animateItem().then(BANNER_PADDING)) }
     } else if (view.isRestoring) {
         item(key = "team_restoring") {
-            TeamBanner(
+            HomeBanner(
                 icon = YuyuIcon.ServerStack,
                 title = YuyuTeamStrings.t("Your company is restoring the server"),
                 text = YuyuTeamStrings.t("You can read, but not change anything for now. It picks up on its own."),
@@ -188,7 +181,7 @@ private fun LazyListScope.teamContent(
         TeamStanding.NOT_APPROVED -> {
             if (stop == null && !view.isRestoring) {
                 item(key = "team_approve") {
-                    TeamBanner(
+                    HomeBanner(
                         icon = YuyuIcon.Phone,
                         title = YuyuTeamStrings.t("Approve this phone to see your projects"),
                         text = view.wayIn,
@@ -237,9 +230,12 @@ private fun HomePlace.Team.sentence(line: TeamLine): String? {
     val saved = view.savedAtMs
     return when {
         line == TeamLine.SIGN_IN -> null
-        line == TeamLine.OFFLINE && saved == null -> YuyuInstanceStrings.tf("Can’t connect to %@", serverInText)
-        line == TeamLine.OFFLINE ->
-            YuyuTeamStrings.tf("Can’t reach %@. This is what was saved at %@.", serverInText, clockText(saved!!))
+        line == TeamLine.OFFLINE -> when {
+            saved == null -> YuyuTeamStrings.tf("Can’t reach %@. It keeps trying on its own.", serverInText)
+            isToday(saved) ->
+                YuyuTeamStrings.tf("Can’t reach %@. This is what was saved at %@.", serverInText, clockText(saved))
+            else -> YuyuTeamStrings.tf("Can’t reach %@. This is what was saved on %@.", serverInText, dayText(saved))
+        }
         view.stop != null || view.isRestoring -> YuyuTeamStrings.t("Read-only for now")
         view.standing == TeamStanding.NOT_APPROVED -> YuyuTeamStrings.t("This phone isn’t approved yet")
         view.standing == TeamStanding.UNKNOWN -> null
@@ -276,7 +272,7 @@ private fun SignInAgain(app: AppModel, isOfficial: Boolean, onNavigate: (AppRout
         }
         return
     }
-    TeamBanner(icon = YuyuIcon.User, title = YuyuStrings.t("Sign in to Kettu"), text = null) {
+    HomeBanner(icon = YuyuIcon.User, title = YuyuStrings.t("Sign in to Kettu"), text = null) {
         YuyuButton(
             text = ServerAction.SignIn.label,
             onClick = { onNavigate(AppRoute.You) },
@@ -286,17 +282,34 @@ private fun SignInAgain(app: AppModel, isOfficial: Boolean, onNavigate: (AppRout
 }
 
 @Composable
-private fun StopCard(app: AppModel, view: TeamView, stop: TeamStop, modifier: Modifier = Modifier) {
+private fun HomeBanner(
+    icon: YuyuIcon,
+    title: String,
+    text: String?,
+    modifier: Modifier = Modifier,
+    buttons: (@Composable () -> Unit)? = null,
+) = TeamBanner(icon, title, text, modifier.then(BANNER_PADDING), buttons = buttons)
+
+/** Says that a team, or one project of it, can only be read for now, and checks all of the team again. */
+@Composable
+internal fun StopCard(app: AppModel, view: TeamView, stop: TeamStop, modifier: Modifier = Modifier) {
     val checking by app.teams.checking.collectAsState()
     val isChecking = view.id in checking
+    val isWhole = stop.project == null
     TeamBanner(
         icon = YuyuIcon.Alert,
-        title = YuyuTeamStrings.t(if (stop.isConfirmed) "It still doesn’t match" else "Team actions are paused for safety"),
+        title = YuyuTeamStrings.t(
+            when {
+                stop.isConfirmed -> "It still doesn’t match"
+                isWhole -> "Team actions are paused for safety"
+                else -> "This project is paused for safety"
+            },
+        ),
         text = YuyuTeamStrings.t(
-            if (stop.isConfirmed) {
-                "Don’t approve devices on this phone for now. Send the details to your company’s IT."
-            } else {
-                "The team record didn’t pass this phone’s safety check. You can still read what’s saved."
+            when {
+                stop.isConfirmed -> "Don’t approve devices on this phone for now. Send the details to your company’s IT."
+                isWhole -> "The team record didn’t pass this phone’s safety check. You can still read what’s saved."
+                else -> "The project record didn’t pass this phone’s safety check. You can still read what’s saved."
             },
         ),
         modifier = modifier,
@@ -367,28 +380,26 @@ private fun TeamStop.keyIn(view: TeamView): String = "${view.id}/$atMs"
 @Composable
 private fun TeamOver(app: AppModel, view: TeamView, pageHeight: Dp) {
     val back = TeamPageButton(YuyuTeamStrings.t("Back to my computer"), YuyuButtonStyle.Primary, app::backToMyComputers)
-    if (view.ending == TeamEnding.REVOKED) {
-        TeamPage(
-            icon = YuyuIcon.Lock,
-            title = YuyuTeamStrings.t("This phone was revoked"),
-            text = YuyuTeamStrings.t("Its team keys were cleared. To use it again, approve it once more."),
-            buttons = listOf(back),
-            minHeight = pageHeight,
-        )
-    } else {
-        TeamPage(
-            icon = YuyuIcon.Lock,
-            title = YuyuTeamStrings.tf("You were removed from %@", view.title),
-            text = YuyuTeamStrings.t(
-                "This phone’s team keys and saved content were cleared. Your own computers, sessions and skills weren’t touched.",
-            ),
-            buttons = listOf(
-                back,
-                TeamPageButton(YuyuTeamStrings.t("Remove from list")) { app.teams.forget(view.id) },
-            ),
-            minHeight = pageHeight,
-        )
-    }
+    val remove = TeamPageButton(YuyuTeamStrings.t("Remove from list")) { app.teams.forget(view.id) }
+    TeamPage(
+        icon = YuyuIcon.Lock,
+        title = when (view.ending) {
+            TeamEnding.REVOKED -> YuyuTeamStrings.t("This phone was revoked")
+            TeamEnding.SUSPENDED -> YuyuTeamStrings.tf("Your access to %@ is suspended", view.title)
+            else -> YuyuTeamStrings.tf("You were removed from %@", view.title)
+        },
+        text = YuyuTeamStrings.t(
+            when (view.ending) {
+                TeamEnding.REVOKED -> "Its team keys were cleared. To use it again, approve it once more."
+                TeamEnding.SUSPENDED ->
+                    "This phone’s team keys were cleared. Ask the owner or an admin. Once you’re back, approve this phone again."
+                else ->
+                    "This phone’s team keys and saved content were cleared. Your own computers, sessions and skills weren’t touched."
+            },
+        ),
+        buttons = if (view.ending == TeamEnding.REMOVED) listOf(back, remove) else listOf(back),
+        minHeight = pageHeight,
+    )
 }
 
 private fun LazyListScope.waitingDevices(view: TeamView, now: Long) {
@@ -408,7 +419,8 @@ private fun LazyListScope.waitingDevices(view: TeamView, now: Long) {
 }
 
 private fun LazyListScope.projects(view: TeamView, onNavigate: (AppRoute) -> Unit) {
-    val (named, nameless) = view.projects.partition { it.name != null }
+    // Those that only wait for their key are one row. What else is wrong with one is said of it alone.
+    val (own, waiting) = view.projects.partition { it.name != null || it.stop != null }
     item(key = "team_projects") {
         TeamGroupTitle(YuyuTeamStrings.t("Projects"), count = view.projects.size.takeIf { it > 0 })
     }
@@ -418,15 +430,15 @@ private fun LazyListScope.projects(view: TeamView, onNavigate: (AppRoute) -> Uni
             if (view.projectCount == 0) NoProjects() else GreyRows(minOf(view.projectCount, GREY_ROWS))
         }
     }
-    items(named, key = { "team_project_${it.id}" }) { project ->
+    items(own, key = { "team_project_${it.id}" }) { project ->
         TeamRow(
-            title = project.name.orEmpty(),
+            title = project.title,
             detail = project.detail,
             modifier = Modifier.clickable { onNavigate(AppRoute.TeamProject(view.id, project.id)) },
             trailing = { ForwardMark() },
         ) { TeamTile(YuyuIcon.Folder, tint = Palette.colors.folder) }
     }
-    for ((access, hidden) in nameless.groupBy { it.access }) {
+    for ((access, hidden) in waiting.groupBy { it.access }) {
         item(key = "team_nameless_$access") {
             TeamRow(
                 title = YuyuTeamStrings.t(access.trouble ?: "Waiting for its key"),
@@ -440,6 +452,7 @@ private fun LazyListScope.projects(view: TeamView, onNavigate: (AppRoute) -> Uni
 
 private val TeamProjectView.detail: String
     get() {
+        if (stop != null) return YuyuTeamStrings.t("Paused for safety")
         access.trouble?.let { return YuyuTeamStrings.t(it) }
         val people = YuyuTeamStrings.count(members.size, "%@ person", "%@ people")
         val lead = leads.firstOrNull()
@@ -526,6 +539,7 @@ private fun LazyListScope.remarks(view: TeamView) {
 @Composable
 private fun TeamPages(view: TeamView, onNavigate: (AppRoute) -> Unit) {
     val trouble = view.access.trouble
+    val knowsResources = view.areResourcesRead || view.resources.isNotEmpty()
     Column {
         TeamGroupTitle(YuyuTeamStrings.t("Team"))
         YuyuCard(
@@ -547,7 +561,8 @@ private fun TeamPages(view: TeamView, onNavigate: (AppRoute) -> Unit) {
                 title = YuyuTeamStrings.t("Team resources"),
                 subtitle = trouble?.let(YuyuTeamStrings::t),
                 icon = YuyuIcon.Book,
-                value = YuyuTeamStrings.count(view.resources.size, "%@ item", "%@ items").takeIf { trouble == null },
+                value = YuyuTeamStrings.count(view.resources.size, "%@ item", "%@ items")
+                    .takeIf { trouble == null && knowsResources },
                 showChevron = true,
                 onClick = { onNavigate(AppRoute.TeamResources(view.id)) },
             )
@@ -596,35 +611,16 @@ private fun TeamSkeleton(serverName: String?) {
 
 @Composable
 private fun GreyRows(count: Int) {
-    val colors = Palette.colors
-    Column(modifier = Modifier.clearAndSetSemantics {}) {
+    Column {
         repeat(count) { index ->
-            Row(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                TeamTile(YuyuIcon.Folder, tint = colors.faint)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GreyBar(width = GREY_WIDTHS[index % GREY_WIDTHS.size], height = 10.dp)
-                    GreyBar(width = GREY_WIDTHS[(index + 1) % GREY_WIDTHS.size] + 28.dp, height = 8.dp)
-                }
+            GreyRow(index, PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
+                TeamTile(YuyuIcon.Folder, tint = Palette.colors.faint)
             }
         }
     }
 }
 
-@Composable
-private fun GreyBar(width: Dp, height: Dp) {
-    Box(
-        modifier = Modifier
-            .width(width)
-            .height(height)
-            .clip(RoundedCornerShape(5.dp))
-            .background(Palette.colors.subtle),
-    )
-}
-
+/** What is around a card on the home. */
+private val BANNER_PADDING = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
 private const val GREY_ROWS = 3
-private val GREY_WIDTHS = listOf(92.dp, 70.dp, 108.dp)
 private const val SLOW_AFTER_MS = 10_000L
