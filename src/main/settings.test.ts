@@ -5729,8 +5729,8 @@ describe('agentProxies per-agent proxy settings (#3108)', () => {
     )
     for (const locale of [enSettingsLocale, zhSettingsLocale]) {
       expect(locale.agents.proxy.followGlobalCustomNote).toContain('{{url}}')
-      expect(locale.agents.proxy.followGlobalCustomNote).toContain('<link>')
-      expect(locale.agents.proxy.followEnvironmentNote).toContain('<link>')
+      expect(locale.agents.proxy.followGlobalCustomNote).toContain('<a>')
+      expect(locale.agents.proxy.followEnvironmentNote).toContain('<a>')
       expect(locale.agents.proxy.addFollowCustomHint).toContain('{{url}}')
       expect(locale.agentSettings.warning.agentProxy.trim().length).toBeGreaterThan(0)
     }
