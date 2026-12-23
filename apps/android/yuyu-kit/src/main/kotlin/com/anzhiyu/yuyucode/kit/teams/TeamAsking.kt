@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.TeamCryptoException
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamOperation
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamSuite
+import com.anzhiyu.yuyucode.kit.teams.TeamWaiting.Companion.devicesOf
 
 /**
  * Gets this phone let in to one team. An approval in the team's records counts once this phone knows
@@ -275,8 +276,10 @@ internal class TeamAsking(
     private fun offered(request: OwnRequest, row: CheckRow): OfferedCheck? {
         val state = session.ledger?.state ?: return null
         val device = state.devices[TeamIds.hex(row.deviceId)] ?: return null
+        // Whoever has a device in the team lets the next one in with it, and the owner has a code on paper.
+        val isForManagers = me != state.owner && state.devicesOf(me).all { it.revoked }
         val isAllowed = !device.revoked && device.kind <= TeamLedger.MAX_PERSONAL_KIND &&
-            (device.account == me || TeamChain.manager(state, device.account))
+            (device.account == me || (isForManagers && TeamChain.manager(state, device.account)))
         if (!isAllowed || request.isAnsweredBy(device.keys(), row.nonce)) return null
         val person = TeamIds.textOfHex(device.account)
         return OfferedCheck(device.keys(), device.kind, person, session.saved.names[person] ?: row.name, row.nonce, row.expiresAtMs)

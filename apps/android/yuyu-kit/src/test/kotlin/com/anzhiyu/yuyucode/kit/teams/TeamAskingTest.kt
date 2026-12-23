@@ -851,7 +851,11 @@ class TeamAskingTest {
             assertTrue(request.checks.isEmpty())
         }
 
+        // Tang Tang has a computer that can do it, so whoever manages the team cannot.
         team.promote(he)
+        look()
+        assertTrue(request.checks.isEmpty())
+        team.revoke(laptop)
         look()
         assertEquals(listOf(TeamIds.text(his.id)), request.checks.map { it.device })
         assertFalse(request.checks.single().isMine || request.checks.single().isOwner)
@@ -865,6 +869,18 @@ class TeamAskingTest {
         phone.restart()
         phone.app.load()
         assertTrue(request.checks.single().isOwner)
+        world.isOffline = false
+
+        // Whoever owns the team is not let in by the others who manage it, even without any device in it.
+        val hers = WorldPhone(world, lin, File(folder, "phone-${phones++}"))
+        hers.app.refresh()
+        assertNull(hers.app.ask(team.id))
+        team.check(hers.view(team).request!!.id, his)
+        for (hasDevice in listOf(true, false)) {
+            if (!hasDevice) team.revoke(team.owner)
+            hers.app.look(team.id)
+            assertTrue(hers.view(team).request!!.checks.isEmpty())
+        }
     }
 
     // Somebody new.
