@@ -39,6 +39,7 @@ import {
   type RemoteDesktopHostToPluginControl,
   type RemoteDesktopHostToViewerControl,
   type RemoteDesktopIndicatorState,
+  type RemoteDesktopInputEvent,
   type RemoteDesktopOpenParams,
   type RemoteDesktopPluginToHostControl,
   type RemoteDesktopSettings,
@@ -439,7 +440,12 @@ describe('Computer window input gate', () => {
 describe('what the owner did to a viewer whose line broke', () => {
   const PHONE = '1'.repeat(32)
   const OTHER = '2'.repeat(32)
-  type Opened = { viewerId: string; mode: string; end(): void }
+  type Opened = {
+    viewerId: string
+    mode: string
+    end(): void
+    input(event: RemoteDesktopInputEvent): unknown
+  }
 
   function setupOwner() {
     const bridge = new MockPluginBridge()
@@ -454,7 +460,12 @@ describe('what the owner did to a viewer whose line broke', () => {
       const port = createMemoryPortPair()
       service.connectRemotePort({ deviceId, deviceName: 'Viewer', via: 'direct' }, port.host)
       const opened = await port.rpc('remoteDesktop.open', { mode: 'control', ...params })
-      return { ...(opened as Opened), end: () => port.client.close() }
+      const { viewerId } = opened as Opened
+      return {
+        ...(opened as Opened),
+        end: () => port.client.close(),
+        input: (event) => port.rpc('remoteDesktop.input', { viewerId, event }),
+      }
     }
     let next = 0
     const lane =
@@ -471,7 +482,15 @@ describe('what the owner did to a viewer whose line broke', () => {
             const decoded = decoder.push(msg.data!)
             const first = decoded.ok ? (decoded.messages[0] as Opened & { type: string }) : null
             if (first?.type === 'session.ready') {
-              resolve({ viewerId, mode: first.mode, end: () => client.close() })
+              resolve({
+                viewerId,
+                mode: first.mode,
+                end: () => client.close(),
+                input: (event) => {
+                  const data = encodeRemoteDesktopControlMessage({ type: 'input', event })
+                  client.send({ type: 'lane.data', data })
+                },
+              })
             }
           })
         })
@@ -579,12 +598,120 @@ describe('what the owner did to a viewer whose line broke', () => {
   it('counts a device back already while its dead line still holds control', async () => {
     const { service, rpc } = setupOwner()
     const dead = await rpc()
-    const back = await rpc({ replaces: dead.viewerId })
-    expect(back.mode).toBe('view')
+    const back = await rpc({ replaces: dead.viewerId, mode: 'view' })
     await service.demoteActiveControllerToReadOnly()
     dead.end()
     back.end()
     expect(await rpc({ replaces: back.viewerId })).toMatchObject({ mode: 'view' })
+    await service.dispose()
+  })
+
+  it.each(paths)('hands control over from the dead line over %s', async (_path, pick) => {
+    const t = setupOwner()
+    const open = pick(t)
+    const dead = await open()
+    const key: RemoteDesktopInputEvent = {
+      kind: 'key',
+      action: 'down',
+      code: 'ShiftLeft',
+      modifiers: [],
+    }
+    await dead.input(key)
+    const sent = t.bridge.viewerHandles.get(dead.viewerId)!.sentControls
+    await vi.waitFor(() => expect(sent).toContainEqual({ type: 'input', event: key }))
+    const back = await open({ replaces: dead.viewerId })
+    expect(back.mode).toBe('control')
+    expect(t.service.getStatus()).toMatchObject({
+      viewerCount: 2,
+      activeController: { viewerId: back.viewerId },
+    })
+    expect(sent).toContainEqual({ type: 'input', event: { ...key, action: 'up' } })
+    expect(sent).toContainEqual({ type: 'session.setMode', mode: 'view' })
+    // The dead line closing late takes nothing from the new one.
+    dead.end()
+    expect(t.service.getStatus().activeController?.viewerId).toBe(back.viewerId)
+    await t.service.dispose()
+  })
+
+  it('hands control over again to a device that never heard the new id', async () => {
+    const { service, rpc } = setupOwner()
+    const dead = await rpc()
+    await rpc({ replaces: dead.viewerId })
+    expect(await rpc({ replaces: dead.viewerId })).toMatchObject({ mode: 'control' })
+    await service.dispose()
+  })
+
+  describe.each(['read-only', 'disconnect'] as const)('with %s pressed', (press) => {
+    it.each(['before', 'while opening', 'while handing over', 'after'] as const)(
+      '%s the new viewer opens',
+      async (when) => {
+        const { bridge, service, rpc } = setupOwner()
+        const pressed = (): Promise<void> =>
+          press === 'read-only'
+            ? service.demoteActiveControllerToReadOnly()
+            : service.disconnectByOwner()
+        const dead = await rpc()
+        if (when === 'before') await pressed()
+        if (when === 'while opening') {
+          const open = bridge.openViewerStreams.bind(bridge)
+          bridge.openViewerStreams = async (params) => {
+            bridge.openViewerStreams = open
+            const streams = await open(params)
+            await pressed()
+            return streams
+          }
+        }
+        let handingOver: Promise<void> | undefined
+        if (when === 'while handing over') {
+          const handle = bridge.viewerHandles.get(dead.viewerId)!
+          const send = handle.sendControl
+          handle.sendControl = async (msg) => {
+            await send(msg)
+            if (msg.type === 'session.setMode') handingOver ??= pressed()
+          }
+        }
+        const back = rpc({ replaces: dead.viewerId })
+        if (press === 'disconnect' && when !== 'after') {
+          await expect(back).rejects.toMatchObject(refusal)
+        } else {
+          expect((await back).mode).toBe(when === 'after' ? 'control' : 'view')
+        }
+        if (when === 'while handing over') expect(handingOver).toBeDefined()
+        await handingOver
+        if (when === 'after') await pressed()
+        expect(service.getStatus().activeController).toBeNull()
+
+        const last = await back.then(
+          (opened) => opened,
+          () => dead,
+        )
+        last.end()
+        const again = rpc({ replaces: last.viewerId })
+        if (press === 'disconnect') await expect(again).rejects.toMatchObject(refusal)
+        else expect(await again).toMatchObject({ mode: 'view' })
+        await service.dispose()
+      },
+    )
+  })
+
+  it('leaves control with another device', async () => {
+    const { service, rpc } = setupOwner()
+    const mine = await rpc()
+    const theirs = await rpc({ takeOver: true }, OTHER)
+    expect(await rpc({ replaces: mine.viewerId })).toMatchObject({ mode: 'view' })
+    // Nor does naming their viewer take it from them.
+    expect(await rpc({ replaces: theirs.viewerId })).toMatchObject({ mode: 'view' })
+    expect(service.getStatus().activeController?.viewerId).toBe(theirs.viewerId)
+    await service.dispose()
+  })
+
+  it('leaves control with another viewer of the same device', async () => {
+    const { service, rpc } = setupOwner()
+    const first = await rpc()
+    const second = await rpc({ takeOver: true })
+    expect(await rpc({ replaces: first.viewerId })).toMatchObject({ mode: 'view' })
+    expect(await rpc()).toMatchObject({ mode: 'view' })
+    expect(service.getStatus().activeController?.viewerId).toBe(second.viewerId)
     await service.dispose()
   })
 
@@ -3670,6 +3797,29 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     expect(h.service.getIndicatorState()).toBeNull()
     expect(h.lockScreen).not.toHaveBeenCalled()
 
+    await h.service.dispose()
+  })
+
+  it('keeps control with an Agent whose viewer its own device says it replaces', async () => {
+    const h = createAgentHarness({ allowRemote: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, 1)
+      return handle
+    }
+    await h.service.handleAgentCall('dev-office', AGENT_CALLER, 'computer_screen_snapshot', {})
+    const holder = h.service.getStatus().activeController
+    expect(holder).not.toBeNull()
+
+    const port = createMemoryPortPair()
+    h.service.connectRemotePort(
+      { deviceId: 'dev-office', deviceName: 'Office Mac', via: 'direct', role: 'owner' },
+      port.host,
+    )
+    const params = { mode: 'control', replaces: holder!.viewerId }
+    expect(await port.rpc('remoteDesktop.open', params)).toMatchObject({ mode: 'view' })
+    expect(h.service.getStatus().activeController).toEqual(holder)
     await h.service.dispose()
   })
 

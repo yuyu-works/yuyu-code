@@ -91,7 +91,9 @@ export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks'
 export const REMOTE_DESKTOP_CAPABILITIES = [REMOTE_DESKTOP_CLICKS_CAPABILITY] as const
 /**
  * A host names this in `welcome.features` when it reads `replaces` on an open request, over RPC and
- * in the meta of `rd/control` alike. Older hosts ignore the field.
+ * in the meta of `rd/control` alike. Older hosts ignore the field. A viewer that reconnects by
+ * itself to a host naming this never sends `takeOver` or `setMode` for control: the host has given
+ * back what it may, and either one would undo the owner's "Read-only". They are for the user asking.
  */
 export const REMOTE_DESKTOP_REPLACES_FEATURE = 'remote-desktop-replaces'
 export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[number]
@@ -254,7 +256,9 @@ export interface RemoteDesktopOpenParams {
   /**
    * The id of the viewer whose line broke, when this one takes its place without the user asking.
    * The host then keeps to what its owner did to that viewer: one they disconnected is refused with
-   * `rd_owner_disconnected`, one they made read-only gets `view`. Left out when the user opens it.
+   * `rd_owner_disconnected`, one they made read-only gets `view`. One that still holds control, its
+   * lost line not noticed yet, hands it to this viewer when `mode` is `control`; so do not follow up
+   * with `takeOver` or `setMode`, and open without `takeOver`. Left out when the user opens it.
    */
   replaces?: string
 }

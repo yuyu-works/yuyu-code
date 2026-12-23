@@ -1479,6 +1479,18 @@ export class RemoteDesktopHostService {
     return this.ownerDecisions.get(this.decisionKey(caller, viewerId)) ?? null
   }
 
+  /**
+   * Whether the controller is the line this device lost, so the viewer replacing it goes on with
+   * control. Left to a `takeOver` from the device, one could undo what the owner did in between.
+   */
+  private holdsControlFor(caller: RemoteDesktopCaller, replaces: string | null): boolean {
+    const holder = this.activeControllerId ? this.viewers.get(this.activeControllerId) : undefined
+    if (replaces === null || !holder || holder.caller.kind === 'agent') return false
+    if (holder.caller.deviceId !== caller.deviceId) return false
+    // Or it is an earlier try to replace that line, which the device never heard the id of.
+    return holder.viewerId === replaces || holder.replaces === replaces
+  }
+
   /** Also under the id it replaced: a device that never heard this one's id still names that. */
   private recordDecision(viewer: ViewerRecord, decision: OwnerDecision): void {
     if (viewer.caller.kind === 'agent') return
@@ -2552,7 +2564,7 @@ export class RemoteDesktopHostService {
       if (this.activeControllerId === null) {
         grantedMode = 'control'
         this.activeControllerId = viewerId
-      } else if (params.takeOver === true) {
+      } else if (params.takeOver === true || this.holdsControlFor(caller, replaces)) {
         demotedPrevious = this.viewers.get(this.activeControllerId) ?? null
         grantedMode = 'control'
         this.activeControllerId = viewerId
@@ -2624,12 +2636,18 @@ export class RemoteDesktopHostService {
       await (release ? Promise.all([release, modeWrite]) : modeWrite)
     }
 
-    if (grantedMode === 'control') {
+    // From here on the mode is the viewer's: the owner may have pressed "Read-only" meanwhile.
+    if (viewer.mode === 'control') {
       await this.pauseAgentComputerUseIfNeeded()
     }
 
-    if (this.disposed || isAborted?.() || viewer.closing) {
-      await this.closeViewer(viewer, 'host_disconnected', false, { allowAutoLock: false })
+    // `disconnectAll` drops every viewer at once, then closes them one by one.
+    const dropped = this.viewers.get(viewerId) !== viewer
+    if (this.disposed || isAborted?.() || viewer.closing || dropped) {
+      if (!dropped) {
+        await this.closeViewer(viewer, 'host_disconnected', false, { allowAutoLock: false })
+      }
+      if (this.decisionOn(caller, replaces) === 'disconnected') throw ownerDisconnected()
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop connection closed during handshake',
@@ -2641,7 +2659,7 @@ export class RemoteDesktopHostService {
     const startMsg: RemoteDesktopHostToPluginControl = {
       type: 'session.start',
       viewerId,
-      mode: grantedMode,
+      mode: viewer.mode,
       quality,
       codec,
       displayIndex: activeDisplay.index,
@@ -2657,7 +2675,7 @@ export class RemoteDesktopHostService {
 
     return {
       viewerId,
-      mode: grantedMode,
+      mode: viewer.mode,
       displays: structuredClone(displays.length > 0 ? displays : [activeDisplay]),
       activeDisplayIndex: activeDisplay.index,
       codec,
