@@ -714,6 +714,9 @@ public final class RemoteDesktopBinarySession: Sendable {
   private struct State {
     var closed = false
     var receivedServerClose = false
+    /// Set once the computer's end of the connection through a node went. Asks whether the computer
+    /// still answers where the picture was opened, as one that ended the picture itself does.
+    var hostAnswers: (@Sendable () async -> Bool)?
     var dialStages: [ClientDataLane.DialStage] = []
     var route: Route?
     var rdNodeName: String?
@@ -859,8 +862,14 @@ public final class RemoteDesktopBinarySession: Sendable {
           self?.emit(.phase(.connecting, routeKind: nil))
         },
         onWithdrawn: { [weak self] in self?.end(.closed(reason: nil, transportDropped: false, routeKind: .rdRelay)) },
-        onClose: { [weak self] failure, isLost in
-          self?.end(isLost ? .closed(reason: nil, transportDropped: true, routeKind: .rdRelay) : .error(failure))
+        onClose: { [weak self] failure, ending in
+          switch ending {
+          case .lost: self?.end(.closed(reason: nil, transportDropped: true, routeKind: .rdRelay))
+          // The streams close next, after what the computer said on them before.
+          case .left:
+            self?.state.withLock { $0.hostAnswers = { await remote.answers(on: ctx.controlConnection) } }
+          case .refused: self?.end(.error(failure))
+          }
         })
       state.withLock {
         $0.rdNodeName = node.name
@@ -875,7 +884,9 @@ public final class RemoteDesktopBinarySession: Sendable {
       let connection = ctx.controlConnection
       // Where nothing was tried, nothing speaks against the connection either.
       let holds = await dialStages.isEmpty ? remote.isOn(connection) : remote.answers(on: connection)
-      end(holds ? .error(error) : .closed(reason: nil, transportDropped: true, routeKind: nil))
+      // One that left the node and still answers ended the picture itself.
+      let hasLeft = state.withLock { $0.hostAnswers != nil }
+      end(holds && !hasLeft ? .error(error) : .closed(reason: nil, transportDropped: !holds, routeKind: nil))
     }
 
     // Legacy host without `"data-lane"`: ONLY permit RPC fallback when not on a blocked community/main relay.
@@ -911,7 +922,9 @@ public final class RemoteDesktopBinarySession: Sendable {
       {
         return await fail(failure)
       } catch {
-        guard !isDeclined.withLock({ $0 }), await remote.isOn(ctx.controlConnection) else {
+        guard !isDeclined.withLock({ $0 }), state.withLock({ $0.hostAnswers == nil }),
+          await remote.isOn(ctx.controlConnection)
+        else {
           return await fail(original)
         }
       }
@@ -1103,9 +1116,11 @@ public final class RemoteDesktopBinarySession: Sendable {
       case .end:
         continue
       case .closed(let error):
-        let hadServerClose = state.withLock { $0.receivedServerClose }
+        let (hadServerClose, hostAnswers) = state.withLock { ($0.receivedServerClose, $0.hostAnswers) }
         if !hadServerClose {
-          if let error = error?.markingRemoteDesktopRelayRestrictedIfNeeded(), error.isOfficialRelayRestricted {
+          if let hostAnswers {
+            emit(.closed(reason: nil, transportDropped: await !hostAnswers(), routeKind: .rdRelay))
+          } else if let error = error?.markingRemoteDesktopRelayRestrictedIfNeeded(), error.isOfficialRelayRestricted {
             emit(.error(error))
           } else {
             // The computer may say with its last word that it wants this device no more.

@@ -6,10 +6,15 @@ import Synchronization
 /// The computer's end of a viewer's own connection, whichever way it came: the handshake, the
 /// welcome, then the viewer's two streams, with a picture once both are open.
 final class FakeDesktop: Sendable {
+  /// How far a viewer gets.
+  enum Point: CaseIterable { case connected, controlled }
+
   private struct State {
     var lanes: [MemoryTransport] = []
     var silent: Set<ObjectIdentifier> = []
     var openings: [JSONObject] = []
+    var controls: [MuxStream] = []
+    var endsAt: Point?
     var heard: [JSONValue] = []
   }
 
@@ -28,8 +33,11 @@ final class FakeDesktop: Sendable {
   /// The viewer's end of a new connection.
   func connect() -> any Transport {
     let (viewer, computer) = MemoryTransport.pair()
-    state.withLock { $0.lanes.append(computer) }
-    Task { await serve(computer) }
+    let endsAt = state.withLock {
+      $0.lanes.append(computer)
+      return $0.endsAt
+    }
+    if endsAt == .connected { computer.close() } else { Task { await serve(computer) } }
     return viewer
   }
 
@@ -37,6 +45,16 @@ final class FakeDesktop: Sendable {
   func endAll() {
     for lane in state.withLock({ $0.lanes }) { lane.close() }
   }
+
+  /// Says `message` on every viewer's `rd/control`.
+  func say(_ message: JSONValue) async throws {
+    for stream in state.withLock({ $0.controls }) {
+      try await stream.write(RemoteDesktopBinaryCodec.encodeControlMessage(message))
+    }
+  }
+
+  /// Ends the viewers from now on once they get this far.
+  func endViewers(at point: Point) { state.withLock { $0.endsAt = point } }
 
   /// Hears and says nothing more on the connections there are, which still look open.
   func silence() {
@@ -83,12 +101,17 @@ final class FakeDesktop: Sendable {
     guard case .plugin(_, let name) = request.target, let viewer = request.meta?["viewerId"] else {
       return request.reject()
     }
+    let isPicture = name == RemoteDesktopBinaryConstants.videoChannel
+    if isPicture, state.withLock({ $0.endsAt == .controlled }) { return endAll() }
     let stream = request.accept()
-    if name == RemoteDesktopBinaryConstants.videoChannel {
+    if isPicture {
       Task { try await stream.write(RemoteDesktopBinaryCodec.encodeVideoPacket(Self.picture)) }
       return
     }
-    state.withLock { $0.openings.append(request.meta ?? [:]) }
+    state.withLock {
+      $0.openings.append(request.meta ?? [:])
+      $0.controls.append(stream)
+    }
     Task {
       let ready: JSONValue = [
         "type": "session.ready", "viewerId": viewer, "mode": request.meta?["mode"] ?? .null, "displays": [],
@@ -179,7 +202,8 @@ private final class FakeNodeSocket: RelaySocket {
         inbox.continuation.yield(.text(#"{"type":"joined"}"#))
         Task {
           while let data = try? await computer.receive() { inbox.continuation.yield(.data(data)) }
-          end(4404)
+          // A node says this of a computer that closes its end and of one that is gone alike.
+          end(1000)
         }
       }
     }

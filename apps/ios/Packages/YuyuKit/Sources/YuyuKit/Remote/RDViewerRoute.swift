@@ -40,11 +40,23 @@ struct RDViewerBinding: Sendable, Equatable {
       && value["purpose"] == purpose.map { .string($0.rawValue) }
   }
 
-  /// Whether a viewer's connection that ended with `code` just went, as with the network or a node
-  /// that restarts. With its other codes a node turns the viewer away.
-  static func isLost(code: Int?) -> Bool {
-    guard let code, (4400..<4500).contains(code) else { return true }
-    return code == 4404
+  /// How a viewer's connection ended that this side did not end.
+  enum Ending {
+    /// It just went, as with the network or a node that restarts.
+    case lost
+    /// The computer's end went, whether the computer closed it or lost it.
+    case left
+    /// The node turns the viewer away.
+    case refused
+  }
+
+  static func ending(code: Int?) -> Ending {
+    switch code {
+    case 1000: .left
+    case 4404: .lost
+    case let code? where (4400..<4500).contains(code): .refused
+    default: .lost
+    }
   }
 
   static func failure(code: Int?, node: RDNode) -> DataLaneFailure.Relay {
@@ -229,15 +241,15 @@ extension ClientDataLane {
   /// This is the final desktop-only candidate. Never insert it in the reusable endpoint
   /// list, where fallback, token substitution or a second viewer would be possible.
   /// `last` is the node the picture before came through, and then the only one tried.
-  /// `onClose` hears of an end this side did not ask for, and whether the connection just went;
-  /// `onWithdrawn` that this device may not have the viewer any more.
+  /// `onClose` hears of an end this side did not ask for; `onWithdrawn` that this device may not
+  /// have the viewer any more.
   static func dialViewer(
     via remote: RemoteChannel, context: RemoteChannel.DataLaneContext, viewerId: String,
     purpose: RDViewerPurpose? = nil, last: RDNode? = nil,
     original: HostRequestError, approve: @escaping @Sendable (RDNode) async -> Bool,
     approvalTimeout: Duration = RDViewerBinding.approvalTimeout, keepalive: Keepalive = .standard,
     onAttempt: @Sendable () -> Void, onWithdrawn: @escaping @Sendable () -> Void = {},
-    onClose: @escaping @Sendable (HostRequestError, _ isLost: Bool) -> Void
+    onClose: @escaping @Sendable (HostRequestError, RDViewerBinding.Ending) -> Void
   ) async throws -> (ClientDataLane, RDNode) {
     try Task.checkCancellation()
     guard original.isOfficialRelayRestricted, let failure = original.dataLaneFailure,
@@ -319,7 +331,7 @@ extension ClientDataLane {
             onClose: { code in
               onClose(
                 failure.restricted(RDViewerBinding.failure(code: code, node: node), p2p: p2p),
-                RDViewerBinding.isLost(code: code))
+                RDViewerBinding.ending(code: code))
             })
           break
         } catch let close as RelaySocketClosed where attempt == 0 && (close.code == 4401 || close.code == 4403) {
