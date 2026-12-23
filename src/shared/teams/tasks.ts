@@ -389,7 +389,10 @@ export interface TeamTaskDeliveredCommit {
   repoId: string
   branch: string
   commit: string
-  /** On a server the project's repository is registered with, and without credentials in it. */
+  /**
+   * On a server the project's repository is registered with, and without credentials in it. Any
+   * other that was delivered is null here.
+   */
   pullRequestUrl: string | null
 }
 

@@ -23,6 +23,7 @@ import {
   type TeamTaskSummary,
 } from '@shared/teams'
 import type { TeamProjectScope } from '../teams/manager'
+import { linkAllowed } from './delivery-text'
 import { lostSources, openObject, type TaskHistory, type TaskText } from './history'
 import type { ServerAttempt, ServerRow, ServerTask } from './http'
 import { objectOf, type SavedTask } from './storage'
@@ -173,6 +174,11 @@ export function allowedCommands(now: TaskStanding): TeamTaskCommand[] {
   return (Object.keys(rules) as TeamTaskCommand[]).filter((command) => rules[command])
 }
 
+/** The project's repository, as its signed record says. */
+export function repositoryOf({ detail }: TeamProjectScope, projectId: string) {
+  return detail?.projects.find((p) => p.projectId === projectId)?.repo
+}
+
 export function detailOf(
   scope: TeamProjectScope,
   connection: TeamConnection,
@@ -203,6 +209,7 @@ export function detailOf(
       deliveryId: delivery ? bytesToUuid(delivery) : null,
     }
   })
+  const registered = repositoryOf(scope, ref.projectId)?.canonicalUrl
   const deliveries: TeamTaskDelivery[] = []
   for (const { action, seq, at, attemptId, deliveryId, ...step } of steps) {
     const text = texts.get(seq)
@@ -220,7 +227,10 @@ export function detailOf(
           summary: value.summary,
           tests: value.tests,
           unfinished: value.unfinished,
-          repositories: value.repositories,
+          repositories: value.repositories.map(({ pullRequestUrl: link, ...pushed }) => ({
+            ...pushed,
+            pullRequestUrl: link && linkAllowed(link, registered) ? link : null,
+          })),
         },
         review: null,
       })

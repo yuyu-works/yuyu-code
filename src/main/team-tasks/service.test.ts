@@ -278,6 +278,37 @@ describe('from a new task to its review', () => {
   })
 })
 
+describe('a delivery of somebody else', () => {
+  it('has a link only when it is on the server of the project', async () => {
+    const [repoId, there] = [generateUuidV4(), 'https://git.elsewhere.example']
+    const registered = (origin: string) => {
+      const repo = { repoId, canonicalUrl: `${origin}/mobile/app` }
+      return { detail: { projects: [{ projectId: world.projectId, repo }] } as never }
+    }
+    const [ann, lead] = [computer('ann'), computer('lead')]
+    // Whatever checks what Ann sends, it is not the lead's computer.
+    ann.state.changes = registered(there)
+    lead.state.changes = registered('https://git.shanque.example')
+    const repositories = [{ repoId, branch: 'main', baseCommit: 'a'.repeat(40) }]
+    const made = await created(ann, { content: { ...content, repositories } })
+    const working = done(await ann.tasks.startManual(ask(done(await ann.tasks.claim(ask(made))))))
+    const pullRequestUrl = `${there}/mobile/app/pulls/1`
+    const pushed = { repoId, branch: 'fix', commit: 'b'.repeat(40), pullRequestUrl }
+    const draft = { summary: 'Done', repositories: [pushed] }
+    const { attemptId } = working.task.attempt!
+    const sent = done(await ann.tasks.deliver({ ...ask(working), attemptId, draft }))
+    const shown = (detail: TeamTaskDetail) => detail.deliveries[0]!.content!.repositories
+    expect(shown(sent)).toEqual([pushed])
+
+    const seen = async () => shown(done(await lead.tasks.get(ask(made))))
+    expect(await seen()).toEqual([{ ...pushed, pullRequestUrl: null }])
+    lead.state.changes = {}
+    expect(await seen()).toEqual([{ ...pushed, pullRequestUrl: null }])
+    lead.state.changes = registered(there)
+    expect(await seen()).toEqual([pushed])
+  })
+})
+
 describe('a server that changes its story', () => {
   async function watched() {
     const lead = computer('lead')

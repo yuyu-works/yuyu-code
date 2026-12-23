@@ -75,7 +75,7 @@ function findIn(text: string, home: string): Found[] {
 }
 
 /** Only a plain page on the server that the project's repository is registered with. */
-function linkAllowed(raw: string, repositoryUrl: string | null | undefined): boolean {
+export function linkAllowed(raw: string, repositoryUrl: string | null | undefined): boolean {
   const url = URL.parse(raw)
   const host = repositoryUrl && normalizeGitRemoteUrl(repositoryUrl)?.host
   return (

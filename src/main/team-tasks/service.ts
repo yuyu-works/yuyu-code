@@ -91,6 +91,7 @@ import {
   detailOf,
   hexId,
   openTexts,
+  repositoryOf,
   summaryOf,
   type TaskStanding,
   type TaskTexts,
@@ -1192,11 +1193,6 @@ function standingOf({ scope, connection }: OpenProject, saved: SavedTask): TaskS
   const text = openTexts(scope, saved, true).texts.get(contentStep(history))
   const content = text?.type === 16 ? text.value : null
   return { scope, connection, history, server: stored.server, content }
-}
-
-/** The project's repository, as its signed record says. */
-function repositoryOf({ detail }: TeamProjectScope, projectId: string) {
-  return detail?.projects.find((p) => p.projectId === projectId)?.repo
 }
 
 /** Known from the project's own record, not from a server that has nothing to say of it. */
