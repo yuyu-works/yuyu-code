@@ -9,7 +9,8 @@ import { http } from '@kit.NetworkKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import {
-  AccountHostRelay, CancelSignal, clearRegionListPoolPreference, COLD_START_REGIONS, decodeBase64Url, effectiveRtt,
+  AccountHostRelay, CancelSignal, buildPreferMessage, clearRegionListPoolPreference, COLD_START_REGIONS, decodeBase64Url,
+  DeviceLeg, deviceLegs, effectiveRtt,
   EffectiveRelayPolicy, failurePenalty, effectiveHostRelayPreference, effectiveRelayPreference,
   isCloudRelayGroupAllowed,
   fastestRegions, HostLegRegion, HostRelay, HostRelayRoutePreference, hostOwnRelays, isIpHost, isOwnRelay,
@@ -156,6 +157,8 @@ class RelayRegionStore {
   private serial: number = -1;
   private etag: string | null = null;
   private sponsorList: RegionList | null = null;
+  /** `sponsorList` as it was signed. */
+  private sponsorSigned: SignedRegionList | null = null;
   private sponsorSerial: number = -1;
   private sponsorKnown: Map<string, KnownRegionEntry> = new Map();
   private needsSponsorPoolRefresh: boolean = false;
@@ -908,7 +911,7 @@ class RelayRegionStore {
   failed(origin?: string): void {
     if (origin !== undefined && origin.length > 0) {
       const normalized = this.normalizeOrigin(origin);
-      const official = this.isOfficialOrigin(normalized);
+      const official = this.isOfficialOrigin(normalized) || this.isSponsorOrigin(normalized);
       const wasRepeated = official ? this.isRepeatedFailureCoolingDown(normalized) : false;
       const preferBefore = official ? JSON.stringify(this.preferredRegions()) : '';
       this.failureTracker.failed(normalized);
@@ -1476,6 +1479,40 @@ class RelayRegionStore {
     return fastest;
   }
 
+  /** Whether sponsor nodes are used now. */
+  private sponsorsOn(): boolean {
+    return this.officialActive() && !this.officialOnly;
+  }
+
+  /**
+   * What this device tells a host that reads it, a `relay.prefer-sponsor` as JSON: its fastest sponsor nodes
+   * and its leg to each; null before any is timed or while they are not used. While the user chose
+   * one of them the legs stay out, as `regions` then decides.
+   */
+  preferSponsorMessage(): string | null {
+    const list = this.sponsorList;
+    const signed = this.sponsorSigned;
+    if (list === null || signed === null || !this.sponsorsOn()) {
+      return null;
+    }
+    const cooling = (region: ListedRegion): boolean => this.isRepeatedFailureCoolingDown(region.origin);
+    let regions = fastestRegions(
+      list,
+      (region: ListedRegion): number | null => this.times.get(region.origin)?.rtt ?? null,
+      PREFERRED_REGIONS,
+      cooling
+    );
+    let legs: DeviceLeg[] | undefined = undefined;
+    const chosen = this.preference.kind === 'official' ? regionListRegionById(list, this.preference.id) : null;
+    if (chosen !== null && chosen.state === 'active') {
+      regions = [chosen.id].concat(regions.filter((id: string): boolean => id !== chosen.id));
+    } else {
+      legs = deviceLegs(
+        list, (region: ListedRegion): number | null | undefined => this.times.get(region.origin)?.rtt, cooling);
+    }
+    return regions.length > 0 ? JSON.stringify(buildPreferMessage(regions, signed, true, legs)) : null;
+  }
+
   /** The signed list this device holds, for `relay.prefer`; null before the first verified one. */
   signedList(): SignedRegionList | null {
     return this.signed;
@@ -2035,12 +2072,13 @@ class RelayRegionStore {
       ? await verifySignedRegionList(offered, RELAY_URL, REGION_SIGNING_KEYS, 'sponsors')
       : null;
     if (!current()) return false;
-    if (verifiedSponsors !== null && verifiedSponsors.serial >= this.sponsorSerial) {
+    if (offered !== null && verifiedSponsors !== null && verifiedSponsors.serial >= this.sponsorSerial) {
       const personalized = isMain && !this.officialOnly && effectiveAuthToken !== null &&
         (read !== undefined || accountSession.hasRelayToken);
       const nextSponsors = personalized ? verifiedSponsors : clearRegionListPoolPreference(verifiedSponsors);
       this.sponsorSerial = verifiedSponsors.serial;
       this.sponsorList = nextSponsors;
+      this.sponsorSigned = offered;
       this.rememberSponsorRegions(nextSponsors);
       this.needsSponsorPoolRefresh = false;
     }
@@ -2249,6 +2287,13 @@ class RelayRegionStore {
         }
       }
     }
+    if (this.sponsorsOn() && this.sponsorList !== null) {
+      for (const region of this.sponsorList.regions) {
+        if (region.state === 'active' && !origins.includes(region.origin)) {
+          origins.push(region.origin);
+        }
+      }
+    }
     return origins;
   }
 
@@ -2277,9 +2322,15 @@ class RelayRegionStore {
     return null;
   }
 
+  /** The verified pin a node is timed through: an official one's, else that of a sponsor node in use. */
+  private measuredPinOf(origin: string): string | null {
+    return this.officialPinOf(origin) ??
+      (this.sponsorsOn() ? this.verifiedSponsorRegion(origin)?.pin ?? null : null);
+  }
+
   private async measureOrigins(origins: string[], all: boolean = false): Promise<void> {
     await this.measureTargets(origins.map((origin: string): RelayMeasureTarget => ({
-      origin, pin: this.officialPinOf(origin), own: false,
+      origin, pin: this.measuredPinOf(origin), own: false,
     })), all);
   }
 
@@ -2293,7 +2344,7 @@ class RelayRegionStore {
     return this.foreground && ((target.own && this.isOwnRelayOriginPermitted(target.origin)) || (!target.own && (
       this.officialActive() &&
       isCloudRelayGroupAllowed(this.cloudRelayGroup(target.origin)) &&
-      this.officialPinOf(target.origin) === target.pin
+      this.measuredPinOf(target.origin) === target.pin
     )));
   }
 
@@ -2302,7 +2353,7 @@ class RelayRegionStore {
       return;
     }
     const currentPin = target.own ? this.ownRelays.get(target.origin)?.pin ?? null :
-      this.officialPinOf(target.origin);
+      this.measuredPinOf(target.origin);
     if (target.pin === currentPin && (!target.own || this.ownRelays.has(target.origin))) {
       (target.own ? this.ownTimes : this.times).set(target.origin, { rtt, at });
     }
