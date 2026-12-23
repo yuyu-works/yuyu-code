@@ -1566,7 +1566,7 @@
       "reject": "拒绝"
     },
     "provider": {
-      "noBuiltIn": "ZCode 需要 ZCode 桌面端自带的内置供应商文件才能使用模型服务商。请安装 ZCode 桌面端，或在「设置 › Harness」中选择它自带的 CLI。",
+      "noBuiltIn": "ZCode 要有桌面端自带的服务商文件，才能使用模型服务商。请安装 ZCode 桌面端，或在「设置 › Harness」中选择它自带的 CLI。",
       "modelFixed": "ZCode 会沿用对话开始时的模型。要换模型，请新建会话。"
     },
     "loginFailed": "ZCode 登录失败。",
@@ -1789,7 +1789,7 @@
     "model": "模型",
     "provider": {
       "needsSdk": "Cline 只有通过它的 SDK 才能使用模型服务商，而这个版本的 SDK 没能启动。请在「设置 › Harness」中更新 Cline，或换一个模型。",
-      "name": "供应商",
+      "name": "服务商",
       "description": "Cline 通过它调用模型"
     },
     "autoApprove": {
