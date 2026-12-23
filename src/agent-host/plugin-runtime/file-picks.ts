@@ -9,6 +9,7 @@ import {
   type PluginPageResultEvent,
   type PluginPickAnswer,
   type PluginPickFailureCode,
+  type PluginPickProgress,
   type PluginPickRequest,
 } from '@shared/plugin-files'
 import { PluginCallError } from '@shared/plugin-host'
@@ -27,8 +28,10 @@ export interface PluginFilePicksDeps {
   /** Asks main for the picker; it answers through `answer`. */
   open(request: PluginPickRequest): void
   media: Pick<PluginMedia, 'full' | 'pick'>
-  /** Tells the plugin's script, while it runs, with `yuyu.page.result`. */
-  tell(pluginId: string, result: PluginPageResultEvent): void
+  /** Tells the plugin's script, while it runs, with `yuyu.page.result`; settles once it has heard. */
+  tell(pluginId: string, result: PluginPageResultEvent): Promise<void>
+  /** Tells the window of the page what came of the picker that `action` opened. */
+  show(page: MediaOrigin, action: string, progress: PluginPickProgress): void
 }
 
 interface Choice {
@@ -38,6 +41,8 @@ interface Choice {
 
 interface Pending extends Choice {
   origin: MediaOrigin
+  /** What the user pressed on the page. */
+  action: string
   /** The script's call, which waits until main has opened the picker or refused to. */
   opening: ReturnType<typeof Promise.withResolvers<{ pending: string }>> | null
   timer: ReturnType<typeof setTimeout>
@@ -103,7 +108,7 @@ export class PluginFilePicks {
     // The client refuses this before it asks for a permission; a caller of another kind gets no way in.
     if (invocation?.kind !== 'pageAction' || !invocation.pageInstance)
       throw new PluginCallError('permission_denied', 'Only an action on a page may open the picker')
-    const { portId, pageInstance: instance } = invocation
+    const { portId, pageInstance: instance, action = '' } = invocation
     const options = choice(input)
     const windowId = this.deps.window(portId)
     if (windowId === null)
@@ -120,6 +125,7 @@ export class PluginFilePicks {
     this.pending.set(id, {
       ...options,
       origin: { pluginId, portId, instance },
+      action,
       opening,
       timer: this.timer(id, OPEN_MS),
     })
@@ -147,16 +153,16 @@ export class PluginFilePicks {
     } else if (answer.state === 'chosen') {
       void this.take(id, pick, answer.paths)
     } else if (answer.state === 'cancelled') {
-      this.settle(id, { outcome: 'declined' })
+      void this.settle(id, { outcome: 'declined' })
     } else if (answer.state === 'refused') {
-      this.settle(id, { outcome: 'failed', failureCode: answer.code })
+      void this.settle(id, { outcome: 'failed', failureCode: answer.code })
     }
   }
 
   /** The time for a choice is over. The system's picker stays open, and what it gives is void. */
   expire(id: string): void {
     if (this.pending.get(id)?.opening) this.fail(id, 'unavailable')
-    else this.settle(id, { outcome: 'expired' })
+    else void this.settle(id, { outcome: 'expired' })
   }
 
   /** A page closed, as it also does when its plugin stops: no one is left to tell. */
@@ -175,12 +181,13 @@ export class PluginFilePicks {
     try {
       if (paths.length > pick.maxItems)
         throw new PluginCallError('too_large', 'More images than asked for')
+      this.deps.show(pick.origin, pick.action, { state: 'importing', count: paths.length })
       const items = await this.deps.media.pick(pick.origin, paths, pick.accept)
       outcome = { outcome: 'accepted', value: { items } }
     } catch (error) {
       outcome = { outcome: 'failed', failureCode: failureCode(error) }
     }
-    this.settle(id, outcome)
+    await this.settle(id, outcome)
   }
 
   private timer(id: string, ms: number): ReturnType<typeof setTimeout> {
@@ -202,9 +209,21 @@ export class PluginFilePicks {
   }
 
   /** Ends a pick whose id the script has. */
-  private settle(id: string, outcome: Outcome): void {
-    const origin = this.forget(id)?.origin
-    if (!origin) return
-    this.deps.tell(origin.pluginId, { instance: origin.instance, pending: id, ...outcome })
+  private async settle(id: string, result: Outcome): Promise<void> {
+    const pick = this.forget(id)
+    if (!pick) return
+    const { origin, action } = pick
+    const { pluginId, instance } = origin
+    const told = this.deps.tell(pluginId, { instance, pending: id, ...result })
+    // The user knows of the picker they closed.
+    if (result.outcome === 'declined') return
+    if (result.outcome === 'accepted') {
+      // The page keeps the places of the new images until its script can name them.
+      await told
+      this.deps.show(origin, action, { state: 'done' })
+    } else {
+      const problem = result.outcome === 'failed' ? result.failureCode : result.outcome
+      this.deps.show(origin, action, { state: 'done', problem })
+    }
   }
 }

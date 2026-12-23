@@ -1,7 +1,7 @@
 // The checks of a window's page requests, before the host looks at what they name. What a page
 // may send back is checked again against the page the window drew, in pages.ts.
 
-import { PAGE_WIDTH_CLASSES, type PageWidthClass } from '@shared/plugin-pages'
+import { PAGE_WIDTH_CLASSES, PLUGIN_PAGE_LIMITS, type PageWidthClass } from '@shared/plugin-pages'
 import { PLUGIN_ACTION_ID, PLUGIN_VIEW_ID } from '@shared/plugin-views'
 import { PLUGIN_ID } from '@shared/plugins'
 import { invalidParams } from '../errors'
@@ -137,4 +137,16 @@ export function pageCloseParams(params: unknown) {
 export function pageMediaParams(params: unknown) {
   const o = fields(params)
   return { ...pageCloseParams(params), ref: matching(o, 'ref', MEDIA_REF) }
+}
+
+export function pageMediaReleaseParams(params: unknown) {
+  const { refs } = fields(params)
+  if (
+    !Array.isArray(refs) ||
+    !refs.length ||
+    refs.length > PLUGIN_PAGE_LIMITS.thumbnails ||
+    !refs.every((ref): ref is string => typeof ref === 'string' && MEDIA_REF.test(ref))
+  )
+    throw invalidParams('refs is not valid')
+  return { ...pageCloseParams(params), refs }
 }

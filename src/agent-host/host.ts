@@ -1374,7 +1374,11 @@ export class AgentHost {
     open: (request) => this.options.send({ type: 'host:plugin-files-pick', ...request }),
     media: this.pluginMedia,
     tell: (id, result) =>
-      void this.pluginHost.deliverEvent(id, 'yuyu.page.result', result).catch(() => {}),
+      this.pluginHost.deliverEvent(id, 'yuyu.page.result', result).catch(() => {}),
+    show: ({ pluginId, portId, instance }, action, progress) => {
+      const event = { type: 'plugins.pagePick' as const, pluginId, instance, action, ...progress }
+      this.hub.send([portId], event)
+    },
   })
 
   async requestMediaAccess(pluginId: string): Promise<boolean> {
@@ -12930,6 +12934,10 @@ export class AgentHost {
         } catch {
           return null
         }
+      },
+      'plugins.pageMediaRelease': ({ pluginId, instance, refs }, ctx) => {
+        const origin = this.pluginPages.origin(ctx.portId, pluginId, instance)
+        if (origin) this.pluginMedia.release(origin, refs)
       },
       'plugins.pendingJobConsents': (_params, { portId }) => ({
         asks: this.pluginJobs.pendingConsents(portId),

@@ -66,9 +66,10 @@ function fixture() {
       opened.push(request)
     },
     media,
-    tell: (pluginId, result) => {
+    tell: async (pluginId, result) => {
       told.push({ pluginId, result })
     },
+    show: () => {},
   })
   const last = () => opened.at(-1)!.id
   const answer = (value: PluginPickAnswer) => picks.answer(last(), value)

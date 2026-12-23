@@ -156,6 +156,9 @@ async function start(isDesktopApp = true) {
         press('run', { call: JSON.stringify([call, input]) }),
       shown: (ref: string, port = window) =>
         port.request('plugins.pageMedia', { pluginId, instance, ref }),
+      /** The user takes images off the page. */
+      remove: (refs: string[], port = window) =>
+        port.request('plugins.pageMediaRelease', { pluginId, instance, refs }),
       close: () => window.request('plugins.pageClose', { pluginId, instance }),
     }
   }
@@ -243,7 +246,15 @@ it('puts the images the user chose on the page of the sample plugin', async () =
   const picker = await host.picker()
   expect(await adding).toEqual({ ok: true, value: {} })
   picker.choose(images[0]!, images[1]!)
-  await window.until(() => window.events.some((e) => e.type === 'plugins.pageInvalidated'))
+  // The page is told once its script can name the images, and only then has to be read.
+  const progress = () => window.events.filter((event) => event.type === 'plugins.pagePick')
+  await window.until(() => progress().length === 2)
+  const { instance } = page
+  const from = { type: 'plugins.pagePick', pluginId: expect.any(String), instance, action: 'add' }
+  expect(progress()).toEqual([
+    { ...from, state: 'importing', count: 2 },
+    { ...from, state: 'done' },
+  ])
   const { items } = strip(await page.read())
   expect(items).toMatchObject([
     { width: 1, height: 1, alt: 'Reference 1' },
@@ -252,13 +263,14 @@ it('puts the images the user chose on the page of the sample plugin', async () =
   expect(await page.shown(items[0]!.ref)).toEqual({
     dataUrl: `data:image/webp;base64,${THUMBNAIL.toString('base64')}`,
   })
+  // One the user takes off the page goes at once, and the script draws the page without it.
+  await page.remove([items[0]!.ref])
+  expect(await page.shown(items[0]!.ref)).toBeNull()
+  expect(strip(await page.read()).items).toEqual([{ ...items[1], alt: 'Reference 1' }])
   expect(await page.press('use', { images: [items[1]!.ref] })).toMatchObject({
     ok: true,
     value: { notice: `Images: 1, bytes: ${PIXEL.length}` },
   })
-  // The one the user took off the page went at once.
-  expect(await page.shown(items[0]!.ref)).toBeNull()
-  expect(await page.shown(items[1]!.ref)).not.toBeNull()
 })
 
 it('asks only for a press on a page, and tells the script no path, name or image', async () => {
@@ -345,8 +357,10 @@ it('gives images to no other plugin, page or window, and to no one once the page
   expect(heard(two, 'yuyu.media.release')).toEqual([{ released: 0 }])
   await beside.run('yuyu.media.describe', { refs: [ref] })
   expect(heard(one, 'yuyu.media.describe')).toEqual([{ items: [] }])
-  for (const shown of [other.shown(ref), beside.shown(ref), page.shown(ref, connect(8))])
+  const elsewhere = connect(8)
+  for (const shown of [other.shown(ref), beside.shown(ref), page.shown(ref, elsewhere)])
     expect(await shown).toBeNull()
+  await Promise.all([other.remove([ref]), beside.remove([ref]), page.remove([ref], elsewhere)])
   await page.run('yuyu.media.describe', { refs: [ref] })
   expect(heard(one, 'yuyu.media.describe').at(-1)).toMatchObject({ items: [{ ref }] })
 
