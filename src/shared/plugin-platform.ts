@@ -7,12 +7,20 @@ export const PLUGIN_CAPABILITIES = [
   'yuyu.pages@1',
   'yuyu.profiles@1',
   'yuyu.jobs@1',
+  'yuyu.files@1',
+  'yuyu.media@1',
 ] as const
 
-export function pluginCapabilities(profiles: boolean): string[] {
-  return PLUGIN_CAPABILITIES.filter(
-    (name) => profiles || (name !== 'yuyu.profiles@1' && name !== 'yuyu.jobs@1'),
-  )
+/** What needs the desktop app: its protected settings, or a window of this computer to choose in. */
+const DESKTOP_CAPABILITIES: ReadonlySet<string> = new Set([
+  'yuyu.profiles@1',
+  'yuyu.jobs@1',
+  'yuyu.files@1',
+  'yuyu.media@1',
+])
+
+export function pluginCapabilities(desktop: boolean): string[] {
+  return PLUGIN_CAPABILITIES.filter((name) => desktop || !DESKTOP_CAPABILITIES.has(name))
 }
 
 export const PLATFORM_LIMITS = {
@@ -39,6 +47,12 @@ export const PLATFORM_PERMISSION_RISK = {
 } as const satisfies Record<string, PermissionRisk>
 
 export const PLATFORM_PERMISSIONS = Object.keys(PLATFORM_PERMISSION_RISK)
+
+/**
+ * Permissions a package may name for review while no host does yet what they allow, though it has
+ * their capability. A package that cannot go without one waits for a host that does.
+ */
+export const PLANNED_PERMISSIONS: readonly string[] = ['yuyu.library', 'yuyu.media.export']
 
 export interface PlatformSecret {
   key: string

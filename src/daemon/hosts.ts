@@ -3078,6 +3078,14 @@ export class Hosts {
       case 'host:plugin-media-parse':
         this.agent.post({ type: 'plugin-media-result', id: message.id, image: null })
         break
+      case 'host:plugin-files-pick':
+        // No window to open a picker over.
+        this.agent.post({
+          type: 'plugin-files-result',
+          id: message.id,
+          answer: { state: 'refused', code: 'unavailable' },
+        })
+        break
       case 'host:plugin-media-cancel':
       case 'host:focus-window':
         // Headless daemon has no desktop window to focus.
