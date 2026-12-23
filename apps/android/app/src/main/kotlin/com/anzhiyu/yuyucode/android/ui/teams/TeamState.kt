@@ -123,6 +123,33 @@ internal fun ServerCondition.beforeTeams(teams: TeamsState?): ServerCondition = 
     else -> ServerCondition.Connecting
 }
 
+/** What to say while a key has to change first. When that [isLong], it is for those who can do something about it. */
+internal class Rekeying(val isLong: Boolean) {
+    val title: String = YuyuTeamStrings.t(
+        if (isLong) "The security update has been waiting for an hour" else "Waiting for a security update",
+    )
+    val text: String = YuyuTeamStrings.t(
+        if (isLong) {
+            "Open an approved computer and leave it on for a few minutes. It finishes on its own."
+        } else {
+            "You can read, but not change anything yet. It usually takes a few minutes."
+        },
+    )
+}
+
+/** What holds up changes to the team itself, or null when nothing does. */
+internal fun TeamView.rekeying(nowMs: Long): Rekeying? = rekeyingSinceMs?.let { Rekeying(isOwnedByMe && isLong(it, nowMs)) }
+
+/** What holds up changes to a [project] of the team. */
+internal fun TeamView.rekeying(project: TeamProjectView, nowMs: Long): Rekeying? =
+    project.rekeyingSinceMs?.let { Rekeying((isOwnedByMe || project.isLedByMe) && isLong(it, nowMs)) }
+
+/** The same for the team with all of its projects, of which one that takes long goes first. */
+internal fun TeamView.anyRekeying(nowMs: Long): Rekeying? =
+    (projects.map { rekeying(it, nowMs) } + rekeying(nowMs)).filterNotNull().maxByOrNull { it.isLong }
+
+private fun isLong(sinceMs: Long, nowMs: Long) = nowMs - sinceMs >= LONG_REKEYING_MS
+
 internal val TeamView.title: String get() = name.ifBlank { YuyuTeamStrings.t("Unnamed team") }
 
 internal val TeamProjectView.title: String get() = name ?: YuyuTeamStrings.t("Project")
@@ -137,3 +164,5 @@ internal val ServerInstance.nameInText: String
 
 /** The name of somebody of the company, whose account is never shown in its place. */
 internal fun personName(name: String?): String = name ?: YuyuTeamStrings.t("Company account")
+
+private const val LONG_REKEYING_MS = 60 * 60 * 1000L

@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.TeamErrand
@@ -48,7 +49,8 @@ internal fun RevokeDialogs(
         return
     }
     val owner = rememberOwnerCheck(app, activity)
-    val isLast = view.devices.size == 1
+    // What is asked stays as it was while the device goes off the list.
+    val isLast = remember(device.id) { view.devices.none { it.id != device.id && !it.isLost } }
     StepDialog(
         activity = activity,
         title = if (isLast) {

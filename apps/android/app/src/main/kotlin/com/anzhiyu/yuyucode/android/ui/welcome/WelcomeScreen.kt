@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -91,6 +92,7 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.instances.AddCompanyServerScreen
@@ -122,6 +124,7 @@ import com.anzhiyu.yuyucode.android.ui.hosts.describePairingCodeRoute
 import com.anzhiyu.yuyucode.android.ui.hosts.offlineStatus
 import com.anzhiyu.yuyucode.android.ui.hosts.ownRelayLinkInPairingHint
 import com.anzhiyu.yuyucode.android.ui.hosts.remoteOffNote
+import com.anzhiyu.yuyucode.android.ui.main.SecondaryRouteHost
 import com.anzhiyu.yuyucode.kit.account.AccountClient
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.SignInFailure
@@ -646,7 +649,9 @@ fun WelcomeScreen(
         }
 
         // Full-screen company server setup flow (only reachable when TEAM_INSTANCES is enabled)
-        if (YuyuBrand.TEAM_INSTANCES && (addCompanyServerVisible || companySignIn != null)) {
+        if (YuyuBrand.TEAM_INSTANCES && app.teams.invitation.isOverWelcome) {
+            OpenedInvitation(app, activity)
+        } else if (YuyuBrand.TEAM_INSTANCES && (addCompanyServerVisible || companySignIn != null)) {
             AddCompanyServerScreen(app = app, onBack = { addCompanyServerVisible = false })
         }
 
@@ -706,6 +711,26 @@ fun WelcomeScreen(
                 )
             }
         }
+    }
+}
+
+/** The invitation to a team that was opened before the app is set up, with the pages that lead to its server. */
+@Composable
+private fun OpenedInvitation(app: AppModel, activity: AppCompatActivity) {
+    var above by remember { mutableStateOf(emptyList<AppRoute>()) }
+    fun goBack() {
+        if (above.isEmpty()) app.teams.invitation.isOverWelcome = false else above = above.dropLast(1)
+    }
+    BackHandler(onBack = ::goBack)
+    // Nothing gets through to the step underneath.
+    Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
+        SecondaryRouteHost(
+            app = app,
+            route = above.lastOrNull() ?: AppRoute.JoinTeam,
+            activity = activity,
+            onBack = ::goBack,
+            onNavigate = { above = above + it },
+        )
     }
 }
 

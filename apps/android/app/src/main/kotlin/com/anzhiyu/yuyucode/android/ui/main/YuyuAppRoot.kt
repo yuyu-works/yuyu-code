@@ -1609,6 +1609,7 @@ private fun TabletMainShell(
         ((detailRoute is AppRoute.CompanyServer ||
             detailRoute is AppRoute.Servers ||
             detailRoute is AppRoute.AddServer ||
+            detailRoute is AppRoute.JoinTeam ||
             detailRoute is AppRoute.VerifyServerCertificate) &&
             currentStack.any { it is AppRoute.You })
 
@@ -1688,6 +1689,7 @@ private fun TabletMainShell(
             detailRoute is AppRoute.CompanyServer ||
             detailRoute is AppRoute.Servers ||
             detailRoute is AppRoute.AddServer ||
+            detailRoute is AppRoute.JoinTeam ||
             detailRoute is AppRoute.VerifyServerCertificate
     } else {
         effectiveDetailStack.size > 1

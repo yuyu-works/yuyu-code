@@ -13,6 +13,8 @@ object YuyuTeamStrings {
         "%@ projects" to "%@ 个项目",
         "%@ waiting" to "%@ 台待核准",
         "Phone not approved yet" to "这台手机还没核准",
+        "Waiting for approval" to "等待核准",
+        "Join with invite link…" to "用邀请链接加入…",
         "Paused for safety" to "已暂停以保安全",
         "Removed" to "已移出",
         // People and things without a name
@@ -62,6 +64,14 @@ object YuyuTeamStrings {
         "Scan it with a phone you’ve already approved." to "用你已经核准的手机扫一下就行。",
         "Check 3 groups of digits on a computer you’ve already approved." to "在你已经核准的电脑上核对 3 组数字就行。",
         "Check 3 groups of digits with the owner or an admin." to "和所有者或管理员核对 3 组数字就行。",
+        "Approve this phone" to "核准这台手机",
+        "Approve this phone again" to "重新核准这台手机",
+        "New phone? Approve it once more" to "换了手机，要重新核准一次",
+        "Team keys don’t move with a backup. Scan it with your old phone, or check 3 groups of digits on a computer." to
+            "团队密钥不会跟着备份搬过来。用旧手机扫一下，或者在电脑上核对 3 组数字。",
+        "Waiting for approval · %@" to "等待核准 · %@",
+        "Waiting for %@ · %@ min left" to "等%@核准 · 还剩 %@ 分钟",
+        "Did the numbers match?" to "还差一步：数字对上了吗？",
         "%@ project. Its name shows after approval." to "%@ 个项目，核准后显示名字",
         "%@ projects. Names show after approval." to "%@ 个项目，核准后显示名字",
         // A project
@@ -108,6 +118,13 @@ object YuyuTeamStrings {
             "更新一次团队密钥就能恢复，不影响同事手上的事。",
         "Older content is still filling in" to "较早的内容还在补",
         "It continues while your computer or a teammate’s device is online." to "你的电脑或同事的设备在线时，会接着补。",
+        "Update team keys" to "更新团队密钥",
+        "Updated too often. Try again later." to "更新得太频繁了，过一会儿再试。",
+        "Waiting for a security update" to "等待安全更新",
+        "You can read, but not change anything yet. It usually takes a few minutes." to "现在能看，暂时不能改。通常几分钟就好。",
+        "The security update has been waiting for an hour" to "安全更新等了 1 小时还没做完",
+        "Open an approved computer and leave it on for a few minutes. It finishes on its own." to
+            "打开一台已核准的电脑，放几分钟就会自动完成。",
         // Something about people or keys that everybody hears once
         "All devices were replaced for %@" to "%@的全部设备已更换",
         "Before you share anything important, call or meet to make sure it’s them." to
@@ -165,7 +182,92 @@ object YuyuTeamStrings {
         "Phone" to "手机",
         "No other devices" to "没有别的设备",
         "Approve one more, so losing this phone won’t lock you out." to "再核准一台，丢了手机也不怕回不来。",
+        "What this phone was before. It doesn’t work any more." to "这台手机以前的登记，已经用不了。",
+        "Lost a phone? Revoke it here and it gets nothing new." to "手机丢了？在这里注销它，它就拿不到新内容了。",
         "Use a computer for recovery codes and ownership transfer." to "恢复码和转让所有者，到电脑上操作。",
+        "All device keys are up to date." to "所有设备的密钥都是最新的。",
+        "Scan to approve a device" to "扫码核准新设备",
+        // Joining with an invitation: getting to its server
+        "Team invite" to "团队邀请",
+        "Paste an invite link" to "粘贴邀请链接",
+        "Paste an invite link or an invite code." to "邀请链接、邀请码都能贴。",
+        "Nothing changes, and nobody gets your phone, until you choose Join team." to
+            "点「加入团队」之前，什么都不会改，也不会把这台手机交给别人。",
+        "View invite" to "查看邀请",
+        "This link is incomplete" to "这个链接不完整",
+        "Copy the whole link, including the part after #." to "把整条链接复制过来，包括 # 后面的部分。",
+        "Invite code isn’t valid" to "邀请码格式不正确",
+        "Check that you pasted the full invite code and chose the matching server, then try again." to
+            "请确认已完整粘贴邀请码并选择了对应的服务器，然后重试。",
+        "Paste again" to "重新粘贴",
+        "2 steps left" to "还差两步",
+        "One step left" to "还差一步",
+        "This invite is from %@" to "这条邀请来自 %@",
+        "You haven’t used this server before. Check it, then sign in with your company account to see the invite." to
+            "你还没用过这台服务器。先核对它，再用公司账号登录，就能看到邀请。",
+        "Server checked. Sign in with your company account to see the invite." to
+            "已经核对过这台服务器。用公司账号登录后，就能看到邀请。",
+        "Check the server" to "核对服务器",
+        "Review the invite" to "看邀请，决定加不加入",
+        "Check server" to "去核对",
+        "The link stays on this phone until you sign in." to "邀请链接留在这台手机上，登录之前不会发出去。",
+        "You’re not connected to this invite’s server yet" to "还没连上这条邀请的服务器",
+        "Ask whoever invited you for your company server’s address. You’ll come back here once it’s added." to
+            "问邀请你的人要公司服务器的地址，添加好会自动回到这里。",
+        "For a company team, ask whoever invited you for the server’s address. For any other team, sign in to Yuyu Code." to
+            "公司的团队，问邀请你的人要服务器地址。别的团队，登录鱼鱼 Code 账号就能看到。",
+        "Which server is this invite from?" to "这是哪台服务器的邀请？",
+        "This invite isn’t from %@" to "这条邀请不在%@上",
+        "It’s from a team on the official service. Switch back to your computer to see it. That signs you out of %@." to
+            "它是官方服务上的团队发的。先回到你的电脑，就能看到邀请。切回去会退出%@，再用时要重新登录。",
+        "Your company’s settings don’t allow this invite" to "公司的设置不让打开这条邀请",
+        "Ask your company’s IT." to "找公司 IT 问一下。",
+        "Sign in to Yuyu Code first" to "先登录鱼鱼 Code 账号",
+        "Then you’ll see the invite." to "登录以后，就能看到邀请。",
+        // Joining with an invitation: what it is to
+        "Loading invite…" to "正在读邀请…",
+        "Expires in %@ h" to "%@ 小时后过期",
+        "Expires in %@ min" to "%@ 分钟后过期",
+        "Expiring soon" to "快过期了",
+        "%@ invited you to %@" to "%@邀请你加入%@",
+        "Check that you know this person and this server before you decide." to "先核对是不是你认识的人和服务器，再决定。",
+        "The inviter" to "邀请人",
+        "Invited by" to "邀请人",
+        "Only members’ devices. Not the server, not your company." to "只有成员的设备，服务器和公司都不能",
+        "Your company can recover it: two people approve, it goes to one chosen device, and it’s always on record." to
+            "公司可以恢复：要两人同意，只恢复到指定的设备，每次都留记录",
+        "Verified against the team record" to "已核对邀请人与团队记录",
+        "Not checked yet. You’ll confirm it after approval." to "未经核对，核准后再确认一次",
+        "After you join" to "加入以后",
+        "Your computer is never handed over to anyone" to "你的电脑不会交给任何人",
+        "Every task waits for your review and confirmation before running on your computer." to
+            "每个任务都要你在自己电脑上核对，点了「在这台电脑运行」才会开始。",
+        "Your own skills, prompts, memory and sessions stay private" to "个人的技能、提示词、记忆和会话不会带进团队",
+        "The team can’t see or change them." to "团队看不到，也不会被改。",
+        "Task details unlock once %@ checks your device" to "%@核对你的设备以后，才看得到任务内容",
+        "Until then, only IDs and status are shown." to "在那之前只有编号和状态。",
+        "Join team" to "加入团队",
+        "The team’s keys are updating. You’ll join once that’s done." to "团队正在更新密钥，做完会接着加入。",
+        // Joining with an invitation: what came of it
+        "You didn’t join %@" to "没有加入%@",
+        "Nothing changed on this phone." to "这台手机什么都没改。",
+        "This invite doesn’t work anymore" to "这条邀请用不了了",
+        "It may have expired, been withdrawn or used, or be for another account. Ask whoever invited you for a new one." to
+            "可能过期、被撤回或者用过了，也可能是发给别的账号的。请邀请你的人再发一条。",
+        "Can’t find this invite" to "找不到这条邀请",
+        "Check that you chose the right server. If you did, ask whoever invited you for a new one." to
+            "看看服务器选对没有。选对了，就请邀请你的人再发一条。",
+        "You’re already in this team" to "你已经在团队里了",
+        "You don’t need to join again." to "不用重复加入。",
+        "Open %@" to "打开%@",
+        "Can’t reach the server" to "连不上服务器",
+        "Check your connection and try again. The invite link is still valid." to
+            "网络暂时连不上，链接本身没失效。检查网络后再试。",
+        "Something went wrong on the server" to "服务器出了点问题",
+        "Try again in a bit, and ask IT if it keeps happening." to "过一会儿再试；一直这样就找 IT。",
+        "This invite doesn’t match the team on the server" to "这条邀请和服务器上的团队对不上",
+        "We stopped, and you haven’t joined. Don’t use this link again. Tell whoever invited you and your company’s IT." to
+            "已经停下，你没有加入。别再点这条链接，告诉邀请你的人和公司 IT。",
         // Doing something about a team, step by step
         "Can’t reach %@. This picks up once you’re back." to "连不上%@，连上以后接着来。",
         "Not now" to "以后再说",
@@ -315,6 +417,9 @@ object YuyuTeamStrings {
             "一个人最多 20 台。在已核准的设备或网页上注销一台不用的，再来申请。",
         "This invite is no longer valid" to "这条邀请失效了",
         "It expired or was withdrawn. Ask whoever invited you for a new one." to "过期了，或者被撤回了。请邀请你的人再发一条。",
+        "This phone is already on the device list" to "这台手机已经在设备名单上",
+        "Its keys were deleted, so that entry doesn’t work any more. Revoke it, then request again and check once more." to
+            "上次的密钥已经删掉了，名单上那台用不了。先注销它，再重新申请，核对一次。",
         // Getting this phone in without any other device
         "Don’t have your old devices?" to "旧设备都不在手上了？",
         "Revoke them first, then check a security code with the owner or an admin." to
@@ -400,6 +505,8 @@ object YuyuTeamStrings {
         "%@ requested again" to "%@重新申请了",
         "The earlier request no longer counts. Check the new one from the start." to "刚才那条作废了，从新的那条重新核对。",
         "Open new request" to "看新的申请",
+        "Check" to "核对",
+        "Scan" to "扫码",
         // Scanning the code of another device
         "Scan the code on your new device" to "扫新设备上的二维码",
         "Open %@ there and request approval to show it." to "在新设备上打开%@，申请核准以后会出现。",
@@ -440,7 +547,6 @@ object YuyuTeamStrings {
             "注销以后，要用团队恢复码才能回来。先确认恢复码在手边。",
         "Revoke anyway" to "仍然注销",
         "Confirm it’s you before revoking this device" to "确认是你本人，再注销这台设备",
-        "Waiting for a security update" to "等待安全更新",
         "Revoked" to "注销好了",
         "You’re also in %@. Revoke this %@ there too." to "你还在%@。这台%@在那边也要注销一次。",
         "Go to %@" to "去%@",
@@ -460,8 +566,17 @@ object YuyuTeamStrings {
     /** [t] with the names, dates and numbers of [key] filled in. */
     fun tf(key: String, vararg args: Any?): String = fillPlaces(t(key), args)
 
-    /** What the project is called that comes with an invitation. In English that is a project like any other. */
+    // These are the same words in English as others that are not the same in Chinese.
+
+    /** The project that somebody joins along with the team. */
     val invitedProject: String get() = if (YuyuStrings.isChinese()) "一起加入的项目" else "Project"
+
+    /** The same to the one who joins. */
+    val projectToJoin: String get() = if (YuyuStrings.isChinese()) "加入的项目" else "Project"
+
+    val declineInvite: String get() = if (YuyuStrings.isChinese()) "不加入" else "Decline"
+
+    val companySignInStep: String get() = if (YuyuStrings.isChinese()) "登录公司账号" else "Sign in"
 
     /** [one] for a single thing and [other] for any other number of them, with the number filled in. */
     fun count(number: Int, one: String, other: String): String = tf(if (number == 1) one else other, number)

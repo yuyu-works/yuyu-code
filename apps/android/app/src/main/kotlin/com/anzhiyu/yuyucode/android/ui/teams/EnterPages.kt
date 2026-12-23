@@ -86,6 +86,8 @@ internal fun EnterPages(place: ErrandPlace) {
     val last = view.lastRequest
     when {
         view.standing == TeamStanding.APPROVED -> InPage(place)
+        // The home says that all has to wait.
+        view.stop != null -> LaunchedEffect(Unit) { app.teams.leave() }
         request != null -> RequestPages(place, request)
         isAsking -> WaitingPages(place, request = null)
         asking is TeamProgress.Stuck -> AskTroublePage(place, asking.trouble)
@@ -121,11 +123,16 @@ private fun RequestPages(place: ErrandPlace, request: RequestView) {
 /** Another device has to do something first, which one depends on what the user has. */
 @Composable
 private fun WaitingPages(place: ErrandPlace, request: RequestView?) {
+    val view = place.view
     var usesDigits by rememberSaveable(request?.id) { mutableStateOf(false) }
-    val own = place.view.devices.filterNot { it.isThisPhone }
+    val own = view.otherDevices
     val hasPhone = own.any { it.kind == TeamDeviceKind.PHONE }
     when {
-        own.isEmpty() -> if (place.view.isOwnedByMe) RecoveryCodePage(place) else WaitForSomebodyPage(place, request)
+        own.isEmpty() && view.isOwnedByMe -> RecoveryCodePage(place)
+        // Nobody else lets in somebody who has a device already, even if it is of no use.
+        own.isEmpty() && view.devices.any { it.isLost } ->
+            LaunchedEffect(Unit) { place.app.teams.begin(TeamErrand.WithoutDevices(view.id)) }
+        own.isEmpty() -> WaitForSomebodyPage(place, request)
         hasPhone && request?.canBeScanned != false && !usesDigits ->
             CodePage(place, request, onDigits = { usesDigits = true })
         else -> StartElsewherePage(place, request, hasComputer = own.any { it.kind == TeamDeviceKind.COMPUTER })
@@ -565,7 +572,7 @@ private fun LastRequestPage(place: ErrandPlace, last: EndedRequest) {
 
 /** What is not the same any more: what it was and what it is. */
 @Composable
-private fun ChangedFacts(before: TeamFacts, now: TeamFacts) {
+internal fun ChangedFacts(before: TeamFacts, now: TeamFacts) {
     val t = YuyuTeamStrings::t
     val isWho = before.isRecoverable != now.isRecoverable
     fun fact(label: String, facts: TeamFacts): StepFact = when {
@@ -717,7 +724,10 @@ internal fun OwnRequestsPage(place: ErrandPlace) {
     }
 }
 
-/** Goes on without the devices that are in, once the user is sure that none of them is at hand. */
+/**
+ * Goes on without the devices that are in, once the user is sure that none of them is at hand. When all that is left
+ * is what this phone itself was before, there is nothing to look for.
+ */
 @Composable
 internal fun WithoutDevicesPage(place: ErrandPlace) {
     val t = YuyuTeamStrings::t
@@ -738,11 +748,22 @@ internal fun WithoutDevicesPage(place: ErrandPlace) {
         SignInOncePage(place) { app.teams.begin(TeamErrand.WithoutDevices(view.id)) }
         return
     }
+    val isOnlyThisPhone = view.otherDevices.isEmpty()
     StepPage(
         reach = Reach.Cut,
-        marks = YuyuIcon.Phone to if (own.any { it.kind == TeamDeviceKind.COMPUTER }) YuyuIcon.Computer else YuyuIcon.Phone,
-        title = t("Don’t have your old devices?"),
-        lead = t("Revoke them first, then check a security code with the owner or an admin."),
+        marks = YuyuIcon.Phone to when {
+            isOnlyThisPhone -> YuyuIcon.Users
+            own.any { it.kind == TeamDeviceKind.COMPUTER } -> YuyuIcon.Computer
+            else -> YuyuIcon.Phone
+        },
+        title = t(if (isOnlyThisPhone) "This phone is already on the device list" else "Don’t have your old devices?"),
+        lead = t(
+            if (isOnlyThisPhone) {
+                "Its keys were deleted, so that entry doesn’t work any more. Revoke it, then request again and check once more."
+            } else {
+                "Revoke them first, then check a security code with the owner or an admin."
+            },
+        ),
         primary = StepAction(
             label = YuyuTeamStrings.count(
                 own.size,
@@ -752,7 +773,11 @@ internal fun WithoutDevicesPage(place: ErrandPlace) {
             style = YuyuButtonStyle.Danger,
             isBusy = replacing is TeamProgress.Running,
         ) { app.teams.replace(view.id, own.map { it.id }.toSet()) },
-        secondary = StepAction(t("Keep looking"), settles = false) { app.teams.begin(TeamErrand.Enter(view.id)) },
+        secondary = if (isOnlyThisPhone) {
+            notNow(app)
+        } else {
+            StepAction(t("Keep looking"), settles = false) { app.teams.begin(TeamErrand.Enter(view.id)) }
+        },
         note = { StepNotes(place.offlineNote(replacing), trouble?.let(::troubleText)) },
     ) {
         StepFacts(
@@ -776,10 +801,7 @@ private fun RecoveryCodePage(place: ErrandPlace) {
         reach = Reach.Asking,
         marks = YuyuIcon.Phone to YuyuIcon.Computer,
         title = t("Use your team recovery code"),
-        lead = YuyuTeamStrings.tf(
-            "Install Yuyu Code on a computer, open Devices & security in %@ and choose Recover team with recovery code. Then approve this phone from that computer.",
-            place.view.title,
-        ),
+        lead = YuyuTeamStrings.tf(RECOVERING, place.view.title),
         primary = StepAction(t("Got it"), run = place.app.teams::leave),
     ) {
         StepDisclosure(
@@ -800,7 +822,7 @@ private fun ErrandPlace.waitingNote(request: RequestView?): String? = offlineNot
     }
 }
 
-private val TeamView.isOwnedByMe: Boolean get() = role == TeamRole.OWNER
+internal val TeamView.isOwnedByMe: Boolean get() = role == TeamRole.OWNER
 
 /** Enough for the dots to become a check. */
 private const val IN_MS = 520L

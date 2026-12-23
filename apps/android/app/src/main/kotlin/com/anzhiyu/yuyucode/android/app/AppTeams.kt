@@ -7,7 +7,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
-import com.anzhiyu.yuyucode.kit.teams.InviteAnswer
 import com.anzhiyu.yuyucode.kit.teams.InvitePreview
 import com.anzhiyu.yuyucode.kit.teams.ScanResult
 import com.anzhiyu.yuyucode.kit.teams.ScannedDevice
@@ -99,10 +98,8 @@ internal class AppTeams(
     private val _errand = MutableStateFlow<TeamErrand?>(null)
     private val _reminded = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val _entered = MutableStateFlow(prefs.getStringSet(KEY_ENTERED, null).orEmpty().toSet())
+    private val _seenEnds = MutableStateFlow<Set<String>>(emptySet())
     private val lettingIn = HashMap<String, LettingIn>()
-
-    /** How requests of this phone ended that the user has seen and that say to ask no more on their own. */
-    private val seenEnds = HashSet<String>()
     private var changingKeys: Job? = null
 
     /** The teams that the errand, the work and what was typed in are about. */
@@ -122,8 +119,13 @@ internal class AppTeams(
     /** When somebody was last reminded of a request, by its id. */
     val reminded: StateFlow<Map<String, Long>> = _reminded.asStateFlow()
 
+    /** The requests of this phone that the user was told the end of, and is to hear no more about. */
+    val seenEnds: StateFlow<Set<String>> = _seenEnds.asStateFlow()
+
     /** What the user asked for and has not seen the end of. */
     val work = TeamWork(scope)
+
+    val invitation = OpenInvitation()
 
     fun open(serverKey: String, team: String) {
         if (inUse() != null && _open.value[serverKey] != team) remember(_open.value + (serverKey to team))
@@ -150,6 +152,7 @@ internal class AppTeams(
         _errand.value = null
         work.endAll()
         lettingIn.clear()
+        invitation.forgetAnswer()
     }
 
     /** Reads the teams of the server in use again, and has this phone do its share about their keys after that. */
@@ -214,13 +217,17 @@ internal class AppTeams(
     fun enter(team: String) {
         val view = directory?.state?.value?.teams?.firstOrNull { it.id == team } ?: return
         begin(TeamErrand.Enter(team))
-        if (view.request == null && (view.lastRequest == null || view.lastRequest?.id in seenEnds)) ask(team)
+        if (view.request == null && (view.lastRequest == null || view.lastRequest?.id in _seenEnds.value)) ask(team)
+    }
+
+    /** Begins anew after a request of this phone came to nothing. */
+    fun enterAnew(team: String) {
+        begin(TeamErrand.Enter(team))
+        ask(team)
     }
 
     /** The user has seen how [request] ended, so the next time begins with asking anew. */
-    fun noteEnd(request: String) {
-        seenEnds += request
-    }
+    fun noteEnd(request: String) = _seenEnds.update { it + request }
 
     fun ask(team: String) = run(TeamTask.Kind.ASK, team) { teams ->
         val trouble = teams.ask(team)
@@ -266,6 +273,10 @@ internal class AppTeams(
     fun noteReminder(request: String) = _reminded.update { it + (request to System.currentTimeMillis()) }
 
     // Letting others in.
+
+    /** Begins with letting [device] in to [team], over its code when it is the user's own. */
+    fun beginWith(team: String, device: WaitingDevice) =
+        begin(if (device.isMine) TeamErrand.Scan(team, device.request) else TeamErrand.LetIn(team, device.request))
 
     fun letIn(request: String): LettingIn = lettingIn.getOrPut(request, ::LettingIn)
 
@@ -322,14 +333,53 @@ internal class AppTeams(
 
     // Invitations.
 
-    /** Null without anybody signed in whose invitation it could be. */
-    suspend fun read(invitation: TeamInvitation): InviteAnswer? = directory?.read(invitation)
+    /** Finds out what the invitation is to. Nothing comes of that before anybody is signed in whose it could be. */
+    suspend fun readInvitation() {
+        val asked = invitation.invitation ?: return
+        val directory = directory ?: return
+        turnTo(directory)
+        val answer = directory.read(asked)
+        if (current === directory) invitation.note(asked, answer)
+    }
 
-    fun join(invitation: TeamInvitation, preview: InvitePreview) =
-        run(TeamTask.Kind.JOIN, preview.team) { it.join(invitation, preview) }
+    /** Takes the invitation up, as the user saw it. */
+    fun join() = aboutInvitation(TeamTask.Kind.JOIN) { teams, asked, preview -> teams.join(asked, preview) }
 
-    fun turnDown(invitation: TeamInvitation, preview: InvitePreview) =
-        run(TeamTask.Kind.TURN_DOWN, preview.team) { it.turnDown(invitation, preview) }
+    fun turnDown() = aboutInvitation(TeamTask.Kind.TURN_DOWN) { teams, asked, preview -> teams.turnDown(asked, preview) }
+
+    private fun aboutInvitation(
+        kind: TeamTask.Kind,
+        block: suspend (TeamDirectory, TeamInvitation, InvitePreview) -> TeamTrouble?,
+    ) {
+        val asked = invitation.invitation ?: return
+        val preview = invitation.preview ?: return
+        run(kind, preview.team) { block(it, asked, preview) }
+    }
+
+    /** Takes the server that the user chose, by its key, for the one of the invitation, or lets them choose anew. */
+    fun chooseInvitationServer(key: String?) {
+        endInvitationWork()
+        invitation.server = key
+        invitation.forgetAnswer()
+    }
+
+    /** Goes back to where the invitation is put in, with what is there or without it. */
+    fun editInvitation(isAnew: Boolean = false) {
+        endInvitationWork()
+        invitation.edit(isAnew)
+    }
+
+    /** The user is through with the invitation. */
+    fun closeInvitation() {
+        endInvitationWork()
+        invitation.clear()
+    }
+
+    /** Nobody waits any more for what was asked for about the invitation. */
+    private fun endInvitationWork() {
+        val team = invitation.preview?.team ?: return
+        for (kind in listOf(TeamTask.Kind.JOIN, TeamTask.Kind.TURN_DOWN)) work.end(TeamTask(kind, team))
+    }
 
     /** The text of a resource, or null when it is not on this phone. */
     suspend fun text(team: String, resource: TeamResourceView): String? = directory?.text(team, resource)

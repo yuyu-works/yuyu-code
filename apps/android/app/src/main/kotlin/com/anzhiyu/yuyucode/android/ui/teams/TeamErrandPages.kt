@@ -227,11 +227,9 @@ private fun leaveFor(app: AppModel, route: AppRoute) {
 /** The way out that changes nothing. */
 internal fun notNow(app: AppModel) = StepAction(YuyuTeamStrings.t("Not now"), settles = false, run = app.teams::leave)
 
-/** What was asked for cannot be done, for a reason that has no page of its own. */
-@Composable
-internal fun TroublePage(place: ErrandPlace, trouble: TeamTrouble, retry: (() -> Unit)?) {
-    val t = YuyuTeamStrings::t
-    val (title, text) = when (trouble) {
+/** What is said, in English, about something that cannot be done for a reason that has no page of its own. */
+internal val TeamTrouble.said: Pair<String, String>
+    get() = when (this) {
         TeamTrouble.RESTORING -> "Your company is restoring the server" to
             "You can read, but not change anything for now. It picks up on its own."
         TeamTrouble.STOPPED -> "Team actions are paused for safety" to
@@ -241,6 +239,12 @@ internal fun TroublePage(place: ErrandPlace, trouble: TeamTrouble, retry: (() ->
             "Restart it and try again. If that doesn’t help, use a computer for now."
         else -> "This can’t be done right now" to "Try again in a bit, and ask your company’s IT if it keeps happening."
     }
+
+/** What was asked for cannot be done, for a reason that has no page of its own. */
+@Composable
+internal fun TroublePage(place: ErrandPlace, trouble: TeamTrouble, retry: (() -> Unit)?) {
+    val t = YuyuTeamStrings::t
+    val (title, text) = trouble.said
     StepPage(
         reach = Reach.Cut,
         title = t(title),
