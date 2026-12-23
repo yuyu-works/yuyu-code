@@ -449,8 +449,13 @@ On signature failure, stale disk data or a missing sponsor list, keep ordinary r
 and disable this path. Discard the view
 and ETag on account change. A peer, node or historical address cannot confer permission.
 Both peers must support `rd-relay-v1` on their paired control connection. Only try this
-path if settings allow it and direct and P2P attempts failed. A viewer whose connection
-dropped may go back to its node first, while that entry and its generation are unchanged.
+path if settings allow it and the user agreed to it, and beside direct and P2P attempts:
+the viewer may connect here while P2P is tried, and shows a picture from here once P2P
+failed or had three seconds. P2P goes on behind that picture, which moves over when it is
+through, so a node may see a pair end within seconds. When the line to the node breaks
+before there is a picture, the viewer may connect again after 1, 2, 4 and 8 seconds, until
+20 seconds after it began. A viewer whose connection dropped may go back to its node
+first, while that entry and its generation are unchanged.
 
 The optional signed `rd.load` is integer egress utilization in percent (0..100,
 default 0). It affects ranking only. The viewer ranks eligible nodes with measured
@@ -467,7 +472,8 @@ traffic. A legacy request or ineligible account gets no such claim. Free and pai
 accounts use the same rules. The request parameter alone grants nothing.
 
 - Use the signed IP, dedicated port and original SPKI pin. Require `rd-relay-v1` from
-  `GET /v1` there before sending a credential. Refuse redirects. Check `kr2.`, `n`,
+  `GET /v1` there and the entry in the catalog as revalidated before sending a credential;
+  the socket may open meanwhile. Refuse redirects. Check `kr2.`, `n`,
   `rd` and expiry against the verified entry. Never substitute the top-level token,
   a `kr1.`, an access token, another node's token or a credential supplied by a peer.
   On a missing token, 4401 or 4403, recheck account and catalog and coalesce refreshes
@@ -492,12 +498,12 @@ accounts use the same rules. The request parameter alone grants nothing.
   viewer or preparation timeout. Keep ordinary traffic separate.
 - Reject a new pair with WebSocket **4431** (`rd_streams`) for the account limit or
   **4430** (`rd_bandwidth`) for bandwidth pressure. Keep 4429 distinct. Do not
-  automatically retry a capacity refusal, except 4431 for a viewer whose connection
-  just dropped: the node may still count that pair, so the viewer may try again every
-  few seconds for up to a minute. Divide the desktop budget equally among
-  accounts with pending or joined pairs. All rooms and both directions for one
-  account share its allocation. Pace each account before the aggregate limiter
-  under the whole-node budget, allowing 5% overhead. At 95% of its share over
+  automatically retry a capacity refusal, except for a viewer whose connection dropped:
+  the node may still count that pair, so the viewer may try again every few seconds for up
+  to a minute, and every ten seconds after that while its window is open. Divide the
+  desktop budget equally among accounts with pending or joined pairs. All rooms and both
+  directions for one account share its allocation. Pace each account before the aggregate
+  limiter under the whole-node budget, allowing 5% overhead. At 95% of its share over
   five seconds, stop admitting additional pairs for that account until usage
   stays below 90% for five seconds. A new account can still join. Reclaim a
   share when its last pair ends. Keep recent usage briefly across reconnects
