@@ -125,6 +125,9 @@ final class AccountModel {
 
   @ObservationIgnored let services: CloudServices
   @ObservationIgnored private let core: YuyuAccount
+  /// Asks this server who it is.
+  @ObservationIgnored private let discover: @Sendable () async -> InstanceDiscovery?
+  @ObservationIgnored private let fetch: AccountService.Fetch
   @ObservationIgnored private var signing: Task<AccountStatus, Never>?
   @ObservationIgnored private var watching: Task<Void, Never>?
   @ObservationIgnored private var watchingRenewal: Task<Void, Never>?
@@ -171,6 +174,8 @@ final class AccountModel {
         return { await hold.end() }
       })
     self.core = core
+    self.fetch = fetch
+    discover = { try? await accountService.discoverInstance(allowLoopbackHTTP: allowLoopbackHTTP) }
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
     status = core.launchStatus
     signedInId = SignedInAccountId(core.launchStatus.account?.profile.id)
@@ -311,6 +316,22 @@ final class AccountModel {
 
   /// Renews a company sign-in now if that is due or did not work before, as once the network is back.
   func wake() async { await core.wake() }
+
+  /// An account on this server, for its teams, which are asked for only while it is the one signed in here. Nil while
+  /// teams are switched off.
+  func teamAccount(_ id: String) -> TeamAccount? {
+    let (core, discover, instance, account) = (core, discover, instance, id.lowercased())
+    let api = TeamServer(base: instance.originURL, fetch: fetch) { refused in
+      await core.teamAccess(of: account, refused: refused)
+    }
+    return TeamAccount(server: scope.instanceKey, id: account, api: api) {
+      // Another server in the place of this one says nothing about its teams.
+      guard let found = await discover(), instance.isOfficial || found.instanceId == instance.instanceId else {
+        return nil
+      }
+      return found
+    }
+  }
 
   /// The clients signed in to the account, this device's marked as `current`.
   func clients() async throws -> [AccountClient] {

@@ -1,11 +1,12 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 extension AppModel {
   /// Shows one computer's lists in every tab, or every computer's with nil, which is remembered as
   /// a choice of its own. A computer that needs a Kettu update also opens its page, where the
   /// update is.
   func pickComputer(_ id: String?) {
+    teams.close()
     if hostFilter != id { withAnimation(.snappy) { hostFilter = id } }
     if let id, host(id)?.needsKettuUpdate == true { open(.host(id)) }
   }
