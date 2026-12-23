@@ -798,6 +798,8 @@ data class RoutineRun(
     val usage: TokenTotals? = null,
     val changedFiles: List<String> = emptyList(),
     val seen: Boolean = true,
+    /** For the reason "plan_limit", the routine's `pausePercent` then (null on older hosts). */
+    val pausePercent: Double? = null,
 ) {
     @Serializable
     data class RunError(
@@ -832,6 +834,8 @@ data class Routine(
     val unseen: Unseen = Unseen(0, 0),
     val sessions: Int = 0,
     val botFullAccess: Boolean? = null,
+    /** The use of a plan limit, in percent, that pauses its host's routines (null on older hosts). */
+    val pausePercent: Double? = null,
 ) {
     val hasBotFullAccess: Boolean
         get() = !botId.isNullOrBlank() && scope.level == PermissionScope.Level.COMMANDS && botFullAccess == true

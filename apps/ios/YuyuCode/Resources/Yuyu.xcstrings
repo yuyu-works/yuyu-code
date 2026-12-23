@@ -9413,6 +9413,83 @@
           }
         }
       }
+    },
+    "Paused · plan use reached %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停 · 套餐限额已用到 %@"
+          }
+        }
+      }
+    },
+    "Plan use reached %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "套餐限额已用到 %@"
+          }
+        }
+      }
+    },
+    "Plan use reached %@, paused until %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "套餐限额已用到 %1$@，%2$@ 恢复"
+          }
+        }
+      }
+    },
+    "Skipped %lld times · Plan use reached %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过 %1$lld 次 · 套餐限额已用到 %2$@"
+          }
+        }
+      }
+    },
+    "Routines run on your computers while Yuyu Code is open there. A routine pauses when its agent has used %@ of a plan limit.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务在开着鱼鱼 Code 的电脑上运行。智能体的套餐限额用到 %@ 时，定时任务会暂停。"
+          }
+        }
+      }
+    },
+    "Pause routines at": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务用到多少就先停"
+          }
+        }
+      }
+    },
+    "Once an agent has used this much of a plan limit, its routines wait for the limit to reset. Change it in Settings on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置。请在 %@ 的设置中更改。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

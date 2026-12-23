@@ -143,6 +143,8 @@ public struct RoutineRun: Codable, Hashable, Sendable, Identifiable {
   public var status: RunStatus
   /// Why it was skipped: "overlap" or "plan_limit".
   public var reason: String?
+  /// For "plan_limit", the routine's `pausePercent` then; nil from older hosts.
+  public var pausePercent: Double?
   /// nil for a skip, and once the session is deleted or removed.
   public var sessionId: String?
   public var startedAt: Double?
@@ -190,6 +192,7 @@ public struct RoutineRun: Codable, Hashable, Sendable, Identifiable {
     count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 1
     status = try c.decode(RunStatus.self, forKey: .status)
     reason = try c.decodeIfPresent(String.self, forKey: .reason)
+    pausePercent = try c.decodeIfPresent(Double.self, forKey: .pausePercent)
     sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
     startedAt = try c.decodeIfPresent(Double.self, forKey: .startedAt)
     endedAt = try c.decodeIfPresent(Double.self, forKey: .endedAt)
@@ -279,6 +282,9 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
   /// nil while off, done or paused.
   public var nextRunAt: Double?
   public var pause: Pause?
+  /// The use of a plan limit, in percent, that pauses its host's routines; nil from older hosts,
+  /// where it is 90.
+  public var pausePercent: Double?
   public var activeRun: RoutineRun?
   public var lastRun: RoutineRun?
   public var unseen: Unseen
