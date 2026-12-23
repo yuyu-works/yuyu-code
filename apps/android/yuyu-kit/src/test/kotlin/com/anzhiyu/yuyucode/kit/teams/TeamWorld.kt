@@ -85,6 +85,12 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     var instead: (path: String) -> AccountHttpResponse? = { null }
     var isOffline = false
 
+    /** Whether it is being put back from a backup, and takes no changes. */
+    var isRestoring = false
+
+    /** Stands in for what it says when it is asked for a team without a name. */
+    var toNoName: AccountHttpResponse? = null
+
     /** The keys its receipts are signed with, the one in use last. */
     private val receiptSeeds = arrayListOf(TeamSuite.randomBytes(32))
 
@@ -112,8 +118,12 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
         instead(path)?.let { return it }
         val person = tokens[request.headers["Authorization"]?.removePrefix("Bearer ")] ?: return refusal(401, "invalid_token")
         if (request.method == "POST") {
+            val body = Json.parseToJsonElement(request.body!!.toString(Charsets.UTF_8)).jsonObject
+            if (path == "/teams" && body.isEmpty()) {
+                return toNoName ?: if (isRestoring) refusal(409, "restore_replay_mode") else refusal(400, "invalid_request")
+            }
             check(path.endsWith("/security-alarms")) { "Nothing else is written: $path" }
-            alarms.add(Json.parseToJsonElement(request.body!!.toString(Charsets.UTF_8)).jsonObject)
+            alarms.add(body)
             return answer { }
         }
         return read(person, path)
@@ -127,7 +137,7 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                         put("id", team.id)
                         put("name", team.name)
                         put("role", "member")
-                        put("restoreReplayMode", team.isRestoring)
+                        put("restoreReplayMode", isRestoring || team.isRestoring)
                     }
                 }
             }

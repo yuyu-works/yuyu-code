@@ -74,6 +74,8 @@ internal data class SavedTeam(
     val readNotices: Set<String> = emptySet(),
     /** How it ended, while its keys and content are being cleared. */
     val clearing: TeamEnding? = null,
+    /** When the server last had no such team for this account while it was being put back from a backup. */
+    val missingAtMs: Long? = null,
 ) {
     fun encoded(): ByteArray = json.encodeToString(serializer(), this).toByteArray(Charsets.UTF_8)
 

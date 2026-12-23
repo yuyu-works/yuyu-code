@@ -377,6 +377,12 @@ class TeamDirectoryTest {
         assertTrue(view.projects.isEmpty())
         assertNull(view.ending)
         assertEquals(TeamDirectory.STATE_DAMAGED, view.stop?.reason)
+        // What was found out before a restore stands.
+        world.isRestoring = true
+        phone.app.refresh()
+        assertFalse(view.isRestoring)
+        assertEquals(TeamDirectory.STATE_DAMAGED, view.stop?.reason)
+        world.isRestoring = false
 
         // Taken back into the team, nothing of before comes back.
         team.people[tang.account] = tang
@@ -410,9 +416,16 @@ class TeamDirectoryTest {
         assertEquals("Settlement", phone.view(team).projects.single().name)
 
         world.teams.remove(team.id)
+        world.isRestoring = true
+        phone.app.refresh()
+        assertTrue(phone.view(team).isRestoring)
+        assertNull(phone.view(team).stop)
+        // Nobody else can bring it back once that is over.
+        world.isRestoring = false
         repeat(2) { phone.app.refresh() }
         val view = phone.view(team)
         assertNull(view.ending)
+        assertFalse(view.isRestoring)
         assertEquals(TeamStop(TeamSync.TEAM_MISSING, null, world.now, isAnotherRecord = true), view.stop)
         assertEquals("Settlement", view.projects.single().name)
         assertEquals(keys.team.keys, phone.keys(team)!!.team.keys)
@@ -440,9 +453,91 @@ class TeamDirectoryTest {
         world.teams.remove(other.id)
         phone.app.refresh()
         assertEquals(read.copy(isRestoring = true), view)
+        assertTrue(phone.view(other).isRestoring)
         assertNull(phone.view(other).ending)
         assertNotNull(phone.keys(other))
         assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `whoever came after the backup keeps the keys until the team is back`() = runTest {
+        settle()
+        phone.app.refresh()
+        val read = view
+        val keys = phone.keys(team)!!
+        fun assertKept(expected: TeamView) {
+            assertEquals(expected, view)
+            assertEquals(keys.team.keys, phone.keys(team)!!.team.keys)
+            assertEquals(keys.projects.keys, phone.keys(team)!!.projects.keys)
+        }
+
+        // The server does not have the account in the team, and nothing it says tells why.
+        team.people.remove(tang.account)
+        val answers = listOf(
+            TeamWorld.refusal(429, "rate_limited"),
+            TeamWorld.refusal(403, "forbidden"),
+            TeamWorld.refusal(409, "team_conflict"),
+            TeamWorld.foreign(400),
+            TeamWorld.foreign(409),
+            TeamWorld.answer { put("id", team.id) },
+        )
+        for (answer in answers) {
+            world.toNoName = answer
+            phone.app.refresh()
+            assertEquals(TeamReach.UNREACHABLE, state.reach)
+            assertKept(read)
+        }
+
+        world.toNoName = null
+        world.isRestoring = true
+        phone.app.refresh()
+        assertEquals(TeamReach.ANSWERED, state.reach)
+        assertKept(read.copy(isRestoring = true))
+        phone.app.resync(team.id)
+        assertKept(read.copy(isRestoring = true))
+
+        // It takes changes again, and the records of the team are still to come.
+        world.isRestoring = false
+        phone.restart()
+        phone.app.refresh()
+        assertKept(read.copy(isRestoring = true))
+        team.people[tang.account] = tang
+        phone.app.refresh()
+        assertKept(read)
+
+        // With the team back, being taken out counts at once again.
+        team.people.remove(tang.account)
+        phone.app.refresh()
+        assertEquals(TeamView(team.id, "Payments", ending = TeamEnding.REMOVED), view)
+        assertNull(phone.keys(team))
+    }
+
+    @Test
+    fun `a team that is not back a week after a restore is over`() = runTest {
+        settle()
+        phone.app.refresh()
+        world.isRestoring = true
+        team.people.remove(tang.account)
+        phone.app.refresh()
+        world.isRestoring = false
+        val seen = world.now
+        for ((days, ending) in listOf(6 to null, 8 to TeamEnding.REMOVED)) {
+            world.now = seen + days * 24 * 3_600_000L
+            phone.app.refresh()
+            assertEquals(ending, view.ending)
+            assertEquals(ending == null, phone.keys(team) != null)
+        }
+    }
+
+    @Test
+    fun `records that took this phone out count during a restore as well`() = runTest {
+        settle()
+        phone.app.refresh()
+        world.isRestoring = true
+        team.revoke(phone.gear)
+        phone.app.refresh()
+        assertEquals(TeamView(team.id, "Payments", ending = TeamEnding.REVOKED), view)
+        assertNull(phone.keys(team))
     }
 
     @Test

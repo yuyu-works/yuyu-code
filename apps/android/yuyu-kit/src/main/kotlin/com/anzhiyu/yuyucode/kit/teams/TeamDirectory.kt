@@ -12,8 +12,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The teams of one account on one server, as this phone knows them. What was read stays on the phone
- * and can be read without the server. It is cleared only when the server's own list of teams says that
- * the account is out of one, or a team's checked records say that this phone is.
+ * and can be read without the server. It is cleared only when a team's checked records say that this
+ * phone is out, or the server's own list of teams says that the account is and the server is not being
+ * put back from a backup.
  */
 class TeamDirectory internal constructor(
     /** Whose teams they are. */
@@ -69,7 +70,7 @@ class TeamDirectory internal constructor(
             when {
                 !finishClearing(session) -> Unit
                 position >= 0 -> startOver(session, rows[position], position)
-                rows.none { it.isRestoring } -> leave(session)
+                else -> leave(session, rows)
             }
             current.update { it.copy(reach = TeamReach.ANSWERED) }
         } catch (e: TeamCallException) {
@@ -203,10 +204,7 @@ class TeamDirectory internal constructor(
             publish()
         }
         val listed = rows.mapTo(HashSet()) { it.id }
-        // A server that is being put back may not know every team again yet.
-        if (rows.none { it.isRestoring }) {
-            for (session in sessions.values.filter { it.id !in listed }) leave(session)
-        }
+        for (session in sessions.values.filter { it.id !in listed }) leave(session, rows)
     }
 
     private fun TeamSession.rename(row: TeamRow, position: Int) {
@@ -215,7 +213,7 @@ class TeamDirectory internal constructor(
             // Asked back in, it starts anew.
             SavedTeam(position = position, view = TeamView(id, row.name))
         } else {
-            saved.copy(position = position, view = view.copy(name = row.name))
+            saved.copy(position = position, view = view.copy(name = row.name), missingAtMs = null)
         }
     }
 
@@ -323,9 +321,9 @@ class TeamDirectory internal constructor(
         }
     }
 
-    /** A team that the server's list does not have any more. */
-    private suspend fun leave(session: TeamSession) {
-        if (session.saved.view.ending?.isOfAccount == true) return
+    /** A team that the server's list, [rows], does not have any more. */
+    private suspend fun leave(session: TeamSession, rows: List<TeamRow>) {
+        if (!finishClearing(session) || session.saved.view.ending?.isOfAccount == true) return
         if (!guarded(session) { session.open(store, account) }) return
         // The list and the team itself have to agree.
         try {
@@ -334,8 +332,19 @@ class TeamDirectory internal constructor(
         } catch (e: TeamCallException.Refused) {
             if (!e.isNotThere) return
         }
+        val isOwners = session.ledger?.state?.owner == me && session.device != null
+        // A server that is being put back does not know yet who came after the backup.
+        val isRestoring = rows.any { it.isRestoring } || api.isRestoring()
+        if (isRestoring) session.saved = session.saved.copy(missingAtMs = nowMs())
+        // It takes changes again before the last team is back, and cannot say so of one that it does not have.
+        val isAwaited = isRestoring || (!isOwners && session.saved.missingAtMs?.let { nowMs() - it < RESTORE_MS } == true)
+        session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = isAwaited))
+        if (isAwaited) {
+            if (!session.isStateLost) guardedSave(session)
+            return
+        }
         // Nobody can take the owner out, and a phone of the owner may hold the only keys there are.
-        if (session.ledger?.state?.owner == me && session.device != null) {
+        if (isOwners) {
             if (session.saved.stops.none { it.project == null }) {
                 stop(
                     session,
@@ -388,5 +397,8 @@ class TeamDirectory internal constructor(
     companion object {
         const val STATE_DAMAGED: String = "state_damaged"
         private const val TOO_MANY_REQUESTS = 429
+
+        /** For how long after a restore a team may still come back. */
+        private const val RESTORE_MS = 7 * 24 * 60 * 60_000L
     }
 }
