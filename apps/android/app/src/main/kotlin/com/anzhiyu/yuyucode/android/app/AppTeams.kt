@@ -25,10 +25,12 @@ import com.anzhiyu.yuyucode.kit.teams.TeamWork
 import com.anzhiyu.yuyucode.kit.teams.WaitingDevice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -197,6 +199,14 @@ internal class AppTeams(
     fun leave() {
         endSteps()
         _errand.value = null
+    }
+
+    /** Returns once nothing is open here any more, with its pages out of sight. */
+    suspend fun awaitNoErrand() {
+        while (_errand.value != null) {
+            _errand.first { it == null }
+            delay(PAGES_GO_MS)
+        }
     }
 
     /** Nobody waits any more for what was asked for on the pages of an errand. What takes something back goes on. */
@@ -424,6 +434,7 @@ internal class AppTeams(
         private const val KEY_OPEN = "openTeams"
         private const val KEY_ENTERED = "enteredTeams"
         private const val LEAVING_MS = 10_000L
+        private const val PAGES_GO_MS = 600L
 
         /** What is asked for on the pages of an errand, and shown nowhere else. */
         private val STEPS = setOf(

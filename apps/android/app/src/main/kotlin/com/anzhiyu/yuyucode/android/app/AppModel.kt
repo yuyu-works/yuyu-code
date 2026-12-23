@@ -1251,8 +1251,23 @@ class AppModel(val context: Context) {
         navigateTo(AppRoute.JoinTeam)
     }
 
+    /** Opens an invitation once the user is through with what they do about a team. */
+    private var nextInvitation: Job? = null
+
     /** Shows what an invitation in a link is to. It is up to the user whether anything comes of that. */
     private fun openInvitation(link: String) {
+        nextInvitation?.cancel()
+        if (teams.errand.value == null) {
+            openInvitationNow(link)
+        } else {
+            nextInvitation = scope.launch {
+                teams.awaitNoErrand()
+                openInvitationNow(link)
+            }
+        }
+    }
+
+    private fun openInvitationNow(link: String) {
         teams.closeInvitation()
         teams.invitation.open(link)
         if (_state.value.phase == AppPhase.Welcome) {
