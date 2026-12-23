@@ -35,6 +35,12 @@ public enum FloatingMenuLayout {
   /// Minimum height of a floating menu's secondary level (such as More models) so pushing from a
   /// short main level does not collapse the card.
   public static let secondaryLevelMinimumHeight: CGFloat = 360
+  /// Height a card above the composer leaves the conversation: a few lines of it.
+  public static let conversationReserve: CGFloat = 88
+  /// What the find bar takes on top of the conversation, with its margin.
+  public static let findBarReserve: CGFloat = 48
+  /// Least height of a card above the composer, which still shows its title and scrolls.
+  public static let minimumDockedCardHeight: CGFloat = 64
 
   /// Maximum height for a floating menu growing upward from `anchorY` in global coordinates.
   ///
@@ -201,6 +207,21 @@ public enum FloatingMenuLayout {
   public static func levelMaxHeight(fillsContainer: Bool, maxHeight: CGFloat) -> CGFloat? {
     if fillsContainer { return nil }
     return maxHeight.isFinite ? max(0, maxHeight) : 0
+  }
+
+  /// Maximum height of a card between the conversation and the composer, so that a small screen with
+  /// the keyboard up keeps a few lines of the conversation, and the find bar over them, in view. Zero
+  /// where even the least card would cover the find bar's place, as with the largest text.
+  ///
+  /// - Parameters:
+  ///   - cardBottom: Global Y coordinate of the card's bottom edge, which its height does not move.
+  ///   - containerTop: Global Y coordinate of the page's top safe-area boundary, or `nil` if not yet
+  ///     measured.
+  ///   - finding: Whether the find bar is open.
+  public static func dockedCardMaxHeight(cardBottom: CGFloat, containerTop: CGFloat?, finding: Bool) -> CGFloat {
+    let room = maxHeightAbove(anchorY: cardBottom, containerTop: containerTop, topMargin: 0)
+    guard room >= minimumDockedCardHeight + findBarReserve else { return 0 }
+    return max(minimumDockedCardHeight, room - conversationReserve - (finding ? findBarReserve : 0))
   }
 
   private static func applyCap(_ value: CGFloat, cap: CGFloat?) -> CGFloat {
