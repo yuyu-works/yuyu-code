@@ -8,6 +8,7 @@ import {
   encodeRemoteDesktopVideoFrame,
   type RemoteDesktopViewerInbound,
 } from '@shared/remote-desktop'
+import type { PortChannel } from '@shared/port-channel'
 import vector from '@shared/remote/rd-relay-vectors.json'
 import { RdRelay } from './rd-relay'
 import { registrationLost } from './rd-relay-preparations'
@@ -20,17 +21,19 @@ import { setupRdRelayClient, setupRdRelayServer } from './testing/rd-relay'
 const generation = 2 ** 40 + 5
 const nonce = 'test_nonce_for_a_challenge'
 const ticket = 'single_use_join_token'
-const frame = encodeRemoteDesktopVideoFrame({
-  kind: 'key',
-  displayIndex: 0,
-  cursorIncluded: false,
-  hardwareEncoded: true,
-  seq: 1,
-  timestampUs: 1_000,
-  width: 640,
-  height: 480,
-  payload: Uint8Array.of(7, 11, 13),
-})
+const frameNumbered = (seq: number): Uint8Array =>
+  encodeRemoteDesktopVideoFrame({
+    kind: 'key',
+    displayIndex: 0,
+    cursorIncluded: false,
+    hardwareEncoded: true,
+    seq,
+    timestampUs: 1_000,
+    width: 640,
+    height: 480,
+    payload: Uint8Array.of(7, 11, 13),
+  })
+const frame = frameNumbered(1)
 
 // A local issuer and pinned TLS listener. The listener sees only encrypted frames.
 // Simulate legacy protocol support independently of the catalog returned to each login.
@@ -147,6 +150,7 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
     },
   })
   const log: string[] = []
+  let picture: PortChannel | undefined
   const env = await setupRdRelayServer({
     log: (_level, message) => void log.push(message),
     relay: () => ({ id, urls: ['https://main.example.test'], groups: ['community'] }),
@@ -168,14 +172,17 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
     openRemoteDesktopLanePort: async ({ channel }) => {
       const [remote, main] = memoryPorts()
       main.send({ type: 'lane.ack', ok: true })
-      if (channel === 'rd/video') main.send({ type: 'lane.data', data: frame })
+      if (channel === 'rd/video') {
+        picture = main
+        main.send({ type: 'lane.data', data: frame })
+      }
       return remote
     },
   })
   if (hostMode.startsWith('legacy-')) delete env.server.options.prepareRdRelay
   if (hostMode.endsWith('-old')) hostRelay.catalog.rdGrant = async () => null
   if (viewerMode.endsWith('-old')) rdRelay.catalog.rdGrant = async () => null
-  const { client, hostId } = await setupRdRelayClient(
+  const { client, hostId, move } = await setupRdRelayClient(
     env,
     viewerMode.startsWith('legacy-') ? {} : { rdRelay },
   )
@@ -185,6 +192,14 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
     const events: RemoteDesktopViewerInbound[] = []
     ui.onMessage((raw) => events.push(raw as RemoteDesktopViewerInbound))
     attachRemoteDesktopViewerPort(client, hostId, {}, bridge, () => {}, env.dir)
+    return { events, ui }
+  }
+  /** A window that shows its first picture, which the user agreed to. */
+  const watch = async () => {
+    const { events, ui } = view()
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+    ui.send({ type: 'rd-consent', allow: true })
+    await vi.waitFor(() => expect(events.some((m) => m.type === 'video')).toBe(true))
     return { events, ui }
   }
   const close = async (): Promise<void> => {
@@ -201,6 +216,9 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
     path,
     url,
     view,
+    watch,
+    move,
+    showFrame: (seq: number) => picture?.send({ type: 'lane.data', data: frameNumbered(seq) }),
     grants,
     policy,
     messages,
@@ -356,6 +374,7 @@ describe('the paired desktop relay path', () => {
       type: 'phase',
       phase: 'live',
       routeKind: 'rd-relay',
+      viewerId: expect.stringMatching(/^rd_/),
       nodeName: 'Bluebird',
     })
     const video = events.find((v) => v.type === 'video')!
@@ -448,10 +467,7 @@ describe('the paired desktop relay path', () => {
   ] as const)('logs who closed an open picture: %s, code %s', async (end, code, why) => {
     const env = await setup()
     onTestFinished(env.close)
-    const { ui, events } = env.view()
-    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
-    ui.send({ type: 'rd-consent', allow: true })
-    await vi.waitFor(() => expect(events.some((m) => m.type === 'video')).toBe(true))
+    await env.watch()
     if (code !== null) env.refuse(end, code)
     else {
       env.hostRelay.catalog.rdCurrent = () => null
@@ -483,15 +499,45 @@ describe('the paired desktop relay path', () => {
     onTestFinished(env.close)
     env.policy.code = 4403
     env.policy.retry = true
-    const { ui, events } = env.view()
-    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
-    ui.send({ type: 'rd-consent', allow: true })
-    await vi.waitFor(() => expect(events.some((m) => m.type === 'video')).toBe(true))
+    const { events } = await env.watch()
     env.disconnect(4430)
     await vi.waitFor(() =>
-      expect(events.at(-1)).toMatchObject({ type: 'error', error: { relayReason: 'busy' } }),
+      expect(events.at(-1)).toMatchObject({
+        type: 'closed',
+        transportDropped: true,
+        routeKind: 'rd-relay',
+        error: { relayReason: 'busy', nodeName: 'Bluebird' },
+      }),
     )
     await vi.waitFor(() => expect(env.live()).toBe(0))
+  })
+
+  it('keeps the picture while the session moves to another connection', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const { ui, events } = await env.watch()
+    env.move()
+    await vi.waitFor(() => expect(env.online()).toBe(false))
+    await vi.waitFor(() => expect(env.online()).toBe(true), { timeout: 5_000 })
+    env.showFrame(2)
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ packet: { seq: 2 } }))
+    expect(events.some(({ type }) => type === 'closed' || type === 'error')).toBe(false)
+    // The host hears over the new connection that the picture is no longer wanted.
+    ui.close()
+    await vi.waitFor(() => expect(env.live()).toBe(0))
+  })
+
+  it('waits for the place of its last picture, whose line broke', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const { events } = await env.watch()
+    env.disconnect(1011)
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('closed'))
+    env.policy.code = 4431
+    env.policy.retry = true
+    const again = env.view()
+    await vi.waitFor(() => expect(again.events.at(-1)?.type).toBe('video'), { timeout: 5_000 })
+    expect(env.messages.filter((m) => m.type === 'connect')).toHaveLength(3)
   })
 
   it('does not disclose grants on a redirect, pin mismatch, missing capability or wrong scope', async () => {

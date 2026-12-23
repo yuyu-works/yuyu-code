@@ -1,0 +1,676 @@
+// A Remote Desktop window's session with a host, over whichever way there works. It shows the
+// picture of the first way through, moves it to a better one while it runs, and tells the window
+// when the picture ended. The window keeps one viewer throughout, whatever the host has.
+
+import { PortRequestError, type PortError } from '@shared/port-rpc'
+import {
+  isRemoteDesktopErrorReason,
+  type RemoteDesktopBinaryViewerOpenParams,
+  type RemoteDesktopControllerInfo,
+  type RemoteDesktopHostToViewerControl,
+  type RemoteDesktopMode,
+  type RemoteDesktopOpenParams,
+  type RemoteDesktopRouteKind,
+  type RemoteDesktopVideoPacket,
+  type RemoteDesktopViewerError,
+  type RemoteDesktopViewerInbound,
+  type RemoteDesktopViewerToHostControl,
+} from '@shared/remote-desktop'
+import type { DataLaneRouteKind } from './data-lane'
+import { HostViewer } from './rd-viewer-lane'
+import { Attempt, WayRace, type ConnectWay, type ViewerWay } from './rd-viewer-race'
+
+/** A better way has to answer this often in a row before anything moves there. */
+const STEADY_ANSWERS = 3
+const STEADY_EVERY_MS = 1_000
+const STEADY_ANSWER_MS = 2_000
+/** How long a better way has to bring a picture, which also shows that it carries enough. */
+const TRIAL_PICTURE_MS = 4_000
+/** How long direct addresses are tried for a picture that runs over a relay. */
+const TRIAL_DIRECT_MS = 3_000
+/** How long the control waits for keys and buttons to be let go before it moves. */
+const HANDS_FREE_MS = 30_000
+const READ_UP_MS = 1_000
+const TAKE_OVER_MS = 3_000
+/** When to look for a better way again while a relay carries the picture. */
+const BETTER_AFTER_MS = [30_000, 60_000, 120_000, 300_000]
+const MAX_EARLY = 128
+
+const LINE_BROKE: PortError = { code: 'unavailable', message: 'Data lane closed' }
+
+export interface ViewerConsent {
+  /** Whether the user agreed to relays marked for Remote Desktop before. */
+  given(): Promise<boolean>
+  ask(nodeName: string, signal: AbortSignal): Promise<boolean>
+}
+
+export interface ViewerSessionOptions {
+  /** Tries one way; `allowed` is asked before anything reaches a sponsor's node. */
+  connect(
+    way: ViewerWay,
+    options: Parameters<ConnectWay>[1] & {
+      allowed(nodeName: string, signal: AbortSignal): Promise<boolean>
+    },
+  ): ReturnType<ConnectWay>
+  params: RemoteDesktopBinaryViewerOpenParams
+  consent: ViewerConsent
+  send(message: RemoteDesktopViewerInbound): void
+  /** Told once, after the last message. */
+  ended(): void
+  log(line: string): void
+  warn(message: string): void
+}
+
+/** A viewer the host has for this window, and the way it came over. */
+interface Carrier {
+  attempt: Attempt
+  viewer: HostViewer
+  /** What came before its picture is the one shown. */
+  held: RemoteDesktopHostToViewerControl[]
+  packets: RemoteDesktopVideoPacket[]
+  pictured: () => void
+  picture: Promise<void>
+  controls: () => void
+  control: Promise<void>
+}
+
+export function viewerRouteKind(route: DataLaneRouteKind): RemoteDesktopRouteKind {
+  return route === 'official-relay' || route === 'community-relay' || route === 'main-relay'
+    ? 'relay'
+    : route
+}
+
+function wayOf(route: RemoteDesktopRouteKind | undefined): ViewerWay | undefined {
+  if (route === 'rd-relay') return 'node'
+  if (route === 'relay' || route === 'own-relay') return 'relay'
+  return route === 'p2p' ? 'p2p' : route && 'direct'
+}
+
+export function viewerErrorOf(error: unknown): RemoteDesktopViewerError {
+  if (error instanceof PortRequestError) {
+    const data =
+      error.data && typeof error.data === 'object' && !Array.isArray(error.data)
+        ? (error.data as Record<string, unknown>)
+        : null
+    return {
+      ...(data?.directReason === 'unavailable' || data?.directReason === 'failed'
+        ? { directReason: data.directReason }
+        : {}),
+      ...(typeof data?.nodeName === 'string' ? { nodeName: data.nodeName } : {}),
+      ...(typeof data?.maxStreams === 'number' ? { maxStreams: data.maxStreams } : {}),
+      ...(typeof data?.relayReason === 'string'
+        ? { relayReason: data.relayReason as NonNullable<RemoteDesktopViewerError['relayReason']> }
+        : {}),
+      code: error.code,
+      message: error.message,
+      ...(typeof data?.reason === 'string' ? { reason: data.reason, params: data.params } : {}),
+      ...(isRemoteDesktopErrorReason(data?.errorReason) ? { errorReason: data.errorReason } : {}),
+      ...(data?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
+      ...(typeof data?.p2pReason === 'string' ? { p2pReason: data.p2pReason } : {}),
+      ...(typeof data?.retryAfterMs === 'number' && data.retryAfterMs > 0
+        ? { retryAfterMs: data.retryAfterMs }
+        : {}),
+    }
+  }
+  const message = error instanceof Error && error.message ? error.message : ''
+  return {
+    code: 'unavailable',
+    message,
+    ...(message === '' ? { errorReason: 'failed' } : {}),
+  }
+}
+
+/** One word for the log: a message may name an address. */
+function wordFor(error: unknown): string {
+  const { relayReason, p2pReason, code } = viewerErrorOf(error)
+  return relayReason ?? p2pReason ?? code
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve()
+    const done = (): void => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener('abort', done, { once: true })
+  })
+}
+
+export class ViewerSession {
+  private readonly ending = new AbortController()
+  private readonly race: WayRace
+  private readonly beganAt = performance.now()
+  /** Whose picture the window shows. */
+  private shown: Carrier | null = null
+  /** Who takes the input: the one shown, but for a moment while the picture moves. */
+  private hands: Carrier | null = null
+  /** The one a move is trying out. */
+  private next: Carrier | null = null
+  private moving = false
+  private live = false
+  private liveAt = 0
+  /** The one the window's viewer was opened as. */
+  private opened: Carrier | null = null
+  /** The ids of this window's viewers at the host, by the first of which the window goes. */
+  private readonly ids: string[] = []
+  /** What a frame number of the shown viewer is short of the window's. */
+  private seqBase: number | null = 0
+  private lastSeq = 0
+  /** The window's acknowledgements up to here are for a viewer that is gone. */
+  private seqFloor = 0
+  /** What the window said before any way was through. */
+  private readonly early: RemoteDesktopViewerToHostControl[] = []
+  /** Input that waits while the control moves. */
+  private waiting: RemoteDesktopViewerToHostControl[] | null = null
+  private mode: RemoteDesktopMode
+  private paused = false
+  private readonly pressed = new Set<string>()
+  private freed: (() => void) | null = null
+  private resumed: (() => void) | null = null
+  /** The settings the window has by now, for a viewer opened later. */
+  private readonly settings: RemoteDesktopOpenParams
+  private sawPicture = false
+  private declined = false
+
+  constructor(private readonly options: ViewerSessionOptions) {
+    const { params } = options
+    this.settings = { ...params }
+    this.mode = params.mode ?? 'control'
+    this.race = new WayRace({
+      connect: (way, connect) => this.connect(way, connect),
+      signal: this.ending.signal,
+      fresh: params.bypassP2pBackoff === true,
+      last: wayOf(params.lastRoute),
+      avoidPunch: params.avoidP2p === true,
+    })
+    void this.race.relaysTurn.then(() => {
+      const node = this.race.attempts.get('node')
+      if (this.over || this.live || !(node?.trying || node?.path)) return
+      this.options.send({ type: 'phase', phase: 'connecting', routeKind: 'rd-relay' })
+    })
+    void this.begin()
+  }
+
+  private get over(): boolean {
+    return this.ending.signal.aborted
+  }
+
+  /** What the window says to the host. */
+  control(message: RemoteDesktopViewerToHostControl): void {
+    if (this.over) return
+    if (!this.shown) {
+      if (this.early.length < MAX_EARLY) this.early.push(message)
+      return
+    }
+    switch (message.type) {
+      case 'video.ack': {
+        if (message.seq <= this.seqFloor || this.seqBase === null) return
+        return this.shown.viewer.write({ ...message, seq: message.seq - this.seqBase })
+      }
+      case 'video.requestKeyframe':
+      case 'session.ping':
+        return this.shown.viewer.write(message)
+      case 'video.pause':
+        this.paused = message.paused
+        if (!message.paused) this.resumed?.()
+        return this.both(message)
+      case 'session.setQuality':
+        this.settings.quality = message.quality
+        return this.both(message)
+      case 'session.selectDisplay':
+        this.settings.displayIndex = message.displayIndex
+        return this.both(message)
+      case 'session.setLocalCursor':
+        this.settings.localCursor = message.localCursor
+        return this.both(message)
+      case 'input':
+        this.track(message.event)
+        break
+      case 'input.releaseAll':
+        this.pressed.clear()
+        this.freed?.()
+        break
+    }
+    if (this.waiting) this.waiting.push(message)
+    else this.hands?.viewer.write(message)
+  }
+
+  close(): void {
+    this.end()
+  }
+
+  private both(message: RemoteDesktopViewerToHostControl): void {
+    this.shown?.viewer.write(message)
+    if (this.next !== this.shown) this.next?.viewer.write(message)
+  }
+
+  private track(
+    event: Extract<RemoteDesktopViewerToHostControl, { type: 'input' }>['event'],
+  ): void {
+    if (event.kind !== 'key' && event.kind !== 'mouseButton') return
+    const name = event.kind === 'key' ? event.code : event.button
+    if (event.action === 'down') this.pressed.add(name)
+    else if (event.action === 'up') this.pressed.delete(name)
+    if (this.pressed.size === 0) this.freed?.()
+  }
+
+  private connect(way: ViewerWay, options: Parameters<ConnectWay>[1]): ReturnType<ConnectWay> {
+    return this.options.connect(way, {
+      ...options,
+      allowed: (nodeName, signal) => this.allowed(nodeName, signal),
+    })
+  }
+
+  /** Whether a sponsor's node may be used. The question waits until the punch had its time. */
+  private async allowed(nodeName: string, signal: AbortSignal): Promise<boolean> {
+    const { consent, params } = this.options
+    if (await consent.given()) return true
+    if (params.nodeDeclined) return false
+    await this.race.relaysTurn
+    if (signal.aborted) return false
+    this.race.asking = true
+    this.race.wake()
+    const allowed = await consent.ask(nodeName, signal)
+    this.race.asking = false
+    if (!allowed) this.declined = true
+    return allowed
+  }
+
+  private async begin(): Promise<void> {
+    for (;;) {
+      const attempt = await this.race.next()
+      if (this.over) return
+      if (!attempt) return this.fail(this.reason())
+      const carrier = this.carrierOn(attempt)
+      this.opened = this.hands = carrier
+      this.show(carrier)
+      for (const message of this.early.splice(0)) this.control(message)
+      try {
+        const params = this.openParams(this.mode)
+        if (this.options.params.takeOver === true) params.takeOver = true
+        await carrier.viewer.openControl(params, this.ending.signal)
+        await carrier.viewer.openVideo(this.ending.signal)
+        if (carrier.viewer.closed) throw new PortRequestError(LINE_BROKE)
+      } catch (error) {
+        if (this.over) return
+        const lineBroke = carrier.viewer.closed || wordFor(error) === 'timeout'
+        carrier.viewer.close()
+        if (!lineBroke || wordFor(error) === 'forbidden') return this.fail(error)
+        attempt.fail(error)
+        this.shown = this.hands = null
+        continue
+      }
+      this.live = true
+      this.announce(carrier)
+      const punch = this.race.settleOn(attempt)
+      if (attempt.way === 'relay' || attempt.way === 'node') void this.improve(punch)
+      return
+    }
+  }
+
+  /** What a viewer opens with at the host, as the window has it by now. */
+  private openParams(mode: RemoteDesktopMode): RemoteDesktopOpenParams {
+    const { quality, codec, displayIndex, mapPrimaryModifier, localCursor } = this.settings
+    return {
+      mode,
+      ...(quality ? { quality } : {}),
+      ...(codec ? { codec } : {}),
+      ...(typeof displayIndex === 'number' ? { displayIndex } : {}),
+      ...(typeof mapPrimaryModifier === 'boolean' ? { mapPrimaryModifier } : {}),
+      ...(typeof localCursor === 'boolean' ? { localCursor } : {}),
+    }
+  }
+
+  private carrierOn(attempt: Attempt): Carrier {
+    let pictured!: () => void
+    let controls!: () => void
+    const carrier: Carrier = {
+      attempt,
+      viewer: new HostViewer(attempt.viewerId, attempt.path!.lane, {
+        control: (message) => this.fromHost(carrier, message),
+        packet: (packet) => this.fromPicture(carrier, packet),
+        closed: () => this.dropped(carrier),
+        warn: (message) => this.options.warn(message),
+      }),
+      held: [],
+      packets: [],
+      picture: new Promise((resolve) => (pictured = resolve)),
+      pictured,
+      control: new Promise((resolve) => (controls = resolve)),
+      controls,
+    }
+    this.ids.push(attempt.viewerId)
+    return carrier
+  }
+
+  /** From here on the window's picture is this one's, its frames numbered on from the last. */
+  private show(carrier: Carrier): void {
+    this.shown = carrier
+    this.seqFloor = this.lastSeq
+    this.seqBase = null
+    for (const message of carrier.held.splice(0)) this.fromHost(carrier, message)
+    for (const packet of carrier.packets.splice(0)) this.fromPicture(carrier, packet)
+  }
+
+  private announce({ attempt, viewer }: Carrier): void {
+    this.liveAt = performance.now()
+    this.options.send({
+      type: 'phase',
+      phase: 'live',
+      routeKind: viewerRouteKind(viewer.lane.routeKind),
+      viewerId: viewer.id,
+      ...(attempt.path?.nodeName ? { nodeName: attempt.path.nodeName } : {}),
+      ...(this.declined ? { nodeDeclined: true } : {}),
+    })
+  }
+
+  private fromPicture(carrier: Carrier, packet: RemoteDesktopVideoPacket): void {
+    if (this.over) return
+    if (packet.kind === 'key' || packet.kind === 'jpeg') carrier.pictured()
+    if (carrier !== this.shown) {
+      if (carrier !== this.next) return
+      // Only what the window can begin with is worth keeping.
+      if (packet.kind === 'config') carrier.packets.length = 0
+      carrier.packets.push(packet)
+      return
+    }
+    if (this.seqBase === null) {
+      if (packet.kind === 'delta') return
+      this.seqBase = this.lastSeq + 1 - packet.seq
+    }
+    this.lastSeq = packet.seq + this.seqBase
+    this.options.send({ type: 'video', packet: { ...packet, seq: this.lastSeq } })
+    if (packet.kind === 'config' || this.sawPicture) return
+    this.sawPicture = true
+    this.options.log(`picture after ${this.passed()} ms over ${this.route()}; ${this.ways()}`)
+  }
+
+  private fromHost(carrier: Carrier, message: RemoteDesktopHostToViewerControl): void {
+    if (this.over) return
+    if (message.type === 'mode.changed') {
+      if (message.mode === 'control') carrier.controls()
+      if (carrier !== this.hands && carrier !== this.shown) return
+      const holder = message.activeController?.viewerId
+      // The control only moved from one of this window's viewers to the other.
+      if (message.mode === 'view' && holder && this.ids.includes(holder)) return
+      this.mode = message.mode
+      return this.toWindow({
+        ...message,
+        viewerId: this.ids[0]!,
+        activeController: this.named(message.activeController),
+      })
+    }
+    if (carrier !== this.shown) {
+      if (carrier === this.next) carrier.held.push(message)
+      return
+    }
+    switch (message.type) {
+      case 'session.ready':
+        return this.ready(carrier, message)
+      case 'session.closed':
+        this.toWindow({ ...message, viewerId: this.ids[0]! })
+        return this.end()
+      default:
+        this.toWindow(message)
+    }
+  }
+
+  private ready(
+    carrier: Carrier,
+    message: Extract<RemoteDesktopHostToViewerControl, { type: 'session.ready' }>,
+  ): void {
+    const { displays, activeDisplayIndex } = message
+    // The window had this once, from the viewer its session began with.
+    if (carrier !== this.opened) {
+      if (displays.length > 0) {
+        this.toWindow({ type: 'displays.changed', displays, activeDisplayIndex })
+      }
+      return
+    }
+    const { replaces } = this.options.params
+    const holder = message.activeController?.viewerId
+    let mode = message.mode ?? this.mode
+    // The host has not noticed yet that this window's last viewer lost its line.
+    if (this.mode === 'control' && mode === 'view' && holder && holder === replaces) {
+      carrier.viewer.write({ type: 'session.takeOver' })
+      mode = 'control'
+    }
+    this.mode = mode
+    this.toWindow({
+      ...message,
+      viewerId: this.ids[0]!,
+      mode,
+      activeController:
+        mode === 'control' && message.activeController
+          ? { ...message.activeController, viewerId: this.ids[0]! }
+          : this.named(message.activeController ?? null),
+    })
+  }
+
+  private named(
+    controller: RemoteDesktopControllerInfo | null,
+  ): RemoteDesktopControllerInfo | null {
+    if (!controller || !this.ids.includes(controller.viewerId)) return controller
+    return { ...controller, viewerId: this.ids[0]! }
+  }
+
+  private toWindow(message: RemoteDesktopHostToViewerControl): void {
+    this.options.send({ type: 'control', message })
+  }
+
+  /** Looks for a better way while a relay carries the picture, less and less often. */
+  private async improve(punch: Attempt | null): Promise<void> {
+    const { signal } = this.ending
+    let n = 0
+    let found = punch
+    if (this.options.params.avoidP2p) {
+      punch?.giveUp()
+      found = null
+      n = BETTER_AFTER_MS.length - 1
+    }
+    while (!this.over) {
+      const failure = found ? await this.moveTo(found) : 'not tried yet'
+      if (this.over || !failure) return
+      found?.giveUp()
+      const wait = BETTER_AFTER_MS[Math.min(n++, BETTER_AFTER_MS.length - 1)]!
+      this.options.log(
+        `still over ${this.route()} (better way: ${failure}); next try in ${wait / 1000} s`,
+      )
+      await sleep(wait, signal)
+      while (this.paused && !this.over) {
+        await new Promise<void>((resolve) => {
+          this.resumed = resolve
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+      }
+      if (!this.over) found = await this.better()
+    }
+  }
+
+  private async better(): Promise<Attempt> {
+    const { signal } = this.ending
+    const connect: ConnectWay = (way, options) => this.connect(way, options)
+    const direct = new Attempt('direct', connect, signal, true)
+    await Promise.race([direct.settled, sleep(TRIAL_DIRECT_MS, signal)])
+    if (direct.path) return direct
+    direct.giveUp()
+    return new Attempt('p2p', connect, signal, true)
+  }
+
+  /** Moves the picture and then the control to a better way, or says why it stays. */
+  private async moveTo(attempt: Attempt): Promise<string | null> {
+    const { signal } = this.ending
+    await attempt.settled
+    if (!attempt.path) return wordFor(attempt.error)
+    const { lane } = attempt.path
+    for (let i = 0; i < STEADY_ANSWERS; i++) {
+      if (i > 0) await sleep(STEADY_EVERY_MS, signal)
+      if (this.over || !(await lane.answers(STEADY_ANSWER_MS))) return 'no steady answer'
+    }
+    if (this.over) return 'over'
+    const from = this.shown!
+    const to = this.carrierOn(attempt)
+    const beganAt = performance.now()
+    this.next = to
+    this.moving = true
+    try {
+      await to.viewer.openControl(this.openParams('view'), signal)
+      await to.viewer.openVideo(signal)
+      await Promise.race([to.picture, sleep(TRIAL_PICTURE_MS, signal)])
+    } catch {
+      // Told below by the picture that did not come.
+    }
+    if (this.over) return 'over'
+    if (to.viewer.closed || !to.packets.some((packet) => packet.kind !== 'config')) {
+      return this.stay(from, to, 'no picture in time')
+    }
+    const before = this.route()
+    const picturedAt = performance.now()
+    this.show(to)
+    if (!(await this.handOver(from, to))) {
+      if (this.over) return 'over'
+      return this.stay(from, to, 'no control there')
+    }
+    if (this.over) return 'over'
+    this.moving = false
+    this.next = null
+    this.announce(to)
+    this.options.log(
+      `moved from ${before} to ${this.route()} (picture in ${Math.round(picturedAt - beganAt)} ms, ` +
+        `control in ${Math.round(performance.now() - picturedAt)} ms)`,
+    )
+    from.viewer.close()
+    from.attempt.giveUp()
+    if (to.viewer.closed) this.drop(to)
+    return null
+  }
+
+  /** Gives a move up. When the picture it was for went meanwhile, so does the session. */
+  private stay(from: Carrier, to: Carrier, why: string): string {
+    this.moving = false
+    this.next = null
+    const back = this.shown === to
+    to.viewer.close()
+    this.hands = from
+    if (from.viewer.closed) {
+      this.shown = from
+      this.drop(from)
+      return why
+    }
+    if (back) {
+      this.show(from)
+      // Frames nobody acknowledged hold the picture back; resuming clears them and starts anew.
+      from.viewer.write({ type: 'video.pause', paused: this.paused })
+      if (this.mode === 'control') from.viewer.write({ type: 'session.takeOver' })
+    }
+    return why
+  }
+
+  /** Moves the control after the picture, with no input lost, doubled or out of order. */
+  private async handOver(from: Carrier, to: Carrier): Promise<boolean> {
+    if (this.mode === 'control' && this.pressed.size > 0) {
+      await Promise.race([
+        new Promise<void>((resolve) => (this.freed = resolve)),
+        sleep(HANDS_FREE_MS, this.ending.signal),
+      ])
+      this.freed = null
+    }
+    this.waiting = []
+    let moved = true
+    await from.viewer.readUp(READ_UP_MS)
+    // Somebody else may have taken it in the meantime, and keeps it.
+    if (!this.over && this.mode === 'control') {
+      to.viewer.write({ type: 'session.takeOver' })
+      moved = await Promise.race([
+        to.control.then(() => true),
+        sleep(TAKE_OVER_MS, this.ending.signal).then(() => false),
+      ])
+    }
+    if (moved) this.hands = to
+    const waited = this.waiting
+    this.waiting = null
+    for (const message of waited) this.hands?.viewer.write(message)
+    return moved
+  }
+
+  private dropped(carrier: Carrier): void {
+    // While the picture moves, the move sees to it; before it is live, `begin` does.
+    if (this.over || !this.live || this.moving || carrier !== this.shown) return
+    this.drop(carrier)
+  }
+
+  private drop({ attempt }: Carrier): void {
+    const error = attempt.path?.problem?.() ?? null
+    const lasted = Math.round((performance.now() - this.liveAt) / 1000)
+    const route = this.route()
+    this.options.log(`${route} dropped after ${lasted} s${error ? ` (${wordOf(error)})` : ''}`)
+    this.options.send({
+      type: 'closed',
+      transportDropped: true,
+      routeKind: route,
+      ...(error ? { error } : {}),
+    })
+    this.end()
+  }
+
+  /** The reason to show when no way got through: the punch's, with what a node said beside it. */
+  private reason(): unknown {
+    const errors = (['direct', 'p2p', 'relay', 'node'] as const).map(
+      (way) => this.race.attempts.get(way)?.error,
+    )
+    const forbidden = errors.find(
+      (error) => error instanceof PortRequestError && error.code === 'forbidden',
+    )
+    if (forbidden) return forbidden
+    const [direct, punch, relay, node] = errors
+    const { p2pReason } = viewerErrorOf(punch)
+    if (node instanceof PortRequestError) {
+      const data = { ...(node.data as object), p2pReason: p2pReason ?? 'unsupported' }
+      return new PortRequestError({ code: node.code, message: node.message, data })
+    }
+    const punched = p2pReason && p2pReason !== 'unsupported' && p2pReason !== 'closed'
+    // Without a punch it is the relay that could have reached the host, unless it may not be used.
+    return punched || viewerErrorOf(relay).code === 'restricted' ? punch : (relay ?? direct)
+  }
+
+  private fail(error: unknown): void {
+    if (this.over) return
+    const told = viewerErrorOf(error)
+    this.options.log(`no picture after ${this.passed()} ms (${wordOf(told)}); ${this.ways()}`)
+    this.options.send({ type: 'error', error: told })
+    this.end()
+  }
+
+  private end(): void {
+    if (this.over) return
+    this.ending.abort(new Error('Viewer closed'))
+    for (const carrier of new Set([this.next, this.shown, this.hands])) carrier?.viewer.close()
+    this.options.ended()
+  }
+
+  private route(): RemoteDesktopRouteKind {
+    return viewerRouteKind(this.shown!.viewer.lane.routeKind)
+  }
+
+  private passed(): number {
+    return Math.round(performance.now() - this.beganAt)
+  }
+
+  /** How each way went by now, for the log. */
+  private ways(): string {
+    return [...this.race.attempts.values()]
+      .map(({ way, path, error, startedAt, settledAt }) => {
+        if (settledAt === null) return `${way} under way`
+        const took = `after ${Math.round(settledAt - startedAt)} ms`
+        return path ? `${way} through ${took}` : `${way} ${wordFor(error)} ${took}`
+      })
+      .join(', ')
+  }
+}
+
+function wordOf(error: RemoteDesktopViewerError): string {
+  return error.relayReason ?? error.p2pReason ?? error.code
+}

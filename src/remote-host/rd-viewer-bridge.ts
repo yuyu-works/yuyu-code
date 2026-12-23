@@ -1,42 +1,23 @@
-// Bridges a Desktop renderer Remote Desktop viewer MessagePort directly to a remote host's
-// binary Data Lane (`rd/control` + `rd/video`) with zero base64, zero main-process hop, and
-// a separate, opt-in connection for authorized sponsor relays.
+// Runs a Desktop window's Remote Desktop viewer over its MessagePort: the session with the host is
+// `ViewerSession`'s, and what is left here is the port, the question about sponsors' relays and
+// hosts too old for data lanes. The picture goes straight to the window, without the main process.
 
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { writeFileAtomic } from '../agent-host/storage'
-import { randomUUID } from 'node:crypto'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
-import { PortRequestError } from '@shared/port-rpc'
-import {
-  encodeRemoteDesktopControlMessage,
-  isRemoteDesktopErrorReason,
-  REMOTE_DESKTOP_CONTROL_CHANNEL,
-  REMOTE_DESKTOP_VIDEO_CHANNEL,
-  RemoteDesktopControlDecoder,
-  RemoteDesktopVideoStreamDecoder,
-  type RemoteDesktopBinaryViewerOpenParams,
-  type RemoteDesktopHostToViewerControl,
-  type RemoteDesktopRouteKind,
-  type RemoteDesktopViewerError,
-  type RemoteDesktopViewerInbound,
-  type RemoteDesktopViewerOutbound,
+import type {
+  RemoteDesktopBinaryViewerOpenParams,
+  RemoteDesktopRouteKind,
+  RemoteDesktopViewerInbound,
+  RemoteDesktopViewerOutbound,
 } from '@shared/remote-desktop'
-import type { MuxStream } from '@shared/remote/stream-mux'
-import type { LogFn } from '../agent-host/storage'
+import { writeFileAtomic, type LogFn } from '../agent-host/storage'
 import type { HostClient, HostRouteInfo } from './client'
 import type { DataLaneRouteKind } from './data-lane'
-
-function toViewerRouteKind(route: DataLaneRouteKind): RemoteDesktopRouteKind {
-  if (route === 'official-relay' || route === 'community-relay' || route === 'main-relay') {
-    return 'relay'
-  }
-  return route
-}
+import { ViewerSession, viewerRouteKind, type ViewerConsent } from './rd-viewer-session'
 
 function fallbackRouteKindOf(route?: DataLaneRouteKind | null): RemoteDesktopRouteKind {
-  return route ? toViewerRouteKind(route) : 'direct'
+  return route ? viewerRouteKind(route) : 'direct'
 }
 
 function canFallbackToControlRpc(info: HostRouteInfo): boolean {
@@ -44,44 +25,7 @@ function canFallbackToControlRpc(info: HostRouteInfo): boolean {
   return info.online && !info.supportsDataLane && !blockedRdRelay
 }
 
-function viewerErrorOf(error: unknown): RemoteDesktopViewerError {
-  if (error instanceof PortRequestError) {
-    const data =
-      error.data && typeof error.data === 'object' && !Array.isArray(error.data)
-        ? (error.data as Record<string, unknown>)
-        : null
-    return {
-      ...(data?.directReason === 'unavailable' || data?.directReason === 'failed'
-        ? { directReason: data.directReason }
-        : {}),
-      ...(typeof data?.nodeName === 'string' ? { nodeName: data.nodeName } : {}),
-      ...(typeof data?.maxStreams === 'number' ? { maxStreams: data.maxStreams } : {}),
-      ...(typeof data?.relayReason === 'string'
-        ? { relayReason: data.relayReason as NonNullable<RemoteDesktopViewerError['relayReason']> }
-        : {}),
-      code: error.code,
-      message: error.message,
-      ...(typeof data?.reason === 'string' ? { reason: data.reason, params: data.params } : {}),
-      ...(isRemoteDesktopErrorReason(data?.errorReason) ? { errorReason: data.errorReason } : {}),
-      ...(data?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
-      ...(typeof data?.p2pReason === 'string' ? { p2pReason: data.p2pReason } : {}),
-      ...(typeof data?.retryAfterMs === 'number' && data.retryAfterMs > 0
-        ? { retryAfterMs: data.retryAfterMs }
-        : {}),
-    }
-  }
-  const message = error instanceof Error && error.message ? error.message : ''
-  return {
-    code: 'unavailable',
-    message,
-    ...(message === '' ? { errorReason: 'failed' } : {}),
-  }
-}
-
-/**
- * Runs one Desktop binary Remote Desktop viewer session over `port`, connecting to `hostId` via
- * `rd/control` + `rd/video` binary Data Lane streams.
- */
+/** Runs one Desktop binary Remote Desktop viewer over `port`, with `hostId` on the other end. */
 export function attachRemoteDesktopViewerPort(
   client: HostClient | null,
   hostId: string,
@@ -90,33 +34,16 @@ export function attachRemoteDesktopViewerPort(
   log: LogFn,
   userDataPath?: string,
 ): void {
-  let answerConsent: ((allow: boolean) => void) | undefined
-  let nodeName: string | undefined
-  const consent = async (name: string, signal: AbortSignal): Promise<boolean> => {
-    sendToRenderer({ type: 'phase', phase: 'connecting', routeKind: 'rd-relay' })
-    const file = userDataPath && path.join(userDataPath, 'remote', 'rd-relay-notice')
-    if (file && (await readFile(file, 'utf8').catch(() => '')) === 'v1') return true
-    if (closed || signal.aborted) return false
-    const allow = await new Promise<boolean>((resolve) => {
-      const cancel = (): void => answerConsent?.(false)
-      answerConsent = (value) => {
-        signal.removeEventListener('abort', cancel)
-        answerConsent = undefined
-        resolve(value)
-      }
-      signal.addEventListener('abort', cancel, { once: true })
-      sendToRenderer({ type: 'rd-consent', nodeName: name })
-    })
-    if (allow && file && !signal.aborted) await writeFileAtomic(file, 'v1').catch(() => {})
-    return allow && !signal.aborted
-  }
-  const aborting = new AbortController()
   let closed = false
-  let controlStream: MuxStream | null = null
-  let videoStream: MuxStream | null = null
-  let activeRoute: RemoteDesktopRouteKind | undefined
-  let receivedServerClose = false
-  const pendingOutbound: RemoteDesktopViewerOutbound[] = []
+  let session: ViewerSession | null = null
+  let answerConsent: ((allow: boolean) => void) | undefined
+
+  const cleanup = (): void => {
+    if (closed) return
+    closed = true
+    session?.close()
+    port.close()
+  }
 
   const sendToRenderer = (msg: RemoteDesktopViewerInbound): void => {
     if (closed) return
@@ -127,55 +54,37 @@ export function attachRemoteDesktopViewerPort(
     }
   }
 
-  const cleanup = (): void => {
-    if (closed) return
-    closed = true
-    aborting.abort(new Error('Viewer closed'))
-    pendingOutbound.length = 0
-    const ctrl = controlStream
-    const vid = videoStream
-    controlStream = null
-    videoStream = null
-    if (vid && !vid.closed) void vid.cancel().catch(() => {})
-    if (ctrl && !ctrl.closed) void ctrl.cancel().catch(() => {})
-    port.close()
-  }
-
-  const writeControl = (msg: RemoteDesktopViewerOutbound): void => {
-    if (closed) return
-    if (msg.type === 'rd-consent') {
-      answerConsent?.(msg.allow === true)
-      return
-    }
-    if (msg.type === 'close') {
-      cleanup()
-      return
-    }
-    if (!controlStream || controlStream.closed) {
-      if (pendingOutbound.length < 128) pendingOutbound.push(msg)
-      return
-    }
-    try {
-      const encoded = encodeRemoteDesktopControlMessage(msg.message)
-      void controlStream.write(encoded).catch(() => {})
-    } catch {
-      // Ignore malformed outbound control frames.
-    }
+  const noticeFile = userDataPath && path.join(userDataPath, 'remote', 'rd-relay-notice')
+  const consent: ViewerConsent = {
+    given: async () =>
+      !!noticeFile && (await readFile(noticeFile, 'utf8').catch(() => '')) === 'v1',
+    ask: async (nodeName, signal) => {
+      const allow = await new Promise<boolean>((resolve) => {
+        const cancel = (): void => answerConsent?.(false)
+        answerConsent = (value) => {
+          signal.removeEventListener('abort', cancel)
+          answerConsent = undefined
+          resolve(value)
+        }
+        signal.addEventListener('abort', cancel, { once: true })
+        sendToRenderer({ type: 'rd-consent', nodeName })
+      })
+      if (allow && noticeFile && !signal.aborted) {
+        await writeFileAtomic(noticeFile, 'v1').catch(() => {})
+      }
+      return allow && !signal.aborted
+    },
   }
 
   port.onMessage((raw) => {
     if (closed || !raw || typeof raw !== 'object') return
     const msg = raw as RemoteDesktopViewerOutbound
-    if (msg.type === 'close') {
-      cleanup()
-      return
-    }
-    if (msg.type === 'rd-consent') return writeControl(msg)
-    if (msg.type === 'control' && msg.message && typeof msg.message === 'object') {
-      writeControl(msg)
+    if (msg.type === 'close') cleanup()
+    else if (msg.type === 'rd-consent') answerConsent?.(msg.allow === true)
+    else if (msg.type === 'control' && msg.message && typeof msg.message === 'object') {
+      session?.control(msg.message)
     }
   })
-
   port.onClose(() => cleanup())
 
   if (!client) {
@@ -187,188 +96,34 @@ export function attachRemoteDesktopViewerPort(
     return
   }
 
-  void (async () => {
-    const info = client.hostRouteInfo(hostId)
-    const blockedRdRelay = info.onBlockedRdRelay ?? info.onOfficialRelay
-    // Legacy host without Data Lane support: ONLY allow RPC fallback on RD-permitted paths!
-    if (canFallbackToControlRpc(info)) {
-      sendToRenderer({ type: 'fallback-rpc', routeKind: fallbackRouteKindOf(info.routeKind) })
-      cleanup()
-      return
-    }
+  /** A host without data lanes shows its picture over RPC, on the routes that may carry one. */
+  const fallBack = (info: HostRouteInfo): boolean => {
+    if (!canFallbackToControlRpc(info)) return false
+    sendToRenderer({ type: 'fallback-rpc', routeKind: fallbackRouteKindOf(info.routeKind) })
+    cleanup()
+    return true
+  }
+  const info = client.hostRouteInfo(hostId)
+  if (fallBack(info)) return
 
-    sendToRenderer({
-      type: 'phase',
-      phase: blockedRdRelay ? 'p2p' : 'connecting',
-    })
-
-    const viewerId = `rd_${randomUUID().replaceAll('-', '').slice(0, 16)}`
-    const controlMeta = {
-      viewerId,
-      mode: params?.mode ?? 'control',
-      ...(params?.takeOver === true ? { takeOver: true } : {}),
-      ...(params?.quality ? { quality: params.quality } : {}),
-      ...(params?.codec ? { codec: params.codec } : {}),
-      ...(typeof params?.displayIndex === 'number' ? { displayIndex: params.displayIndex } : {}),
-      ...(typeof params?.mapPrimaryModifier === 'boolean'
-        ? { mapPrimaryModifier: params.mapPrimaryModifier }
-        : {}),
-      ...(typeof params?.localCursor === 'boolean' ? { localCursor: params.localCursor } : {}),
-    }
-
-    let openedControl: Awaited<ReturnType<HostClient['openDataStreamWithLane']>>
-    try {
-      openedControl = await client.openDataStreamWithLane(
-        hostId,
-        {
-          kind: 'plugin',
-          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
-          channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
-        },
-        controlMeta,
-        {
-          relayPolicy: 'no-community',
-          signal: aborting.signal,
-          initWindow: 262_144,
-          ...(params?.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
-        },
-      )
-    } catch (error) {
-      if (closed || aborting.signal.aborted) return
-      // Fallback to RPC ONLY if the host is still online without Data Lane support on an
-      // RD-permitted route.
-      const latestInfo = client.hostRouteInfo(hostId)
-      if (
-        error instanceof PortRequestError &&
-        error.code === 'unavailable' &&
-        canFallbackToControlRpc(latestInfo)
-      ) {
-        sendToRenderer({
-          type: 'fallback-rpc',
-          routeKind: fallbackRouteKindOf(latestInfo.routeKind),
-        })
-        cleanup()
-        return
-      }
-      try {
-        const opened = await client.openRdRelay(
-          hostId,
-          controlMeta,
-          error,
-          aborting.signal,
-          consent,
-          (detail) => {
-            sendToRenderer({ type: 'error', error: detail })
-            cleanup()
-          },
-        )
-        openedControl = opened
-        nodeName = opened.nodeName
-      } catch (failure) {
-        sendToRenderer({ type: 'error', error: viewerErrorOf(failure) })
-        cleanup()
-        return
-      }
-    }
-
-    if (closed) {
-      void openedControl.stream.cancel().catch(() => {})
-      return
-    }
-
-    controlStream = openedControl.stream
-    activeRoute = toViewerRouteKind(openedControl.lane.routeKind)
-
-    const controlDecoder = new RemoteDesktopControlDecoder()
-    controlStream.onData((chunk) => {
-      controlStream?.consume(chunk.byteLength)
-      const decoded = controlDecoder.push(chunk)
-      if (!decoded.ok) {
-        log('warn', `Invalid rd/control packet from host ${hostId}: ${decoded.message}`)
-        return
-      }
-      for (const raw of decoded.messages) {
-        if (!raw || typeof raw !== 'object') continue
-        const msg = raw as RemoteDesktopHostToViewerControl
-        if (msg.type === 'session.closed') {
-          receivedServerClose = true
-        }
-        sendToRenderer({ type: 'control', message: msg })
-      }
-    })
-
-    controlStream.onClose(() => {
-      if (closed) return
-      if (!receivedServerClose) {
-        sendToRenderer({
-          type: 'closed',
-          transportDropped: true,
-          ...(activeRoute ? { routeKind: activeRoute } : {}),
-        })
-      }
-      cleanup()
-    })
-
-    for (const queued of pendingOutbound.splice(0)) {
-      writeControl(queued)
-    }
-
-    // Open binary `rd/video` on the exact same Data Lane (`lane.openStream`).
-    try {
-      videoStream = await openedControl.lane.openStream(
-        {
-          kind: 'plugin',
-          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
-          channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
-        },
-        { viewerId },
-        {
-          signal: aborting.signal,
-          initWindow: 1_048_576,
-        },
-      )
-    } catch (error) {
-      if (closed || aborting.signal.aborted) return
-      sendToRenderer({ type: 'error', error: viewerErrorOf(error) })
-      cleanup()
-      return
-    }
-
-    if (closed) {
-      void videoStream.cancel().catch(() => {})
-      return
-    }
-
-    const videoDecoder = new RemoteDesktopVideoStreamDecoder()
-    videoStream.onData((chunk) => {
-      videoStream?.consume(chunk.byteLength)
-      const decoded = videoDecoder.push(chunk)
-      if (!decoded.ok) {
-        log('warn', `Invalid rd/video packet from host ${hostId}: ${decoded.message}`)
-        return
-      }
-      for (const packet of decoded.packets) {
-        sendToRenderer({ type: 'video', packet })
-      }
-    })
-
-    videoStream.onClose(() => {
-      if (closed) return
-      if (!receivedServerClose) {
-        sendToRenderer({
-          type: 'closed',
-          transportDropped: true,
-          ...(activeRoute ? { routeKind: activeRoute } : {}),
-        })
-      }
-      cleanup()
-    })
-
-    sendToRenderer({
-      type: 'phase',
-      phase: 'live',
-      routeKind: activeRoute,
-      ...(nodeName ? { nodeName } : {}),
-    })
-  })()
+  sendToRenderer({
+    type: 'phase',
+    phase: (info.onBlockedRdRelay ?? info.onOfficialRelay) ? 'p2p' : 'connecting',
+  })
+  session = new ViewerSession({
+    params: params ?? {},
+    consent,
+    connect: async (way, { viewerId, signal, fresh, allowed }) =>
+      way === 'node'
+        ? client.openRdRelay(hostId, viewerId, signal, allowed)
+        : { lane: await client.connectDataLane(hostId, way, signal, fresh) },
+    send: (message) => {
+      const unavailable = message.type === 'error' && message.error.code === 'unavailable'
+      if (unavailable && fallBack(client.hostRouteInfo(hostId))) return
+      sendToRenderer(message)
+    },
+    ended: cleanup,
+    log: (line) => log('info', `Remote Desktop to host ${hostId}: ${line}`),
+    warn: (message) => log('warn', `${message} (host ${hostId})`),
+  })
 }

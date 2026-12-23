@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { generateKeyPair } from '@shared/remote/noise'
 import { relayHostId } from '@shared/remote/relay'
+import type { Transport } from '@shared/remote/transport'
 import { ActivityLog } from '../activity'
 import { HostClient, type HostClientOptions } from '../client'
 import type { OpenRemoteDesktopLanePort } from '../device-remote-desktop'
@@ -68,7 +69,7 @@ export async function setupRdRelayServer(options: Partial<RemoteServerOptions> =
   return { server, hostKey, deviceKey, device, account, dir, opens, close }
 }
 
-/** Only the first dial reaches the paired control socket. Subsequent direct dials fail. */
+/** Only the dials of the session itself reach the host, the first one and those after `move`. */
 export async function setupRdRelayClient(
   env: Awaited<ReturnType<typeof setupRdRelayServer>>,
   overrides: Partial<HostClientOptions>,
@@ -84,7 +85,8 @@ export async function setupRdRelayClient(
     ...env.server.relay(),
   })
   if (!host) throw new Error('Could not create paired test host')
-  let connected = false
+  let reaches = true
+  let line: Transport | null = null
   const client = new HostClient({
     key: env.deviceKey,
     hosts,
@@ -96,14 +98,20 @@ export async function setupRdRelayClient(
     pairing: () => {},
     log,
     connect: async () => {
-      if (connected) throw new Error('Direct path unavailable')
-      connected = true
+      if (!reaches) throw new Error('Direct path unavailable')
+      reaches = false
       const [local, remote] = memoryTransports()
       env.server.accept(remote)
+      line = local
       return local
     },
     ...overrides,
   })
   client.start()
-  return { client, hostId: host.id }
+  /** Breaks the session's connection, which it makes again. */
+  const move = (): void => {
+    reaches = true
+    line?.close()
+  }
+  return { client, hostId: host.id, move }
 }

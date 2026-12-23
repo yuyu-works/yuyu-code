@@ -12,11 +12,13 @@ import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import type { BrowserForward } from '@shared/browser'
 import type { DaemonGrantAnswer, DaemonTarget } from '@shared/host-control'
 import { portError } from '@shared/hosts-text'
-import { RD_RELAY_FEATURE, type RdRelayGrant } from '@shared/remote/rd-relay'
 import {
-  REMOTE_DESKTOP_CONTROL_CHANNEL,
-  type RemoteDesktopViewerError,
-} from '@shared/remote-desktop'
+  RD_RELAY_FEATURE,
+  type RdRelayBinding,
+  type RdRelayGrant,
+  type RdRelayReason,
+} from '@shared/remote/rd-relay'
+import { type RemoteDesktopViewerError } from '@shared/remote-desktop'
 import { RdRelayControl } from './rd-relay-control'
 import { RdRelayFailure, type RdRelay } from './rd-relay'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
@@ -191,6 +193,7 @@ import {
   resolveDataLaneRelayPolicy,
   stricterRelayPolicy,
   ClientDataLane,
+  type DataLaneLeg,
   type DataLaneRelayPolicy,
   type DataLaneRouteKind,
   type DialDataLaneOptions,
@@ -301,6 +304,16 @@ const PAIRING_ROLLBACK_TIMEOUT_MS = 5_000
 
 /** Host protocol messages kept for main's port while it is on its way; more are dropped. */
 const MAX_QUEUED = 1000
+/** How many messages wait for the session's next connection: a punch says a few dozen at most. */
+const MAX_UNSENT = 64
+/** How long a way to the host waits for the session it has to be asked over. */
+const SESSION_WAIT_MS = 10_000
+/** How long the host has to come to a relay, and the connection there to open. */
+const RD_RELAY_JOIN_MS = 30_000
+/** By then a relay has found out that a connection's line broke, and freed its place. */
+const RELAY_NOTICES_MS = 60_000
+/** How long to wait before asking a relay again that still counts such a connection. */
+const RELAY_PLACE_WAITS_MS = [1_000, 2_000, 5_000]
 
 /** How long a try through SSH has, which may log in through jump hosts first. */
 const SSH_TIMEOUT_MS = 45_000
@@ -984,8 +997,16 @@ class HostLink {
   /** Somebody picked a relay here, and no comparison has looked at it yet. */
   private asked = false
   private pickTimer: ReturnType<typeof setTimeout> | null = null
-  /** The remote desktops open on relays of their own, which end with the session's connection. */
+  /** The remote desktops open on relays of their own, which a move ends on hosts up to 0.2.9. */
   private desktops = 0
+  /** When the last of them ended, or null: the relay may not have noticed yet. */
+  private desktopEndedAt: number | null = null
+  /** Aborted once the host's session is gone, and with it what runs beside its connections. */
+  private hostSession = new AbortController()
+  /** What waits for the session's next connection. */
+  private readonly unsent: unknown[] = []
+  /** Told of the next welcome. */
+  private readonly awaiting = new Set<() => void>()
   /** A comparison waits until nothing in use would end with a move, and when to look again. */
   private putOff = false
   private useTimer: ReturnType<typeof setTimeout> | null = null
@@ -1620,7 +1641,7 @@ class HostLink {
     if (!this.closed) this.compares.soon(delay)
   }
 
-  /** A remote desktop runs on a relay of its own until `ended`, bound to this session. */
+  /** A remote desktop runs on a relay of its own until `ended`. */
   useDesktop(ended: AbortSignal): void {
     if (ended.aborted) return
     this.desktops++
@@ -2465,6 +2486,8 @@ class HostLink {
     this.set(this.online(session.via, welcome.terminal, welcome.features))
     // The host read main's requests up to the one it names; the rest go again.
     this.requests.attach(session.wire(), resumed ? welcome.resumed!.request : 0)
+    for (const message of this.unsent.splice(0)) session.send(message)
+    for (const done of [...this.awaiting]) done()
     if (!resumed) void this.openPort(session, ++this.sessions)
     this.sendPreference()
     this.resumable = welcome.protocol >= RESUME_VERSION
@@ -2859,8 +2882,49 @@ class HostLink {
     this.schedule(this.client.retryDelay(1))
   }
 
-  rdSession(): HostSession | null {
-    return this.session?.open && !this.session.rd.signal.aborted ? this.session : null
+  /**
+   * The host's session on a connection that is up, waiting a while for the next one: a way to the
+   * host that needs it asked over is often wanted just as the network changed under both.
+   */
+  async connected(signal: AbortSignal): Promise<HostSession | null> {
+    const current = (): HostSession | null =>
+      this.session?.open && !this.session.rd.signal.aborted ? this.session : null
+    if (current() || this.closed || signal.aborted) return current()
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        this.awaiting.delete(done)
+        signal.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, SESSION_WAIT_MS)
+      this.awaiting.add(done)
+      signal.addEventListener('abort', done, { once: true })
+    })
+    return signal.aborted ? null : current()
+  }
+
+  /** Lasts as long as the host's session, however many connections that takes. */
+  get sessionSignal(): AbortSignal {
+    return this.hostSession.signal
+  }
+
+  /** Says it on the session's connection, or its next one while the host keeps the session. */
+  tell(message: unknown): void {
+    if (this.session?.open) return this.session.send(message)
+    if (this.resumeToken !== null && this.unsent.length < MAX_UNSENT) this.unsent.push(message)
+  }
+
+  /** A remote desktop on a relay of its own ended here. */
+  desktopLeft(): void {
+    this.desktopEndedAt = performance.now()
+  }
+
+  /** Whether the relay may not have noticed yet, as after the line broke. */
+  get desktopEndedLately(): boolean {
+    return (
+      this.desktopEndedAt !== null && performance.now() - this.desktopEndedAt < RELAY_NOTICES_MS
+    )
   }
 
   /** Returns live capability & route metadata for this host's Control Lane session. */
@@ -2903,7 +2967,7 @@ class HostLink {
    */
   async openP2pDataTransport(
     signal: AbortSignal,
-    options?: { bypassBackoff?: boolean },
+    options?: { bypassBackoff?: boolean; newPeer?: boolean },
   ): Promise<{ transport: Transport; retryAfterMs?: number }> {
     const session = this.session
     if (this.closed || !session?.open || !session.welcome) {
@@ -2924,7 +2988,7 @@ class HostLink {
     }
 
     // Single RTCPeerConnection dual-channel fast path: reuse open PC with 0 extra ICE!
-    if (this.activePeer?.isReusable) {
+    if (this.activePeer?.isReusable && !options?.newPeer) {
       try {
         const transport = await this.activePeer.openChannel(P2P_DATA_LABEL)
         if (signal.aborted) {
@@ -2953,11 +3017,7 @@ class HostLink {
       system,
       label: P2P_DATA_LABEL,
       log: (line) => this.client.options.log('info', `Host ${this.id}: P2P ${line}`),
-      send: (message) => {
-        if (this.session === session && session.open) {
-          session.send(message)
-        }
-      },
+      send: (message) => this.tell(message),
     })
     this.p2pOffers.set(offer.id, offer)
     const onAbort = (): void => {
@@ -3004,6 +3064,9 @@ class HostLink {
     this.clearFailbackTimer()
     this.closeAsides()
     this.closeP2pOffers()
+    this.hostSession.abort()
+    this.hostSession = new AbortController()
+    this.unsent.length = 0
     this.sessions++
     if (this.keptTimer) clearTimeout(this.keptTimer)
     this.keptTimer = null
@@ -7224,58 +7287,49 @@ export class HostClient {
   }
 
   /**
-   * The ordinary pool has already tried direct, P2P and the user's own relays.
-   * A paired viewer alone can prepare a single-purpose socket outside that pool.
+   * A connection to a host through a relay marked for Remote Desktop, outside the pool and for one
+   * viewer alone. Nothing reaches the relay before `allowed`. It ends with `signal`, and with the
+   * host's session rather than the connection of it that it was asked for on.
    */
   async openRdRelay(
     hostId: string,
-    meta: Record<string, unknown> & { viewerId: string },
-    fallback: unknown,
+    viewerId: string,
     signal: AbortSignal,
-    consent: (name: string, signal: AbortSignal) => Promise<boolean>,
-    lost: (error: RemoteDesktopViewerError) => void,
-  ): Promise<OpenedDataStream & { nodeName: string }> {
+    allowed: (nodeName: string, signal: AbortSignal) => Promise<boolean>,
+  ): Promise<RdRelayPath> {
     const relay = this.options.rdRelay
     const host = this.options.hosts.get(hostId)
     const link = this.links.get(hostId)
-    const session = link?.rdSession()
+    const hostKey = host && publicKeyBytes(host.publicKey)
+    const groups = this.ownRelays.get(hostId)?.groups ?? host?.relay?.groups
     if (
-      !(fallback instanceof PortRequestError) ||
-      !(
-        (fallback.code === 'restricted' &&
-          (fallback.data as { officialRelayRestricted?: unknown } | null)
-            ?.officialRelayRestricted === true) ||
-        fallback.code === 'host_offline'
-      ) ||
       !relay ||
       this.stopped ||
+      !link ||
       !host?.relay ||
+      !hostKey ||
       host.ssh ||
       host.removed ||
       foldedHost(host, this.account()) ||
       !this.account() ||
-      !session ||
-      !session.welcome ||
       this.isOwnRelay(host.relay) ||
-      signal.aborted
+      (groups && !groups.includes('community'))
     )
-      throw fallback
-    const groups = this.ownRelays.get(hostId)?.groups ?? host.relay.groups
-    if (groups && !groups.includes('community')) throw fallback
-    const hostKey = publicKeyBytes(host.publicKey)
-    if (!hostKey) throw fallback
-    const grant = await relay.catalog.rdGrant().catch(() => null)
-    if (!grant || signal.aborted || link?.rdSession() !== session) throw fallback
+      throw new RdRelayFailure('unavailable')
+    const [session, grant] = await Promise.all([
+      link.connected(signal),
+      relay.catalog.rdGrant().catch(() => null),
+    ])
+    if (!session?.welcome || !grant || signal.aborted) throw new RdRelayFailure('unavailable')
     const nodeName = this.options.rdNodeName?.(grant) ?? grant.name
-    const prior = fallback.data as { p2pReason?: string } | undefined
+    const { message } = portError('restricted', 'remoteDesktop.officialRelayRestricted')
     const diagnostic = (
       relayReason: NonNullable<RemoteDesktopViewerError['relayReason']>,
     ): RemoteDesktopViewerError => ({
       code: 'restricted',
-      message: fallback.message,
+      message,
       officialRelayRestricted: true,
       directReason: host.addresses.length ? 'failed' : 'unavailable',
-      p2pReason: prior?.p2pReason ?? 'unsupported',
       relayReason,
       nodeName,
       maxStreams: grant.maxStreams,
@@ -7289,79 +7343,120 @@ export class HostClient {
       })
     if (!session.welcome.features.includes(RD_RELAY_FEATURE)) throw failure('unsupported')
     const lifetime = new AbortController()
-    const active = AbortSignal.any([signal, lifetime.signal, session.rd.signal])
-    const binding = { viewerId: meta.viewerId, regionId: grant.id, generation: grant.generation }
-    link?.useDesktop(active)
-    let streamOpened = false
-    let dropped: 'busy' | 'account-limit' | 'failed' | 'forbidden' | undefined
+    const active = AbortSignal.any([signal, lifetime.signal, link.sessionSignal])
     relay.watch(grant, () => lifetime.abort(), active)
     try {
-      if (active.aborted || !(await consent(nodeName, active)) || active.aborted) throw fallback
-      await session.rd.prepare(binding, active, (msg) => session.send(msg))
-      if (link?.rdSession() !== session) throw fallback
-      const transport = await relay.connect(host.relay.id, grant, active, (reason) => {
-        if (reason === 'busy' || reason === 'account-limit' || reason === 'forbidden') {
-          dropped = reason
-          if (streamOpened) lost(diagnostic(reason))
-        }
-        lifetime.abort()
-      })
-      const timeout = setTimeout(() => lifetime.abort(), WELCOME_TIMEOUT_MS)
-      let lane: ClientDataLane
-      try {
-        active.throwIfAborted()
-        const { opened } = await startDeviceChannel({
-          transport,
-          hostKey,
-          key: this.options.key,
-          hello: { ...this.hello(), role: 'data', rd: binding } satisfies Hello,
-        })
-        const channel = await opened
-        const welcome = await waitDataLaneWelcome(channel, WELCOME_TIMEOUT_MS, active)
-        if (
-          !welcome.features.includes(DATA_LANE_FEATURE) ||
-          !welcome.features.includes(RD_RELAY_FEATURE)
-        ) {
-          throw new RdRelayFailure('failed')
-        }
-        active.throwIfAborted()
-        lane = new ClientDataLane({
-          channel,
-          welcome,
-          hostId,
-          via: { relay: grant.url, own: false },
-          routeKind: 'rd-relay',
-          viaCommunityRelay: true,
-          rateLimited: false,
-          rateLimiter: null,
-          log: this.options.log,
-          onEnded: () => lifetime.abort(),
-        })
-        active.addEventListener('abort', () => lane.close(), { once: true })
-      } finally {
-        clearTimeout(timeout)
+      if (active.aborted || !(await allowed(nodeName, active)) || active.aborted) {
+        throw new RdRelayFailure('unavailable')
       }
-      const stream = await lane.openStream(
-        {
-          kind: 'plugin',
-          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
-          channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
-        },
-        meta,
-        { signal: active, initWindow: 262_144 },
-      )
-      streamOpened = true
-      return { lane, stream, nodeName }
+      const binding = { viewerId, regionId: grant.id, generation: grant.generation }
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const joined = await this.joinRdRelay(link, { hostKey, relay, grant, binding, active })
+          // Without one the session moved to another connection, and is asked again there.
+          if (!joined && attempt < 2) continue
+          if (!joined) throw new RdRelayFailure('failed')
+          return {
+            lane: joined.lane,
+            nodeName,
+            problem: () => {
+              const { why } = joined.left
+              return why === 'busy' || why === 'account-limit' || why === 'forbidden'
+                ? diagnostic(why)
+                : null
+            },
+          }
+        } catch (error) {
+          // The relay still counts this link's last picture, whose line broke without a goodbye.
+          const full = error instanceof RdRelayFailure && error.reason === 'account-limit'
+          if (active.aborted || !full || !link.desktopEndedLately) throw error
+          await pause(RELAY_PLACE_WAITS_MS[attempt] ?? RELAY_PLACE_WAITS_MS.at(-1)!, active)
+        }
+      }
     } catch (error) {
       lifetime.abort()
-      if (error === fallback || signal.aborted) throw fallback
-      if (dropped) throw failure(dropped)
       if (error instanceof PortRequestError && error.code === 'forbidden') throw error
       const reason = error instanceof RdRelayFailure ? error.reason : 'failed'
-      if (reason === 'unavailable') throw fallback
+      if (signal.aborted || reason === 'unavailable') throw new RdRelayFailure('unavailable')
       if (reason === 'signed-out') throw failure('host-signed-out')
       if (reason === 'policy') throw failure('host-disabled')
       throw failure(reason)
+    }
+  }
+
+  /** Has the host wait at the relay, meets it there and opens the encrypted connection. */
+  private async joinRdRelay(
+    link: HostLink,
+    options: {
+      hostKey: Uint8Array
+      relay: RdRelay
+      grant: RdRelayGrant
+      binding: RdRelayBinding
+      active: AbortSignal
+    },
+  ): Promise<{ lane: ClientDataLane; left: { why: RdRelayReason | null } } | null> {
+    const { hostKey, relay, grant, binding, active } = options
+    const session = await link.connected(active)
+    const relayId = this.options.hosts.get(link.id)?.relay?.id
+    if (!session || !relayId) throw new RdRelayFailure('failed')
+    const ended = new AbortController()
+    const end = (): void => ended.abort()
+    active.addEventListener('abort', end, { once: true })
+    // What the host only reserved goes with the connection it was asked for on.
+    session.rd.signal.addEventListener('abort', end, { once: true })
+    link.useDesktop(ended.signal)
+    const left: { why: RdRelayReason | null } = { why: null }
+    const timeout = setTimeout(end, RD_RELAY_JOIN_MS)
+    try {
+      active.throwIfAborted()
+      await session.rd.prepare(binding, ended.signal, (msg) => session.send(msg))
+      ended.signal.addEventListener('abort', () => link.tell({ type: 'rd.cancel', ...binding }), {
+        once: true,
+      })
+      const transport = await relay.connect(relayId, grant, ended.signal, (reason) => {
+        left.why = reason
+        end()
+      })
+      const { opened } = await startDeviceChannel({
+        transport,
+        hostKey,
+        key: this.options.key,
+        hello: { ...this.hello(), role: 'data', rd: binding } satisfies Hello,
+      })
+      const channel = await opened
+      const welcome = await waitDataLaneWelcome(channel, WELCOME_TIMEOUT_MS, ended.signal)
+      if (
+        !welcome.features.includes(DATA_LANE_FEATURE) ||
+        !welcome.features.includes(RD_RELAY_FEATURE)
+      ) {
+        throw new RdRelayFailure('failed')
+      }
+      ended.signal.throwIfAborted()
+      const lane = new ClientDataLane({
+        channel,
+        welcome,
+        hostId: link.id,
+        via: { relay: grant.url, own: false },
+        routeKind: 'rd-relay',
+        viaCommunityRelay: true,
+        rateLimited: false,
+        rateLimiter: null,
+        log: this.options.log,
+        onEnded: end,
+      })
+      // From here on the host keeps it beside the session, whatever becomes of that connection.
+      session.rd.signal.removeEventListener('abort', end)
+      ended.signal.addEventListener('abort', () => {
+        link.desktopLeft()
+        lane.close()
+      })
+      return { lane, left }
+    } catch (error) {
+      end()
+      if (session.rd.signal.aborted && !active.aborted) return null
+      throw left.why ? new RdRelayFailure(left.why) : error
+    } finally {
+      clearTimeout(timeout)
     }
   }
 
@@ -7378,6 +7473,24 @@ export class HostClient {
     return this.dataLanes.openDataStreamWithLane(hostId, target, meta, {
       ...options,
       relayPolicy,
+    })
+  }
+
+  /**
+   * One way to a host as a connection, for Remote Desktop: it tries several ways at once and opens
+   * its streams on the one it picks. Its relays are the user's own and the official ones.
+   */
+  connectDataLane(
+    hostId: string,
+    leg: DataLaneLeg,
+    signal: AbortSignal,
+    bypassP2pBackoff = false,
+  ): Promise<ClientDataLane> {
+    return this.dataLanes.connect(hostId, {
+      leg,
+      signal,
+      relayPolicy: 'no-community',
+      bypassP2pBackoff,
     })
   }
 
@@ -7785,8 +7898,15 @@ export class HostClient {
 
     const relayPolicy = resolveDataLaneRelayPolicy(dialOptions)
     const hello: Hello = { ...this.hello(), role: 'data' }
+    const { leg } = dialOptions ?? {}
     const route = host.ssh ?? null
     const wslRoute = !route ? (host.wsl ?? null) : null
+    if (leg && leg !== 'direct' && (route || wslRoute)) {
+      throw new PortRequestError({
+        code: 'host_offline',
+        message: `Host ${hostId} is reached through its tunnel alone`,
+      })
+    }
     const forward = route ? new SshForward(this.ssh, route) : null
     const wslForward = wslRoute
       ? new WslForward(this.wsl, wslRoute.distro, this.options.onWslPid)
@@ -7799,10 +7919,11 @@ export class HostClient {
       ? [{ host: SSH_LOOPBACK, port: route.port }]
       : wslRoute
         ? [{ host: SSH_LOOPBACK, port: wslRoute.port }]
-        : dialOptions?.relayOnly
+        : dialOptions?.relayOnly || (leg && leg !== 'direct')
           ? []
           : host.addresses
     const link = this.links.get(hostId) ?? null
+    if (leg === 'p2p') await link?.connected(signal)
     const linkInfo = link?.routeInfo() ?? null
     const isRemoteDesktopOrdered = relayPolicy === 'no-community' || relayPolicy === 'no-official'
     const canTryP2p =
@@ -7900,6 +8021,7 @@ export class HostClient {
       try {
         ;({ transport } = await link.openP2pDataTransport(signal, {
           bypassBackoff: dialOptions?.bypassP2pBackoff,
+          newPeer: dialOptions?.newPeer,
         }))
       } catch (error) {
         if (signal.aborted) {
@@ -7966,7 +8088,7 @@ export class HostClient {
       // Stage 1: Direct LAN / WAN addresses first.
       if (addresses.length > 0) {
         const directTimeoutMs =
-          canTryP2p || relayFn !== null ? Math.min(this.timeoutMs, 1_500) : this.timeoutMs
+          !leg && (canTryP2p || relayFn !== null) ? Math.min(this.timeoutMs, 1_500) : this.timeoutMs
         const directResult = await dial({
           addresses,
           connect: connectFn,
@@ -7993,7 +8115,15 @@ export class HostClient {
         }
       }
 
+      if (leg === 'direct') {
+        throw new PortRequestError({
+          code: 'host_offline',
+          message: `Host ${hostId} answers at no address of its own`,
+        })
+      }
+
       // Stage 2: WebRTC P2P NAT Traversal.
+      if (leg === 'p2p') return tryP2pDataLane()
       let p2pError: unknown = null
       if (canTryP2p) {
         try {
@@ -8200,6 +8330,10 @@ function parseAccountAttachResult(value: unknown): AccountAttachResult | null {
   return { status, accountId, clientId }
 }
 
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return waitHeadStart(ms, new Promise<void>(() => {}), signal)
+}
+
 /** 等待直连优先窗口：直连全部失败或窗口超时后立即放行中继拨号；取消信号中止时立即拒绝。 */
 function waitHeadStart(
   ms: number,
@@ -8345,6 +8479,14 @@ export function dataLaneRelayPolicy(target: LaneTarget): DataLaneRelayPolicy {
  */
 export function disallowsMainOfficialRelay(target: LaneTarget): boolean {
   return dataLaneRelayPolicy(target) !== 'any'
+}
+
+/** A connection to a host through a relay marked for Remote Desktop. */
+export interface RdRelayPath {
+  lane: ClientDataLane
+  nodeName: string
+  /** Why the relay ended it, where it said so. */
+  problem(): RemoteDesktopViewerError | null
 }
 
 /** Live Control Lane capability and route metadata for a known host. */
