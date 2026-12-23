@@ -619,7 +619,7 @@ public struct RelayToken: Hashable, Sendable {
 
 /// The tokens of a sign-in: the access token until `accessExpiresAt`, and the refresh token
 /// (present on hosted sign-ins, nil on short-lived self-hosted OIDC sign-ins).
-public struct TokenSet: Hashable, Sendable {
+public struct TokenSet: Hashable, Sendable, CustomStringConvertible {
   public var accessToken: String
   public var refreshToken: String?
   public var accessExpiresAt: Date
@@ -629,10 +629,13 @@ public struct TokenSet: Hashable, Sendable {
     self.refreshToken = refreshToken
     self.accessExpiresAt = accessExpiresAt
   }
+
+  /// Nothing of what is in it, should it ever be printed.
+  public var description: String { "TokenSet" }
 }
 
 /// What a company server that renews sign-ins gives for a code or a refresh token.
-struct SessionTokens: Hashable, Sendable {
+struct SessionTokens: Hashable, Sendable, CustomStringConvertible {
   var accessToken: String
   /// Nil when the server does not renew this sign-in.
   var refreshToken: String?
@@ -640,6 +643,9 @@ struct SessionTokens: Hashable, Sendable {
   var lifetime: TimeInterval
   /// How long until the user has to sign in in the browser again, whatever happens.
   var endsIn: TimeInterval?
+
+  /// Nothing of what is in it, should it ever be printed.
+  var description: String { "SessionTokens" }
 }
 
 /// The time at a server, as far as it said that this device's clock is off. Only signing goes by it.

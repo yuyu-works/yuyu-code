@@ -4,7 +4,7 @@ import Foundation
 /// The key of one sign-in to a company server. The server knows its public half and renews the sign-in only for
 /// requests signed with it, so a copied refresh token is of no use alone. Each sign-in in the browser makes its own,
 /// and it goes with that sign-in. It is not this device's key in teams.
-struct SessionKey: Hashable, Sendable {
+struct SessionKey: Hashable, Sendable, CustomStringConvertible {
   /// The request header a proof goes in.
   static let header = "Yuyu-Session-Proof"
   private static let domain = Data("yuyu-instance/v1/session-proof".utf8) + [0]
@@ -25,6 +25,9 @@ struct SessionKey: Hashable, Sendable {
     seed = key.rawRepresentation
     publicKey = key.publicKey.rawRepresentation
   }
+
+  /// Nothing of what is in it, should it ever be printed.
+  var description: String { "SessionKey" }
 
   /// `bind_pk_sha256`, by which the browser's sign-in names the key.
   var fingerprint: String { base64URL(Data(SHA256.hash(data: publicKey))) }

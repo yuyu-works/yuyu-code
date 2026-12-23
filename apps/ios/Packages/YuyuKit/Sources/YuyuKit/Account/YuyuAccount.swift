@@ -8,7 +8,7 @@ import os
 /// so the app shows it at once. Isolated per instance in the keychain, readable only on this device after it
 /// was first unlocked, never in a backup.
 public final class AccountStore: Sendable {
-  struct Stored: Codable, Hashable, Sendable {
+  struct Stored: Codable, Hashable, Sendable, CustomStringConvertible {
     var refreshToken: String?
     var accessToken: String?
     var accessExpiresAt: Date?
@@ -17,14 +17,20 @@ public final class AccountStore: Sendable {
     var account: SignedInAccount
     /// Set for a company sign-in that is renewed.
     var session: Session?
+
+    /// Nothing of what is in it, should it ever be printed.
+    var description: String { "AccountStore.Stored" }
   }
 
   /// What it takes to renew a company sign-in, beside its refresh token.
-  struct Session: Codable, Hashable, Sendable {
+  struct Session: Codable, Hashable, Sendable, CustomStringConvertible {
     /// `SessionKey.seed`.
     var key: Data
     /// When the browser is needed again whatever happens.
     var endsAt: Date?
+
+    /// Nothing of what is in it, should it ever be printed.
+    var description: String { "AccountStore.Session" }
   }
 
   private static let legacyItem = "kettu-account"

@@ -1425,6 +1425,23 @@ private final class Screen: Sendable {
       ])
   }
 
+  @Test func whatHoldsASignInPrintsNothingOfIt() async throws {
+    let phone = try Phone()
+    _ = try await phone.signedIn()
+    let record = try #require(phone.record)
+    let session = try #require(record.session)
+    let parts: [(part: Any, name: String)] = [
+      (record, "AccountStore.Stored"), (session, "AccountStore.Session"),
+      (try #require(SessionKey(seed: session.key)), "SessionKey"),
+      (TokenSet(accessToken: "yca_secret", refreshToken: "ycr_secret", accessExpiresAt: .now), "TokenSet"),
+      (SessionTokens(accessToken: "yca_secret", refreshToken: "ycr_secret", lifetime: 900), "SessionTokens"),
+    ]
+    for (part, name) in parts {
+      // By itself, as a log of an error prints it, and in something else.
+      #expect(["\(part)", String(reflecting: part), "\([part])"] == [name, name, "[\(name)]"])
+    }
+  }
+
   @Test func logsSayNothingAServerCouldSlipIn() {
     var error = AccountServiceError(
       code: "invalid_grant", message: "ycr_secret", status: 400, reason: "expired")
