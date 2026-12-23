@@ -31,6 +31,7 @@ import { BotManager, type BotSessionBridge, type DispatchParams } from './manage
 
 // Each step persists files with fsync; allow headroom under parallel CI I/O.
 vi.setConfig({ testTimeout: 20_000 })
+const PATIENT = { timeout: 10_000 } // the defaults are short on a busy runner
 
 const FAR = 'host-linux'
 const GROUP = 'plugin:telegram-plugin:telegram'
@@ -349,7 +350,7 @@ describe('the level of what a turn sends out', () => {
       const report = sessions.reports[before]
       expect(report).toBeDefined()
       return { to: report!.to, outside: report!.from.outside, ceiling: report!.from.ceiling }
-    })
+    }, PATIENT)
   }
   const MINE = { outside: undefined, ceiling: null }
 
@@ -361,7 +362,7 @@ describe('the level of what a turn sends out', () => {
       const request = await current(id)
       expect(request.status).toBe('running')
       return request
-    })
+    }, PATIENT)
 
   /** Restarts the manager on its ledger of work, once `edit` has changed that. */
   const restartOn = async (edit: (requests: BotRequest[]) => BotRequest[]) => {

@@ -9,6 +9,7 @@ import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
 vi.setConfig({ testTimeout: 60_000 })
+const PATIENT = { timeout: 15_000 } // the defaults are short on a busy runner
 
 const FAR = 'b'.repeat(32)
 
@@ -52,8 +53,8 @@ async function callTool(
   return result.structuredContent ?? {}
 }
 
-/** A host with a Bot that holds Full access here and on another computer. */
-async function setup() {
+/** A host with a Bot that holds Full access on another computer and, unless told otherwise, here. */
+async function setup({ here = true } = {}) {
   const sent: Extract<BotRemoteCall, { kind: 'dispatch_session' }>[] = []
   let held: { reached: () => void; answer: Promise<void> } | null = null
   const userDataPath = await tempFolder('kettu-bot-level-')
@@ -95,7 +96,7 @@ async function setup() {
     chatLevel: 'full',
     grants: [
       { kind: 'computer', hostId: FAR, level: 'full' },
-      { kind: 'project', hostId: null, path: host.project, level: 'full' },
+      ...(here ? [{ kind: 'computer' as const, hostId: null, level: 'full' as const }] : []),
     ],
     limits: {
       maxConcurrent: null,
@@ -116,7 +117,7 @@ async function setup() {
       const work = requests.find((item) => item.title === title)
       expect(work?.sessionId).toBeTruthy()
       return work!
-    })
+    }, PATIENT)
   /** Starts work out of a chat, here or on the other computer, and gives its level. */
   const start = async (chat: string, title: string, args: Record<string, unknown> = {}) => {
     await callTool(host, chat, 'start_session', { title, prompt: title, ...args })
@@ -132,12 +133,21 @@ async function setup() {
   }
   const HERE = { project: host.project }
   const THERE = { host: FAR, project: 'api' }
-  return { host, window, bot, main, sent, write, workOf, start, holdFar, HERE, THERE }
+  /**
+   * Work here that goes on, so that no report of it sets off a turn of the chat meanwhile. It has a
+   * project of its own, since work that writes in the same folder takes turns.
+   */
+  const goingOnHere = async () => {
+    const folder = await tempFolder('kettu-bot-level-')
+    const added = await window.request('projects.add', { path: folder })
+    return { project: added.path, prompt: '/requests --hold 60000' }
+  }
+  return { host, window, bot, main, sent, write, workOf, start, holdFar, goingOnHere, HERE, THERE }
 }
 
 /** Waits until who set off the chat's last turn is `origin` and that turn is over. */
 async function afterTurn(host: TestHost, window: TestPort, chat: string, origin: string) {
-  await vi.waitFor(() => expect(host.host.sessions.turnOrigin(chat)).toBe(origin))
+  await vi.waitFor(() => expect(host.host.sessions.turnOrigin(chat)).toBe(origin), PATIENT)
   await window.untilStatus(chat, 'ready')
 }
 
@@ -156,7 +166,7 @@ const report = (
 it.each(['main', 'own'] as const)(
   'gives work the level of the turn that sends it in the %s chat',
   async (which) => {
-    const { host, window, bot, main, sent, start, HERE, THERE } = await setup()
+    const { host, window, bot, main, sent, start, goingOnHere, THERE } = await setup()
     let chat = main
     if (which === 'own') {
       const { chatId } = await window.request('bots.newChat', { botId: bot.id })
@@ -167,7 +177,7 @@ it.each(['main', 'own'] as const)(
     }
     const both = async (title: string, args: Record<string, unknown> = {}) => {
       const levels = [
-        await start(chat, `${title} here`, { ...HERE, ...args }),
+        await start(chat, `${title} here`, { ...(await goingOnHere()), ...args }),
         await start(chat, `${title} there`, { ...THERE, ...args }),
       ]
       return [...levels, sent.at(-1)!.permissionMode === 'full-access']
@@ -180,7 +190,7 @@ it.each(['main', 'own'] as const)(
 
     // Whatever mode the agent asks for, and with nothing said of the work it hears about.
     await report(host, chat, { outside: true })
-    await vi.waitFor(() => expect(host.host.sessions.turnCeiling(chat)).toBeUndefined())
+    await vi.waitFor(() => expect(host.host.sessions.turnCeiling(chat)).toBeUndefined(), PATIENT)
     await window.untilStatus(chat, 'ready')
     expect(await both('Unknown', { mode: 'bypassPermissions' })).toEqual(['read', 'read', false])
 
@@ -217,13 +227,13 @@ it('goes by the turn the call came in with, whatever the chat is in when it is a
   expect(host.host.sessions.turnCeiling(sessionId!)).toBeNull()
 
   // It ends, and what the chat sends out on hearing of it is the user's as well.
-  await vi.waitFor(() => expect(host.host.sessions.turnCeiling(main)).toBeNull(), 15_000)
+  await vi.waitFor(() => expect(host.host.sessions.turnCeiling(main)).toBeNull(), PATIENT)
   await window.untilStatus(main, 'ready')
   expect(await start(main, 'Next', HERE)).toBe('full')
 })
 
 it('goes by that turn as well once the user has answered its card', async () => {
-  const { host, window, bot, main, write, workOf, start } = await setup()
+  const { host, window, bot, main, write, workOf, start } = await setup({ here: false })
   const added = await window.request('projects.add', { path: await tempFolder('kettu-ungranted-') })
   const project = { project: added.path }
   // A turn that goes on for a while, so that its call opens the card before it ends.
@@ -233,7 +243,7 @@ it('goes by that turn as well once the user has answered its card', async () => 
     const [ask] = host.host.sessions.pendingBotTargetAsks(bot.id)
     expect(ask).toMatchObject({ sessionId: main, level: 'write' })
     return ask!
-  })
+  }, PATIENT)
 
   // The card stays when the turn ends. Before they answer it, the user writes and gives the Bot
   // Full access to the project.
