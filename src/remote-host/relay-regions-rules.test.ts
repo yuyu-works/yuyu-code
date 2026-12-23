@@ -7,7 +7,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { REGION_KEYS, PREFERENCE_TTL_MS } from '@shared/remote/relay-regions'
+import { PREFERENCE_TTL_MS, REGION_KEYS, SPONSOR_LIST_CONTEXT } from '@shared/remote/relay-regions'
+import nodes from '@shared/remote/node-vectors.json'
 import vectors from '@shared/remote/relay-vectors.json'
 import type { RelayRegion } from '@shared/remote/relay'
 
@@ -149,6 +150,7 @@ async function regions(options: {
   measureHostLegs?: () => Promise<void>
   statusChanged?: () => void
   timesChanged?: (prefer: boolean) => void
+  onlineDevices?: () => string[]
   now?: () => number
 }) {
   answers.features = options.features
@@ -173,6 +175,7 @@ async function regions(options: {
     ...(options.hostLegRtt ? { hostLegRtt: options.hostLegRtt } : {}),
     ...(options.measureHostLegs ? { measureHostLegs: options.measureHostLegs } : {}),
     ...(options.statusChanged ? { statusChanged: options.statusChanged } : {}),
+    ...(options.onlineDevices ? { onlineDevices: options.onlineDevices } : {}),
     log: () => {},
     ...(options.now ? { now: options.now } : {}),
   })
@@ -903,5 +906,198 @@ describe('the remote host’s relay regions', () => {
     // Cooling-down gz-1 sorts after healthy regions in activeRegions().
     const activeIds = t.regions.activeRegions().map((r) => r.id)
     expect(activeIds.indexOf('jp-1')).toBeLessThan(activeIds.indexOf('gz-1'))
+  })
+})
+
+describe('the sponsor nodes a host signs in to, by the whole path', () => {
+  const DEVICES = Array.from({ length: 65 }, (_, i) => i.toString(16).padStart(32, '0'))
+  const template = JSON.parse(
+    Buffer.from(nodes.lists.response.sponsors.payload, 'base64url').toString(),
+  ) as { regions: object[] }
+
+  /** A host with its leg to each node, null for one not timed yet; `down` does not answer it. */
+  async function host(legs: Record<string, number | null>, down?: string) {
+    const ids = Object.keys(legs)
+    const url = (id: string): string => `https://203.0.113.${ids.indexOf(id) + 1}:7443`
+    const payload = Buffer.from(
+      JSON.stringify({
+        ...template,
+        regions: ids.map((id) => ({ ...template.regions[0], id, url: url(id), penaltyMs: 0 })),
+      }),
+    ).toString('base64url')
+    const text = Buffer.from(`${SPONSOR_LIST_CONTEXT}${payload}`)
+    const list = { key: 't1', payload, signature: sign(null, text, T1).toString('base64url') }
+    answers.signedList = { ...signedList(42), sponsors: list }
+    // The other pings never end, so that a node without a leg stays one not timed.
+    answers.onPing = (at) =>
+      down && at === url(down) ? Promise.reject(new Error('down')) : new Promise(() => {})
+    let now = 1_763_300_000_000
+    const online = new Set<string>()
+    const t = await regions({
+      onlineDevices: () => [...online],
+      features: ['regions', 'relay-tokens'],
+      relayToken: 'relay-token',
+      hostLegRtt: (at) => legs[ids.find((id) => url(id) === at) ?? ''] ?? null,
+      now: () => now,
+    })
+    const picked = (): string[] =>
+      (t.plans.at(-1) ?? []).map(({ id }) => id).filter((id) => id !== 'main')
+    await expect.poll(() => picked().length).toBe(2)
+    return {
+      legs,
+      picked,
+      plans: t.plans,
+      replan: () => t.regions.replan(),
+      later: (ms: number) => (now += ms),
+      /** A device connects and says nothing of its nodes; `stays` keeps it connected. */
+      connect: (device: number, stays = false) => {
+        now += 1000
+        if (stays) online.add(DEVICES[device]!)
+        t.regions.seen(DEVICES[device]!)
+      },
+      /** What a device says: its two fastest, and unless it is older, its leg to every node. */
+      hear: async (device: number, own: Record<string, number | null>, older = false) => {
+        now += 1000
+        const timed = Object.entries(own).filter(([, rtt]) => rtt !== null)
+        await t.regions.sponsorPreferred(DEVICES[device]!, {
+          type: 'relay.prefer-sponsor',
+          list,
+          regions: timed
+            .sort((a, b) => a[1]! - b[1]!)
+            .slice(0, 2)
+            .map(([id]) => id),
+          ...(older ? {} : { rtts: Object.entries(own).map(([id, rtt]) => ({ id, rtt })) }),
+        })
+        return picked().sort()
+      },
+    }
+  }
+
+  // The computer in Singapore, the phone in China: 345, 371 and 252 ms in all.
+  const SINGAPORE = { a: 310, b: 331, c: 72 }
+  const CHINA = { a: 35, b: 40, c: 180 }
+
+  it('counts both legs, so the node fastest in all is among them', async () => {
+    const t = await host(SINGAPORE)
+    expect(await t.hear(0, CHINA)).toEqual(['a', 'c'])
+  })
+
+  it('takes the two an older device names, as before', async () => {
+    const t = await host(SINGAPORE)
+    expect(await t.hear(0, CHINA, true)).toEqual(['a', 'b'])
+    // The same phone once updated, and back.
+    expect(await t.hear(0, CHINA)).toEqual(['a', 'c'])
+    expect(await t.hear(0, CHINA, true)).toEqual(['a', 'b'])
+  })
+
+  it('picks as before when the device is where the computer is', async () => {
+    const near = { a: 90, b: 12, c: 40, d: 160 }
+    const t = await host(near)
+    expect(await t.hear(0, near, true)).toEqual(['b', 'c'])
+    expect(await t.hear(0, near)).toEqual(['b', 'c'])
+  })
+
+  it('keeps the best node of each of two devices, whichever was heard last', async () => {
+    // One phone is best through `a`, then `b`; the other through `c`, then `d`.
+    const t = await host({ a: 50, b: 50, c: 50, d: 50 })
+    const one = { a: 10, b: 40, c: 300, d: 300 }
+    const two = { a: 300, b: 300, c: 10, d: 40 }
+    expect(await t.hear(0, one)).toEqual(['a', 'b'])
+    expect(await t.hear(1, two)).toEqual(['a', 'c'])
+    const plans = t.plans.length
+    expect(await t.hear(0, one)).toEqual(['a', 'c'])
+    expect(await t.hear(1, two)).toEqual(['a', 'c'])
+    expect(t.plans).toHaveLength(plans)
+  })
+
+  it('keeps the first node of an older device beside the best of a newer one', async () => {
+    const t = await host({ a: 50, b: 50, c: 50, d: 50 })
+    await t.hear(0, { a: 10, b: 40, c: 300, d: 300 }, true)
+    expect(await t.hear(1, { a: 300, b: 300, c: 10, d: 40 })).toEqual(['a', 'c'])
+  })
+
+  it('keeps the nodes named last when another older device only connects again', async () => {
+    const t = await host({ a: 50, b: 50, c: 50, d: 50 })
+    await t.hear(0, { a: 10, b: 40, c: 300, d: 300 }, true)
+    expect(await t.hear(1, { a: 300, b: 300, c: 10, d: 40 }, true)).toEqual(['c', 'd'])
+    t.connect(0)
+    t.replan()
+    expect(t.picked().sort()).toEqual(['c', 'd'])
+  })
+
+  it('settles for three devices apart, whatever order they are heard in', async () => {
+    const t = await host({ a: 50, b: 50, c: 50, d: 50 })
+    const legs = [
+      { a: 10, b: 200, c: 200, d: 60 },
+      { a: 200, b: 10, c: 200, d: 60 },
+      { a: 200, b: 200, c: 10, d: 60 },
+    ]
+    for (const [device, own] of legs.entries()) await t.hear(device, own)
+    const settled = t.picked()
+    const plans = t.plans.length
+    for (const device of [2, 0, 1, 0]) await t.hear(device, legs[device]!)
+    expect(t.picked()).toEqual(settled)
+    expect(t.plans).toHaveLength(plans)
+  })
+
+  it('takes a leg not timed yet for a usual one, not for the slowest', async () => {
+    const t = await host({ a: 20, b: null, c: 30, d: 200 })
+    // `b` is near the phone, and only the computer has yet to time it.
+    expect(await t.hear(0, { a: 100, b: 10, c: 100, d: 100 })).toEqual(['a', 'b'])
+    // The phone has yet to time `a`, near the computer.
+    expect(await t.hear(0, { b: 300, c: 100, d: 100 })).toEqual(['a', 'c'])
+  })
+
+  it('leaves out a node the device could not use, however near the computer', async () => {
+    const t = await host({ a: 1, b: 150, c: 160 })
+    expect(await t.hear(0, { a: null, b: 90, c: 90 })).toEqual(['b', 'c'])
+  })
+
+  it('leaves out a node the computer could not reach, however near the device', async () => {
+    const t = await host({ a: null, b: 50, c: 60 }, 'a')
+    expect(await t.hear(0, { a: 5, b: 90, c: 90 })).toEqual(['b', 'c'])
+  })
+
+  it('stays through a few milliseconds and moves for a real gain', async () => {
+    const t = await host({ a: 50, b: 50, c: 50 })
+    expect(await t.hear(0, { a: 20, b: 30, c: 34 })).toEqual(['a', 'b'])
+    const plans = t.plans.length
+    for (const c of [27, 34, 25, 31]) await t.hear(0, { a: 20, b: 30, c })
+    t.legs.b = 56
+    t.replan()
+    expect(t.plans).toHaveLength(plans)
+    expect(await t.hear(0, { a: 20, b: 80, c: 30 })).toEqual(['a', 'c'])
+  })
+
+  it('forgets the legs of a device not connected for 30 days, not of one that is', async () => {
+    const one = { a: 10, b: 40, c: 300, d: 300 }
+    const two = { a: 300, b: 300, c: 10, d: 40 }
+    const gone = await host({ a: 50, b: 50, c: 50, d: 50 })
+    await gone.hear(0, one)
+    gone.later(PREFERENCE_TTL_MS)
+    expect(await gone.hear(1, two)).toEqual(['c', 'd'])
+
+    const back = await host({ a: 50, b: 50, c: 50, d: 50 })
+    await back.hear(0, one)
+    back.later(PREFERENCE_TTL_MS)
+    back.connect(0)
+    expect(await back.hear(1, two)).toEqual(['a', 'c'])
+
+    const connected = await host({ a: 50, b: 50, c: 50, d: 50 })
+    connected.connect(0, true)
+    await connected.hear(0, one)
+    connected.later(PREFERENCE_TTL_MS)
+    expect(await connected.hear(1, two)).toEqual(['a', 'c'])
+  })
+
+  it('makes room for a new device by dropping one that is away, never one connected', async () => {
+    const t = await host({ a: 50, b: 50, c: 50, d: 50 })
+    t.connect(0, true)
+    await t.hear(0, { a: 10, b: 40, c: 300, d: 300 })
+    // 64 more, one over the limit.
+    for (let device = 1; device <= 64; device++) {
+      await t.hear(device, { a: 300, b: 300, c: 10, d: 40 }, true)
+    }
+    expect(t.picked().sort()).toEqual(['a', 'c'])
   })
 })
