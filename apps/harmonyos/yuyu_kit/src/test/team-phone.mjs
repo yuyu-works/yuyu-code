@@ -14,6 +14,8 @@ export class Phone {
   /** Wednesday, 9:12 in Shanghai. */
   now = Date.UTC(2026, 11, 23, 1, 12);
   changes = 0;
+  /** What it put off for a while, in milliseconds. That is done at once here. */
+  waited = [];
 
   constructor(world, who) {
     this.world = world;
@@ -29,6 +31,11 @@ export class Phone {
       place: { isHosted: this.world.mode === 'hosted', accountId: this.who.id },
       store: this.store, sender: this.world.sender(this.who), signer: () => this.signer(),
       now: () => this.now, changed: () => { this.changes++; },
+      after: (delayMs, run) => {
+        this.waited.push(delayMs);
+        const timer = setImmediate(run);
+        return () => clearImmediate(timer);
+      },
     });
   }
 
@@ -78,6 +85,37 @@ export class Phone {
     return this.sync.checkRequest(this.world.teamId);
   }
 
+  /** The device behind a request, as the list of those that wait has it. */
+  waits(requestId) {
+    return this.content.waiting.find((device) => device.requestId === requestId);
+  }
+
+  /** How far this phone is with comparing digits for a request. */
+  step(requestId) {
+    return this.team.checks.get(requestId)?.step ?? '';
+  }
+
+  readCode(text) {
+    return this.sync.readCode(text);
+  }
+
+  startCheck(device) {
+    return this.sync.startCheck(this.world.teamId, device);
+  }
+
+  readCheck(device) {
+    return this.sync.readCheck(this.world.teamId, device);
+  }
+
+  /** `proof` is a code, or the groups of digits that somebody typed. */
+  approve(device, proof) {
+    return this.sync.approve(this.world.teamId, device, proof);
+  }
+
+  decline(device) {
+    return this.sync.decline(this.world.teamId, device);
+  }
+
   /** What the files have. */
   saved() {
     return this.store.read(this.world.teamId);
@@ -109,13 +147,36 @@ export async function newPhone() {
   return { ...team, computer, phone };
 }
 
-/** What stood in the way of something that the user asked for, or ''. */
-export async function obstacleOf(work) {
+/** 林晓's own phone, which is in the team beside the computer. */
+export async function ownersPhone(options) {
+  const team = await paymentsTeam(options);
+  const { world, lin } = team;
+  const own = await world.addDevice(lin, world.computer);
+  const phone = new Phone(world, lin);
+  await phone.holds(own);
+  await phone.sync.refresh();
+  return { ...team, own, phone };
+}
+
+/** One more phone of `who` that has asked to be let in. */
+export async function newcomer(world, who, model) {
+  const phone = new Phone(world, who);
+  await phone.sync.refresh();
+  await phone.ask(model);
+  return phone;
+}
+
+/** What stood in the way of something that the user asked for, or '', and the account that this is about. */
+export async function obstacleBy(work) {
   try {
     await work;
-    return '';
+    return ['', ''];
   } catch (error) {
     assert.ok(error instanceof TeamObstacle, error);
-    return error.reason;
+    return [error.reason, error.by];
   }
+}
+
+export async function obstacleOf(work) {
+  return (await obstacleBy(work))[0];
 }

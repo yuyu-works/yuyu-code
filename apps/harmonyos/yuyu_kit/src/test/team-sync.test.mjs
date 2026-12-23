@@ -7,8 +7,9 @@ import { randomUUID } from 'node:crypto';
 import {
   AccountError, currentCryptoPrimitives, decodeTeamCbor, encodeTeamCbor, generateTeamDevice, teamFingerprint,
 } from '../main/ets/index.ts';
+import { hexOf, idBytes } from './team-ids.mjs';
 import {
-  ADMIN, askToJoin, fields, hexOf, idBytes, MEMBER, newDevice, paymentsTeam, person, PHONE, PROMPT, STOP, TeamWorld,
+  ADMIN, askToJoin, fields, MEMBER, newDevice, paymentsTeam, person, PHONE, PROMPT, STOP, TeamWorld,
 } from './team-world.mjs';
 import { reply } from './company-server.mjs';
 import { cut, Phone } from './team-phone.mjs';
@@ -1080,7 +1081,8 @@ test('a request that somebody else has seen to is told of', async () => {
   await world.join(tang, { kind: PHONE, request: row.requestId });
   await phone.sync.refresh();
   assert.deepEqual(phone.content.handled, [{
-    requestId: row.requestId, accountId: tang.id, kind: 'phone', name: '唐棠', by: lin.id, at: world.now * 1000,
+    requestId: row.requestId, accountId: tang.id, kind: 'phone', name: '唐棠', isApproved: true, by: lin.id,
+    at: world.now * 1000,
   }]);
   // It is told once, also when the server still lists the request.
   world.requests.push(row);

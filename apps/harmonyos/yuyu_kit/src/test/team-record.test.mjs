@@ -6,7 +6,8 @@ import {
   decodeBase64, emptyTeamRecord, encodeBase64, extendTeamRecord, generateTeamDevice, holdsTeamHead, pullTeamChain,
   reopenTeamRecord, TeamApi,
 } from '../main/ets/index.ts';
-import { fields, hexOf, idBytes, MEMBER, newDevice, paymentsTeam, person, TeamWorld } from './team-world.mjs';
+import { hexOf, idBytes } from './team-ids.mjs';
+import { fields, MEMBER, newDevice, paymentsTeam, person, TeamWorld } from './team-world.mjs';
 
 const empty = (scope) => emptyTeamRecord(scope.ids, 2);
 

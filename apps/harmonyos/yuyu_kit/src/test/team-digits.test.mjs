@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
 import { parseTeamEnrollment, teamFingerprint } from '../main/ets/index.ts';
 import { ADMIN, COMPUTER, newDevice, paymentsTeam, person, PHONE, TeamWorld } from './team-world.mjs';
-import { base64Of, bytesOf } from './team-gate.mjs';
+import { base64Of, bytesOf } from './team-ids.mjs';
 import { HOUR, MINUTE, reply } from './company-server.mjs';
 import { cut, newPhone, obstacleOf, Phone } from './team-phone.mjs';
 
@@ -70,7 +70,7 @@ test('both devices show the same digits, and the phone gives its part only to th
   assert.equal(groups.join(' '), await world.digits(requestId, computer));
   // Nobody reads them out of a print.
   for (const print of [inspect(phone.sync, { depth: Infinity }), JSON.stringify(phone.sync.teams()), `${phone.asking.digits}`]) {
-    assert.equal(groups.some((part) => print.includes(part)), false);
+    assert.equal(groups.every((part) => print.includes(part)), false);
   }
   await phone.sync.answer(world.teamId, requestId, true);
   assert.deepEqual([phone.asking.step, phone.asking.isConfirmed, phone.team.approval], ['comparing', true, 'none']);

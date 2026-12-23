@@ -310,7 +310,8 @@ test('the members page has the devices that wait for the user first, and none th
     await askToJoin(world, tang, { invite: 'web' });
     await app.desk.refresh();
     const text = says();
-    has(text, '成员与核准 支付组', '团队成员 2', '林晓', '所有者', '陈默', '邀请、改角色、停用和移出，到电脑或网页上操作。');
+    has(text, '成员与核准 支付组', '团队成员 3', '林晓', '所有者', '陈默', '唐棠 待核准设备',
+      '邀请、改角色、停用和移出，到电脑或网页上操作。');
     assert.equal(text.includes('等待核准的设备 1 phone 唐棠的手机 用网页链接加入 · 2 分钟前'), isManager, text);
     // The digits are checked on a page of their own, which is not there yet.
     assert.deepEqual(labels(page), []);

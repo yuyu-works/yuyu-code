@@ -157,6 +157,7 @@ export interface YuyuTeamCopy {
   overviewCheck: string;
   overviewScan: string;
   overviewApproved: string;
+  overviewRefused: string;
   overviewWasFaster: string;
 }
 
@@ -311,6 +312,7 @@ const ZH: YuyuTeamCopy = {
   overviewCheck: '核对 3 组数字',
   overviewScan: '扫码',
   overviewApproved: '核准了{device}',
+  overviewRefused: '没有核准{device}',
   overviewWasFaster: '{person}已经核准了',
 };
 
@@ -465,6 +467,7 @@ const EN: YuyuTeamCopy = {
   overviewCheck: 'Check 3 groups of digits',
   overviewScan: 'Scan',
   overviewApproved: 'Approved {device}',
+  overviewRefused: 'Didn’t approve {device}',
   overviewWasFaster: '{person} already approved it',
 };
 
@@ -713,7 +716,8 @@ export interface TeamWaitingRow {
 
 function askedText({ invite, askedAt }: TeamWaitingDevice, isMine: boolean, now: number, language: string): string {
   const words = yuyuTeamCopy(language);
-  const line = isMine || invite.length === 0 ? words.requested :
+  // Whoever comes with an open invitation has not joined before somebody approves them.
+  const line = isMine || (invite !== 'web' && invite !== 'app') ? words.requested :
     invite === 'web' ? words.joinedByWebLink : words.joinedByAppLink;
   return formatInstanceTemplate(line, 'ago', formatRelativeConnectedAgo(askedAt, now, language));
 }
@@ -1199,7 +1203,7 @@ export interface TeamHandledRow {
   at: number;
 }
 
-/** The devices that waited here and were let into the teams on the server in use since, the latest first. */
+/** The devices that waited here for the teams on the server in use and were answered since, the latest first. */
 export function teamHandledRows(state: TeamDeskState | null, language: string): TeamHandledRow[] {
   const words = yuyuTeamCopy(language);
   const rows: TeamHandledRow[] = [];
@@ -1215,7 +1219,8 @@ export function teamHandledRows(state: TeamDeskState | null, language: string): 
         const wasFaster = by.length > 0 && by !== accountId;
         const title = wasFaster ?
           formatInstanceTemplate(words.overviewWasFaster, 'person', teamActorName(content, by, language)) :
-          formatInstanceTemplate(words.overviewApproved, 'device', deviceText(device, accountId, false, language));
+          formatInstanceTemplate(device.isApproved ? words.overviewApproved : words.overviewRefused, 'device',
+            deviceText(device, accountId, false, language));
         rows.push({
           teamId: team.teamId, requestId: device.requestId, kind: device.kind, person: device.name,
           isMine: device.accountId === accountId, title: startOfSentence(title),

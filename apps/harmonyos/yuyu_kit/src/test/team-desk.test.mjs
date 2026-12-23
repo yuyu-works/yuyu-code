@@ -4,9 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AccountError, openTeamOf, TeamStore } from '../main/ets/index.ts';
-import { chensApp, OFFICIAL, SHANQUE, soon, until } from './team-app.mjs';
+import { appOf, chensApp, OFFICIAL, SHANQUE, soon, until } from './team-app.mjs';
 import { reply } from './company-server.mjs';
-import { Phone } from './team-phone.mjs';
+import { newcomer, Phone } from './team-phone.mjs';
 import { person, TeamWorld } from './team-world.mjs';
 
 const MINUTE = 60_000;
@@ -426,6 +426,66 @@ test('what the user asks for goes to the server in use, and says what stood in t
   app.start();
   assert.deepEqual([(await app.desk.ask(teamId)).reason, app.desk.scanCode(teamId), world.requests.length],
     ['unreached', '', length]);
+});
+
+test('a device that the user lets in gets the rest of its keys without anybody asking', async () => {
+  const { app, world, lin } = await appOf('lin');
+  const { desk } = app;
+  const { teamId } = world;
+  const next = await newcomer(world, lin);
+  const { code, device, result } = await desk.readCode(next.code);
+  assert.equal(result, 'device');
+  assert.equal(await desk.approve(teamId, device, code), null);
+  // The next refresh would only be due in a minute.
+  await until(() => world.seen.filter(({ method, path }) => method === 'POST' && path.endsWith('/envelopes')).length === 2);
+  await next.sync.refresh();
+  assert.deepEqual([next.team.approval, next.content.projects.map(({ keyState }) => keyState)], ['approved', ['open', 'open']]);
+  assert.deepEqual([app.team().content.waiting, app.team().content.devices.length, app.logged], [[], 3, []]);
+});
+
+test('what the user does about the devices of others says what stood in the way as well', async () => {
+  const { app, world, lin, tang, chen } = await appOf('lin');
+  const { desk } = app;
+  const { teamId } = world;
+  world.invite(tang);
+  const [hers, own] = [await newcomer(world, tang), await newcomer(world, lin)];
+  await desk.refresh();
+  const waiting = () => app.team().content.waiting;
+  const seen = waiting().find(({ accountId }) => accountId === tang.id);
+  const step = () => app.team().checks.get(seen.requestId)?.step;
+  assert.equal((await desk.readCheck(teamId, seen)).reason, 'gone');
+  assert.equal(await desk.startCheck(teamId, seen), null);
+  assert.equal(step(), 'started');
+  await hers.check();
+  await hers.sync.pick(teamId, app.team().deviceId);
+  assert.equal(await desk.readCheck(teamId, seen), null);
+  assert.equal(step(), 'entering');
+  assert.equal((await desk.approve(teamId, seen, ['1', '2', '3'])).reason, 'mismatch');
+  await desk.putAside(teamId, seen.requestId);
+  assert.deepEqual([step(), waiting().map(({ accountId }) => accountId)], [undefined, [lin.id]]);
+  const [mine] = waiting();
+  assert.equal(await desk.decline(teamId, mine), null);
+  assert.deepEqual([waiting(), app.team().content.handled.map(({ isApproved }) => isApproved)], [[], [false]]);
+  // What is known to happen is nothing for the log.
+  app.broken = () => new AccountError('network');
+  const reasons = async () => {
+    const acts = [
+      app.desk.readCode(own.code), app.desk.startCheck(teamId, mine), app.desk.approve(teamId, mine, []),
+      app.desk.decline(teamId, mine),
+    ];
+    return (await Promise.all(acts)).map((obstacle) => obstacle.reason);
+  };
+  assert.deepEqual(await reasons(), ['unreached', 'unreached', 'unreached', 'unreached']);
+  app.broken = null;
+  assert.deepEqual(app.logged, []);
+  // Whoever is on another server asks nobody for anything.
+  await app.use(OFFICIAL, chen);
+  world.seen.length = 0;
+  await desk.putAside(teamId, mine.requestId);
+  assert.deepEqual([(await reasons()).slice(1), world.seen], [['gone', 'gone', 'gone'], []]);
+  app.start();
+  await app.desk.putAside(teamId, mine.requestId);
+  assert.deepEqual([await reasons(), world.seen], [['unreached', 'unreached', 'unreached', 'unreached'], []]);
 });
 
 test('storage that fails keeps nothing else from opening, and says nothing about anybody', async () => {

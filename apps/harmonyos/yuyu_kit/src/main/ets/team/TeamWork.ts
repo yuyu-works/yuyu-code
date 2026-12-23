@@ -1,5 +1,7 @@
 // What this device knows of a team while the app runs.
 
+import { TeamCryptoError } from '../crypto/TeamCbor';
+import { confirmTeamSafetyCode } from '../crypto/TeamIdentity';
 import type { TeamSavedContent } from './TeamContent';
 import type { TeamOwnCheck } from './TeamKeys';
 import type { TeamRecord } from './TeamRecord';
@@ -16,6 +18,44 @@ export class TeamDigits {
 
   groups(): string[] {
     return this.read();
+  }
+
+  toString(): string {
+    return '[digits]';
+  }
+
+  toJSON(): string {
+    return '[digits]';
+  }
+}
+
+/**
+ * The digits that another device has to show. They are not given out, or somebody could go by what stands here. This
+ * only says whether the ones that the user typed are right.
+ */
+export class TeamExpectedDigits {
+  private readonly read: () => string;
+
+  constructor(code: string) {
+    this.read = (): string => code;
+  }
+
+  /** Whether a group is the one at `index`. */
+  matches(group: string, index: number): boolean {
+    return this.read().split(' ')[index] === group;
+  }
+
+  /** Whether these are all of them. */
+  matchesAll(groups: string[]): boolean {
+    try {
+      confirmTeamSafetyCode(this.read(), groups);
+      return true;
+    } catch (error) {
+      if (error instanceof TeamCryptoError) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   toString(): string {
@@ -61,6 +101,14 @@ export interface TeamWork {
   hasNewKeys: boolean;
   hasNewMarks: boolean;
   asking: TeamAskingNow;
+  /** What the devices have to show that this one compares digits with, by request. */
+  expected: Map<string, TeamExpectedDigits>;
+}
+
+/** Forgets how far comparing digits with a device was. */
+export function forgetTeamCheck(work: TeamWork, requestId: string): void {
+  work.expected.delete(requestId);
+  work.hasNewKeys = work.saved.keys.checks.delete(requestId) || work.hasNewKeys;
 }
 
 export function emptyTeamAskingNow(): TeamAskingNow {
@@ -73,5 +121,6 @@ export function newTeamWork(teamId: string, saved: TeamSaved, content: TeamSaved
   return {
     teamId, saved, content, records: new Map<string, TeamRecord>(), told: new Set<string>(), hasNewRows: false,
     hasNewKeys: false, hasNewMarks: false, asking: emptyTeamAskingNow(),
+    expected: new Map<string, TeamExpectedDigits>(),
   };
 }

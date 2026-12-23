@@ -1,10 +1,11 @@
-// The part of the pretend server that takes new devices in: who may ask, compare digits, turn somebody down and take a
-// request back, by the real one's rules.
+// The part of the pretend server that new devices go through: who may ask, compare digits, turn somebody down and take
+// a request back, by the real one's rules. What lets one in is in `team-writes.mjs`.
 
 import {
   bytesEqual, parseTeamEnrollment, teamDeviceId, teamNonceCommit, verifyTeamEnrollment,
 } from '../main/ets/index.ts';
 import { HOUR, MINUTE, reply } from './company-server.mjs';
+import { base64Of, bytesOf, hexOf, idText } from './team-ids.mjs';
 
 const REQUEST_TIME = 48 * HOUR;
 const CHECK_TIME = 10 * MINUTE;
@@ -19,13 +20,6 @@ const FIELDS = [
 
 const refuse = (status, error, more = {}) => reply(status, { error, ...more });
 const iso = (time) => new Date(time).toISOString();
-export const bytesOf = (base64) => new Uint8Array(Buffer.from(base64 ?? '', 'base64'));
-export const base64Of = (bytes) => Buffer.from(bytes).toString('base64');
-const hexOf = (id) => id.replaceAll('-', '');
-const idText = (bytes) => {
-  const hex = Buffer.from(bytes).toString('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-};
 const view = (row) => Object.fromEntries(FIELDS.filter((name) => row[name] !== undefined).map((name) => [name, row[name]]));
 
 export class Gate {
@@ -69,6 +63,8 @@ export class Gate {
         return row.accountId === who.id ? this.close(row, 'withdrawn', who) : refuse(404, 'not_found');
       case 'POST decline':
         return this.mayDecline(row, who) ? this.close(row, 'declined', who) : refuse(403, 'forbidden');
+      case 'POST approve':
+        return this.world.writes.approve(row, JSON.parse(body), who);
       case 'POST sas':
         return this.offer(row, JSON.parse(body), who);
       case 'POST reveal':
@@ -80,7 +76,6 @@ export class Gate {
   async ask({ body, signature, deviceName, deviceModel }, who) {
     const { world } = this;
     if (world.isOld && (deviceName ?? deviceModel) !== undefined) return refuse(400, 'invalid_request');
-    if (world.isRestoring) return refuse(409, 'restore_replay_mode');
     if (world.team.rows.length === 0) return refuse(409, 'not_initialized');
     const signed = { body: bytesOf(body), signature: bytesOf(signature) };
     const enrollment = await verifyTeamEnrollment(signed).catch(() => null);

@@ -6,12 +6,15 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   applyTeamCommit, cloneTeamState, currentCryptoPrimitives, decodeTeamCbor, deriveTeamRecoveryKeys, encodeBase64,
   encodeHex, encodeTeamCbor, encodeTeamHead, generateTeamDevice, initialTeamState, isActiveTeamMember,
-  parseTeamEnrollment, parseTeamScanCode, rewrapTeamObject, sealTeamEnvelope, sealTeamObject, signTeamBody,
-  signTeamEnrollment, TeamCborValue, teamDeviceId, teamDomainMessage, teamKeyCheck, teamNonceCommit, teamObjectDigest,
-  teamObjectKey, teamRecipientIds, teamRecipientsHash, teamSafetyCode, teamScanAnswer, unwrapTeamDek, teamWrapAad,
+  openTeamEnvelope, parseTeamEnrollment, parseTeamScanCode, rewrapTeamObject, sealTeamEnvelope, sealTeamObject,
+  signTeamBody, signTeamEnrollment, TeamCborValue, teamDeviceId, teamDomainMessage, teamKeyCheck, teamNonceCommit,
+  teamObjectDigest, teamObjectKey, teamRecipientIds, teamRecipientsHash, teamSafetyCode, teamScanAnswer, unwrapTeamDek,
+  teamWrapAad,
 } from '../main/ets/index.ts';
-import { reply } from './company-server.mjs';
-import { base64Of, bytesOf, Gate } from './team-gate.mjs';
+import { DAY, reply } from './company-server.mjs';
+import { Gate } from './team-gate.mjs';
+import { base64Of, bytesOf, hexOf, idBytes, idText } from './team-ids.mjs';
+import { Writes } from './team-writes.mjs';
 
 export const LEAD = 1;
 export const MEMBER = 2;
@@ -22,13 +25,6 @@ export const SKILL = 1;
 export const PROMPT = 2;
 export const BLOCK_NEW = 1;
 export const STOP = 2;
-
-export const idBytes = (id) => new Uint8Array(Buffer.from(id.replaceAll('-', ''), 'hex'));
-export const idText = (bytes) => {
-  const hex = Buffer.from(bytes).toString('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-};
-export const hexOf = (id) => id.replaceAll('-', '');
 
 function value(item) {
   if (item === undefined || item instanceof TeamCborValue) return item;
@@ -62,6 +58,8 @@ class Scope {
   resources = [];
   /** The device that writes in a project when nobody says which. */
   lead;
+  /** Who the server has in a project that nobody has set up yet, by account and with their roles. */
+  planned = new Map();
 
   constructor(world, project) {
     this.world = world;
@@ -94,6 +92,8 @@ export class TeamWorld {
   answer = null;
   projects = new Map();
   requests = [];
+  /** The invitations for whoever has the link, once somebody has used it. */
+  invites = [];
   rekeys = [];
   people = new Map();
   suspended = new Set();
@@ -104,9 +104,12 @@ export class TeamWorld {
   codes = new Map();
   /** The devices that were approved, with their private keys. */
   devices = [];
+  /** Those that `askToJoin` made, by request. */
+  askers = new Map();
   /** What clients told the server that they refused. */
   alarms = [];
   gate = new Gate(this);
+  writes = new Writes(this);
 
   /** A team with an owner, who has a computer. */
   static async start(owner, {
@@ -270,6 +273,22 @@ export class TeamWorld {
     this.invited.add(who.id);
   }
 
+  /** `who` has used a link that `by` had made for anybody, with a project or without. */
+  openInvite(who, { project, by = this.owner, expiresAt = this.time + 7 * DAY } = {}) {
+    this.people.set(who.id, who);
+    const invite = {
+      id: randomUUID(), inviterId: by.id, inviterDisplayName: by.name, projectId: project?.project, claimedBy: who.id,
+      claimantDisplayName: who.name, expiresAt: new Date(expiresAt).toISOString(),
+    };
+    this.invites.push(invite);
+    return invite;
+  }
+
+  /** The invitations that somebody can still see to. */
+  openInvites() {
+    return this.invites.filter(({ expiresAt, isConfirmed }) => !isConfirmed && Date.parse(expiresAt) > this.time);
+  }
+
   request(id) {
     return this.requests.find(({ requestId }) => requestId === id);
   }
@@ -316,6 +335,20 @@ export class TeamWorld {
       for (const epoch of scope.keys.keys()) {
         if (epoch >= scope.state.members.get(hex).epoch) await this.seal(scope, epoch, device.id, signer);
       }
+    }
+  }
+
+  /**
+   * Takes the scope's keys out of what devices of others sealed, as each of the devices in here would that got them. All
+   * of them have to open.
+   */
+  async learn(scope, keys) {
+    for (const { deviceId, epoch, envelope } of keys) {
+      const { secret } = this.devices.find(({ id }) => id === deviceId) ?? {};
+      if (secret === undefined) continue;
+      const { check } = scope.states.find((state) => state.epoch === epoch);
+      const context = { ...scope.ids, epoch, recipient: idBytes(deviceId), check };
+      scope.keys.set(epoch, await openTeamEnvelope(context, secret, bytesOf(envelope)));
     }
   }
 
@@ -404,6 +437,23 @@ export class TeamWorld {
     });
     await this.publish(project, 1, project.project, fields(name, about), lead);
     return project;
+  }
+
+  /** A project that somebody made on the web and nobody has set up from a device yet. */
+  planProject(lead, code = `P-${this.projects.size + 1}`) {
+    const project = new Scope(this, randomUUID());
+    project.planned.set(lead.id, LEAD);
+    this.projects.set(project.project, project);
+    this.codes.set(project.project, code);
+    return project;
+  }
+
+  isIn({ planned, state }, accountId) {
+    return state.members.has(hexOf(accountId)) || planned.has(accountId);
+  }
+
+  isLead({ planned, state }, accountId) {
+    return (state.members.get(hexOf(accountId))?.role ?? planned.get(accountId)) === LEAD;
   }
 
   async grant(project, who, role = MEMBER) {
@@ -524,7 +574,13 @@ export class TeamWorld {
     return async (request) => {
       this.seen.push(request);
       const answer = await this.answer?.(request, who);
-      return answer ?? this.route(request, who);
+      try {
+        return answer ?? await this.route(request, who);
+      } catch (error) {
+        // The phone would only take it for a server that cannot be reached.
+        console.error(error);
+        throw error;
+      }
     };
   }
 
@@ -544,12 +600,18 @@ export class TeamWorld {
     const [, team, rest = ''] = path.match(/^\/api\/v1\/teams\/([^/]+)(?:\/(.*))?$/) ?? [];
     if (team !== this.teamId || !this.isMember(who.id)) return reply(404, { error: 'not_found' });
     if (method === 'POST' && rest === 'security-alarms') return this.takeAlarm(JSON.parse(body));
+    if (method !== 'GET' && restoreReplayMode) return reply(409, { error: 'restore_replay_mode' });
     if (rest.startsWith('devices/requests')) return this.gate.route(method, rest.slice(16), body, who);
-    if (method !== 'GET') return reply(405, { error: 'method_not_allowed' });
     const [, project, inner = ''] = rest.match(/^projects\/([^/]+)(?:\/(.*))?$/) ?? [];
+    const scope = project === undefined ? this.team : this.projects.get(project);
+    if (scope === undefined || (project !== undefined && !this.isIn(scope, who.id))) {
+      return reply(404, { error: 'not_found' });
+    }
+    if (method === 'POST') {
+      return this.writes.route(scope, project === undefined ? rest : inner, JSON.parse(body), who);
+    }
+    if (method !== 'GET') return reply(405, { error: 'method_not_allowed' });
     if (project === undefined) return this.teamRoute(rest, who);
-    const scope = this.projects.get(project);
-    if (!scope?.state.members.has(hexOf(who.id))) return reply(404, { error: 'not_found' });
     if (inner === '') return this.objectRoute(scope, 1, project, '');
     if (inner.startsWith('versions/')) return this.objectRoute(scope, 1, project, inner);
     return this.scopeRoute(scope, inner);
@@ -580,8 +642,16 @@ export class TeamWorld {
         });
       case 'projects':
         return reply(200, {
-          projects: [...this.projects.values()].filter(({ state }) => state.members.has(hexOf(who.id)))
+          projects: [...this.projects.values()].filter((project) => this.isIn(project, who.id))
             .map(({ project }) => ({ id: project, code: this.codes.get(project), role: 'member' })),
+        });
+      case 'invites':
+        if (!isManager) return reply(403, { error: 'forbidden' });
+        return reply(200, {
+          invites: this.openInvites().map(({ isConfirmed, projectId, ...row }) => {
+            const project = this.projects.get(projectId);
+            return project !== undefined && this.isIn(project, who.id) ? { ...row, projectId } : row;
+          }),
         });
       case 'devices':
         return reply(200, {
@@ -604,6 +674,7 @@ export class TeamWorld {
 
   scopeRoute(scope, rest) {
     const from = rest.match(/^chain\/from\/(\d+)$/)?.[1];
+    if (from !== undefined && scope.state.head === undefined) return reply(409, { error: 'not_initialized' });
     if (from !== undefined) {
       const { seq, hash } = scope.state.head;
       const commits = scope.rows.slice(Number(from), Number(from) + this.pageSize);
@@ -645,10 +716,14 @@ export class TeamWorld {
   }
 }
 
-/** Leaves the request of a new device of `who` with the server. `invite` is the link that brought them, if one did. */
+/**
+ * Leaves the request of a new device of `who` with the server. `invite` is the link that brought them, if one did.
+ * Whoever comes without an open invitation, which `inviteId` names, is taken in by the server first.
+ */
 export async function askToJoin(world, who, {
   kind = PHONE, invite = '', id = `11111111-1111-4111-8111-${String(world.requests.length).padStart(12, '1')}`, ...names
 } = {}) {
+  if (names.inviteId === undefined && !world.isMember(who.id)) world.invite(who);
   const device = await newDevice(who, kind);
   const signed = await signTeamEnrollment({
     instance: idBytes(world.instanceId), team: idBytes(world.teamId), account: idBytes(who.id), sign: device.sign,
@@ -662,6 +737,7 @@ export async function askToJoin(world, who, {
     expiresAt: new Date(Date.UTC(2026, 11, 25, 1, 10)).toISOString(), ...names,
   };
   world.requests.push(row);
+  world.askers.set(id, device);
   return row;
 }
 

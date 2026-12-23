@@ -4,6 +4,8 @@
 import { AccountError } from '../protocol/AccountClient';
 import type { AccountRequest, AccountResponse, ServerSigner } from '../protocol/AccountClient';
 import { isTeamUuid } from './TeamHttp';
+import type { TeamProof, TeamScan } from './TeamApproving';
+import type { TeamWaitingDevice } from './TeamContent';
 import type { TeamSender } from './TeamHttp';
 import { asTeamObstacle, TeamObstacle } from './TeamObstacle';
 import { TeamStore } from './TeamStore';
@@ -239,6 +241,41 @@ export class TeamDesk {
     return this.held.get(this.seat?.scope ?? '')?.sync.scanCode(teamId) ?? '';
   }
 
+  /** Finds the device that shows a code. */
+  readCode(text: string): Promise<TeamScan | TeamObstacle> {
+    return this.trying((sync: TeamSync): Promise<TeamScan> => sync.readCode(text));
+  }
+
+  /** Gets ready to compare digits with a device. */
+  startCheck(teamId: string, device: TeamWaitingDevice): Promise<TeamObstacle | null> {
+    return this.tryTo((sync: TeamSync): Promise<void> => sync.startCheck(teamId, device));
+  }
+
+  /** Looks how far that is, for a page that shows it. */
+  readCheck(teamId: string, device: TeamWaitingDevice): Promise<TeamObstacle | null> {
+    return this.tryTo((sync: TeamSync): Promise<void> => sync.readCheck(teamId, device));
+  }
+
+  /** Takes a request off this device's list for good. Others can still see to it. */
+  putAside(teamId: string, requestId: string): Promise<void> {
+    return this.act((sync: TeamSync): Promise<void> => sync.putAside(teamId, requestId));
+  }
+
+  /** Lets a device in, by its code or by the digits that the user typed. */
+  async approve(teamId: string, device: TeamWaitingDevice, proof: TeamProof): Promise<TeamObstacle | null> {
+    const obstacle = await this.tryTo((sync: TeamSync): Promise<void> => sync.approve(teamId, device, proof));
+    if (obstacle === null) {
+      // The rest of the keys goes along with a refresh.
+      void this.update(true);
+    }
+    return obstacle;
+  }
+
+  /** Turns the request of a device down. */
+  decline(teamId: string, device: TeamWaitingDevice): Promise<TeamObstacle | null> {
+    return this.tryTo((sync: TeamSync): Promise<void> => sync.decline(teamId, device));
+  }
+
   /** Destroys everything there is of the teams on a server that the app no longer knows. */
   forget(scope: string): Promise<void> {
     return this.inOrder('forgetting a server', async (): Promise<void> => {
@@ -299,14 +336,14 @@ export class TeamDesk {
       return;
     }
     await this.ending.get(scope);
-    const { files, safe, now } = this.options;
+    const { after, files, safe, now } = this.options;
     const sync = new TeamSync({
       place: { isHosted: server.isHosted, accountId },
       store: new TeamStore(files, safe, scope, accountId),
       sender: (request: AccountRequest): Promise<AccountResponse> =>
         this.as(scope, accountId, (): Promise<AccountResponse> => this.options.sender(request)),
       signer: (): Promise<ServerSigner> => this.as(scope, accountId, this.options.signer),
-      now,
+      now, after,
       changed: (): void => this.tell(),
     });
     const held: Held = { accountId, sync, isOpen: false };
@@ -379,14 +416,20 @@ export class TeamDesk {
   }
 
   /** Does what the user asked for. */
-  private async tryTo(run: (sync: TeamSync) => Promise<void>): Promise<TeamObstacle | null> {
+  private tryTo(run: (sync: TeamSync) => Promise<void>): Promise<TeamObstacle | null> {
+    return this.trying(async (sync: TeamSync): Promise<null> => {
+      await run(sync);
+      return null;
+    });
+  }
+
+  private async trying<T>(run: (sync: TeamSync) => Promise<T>): Promise<T | TeamObstacle> {
     const held = this.held.get(this.seat?.scope ?? '');
     if (held === undefined) {
       return new TeamObstacle('unreached');
     }
     try {
-      await run(held.sync);
-      return null;
+      return await run(held.sync);
     } catch (error) {
       const obstacle = asTeamObstacle(error);
       if (obstacle !== error) {

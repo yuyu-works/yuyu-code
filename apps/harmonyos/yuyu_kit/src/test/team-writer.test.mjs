@@ -7,7 +7,8 @@ import {
   applyTeamCommit, decodeHex, draftTeamCommit, encodeHex, encodeTeamCbor, encodeTeamCommit, initialTeamState,
   openTeamEnvelope, parseTeamCommit, parseTeamSigned,
 } from '../main/ets/index.ts';
-import { codeOf, COMPUTER, fields, hexOf, idBytes, newDevice, paymentsTeam, person, PHONE } from './team-world.mjs';
+import { hexOf, idBytes } from './team-ids.mjs';
+import { codeOf, COMPUTER, fields, newDevice, paymentsTeam, person, PHONE } from './team-world.mjs';
 
 const vectors = JSON.parse(readFileSync(new URL('./vectors/team-suite1.json', import.meta.url), 'utf8'));
 const KEY = new Uint8Array(32).fill(9);

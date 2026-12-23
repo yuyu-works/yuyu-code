@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
 import { parseTeamEnrollment, teamFingerprint } from '../main/ets/index.ts';
 import { askToJoin, PHONE } from './team-world.mjs';
-import { bytesOf } from './team-gate.mjs';
+import { bytesOf } from './team-ids.mjs';
 import { HOUR, MINUTE, reply } from './company-server.mjs';
 import { cut, newPhone, obstacleOf, Phone } from './team-phone.mjs';
 
@@ -185,9 +185,9 @@ test('what nobody answers, or somebody other than the server, changes nothing ab
   await phone.ask(MODEL);
   const { asking, code } = phone;
   const page = (status) => ({ status, body: '<html>Sign in to the network</html>', headers: {} });
-  for (const answer of [
-    NO_NETWORK, () => page(403), () => page(404), () => page(503), () => reply(429, { error: 'rate_limited' }),
-    () => reply(503, { error: 'server_error' }),
+  for (const [answer, why = 'unreached'] of [
+    [NO_NETWORK], [() => page(403)], [() => page(404)], [() => page(503)], [() => reply(503, { error: 'server_error' })],
+    [() => reply(429, { error: 'rate_limited' }), 'too-often'],
   ]) {
     world.answer = async (request) => (request.path.includes('/devices/requests') ? answer() : null);
     await phone.check();
@@ -195,7 +195,7 @@ test('what nobody answers, or somebody other than the server, changes nothing ab
     await phone.sync.refresh();
     assert.deepEqual([phone.asking, phone.code, phone.team.connection], [asking, code, 'offline']);
     assert.equal(await obstacleOf(phone.ask(MODEL)), 'unreached');
-    assert.equal(await obstacleOf(phone.sync.withdraw(world.teamId)), 'unreached');
+    assert.equal(await obstacleOf(phone.sync.withdraw(world.teamId)), why);
   }
   world.answer = null;
   await phone.check();

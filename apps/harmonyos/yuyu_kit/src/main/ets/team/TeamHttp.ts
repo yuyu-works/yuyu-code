@@ -1,9 +1,11 @@
 // What the app asks a server about teams, and what it takes for the server's answer.
 
 import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
-import type { TeamChainHead } from '../crypto/TeamSuite';
+import type { TeamChainHead, TeamSignedRecord } from '../crypto/TeamSuite';
+import type { TeamDraft, TeamSealedKey } from '../crypto/TeamWriter';
 import { AccountError, parseServiceDate, readServiceFailure } from '../protocol/AccountClient';
 import type { AccountRequest, AccountResponse } from '../protocol/AccountClient';
+import { teamIdText } from './TeamKeys';
 
 /**
  * - `offline`: nobody answered, something else did, or the server cannot for now. It says nothing about the team.
@@ -35,6 +37,12 @@ export class TeamRequestError extends Error {
   /** Whether the server itself did not take what was sent. That somebody sends too much is a reason of its own. */
   get isRefusal(): boolean {
     return this.trouble === 'refused' || this.status === 429;
+  }
+
+  /** Whether the server was only busy, so that the same may work a second later. */
+  get isBusy(): boolean {
+    const { retryAfter } = this.answer;
+    return this.code === 'rate_limited' && typeof retryAfter === 'number' && retryAfter <= 1;
   }
 
   /** Whether the server says that something is not there, or not for this account. */
@@ -135,6 +143,22 @@ export interface TeamRequestRow {
   personName: string;
   deviceName: string;
   deviceModel: string;
+  /** The invitation that brought them, or ''. */
+  inviteId: string;
+  expiresAt: number;
+}
+
+/** An invitation that nobody has seen to. Only whoever runs the team is told of them. */
+export interface TeamInviteRow {
+  id: string;
+  inviterId: string;
+  inviterName: string;
+  /** Whom it is for, '' for whoever has the link. */
+  accountId: string;
+  /** The project that comes with it, '' for none or one that this account is not in. */
+  projectId: string;
+  /** Who has used the link, or ''. */
+  claimedBy: string;
   expiresAt: number;
 }
 
@@ -171,6 +195,10 @@ export interface TeamRekeyRow {
   reason: string;
   createdAt: number;
 }
+
+/** How much a server takes at once. */
+export const MOST_TEAM_KEYS = 500;
+export const MOST_TEAM_WRAPS = 100;
 
 /** A chain or a long text can take megabytes. */
 const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
@@ -267,6 +295,11 @@ function optionalText(row: TeamJson, name: string): string {
   return typeof value === 'string' ? value : '';
 }
 
+/** An ID that may be missing, as '' then. */
+function optionalId(row: TeamJson, name: string): string {
+  return row[name] === undefined || row[name] === null ? '' : id(row, name);
+}
+
 function count(row: TeamJson, name: string): number {
   const value = row[name];
   if (!Number.isSafeInteger(value) || (value as number) < 0) {
@@ -341,7 +374,8 @@ function readRequestRow(row: TeamJson): TeamRequestRow {
     kind: count(row, 'kind'), body: text(row, 'body'), signature: text(row, 'signature'),
     personName: cleanTeamName(optionalText(row, 'displayName')),
     deviceName: cleanTeamName(optionalText(row, 'deviceName')),
-    deviceModel: cleanTeamName(optionalText(row, 'deviceModel')), expiresAt: time(row, 'expiresAt'),
+    deviceModel: cleanTeamName(optionalText(row, 'deviceModel')), inviteId: optionalId(row, 'inviteId'),
+    expiresAt: time(row, 'expiresAt'),
   };
 }
 
@@ -359,6 +393,21 @@ function readRequestState(answer: TeamJson): TeamRequestState {
     declinedBy: isTeamUuid(declinedBy) ? declinedBy : '',
     declinedByName: cleanTeamName(optionalText(answer, 'declinedByDisplayName')),
   };
+}
+
+function signedJson({ body, signature }: TeamSignedRecord): TeamJson {
+  return { body: encodeBase64(body), signature: encodeBase64(signature) };
+}
+
+/** The new keys that come with a commit, which itself says for when they are. */
+function newKeysJson({ envelopes }: TeamDraft): TeamJson[] {
+  return envelopes.map(({ device, envelope }: TeamSealedKey): TeamJson =>
+    ({ deviceId: teamIdText(device), envelope: encodeBase64(envelope) }));
+}
+
+function keysJson(keys: TeamSealedKey[]): TeamJson[] {
+  return keys.map(({ device, epoch, envelope }: TeamSealedKey): TeamJson =>
+    ({ epoch, deviceId: teamIdText(device), envelope: encodeBase64(envelope) }));
 }
 
 function teamPath(teamId: string, projectId: string = ''): string {
@@ -446,6 +495,70 @@ export class TeamApi {
   /** Gives a new device's part of the digits, which cannot be changed after that. */
   async reveal(teamId: string, requestId: string, nonce: Uint8Array): Promise<void> {
     await this.post(`${requestPath(teamId, requestId)}/reveal`, { nonce: encodeBase64(nonce) });
+  }
+
+  /**
+   * Leaves this device's part of the digits with a request, or its answer to the code. The same one may be sent again.
+   * Says until when it can approve the new device by that.
+   */
+  async offerCheck(teamId: string, requestId: string, deviceId: string, nonce: Uint8Array): Promise<number> {
+    const sent: TeamJson = { approverDeviceId: deviceId, nonce: encodeBase64(nonce) };
+    return time(await this.post(`${requestPath(teamId, requestId)}/sas`, sent), 'expiresAt');
+  }
+
+  /** Puts the commit on the record that lets a new device in. `older` are keys it may have besides the one in there. */
+  async approve(teamId: string, requestId: string, draft: TeamDraft, older: TeamSealedKey[]): Promise<void> {
+    const sent: TeamJson = { teamCommit: signedJson(draft.record) };
+    if (draft.envelopes.length > 0) {
+      sent['teamEnvelopes'] = newKeysJson(draft);
+    }
+    if (older.length > 0) {
+      sent['backfillEnvelopes'] = keysJson(older);
+    }
+    await this.post(`${requestPath(teamId, requestId)}/approve`, sent);
+  }
+
+  /** The same for somebody whom an open invitation brought. `project` is the commit that lets them into its project. */
+  async confirm(
+    teamId: string, inviteId: string, accountId: string, draft: TeamDraft, project: TeamDraft | null
+  ): Promise<void> {
+    if (!isTeamUuid(inviteId)) {
+      throw new TeamRequestError('refused', 'validation');
+    }
+    const sent: TeamJson = { accountId, teamCommit: signedJson(draft.record), teamEnvelopes: newKeysJson(draft) };
+    if (project !== null) {
+      sent['projectCommit'] = signedJson(project.record);
+      sent['projectEnvelopes'] = newKeysJson(project);
+    }
+    await this.post(`${teamPath(teamId)}/invites/${inviteId}/confirm`, sent);
+  }
+
+  /** Turns a request down. */
+  async decline(teamId: string, requestId: string): Promise<void> {
+    await this.post(`${requestPath(teamId, requestId)}/decline`, {});
+  }
+
+  /** The invitations that nobody has seen to. */
+  async invites(teamId: string): Promise<TeamInviteRow[]> {
+    return readList(await this.get(`${teamPath(teamId)}/invites`), 'invites', (row: TeamJson): TeamInviteRow => ({
+      id: id(row, 'id'), inviterId: id(row, 'inviterId'),
+      inviterName: cleanTeamName(optionalText(row, 'inviterDisplayName')), accountId: optionalId(row, 'accountId'),
+      projectId: optionalId(row, 'projectId'), claimedBy: optionalId(row, 'claimedBy'),
+      expiresAt: time(row, 'expiresAt'),
+    }));
+  }
+
+  /** Hands keys that a device of this account has over to others that may have them. */
+  async handOver(teamId: string, projectId: string, senderId: string, keys: TeamSealedKey[]): Promise<void> {
+    const sent: TeamJson = { senderDeviceId: senderId, envelopes: keysJson(keys) };
+    await this.post(`${teamPath(teamId, projectId)}/envelopes`, sent);
+  }
+
+  /** Adds what opens published objects with the newest key. */
+  async wrap(teamId: string, projectId: string, wraps: TeamSignedRecord[]): Promise<void> {
+    const sent = wraps.map(({ body, signature }: TeamSignedRecord): TeamJson =>
+      ({ record: encodeBase64(body), signature: encodeBase64(signature) }));
+    await this.post(`${teamPath(teamId, projectId)}/objects/wraps`, { wraps: sent });
   }
 
   async rekeys(teamId: string): Promise<TeamRekeyRow[]> {

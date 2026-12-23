@@ -9,22 +9,39 @@ import { asTeamRequestError, TeamRequestError } from './TeamHttp';
  * - `cannot-keep`: this device cannot write down what it would need later.
  * - `too-many-waiting`: as many devices of the account wait as may at a time.
  * - `too-many-devices`: the account has as many devices in the team as it may.
- * - `too-often`: the account asked too often within an hour.
+ * - `too-often`: the server takes no more from the account for a while.
  * - `restoring`: the company brings its server back from a backup.
+ * - `updating`: the team gets new keys first. The same can be tried again every few seconds.
+ * - `overtaken`: somebody else changed the team at the same time.
  * - `gone`: what it was for is not there any more.
  * - `paused`: something in the team did not pass its check, and nothing goes on before that is settled.
+ * - `differs`: the server says something else of a device than it signed, or than was seen before. The team is paused
+ *   for that.
+ * - `not-allowed`: this account may not do that, or not any more.
+ * - `needs-lead`: a project comes with the invitation that `by` sent, and only somebody who leads it can let them in.
+ * - `changed`: something else comes with the request by now than the user has seen.
+ * - `approved-already`: a device of `by` has let that one in.
+ * - `checked-elsewhere`: that device compares digits with one of `by`.
+ * - `check-started`: that device compares digits already, so its code lets it in no more.
+ * - `answered-code`: this device has answered the code of that one, so it compares no digits with it.
+ * - `check-over`: there is nothing more to compare here. Another device still can.
+ * - `mismatch`: these are not the digits that the other device has to show.
  * - `refused`: the server says no, and nothing better can be said about why.
  */
 export type TeamObstacleReason =
   'unreached' | 'sign-in' | 'cannot-keep' | 'too-many-waiting' | 'too-many-devices' | 'too-often' | 'restoring' |
-  'gone' | 'paused' | 'refused';
+  'updating' | 'overtaken' | 'gone' | 'paused' | 'differs' | 'not-allowed' | 'needs-lead' | 'changed' |
+  'approved-already' | 'checked-elsewhere' | 'check-started' | 'answered-code' | 'check-over' | 'mismatch' | 'refused';
 
 export class TeamObstacle extends Error {
   readonly reason: TeamObstacleReason;
+  /** The account that it is about, '' for the user's own or when nobody told. */
+  readonly by: string;
 
-  constructor(reason: TeamObstacleReason) {
+  constructor(reason: TeamObstacleReason, by: string = '') {
     super('Not done');
     this.reason = reason;
+    this.by = by;
   }
 }
 
@@ -35,6 +52,12 @@ export function teamObstacleOf(error: TeamRequestError): TeamObstacle {
       return new TeamObstacle('too-many-devices');
     case 'restore_replay_mode':
       return new TeamObstacle('restoring');
+    case 'rekey_pending':
+      return new TeamObstacle('updating');
+    case 'chain_conflict':
+      return new TeamObstacle('overtaken');
+    case 'rate_limited':
+      return new TeamObstacle('too-often');
   }
   if (error.trouble !== 'refused') {
     return new TeamObstacle(error.trouble === 'signed-out' ? 'sign-in' : 'unreached');

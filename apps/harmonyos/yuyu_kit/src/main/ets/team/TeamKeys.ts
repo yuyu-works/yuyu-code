@@ -1,5 +1,6 @@
 // What a device keeps of a team in the one file that the system's key store seals: its own keys, those of the team and
-// its projects, the last commits it checked, and its own request for as long as somebody may still approve it.
+// its projects, the last commits it checked, its own request for as long as somebody may still approve it, and how far
+// it is with the devices that it compares digits with.
 
 import { decodeHex, encodeHex } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
@@ -94,6 +95,21 @@ export interface TeamOwnRequest {
   isReviewed: boolean;
 }
 
+/** What this device keeps of comparing digits with one that wants to be let in. It does so once for a request. */
+export interface TeamGivenCheck {
+  /** All that the other device signed. It is let in for this and for nothing that came later under the same name. */
+  body: Uint8Array;
+  signature: Uint8Array;
+  /** This device's part of the digits. */
+  nonce: Uint8Array;
+  /** Until when it can approve the other one, in milliseconds, and 0 until the server has said that it has that. */
+  expiresAt: number;
+  /** The other device's part, as it came first, or null. */
+  revealed: Uint8Array | null;
+  /** Its time is up, and that stays so. */
+  isOver: boolean;
+}
+
 export interface TeamScopeKeys {
   /** The last commit this device checked. */
   head: TeamChainHead | null;
@@ -112,6 +128,8 @@ export interface TeamKeys {
   /** The projects by ID, and the team itself as ''. */
   scopes: Map<string, TeamScopeKeys>;
   request: TeamOwnRequest | null;
+  /** By request. */
+  checks: Map<string, TeamGivenCheck>;
 }
 
 const FORMAT = 1;
@@ -132,6 +150,7 @@ export function newTeamKeys(): TeamKeys {
     device: null,
     scopes: new Map<string, TeamScopeKeys>(),
     request: null,
+    checks: new Map<string, TeamGivenCheck>(),
   };
 }
 
@@ -228,6 +247,14 @@ function encodeRequest(request: TeamOwnRequest): TeamCborValue {
   ]);
 }
 
+function encodeGivenCheck(requestId: string, check: TeamGivenCheck): TeamCborValue {
+  return TeamCborValue.fields([
+    encodeId(requestId), TeamCborValue.bytes(check.body), TeamCborValue.bytes(check.signature),
+    TeamCborValue.bytes(check.nonce), TeamCborValue.uint(check.expiresAt),
+    check.revealed !== null ? TeamCborValue.bytes(check.revealed) : undefined, encodeFlag(check.isOver),
+  ]);
+}
+
 function encodeScope(id: string, scope: TeamScopeKeys): TeamCborValue {
   const epochs: TeamCborValue[] = [];
   scope.keys.forEach((key: TeamSecret, epoch: number): void => {
@@ -255,12 +282,17 @@ export function encodeTeamKeys(keys: TeamKeys): Uint8Array {
   keys.scopes.forEach((scope: TeamScopeKeys, id: string): void => {
     scopes.push(encodeScope(id, scope));
   });
+  const checks: TeamCborValue[] = [];
+  keys.checks.forEach((check: TeamGivenCheck, requestId: string): void => {
+    checks.push(encodeGivenCheck(requestId, check));
+  });
   return encodeTeamCbor(TeamCborValue.fields([
     TeamCborValue.uint(FORMAT),
     TeamCborValue.bytes(keys.content.bytes()),
     keys.device !== null ? encodeDevice(keys.device) : undefined,
     TeamCborValue.array(scopes),
     keys.request !== null ? encodeRequest(keys.request) : undefined,
+    TeamCborValue.array(checks),
   ]), true);
 }
 
@@ -325,6 +357,13 @@ function readRequest(request: Fields): TeamOwnRequest {
   };
 }
 
+function readGivenCheck(check: Fields): TeamGivenCheck {
+  return {
+    body: field(check, 1).asBytes(), signature: field(check, 2).asBytes(64), nonce: field(check, 3).asBytes(16),
+    expiresAt: field(check, 4).asUint(), revealed: check.get(5)?.asBytes(16) ?? null, isOver: readFlag(check, 6),
+  };
+}
+
 function readScope(scope: Fields): TeamScopeKeys {
   const head = scope.get(1);
   const keys = new Map<number, TeamSecret>();
@@ -361,6 +400,11 @@ export function decodeTeamKeys(plain: Uint8Array): TeamKeys | null {
     const scope = row.asMap();
     scopes.set(scope.has(0) ? readId(scope, 0) : '', readScope(scope));
   }
+  const checks = new Map<string, TeamGivenCheck>();
+  for (const row of map.get(5)?.asArray() ?? []) {
+    const check = row.asMap();
+    checks.set(readId(check, 0), readGivenCheck(check));
+  }
   const device = map.get(2);
   const request = map.get(4);
   return {
@@ -368,5 +412,6 @@ export function decodeTeamKeys(plain: Uint8Array): TeamKeys | null {
     device: device === undefined ? null : readDevice(device.asMap()),
     scopes,
     request: request === undefined ? null : readRequest(request.asMap()),
+    checks,
   };
 }
