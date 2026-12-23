@@ -517,8 +517,9 @@ final class HostModel: Identifiable {
   ) {
     self.info = info
     let artifactCache = ArtifactCache(diskFolder: deviceCache != nil ? ArtifactCache.diskFolder(for: info.id) : nil)
+    let pictures = PictureCache(diskFolder: deviceCache != nil ? PictureCache.diskFolder(for: info.id) : nil)
     let asking = AskingChannel(channel)
-    client = HostClient(channel: asking, artifactCache: artifactCache)
+    client = HostClient(channel: asking, artifactCache: artifactCache, pictures: pictures)
     screens = SessionScreens(client: client)
     botScreens = BotScreens(client: client)
     deviceListWatcher = MobileDeviceListWatcher(devices: MobileDeviceClient(channel: channel))
@@ -573,6 +574,12 @@ final class HostModel: Identifiable {
     drafts = nil
     botOrderUnsent = false
     client.artifactCache.clearAll()
+    client.pictures.clearAll()
+  }
+
+  /// Deletes the pictures that only sessions the computer deleted since it was heard used.
+  private func forgetPictures(ofSessionsDeletedSince before: [String: SessionSummary]) {
+    client.pictures.forget(sessions: cache.deletedSessions(since: before))
   }
 
   /// The session's draft as this device kept it.
@@ -1197,6 +1204,7 @@ final class HostModel: Identifiable {
       for sessionId in removedIds.union([id]) {
         drafts?.remove(sessionId, on: self.id)
       }
+      client.pictures.forget(sessions: removedIds.union([id]))
     }
   }
 
@@ -2241,6 +2249,7 @@ final class HostModel: Identifiable {
           viewers[sessionId] = nil
           browserTabs.forget(sessionId)
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
+          client.pictures.forget(sessions: [sessionId])
         case .botRemoved(let botId):
           AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
           app?.prunePendingShares(forHost: id, botId: botId)
@@ -2455,8 +2464,10 @@ final class HostModel: Identifiable {
         cache.cancelSessionsSync(syncToken)
         return
       }
+      let before = cache.summaries
       if cache.finishSessionsSync(syncToken, sync: synced, clearPrepared: false) {
         hasLiveSessionSync = true
+        forgetPictures(ofSessionsDeletedSince: before)
         if synced.runState {
           reportsRunState = true
         } else if synced.delta?.full != false {
@@ -2509,8 +2520,10 @@ final class HostModel: Identifiable {
         await screensBack
         return
       }
+      let before = cache.summaries
       if cache.finishSessionsSync(syncToken, sync: lists.0, clearPrepared: true) {
         hasLiveSessionSync = true
+        forgetPictures(ofSessionsDeletedSince: before)
       }
       cache.loadMetadata(projects: lists.1, agents: lists.2, agentOptions: lists.3)
       if lists.0.runState {
@@ -2537,7 +2550,11 @@ final class HostModel: Identifiable {
         await screensBack
         return
       }
-      if let tasks { cache.load(tasks: tasks) }
+      if let tasks {
+        let before = cache.summaries
+        cache.load(tasks: tasks)
+        forgetPictures(ofSessionsDeletedSince: before)
+      }
       if let bots {
         cache.load(bots: bots, askedAt: botsAskedAt)
         clearUnreadForVisibleBots()

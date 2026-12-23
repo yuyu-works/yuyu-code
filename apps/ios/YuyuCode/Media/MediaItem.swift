@@ -20,6 +20,8 @@ struct MediaItem: Identifiable, Hashable {
   let kind: MediaKind
   /// The path as the conversation or the file list writes it, or the attachment's name.
   let label: String
+  /// The small copy that came with an attached picture, as a data URL.
+  var thumb: String?
 
   var id: Source { source }
 
@@ -97,13 +99,15 @@ struct MediaItem: Identifiable, Hashable {
     source = .blob(sessionId: sessionId, hash: hash)
     kind = .image
     label = attachment.name
+    thumb = attachment.thumb
   }
 
   /// An unsent picture in the composer attachment tray.
-  init(draftPreview item: DraftAttachmentPreviewItem) {
+  init(draftPreview item: DraftAttachmentPreviewItem, thumb: String? = nil) {
     source = .draft(item.source)
     kind = .image
     label = item.name
+    self.thumb = thumb
   }
 }
 
@@ -198,6 +202,8 @@ struct LoadedPicture {
   let media: MediaFile?
   /// Monotonic content revision from `MediaLoading`'s cache.
   let revision: UInt64
+  /// Whether only its thumbnail could be read.
+  var isThumbnail = false
 }
 
 /// A picture decoded no larger than it is drawn. Its image measures what the whole picture does,
@@ -241,8 +247,14 @@ enum MediaLoading {
     host: HostModel,
     revalidation: MediaRevalidationPolicy = .standard
   ) async throws -> LoadedPicture {
-    let payload = try await bytes(item, host: host, revalidation: revalidation)
-    if let svg = svgSource(payload.data, media: payload.media, label: item.label) {
+    let picture = try await picture(bytes(item, host: host, revalidation: revalidation), label: item.label)
+    noteDrawn(picture.image, for: item, host: host)
+    return picture
+  }
+
+  /// A picture decoded whole from its bytes.
+  static func picture(_ payload: MediaBytesPayload, label: String) async throws -> LoadedPicture {
+    if let svg = svgSource(payload.data, media: payload.media, label: label) {
       guard let rendered = await BlockRenderer.shared.renderSvg(svg) else { throw MediaFailure.unreadable }
       return LoadedPicture(
         data: payload.data, image: rendered.image, media: payload.media, revision: payload.revision)
@@ -253,7 +265,30 @@ enum MediaLoading {
       UIImage(data: data)?.preparingForDisplay()
     }.value
     guard let image else { throw MediaFailure.unreadable }
-    return LoadedPicture(data: payload.data, image: image, media: payload.media, revision: payload.revision)
+    return LoadedPicture(
+      data: payload.data, image: image, media: payload.media, revision: payload.revision,
+      isThumbnail: payload.isThumbnail)
+  }
+
+  /// A picture's bytes as they are in memory, without asking whether its file has changed since.
+  static func keptBytes(_ item: MediaItem, host: HostModel) -> MediaBytesPayload? {
+    resourceCache.keptBytes(for: item.cacheKey(hostId: host.id))
+  }
+
+  /// The pictures views hold decoded at their own size, for as long as they do.
+  private static let drawn = NSMapTable<NSString, UIImage>.strongToWeakObjects()
+
+  private static func noteDrawn(_ image: UIImage, for item: MediaItem, host: HostModel) {
+    drawn.setObject(image, forKey: item.cacheKey(hostId: host.id).storageKey as NSString)
+  }
+
+  /// A smaller copy of a picture to draw until the picture is here: the one that came with it, or
+  /// one a view draws or drew.
+  static func thumbnailAtHand(_ item: MediaItem, host: HostModel) -> UIImage? {
+    let key = item.cacheKey(hostId: host.id)
+    return DraftAttachment.image(dataURL: item.thumb)
+      ?? drawn.object(forKey: key.storageKey as NSString)
+      ?? resourceCache.keptThumbnail(for: key)
   }
 
   /// A thumbnail that fills `size` points, decoded from the picture's bytes at that size rather
@@ -327,7 +362,7 @@ enum MediaLoading {
       return try await resourceCache.loadImmutableThumbnail(
         for: cacheKey,
         variant: variant,
-        fetch: { try await client.blob(sessionId, hash: hash).bytes },
+        fetch: { try await client.picture(blob: hash, in: sessionId) },
         decode: decode)
     case .carried(let carriedKey):
       return try await resourceCache.loadImmutableThumbnail(
@@ -356,7 +391,9 @@ enum MediaLoading {
     revalidation: MediaRevalidationPolicy = .standard
   ) async throws -> FittedPicture {
     let payload = try await bytes(item, host: host, revalidation: revalidation)
-    return try await decodeFitted(payload, label: item.label, size: size, scale: scale)
+    let fitted = try await decodeFitted(payload, label: item.label, size: size, scale: scale)
+    noteDrawn(fitted.image, for: item, host: host)
+    return fitted
   }
 
   /// Revalidates an already-displayed `.file` picture and decodes a replacement only when the
@@ -371,7 +408,9 @@ enum MediaLoading {
   ) async throws -> FittedPicture? {
     let payload = try await bytes(item, host: host, revalidation: revalidation)
     guard payload.revision != currentRevision else { return nil }
-    return try await decodeFitted(payload, label: item.label, size: size, scale: scale)
+    let fitted = try await decodeFitted(payload, label: item.label, size: size, scale: scale)
+    noteDrawn(fitted.image, for: item, host: host)
+    return fitted
   }
 
   private static func decodeFitted(
@@ -540,7 +579,7 @@ enum MediaLoading {
   }
 
   /// The picture's bytes in one read, kept a while so the thumbnails and the viewer share them.
-  private static func bytes(
+  static func bytes(
     _ item: MediaItem,
     host: HostModel,
     revalidation: MediaRevalidationPolicy = .standard
@@ -576,7 +615,7 @@ enum MediaLoading {
     case .blob(let sessionId, let hash):
       let client = host.client
       return try await resourceCache.loadImmutableBytes(for: cacheKey) {
-        try await client.blob(sessionId, hash: hash).bytes
+        try await client.picture(blob: hash, in: sessionId)
       }
     case .carried(let carriedKey):
       return try await resourceCache.loadImmutableBytes(for: cacheKey) {
@@ -595,7 +634,7 @@ enum MediaLoading {
           fallbackThumbDataURL: fallbackThumbDataURL
         ) {
           try await resourceCache.loadImmutableBytes(for: cacheKey) {
-            try await client.readAttachment(id).bytes
+            try await client.picture(attachment: id)
           }
         }
       case .sessionBlob(let sessionId, let hash, let attachmentId, let fallbackThumbDataURL):
@@ -607,15 +646,15 @@ enum MediaLoading {
             try await resourceCache.loadImmutableBytes(for: cacheKey, fetch: fetch)
           },
           fetchBlob: {
-            try await client.blob(sessionId, hash: hash).bytes
+            try await client.picture(blob: hash, in: sessionId)
           },
           fetchAttachment: { attachmentId in
-            try await client.readAttachment(attachmentId).bytes
+            try await client.picture(attachment: attachmentId)
           }
         )
       case .thumbnail(_, let dataURL):
         guard let bytes = DraftAttachmentPreview.decodeDataURL(dataURL) else { throw MediaFailure.unreadable }
-        return MediaBytesPayload(data: bytes, media: nil, revision: 0, contentChanged: false)
+        return MediaBytesPayload(data: bytes, media: nil, revision: 0, contentChanged: false, isThumbnail: true)
       }
     }
   }
