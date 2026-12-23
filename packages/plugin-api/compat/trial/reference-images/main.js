@@ -21,7 +21,7 @@ async function pageOf(instance) {
 
 const REASONS = new Map([
   ['unsupported_type', 'Choose still PNG, JPEG or WebP images'],
-  ['too_large', `Choose up to ${MOST} images of up to 20 MiB each`],
+  ['too_large', `Choose up to ${MOST} images of up to 20 MiB and 32 million pixels each`],
 ])
 
 async function canChoose() {

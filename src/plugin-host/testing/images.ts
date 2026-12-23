@@ -1,7 +1,7 @@
 // Images the user chooses in a test. The app's own code checks each call, keeps the limits and hands
 // out the references; only what the user does at the file picker comes from the fixtures.
 import { PluginCallError } from '@shared/plugin-host'
-import { MEDIA_LIMITS, type MediaRef } from '@shared/plugin-media'
+import { MEDIA_LIMITS, validDimensions, type MediaRef } from '@shared/plugin-media'
 import type { TestFixtures, TestImage, TestPick } from '../../../packages/plugin-api/testing'
 import { PluginFilePicks } from '../../agent-host/plugin-runtime/file-picks'
 import type { PluginImagesDeps } from '../../agent-host/plugin-runtime/files-api'
@@ -52,6 +52,9 @@ export class TestImages {
       generation: () => (deps.permissions.includes('yuyu.files.pick') ? 1 : null),
       parse: async (data) => {
         const { mime = 'image/png', width = 1024, height = 1024 } = this.undecoded.shift() ?? {}
+        // The app has this from the image's own header, which the bytes here do not have.
+        if (!validDimensions(width, height))
+          throw new PluginCallError('too_large', 'Image exceeds the size limit')
         return { mime, width, height, data, thumbnail: THUMBNAIL }
       },
       ref: () => `pm_offline-${++timeline.images}`,

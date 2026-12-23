@@ -339,6 +339,14 @@
           "images": [{}, {}, {}, {}, {}]
         },
         {
+          "images": [
+            {
+              "width": 8064,
+              "height": 6048
+            }
+          ]
+        },
+        {
           "failure": "unavailable"
         }
       ]
@@ -388,7 +396,52 @@
           "aside": [
             {
               "type": "text",
-              "text": "Choose up to 4 images of up to 20 MiB each"
+              "text": "Choose up to 4 images of up to 20 MiB and 32 million pixels each"
+            }
+          ]
+        }
+      },
+      {
+        "event": "yuyu.page.action",
+        "payload": {
+          "page": "references",
+          "action": "add"
+        },
+        "keys": [],
+        "expect": {}
+      },
+      {
+        "event": "yuyu.page.data",
+        "payload": {
+          "page": "references"
+        },
+        "keys": ["aside", "body"],
+        "expect": {
+          "body": [
+            {
+              "type": "form",
+              "children": [
+                {
+                  "type": "mediaPicker",
+                  "id": "images",
+                  "items": [],
+                  "maxItems": 4,
+                  "reorderable": true,
+                  "add": "add"
+                }
+              ],
+              "submit": {
+                "type": "button",
+                "action": "use",
+                "label": "Use these images",
+                "disabled": true
+              }
+            }
+          ],
+          "aside": [
+            {
+              "type": "text",
+              "text": "Choose up to 4 images of up to 20 MiB and 32 million pixels each"
             }
           ]
         }
