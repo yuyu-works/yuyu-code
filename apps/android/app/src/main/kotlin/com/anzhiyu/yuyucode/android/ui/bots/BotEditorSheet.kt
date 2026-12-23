@@ -1290,7 +1290,7 @@ private fun BotHarnessModelPickerSheet(
                                     )
                                     Text(
                                         text = YuyuStrings.t(
-                                            "Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.",
+                                            "Official models are turned off and no model provider is enabled. Enable one in Agent Settings on your computer.",
                                         ),
                                         style = YuyuType.facts,
                                         color = colors.ink3,
