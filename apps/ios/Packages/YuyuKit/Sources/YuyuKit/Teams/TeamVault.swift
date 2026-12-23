@@ -1,0 +1,109 @@
+import CryptoKit
+import Foundation
+
+/// Where this phone keeps one team of one account.
+struct TeamPlace: Hashable, Sendable {
+  /// The server, as `InstanceStorageScope.instanceKey` names it.
+  var server: String
+  var account: String
+  var team: String
+
+  /// Names the place without telling whose it is.
+  var name: String {
+    let digest = SHA256.hash(data: Data("\(account)\0\(team)".utf8))
+    return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+  }
+}
+
+/// A `SecretStore` that can tell what it holds, so that nothing is left behind.
+protocol TeamSecretStore: SecretStore {
+  func accounts() throws -> [String]
+}
+
+extension KeychainStore: TeamSecretStore {}
+
+/// This phone's keys for its teams, each of them for one team only. They stay in this phone's Keychain: out of
+/// backups, out of iCloud and out of reach of the app's extensions.
+struct TeamVault: Sendable {
+  /// The device's own keys once it is approved.
+  struct Device: Codable, Equatable, Sendable {
+    var sign: TeamSecret
+    var kem: TeamSecret
+    var keys: PublicKeys
+
+    struct PublicKeys: Codable, Equatable, Sendable {
+      var sign: Data
+      var kem: Data
+    }
+
+    init(_ device: TeamGeneratedDevice) {
+      sign = TeamSecret(device.signSeed)
+      kem = TeamSecret(device.kemSecret)
+      keys = PublicKeys(sign: device.signPublicKey, kem: device.kemPublicKey)
+    }
+
+    var publicKeys: TeamKeys { TeamKeys(sign: keys.sign, kem: keys.kem) }
+    var id: Data { TeamSuite.deviceID(publicKeys) }
+  }
+
+  /// The keys of a team by epoch, and those of its projects.
+  struct Keys: Codable, Equatable, Sendable {
+    var team: [UInt64: TeamSecret] = [:]
+    var projects: [String: [UInt64: TeamSecret]] = [:]
+
+    subscript(project: String?) -> [UInt64: TeamSecret] {
+      get { project.map { projects[$0] ?? [:] } ?? team }
+      set {
+        if let project { projects[project] = newValue.isEmpty ? nil : newValue } else { team = newValue }
+      }
+    }
+  }
+
+  enum Item: String, CaseIterable, Sendable {
+    case device, keys
+    /// Opens what is saved of the team on this phone's disk.
+    case cache
+  }
+
+  /// A service of its own, whose items are all of teams.
+  static let service = "\(YuyuBrand.bundleId).teams"
+
+  let store: any TeamSecretStore
+
+  init(store: any TeamSecretStore = KeychainStore(service: Self.service)) { self.store = store }
+
+  private func account(_ item: Item, _ place: TeamPlace) -> String {
+    "\(place.server).\(place.name).\(item.rawValue)"
+  }
+
+  /// Nil only when there is none. A Keychain that cannot be read says nothing of what is in it, so that throws.
+  func read<Value: Decodable>(_ item: Item, of place: TeamPlace, as _: Value.Type = Value.self) throws -> Value? {
+    try store.read(account: account(item, place)).map { try JSONDecoder().decode(Value.self, from: $0) }
+  }
+
+  func write(_ value: some Encodable, as item: Item, of place: TeamPlace) throws {
+    try store.write(JSONEncoder().encode(value), account: account(item, place))
+  }
+
+  /// The key for the team's files, made on first use.
+  func cacheKey(of place: TeamPlace) throws -> SymmetricKey {
+    if let kept: TeamSecret = try read(.cache, of: place) { return SymmetricKey(data: kept.bytes) }
+    let made = SymmetricKey(size: .bits256)
+    try write(TeamSecret(made.withUnsafeBytes { Data($0) }), as: .cache, of: place)
+    return made
+  }
+
+  /// Forgets all keys of a team, and with them all that they open.
+  func forget(_ place: TeamPlace) throws {
+    for item in Item.allCases { try store.delete(account: account(item, place)) }
+  }
+
+  /// Forgets the keys of all teams on a server, whatever account they belong to.
+  func forget(server: String) throws {
+    for account in try store.accounts() where account.hasPrefix("\(server).") { try store.delete(account: account) }
+  }
+
+  func forgetAll() throws {
+    for account in try store.accounts() { try store.delete(account: account) }
+  }
+}
