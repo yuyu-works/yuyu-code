@@ -27,7 +27,6 @@ import {
   PERSONAL_AGENT_V1_FEATURE,
   PROTOCOL_VERSION,
 } from '@shared/remote/protocol'
-import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { writeFileAtomic, type JsonFileOptions } from '../agent-host/storage'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
@@ -369,6 +368,7 @@ describe('a paired device', () => {
         'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
+        'personal-agent-v1',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -638,6 +638,7 @@ describe("a device's notifications", () => {
         'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
+        'personal-agent-v1',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -689,6 +690,7 @@ describe("a device's notifications", () => {
         'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
+        'personal-agent-v1',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -717,6 +719,7 @@ describe("a device's notifications", () => {
         'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
+        'personal-agent-v1',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -3601,8 +3604,7 @@ describe('device-list-watch negotiation and watch lifecycle', () => {
   })
 
   it('omits personal-agent-v1 and uniformly refuses v1 RPCs and parameters when disabled while preserving legacy Bot flows', async () => {
-    expect(PERSONAL_AGENT_V1).toBe(false)
-    const t = await setup({ withAgent: true })
+    const t = await setup({ withAgent: true, personalAgentV1: false })
     await t.agent.host.projects.add(t.agent.project)
 
     // Neither a legacy client nor a newer client receives personal-agent-v1 while disabled.

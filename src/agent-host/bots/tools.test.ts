@@ -767,13 +767,15 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
       settle: () => {},
     }
 
-    // Default (PERSONAL_AGENT_V1 disabled): hides `reason` in schema and refuses it at call time,
+    // Disabled: hides `reason` in schema and refuses it at call time,
     // while legacy handoff_to_bot calls without `reason` continue working normally.
-    const disabledHandoffTool = botToolsForRole({ origin: 'bot_main', isDerived: false }).find(
-      (tool) => tool.name === HANDOFF_TO_BOT,
-    )
+    const disabledHandoffTool = botToolsForRole({
+      origin: 'bot_main',
+      isDerived: false,
+      personalAgentV1: false,
+    }).find((tool) => tool.name === HANDOFF_TO_BOT)
     expect(disabledHandoffTool?.inputSchema.properties).not.toHaveProperty('reason')
-    const disabledTools = new BotTools(baseDeps)
+    const disabledTools = new BotTools({ ...baseDeps, personalAgentV1: () => false })
     const refused = await disabledTools.call(
       { sessionId: 'main-personal', project: '/bots/personal' },
       HANDOFF_TO_BOT,
