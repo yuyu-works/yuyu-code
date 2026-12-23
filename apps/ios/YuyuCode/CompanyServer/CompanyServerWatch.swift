@@ -138,8 +138,12 @@ extension AppModel {
 
   /// The company server in use and the ones that are not, as a list says them.
   func serverStatus(_ server: ServerInstance) -> String {
-    guard server.id == activeInstance.id else { return yuyuText("Company server · Not signed in") }
+    let count = teams.on(server).count
+    guard server.id == activeInstance.id else {
+      return count > 0 ? yuyuText("Company server · \(count) teams") : yuyuText("Company server · Not signed in")
+    }
     if let trouble = companyTrouble { return trouble.status(lastSeen: server.lastVerifiedAt) }
+    if count > 0 { return yuyuText("Company server · \(count) teams") }
     if !companyWatch.answered || !teams.isSettled { return yuyuText("Connecting…") }
     return yuyuText("Company server · No teams yet")
   }

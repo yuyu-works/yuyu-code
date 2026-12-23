@@ -57,6 +57,30 @@ final class TeamsModel {
 
   func team(_ id: String) -> TeamDetail? { all.first { $0.id == id } }
 
+  /// The teams on a server as far as they are known here.
+  func on(_ server: ServerInstance) -> [TeamDetail] {
+    server.id == app?.activeInstance.id ? all : elsewhere[server.id] ?? []
+  }
+
+  func isShown(_ team: TeamDetail, on server: ServerInstance) -> Bool {
+    server.id == app?.activeInstance.id && shown?.id == team.id
+  }
+
+  /// The devices that wait for the user in the teams on the server in use, the latest first. A team that can only be
+  /// read for now has none to see to.
+  var waiting: [TeamRequest<TeamWaitingDevice>] {
+    all.filter { $0.pause == nil && $0.ending == nil }
+      .flatMap { team in team.waiting.map { TeamRequest(team: team, device: $0) } }
+      .filter { $0.device.expiresAt > .now }
+      .sorted { $0.device.askedAt > $1.device.askedAt }
+  }
+
+  /// What became of the devices that did wait, the latest first.
+  var handled: [TeamRequest<TeamHandledDevice>] {
+    all.flatMap { team in team.handled.map { TeamRequest(team: team, device: $0) } }
+      .sorted { $0.device.at > $1.device.at }
+  }
+
   /// Whether the page that stops at a record which does not match comes first.
   func stops(at team: TeamDetail) -> Bool {
     guard let pause = team.pause, pause.isConflict else { return false }
@@ -83,7 +107,8 @@ final class TeamsModel {
 
   /// Shows the computers again, where there are any.
   func close() {
-    guard chosen != nil, app?.showsCompanyHome == false else { return }
+    guard let app, chosen != nil, !app.showsCompanyHome else { return }
+    app.paths[.sessions]?.removeAll { if case .team = $0 { true } else { false } }
     choose(nil)
   }
 
@@ -299,4 +324,12 @@ final class TeamsModel {
       self.isSlow = isSlow
     }
   #endif
+}
+
+/// A device that asked to be let in to one of the teams.
+struct TeamRequest<Device: Identifiable>: Identifiable where Device.ID == String {
+  let team: TeamDetail
+  let device: Device
+
+  var id: String { "\(team.id)/\(device.id)" }
 }
