@@ -11,6 +11,7 @@
 @import './tokens.css';
 @import './affect.css';
 @import './activity-bar.css';
+@import './sidebar-menu.css';
 @import './session.css';
 @import './plan-steps.css'; /* yuyu */
 @import './asking.css'; /* yuyu */
@@ -20,6 +21,7 @@
 @import './genui.css';
 @import './decision.css';
 @import './sync-settings.css';
+@import './session-import.css';
 @import './theme.css';
 
 /* Streamdown and its code plugin style their elements with Tailwind classes. */
@@ -34,12 +36,20 @@
   * {
     @apply border-border outline-focus;
   }
+  /* A sheet cuts its content at the title row, above its card, so what comes first on the card is
+     cut to the card's rounded top, or its background, scroll fade or picture would square the
+     corners. It is in this layer so that a scroller there keeps its own overflow. A sheet below
+     another (--sheet-head: 0) has its head on the card, so what follows stays square. */
+  .kettu-sheet-head + * {
+    overflow: clip;
+    border-start-start-radius: min(var(--sheet-inside-radius), var(--sheet-head));
+    border-start-end-radius: min(var(--sheet-inside-radius), var(--sheet-head));
+  }
   html {
     @apply font-sans;
     font-feature-settings: var(--ui-features);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
     scrollbar-width: var(--scrollbar-width);
     /* 窗口底层桌面色统一使用不透明 --bg-desk（即 --bg-sidebar），各面板作为实体卡片叠在其上。 */
     background-color: var(--bg-desk);
@@ -163,14 +173,17 @@
   kbd {
     font-family: var(--font-mono);
   }
-  /* JetBrains Mono's ligatures stay off, so -> and != show as typed. Diffs and the terminal draw
-     their text inside these hosts, which pass it on. */
+  /* Ligatures are off unless Settings turns them on, so -> and != show as typed. Diffs and the
+     terminal draw their text inside these hosts, which pass it on; keys and the terminal never
+     take them. */
   code,
   pre,
-  kbd,
   samp,
   .font-mono,
-  .diff,
+  .diff {
+    font-variant-ligatures: var(--code-ligatures);
+  }
+  kbd,
   .xterm {
     font-variant-ligatures: none;
   }
@@ -203,6 +216,20 @@
   .kettu-host-top-layer > [data-base-ui-portal] > * {
     pointer-events: auto;
   }
+}
+
+/* Kettu draws its scrollbars with ::-webkit-scrollbar (styles/scrollbars.css). scrollbar-color
+   would turn that off for the whole subtree, since it is inherited, so it is set only where the
+   pseudo-elements do not exist and the system's bar is all there is. */
+@supports not selector(::-webkit-scrollbar) {
+  html {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+/* A strip that scrolls sideways keeps no bar. */
+@utility no-scrollbar {
+  scrollbar-width: none;
 }
 
 @utility app-region-drag {
@@ -422,7 +449,7 @@ html[data-window-translucent] .ui-as-side {
   height: var(--card-header);
 }
 @utility h-top-bar {
-  height: var(--top-bar);
+  height: var(--head-height);
 }
 
 /* Inline icons sit centred on the text around them. */
@@ -551,7 +578,7 @@ html[data-window-translucent] .ui-as-side {
 }
 
 /* Windows and Linux: the page cannot dim the window's own controls, so a scrim starts under the
-   band they sit in, which leaves the band and the controls the same shade. */
+   row they sit in, which leaves the row and the controls the same shade. */
 :root[data-client='desktop']:not([data-platform='darwin'])
   :is(
     .kettu-settings-scrim,
@@ -559,20 +586,21 @@ html[data-window-translucent] .ui-as-side {
     [data-slot='dialog-overlay'],
     [data-slot='alert-dialog-overlay']
   ) {
-  top: var(--title-bar);
+  top: var(--title-row);
 }
 
-/* A sweep of light across a surface. */
+/* A block of light, 40% of its track wide, crossing the track at one speed: each lap starts and ends
+   with the block just out of sight. */
 @keyframes sheen {
   from {
-    transform: translateX(-100%);
+    transform: translateX(-40%);
   }
   to {
     transform: translateX(100%);
   }
 }
 @utility animate-sheen {
-  animation: sheen calc(1.6s * var(--motion-scale)) var(--ease-standard) infinite;
+  animation: sheen calc(1.6s * var(--motion-scale)) linear infinite;
 }
 
 /* The mode button's one flash of the fox when something else changed the mode. */
@@ -848,11 +876,11 @@ span[data-slot='spinner'] {
 /* Pause infinite decorative animations while the page is hidden (minimized / another Space / hidden
    panel) or another app has the focus. */
 :root:is([data-page-hidden], [data-window-blurred]) {
-  & .animate-pulse,
+  & .animate-pulse:not([data-running-mark], [data-running-mark] *),
   & .animate-ping,
   & .motion-safe\:animate-pulse,
   & .motion-safe\:animate-ping,
-  & .animate-spin,
+  & .animate-spin:not([data-running-mark], [data-running-mark] *),
   & .animate-attention,
   & .animate-breathe,
   & .animate-sheen,
@@ -877,10 +905,8 @@ span[data-slot='spinner'] {
   & .ui-ansc__caret,
   & .ui-tcc__glint,
   & .ui-tcc__glint > span,
-  & .ui-tcc__spinner,
   & .ui-thinkc__glint,
   & .ui-thinkc__glint::after,
-  & .ui-thinkc__mark i,
   & .ui-thinkc__dot,
   & .ui-stc__glint,
   & .ui-stc__glint::after,
@@ -895,7 +921,6 @@ span[data-slot='spinner'] {
   & .ui-shm-text__glint,
   & .ui-shm-text__glint::after,
   & .ui-shm-text__glint > span,
-  & .ui-atrc__spin,
   & .ui-atrc__status-glint,
   & .ui-atrc__status-glint > span,
   & .ui-atrc__sub[data-state='running'] .ui-atrc__dot::after,
@@ -908,8 +933,6 @@ span[data-slot='spinner'] {
   & .ui-alc__block[data-status='running']::after,
   & .ui-alc__flag,
   & .ui-crsc__pulse,
-  & .ui-crsc__mark[data-busy] i,
-  & .ui-crsc__logo[data-busy],
   & .ui-crsc__shimmer-glint,
   & .ui-crsc__shimmer-glint > span,
   & .ui-mac__btn[data-busy] .ui-mac__spin,
@@ -954,10 +977,25 @@ span[data-slot='spinner'] {
   & .k-vs-band::after,
   & .k-vs-pulse,
   & .mx-spin,
-  & .command-run-state__dot::before,
-  & .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before,
   & .ks-jump[data-mark='waiting'] circle[data-cell='4'],
   & .ui-gf-bleed {
+    animation-play-state: paused !important;
+  }
+}
+/* The small marks of a running task go on in a visible window without the focus, or the task looks
+   stuck on a second display; hidden, they pause too. A shared spinner or pulse that is such a mark
+   carries data-running-mark, on itself or around it. */
+:root[data-page-hidden] {
+  & [data-running-mark],
+  & [data-running-mark] :is(.animate-pulse, .animate-spin),
+  & .ui-tcc__spinner,
+  & .ui-thinkc__mark i,
+  & .ui-atrc__spin,
+  & .ui-crsc__mark[data-busy] i,
+  & .ui-crsc__logo[data-busy],
+  & .ksw-board-toggle__pulse,
+  & .command-run-state__dot::before,
+  & .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
     animation-play-state: paused !important;
   }
 }
@@ -1287,7 +1325,7 @@ span[data-slot='spinner'] {
     color: var(--code-inline);
     padding: 0.0667em 0.3333em;
     font-family: var(--font-mono);
-    font-variant-ligatures: none;
+    font-variant-ligatures: var(--code-ligatures);
     font-size: calc(0.8667em + var(--code-size-offset));
     letter-spacing: calc(var(--letter-spacing-code) * 1em);
   }
@@ -1510,6 +1548,17 @@ span[data-slot='spinner'] {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* A session's live title is cut to its column, which was measured from the id it stands for. */
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) [data-live-title] {
+    > .thread-link {
+      display: block;
+      overflow-x: clip;
+      text-overflow: ellipsis;
+    }
+    & .session-ref-title {
+      display: inline;
+    }
+  }
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-numeric] {
     padding-left: 16px;
     text-align: right;
@@ -1596,20 +1645,38 @@ span[data-slot='spinner'] {
   & [data-subrow-table] [data-subrow-main]:last-child > [data-streamdown='table-cell'] {
     padding-bottom: 10px;
   }
+  /* The folded columns are named on a second header line, above the header's rule. */
+  & [data-subrow-table] > [data-streamdown='table-header'] > [data-streamdown='table-row'] {
+    border-bottom: 0;
+  }
+  & [data-subrow-table] > [data-streamdown='table-header'] > [data-subrow-detail] {
+    border-bottom: var(--border-width) solid var(--border-default);
+  }
   & [data-subrow-cell] {
+    --subrow-indent: 16px;
     border: 0;
-    padding: 2px 0 11px;
+    padding: 2px 0 11px var(--subrow-indent);
     text-align: left;
     vertical-align: top;
   }
-  & [data-subrow-stack] {
+  & :is([data-subrow-stack], [data-subrow-legend]) {
     position: sticky;
-    left: 0;
+    left: var(--subrow-indent);
     display: flex;
+    margin: 0;
+    max-width: calc(var(--table-subrow-max, 100%) - var(--subrow-indent));
+  }
+  & [data-subrow-stack] {
     flex-direction: column;
     gap: 4px;
-    margin: 0;
-    max-width: var(--table-subrow-max, 100%);
+  }
+  & [data-subrow-legend] {
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    color: var(--text-tertiary);
+    font-size: calc(var(--prose-size) - 3px);
+    line-height: 18px;
   }
   & [data-subrow-note] {
     display: flex;
@@ -2210,7 +2277,7 @@ body > div[id^='dkettu-mermaid-'] {
   padding: 2px 0 11px;
   font-family: var(--font-mono);
   font-size: calc(var(--prose-size) - 2.5px + var(--code-size-offset));
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   letter-spacing: calc(var(--letter-spacing-code) * 1em);
   line-height: var(--line-height-code);
   scrollbar-width: var(--scrollbar-width);
@@ -2346,7 +2413,7 @@ body > div[id^='dkettu-mermaid-'] {
   padding: 3px 0;
   font-family: var(--font-mono);
   font-size: calc(var(--prose-size) - 2.5px + var(--code-size-offset));
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   letter-spacing: calc(var(--letter-spacing-code) * 1em);
   line-height: var(--line-height-code);
 }
@@ -2630,7 +2697,7 @@ body > div[id^='dkettu-mermaid-'] {
   color: var(--text-tertiary);
   font-family: var(--font-mono);
   font-size: calc(11.5px + var(--code-size-offset));
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   line-height: calc(19px + var(--code-line-height-offset));
   white-space: pre;
   text-overflow: ellipsis;
@@ -2641,39 +2708,52 @@ body > div[id^='dkettu-mermaid-'] {
 
 /* Diffs keep the code surface while the library styles the changes. */
 .diff {
-  --diffs-light-bg: var(--bg-code-block);
-  --diffs-dark-bg: var(--bg-code-block);
+  --diffs-light-bg: var(--diff-bg);
+  --diffs-dark-bg: var(--diff-bg);
+}
+:root[data-installed-theme] .diff,
+[data-installed-theme] [data-theme] .diff {
+  --diffs-addition-color-override: var(--code-success);
+  --diffs-deletion-color-override: var(--code-danger);
+  --diffs-modified-color-override: var(--diff-modified);
+  --diffs-fg-number-override: var(--diff-gutter-fg);
+  --diffs-fg-number-addition-override: var(--diff-gutter-fg);
+  --diffs-fg-number-deletion-override: var(--diff-gutter-fg);
+  --diffs-bg-selection-override: var(--diff-selection-bg);
+  --diffs-bg-selection-number-override: var(--diff-selection-bg);
+  --diffs-bg-separator-override: var(--diff-separator-bg);
 }
 
 /* Compact line height for inline working-tree previews inside the Git changes list. */
 .git-inline-diff {
   --diffs-line-height: var(--code-line-height);
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
 }
 
 /* The Files pane keeps theme tints; lines picked to mention take the selection's fox tint. */
 .files-diff {
-  --diffs-light-bg: var(--bg-code-block);
-  --diffs-dark-bg: var(--bg-code-block);
+  --diffs-light-bg: var(--diff-bg);
+  --diffs-dark-bg: var(--diff-bg);
   --diffs-addition-color-override: var(--code-success);
   --diffs-deletion-color-override: var(--code-danger);
+  --diffs-modified-color-override: var(--diff-modified);
   --diffs-bg-addition-override: var(--diff-add);
   --diffs-bg-addition-number-override: var(--diff-add);
   --diffs-bg-addition-emphasis-override: var(--diff-add-word);
   --diffs-bg-deletion-override: var(--diff-del);
   --diffs-bg-deletion-number-override: var(--diff-del);
   --diffs-bg-deletion-emphasis-override: var(--diff-del-word);
-  --diffs-fg-number-override: var(--syntax-comment);
-  --diffs-fg-number-addition-override: var(--syntax-comment);
-  --diffs-fg-number-deletion-override: var(--syntax-comment);
-  --diffs-bg-selection-override: var(--selection);
-  --diffs-bg-selection-number-override: var(--selection);
-  --diffs-bg-separator-override: var(--bg-subtle);
+  --diffs-fg-number-override: var(--diff-gutter-fg);
+  --diffs-fg-number-addition-override: var(--diff-gutter-fg);
+  --diffs-fg-number-deletion-override: var(--diff-gutter-fg);
+  --diffs-bg-selection-override: var(--diff-selection-bg);
+  --diffs-bg-selection-number-override: var(--diff-selection-bg);
+  --diffs-bg-separator-override: var(--diff-separator-bg);
   --diffs-header-font-family: var(--font-mono);
   --diffs-line-height: calc(21px + var(--code-line-height-offset));
   /* A changed line's tint runs from the numbers into the code without a seam. */
   --diffs-gap-style: none;
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
 }
 .files-diff-hunk {
   font-size: var(--code-size);
@@ -2731,7 +2811,7 @@ body > div[id^='dkettu-mermaid-'] {
   --prose-size: var(--thread-prose-size);
   display: flex;
   flex-direction: column;
-  max-height: 86vh;
+  max-height: min(86vh, var(--dialog-room));
   overflow: hidden;
 }
 [data-table-modal-search] {
@@ -2834,6 +2914,6 @@ body > div[id^='dkettu-mermaid-'] {
 }
 @media (max-width: 719px) {
   .table-expand-dialog {
-    max-height: calc(100dvh - 16px);
+    max-height: min(calc(100dvh - 16px), var(--dialog-room));
   }
 }

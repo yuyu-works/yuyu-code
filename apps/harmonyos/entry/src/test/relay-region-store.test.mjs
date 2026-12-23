@@ -1938,12 +1938,12 @@ test('RD never takes grants from mirrors, a forwarded list or disk, even after a
   assert.equal(await f.store.rdGrant(), null);
   assert.equal(f.store.isRdGrantCurrent(grant), true);
   const withdrawal = await f.fakeCatalog(catalog.serial + 1, null);
-  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: withdrawal, regions: [] });
+  await f.store.adoptHostSponsors('host', { type: 'relay.sponsors', list: withdrawal, regions: [] });
   assert.equal(f.store.isRdGrantCurrent(grant), false);
   assert.equal(f.store.isSponsorOrigin(grant.node.ordinary), true);
   assert.equal(f.store.isSponsorOrigin(grant.node.origin), true);
   const newList = await f.fakeCatalog(catalog.serial + 2);
-  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: newList, regions: [] });
+  await f.store.adoptHostSponsors('host', { type: 'relay.sponsors', list: newList, regions: [] });
   assert.deepEqual(f.snapshot().rdNodes, []);
   f.answer.sponsors = newList;
   await f.store.refreshList();
@@ -2092,7 +2092,7 @@ test('a withdrawn RD node must obtain a new grant before it can be used again', 
   const first = await f.store.rdGrant();
   assert.ok(first);
   const withdrawal = await f.fakeCatalog(catalog.serial + 1, null);
-  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: withdrawal, regions: [] });
+  await f.store.adoptHostSponsors('host', { type: 'relay.sponsors', list: withdrawal, regions: [] });
   assert.equal(f.store.isRdGrantCurrent(first), false);
   f.account.rdRelayToken = async () => null;
   f.answer.sponsors = await f.fakeCatalog(catalog.serial + 2);
@@ -2704,7 +2704,7 @@ test('RelayRegionStore verifies signed Pro sponsor pools, isolates mirrors and h
     { id: 's-prem', origin: premOrigin, pool: 'sponsor', pro: true },
     { id: 's-ord', origin: ordOrigin, pool: 'premium', pro: true },
   ]);
-  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: otherPlanSponsors, regions: [] });
+  await f.store.adoptHostSponsors('host', { type: 'relay.sponsors', list: otherPlanSponsors, regions: [] });
   assert.equal(f.store.proPool(premOrigin), 'premium');
   assert.equal(f.store.proPool(ordOrigin), 'sponsor');
 
@@ -2755,4 +2755,63 @@ test('RelayRegionStore verifies signed Pro sponsor pools, isolates mirrors and h
   const pickedTarget = f.store.resolveTargets({ id: 'host-picked', urls: [main, region('sh').origin] })
     .find(t => t.origin === region('sh').origin);
   assert.equal(pickedTarget?.isPicked, true);
+});
+
+test('relay.prefer-sponsor carries the leg to each sponsor node, unless the user chose one', async () => {
+  const f = setup();
+  const node = (id, ip, overrides = {}) => region(id, {
+    origin: `https://203.0.113.${ip}:7443`, pin: `pin-${id}`, group: 'community', operator: 'sponsor', ...overrides,
+  });
+  const [near, down, far] = [node('s-near', 1), node('s-down', 2), node('s-far', 3)];
+  const times = { [near.origin]: 10, [down.origin]: null, [far.origin]: 90 };
+  f.verifySponsors = async () => null;
+  const official = f.answer;
+  const sponsors = f.signed(5, [near, down, far, node('s-probe', 4, { state: 'probe' })]);
+  f.answer = { ...official, sponsors };
+  const pins = new Map();
+  f.pinPing = async (origin, pin) => { pins.set(origin, pin); return times[origin]; };
+  const said = () => JSON.parse(f.store.preferSponsorMessage());
+  await f.initialize();
+  assert.equal(f.store.preferSponsorMessage(), null);
+  f.account.state.status = 'signedIn';
+  await f.store.tick();
+
+  // Each is timed through the pin its signed entry gives.
+  assert.deepEqual([...pins], [near, down, far].map(({ origin, pin }) => [origin, pin]));
+  const all = [{ id: near.id, rtt: 10 }, { id: down.id, rtt: null }, { id: far.id, rtt: 90 }];
+  assert.deepEqual(said(), { type: 'relay.prefer-sponsor', regions: [near.id, far.id], list: sponsors, rtts: all });
+  // A sponsor node stays apart from the official ones.
+  assert.equal(f.store.isOfficialOrigin(near.origin), false);
+  assert.equal(f.store.officialPinOf(near.origin), null);
+
+  // One that keeps failing is not to be used, though it answers, and the hosts hear of it at once.
+  let published = 0;
+  f.store.onStateChange = () => { published += 1; };
+  for (let i = 0; i < 2; i++) f.store.failed(near.origin);
+  assert.ok(published > 0);
+  assert.deepEqual(said().rtts[0], { id: near.id, rtt: null });
+  // With none left to use instead, it is again.
+  for (let i = 0; i < 2; i++) f.store.failed(far.origin);
+  assert.deepEqual(said().rtts, all);
+  f.store.networkChanged();
+
+  // The user's choice holds by its place in `regions`, as every host reads it.
+  f.store.setPreference({ kind: 'official', id: far.id });
+  assert.deepEqual(said().regions, [far.id, near.id]);
+  assert.equal('rtts' in said(), false);
+  f.store.setPreference({ kind: 'official', id: 'hk' });
+  assert.deepEqual(said().rtts, all);
+
+  // A node listed since is left out until it is timed.
+  const added = node('s-new', 5);
+  f.answer = { ...official, sponsors: f.signed(6, [near, added]) };
+  f.etag = '"newer"';
+  await f.store.refreshList();
+  assert.deepEqual(said().rtts, [{ id: near.id, rtt: 10 }]);
+
+  f.store.setOfficialOnly(true);
+  assert.equal(f.store.preferSponsorMessage(), null);
+  pins.clear();
+  await f.store.measureAll();
+  assert.equal(pins.size, 0);
 });

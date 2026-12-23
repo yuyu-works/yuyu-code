@@ -1,5 +1,8 @@
 import { PLATFORM_LIMITS } from './plugin-platform'
 
+/** The still images a plugin may be given, by the type their own header names. */
+export const MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const
+
 export const MEDIA_LIMITS = {
   items: PLATFORM_LIMITS.mediaItems,
   fileBytes: 20 * 1024 * 1024,
@@ -12,13 +15,15 @@ export const MEDIA_LIMITS = {
   thumbnailEdge: 448,
   thumbnailBytes: 256 * 1024,
   referenceMs: 15 * 60_000,
+  /** How long a picker may stay open before what it asked for is void. */
+  pickMs: 15 * 60_000,
   uploadMs: 5 * 60_000,
   parseMs: 15_000,
 } as const
 
 export interface MediaRef {
   ref: string
-  mime: 'image/png' | 'image/jpeg' | 'image/webp'
+  mime: (typeof MEDIA_TYPES)[number]
   width: number
   height: number
   bytes: number

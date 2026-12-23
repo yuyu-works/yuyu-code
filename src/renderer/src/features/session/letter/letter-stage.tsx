@@ -17,7 +17,7 @@ import { useTranslation } from 'react-i18next'
 import { letterYear } from '@shared/yuyu/letter'
 import { Dialog, DialogPortal, DialogTitle } from '@renderer/components/ui/dialog'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
-import { hasBand } from '@renderer/lib/platform'
+import { hasCaptionButtons } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
   awaitKey,
@@ -351,7 +351,7 @@ function Stage({ open }: { open: OpenLetter }) {
         data-theme="dark"
         className={cn(
           'kettu-letter__band app-region-drag',
-          hasBand ? 'kettu-letter__band--window h-(--title-bar)' : 'h-top-bar',
+          hasCaptionButtons ? 'kettu-letter__band--window h-(--title-row)' : 'h-top-bar',
         )}
       >
         <PanelButton label={t('common:actions.close')} shortcut="Esc" onClick={closeLetter}>

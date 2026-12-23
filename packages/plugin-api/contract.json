@@ -40,6 +40,20 @@
       "platform": 2,
       "type": "PluginJobSnapshot",
       "host": "desktop"
+    },
+    "yuyu.files@1": {
+      "since": "unreleased",
+      "stability": "trial",
+      "platform": 2,
+      "type": "PluginFilesPickInput",
+      "host": "desktop"
+    },
+    "yuyu.media@1": {
+      "since": "unreleased",
+      "stability": "trial",
+      "platform": 2,
+      "type": "PluginMediaRef",
+      "host": "desktop"
     }
   },
   "components": {
@@ -286,6 +300,27 @@
       },
       "confirmation": "perRequest",
       "scope": "originatingAction"
+    },
+    "yuyu.files.pick": {
+      "since": "unreleased",
+      "stability": "trial",
+      "confirmation": "systemPicker",
+      "scope": "originatingAction",
+      "limit": "media"
+    },
+    "yuyu.media.describe": {
+      "since": "unreleased",
+      "stability": "trial",
+      "allOf": ["yuyu.files.pick"],
+      "scope": "page",
+      "limit": "media.items"
+    },
+    "yuyu.media.release": {
+      "since": "unreleased",
+      "stability": "trial",
+      "allOf": ["yuyu.files.pick"],
+      "scope": "page",
+      "limit": "media.items"
     }
   },
   "permissions": {
@@ -705,6 +740,27 @@
       "permission": "yuyu.jobs.submit",
       "args": "PluginJobRetryDownloadInput",
       "result": "PluginJobSubmitResult"
+    },
+    "yuyu.files.pick": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.files.pick",
+      "args": "PluginFilesPickInput",
+      "result": "PluginFilesPickResult"
+    },
+    "yuyu.media.describe": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null,
+      "args": "PluginMediaRefsInput",
+      "result": "PluginMediaRefsResult"
+    },
+    "yuyu.media.release": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null,
+      "args": "PluginMediaRefsInput",
+      "result": "PluginMediaReleaseResult"
     }
   },
   "events": {
@@ -940,6 +996,11 @@
     },
     "yuyu.page.closed": {
       "since": "0.2.7",
+      "stability": "trial",
+      "permission": "yuyu.pages"
+    },
+    "yuyu.page.result": {
+      "since": "unreleased",
       "stability": "trial",
       "permission": "yuyu.pages"
     },
@@ -1765,6 +1826,27 @@
       "expired": "unreleased",
       "revoked": "unreleased",
       "unavailable": "unreleased"
+    },
+    "page.outcome": {
+      "accepted": "unreleased",
+      "declined": "unreleased",
+      "expired": "unreleased",
+      "failed": "unreleased"
+    },
+    "files.accept": {
+      "image/png": "unreleased",
+      "image/jpeg": "unreleased",
+      "image/webp": "unreleased"
+    },
+    "files.source": {
+      "system": "unreleased"
+    },
+    "files.failureCode": {
+      "unsupported_type": "unreleased",
+      "too_large": "unreleased",
+      "busy": "unreleased",
+      "unavailable": "unreleased",
+      "failed": "unreleased"
     }
   },
   "limits": {
@@ -2084,6 +2166,20 @@
         "pluginLibraryBytes": 1073741824,
         "pluginLibraryItems": 2000,
         "hostLibraryBytes": 4294967296
+      }
+    },
+    "media": {
+      "since": "unreleased",
+      "stability": "trial",
+      "direction": "maximum",
+      "values": {
+        "items": 14,
+        "fileBytes": 20971520,
+        "batchBytes": 67108864,
+        "edge": 8192,
+        "pixels": 32000000,
+        "referenceMs": 900000,
+        "pickMs": 900000
       }
     }
   },

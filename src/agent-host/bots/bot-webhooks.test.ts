@@ -2,6 +2,7 @@
 // open one of the same key, the entry's level ceiling, the answers the connector gets and the list
 // of calls kept for the entry's page; and the other settings the Bot's page keeps on the host.
 
+import { createHmac } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -16,6 +17,7 @@ import {
   normalizeBotWebhooks,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { FromSession } from '@shared/thread'
 import { BotManager, type BotSessionBridge } from './manager'
 import { signWebhookBody, type WebhookCall } from './webhooks'
 
@@ -103,7 +105,7 @@ function claudeCode(): AgentStatus {
 function sessionBridge() {
   let seq = 1
   const created: { sessionId: string; prompt: string; level: string; projectPath: string }[] = []
-  const sent: { sessionId: string; text: string }[] = []
+  const sent: { sessionId: string; text: string; from?: FromSession }[] = []
   const bridge: BotSessionBridge = {
     createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
     createWorkSession: vi.fn(async ({ prompt, level, projectPath }) => {
@@ -111,11 +113,11 @@ function sessionBridge() {
       created.push({ sessionId, prompt, level, projectPath })
       return { sessionId, branch: null }
     }),
-    sendMessage: vi.fn(async (sessionId, content) => {
+    sendMessage: vi.fn(async (sessionId, content, options) => {
       const text = content
         .map((c: { type: string; text?: string }) => (c.type === 'text' ? (c.text ?? '') : ''))
         .join('\n')
-      sent.push({ sessionId, text })
+      sent.push({ sessionId, text, ...(options?.from ? { from: options.from } : {}) })
     }),
     readLatestReply: vi.fn(async (sessionId) => `Checked the failed run in ${sessionId}.`),
     archiveSession: vi.fn(async () => {}),
@@ -147,6 +149,29 @@ function signedCall(
       'content-type': 'application/json',
       'x-kettu-timestamp': String(timestamp),
       'x-kettu-signature': signWebhookBody(secret, timestamp, raw),
+      ...headers,
+    },
+    body: raw,
+    receivedAt: Date.now(),
+  }
+}
+
+/** A call as GitHub signs it, over the body alone; one it sends again has the same delivery ID. */
+function githubCall(
+  entryId: string,
+  secret: string,
+  delivery: string | null,
+  headers: Record<string, string> = {},
+): WebhookCall {
+  const raw = Buffer.from(JSON.stringify({ about: delivery }))
+  return {
+    deliveryId: `wh_${++callSeq}`,
+    entryId,
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`,
+      ...(delivery === null ? {} : { 'x-github-delivery': delivery }),
       ...headers,
     },
     body: raw,
@@ -344,6 +369,26 @@ describe('Bot webhook entries', () => {
     expect(sessions.created).toHaveLength(3)
   })
 
+  it('names the work of calls that arrive together after what each is about (#9281)', async () => {
+    const { webhookId, secret } = await botWithEntry()
+    const bodies = [
+      { issue: { number: 12 } },
+      { pull_request: { number: 13 } },
+      { issue: { number: '../14' } },
+      { run: 1 },
+    ]
+    await Promise.all(
+      bodies.map((body) => manager.handleWebhookCall(signedCall(webhookId, secret, body))),
+    )
+    const titles = vi
+      .mocked(sessions.bridge.createWorkSession)
+      .mock.calls.map(([params]) => params.title)
+    expect(titles).toHaveLength(4)
+    expect(new Set(titles).size).toBe(4)
+    expect(titles).toEqual(expect.arrayContaining(['#12 CI failures', '#13 CI failures']))
+    expect(titles.filter((title) => /^\[[0-9a-f]{6}\] CI failures$/.test(title))).toHaveLength(2)
+  })
+
   it('answers a wrong signature, a paused Bot and one over its limits as the connector expects', async () => {
     const { bot, webhookId, secret } = await botWithEntry({}, { maxDaily: 1 })
     expect(
@@ -411,6 +456,18 @@ describe('Bot webhook entries', () => {
     )
   })
 
+  it("hands a later call to open work as someone else's text, not as the owner's", async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    const key = { 'x-kettu-key': 'run-7' }
+    await manager.handleWebhookCall(signedCall(webhookId, secret, { step: 1 }, key))
+    await manager.handleWebhookCall(signedCall(webhookId, secret, { step: 2 }, key))
+    expect(sessions.sent).toHaveLength(1)
+    expect(sessions.sent[0]).toMatchObject({
+      sessionId: sessions.created[0]!.sessionId,
+      from: { bot: { id: bot.id }, outside: true },
+    })
+  })
+
   it('takes the same signed call once', async () => {
     const { webhookId, secret } = await botWithEntry()
     const call = signedCall(webhookId, secret, { run: 1 })
@@ -419,6 +476,268 @@ describe('Bot webhook entries', () => {
       status: 'accepted',
     })
     expect(sessions.created).toHaveLength(1)
+  })
+
+  /** What the entry's page says came of each call, the newest first. */
+  async function outcomes(botId: string) {
+    const view = (await manager.list()).bots.find((b) => b.id === botId)!
+    return view.webhookDeliveries?.map((d) => d.outcome)
+  }
+
+  it.each(['running', 'queued', 'waiting_user', 'delivered', 'cancelled'] as const)(
+    'opens nothing for a delivery that comes again when its work is %s',
+    async (status) => {
+      const { bot, webhookId, secret } = await botWithEntry()
+      if (status === 'queued') {
+        await manager.update(bot.id, { limits: { ...bot.limits, maxConcurrent: 1 } })
+        await manager.handleWebhookCall(githubCall(webhookId, secret, 'ahead'))
+      }
+      const first = githubCall(webhookId, secret, 'd-1')
+      expect(await manager.handleWebhookCall(first)).toEqual({ status: 'accepted' })
+      const find = async () =>
+        (await manager.workOf(bot.id)).find((r) => r.source.deliveryId === first.deliveryId)!
+      const { id, sessionId } = await find()
+      if (status === 'waiting_user') {
+        await manager.onLocalSessionUpdate({
+          sessionId: sessionId!,
+          status: 'awaiting_permission',
+          permissionCount: 1,
+        })
+      } else if (status === 'delivered') {
+        await manager.onLocalSessionUpdate({
+          sessionId: sessionId!,
+          status: 'ready',
+          permissionCount: 0,
+        })
+      } else if (status === 'cancelled') {
+        await manager.cancelRequest(id)
+      }
+      await vi.waitFor(async () => expect((await find()).status).toBe(status))
+
+      const works = (await manager.workOf(bot.id)).length
+      const again = githubCall(webhookId, secret, 'd-1')
+      expect(await manager.handleWebhookCall(again)).toEqual({ status: 'accepted' })
+      expect(sessions.created).toHaveLength(1)
+      expect(await manager.workOf(bot.id)).toHaveLength(works)
+      await vi.waitFor(async () => {
+        const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
+        expect(view.webhookDeliveries?.[0]).toMatchObject({
+          id: again.deliveryId,
+          status: 'accepted',
+          outcome: 'repeat',
+          requestId: id,
+        })
+      })
+    },
+  )
+
+  it('opens one session for a delivery that comes again while the first still starts', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    const create = vi.mocked(sessions.bridge.createWorkSession)
+    const make = create.getMockImplementation()!
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    create.mockImplementationOnce(async (params) => {
+      await gate
+      return make(params)
+    })
+    const send = () => manager.handleWebhookCall(githubCall(webhookId, secret, 'd-1'))
+    const together = [send(), send()]
+    await vi.waitFor(() => expect(create).toHaveBeenCalled())
+    // A sender that gave up on the first answer gets this one without waiting for the session.
+    expect(await send()).toEqual({ status: 'accepted' })
+    expect(sessions.created).toHaveLength(0)
+    release()
+    expect(await Promise.all(together)).toEqual([{ status: 'accepted' }, { status: 'accepted' }])
+    expect(sessions.created).toHaveLength(1)
+    expect(await manager.workOf(bot.id)).toHaveLength(1)
+    await vi.waitFor(async () => {
+      expect((await outcomes(bot.id))?.toSorted()).toEqual(['opened', 'repeat', 'repeat'])
+    })
+  })
+
+  it('starts the work of a delivery that comes again when the first came to nothing', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    const send = (delivery: string) =>
+      manager.handleWebhookCall(githubCall(webhookId, secret, delivery))
+    const refused = { status: 'rejected', reason: 'session boom' }
+    const create = vi.mocked(sessions.bridge.createWorkSession)
+
+    create.mockRejectedValueOnce(new Error('session boom'))
+    expect(await send('d-1')).toEqual(refused)
+    expect(await send('d-1')).toEqual({ status: 'accepted' })
+    expect(sessions.created).toHaveLength(1)
+
+    create.mockRejectedValueOnce(new Error('session boom'))
+    expect(await Promise.all([send('d-2'), send('d-2')])).toEqual([refused, { status: 'accepted' }])
+    expect(sessions.created).toHaveLength(2)
+
+    await manager.onLocalSessionUpdate({
+      sessionId: sessions.created[1]!.sessionId,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnReason: 'failed',
+    })
+    await vi.waitFor(async () => {
+      const work = await manager.workOf(bot.id)
+      const second = work.find((r) => r.sessionId === sessions.created[1]!.sessionId)
+      expect(second?.status).toBe('failed')
+    })
+    expect(await send('d-2')).toEqual({ status: 'accepted' })
+    expect(sessions.created).toHaveLength(3)
+  })
+
+  it('opens nothing for a delivery that comes again when its failed work was redone', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    const send = () => manager.handleWebhookCall(githubCall(webhookId, secret, 'd-1'))
+    vi.mocked(sessions.bridge.createWorkSession).mockRejectedValueOnce(new Error('session boom'))
+    expect(await send()).toEqual({ status: 'rejected', reason: 'session boom' })
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'CI failures, again',
+      prompt: 'Look at the failed run once more.',
+      retryOf: (await manager.workOf(bot.id))[0]!.id,
+    })
+    expect(await send()).toEqual({ status: 'accepted' })
+    expect(sessions.created).toHaveLength(1)
+  })
+
+  it('hands a delivery to the open work of its key once', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    const send = (delivery: string) =>
+      manager.handleWebhookCall(githubCall(webhookId, secret, delivery, { 'x-kettu-key': 'pr-7' }))
+    await send('d-1')
+    await Promise.all([send('d-2'), send('d-2')])
+    await send('d-1')
+    await send('d-2')
+    expect(sessions.created).toHaveLength(1)
+    expect(sessions.sent.map(({ text }) => /"about":"(d-\d)"/.exec(text)?.[1])).toEqual(['d-2'])
+    await vi.waitFor(async () => {
+      expect((await outcomes(bot.id))?.toSorted()).toEqual([
+        'joined',
+        'opened',
+        'repeat',
+        'repeat',
+        'repeat',
+      ])
+    })
+
+    // One that never reached the work is no repeat when it comes again.
+    vi.mocked(sessions.bridge.sendMessage).mockRejectedValueOnce(new Error('send boom'))
+    expect(await send('d-3')).toEqual({ status: 'rejected', reason: 'send boom' })
+    expect(await send('d-3')).toEqual({ status: 'accepted' })
+    expect(sessions.sent).toHaveLength(2)
+
+    await manager.onLocalSessionUpdate({
+      sessionId: sessions.created[0]!.sessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(async () => {
+      expect((await manager.workOf(bot.id))[0]?.status).toBe('delivered')
+    })
+    await send('d-2')
+    expect(sessions.created).toHaveLength(1)
+    expect(sessions.sent).toHaveLength(2)
+  })
+
+  it('hands a delivery to the next session of work that starts over', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    const send = (delivery: string) =>
+      manager.handleWebhookCall(githubCall(webhookId, secret, delivery, { 'x-kettu-key': 'pr-7' }))
+    await send('d-1')
+    await send('d-2')
+    const [work] = await manager.workOf(bot.id)
+    await manager.cancelRequest(work!.id)
+    await manager.retryPending(work!.id)
+    expect(sessions.created).toHaveLength(2)
+    expect(sessions.created[1]?.prompt).toContain('"about":"d-1"')
+    expect(sessions.created[1]?.prompt).not.toContain('"about":"d-2"')
+
+    await send('d-1')
+    await send('d-2')
+    await send('d-2')
+    expect(sessions.created).toHaveLength(2)
+    expect(sessions.sent.map(({ sessionId }) => sessionId)).toEqual(
+      sessions.created.map(({ sessionId }) => sessionId),
+    )
+  })
+
+  it('knows the deliveries it took after a restart', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    await manager.update(bot.id, { limits: { ...bot.limits, maxConcurrent: 1 } })
+    const send = (delivery: string, key: string) =>
+      manager.handleWebhookCall(githubCall(webhookId, secret, delivery, { 'x-kettu-key': key }))
+    const all = async () => {
+      await send('d-1', 'pr-1')
+      await send('d-2', 'pr-1')
+      // These two wait in line, the second as part of the first.
+      await send('d-3', 'pr-2')
+      await send('d-4', 'pr-2')
+    }
+    await all()
+    const waiting = async () => (await manager.workOf(bot.id)).find((r) => r.status === 'queued')!
+    const { prompt } = await waiting()
+    expect(prompt).toContain('"about":"d-4"')
+
+    await manager.dispose()
+    manager = makeManager()
+    await manager.load()
+    await all()
+    expect(sessions.created).toHaveLength(1)
+    expect(sessions.sent).toHaveLength(1)
+    expect(await manager.workOf(bot.id)).toHaveLength(2)
+    expect((await waiting()).prompt).toBe(prompt)
+    await vi.waitFor(async () => {
+      expect((await outcomes(bot.id))?.slice(0, 4)).toEqual(Array(4).fill('repeat'))
+    })
+    // The work that waited still knows what it took in once it has started.
+    await manager.onLocalSessionUpdate({
+      sessionId: sessions.created[0]!.sessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => expect(sessions.created).toHaveLength(2))
+    expect(sessions.created[1]?.prompt).toContain('"about":"d-4"')
+    await all()
+    expect(sessions.created).toHaveLength(2)
+    expect(sessions.sent).toHaveLength(1)
+    // Clients list the work without the keys the host keeps for this.
+    for (const request of (await manager.list()).requests) {
+      expect(request).not.toHaveProperty('joinedDedupKeys')
+    }
+  })
+
+  it('opens a session for each call without a delivery ID', async () => {
+    const { webhookId, secret } = await botWithEntry()
+    await manager.handleWebhookCall(githubCall(webhookId, secret, null))
+    await manager.handleWebhookCall(githubCall(webhookId, secret, null))
+    expect(sessions.created).toHaveLength(2)
+  })
+
+  it('shows the callback on the call that started the work, not on its repeat', async () => {
+    const { bot, webhookId, secret } = await botWithEntry({
+      callbackUrl: 'https://ci.example.test/kettu',
+    })
+    const first = githubCall(webhookId, secret, 'd-1')
+    await manager.handleWebhookCall(first)
+    await manager.handleWebhookCall(githubCall(webhookId, secret, 'd-1'))
+    await manager.onLocalSessionUpdate({
+      sessionId: sessions.created[0]!.sessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(async () => {
+      const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
+      expect(view.webhookDeliveries?.map((d) => [d.id === first.deliveryId, d.callback])).toEqual([
+        [false, undefined],
+        [true, 'sent'],
+      ])
+    })
   })
 
   it('posts the final reply, signed, to the callback address when the work ends', async () => {

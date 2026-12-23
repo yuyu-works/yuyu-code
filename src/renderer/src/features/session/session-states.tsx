@@ -11,6 +11,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus, Project } from '@shared/agent-host'
+import type { BotSessionRef } from '@shared/bots'
 import type { ReportOrigin } from '@shared/report'
 import type { AgentId, UserContent } from '@shared/thread'
 import { unarchiveProject, unarchiveSession } from '@renderer/app/actions'
@@ -30,7 +31,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
-import type { OtherHost } from '@renderer/stores/hosts'
+import { useResolvedHostLabel, type OtherHost } from '@renderer/stores/hosts'
 import { openReport } from '@renderer/stores/report'
 import { contentAttachments } from './composer/attachments'
 import { SentAttachments, UserContentView } from './entries/user-content'
@@ -52,7 +53,7 @@ export function ColumnScroller({
   return (
     <div
       className={cn(
-        'ks-column-scroller min-h-0 flex-1 overflow-y-auto scrollbar-thin scrollbar-gutter-stable',
+        'ks-column-scroller min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable',
         className,
       )}
     >
@@ -157,6 +158,16 @@ export function StartingAgent({ agentId, hostId }: { agentId: AgentId; hostId: s
   )
 }
 
+/** What a composer waits for, where its prompt goes. A short wait passes without it. */
+export function WaitingLine({ text, installing = false }: { text: string; installing?: boolean }) {
+  return (
+    <span className="flex min-w-0 animate-in items-center gap-2 fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)">
+      <TurnDots phase="working" className={cn(installing && 'text-info')} />
+      <StatusGlintLabel text={text} />
+    </span>
+  )
+}
+
 /**
  * The composer's frame while a session opens, saying what it waits for where the prompt goes:
  * "Starting Codex…", or "Loading the conversation…" once the agent runs, with the agent's latest
@@ -182,10 +193,7 @@ export function ComposerPlaceholder({
           role="status"
           className="flex min-h-(--composer-min) min-w-0 flex-1 items-center py-[15px] pr-1 pl-4 text-prose leading-[1.55] text-muted-foreground"
         >
-          <span className="flex min-w-0 animate-in items-center gap-2 fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)">
-            <TurnDots phase="working" className={cn(state === 'installing' && 'text-info')} />
-            <StatusGlintLabel text={text} />
-          </span>
+          <WaitingLine text={text} installing={state === 'installing'} />
         </div>
         <InputGroupAddon
           align="inline-end"
@@ -352,6 +360,7 @@ export function StartingComposer({
 export function FailedState({
   title,
   message,
+  note,
   detail,
   onRetry,
   report,
@@ -359,6 +368,8 @@ export function FailedState({
 }: {
   title: string
   message: string
+  /** Why it failed and what fixes it, when Kettu knows. */
+  note?: string
   detail?: string
   onRetry?: () => void
   /** What the report carries of where it failed, and the host it failed on. */
@@ -383,6 +394,7 @@ export function FailedState({
           <span className="text-ui wrap-anywhere text-muted-foreground" data-selectable="">
             {message}
           </span>
+          {note && <span className="pt-1 text-ui wrap-anywhere">{note}</span>}
         </div>
       </div>
       {detail && (
@@ -537,6 +549,23 @@ export function ArchivedComposer({ sessionId }: { sessionId: string }) {
           {error}
         </p>
       )}
+    </div>
+  )
+}
+
+/** In place of the composer of a chat its Bot left behind when it moved: there only to read. */
+export function LeftBotChatComposer({ bot }: { bot: BotSessionRef }) {
+  const { t } = useTranslation('session')
+  const host = useResolvedHostLabel(bot.homeHostId, bot.homeHostName)
+  return (
+    <div className="ks-bar">
+      <HugeiconsIcon
+        icon={Archive01Icon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="ks-bar__icon size-4 shrink-0"
+      />
+      <p>{t('view.leftBotChatComposer', { bot: bot.botName ?? bot.botHandle ?? 'Bot', host })}</p>
     </div>
   )
 }

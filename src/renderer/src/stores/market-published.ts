@@ -4,8 +4,52 @@
 import { useEffect } from 'react'
 import { canPublish } from '@shared/yuyu/features'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
-import { sameMarketAccount, type MarketAccount, type MarketPublished } from '@shared/market-publish'
+import {
+  reviewVersions,
+  sameMarketAccount,
+  type MarketAccount,
+  type MarketPublished,
+} from '@shared/market-publish'
+import { toast } from '@renderer/components/ui/toast'
 import { errorCode, errorMessage, type HostRequest } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
+import { openMarketplace } from '@renderer/stores/view'
+
+/** The versions the service refused, as `listing@version`. */
+function refusedOf(published: MarketPublished | null): Set<string> {
+  const out = new Set<string>()
+  for (const listing of published?.mine?.listings ?? []) {
+    for (const version of reviewVersions(listing)) {
+      if (version.status === 'refused') out.add(`${listing.id}@${version.version}`)
+    }
+  }
+  return out
+}
+
+/**
+ * Says so when a version was refused since the listings were last read, with the way to the
+ * Publish page where it is listed first; the first read of a session says nothing.
+ */
+function noticeRefused(before: MarketPublished | null, after: MarketPublished): void {
+  if (!before || !sameMarketAccount(before.account, after.account)) return
+  const was = refusedOf(before)
+  for (const listing of after.mine?.listings ?? []) {
+    for (const version of reviewVersions(listing)) {
+      if (version.status !== 'refused' || was.has(`${listing.id}@${version.version}`)) continue
+      toast(
+        i18n.t('marketplace:publishPage.refusedToast', {
+          name: listing.name,
+          version: version.version,
+        }),
+        {
+          label: i18n.t('marketplace:publishPage.left.fix'),
+          onClick: () => openMarketplace({ tab: 'published' }),
+        },
+        { tone: 'warning' },
+      )
+    }
+  }
+}
 
 export interface PublishedStore {
   /** The host's account while it is signed in with Kettu's services on; undefined until read. */
@@ -82,6 +126,7 @@ export function createPublishedStore(request: HostRequest): PublishedStoreHook {
             if (get().account) void get().load()
             return
           }
+          noticeRefused(get().published, published)
           set({ published, account: published.account, loading: false })
         } catch (error) {
           if (id !== latestLoad) return

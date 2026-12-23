@@ -168,5 +168,7 @@ describe('evaluateEffectivePolicy', () => {
     expect(unreadableManaged.blockedReason).toBe('managed-policy-unreadable')
     expect(unreadableManaged.allowPersonalSpace).toBe(false)
     expect(unreadableManaged.allowPublicEgress).toBe(false)
+    expect(unreadableManaged.allowedModelEndpoints).toEqual([])
+    expect(unreadableManaged.allowedGitHosts).toEqual([])
   })
 })

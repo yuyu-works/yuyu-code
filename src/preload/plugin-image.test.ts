@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { iconSize, iconType } from '@shared/image-header'
+import { staticImage } from '@shared/plugin-image-header'
 import { MEDIA_LIMITS, processedImage, type ProcessedImage } from '@shared/plugin-media'
-import { processImage, staticImage } from './plugin-image'
+import { processImage } from './plugin-image'
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const FIXTURES_DIR = fileURLToPath(new URL('./fixtures/', import.meta.url))

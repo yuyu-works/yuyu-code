@@ -1,6 +1,9 @@
 package com.anzhiyu.yuyucode.kit.instance
 
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.FakeCompanyServer
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -116,6 +119,37 @@ class InstanceSelectionAndDiscoveryTest {
         assertEquals("0.10.0", doc.minimumClientVersion)
         assertEquals("sso.shanque.example", doc.oidcIssuerHost)
         assertEquals("/api/auth/oidc/start", doc.oidcProvider?.start)
+    }
+
+    @Test
+    fun `a server renews sign-ins only where it says so`() {
+        val origin = "https://yuyu.company.example"
+        fun renews(session: String?, mode: String = "self-hosted"): Boolean {
+            val isHosted = mode == "hosted"
+            val body = """
+                {
+                  "schemaVersion": 1,
+                  "instanceId": "4c8e2b91-5a3f-4d1c-9e6a-0f1234567890",
+                  "mode": "$mode",
+                  "name": "Co",
+                  "identityProviders": [${if (isHosted) "" else """{"type":"oidc","issuer":"https://sso.co","start":"/api/auth/oidc/start"}"""}],
+                  "endpoints": {"account":"$origin","token":"/api/oauth/token","revoke":"/api/oauth/revoke","me":"/api/v1/me"},
+                  "minimumClientVersion": "0.1.0",
+                  "modules": ["account"],
+                  "egress": "${if (isHosted) "hosted" else "internal"}",
+                  "recovery": "members-only"
+                  ${session?.let { ""","session": $it""" }.orEmpty()}
+                }
+            """.trimIndent()
+            val result = InstanceDiscovery.parse(Json.parseToJsonElement(body), origin)
+            return (result as DiscoveryParseResult.Success).discovery.renewsSignIns
+        }
+        val session = """{"renewal":"idp","accessTtlSeconds":900,"idleTtlSeconds":86400,"maxAgeSeconds":604800}"""
+        assertTrue(renews(session))
+        assertFalse(renews(session, mode = "hosted"))
+        for (other in listOf(null, "null", "{}", "\"idp\"", """{"renewal":null}""", """{"renewal":"none"}""", """{"renewal":1}""")) {
+            assertFalse(renews(other), "$other")
+        }
     }
 
     @Test
@@ -247,6 +281,41 @@ class InstanceSelectionAndDiscoveryTest {
         assertNotNull(reloaded.remove(added.key))
         assertTrue(reloaded.activeInstance.isOfficial)
         assertEquals(1, reloaded.state.value.instances.size)
+    }
+
+    /** Only the service that came with the app is hosted. */
+    @Test
+    fun `a company server that calls itself hosted is not understood, and what is saved of it stays`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val origin = FakeCompanyServer.ORIGIN
+        suspend fun ask(body: String) = InstanceDiscoveryClient.fetch(origin) { AccountHttpResponse(200, body.toByteArray()) }
+
+        val answer = FakeCompanyServer.discovery(renews = true).body
+        val discovery = (ask(answer) as InstanceDiscoveryResult.Success).discovery
+        val file = File(tempDir, "instances.json")
+        val store = InstanceRegistryStore(file)
+        val saved = store.upsert(
+            ServerInstance(
+                key = ServerInstance.deriveCompanyKey(origin, discovery.instanceId),
+                instanceId = discovery.instanceId,
+                origin = origin,
+                mode = discovery.mode,
+                name = discovery.name,
+                discovery = discovery,
+            ),
+        )
+        val written = file.readText()
+        for (egress in listOf("internal", "hosted")) {
+            val hosted = answer.replace(""""mode": "self-hosted"""", """"mode": "hosted"""")
+                .replace(""""egress": "internal"""", """"egress": "$egress"""")
+            assertEquals(InstanceDiscoveryResult.InvalidDocument(DiscoveryError.INVALID_RESPONSE), ask(hosted), egress)
+            val read = InstanceDiscovery.parse(Json.parseToJsonElement(hosted), origin) as DiscoveryParseResult.Success
+            assertEquals(InstanceMode.HOSTED, read.discovery.mode)
+            assertNull(store.recordAnswer(saved.key, read.discovery, nowMs = 1L), egress)
+            assertEquals(saved, store.findByKey(saved.key), egress)
+            assertEquals(written, file.readText(), egress)
+        }
     }
 
     @Test

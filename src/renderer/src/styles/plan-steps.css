@@ -1,31 +1,30 @@
-/* yuyu: the steps list behind the ring in the top bar. The Agent Trail component draws it; these
-   rules only change its look to a plain checklist: done steps are ticked off and gray, the current
-   one stands out with a dot in its ring, and those still to do have a dashed circle. The ring in the
-   bar uses the same marks and colors. */
+/* yuyu: the steps list behind the ring in the top bar. The popover draws the panel, the list one
+   highlight for all its rows, and the Agent Trail component the steps; these rules only change
+   their look to a plain checklist: done steps are ticked off and gray, the current one stands out
+   with a dot in its ring, and those still to do have a dashed circle. The ring in the bar uses the
+   same marks and colors. */
 
 .ui-atrc.ks-plan-trail {
+  --ui-atrc-card: var(--popover);
+  --ui-atrc-hover: transparent;
   --ui-atrc-accent: var(--thread-trail);
   --ui-atrc-badge: var(--attention);
   --ks-steps-quiet: var(--text-tertiary);
+  cursor: default;
 }
-/* Nothing is drawn from the row height any more, so the rows may breathe; touch keeps its own. */
-@media not ((hover: none) and (pointer: coarse)) {
-  .ui-atrc.ks-plan-trail {
-    --ui-atrc-row: 34px;
-    --ui-atrc-sub: 26px;
-  }
+/* In the header's overflow menu the list stands under a bar, so it starts closer to its top. */
+:where(.ks-overflow-sub) .ui-atrc.ks-plan-trail {
+  padding: 2px 8px 8px;
 }
 
-/* The count stands beside the title it counts, and both stay while a long list scrolls. */
+/* The count stands beside the title it counts, and both stay while a long list scrolls, over the
+   list's top padding too, or the steps would show in it. */
 .ks-plan-trail .ui-atrc__head {
   position: sticky;
-  top: 0;
+  top: -4px;
   z-index: 1;
   gap: calc(8px * var(--spacing-scale));
   background: var(--ui-atrc-card);
-}
-.ks-plan-trail--flat .ui-atrc__head {
-  background: var(--popover);
 }
 .ks-plan-trail .ui-atrc__task {
   flex: 0 1 auto;
@@ -86,6 +85,18 @@
   padding: 0;
   background: none;
 }
+/* The panel is as wide as its longest row: what stands at a row's end is always whole, and a time
+   that counts up has the room of "59m 59s" from the start, or the panel's edge would move. */
+.ks-plan-trail :is(.ui-atrc__meta, .ui-atrc__detail) {
+  max-width: none;
+}
+.ks-plan-trail .ui-atrc__clock {
+  min-width: 5.5em;
+}
+.ks-plan-trail .ui-atrc__sub[data-state='running'] .ui-atrc__detail {
+  min-width: 9.25em;
+  text-align: end;
+}
 .ks-plan-trail .ui-atrc__step[data-state='done'] .ui-atrc__sub[data-state='done'] .ui-atrc__dot {
   background: var(--ui-atrc-faint);
 }
@@ -95,10 +106,67 @@
   padding-inline-start: 36px;
 }
 .ks-plan-trail :is(.ui-atrc__subbtn, .ui-atrc__fold) {
+  position: relative; /* over the highlight, as the steps are */
   gap: calc(8px * var(--spacing-scale));
 }
 .ks-plan-trail .ui-atrc__dot {
   margin-inline-end: 0;
+}
+
+/* With a mouse the list is as dense as the panels beside it; touch keeps the component's sizes. */
+@media not ((hover: none) and (pointer: coarse)) {
+  .ui-atrc.ks-plan-trail {
+    --ui-atrc-row: 28px;
+    --ui-atrc-sub: 24px;
+    padding: 4px 5px 5px;
+    font-size: calc(12.5px * var(--type-scale-small));
+  }
+  .ks-plan-trail .ui-atrc__head {
+    height: 30px;
+    margin-inline: -5px;
+    padding-inline: 13px;
+  }
+  .ks-plan-trail .ui-atrc__list {
+    padding-top: 0;
+  }
+  .ks-plan-trail :is(.ui-atrc__head, .ui-atrc__subtitle, .ui-atrc__fold) {
+    font-size: var(--text-small);
+  }
+  .ks-plan-trail
+    :is(.ui-atrc__count, .ui-atrc__clock, .ui-atrc__time, .ui-atrc__badge, .ui-atrc__detail) {
+    font-size: var(--text-caption);
+  }
+  .ks-plan-trail .ui-atrc__step:is([data-state='running'], [data-state='waiting']) .ui-atrc__title {
+    font-weight: var(--weight-medium);
+  }
+  .ks-plan-trail .ui-atrc__mark {
+    width: 14px;
+    height: 14px;
+    margin-inline-end: 8px;
+  }
+  .ks-plan-trail .ui-atrc__mark::before {
+    inset-inline-start: 0;
+    width: 14px;
+    height: 14px;
+  }
+  .ks-plan-trail .ui-atrc__mark > svg {
+    width: 14px;
+    height: 14px;
+  }
+  .ks-plan-trail .ui-atrc__mark[data-kind='done']::before {
+    background: color-mix(in srgb, var(--ks-steps-quiet) 78%, var(--ui-atrc-card));
+  }
+  .ks-plan-trail .ui-atrc__mark[data-kind='pending']::before {
+    border-width: 1.25px;
+    border-color: color-mix(in srgb, var(--ks-steps-quiet) 62%, transparent);
+  }
+  .ks-plan-trail .ui-atrc__mark:is([data-kind='running'], [data-kind='waiting'])::before {
+    background: radial-gradient(circle, var(--ks-steps-now) 0 2.5px, transparent 3px);
+  }
+  /* 8 + the mark's 14 + 8, so sub-sessions line up with the titles. */
+  .ks-plan-trail .ui-atrc__sub {
+    padding-inline-start: 30px;
+  }
 }
 
 /* ---------- The ring in the bar ---------- */

@@ -24,6 +24,11 @@ export interface ContextDefinitionEstimate {
 export interface ContextEstimates {
   skills: ContextDefinitionEstimate[] | null
   mcpServers: ContextDefinitionEstimate[] | null
+  /**
+   * yuyu: Whether the agent sends an MCP tool's definition only once the model asks for it, rather
+   * than every one with each request. Absent when it cannot tell, and from an older host.
+   */
+  toolsOnDemand?: boolean
 }
 
 /**

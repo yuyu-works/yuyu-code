@@ -226,6 +226,38 @@ describe('DirectWindowEvents direct remote RPC routing', () => {
     expect(toMain).not.toHaveBeenCalled()
   })
 
+  it('tells the asking window alone that an answer is on its way (#1104)', () => {
+    const asked: number[] = []
+    const events = new DirectWindowEvents({
+      forwardRequest: (_hostId, message) => asked.push(message.id) > 0,
+    })
+    const asking = makeWindowPort()
+    const other = makeWindowPort()
+    events.connectWindow(1, asking.channel)
+    events.connectWindow(2, other.channel)
+    const params = { sessionId: 's1' }
+    asking.emitFromWindow({
+      hostId: HOST_A,
+      message: { type: 'request', id: 7, method: 'sessions.snapshot', params },
+    })
+    const id = asked[0]!
+    const toMain = vi.fn()
+
+    events.dispatch(HOST_A, { type: 'progress', id }, toMain)
+    events.dispatch(HOST_B, { type: 'progress', id }, toMain)
+    events.dispatch(HOST_A, { type: 'error', id, error: { code: 'gone' } }, toMain)
+    expect(asking.sent.map((sent) => sent.kind === 'message' && sent.message)).toEqual([
+      { type: 'progress', id: 7 },
+      { type: 'error', id: 7, error: { code: 'gone' } },
+    ])
+    expect(other.sent).toEqual([])
+    expect(toMain).not.toHaveBeenCalled()
+
+    // An answer that main asked for is main's to follow.
+    events.dispatch(HOST_A, { type: 'progress', id: 3 }, toMain)
+    expect(toMain).toHaveBeenCalledWith({ type: 'progress', id: 3 })
+  })
+
   it('rejects MAIN_ONLY_REMOTE_METHODS, unknown methods, and invalid hostIds without forwarding', () => {
     const forward = vi.fn(() => true)
     const events = new DirectWindowEvents({ forwardRequest: forward })

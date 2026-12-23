@@ -13,6 +13,8 @@ const ALLOW = [
     /\/(?:OwnRelay\.(?:swift|kt)|yuyu-hosts\.ts|YuyuBrand\.ts)$/,
     /"kettu\.sh", "kettu\.page"|'kettu\.sh', 'kettu\.page'/g,
   ],
+  // Upstream's message on its migration helper, which src/shared/yuyu/strings.ts replaces.
+  [/^src\/shared\/locales\/(?:en|zh-CN)\/host\.json$/, /kettu-migrate\.mjs/g],
   // Offline sample projects and mock server metadata reproduce the upstream records.
   [/\/FixtureChannel\.kt$/, /"repo": "Kettu"/g],
   [

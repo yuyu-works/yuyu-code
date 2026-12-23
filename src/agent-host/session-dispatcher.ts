@@ -86,6 +86,8 @@ export interface PersistedRemoteDispatch {
   settledAt?: number
   status: SessionStatus
   round: number
+  /** Whether someone else's text set off the turn that sent it; absent before 0.1.97. */
+  outside?: boolean
 }
 
 interface PersistedLedgerFile {
@@ -111,6 +113,8 @@ export interface SessionDispatcherDeps {
   onEventsNeeded?(needed: boolean): void
   sessionTitle(sessionId: string): string
   isOwnerDelegationSource?(sessionId: string): boolean
+  /** Whether someone else's text set off the session's turn, which what it sends keeps. */
+  turnFromOutside?(sessionId: string): boolean
   /** Records a dispatch's started or report card in the local origin session. */
   recordDelegation(params: RemoteDelegationRecordParams): Promise<{ entryId: string }>
   /** Delivers a remote completion or failure report to the local origin session, waking it. */
@@ -126,6 +130,8 @@ export interface SessionDispatcherDeps {
     failureReason?: SessionFailureReason
     retryAt?: number
     pendingWork?: ReportPendingWork | null
+    /** The report counts as someone else's text, as the turn it reports on did. */
+    outside?: boolean
   }): Promise<void>
   /** Creates a local session, for a manual delegation to another local project. */
   createLocalSession(params: {
@@ -213,6 +219,8 @@ export class SessionDispatcher {
   /** Last known paired remote hosts, preserved as offline on bridge discovery timeouts. */
   private remoteTargetsCache: HostBridgeTarget[] = []
   private loaded = false
+  /** yuyu: The ledger is there but could not all be read, so what is still open is not known. */
+  unread = false
   private eventsNeeded = false
   private readonly sessionEventListeners = new Set<(event: CliSessionEvent) => void>()
   private saveChain: Promise<void> = Promise.resolve()
@@ -235,6 +243,11 @@ export class SessionDispatcher {
         // Isolate subscriber failures from dispatcher state updates.
       }
     }
+  }
+
+  /** Marks what a session sends to another computer when someone else's text set off its turn. */
+  private outsideMark(sessionId: string): { outside?: true } {
+    return this.deps.turnFromOutside?.(sessionId) ? { outside: true } : {}
   }
 
   private summaryCacheKey(hostId: string, sessionId: string): string {
@@ -266,6 +279,14 @@ export class SessionDispatcher {
     }
     if (cached.seq <= minSeq) return
     void this.handleRemoteSessionSummary(hostId, cached.summary, cached.seq)
+  }
+
+  /** Whether work the session started on another computer has not ended yet. */
+  hasOpenDispatchFrom(originSessionId: string): boolean {
+    for (const item of this.dispatches.values()) {
+      if (!item.settled && item.originSessionId === originSessionId) return true
+    }
+    return false
   }
 
   private orderedUnsettledDispatches(hostId: string, sessionId: string): PersistedRemoteDispatch[] {
@@ -388,6 +409,7 @@ export class SessionDispatcher {
     try {
       const raw = await readFile(this.ledgerFile, 'utf8')
       const parsed = JSON.parse(raw) as Partial<PersistedLedgerFile>
+      this.unread = !Array.isArray(parsed?.dispatches)
       if (parsed && Array.isArray(parsed.dispatches)) {
         for (const item of parsed.dispatches) {
           if (
@@ -398,11 +420,14 @@ export class SessionDispatcher {
             typeof item.targetSessionId === 'string'
           ) {
             this.dispatches.set(item.id, item)
+          } else {
+            this.unread = true
           }
         }
       }
-    } catch {
+    } catch (error) {
       // No ledger yet on first start.
+      this.unread = (error as NodeJS.ErrnoException).code !== 'ENOENT'
     }
     this.syncEventsNeeded()
   }
@@ -713,6 +738,7 @@ export class SessionDispatcher {
     const from: FromSession = {
       sessionId: params.originSessionId,
       title: originTitle,
+      ...this.outsideMark(params.originSessionId),
       hostId: localHostId,
       ...(localHostName ? { hostName: localHostName } : {}),
       ...(report ? {} : { report: false }),
@@ -825,6 +851,7 @@ export class SessionDispatcher {
         settled: false,
         status: created.status,
         round: 1,
+        outside: from.outside === true,
       }
       this.dispatches.set(entry.id, entry)
       this.pruneAndPersist()
@@ -918,6 +945,7 @@ export class SessionDispatcher {
     const from: FromSession = {
       sessionId: params.originSessionId,
       title: originTitle,
+      ...this.outsideMark(params.originSessionId),
       hostId: localHostId,
       hostName: localHostName,
       ...(params.report ? {} : { report: false }),
@@ -1109,6 +1137,7 @@ export class SessionDispatcher {
           settled: false,
           status: 'running',
           round: nextRound,
+          outside: from?.outside === true,
         }
         this.dispatches.set(record.id, record)
         this.pruneAndPersist()
@@ -1290,6 +1319,7 @@ export class SessionDispatcher {
         ? {
             sessionId: params.originSessionId,
             title: originTitle,
+            ...this.outsideMark(params.originSessionId),
             hostId: localHostId,
             hostName: localHostName,
             ...(trackReport ? {} : { report: false }),
@@ -1389,6 +1419,7 @@ export class SessionDispatcher {
           settled: false,
           status: outcome.summary.status,
           round: nextRound,
+          outside: from?.outside === true,
         }
         this.dispatches.set(record.id, record)
         this.pruneAndPersist()
@@ -1421,6 +1452,7 @@ export class SessionDispatcher {
     const from: FromSession = {
       sessionId: params.originSessionId,
       title: originTitle,
+      ...this.outsideMark(params.originSessionId),
       hostId: localHostId,
       hostName: localHostName,
     }
@@ -1532,6 +1564,7 @@ export class SessionDispatcher {
         settled: false,
         status: created.status,
         round: 1,
+        outside: from.outside === true,
       }
       this.dispatches.set(record.id, record)
       this.pruneAndPersist()
@@ -1908,6 +1941,7 @@ export class SessionDispatcher {
     // 2. Wake the originating agent session with a structured report unless suppressed by stop_session.
     if (options?.deliverReport !== false && item.kind === 'agent' && item.report) {
       const failure = stopReason === null ? (options?.failure ?? null) : null
+      const outside = await this.reportsOutside(item, inspected)
       await this.deps
         .deliverRemoteReport({
           originSessionId: item.originSessionId,
@@ -1925,6 +1959,7 @@ export class SessionDispatcher {
               }
             : {}),
           ...(pendingWork ? { pendingWork } : {}),
+          ...(outside ? { outside: true } : {}),
         })
         .catch((error: unknown) => {
           this.deps.log(
@@ -1933,6 +1968,21 @@ export class SessionDispatcher {
           )
         })
     }
+  }
+
+  /**
+   * Whether a report counts as someone else's text: the turn that sent the work did, or the target
+   * says its own turn does. What an earlier version on either side leaves out counts as if it did.
+   */
+  private async reportsOutside(
+    item: PersistedRemoteDispatch,
+    inspected: RemoteSessionInspect | null,
+  ): Promise<boolean> {
+    if (item.outside !== false) return true
+    const target =
+      inspected ??
+      (await this.inspectRemoteSession(item.targetHostId, item.targetSessionId).catch(() => null))
+    return target?.outside !== false
   }
 
   private syncEventsNeeded(): void {

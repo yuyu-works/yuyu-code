@@ -36,6 +36,8 @@ import { Button } from '@renderer/components/ui/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
+import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
+import { DeliveryMergeButton } from '@renderer/features/bots/delivery-merge-button'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { Entry } from '@renderer/features/session/entries/entry'
 import {
@@ -684,6 +686,7 @@ export function HomeBlockingEntryBody({
           )}
 
           <div
+            data-kettu-slot="overview-card"
             className="ks-thread k-ov-card-host"
             data-inbox-card-host=""
             data-risk={item.risk ?? undefined}
@@ -833,6 +836,7 @@ export function HomeBlockingSuggestionBody({
         <div className="k-ov-stage-inner">
           {header}
           <div
+            data-kettu-slot="overview-card"
             className="ks-thread k-ov-card-host"
             data-inbox-card-host=""
             onClickCapture={(event) => {
@@ -855,6 +859,12 @@ export function HomeBlockingSuggestionBody({
       </StageActionDock>
     </div>
   )
+}
+
+/** What a stuck workflow's row says below its title: the step it stopped at, and why. */
+export function StuckTaskLine({ row }: { row: InboxTaskItem['row'] }) {
+  const { now, detail } = useRowFacts(row)
+  return detail ? `${now} ${detail}` : now
 }
 
 /** Single-layer body + sticky dock for a blocking workflow task waiting directly on the user. */
@@ -881,6 +891,11 @@ export function HomeBlockingTaskBody({
           <p className="k-ov-detail-lead" dir="auto">
             {facts.now}
           </p>
+          {facts.detail && (
+            <div className="k-ov-cmd" data-selectable="">
+              <pre className="k-ov-mono">{facts.detail}</pre>
+            </div>
+          )}
           {contextChips}
         </div>
       </div>
@@ -980,7 +995,7 @@ export function NativeBotDeliveryDetail({
       ? t('workbench.stage.botDeliveryContinue')
       : primaryAction === 'merge'
         ? delivery.base
-          ? t('workbench.stage.botDeliveryMerge', { base: delivery.base })
+          ? t('workbench.stage.botDeliveryMerge', { base: deliveryBaseName(delivery.base) })
           : t('workbench.stage.botDeliveryMergeAny')
         : t('workbench.stage.botDeliveryPushPr')
 
@@ -1075,26 +1090,30 @@ export function NativeBotDeliveryDetail({
           <Icon icon={Delete02Icon} size={13} />
           <span>{t('workbench.stage.botDeliveryDiscard')}</span>
         </Button>
-        <Button
+        <DeliveryMergeButton
           variant="default"
           size="sm"
           data-ov-primary=""
+          className="max-w-60"
           disabled={busy}
           onClick={() => void runAction(primaryAction)}
+          base={primaryAction === 'merge' ? delivery.base : null}
+          icon={
+            <Icon
+              icon={
+                primaryAction === 'continue'
+                  ? PlayIcon
+                  : primaryAction === 'merge'
+                    ? GitMergeIcon
+                    : GitPullRequestIcon
+              }
+              size={13}
+            />
+          }
+          label={primaryLabel}
         >
-          <Icon
-            icon={
-              primaryAction === 'continue'
-                ? PlayIcon
-                : primaryAction === 'merge'
-                  ? GitMergeIcon
-                  : GitPullRequestIcon
-            }
-            size={13}
-          />
-          <span>{primaryLabel}</span>
           <kbd className="k-ov-kbd">{shortcut}</kbd>
-        </Button>
+        </DeliveryMergeButton>
       </StageActionDock>
     </div>
   )

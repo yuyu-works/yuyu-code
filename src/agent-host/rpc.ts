@@ -91,6 +91,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'host.load.unwatch',
   'host.shortage.watch', // yuyu: ours
   'host.shortage.unwatch', // yuyu: ours
+  'tasks.reportInUse', // yuyu: ours
   'sessions.cancel',
   'sessions.cancelContinue',
   'permissions.respond',
@@ -139,6 +140,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.answerSshRollout',
   'ssh.revokeLease',
   'ssh.stopForward',
+  'ssh.cancelDraftProbe',
 ])
 
 /** Reads that tell the host something of the port, which each request must reach. */
@@ -389,12 +391,22 @@ export class PortHub {
     return this.devices.get(portId) ?? null
   }
 
+  /** The window an open port belongs to; null for a paired device's, the panel's and a closed one. */
+  windowOf(portId: string): number | null {
+    return this.isInteractivePort(portId) ? (this.windowIds.get(portId) ?? null) : null
+  }
+
   /** Whether at least one full local desktop window port (non-device, non-panel) is connected. */
   hasLocalWindowPort(): boolean {
     for (const portId of this.ports.keys()) {
       if (!this.devices.has(portId) && !this.takes.has(portId)) return true
     }
     return false
+  }
+
+  /** The ports of this computer's app, the main process's own included: no paired device's. */
+  localPorts(): string[] {
+    return [...this.ports.keys()].filter((portId) => !this.devices.has(portId))
   }
 
   /** All open full client ports (desktop windows and paired devices; excludes panel-only ports). */

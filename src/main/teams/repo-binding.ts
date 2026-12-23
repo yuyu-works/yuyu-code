@@ -30,13 +30,31 @@ function cleanGitEnv(): NodeJS.ProcessEnv {
 
 const git = createExec(cleanGitEnv)
 
-async function runGit(exec: Exec, cwd: string, args: string[]): Promise<string | null> {
+async function runGit(
+  exec: Exec,
+  cwd: string,
+  args: string[],
+  maxBuffer = 512 * 1024,
+): Promise<string | null> {
   const { code, stdout } = await exec(
     'git',
     ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never', ...args],
-    { cwd, timeoutMs: GIT_INSPECT_TIMEOUT_MS, maxBuffer: 512 * 1024 },
+    { cwd, timeoutMs: GIT_INSPECT_TIMEOUT_MS, maxBuffer },
   )
   return code === 0 ? stdout.trim() : null
+}
+
+const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
+
+/** Whether a commit has submodules, at any depth. Throws when that cannot be found out. */
+export async function hasSubmodules(repoRoot: string, commit: string): Promise<boolean> {
+  // Anything else could be a branch, which moves, or an option.
+  if (!COMMIT.test(commit)) throw new Error('A commit is named by its whole hash')
+  // `-d` leaves the files out. It names folders, and submodules by their own mode.
+  const args = ['ls-tree', '-r', '-d', commit]
+  const folders = await runGit(git.exec, repoRoot, args, 64 * 1024 * 1024)
+  if (folders === null) throw new Error('The folders of a commit could not be listed')
+  return /^160000 /m.test(folders)
 }
 
 interface ParsedRemote {
@@ -214,7 +232,7 @@ export async function inspectLocalFolderForRepo(
   }
 
   // Verify default branch or required baseline commit when specified.
-  if (options?.baselineCommit && /^[0-9a-f]{7,40}$/i.test(options.baselineCommit)) {
+  if (options?.baselineCommit && /^[0-9a-f]{7,64}$/i.test(options.baselineCommit)) {
     const hasCommit = await runReadOnlyGit(repoRoot, [
       'cat-file',
       '-e',
@@ -235,13 +253,20 @@ export async function inspectLocalFolderForRepo(
     }
   }
 
+  // Asked for none, it names the folder's own, up to where its branch was last pushed: whoever
+  // takes a task that starts there has to be able to fetch it.
+  const baselineCommit =
+    options?.baselineCommit ??
+    (await runReadOnlyGit(repoRoot, ['merge-base', 'HEAD', '@{upstream}'])) ??
+    (await runReadOnlyGit(repoRoot, ['rev-parse', '--verify', 'HEAD^{commit}']))
+
   return {
     repoId: locator.repoId,
     localPath: repoRoot,
     remoteName: chosen.name,
     detectedRemoteUrl: sanitizedRemote,
     detectedBranch: branch,
-    baselineCommit: options?.baselineCommit ?? null,
+    baselineCommit,
     status: 'bound',
     checkedAt,
   }

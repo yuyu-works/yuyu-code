@@ -61,9 +61,25 @@ import {
 } from './role-templates'
 
 const FALLBACK_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+const FALLBACK_SLUG = 'custom-role'
+
+/** The slug a name gives, or a free stand-in when nothing in it can go into one, as in Chinese. */
+function slugForTitle(
+  title: string,
+  taken: ReadonlySet<string>,
+  previousSlug: string | null,
+): string {
+  const slug = slugifyRoleTitle(title)
+  if (slug || !title.trim()) return slug
+  let free = FALLBACK_SLUG
+  for (let i = 2; hasRoleSlugConflict(free, taken, previousSlug); i++) {
+    free = `${FALLBACK_SLUG}-${i}`
+  }
+  return free
+}
 
 function pickUniqueCopySlug(base: string, taken: ReadonlySet<string>): string {
-  const cleaned = validRoleSlug(base) ? base : 'custom-role'
+  const cleaned = validRoleSlug(base) ? base : FALLBACK_SLUG
   if (!hasRoleSlugConflict(cleaned, taken, null)) return cleaned
   const withCustom = `${cleaned}-custom`.slice(0, 64)
   if (validRoleSlug(withCustom) && !hasRoleSlugConflict(withCustom, taken, null)) {
@@ -328,7 +344,9 @@ export function RoleEditorPage({
       : null
   const slugConflict = hasRoleSlugConflict(trimmedSlug, existingUserSlugs, effectivePreviousSlug)
   const slugError = !trimmedSlug
-    ? null
+    ? slugTouched
+      ? t('roles.editor.slugRequired')
+      : null
     : !validRoleSlug(trimmedSlug)
       ? t('roles.editor.slugInvalid')
       : slugConflict
@@ -584,15 +602,13 @@ export function RoleEditorPage({
                 onChange={(e) => {
                   const next = e.target.value
                   setTitle(next)
-                  if (!slugTouched) {
-                    const generated = slugifyRoleTitle(next)
-                    if (generated) {
-                      setSlug(generated)
-                      patchDraftRef({ title: next, slug: generated })
-                      return
-                    }
+                  if (slugTouched) {
+                    patchDraftRef({ title: next })
+                    return
                   }
-                  patchDraftRef({ title: next })
+                  const generated = slugForTitle(next, existingUserSlugs, effectivePreviousSlug)
+                  setSlug(generated)
+                  patchDraftRef({ title: next, slug: generated })
                 }}
               />
               {titleError && <span className="kro-field__error">{titleError}</span>}
@@ -618,9 +634,9 @@ export function RoleEditorPage({
                 <span className="kro-field__error">{slugError}</span>
               ) : (
                 <span className="kro-field__hint">
-                  {t('roles.editor.slugHint', {
-                    file: `${trimmedSlug || 'my-role'}.md`,
-                  })}
+                  {trimmedSlug
+                    ? t('roles.editor.slugHint', { file: `${trimmedSlug}.md` })
+                    : t('roles.editor.slugRequired')}
                 </span>
               )}
             </label>
@@ -799,7 +815,7 @@ export function RoleEditorPage({
 
       <Group
         label={t('roles.editor.previewTitle')}
-        actions={<code className="k-code">{`${trimmedSlug || 'my-role'}.md`}</code>}
+        actions={trimmedSlug && <code className="k-code">{`${trimmedSlug}.md`}</code>}
       >
         <div className="k-row">
           <div className="k-block">
@@ -834,7 +850,7 @@ export function RoleEditorPage({
         </div>
       </div>
 
-      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+      <AlertDialog protected surface="confirm" open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>

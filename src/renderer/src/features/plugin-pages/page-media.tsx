@@ -39,7 +39,7 @@ export function MediaThumb({
   className?: string
   style?: CSSProperties
   fit?: 'cover' | 'contain'
-  /** What the placeholder says when the image cannot be had. */
+  /** What the placeholder says when the image cannot be had; null for its icon alone. */
   missing?: ReactNode
   children?: ReactNode
 }) {
@@ -52,7 +52,7 @@ export function MediaThumb({
     >
       {url ? (
         <img src={url} alt={media.alt ?? ''} draggable={false} data-fit={fit} />
-      ) : url === null && missing ? (
+      ) : url === null && missing !== undefined ? (
         <span className="kpp-thumb__missing">
           <Glyph icon={ImageNotFound01Icon} size={16} />
           {missing}

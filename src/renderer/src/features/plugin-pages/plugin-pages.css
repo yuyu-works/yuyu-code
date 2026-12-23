@@ -1319,6 +1319,12 @@
   cursor: grab;
 }
 
+.kpp-pick__incoming {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-sm);
+}
+
 .kpp-pick[data-over] .kpp-pick__thumb {
   border-color: var(--danger);
   box-shadow: 0 0 0 1px var(--danger);
@@ -2322,6 +2328,7 @@
   grid-template-columns: minmax(0, 1fr) 280px;
   gap: calc(16px * var(--spacing-scale));
   min-height: 460px;
+  outline: none;
 }
 
 .kpp-viewer[data-zoomed],

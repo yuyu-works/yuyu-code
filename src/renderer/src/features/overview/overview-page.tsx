@@ -81,16 +81,19 @@ import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { answeredBy, respondToPermission } from '@renderer/features/session/entries/helpers'
-import { useCornered } from '@renderer/features/shell/corner'
-import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
+import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
+import { SHEET_HEAD } from '@renderer/features/shell/sheet'
+import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { basename, longAgo, shortAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { isMod, isWeb } from '@renderer/lib/platform'
 import {
   queryProtectedEntryControl,
@@ -98,6 +101,8 @@ import {
 } from '@renderer/lib/protected-surface'
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
 import { useNow } from '@renderer/lib/use-now'
+import { PAGE_ICON } from '@renderer/features/sidebar/sidebar-pages'
+import { cn } from '@renderer/lib/utils'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
 import { refreshHostArtifacts } from '@renderer/stores/artifacts'
@@ -119,6 +124,7 @@ import {
   HomeBlockingSuggestionBody,
   HomeBlockingTaskBody,
   NativeBotDeliveryDetail,
+  StuckTaskLine,
   type AnsweredHold,
 } from './home-blocking-detail'
 import { blockingFactsOf, initialDraftForMessage, type MessageDraft } from './home-helpers'
@@ -131,8 +137,11 @@ import {
   type InboxSuggestionItem,
   type SettledOutcome,
 } from './inbox-model'
+import { runningJobs } from './model'
 import { OverviewAlertStrip } from './overview-alerts'
 import { PanoramaView } from './panorama-view'
+import { QueueRows } from './queue-rows'
+import { revealQueueRow } from './queue-scroll'
 import { ResolvedView, type ResolvedHistoryEntry } from './resolved-view'
 import { useReviewContextChips, type ContextDrawerSubject } from './use-context-drawer'
 import { openRequestSession, refreshSessionRequests, useInboxRequests } from './use-inbox-requests'
@@ -146,6 +155,8 @@ import {
   type ReviewFilterKind,
 } from './use-overview'
 import './overview.css'
+
+const glideQueue = pageGlide('.k-ov-q-row', '[data-selected], [data-checked]')
 
 const ANSWERED_HOLD_MS = 1200
 const MESSAGE_SENT_MS = 1100
@@ -237,6 +248,7 @@ export default function OverviewPage() {
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
   const cornered = useCornered()
+  const captioned = useCaptioned()
   const remotes = useHostsStore(otherHosts)
 
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
@@ -283,7 +295,8 @@ export default function OverviewPage() {
   const activeTaskRows = useOverviewTaskRows()
   useTaskViews(activeTaskRows)
   const liveBlocking = useInboxRequests(activeTaskRows, i18n.language)
-  const liveJobs = usePanoramaLiveJobs(effectiveHostFilter)
+  const listedJobs = usePanoramaLiveJobs(effectiveHostFilter)
+  const liveJobs = runningJobs(listedJobs)
 
   // Local transient UI state.
   const [drafts, setDrafts] = useState<Record<string, MessageDraft>>({})
@@ -301,6 +314,15 @@ export default function OverviewPage() {
 
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  // A ref rather than an effect: the list mounts only once the items load and the tab shows.
+  const attachList = useCallback((list: HTMLDivElement) => {
+    listRef.current = list
+    const detach = glideQueue(list)
+    return () => {
+      listRef.current = null
+      detach?.()
+    }
+  }, [])
   const detailRef = useRef<HTMLElement>(null)
   const replyRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
   const headRef = useRef<HTMLHeadingElement>(null)
@@ -860,17 +882,17 @@ export default function OverviewPage() {
     [clearBlockingHold, clearMessageSentHold, setPicked, narrow],
   )
 
-  const scrollRowIntoView = useCallback((key: string) => {
-    const container = listRef.current
-    if (!container) return
-    const rowsEls = container.querySelectorAll<HTMLElement>('[data-home-row-key]')
-    for (const el of rowsEls) {
-      if (el.dataset.homeRowKey === key) {
-        el.scrollIntoView({ block: 'nearest' })
-        break
+  const scrollRowIntoView = useCallback(
+    (key: string) => {
+      const container = listRef.current
+      if (!container) return
+      for (const group of ['blocking', 'delivery', 'failure'] as const) {
+        const index = visibleGrouped[group].findIndex((entry) => entry.key === key)
+        if (index >= 0) revealQueueRow(container, group, index)
       }
-    }
-  }, [])
+    },
+    [visibleGrouped],
+  )
 
   const openMessageSession = useCallback(
     (item: Pick<AgentInboxItem, 'sessionId' | 'taskId' | 'projectPath' | 'botId'>) => {
@@ -1014,7 +1036,7 @@ export default function OverviewPage() {
       const answerLabel =
         action === 'merge'
           ? req.delivery?.base
-            ? t('workbench.stage.botDeliveryMerge', { base: req.delivery.base })
+            ? t('workbench.stage.botDeliveryMerge', { base: deliveryBaseName(req.delivery.base) })
             : t('workbench.stage.botDeliveryMergeAny')
           : action === 'push_pr'
             ? t('workbench.stage.botDeliveryPushPr')
@@ -2070,15 +2092,23 @@ export default function OverviewPage() {
   }
 
   return (
-    <div ref={rootRef} className="k-ov" data-narrow={narrow || undefined}>
-      {/* ---------- 1. Unified 44px 3-Column Native TopBar ---------- */}
+    <div
+      ref={rootRef}
+      data-kettu-region="overview"
+      className="k-ov"
+      data-narrow={narrow || undefined}
+    >
+      {/* ---------- 1. 3-Column Head in the Title Row ---------- */}
       <header
         data-kettu-region="topbar"
-        className="k-ov-topbar app-region-drag"
+        className={cn('k-ov-topbar app-region-drag', SHEET_HEAD)}
         data-cornered={cornered || undefined}
       >
         <div className="k-ov-topbar__left">
           {cornered && <CornerControlsSpace />}
+          <span className="k-ov-topbar__icon">
+            <Icon icon={PAGE_ICON.overview} size={16} />
+          </span>
           <h1 className="k-ov-topbar__title">{t('title')}</h1>
           {namesHosts && !isWeb && hostMenuItems.length > 0 && (
             <div className="app-region-no-drag">
@@ -2159,6 +2189,7 @@ export default function OverviewPage() {
               </span>
             </Button>
           )}
+          {captioned && <CaptionSpace />}
         </div>
       </header>
 
@@ -2208,7 +2239,7 @@ export default function OverviewPage() {
                   </div>
                 ) : (
                   <div
-                    ref={listRef}
+                    ref={attachList}
                     className="k-ov-queue-scroll"
                     role="listbox"
                     aria-label={t('workbench.tabs.review')}
@@ -2234,36 +2265,40 @@ export default function OverviewPage() {
                             </span>
                           </div>
                         </div>
-                        {visibleGrouped.blocking.map((entry) => {
-                          if (entry.kind !== 'blocking') return null
-                          const tag = blockingTagOf(entry.item)
-                          const remoteHost =
-                            namesHosts && effectiveHostFilter === null
-                              ? hostName(entry.hostId)
-                              : null
-                          const projectLabel =
-                            entry.item.source === 'task'
-                              ? basename(hostPath(entry.item.task.projectPath))
-                              : entry.item.summary.scratch
-                                ? ts('project.noProject')
-                                : basename(hostPath(entry.item.projectPath))
-                          return (
-                            <QueueBlockingRow
-                              key={entry.key}
-                              item={entry.item}
-                              selected={!picking && entry.key === activeKey}
-                              checked={batchSet.has(entry.key)}
-                              sending={answeredHold?.key === entry.key}
-                              tagLabel={tag.label}
-                              tagTone={tag.tone}
-                              projectLabel={projectLabel || entry.item.subtitleSession}
-                              remoteHost={remoteHost}
-                              now={now}
-                              onSelect={selectRow}
-                              onToggleBatch={toggleBatchKey}
-                            />
-                          )
-                        })}
+                        <QueueRows group="blocking" items={visibleGrouped.blocking}>
+                          {(entry, index) => {
+                            if (entry.kind !== 'blocking') return null
+                            const tag = blockingTagOf(entry.item)
+                            const remoteHost =
+                              namesHosts && effectiveHostFilter === null
+                                ? hostName(entry.hostId)
+                                : null
+                            const projectLabel =
+                              entry.item.source === 'task'
+                                ? basename(hostPath(entry.item.task.projectPath))
+                                : entry.item.summary.scratch
+                                  ? ts('project.noProject')
+                                  : basename(hostPath(entry.item.projectPath))
+                            return (
+                              <QueueBlockingRow
+                                key={entry.key}
+                                position={index + 1}
+                                total={visibleGrouped.blocking.length}
+                                item={entry.item}
+                                selected={!picking && entry.key === activeKey}
+                                checked={batchSet.has(entry.key)}
+                                sending={answeredHold?.key === entry.key}
+                                tagLabel={tag.label}
+                                tagTone={tag.tone}
+                                projectLabel={projectLabel || entry.item.subtitleSession}
+                                remoteHost={remoteHost}
+                                now={now}
+                                onSelect={selectRow}
+                                onToggleBatch={toggleBatchKey}
+                              />
+                            )
+                          }}
+                        </QueueRows>
                       </section>
                     )}
 
@@ -2275,42 +2310,48 @@ export default function OverviewPage() {
                             {visibleGrouped.delivery.length}
                           </span>
                         </div>
-                        {visibleGrouped.delivery.map((entry) => {
-                          const remoteHost =
-                            namesHosts && effectiveHostFilter === null
-                              ? hostName(entry.hostId)
-                              : null
-                          if (entry.kind === 'bot_delivery') {
+                        <QueueRows group="delivery" items={visibleGrouped.delivery}>
+                          {(entry, index) => {
+                            const remoteHost =
+                              namesHosts && effectiveHostFilter === null
+                                ? hostName(entry.hostId)
+                                : null
+                            if (entry.kind === 'bot_delivery') {
+                              return (
+                                <QueueBotDeliveryRow
+                                  key={entry.key}
+                                  position={index + 1}
+                                  total={visibleGrouped.delivery.length}
+                                  rowKey={entry.key}
+                                  request={entry.request}
+                                  selected={!picking && entry.key === activeKey}
+                                  remoteHost={remoteHost}
+                                  now={now}
+                                  onSelect={selectRow}
+                                />
+                              )
+                            }
+                            if (entry.kind !== 'message') return null
+                            const tag = messageTagOf(entry.item)
                             return (
-                              <QueueBotDeliveryRow
+                              <QueueMessageRow
                                 key={entry.key}
+                                position={index + 1}
+                                total={visibleGrouped.delivery.length}
                                 rowKey={entry.key}
-                                request={entry.request}
+                                msg={entry.item}
+                                msgHostId={entry.hostId}
                                 selected={!picking && entry.key === activeKey}
+                                sending={messageSentHold?.key === entry.key}
+                                tagLabel={tag.label}
+                                tagTone={tag.tone}
                                 remoteHost={remoteHost}
                                 now={now}
                                 onSelect={selectRow}
                               />
                             )
-                          }
-                          if (entry.kind !== 'message') return null
-                          const tag = messageTagOf(entry.item)
-                          return (
-                            <QueueMessageRow
-                              key={entry.key}
-                              rowKey={entry.key}
-                              msg={entry.item}
-                              msgHostId={entry.hostId}
-                              selected={!picking && entry.key === activeKey}
-                              sending={messageSentHold?.key === entry.key}
-                              tagLabel={tag.label}
-                              tagTone={tag.tone}
-                              remoteHost={remoteHost}
-                              now={now}
-                              onSelect={selectRow}
-                            />
-                          )
-                        })}
+                          }}
+                        </QueueRows>
                       </section>
                     )}
 
@@ -2322,29 +2363,33 @@ export default function OverviewPage() {
                             {visibleGrouped.failure.length}
                           </span>
                         </div>
-                        {visibleGrouped.failure.map((entry) => {
-                          if (entry.kind !== 'message') return null
-                          const tag = messageTagOf(entry.item)
-                          const remoteHost =
-                            namesHosts && effectiveHostFilter === null
-                              ? hostName(entry.hostId)
-                              : null
-                          return (
-                            <QueueMessageRow
-                              key={entry.key}
-                              rowKey={entry.key}
-                              msg={entry.item}
-                              msgHostId={entry.hostId}
-                              selected={!picking && entry.key === activeKey}
-                              sending={messageSentHold?.key === entry.key}
-                              tagLabel={tag.label}
-                              tagTone={tag.tone}
-                              remoteHost={remoteHost}
-                              now={now}
-                              onSelect={selectRow}
-                            />
-                          )
-                        })}
+                        <QueueRows group="failure" items={visibleGrouped.failure}>
+                          {(entry, index) => {
+                            if (entry.kind !== 'message') return null
+                            const tag = messageTagOf(entry.item)
+                            const remoteHost =
+                              namesHosts && effectiveHostFilter === null
+                                ? hostName(entry.hostId)
+                                : null
+                            return (
+                              <QueueMessageRow
+                                key={entry.key}
+                                position={index + 1}
+                                total={visibleGrouped.failure.length}
+                                rowKey={entry.key}
+                                msg={entry.item}
+                                msgHostId={entry.hostId}
+                                selected={!picking && entry.key === activeKey}
+                                sending={messageSentHold?.key === entry.key}
+                                tagLabel={tag.label}
+                                tagTone={tag.tone}
+                                remoteHost={remoteHost}
+                                now={now}
+                                onSelect={selectRow}
+                              />
+                            )
+                          }}
+                        </QueueRows>
                       </section>
                     )}
 
@@ -2724,7 +2769,7 @@ export default function OverviewPage() {
             hostFilter={effectiveHostFilter}
             loading={loading}
             reviewCounts={allGrouped.counts}
-            liveJobs={liveJobs}
+            liveJobs={listedJobs}
             onGoToReview={() => setTab('review', true)}
           />
         ) : (
@@ -2861,6 +2906,8 @@ const HomeMark = memo(function HomeMark({
 
 const QueueBlockingRow = memo(function QueueBlockingRow({
   item,
+  position,
+  total,
   selected,
   checked,
   sending,
@@ -2873,6 +2920,8 @@ const QueueBlockingRow = memo(function QueueBlockingRow({
   onToggleBatch,
 }: {
   item: InboxRequestItem
+  position: number
+  total: number
   selected: boolean
   checked: boolean
   sending: boolean
@@ -2894,6 +2943,8 @@ const QueueBlockingRow = memo(function QueueBlockingRow({
       role="option"
       tabIndex={0}
       aria-selected={selected || checked}
+      aria-posinset={position}
+      aria-setsize={total}
       data-selected={selected || undefined}
       data-batchable={batchable || undefined}
       data-checked={checked || undefined}
@@ -2960,7 +3011,11 @@ const QueueBlockingRow = memo(function QueueBlockingRow({
           </span>
           <span aria-hidden="true">·</span>
           <span className="truncate" dir="auto">
-            {projectLabel}
+            {item.source === 'task' && item.task.error ? (
+              <StuckTaskLine row={item.row} />
+            ) : (
+              projectLabel
+            )}
           </span>
           {remoteHost && (
             <>
@@ -2976,6 +3031,8 @@ const QueueBlockingRow = memo(function QueueBlockingRow({
 
 const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
   rowKey,
+  position,
+  total,
   request,
   selected,
   remoteHost,
@@ -2983,6 +3040,8 @@ const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
   onSelect,
 }: {
   rowKey: string
+  position: number
+  total: number
   request: BotRequest
   selected: boolean
   remoteHost: string | null
@@ -2999,6 +3058,8 @@ const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
       role="option"
       tabIndex={0}
       aria-selected={selected}
+      aria-posinset={position}
+      aria-setsize={total}
       data-selected={selected || undefined}
       className="k-ov-q-row"
       title={title}
@@ -3051,6 +3112,8 @@ const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
 
 const QueueMessageRow = memo(function QueueMessageRow({
   rowKey,
+  position,
+  total,
   msg,
   msgHostId,
   selected,
@@ -3062,6 +3125,8 @@ const QueueMessageRow = memo(function QueueMessageRow({
   onSelect,
 }: {
   rowKey: string
+  position: number
+  total: number
   msg: AgentInboxItem
   msgHostId: string | null
   selected: boolean
@@ -3081,6 +3146,8 @@ const QueueMessageRow = memo(function QueueMessageRow({
       role="option"
       tabIndex={0}
       aria-selected={selected}
+      aria-posinset={position}
+      aria-setsize={total}
       data-selected={selected || undefined}
       data-sending={sending || undefined}
       className="k-ov-q-row"

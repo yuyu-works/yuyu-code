@@ -51,6 +51,7 @@ import {
   sortOfficialRelayNodes,
   verifyRegionList,
   withSponsors,
+  type DeviceLegs,
   type ListedRegion,
   type RankedRegion,
   type RelayPreferMessage,
@@ -88,6 +89,15 @@ interface Preference {
   serial: number
   /** The regions, as its list gave them. */
   regions: ListedRegion[]
+}
+
+interface SponsorPreference {
+  /** When the device last named its nodes, which orders the devices that say no legs. */
+  saidAt: number
+  /** When it was last known to be connected. */
+  connectedAt: number
+  ids: string[]
+  legs: DeviceLegs | null
 }
 
 interface PreferencesFile {
@@ -154,6 +164,8 @@ export interface RemoteRegionsOptions {
   hostId?(): string | null
   /** Forces a fresh RTT probe on active host control sockets during manual speed tests. */
   measureHostLegs?(): Promise<void>
+  /** The ids of the devices connected now. */
+  onlineDevices?(): readonly string[]
   /** Measured RTTs or available regions changed, so the host's status report should refresh. */
   statusChanged?(): void
   log: LogFn
@@ -181,7 +193,9 @@ export class RemoteRegions {
   private rdRefreshes = new Map<string, { at: number; pending: Promise<void> | null }>()
   private readonly preferences = new Map<string, Preference>()
   /** The sponsor nodes each device finds fastest, which it says again whenever it connects. */
-  private readonly sponsorPreferences = new Map<string, { seenAt: number; ids: string[] }>()
+  private readonly sponsorPreferences = new Map<string, SponsorPreference>()
+  /** The sponsor nodes picked last, which stay unless others are clearly faster. */
+  private heldSponsors: ReadonlySet<string> = new Set()
   private readonly stats: RelayStats
   private features: string[] | null = null
   private featuresAt = -Infinity
@@ -698,8 +712,11 @@ export class RemoteRegions {
 
   /** What both preferences say, to tell whether hosts heard it. */
   private preferKey(prefer: RelayPreferMessage | null): string {
-    return [prefer, this.preferSponsorMessage()]
+    const sponsors = this.preferSponsorMessage()
+    const legs = (sponsors?.rtts ?? []).map(({ id, rtt }) => `${id}=${rtt}`).join(',')
+    return [prefer, sponsors]
       .map((message) => (message ? `${message.regions.join(',')} ${message.list.payload}` : ''))
+      .concat(legs)
       .join(' ')
       .trim()
   }
@@ -997,14 +1014,26 @@ export class RemoteRegions {
   private plusSponsors(regions: RelayRegion[]): RelayRegion[] {
     const list = this.sponsorsOn ? this.sponsors?.list : null
     if (!list) return regions
-    const preferred = [...this.sponsorPreferences.values()]
-      .sort((a, b) => b.seenAt - a.seenAt)
-      .flatMap((preference) => preference.ids)
-    return withSponsors(regions, {
+    this.noteOnline()
+    const heard = [...this.sponsorPreferences.values()].sort((a, b) => b.saidAt - a.saidAt)
+    const preferred = heard.flatMap(({ ids, legs }) => (legs ? [] : ids))
+    // Every device counts the same here, so one long gone must not go on deciding.
+    const cutoff = this.now() - PREFERENCE_TTL_MS
+    const devices = heard.flatMap(({ legs, connectedAt }) =>
+      legs && connectedAt >= cutoff ? [legs] : [],
+    )
+    const planned = withSponsors(regions, {
       list,
       preferred: [...new Set(preferred)],
       hostRtt: (region) => this.hostRtt(region),
+      hostFailed: (region) => this.times.failed(region),
+      devices,
+      held: this.heldSponsors,
     })
+    this.heldSponsors = new Set(
+      planned.filter(({ operator }) => operator === 'sponsor').map(({ id }) => id),
+    )
+    return planned
   }
 
   /**
@@ -1190,12 +1219,29 @@ export class RemoteRegions {
     const message = parseRelayPreferSponsor(value)
     if (!message || !(await this.sponsors?.verify(message.list))) return
     this.sponsorPreferences.delete(deviceId)
-    this.sponsorPreferences.set(deviceId, { seenAt: this.now(), ids: message.regions })
-    for (const oldest of this.sponsorPreferences.keys()) {
-      if (this.sponsorPreferences.size <= MAX_PREFERENCES) break
-      this.sponsorPreferences.delete(oldest)
-    }
+    this.sponsorPreferences.set(deviceId, {
+      saidAt: this.now(),
+      connectedAt: this.now(),
+      ids: message.regions,
+      legs: message.rtts ? new Map(message.rtts.map(({ id, rtt }) => [id, rtt])) : null,
+    })
+    const online = this.noteOnline().add(deviceId)
+    const away = [...this.sponsorPreferences]
+      .filter(([id]) => !online.has(id))
+      .sort(([, a], [, b]) => a.connectedAt - b.connectedAt)
+    const over = Math.max(0, this.sponsorPreferences.size - MAX_PREFERENCES)
+    for (const [id] of away.slice(0, over)) this.sponsorPreferences.delete(id)
     this.replan()
+  }
+
+  /** Marks the devices connected now as such, and names them. */
+  private noteOnline(): Set<string> {
+    const online = new Set(this.options.onlineDevices?.())
+    for (const id of online) {
+      const preference = this.sponsorPreferences.get(id)
+      if (preference) preference.connectedAt = this.now()
+    }
+    return online
   }
 
   /** Whether devices hear of the regions: a host with a verified list. */
@@ -1230,6 +1276,8 @@ export class RemoteRegions {
 
   /** A device connected: its preference is kept 30 days from now. */
   seen(deviceId: string): void {
+    const sponsors = this.sponsorPreferences.get(deviceId)
+    if (sponsors) sponsors.connectedAt = this.now()
     const preference = this.preferences.get(deviceId)
     if (!preference) return
     preference.seenAt = this.now()

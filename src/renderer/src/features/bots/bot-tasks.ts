@@ -267,6 +267,26 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
   return lists
 }
 
+/**
+ * How many of the jobs a Bot's Tasks view lists are today's: they came in or ended today. The
+ * host's `todayCount` is for the daily limit, which cancelled and repeated work uses up too.
+ */
+export function botTodayCount(lists: BotTaskLists, now: number): number {
+  const today = startOfDay(now)
+  const { you, running, queued, host, notDone, today: done } = lists
+  return [...you, ...running, ...queued, ...host, ...notDone, ...done].filter(
+    (request) => request.createdAt >= today || (ended(request) && endedAt(request) >= today),
+  ).length
+}
+
+/** How many jobs a Bot delivered today, those cleared from its Tasks view since too. */
+export function botDoneTodayCount(requests: readonly BotRequest[], now: number): number {
+  const today = startOfDay(now)
+  return groupBotAttempts(requests).rows.filter(
+    (request) => request.status === 'delivered' && endedAt(request) >= today,
+  ).length
+}
+
 /** The done list: what did not get done first, then what was delivered, day by day. */
 export interface BotDoneWeek {
   notDone: BotRequest[]
@@ -389,6 +409,13 @@ export function botDeliveryOutcome(
     return { kind: 'waitsMerge', pr }
   }
   return { kind: 'delivering', pr }
+}
+
+const FULL_COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
+
+/** What a delivery merges into, as labels name it: a full commit id in its short form. */
+export function deliveryBaseName(base: string): string {
+  return FULL_COMMIT_ID.test(base) ? base.slice(0, 7) : base
 }
 
 /** Where a job came from, as the work record's source filter groups it. */

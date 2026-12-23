@@ -7,7 +7,7 @@ import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { Ed25519KeyPair } from '../crypto/Primitives';
 import { SESSION_PROOF_HEADER, sessionKeyHash, signSessionProof } from '../crypto/SessionProof';
 import type { RelayGroup } from './ProtocolTypes';
-import { effectiveRelayGroups, parseRelayGroups, relayTokenGroups } from './Relay';
+import { effectiveRelayGroups, parseRelayGroups, relayTokenGroups, relayTokenNode } from './Relay';
 import type { RenewalView, SessionRenewal, SessionVault } from './SessionRenewal';
 import {
   YUYU_ACCOUNT_CLIENT_ID,
@@ -219,6 +219,13 @@ export interface AccountRelayToken {
   expiresAt: number;
   /** Relay groups authorized by the relay token (or response payload). */
   relayGroups?: RelayGroup[];
+  /** The tokens made for one node each, by the node's region id. */
+  nodeTokens?: Map<string, RdCredential>;
+}
+
+interface NodeTokenResponse {
+  token: string;
+  expiresAt: number;
 }
 
 export interface RdCredential {
@@ -233,7 +240,7 @@ export interface RdCredentialSet extends RdCredential {
 interface RdTokenResponse {
   token: string;
   expiresAt: number;
-  nodeTokens?: Record<string, AccountRelayToken>;
+  nodeTokens?: Record<string, NodeTokenResponse>;
 }
 
 interface RelayTokenResponse {
@@ -241,6 +248,24 @@ interface RelayTokenResponse {
   expiresAt: number;
   relayGroups?: unknown;
   relay_groups?: unknown;
+  nodeTokens?: Record<string, NodeTokenResponse>;
+}
+
+const MAX_NODE_TOKENS = 48;
+
+function readNodeTokens(raw: Record<string, NodeTokenResponse> | undefined, now: number): Map<string, RdCredential> {
+  const nodes = new Map<string, RdCredential>();
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const id of Object.keys(raw)) {
+      if (nodes.size >= MAX_NODE_TOKENS) break;
+      const item = raw[id];
+      if (id !== 'main' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(id) && item && nonempty(item.token) &&
+        item.token.startsWith('kr2.') && item.token.length <= 4096 && count(item.expiresAt) && item.expiresAt > now) {
+        nodes.set(id, { token: item.token, expiresAtMs: item.expiresAt });
+      }
+    }
+  }
+  return nodes;
 }
 
 export interface AccountResponse {
@@ -587,13 +612,13 @@ export class AccountService {
 
   /**
    * Whether a company server renews sign-ins, which it can start or stop doing between two of them. Throws when it
-   * gives no answer, which is not a no: a sign-in for 15 minutes would take the place of one for days.
+   * gives no answer that can be read, which is not a no: a sign-in for 15 minutes would take the place of one for days.
    */
   async renewsSignIns(): Promise<boolean> {
     const answer = await this.send(INSTANCE_DISCOVERY_PATH, 'GET', {}, '');
     const discovery = parseInstanceDiscovery(answer, this.instance.origin);
     if (!discovery.ok) {
-      return false;
+      throw new AccountError('service');
     }
     if (discovery.document.instanceId !== this.instance.instanceId) {
       throw new AccountError('instance_mismatch');
@@ -829,18 +854,7 @@ export class AccountService {
     const now = this.now();
     if (!raw || !nonempty(raw.token) || !raw.token.startsWith('kr1.') || raw.token.length > 4096 ||
       !count(raw.expiresAt) || raw.expiresAt <= now) throw new AccountError('service');
-    const nodes = new Map<string, RdCredential>();
-    if (raw.nodeTokens && typeof raw.nodeTokens === 'object' && !Array.isArray(raw.nodeTokens)) {
-      for (const id of Object.keys(raw.nodeTokens)) {
-        if (nodes.size >= 48) break;
-        const item = raw.nodeTokens[id];
-        if (id !== 'main' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(id) && item && nonempty(item.token) &&
-          item.token.startsWith('kr2.') && item.token.length <= 4096 && count(item.expiresAt) && item.expiresAt > now) {
-          nodes.set(id, { token: item.token, expiresAtMs: item.expiresAt });
-        }
-      }
-    }
-    return { token: raw.token, expiresAtMs: raw.expiresAt, nodeTokens: nodes };
+    return { token: raw.token, expiresAtMs: raw.expiresAt, nodeTokens: readNodeTokens(raw.nodeTokens, now) };
   }
 
   async relayToken(accessToken: string): Promise<AccountRelayToken> {
@@ -859,6 +873,14 @@ export class AccountService {
       result.relayGroups = bodyGroups;
     } else if (raw.token.startsWith('kr1.')) {
       result.relayGroups = effectiveRelayGroups(relayTokenGroups(raw.token));
+    }
+    const nodes = readNodeTokens(raw.nodeTokens, this.now());
+    // Only one that names the node it was listed under may go there.
+    for (const id of Array.from(nodes.keys())) {
+      if (relayTokenNode(nodes.get(id)?.token) !== id) nodes.delete(id);
+    }
+    if (nodes.size > 0) {
+      result.nodeTokens = nodes;
     }
     return result;
   }
@@ -981,6 +1003,7 @@ interface PendingSignIn {
   state: string;
   expiresAt: number;
   instanceId?: string;
+  /** The address of the server it began at. */
   origin?: string;
   /** It started with a key of its own, which the session vault keeps until the browser comes back. */
   hasKey?: boolean;
@@ -1066,11 +1089,20 @@ function replaceRefreshToken(vault: AccountVault, spent: string, rotated: string
   }
 }
 
-export function accountCallback(uri: string): Record<string, string> | null {
+/** What a sign-in comes back with from the browser. */
+export interface AccountCallback {
+  state?: string;
+  code?: string;
+  error?: string;
+  /** Each server it says it is from, for the sign-in to check. */
+  servers: string[];
+}
+
+export function accountCallback(uri: string): AccountCallback | null {
   if (!uri.startsWith(`${ACCOUNT_REDIRECT_URI}?`) || uri.includes('#') || uri.length > 16384) {
     return null;
   }
-  const result: Record<string, string> = {};
+  const result: AccountCallback = { servers: [] };
   const seen: string[] = [];
   try {
     for (const field of uri.slice(ACCOUNT_REDIRECT_URI.length + 1).split('&')) {
@@ -1080,12 +1112,20 @@ export function accountCallback(uri: string): Record<string, string> | null {
       }
       const key = decodeURIComponent(field.slice(0, separator).replace(/\+/g, ' '));
       const value = decodeURIComponent(field.slice(separator + 1).replace(/\+/g, ' '));
+      if (key === 'iss') {
+        result.servers.push(value);
+        continue;
+      }
       if (seen.includes(key)) {
         return null;
       }
       seen.push(key);
-      if (key === 'state' || key === 'code' || key === 'error') {
-        result[key] = value;
+      if (key === 'state') {
+        result.state = value;
+      } else if (key === 'code') {
+        result.code = value;
+      } else if (key === 'error') {
+        result.error = value;
       }
     }
   } catch {
@@ -1102,6 +1142,7 @@ export class AccountSession {
   private changed: (state: AccountViewState) => void;
   private now: () => number;
   private readonly renewal: SessionRenewal | null;
+  private readonly log: (line: string) => void;
   /** The secrets of the active company server's sign-in. Null where none may be kept. */
   private secrets: SessionVault | null = null;
   private saved: SavedAccount = emptyAccount();
@@ -1121,13 +1162,14 @@ export class AccountSession {
 
   constructor(service: AccountService, vault: AccountVault, crypto: AccountCrypto,
     changed: (state: AccountViewState) => void, now: () => number = Date.now,
-    renewal: SessionRenewal | null = null) {
+    renewal: SessionRenewal | null = null, log: (line: string) => void = (): void => {}) {
     this.service = service;
     this.vault = vault;
     this.crypto = crypto;
     this.changed = changed;
     this.now = now;
     this.renewal = renewal;
+    this.log = log;
     if (renewal !== null) {
       renewal.listener = {
         changed: (scope: string): void => this.renewalChanged(scope),
@@ -1268,11 +1310,12 @@ export class AccountSession {
         return;
       }
       const cfg = this.service.instanceConfig();
-      const pending: PendingSignIn = { verifier: verifier, state: state, expiresAt: this.now() + 10 * 60 * 1000 };
+      const pending: PendingSignIn = {
+        verifier: verifier, state: state, expiresAt: this.now() + 10 * 60 * 1000, origin: cfg.origin,
+      };
       let keyHash = '';
       if (cfg.mode === 'self-hosted') {
         pending.instanceId = cfg.instanceId;
-        pending.origin = cfg.origin;
         const key = await this.newSignInKey();
         const hash = key !== null ? await sessionKeyHash(key.publicKey) : '';
         if (generation !== this.generation) {
@@ -1364,6 +1407,22 @@ export class AccountSession {
     return true;
   }
 
+  /**
+   * Checks which server answered: it has to be the one the sign-in began at, which is where its code goes. Only the
+   * app's own account service may leave its name out, and no added server is that, whatever it says of itself.
+   */
+  private isFromItsServer(callback: AccountCallback, pending: PendingSignIn): boolean {
+    const cfg = this.service.instanceConfig();
+    const isOfficial = cfg.instanceId === OFFICIAL_INSTANCE_ID && cfg.origin === ACCOUNT_ORIGIN;
+    // Older versions did not write down where a sign-in to it began.
+    const origin = pending.origin ?? (isOfficial ? ACCOUNT_ORIGIN : '');
+    if (origin !== cfg.origin) {
+      return false;
+    }
+    return callback.servers.length === 0 ? isOfficial :
+      callback.servers.length === 1 && callback.servers[0] === origin;
+  }
+
   async completeSignIn(uri: string): Promise<boolean> {
     const callback = accountCallback(uri);
     if (callback === null || !this.initialize()) {
@@ -1373,7 +1432,7 @@ export class AccountSession {
     const cfg = this.service.instanceConfig();
     // A sign-in made early comes back to one that still stands, and its being checked is in nobody's way.
     const isAgain = this.saved.reading !== null;
-    if (pending === null || (this.state.busy && !isAgain) || callback['state'] !== pending.state) {
+    if (pending === null || (this.state.busy && !isAgain) || callback.state !== pending.state) {
       return false;
     }
     if (pending.instanceId !== undefined &&
@@ -1387,6 +1446,16 @@ export class AccountSession {
         }
       } else if (this.cancel()) {
         this.publish('expired');
+      }
+      return true;
+    }
+    if (!this.isFromItsServer(callback, pending)) {
+      // Never the address, which holds the code.
+      this.log(`A sign-in came back ${callback.servers.length === 0 ? 'without its server' : 'from another server'}`);
+      // Over for good, even where that cannot be stored now.
+      this.saved.pending = null;
+      if (isAgain ? this.dropPending() : this.cancel()) {
+        this.publish('wrong_server');
       }
       return true;
     }
@@ -1417,7 +1486,7 @@ export class AccountSession {
     let tokens: AccountTokens | null = null;
     try {
       this.publish('', true, true);
-      const error = callback['error'];
+      const error = callback.error;
       if (error !== undefined) {
         throw new AccountError(error === 'access_denied' ? 'cancelled' :
           error === 'device_limit' || error === 'account_disabled' ||
@@ -1425,11 +1494,11 @@ export class AccountSession {
           error === 'provider_failed'
             ? error : 'service');
       }
-      if (!callback['code'] || (pending.hasKey === true && key === null)) {
+      if (!callback.code || (pending.hasKey === true && key === null)) {
         throw new AccountError('service');
       }
       const sentAt = this.renewal !== null ? this.renewal.uptime() : 0;
-      tokens = await service.exchange(callback['code'], pending.verifier, key);
+      tokens = await service.exchange(callback.code, pending.verifier, key);
       if (attempt.cancelled) {
         throw new AccountError('cancelled');
       }
@@ -1718,6 +1787,25 @@ export class AccountSession {
     return this.relay !== null && this.relay.expiresAt > this.now();
   }
 
+  /** The token made for the node `id` alone, or null; no other token may stand in for it. */
+  nodeToken(id: string): string | null {
+    if (this.saved.reading === null) {
+      return null;
+    }
+    const held = this.relay?.nodeTokens?.get(id);
+    return held !== undefined && held.expiresAtMs > this.now() ? held.token : null;
+  }
+
+  /** Forgets the token of a node that did not take it. */
+  dropNodeToken(id: string): void {
+    this.relay?.nodeTokens?.delete(id);
+  }
+
+  /** Exchanges for new relay tokens, keeping those in hand until then and when it fails. */
+  async renewRelayToken(): Promise<void> {
+    await this.relayToken('', true);
+  }
+
   /** Effective relay pool groups for the signed-in account (defaults to `['community']`). */
   get relayGroups(): RelayGroup[] {
     if (this.saved.reading === null) {
@@ -1777,9 +1865,9 @@ export class AccountSession {
   /**
    * The relay token the account's relays take in place of the access token, renewed once less
    * than ten minutes of it are left. `refused` forces a fresh token when a relay rejected the
-   * one it names, for one retry after a 4403 close.
+   * one it names, for one retry after a 4403 close. `renew` asks for one whatever is left.
    */
-  async relayToken(refused: string = ''): Promise<AccountRelayToken | null> {
+  async relayToken(refused: string = '', renew: boolean = false): Promise<AccountRelayToken | null> {
     if (!this.initialize() || this.saved.reading === null) {
       return null;
     }
@@ -1788,7 +1876,7 @@ export class AccountSession {
       this.relay = null;
     }
     try {
-      if (this.relay !== null && this.relay.token !== refused &&
+      if (!renew && this.relay !== null && this.relay.token !== refused &&
         this.relay.expiresAt - RELAY_TOKEN_RENEW_MS > this.now()) {
         return this.relay;
       }

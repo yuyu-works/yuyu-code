@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { PluginCallError } from '@shared/plugin-host'
+import { imageProblem } from '@shared/plugin-image-header'
 import {
   MEDIA_LIMITS,
   processedImage,
@@ -13,6 +14,16 @@ export interface MediaOrigin {
   pluginId: string
   portId: string
   instance: string
+}
+
+/** One page of a plugin, or, for a call its script makes outside a page's action, all it has open. */
+export type MediaScope = MediaOrigin | { pluginId: string }
+
+/** A chosen file is no still image of a type the picker was to offer. */
+export class UnsupportedImage extends PluginCallError {
+  constructor() {
+    super('invalid_params', 'Not a still image of an accepted type')
+  }
 }
 
 interface Owner extends MediaOrigin {
@@ -42,6 +53,8 @@ interface Options {
   /** Only an active installation with the current file grant has a generation. */
   generation(pluginId: string): number | null
   parse(bytes: Uint8Array, signal: AbortSignal): Promise<ProcessedImage | null>
+  /** The plugin kit's own names, so that a test can tell images apart. Else none can be guessed. */
+  ref?(): string
 }
 
 function denied(): never {
@@ -50,6 +63,19 @@ function denied(): never {
 
 function sameOrigin(a: MediaOrigin, b: MediaOrigin): boolean {
   return a.pluginId === b.pluginId && a.portId === b.portId && a.instance === b.instance
+}
+
+export function covers(scope: MediaScope, owner: MediaOrigin): boolean {
+  return 'instance' in scope ? sameOrigin(scope, owner) : scope.pluginId === owner.pluginId
+}
+
+/** Why the decoder gave nothing: it answers alike for a file it refuses and for its own failure. */
+function undecoded(bytes: Uint8Array): PluginCallError {
+  const problem = imageProblem(bytes)
+  if (problem === 'unsupported_type') return new UnsupportedImage()
+  return problem
+    ? new PluginCallError(problem, 'Image exceeds the size limit')
+    : new PluginCallError('unavailable', 'Image could not be processed')
 }
 
 function copyImage({ mime, width, height, data, thumbnail }: ProcessedImage): ProcessedImage {
@@ -111,6 +137,15 @@ export class PluginMedia {
     if (current.generation !== owner.generation || current.device !== owner.device) denied()
   }
 
+  private stands(owner: Owner): boolean {
+    try {
+      this.verify(owner)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   private reserve(owner: Owner, sizes: readonly number[]): Transfer {
     for (const transfer of this.pending.values()) {
       if (transfer.expiresAt <= this.now()) this.cancel(transfer)
@@ -154,18 +189,22 @@ export class PluginMedia {
   async pick(
     origin: MediaOrigin,
     selection: readonly (string | Uint8Array)[],
+    accept?: readonly MediaRef['mime'][],
   ): Promise<MediaRef[]> {
     const owner = this.owner(origin)
     if (owner.device !== null) denied()
     const transfer = this.reserve(owner, [])
-    return this.process(transfer, (check) =>
-      selectedImages(selection, check, transfer.cancel.signal),
+    return this.process(
+      transfer,
+      (check) => selectedImages(selection, check, transfer.cancel.signal),
+      accept,
     )
   }
 
   private async process(
     transfer: Transfer,
     inputs: (check: () => void) => Promise<{ read(): Promise<Uint8Array> }[]>,
+    accept?: readonly MediaRef['mime'][],
   ): Promise<MediaRef[]> {
     const {
       owner,
@@ -186,7 +225,9 @@ export class PluginMedia {
         check()
         const image = processedImage(await this.options.parse(bytes, signal))
         check()
-        if (!image) throw new PluginCallError('unavailable', 'Image could not be processed')
+        if (!image) throw undecoded(bytes)
+        // The type the file has, whatever its name says.
+        if (accept && !accept.includes(image.mime)) throw new UnsupportedImage()
         total += image.data.byteLength
         if (total > MEDIA_LIMITS.batchBytes)
           throw new PluginCallError('too_large', 'Images exceed the selection limit')
@@ -215,7 +256,7 @@ export class PluginMedia {
       )
         throw new PluginCallError('busy', 'Release previous images first')
       return staged.map((image) => {
-        const ref = 'pm_' + randomBytes(24).toString('base64url')
+        const ref = this.options.ref?.() ?? 'pm_' + randomBytes(24).toString('base64url')
         const { width, height, mime } = image
         const info = {
           ref,
@@ -238,22 +279,56 @@ export class PluginMedia {
     }
   }
 
+  /** Whether the plugin holds as many images as it may, so that choosing more would be for nothing. */
+  full(pluginId: string): boolean {
+    let count = 0
+    for (const { owner, info } of this.held.values()) {
+      if (owner.pluginId === pluginId && info.expiresAt > this.now()) count++
+    }
+    return count >= MEDIA_LIMITS.items
+  }
+
+  private find(scope: MediaScope, ref: string): Held | null {
+    const item = this.held.get(ref)
+    return item && covers(scope, item.owner) && item.info.expiresAt > this.now() ? item : null
+  }
+
   private resolve(origin: MediaOrigin, refs: readonly string[]): Held[] {
     if (!Array.isArray(refs) || !refs.length || refs.length > MEDIA_LIMITS.items) denied()
     return refs.map((ref) => {
-      const item = this.held.get(ref)
-      if (!item || !sameOrigin(item.owner, origin) || item.info.expiresAt <= this.now()) denied()
+      const item = this.find(origin, ref)
+      if (!item) denied()
       this.verify(item.owner)
       return item
     })
   }
 
-  describe(origin: MediaOrigin, refs: readonly string[]): MediaRef[] {
-    return this.resolve(origin, refs).map((item) => ({ ...item.info }))
+  /**
+   * What the images of `refs` are that the scope still holds, in that order. One that ended, was
+   * released or is another's is left out alike, so a script can tell what is left after its user
+   * took some away. Without the grant there is no answer, which is not the same as holding none.
+   */
+  describe(scope: MediaScope, refs: readonly string[]): MediaRef[] {
+    if (this.options.generation(scope.pluginId) === null) denied()
+    return refs.flatMap((ref) => {
+      const item = this.find(scope, ref)
+      return item && this.stands(item.owner) ? [{ ...item.info }] : []
+    })
   }
 
-  release(origin: MediaOrigin, refs: readonly string[]): void {
-    for (const item of this.resolve(origin, refs)) this.drop(item.info.ref)
+  /**
+   * Drops those of `refs` the scope still holds and gives how many. One that is gone already, or
+   * another's, is passed over alike, so an expired image never keeps the others from going.
+   */
+  release(scope: MediaScope, refs: readonly string[]): number {
+    let released = 0
+    for (const ref of new Set(refs)) {
+      const item = this.held.get(ref)
+      if (!item || !covers(scope, item.owner)) continue
+      this.drop(ref)
+      released++
+    }
+    return released
   }
 
   /** Only a trusted preview consumes bytes. A script must never receive this return value. */

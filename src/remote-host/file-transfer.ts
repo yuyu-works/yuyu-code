@@ -28,11 +28,16 @@ import path from 'node:path'
 import { isDirectoryReadError } from '@shared/files'
 import { PortRequestError, portErrorCode, type PortError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
-import { formatCollisionFilename, sanitizeInboxFilename } from '@shared/remote/inbox'
+import {
+  formatCollisionFilename,
+  INBOX_SEND_TIMEOUT_MS,
+  sanitizeInboxFilename,
+} from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { DEFAULT_INBOX_DIR_NAME, type RemoteInboxSettings } from '@shared/settings'
 import type { LogFn } from '../agent-host/storage'
 import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from './data-lane'
+import { askToReceive, type RequestInboxConfirmation } from './inbox'
 import {
   runTransfer,
   TransferFailure,
@@ -195,6 +200,13 @@ const DEFAULT_UPLOAD_FINALIZE_FS: UploadFinalizeFs = {
 export interface HostFileTransferServiceOptions {
   getInboxConfig: () => RemoteInboxSettings
   defaultInboxDir?: () => string
+  /**
+   * Asks the user about an upload into the inbox while `requireConfirm` is on; without it such an
+   * upload is declined.
+   */
+  requestConfirmation?: RequestInboxConfirmation
+  /** How long the user has to answer; no answer in time declines the upload. */
+  confirmTimeoutMs?: number
   log?: LogFn
   /** Wraps the temporary `.part` FileHandle opened for incoming uploads, for tests. */
   wrapPartHandle?: (handle: FileHandle, partPath: string) => TransferWriteHandle
@@ -210,6 +222,8 @@ interface HeldUpload {
   sha256: string
   bytesWritten: number
   hasher: Hash
+  /** The name under which the user agreed to it, so that going on with it asks nothing again. */
+  agreedName: string | null
   timer: ReturnType<typeof setTimeout>
 }
 
@@ -224,6 +238,20 @@ const defaultInboxDir = (): string => path.join(os.homedir(), 'Downloads', DEFAU
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** Whether two existing folders are one, also through links, mounts and other spellings. */
+async function isSameFolder(a: string, b: string): Promise<boolean> {
+  try {
+    if ((await realpath(a)) === (await realpath(b))) return true
+    const [first, second] = await Promise.all([
+      stat(a, { bigint: true }),
+      stat(b, { bigint: true }),
+    ])
+    return first.ino !== 0n && first.ino === second.ino && first.dev === second.dev
+  } catch {
+    return false
+  }
 }
 
 function encodeNdjson(frame: unknown): Uint8Array<ArrayBuffer> {
@@ -680,6 +708,8 @@ export class HostFileTransferService {
         ? `${request.device.id}\0${ownTransferId}`
         : null
 
+    const inboxConfig = this.options.getInboxConfig()
+    const inboxRoot = inboxConfig.dir?.trim() || this.getDefaultInboxDir()
     let targetRoot: string
     const projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : undefined
     if (typeof meta.targetDir === 'string' && meta.targetDir.length > 0) {
@@ -692,8 +722,7 @@ export class HostFileTransferService {
     } else if (hasUsableProjectPath(projectPath)) {
       targetRoot = path.resolve(projectPath)
     } else {
-      const configured = this.options.getInboxConfig().dir?.trim()
-      targetRoot = configured || this.getDefaultInboxDir()
+      targetRoot = inboxRoot
     }
 
     try {
@@ -704,15 +733,17 @@ export class HostFileTransferService {
       return
     }
 
+    const askFirst = inboxConfig.requireConfirm && (await isSameFolder(targetRoot, inboxRoot))
+    const upload = {
+      transferId,
+      targetRoot,
+      sizeBytes,
+      sha256: expectedSha256,
+      rawName,
+      overwrite,
+      askFirst,
+    }
     if (!key || !expectedSha256) {
-      const upload = {
-        transferId,
-        targetRoot,
-        sizeBytes,
-        sha256: expectedSha256,
-        rawName,
-        overwrite,
-      }
       await this.receive(request, upload, null)
       return
     }
@@ -732,14 +763,6 @@ export class HostFileTransferService {
     }
     this.receiving.set(key, receiving)
     try {
-      const upload = {
-        transferId,
-        targetRoot,
-        sizeBytes,
-        sha256: expectedSha256,
-        rawName,
-        overwrite,
-      }
       await this.receive(request, upload, {
         key,
         stopBy: (stop) => {
@@ -763,6 +786,8 @@ export class HostFileTransferService {
       sha256: string | null
       rawName: string
       overwrite: 'rename' | 'replace'
+      /** Whether the user is asked before anything of it is taken. */
+      askFirst: boolean
     },
     resume: { key: string; stopBy(stop: () => void): void } | null,
   ): Promise<void> {
@@ -782,18 +807,58 @@ export class HostFileTransferService {
       held?.partPath ??
       path.join(targetRoot, `.kettu-upload-${upload.transferId}-${randomUUID()}.part`)
     const stream = request.accept()
-    let handle: TransferWriteHandle | null = null
-    const hasher = held?.hasher ?? createHash('sha256')
-    let bytesWritten = held?.bytesWritten ?? 0
-    let writeError: Error | null = null
     let aborted = false
-    let cancelled = false
-    let writeChain: Promise<void> = Promise.resolve()
-    const window = new WideningWindow(stream)
     resume?.stopBy(() => {
       aborted = true
       void stream.cancel({ code: 'unavailable', message: 'Goes on over another connection' })
     })
+    if (upload.askFirst && held?.agreedName !== upload.rawName) {
+      const { requestConfirmation, confirmTimeoutMs } = this.options
+      const answer = requestConfirmation
+        ? await askToReceive(
+            requestConfirmation,
+            {
+              transferId: upload.transferId,
+              filename: upload.rawName,
+              sizeBytes,
+              sha256: upload.sha256 ?? '',
+            },
+            request.device,
+            stream,
+            confirmTimeoutMs ?? INBOX_SEND_TIMEOUT_MS,
+          )
+        : 'declined'
+      if (held && answer !== 'accepted') {
+        // A lost connection leaves the question open.
+        if (resume && answer === 'cancelled' && !this.closed) this.hold(resume.key, held)
+        else await rm(held.partPath, { force: true }).catch(() => {})
+      }
+      if (answer === 'cancelled') return
+      if (answer === 'declined') {
+        try {
+          await stream.write(
+            encodeNdjson({
+              ok: false,
+              error: 'declined',
+              message: requestConfirmation
+                ? 'Inbox transfer declined or timed out'
+                : 'Host requires confirmation for inbox transfers',
+            } satisfies TransferErrorFrame),
+          )
+          await stream.end()
+        } catch {
+          if (!stream.closed) void stream.cancel().catch(() => {})
+        }
+        return
+      }
+    }
+    let handle: TransferWriteHandle | null = null
+    const hasher = held?.hasher ?? createHash('sha256')
+    let bytesWritten = held?.bytesWritten ?? 0
+    let writeError: Error | null = null
+    let cancelled = false
+    let writeChain: Promise<void> = Promise.resolve()
+    const window = new WideningWindow(stream)
 
     const closeHandle = async (): Promise<void> => {
       const active = handle
@@ -853,7 +918,9 @@ export class HostFileTransferService {
       const failedWrite = writeError as Error | null
       if (aborted) {
         await closeHandle()
-        const keep = !this.closed && !cancelled && !failedWrite && bytesWritten > 0
+        const agreedName = upload.askFirst ? upload.rawName : (held?.agreedName ?? null)
+        const keep =
+          !this.closed && !cancelled && !failedWrite && (bytesWritten > 0 || agreedName !== null)
         if (resume && upload.sha256 && keep) {
           this.hold(resume.key, {
             partPath,
@@ -862,6 +929,7 @@ export class HostFileTransferService {
             sha256: upload.sha256,
             bytesWritten,
             hasher,
+            agreedName,
           })
           return
         }

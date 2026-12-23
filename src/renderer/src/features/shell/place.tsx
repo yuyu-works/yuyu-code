@@ -11,6 +11,7 @@ import {
   Settings01Icon,
   StackStarIcon,
   Store01Icon,
+  Task01Icon,
   TimeScheduleIcon,
   UserGroupIcon,
   UserMultipleIcon,
@@ -70,6 +71,7 @@ function PageIcon({ place }: { place: HistoryPlace }) {
     case 'routine':
       return <Glyph icon={TimeScheduleIcon} size={15} />
     case 'bot':
+    case 'bot-settings':
       return <BotMark botId={place.botId} />
     case 'bot-edit':
       return <BotMark botId={place.botId} />
@@ -98,6 +100,8 @@ function PageIcon({ place }: { place: HistoryPlace }) {
       return <Glyph icon={StackStarIcon} size={15} />
     case 'team-devices':
       return <Glyph icon={SecurityCheckIcon} size={15} />
+    case 'team-tasks':
+      return <Glyph icon={Task01Icon} size={15} />
     default:
       return <Glyph icon={PencilEdit02Icon} size={15} />
   }

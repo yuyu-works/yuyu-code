@@ -335,6 +335,14 @@ async function loadWithTrustedServers() {
   return { manager, userDataPath, inspectCertificate, idOf, probe, trust }
 }
 
+/** Where the browser goes once the server that `startUrl` is at has signed the user in. */
+function wayBack(startUrl: string): string {
+  const { origin, searchParams } = new URL(startUrl)
+  const state = searchParams.get('state')!
+  const answer = new URLSearchParams({ code: 'test-code', iss: origin, state })
+  return `${searchParams.get('redirect_uri')!}?${answer}`
+}
+
 /** A registry with one company server, which this computer is signed in to. */
 async function signedInTo(server: MockCompanyServer, userDataPath: string) {
   const { origin, instanceId, certSha256: expectedSha256 } = server
@@ -343,9 +351,7 @@ async function signedInTo(server: MockCompanyServer, userDataPath: string) {
     clientVersion: '0.2.5',
     officialAccountOrigin: ACCOUNT_URL,
     openBrowser: async (url) => {
-      const query = new URL(url).searchParams
-      const back = `${query.get('redirect_uri')}?code=test-code&state=${query.get('state')}`
-      void fetch(back).catch(() => {})
+      void fetch(wayBack(url)).catch(() => {})
     },
     bringToFront: () => {},
     failureText: () => 'failed',
@@ -402,12 +408,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
         lastBrowserUrl = url
         // Simulate IdP redirecting back to local loopback callback asynchronously,
         // matching real shell.openExternal() which returns before the browser finishes sign-in.
-        const parsed = new URL(url)
-        const redirectUri = parsed.searchParams.get('redirect_uri')!
-        const stateParam = parsed.searchParams.get('state')!
-        void fetch(
-          `${redirectUri}?state=${encodeURIComponent(stateParam)}&code=one-time-code`,
-        ).catch(() => undefined)
+        void fetch(wayBack(url)).catch(() => undefined)
       },
       bringToFront: () => {},
       failureText: () => 'failed',
@@ -810,12 +811,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
         officialAccountOrigin: ACCOUNT_URL,
         openBrowser: async (url) => {
           startUrls.push(url)
-          const parsed = new URL(url)
-          const redirectUri = parsed.searchParams.get('redirect_uri')!
-          const state = parsed.searchParams.get('state')!
-          void fetch(`${redirectUri}?code=test-code&state=${encodeURIComponent(state)}`).catch(
-            () => {},
-          )
+          void fetch(wayBack(url)).catch(() => {})
         },
         bringToFront: () => {},
         failureText: () => 'failed',
@@ -924,12 +920,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
         if (shouldFailOpen) throw new Error('no browser')
         // Capture snapshot right when openBrowser runs (during signing-in)
         signInSnapshotDuringOpen = manager.snapshot().accounts[server.instanceId]?.signInUrl
-        const parsed = new URL(url)
-        const redirectUri = parsed.searchParams.get('redirect_uri')!
-        const state = parsed.searchParams.get('state')!
-        void fetch(`${redirectUri}?code=test-code&state=${encodeURIComponent(state)}`).catch(
-          () => {},
-        )
+        void fetch(wayBack(url)).catch(() => {})
       },
       bringToFront: () => {},
       failureText: () => 'failed',
@@ -977,7 +968,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       // Check that openBrowser failure DOES expose signInUrl for manual copy.
       shouldFailOpen = true
       await manager.switchInstance(server.instanceId)
-      const failedSnap = await manager.signIn(server.instanceId)
+      const { snapshot: failedSnap } = await manager.signIn(server.instanceId)
       expect(failedSnap.accounts[server.instanceId]?.failure).toBe('local')
       expect(failedSnap.accounts[server.instanceId]?.signInUrl).toContain(server.origin)
       manager.cancelSignIn(server.instanceId)
@@ -1268,6 +1259,31 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       expect(manager.getAccessToken(instanceId)).toBeNull()
       expect(server.revokedTokens).toEqual(['yca_acct-unsaved_token'])
       expect(existsSync(account)).toBe(false)
+    } finally {
+      manager.stop()
+      await server.close()
+    }
+  })
+
+  it('tells a list that is not set from lists that have nothing in common', async () => {
+    const server = await createMockCompanyServer({
+      instanceId: 'ffffffff-7777-4777-8777-ffffffffffff',
+      name: 'Lists Corp',
+      accountId: 'acct-lists',
+      policy: { policyVersion: 1, allowedGitHosts: ['git.corp.example'] },
+    })
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-lists-'))
+    const managed: ManagedDevicePolicy = {
+      schemaVersion: 1,
+      policyVersion: 1,
+      allowedGitHosts: ['code.corp.example'],
+    }
+    writeFileSync(join(userDataPath, 'no-managed.json'), JSON.stringify(managed))
+    const manager = await signedInTo(server, userDataPath)
+    try {
+      const transport = await manager.resolveTeamTransport(server.instanceId)
+      expect(transport).toMatchObject({ allowedGitHosts: [] })
+      expect(transport).not.toHaveProperty('allowedModelEndpoints')
     } finally {
       manager.stop()
       await server.close()

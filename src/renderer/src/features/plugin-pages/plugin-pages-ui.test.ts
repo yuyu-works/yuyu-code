@@ -45,6 +45,7 @@ vi.mock('@renderer/lib/platform', () => ({
   hasBand: false,
   isMod: (event: { metaKey?: boolean }) => Boolean(event.metaKey),
   platform: 'darwin',
+  TITLE_ROW: 44,
 }))
 
 vi.mock('@renderer/stores/plugin-surfaces', () => ({
@@ -72,7 +73,9 @@ vi.mock('./use-plugin-page', () => ({
     discard: vi.fn(),
     run: vi.fn(),
     busy: null,
+    picking: null,
     mediaUrl: vi.fn().mockResolvedValue(null),
+    release: vi.fn(),
     refreshing: false,
     reload: vi.fn(),
   }),
@@ -148,9 +151,11 @@ function makeContext(overrides: Partial<PageContextValue> = {}): PageContextValu
     discard: vi.fn(),
     run: vi.fn(),
     busy: null,
+    picking: null,
     frozen: false,
     widthClass: 'wide',
     mediaUrl: vi.fn().mockResolvedValue(null),
+    release: vi.fn(),
     fill: vi.fn(),
     manage: vi.fn(),
     markFocus: vi.fn(),

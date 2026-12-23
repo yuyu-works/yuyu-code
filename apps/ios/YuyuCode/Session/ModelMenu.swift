@@ -689,7 +689,9 @@ struct ModelMenu: View {
       Text("No model sources enabled")
         .font(Self.name)
         .foregroundStyle(Palette.ink)
-      Text("Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.")
+      Text(
+        "Official models are turned off and no model provider is enabled. Enable one in Agent Settings on your computer.",
+        tableName: "Yuyu")
         .font(Self.small)
         .foregroundStyle(Palette.ink3)
         .fixedSize(horizontal: false, vertical: true)

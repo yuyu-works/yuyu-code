@@ -28,6 +28,8 @@ export type TeamErrorCode =
   | 'desktop_only'
   | 'offline_only'
   | 'unauthorized'
+  | 'device_not_allowed'
+  | 'reauth_required'
   | 'not_found'
   | 'chain_conflict'
   | 'rekey_pending'
@@ -38,6 +40,7 @@ export type TeamErrorCode =
   | 'project_changed'
   | 'sas_mismatch'
   | 'sas_expired'
+  | 'check_started'
   | 'request_expired'
   | 'anchor_mismatch'
   | 'preview_mismatch'
@@ -47,6 +50,9 @@ export type TeamErrorCode =
   | 'owner_device'
   | 'last_device'
   | 'storage_full'
+  | 'team_limit'
+  | 'project_limit'
+  | 'new_owner_limit'
   | 'validation'
   | 'needs_server'
   | 'needs_sign_in'
@@ -117,6 +123,8 @@ export interface TeamSummary {
   deviceResetNotices: TeamDeviceResetNotice[]
   method4Confirmation: Method4PreviewConfirmation | null
   connection: TeamConnection
+  /** The server has shut this computer out of the team until it is enrolled again. */
+  deviceNotAllowed?: boolean
   /** When the server last answered, in ms; null when it never has on this computer. */
   syncedAt: number | null
   removedInfo?: {
@@ -517,7 +525,7 @@ export interface TeamsApi {
   startOwnDeviceEnrollment(
     teamId: string,
     explicitInstanceId?: string,
-  ): Promise<TeamActionResult<{ requestId: string; qrPayload: string }>>
+  ): Promise<TeamActionResult<{ requestId: string }>>
   startSasChallenge(
     teamId: string,
     requestId: string,

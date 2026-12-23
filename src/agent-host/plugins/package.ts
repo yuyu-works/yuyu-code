@@ -17,6 +17,12 @@ import {
   type PluginSkill,
   type PluginTexts,
 } from '@shared/plugins'
+import {
+  LISTING_FILE,
+  LISTING_FILE_BYTES,
+  parseListingManifest,
+  type ListingManifest,
+} from '@shared/listing-manifest'
 import { MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
@@ -253,6 +259,13 @@ function readIcon(files: readonly PackageFile[]): string | null {
   return null
 }
 
+/** The package's `.kettu/listing.json`, the fields that read; null without one. */
+function listingOf(files: readonly PackageFile[]): ListingManifest | null {
+  const file = files.find((item) => item.path === LISTING_FILE)
+  if (!file || file.data.byteLength > LISTING_FILE_BYTES) return null
+  return parseListingManifest(file.data.toString('utf8')).manifest
+}
+
 /**
  * Reads a package from its files. Throws with the reason when it has no manifest Kettu installs,
  * or a file's path could leave the package.
@@ -319,15 +332,31 @@ export function readPackage(
       kettuTextLocales[lang] = { ...(kettuTextLocales[lang] ?? {}), description: trimmed }
     }
   }
+  // `.kettu/listing.json` holds the listing's text and wins over the manifest's `sh.kettu` entry.
+  const listing = listingOf(files)
+  const listingLocales: PluginLocales = {}
+  for (const [lang, entry] of Object.entries(listing?.locales ?? {})) {
+    listingLocales[lang] = {
+      ...(entry.name ? { name: entry.name, title: entry.name } : {}),
+      ...(entry.description ? { description: entry.description } : {}),
+    }
+  }
   const mergedLocales = mergePluginLocales(
     manifest.i18n,
     manifest.locales,
     kettuTextLocales,
     kettu?.locales,
+    listingLocales,
   )
   const titles: PluginTexts = {}
   const descriptions: PluginTexts = {}
-  for (const source of [manifest.i18n, manifest.locales, kettuTextLocales, kettu?.locales]) {
+  for (const source of [
+    manifest.i18n,
+    manifest.locales,
+    kettuTextLocales,
+    kettu?.locales,
+    listingLocales,
+  ]) {
     if (!source) continue
     for (const [lang, entry] of Object.entries(source)) {
       const localizedTitle = entry.title ?? entry.name
@@ -342,8 +371,8 @@ export function readPackage(
   const native =
     hasNativeFile ||
     (kettu?.native !== null && kettu?.native !== false && kettu?.native !== undefined)
-  const category = kettu?.category ?? manifest.category
-  const tags = kettu?.tags ?? []
+  const category = listing?.category ?? kettu?.category ?? manifest.category
+  const tags = listing?.tags ?? kettu?.tags ?? []
   if (manifest.platform && native) throw refusal('Platform 2 packages cannot include native code')
   const contents: PluginContents = {
     ...(manifest.platform ? { platform: manifest.platform } : {}),

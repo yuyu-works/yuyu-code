@@ -24,15 +24,9 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { storageBytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import {
-  archivedHostKey,
-  refreshArchivedStats,
-  useArchivedStatsStore,
-} from '@renderer/stores/archived-sessions'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
-import { useBotChannels } from './bot-page-model'
+import { useBotChannels, useBotChatCount } from './bot-page-model'
 import './bot-pages.css'
 
 const SHOWN_PROJECTS = 2
@@ -53,25 +47,7 @@ export function DeleteBotDialog({
   const removeBot = useBotsStore((s) => s.remove)
   const exportBot = useBotsStore((s) => s.exportBot)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
-  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null)
-  const archivedStats = useArchivedStatsStore((s) =>
-    open ? (s.byHost[archivedHostKey(botHome)] ?? null) : null,
-  )
-  const activeChatCount = useSessionsStore((s) => {
-    if (!open) return null
-    let count = 0
-    for (const session of Object.values(s.byId)) {
-      if (
-        session.bot?.botId === bot.id &&
-        session.origin === 'bot_main' &&
-        session.empty !== true &&
-        (archivedStats === null || !sessionArchived(s.byId, session.id))
-      ) {
-        count++
-      }
-    }
-    return count
-  })
+  const chats = useBotChatCount(bot.id, open)
   // The work it ran in its own space goes with it; what it ran in projects stays there.
   const keptCount = useBotsStore((s) => {
     if (!open) return null
@@ -107,32 +83,24 @@ export function DeleteBotDialog({
   const [exportFirst, setExportFirst] = useState(true)
   const [busy, setBusy] = useState(false)
   const [lastShown, setLastShown] = useState<{
-    chats: number
     keptCount: number
     keptProjects: readonly string[]
     routineNames: readonly string[]
-  }>({ chats: 0, keptCount: 0, keptProjects: NO_STRINGS, routineNames: NO_STRINGS })
+  }>({ keptCount: 0, keptProjects: NO_STRINGS, routineNames: NO_STRINGS })
 
-  const liveChats =
-    activeChatCount === null
-      ? null
-      : activeChatCount + (archivedStats?.byBot[bot.id]?.mainChats ?? 0)
   if (
     open &&
-    liveChats !== null &&
     keptCount !== null &&
-    (lastShown.chats !== liveChats ||
-      lastShown.keptCount !== keptCount ||
+    (lastShown.keptCount !== keptCount ||
       lastShown.keptProjects !== keptProjects ||
       lastShown.routineNames !== routineNames)
   ) {
-    setLastShown({ chats: liveChats, keptCount, keptProjects, routineNames })
+    setLastShown({ keptCount, keptProjects, routineNames })
   }
 
   useEffect(() => {
     if (!open) return
     let live = true
-    void refreshArchivedStats(botHome)
     listWorkspace(bot.id)
       .then((list) => {
         if (live) setSpaceBytes(list.totalBytes)
@@ -141,9 +109,8 @@ export function DeleteBotDialog({
     return () => {
       live = false
     }
-  }, [open, bot.id, botHome, listWorkspace])
+  }, [open, bot.id, listWorkspace])
 
-  const chats = liveChats ?? lastShown.chats
   const kept = {
     count: keptCount ?? lastShown.keptCount,
     projects: open ? keptProjects : lastShown.keptProjects,
@@ -267,6 +234,8 @@ export function DeleteBotDialog({
 
   return (
     <AlertDialog
+      protected
+      surface="confirm"
       open={open}
       onOpenChange={(next) => {
         if (busy) return

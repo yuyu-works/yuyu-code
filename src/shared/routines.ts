@@ -68,6 +68,12 @@ export interface RoutineRef {
   scheduledFor: number | null // the scheduled time it stands for; null for Run now
 }
 
+/** The computer a routine was synced from, as it was when the copy was made. */
+export interface RoutineSource {
+  deviceId: string | null // the ID cloud sync knows it by; null when the item had none
+  name: string | null // null when the account had no name for it
+}
+
 export interface Routine {
   id: string // 'r-' and 12 hex digits
   name: string // the user's, or the prompt's first line cut to 60 characters
@@ -106,6 +112,8 @@ export interface Routine {
   reportPolicy?: RoutineReportPolicy
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: KeptRunSessions // the latest runs whose sessions it keeps
+  /** Set once, when cloud sync makes the copy. Copies made by earlier versions have none. */
+  syncedFrom?: RoutineSource
   enabled: boolean
   createdAt: number
   updatedAt: number
@@ -126,6 +134,13 @@ export const DEFAULT_ROUTINE_REPORT_POLICY: RoutineReportPolicy = 'always'
 export const KEPT_RUN_SESSIONS = [10, 25, 50, 100, 200] as const
 export type KeptRunSessions = (typeof KEPT_RUN_SESSIONS)[number]
 
+/** The use of a plan limit, in percent, that pauses an agent's routines: what the user may set. */
+export const ROUTINE_PAUSE_PERCENT_MIN = 50
+export const ROUTINE_PAUSE_PERCENT_MAX = 100
+
+/** Also what a host without the setting goes by, and a skip recorded before it. */
+export const DEFAULT_ROUTINE_PAUSE_PERCENT = 90
+
 export const PROMPT_CHARS = 100_000
 export const ROUTINE_NAME_CHARS = 120
 export const ROUTINE_NAME_FROM_PROMPT = 60
@@ -134,12 +149,25 @@ export const ROUTINE_OPTION_CHARS = 200
 export const ROUTINE_READ_ROOTS_LIMIT = 20
 export const ROUTINE_PATH_CHARS = 4096
 export const ROUTINE_ID = /^r-[0-9a-f]{12}$/
+const ROUTINE_SOURCE_CHARS = 200
+
+/** Reads a source from a file or a synced item: what is unreadable in it is unknown. */
+export function routineSourceOf(value: unknown): RoutineSource | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const { deviceId, name } = value as Record<string, unknown>
+  const text = (part: unknown): string | null =>
+    typeof part === 'string' && part.length > 0 && part.length <= ROUTINE_SOURCE_CHARS ? part : null
+  return { deviceId: text(deviceId), name: text(name) }
+}
 
 /** A new routine, as the renderer asks for one; the host adds the rest. */
 export type RoutineDraft = Omit<
   Routine,
-  'id' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled'
->
+  'id' | 'syncedFrom' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled'
+> & {
+  /** Optional initial enabled state (defaults to true; external migrations pass false). */
+  enabled?: boolean
+}
 
 /** What `routines.update` changes: any field of the draft, and the switch. */
 export type RoutineChanges = Partial<RoutineDraft> & { enabled?: boolean }
@@ -209,6 +237,7 @@ export interface RoutineRun {
   count: number // scheduled times it stands for: more than 1 for a catch-up or merged skips
   status: RunStatus
   reason: 'overlap' | 'plan_limit' | 'bot_limit' | 'bot_unavailable' | null // why it was skipped
+  pausePercent?: number // for 'plan_limit', the view's `pausePercent` then; absent on older skips
   sessionId: string | null // null for a skip, and once the session is deleted or removed
   startedAt: number | null
   endedAt: number | null
@@ -223,6 +252,43 @@ export interface RoutineRun {
 
 /** How many runs of one routine the history reads at a time. */
 export const RUNS_PAGE = 50
+
+/** How many of a routine's latest runs its view carries, for the Routines list's run strip. */
+export const RECENT_RUNS = 24
+
+/** How much of a run's answer the strip's digest keeps: enough for its first lines. */
+export const RUN_DIGEST_OUTPUT_CHARS = 400
+
+/**
+ * A run as the Routines list's strip shows it: its record without its usage or changed files,
+ * the answer cut to its first `RUN_DIGEST_OUTPUT_CHARS` characters and the error to its message.
+ */
+export type RunDigest = Omit<RoutineRun, 'usage' | 'changedFiles' | 'error' | 'output'> & {
+  error: { message: string } | null
+  output: string | null
+}
+
+/** The digest of a run, as the thread database reads one. */
+export function runDigest(run: RoutineRun): RunDigest {
+  return {
+    id: run.id,
+    routineId: run.routineId,
+    trigger: run.trigger,
+    scheduledFor: run.scheduledFor,
+    count: run.count,
+    status: run.status,
+    reason: run.reason,
+    ...(run.pausePercent === undefined ? {} : { pausePercent: run.pausePercent }),
+    sessionId: run.sessionId,
+    startedAt: run.startedAt,
+    endedAt: run.endedAt,
+    workingMs: run.workingMs,
+    stopReason: run.stopReason,
+    error: run.error ? { message: run.error.message } : null,
+    output: run.output === null ? null : run.output.slice(0, RUN_DIGEST_OUTPUT_CHARS),
+    seen: run.seen,
+  }
+}
 
 /** How many runs work at once across all routines. */
 export const WORKING_RUNS = 2
@@ -240,11 +306,15 @@ export interface RoutineView extends Routine {
     usedPercent: number | null // null when the window is reached
     resetsAt: number | null // null when the window gives no reset; the pause then lasts an hour
   } | null
+  /** The use of a plan limit, in percent, that pauses its routines; older hosts send none. */
+  pausePercent?: number
   activeRun: RoutineRun | null
   lastRun: RoutineRun | null
   unseen: { failed: number; ended: number } // runs not seen since they ended
   runs: number // every run on record, for the runs' count
   sessions: number // runs that still have a session, for the delete confirmation
+  /** The latest `RECENT_RUNS` runs, newest first; hosts before it send none. */
+  recent?: RunDigest[]
 }
 
 export interface RunView extends RoutineRun {
@@ -411,6 +481,7 @@ export function isRoutineRun(value: unknown): value is RoutineRun {
       run.reason === 'plan_limit' ||
       run.reason === 'bot_limit' ||
       run.reason === 'bot_unavailable') &&
+    (run.pausePercent === undefined || typeof run.pausePercent === 'number') &&
     (run.sessionId === null || typeof run.sessionId === 'string') &&
     time(run.startedAt) &&
     time(run.endedAt) &&
@@ -427,6 +498,19 @@ export function isRoutineRun(value: unknown): value is RoutineRun {
     run.changedFiles.every((path) => typeof path === 'string') &&
     typeof run.seen === 'boolean'
   )
+}
+
+/** The `updatedAt` of a change to `routine`: later than its last even if the clock is not. */
+export function revisedAt(routine: Pick<Routine, 'updatedAt'>, now: number): number {
+  return Math.max(now, routine.updatedAt + 1)
+}
+
+/** Whether `incoming` was read before the change `held` already shows, so it arrived late. */
+export function isOutdatedRoutine(
+  held: Pick<Routine, 'updatedAt'> | undefined,
+  incoming: Pick<Routine, 'updatedAt'>,
+): boolean {
+  return held !== undefined && incoming.updatedAt < held.updatedAt
 }
 
 /** Ownership filter on the global Routines overview page. */

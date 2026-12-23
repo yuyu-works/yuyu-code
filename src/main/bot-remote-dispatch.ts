@@ -382,6 +382,7 @@ export async function dispatchRemoteBotSession(params: {
     ...(call.from ? { from: call.from } : {}),
     // Hosts before it ignore it, and their work just has no delivery card.
     ...(useWorktree && call.context ? { botContext: call.context } : {}),
+    ...(useWorktree && call.currentBranch ? { currentBranch: true } : {}),
     ...(call.extraFolder ? { registerProject: false } : {}),
     ...(authorizedRoots !== undefined ? { authorizedRoots } : {}),
     ...(Object.keys(options).length > 0 ? { options } : {}),
@@ -1207,6 +1208,7 @@ export function botRemoteSessionUpdateEvent(
     lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
+    ...(summary.botResumedAt !== undefined ? { resumedAt: summary.botResumedAt } : {}),
     ...(summary.bot?.role === 'work' && summary.bot.requestId
       ? { botId: summary.bot.botId, botRequestId: summary.bot.requestId }
       : {}),
@@ -1232,10 +1234,17 @@ export async function handleBotRemoteCall(params: {
   openHostIds: ReadonlySet<string>
   getAccountContext(): Promise<BotAccountContextData>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+  /** The computer a paired device is, from a confirmed two-way pairing, or null. */
+  hostOfDevice?(deviceId: string): string | null
   /** Optional per-host discovery timeout override (ms) forwarded to `listRemoteBotTargets`. */
   perHostTimeoutMs?: number
 }): Promise<BotRemoteAnswer> {
-  const { call, hosts, openHostIds, getAccountContext, callHost, perHostTimeoutMs } = params
+  const { hosts, openHostIds, getAccountContext, callHost, hostOfDevice, perHostTimeoutMs } = params
+  // Work another computer sent here names that computer by the device ID it called with.
+  const call =
+    params.call.kind === 'work_retry'
+      ? { ...params.call, hostId: hostOfDevice?.(params.call.hostId) ?? params.call.hostId }
+      : params.call
   try {
     if (call.kind === 'account_context') {
       return { ok: true, data: await getAccountContext() }

@@ -741,6 +741,12 @@ export class HostLink {
     this.retry();
   }
 
+  /** Whether `link` goes through a sponsor node while the user has them turned off. */
+  private isBarred(link: HostConnection): boolean {
+    return link.origin !== undefined && !link.isOwnRelay && link.pathKey.startsWith('relay ') &&
+      this.options.isRelayBarred?.(link.origin) === true;
+  }
+
   /** The relays this device may take changed; `picked` when somebody chose one of them here. */
   relayChanged(picked: boolean = false): void {
     if (picked) this.asked = true;
@@ -761,6 +767,14 @@ export class HostLink {
         this.standby = null;
         standby.disconnect();
       }
+    }
+    for (const link of Array.from(this.candidates)) {
+      if (this.isBarred(link)) link.disconnect();
+    }
+    if (current !== null && this.isBarred(current)) {
+      this.localDisconnect = current;
+      current.disconnect(new Error('Relay is no longer allowed'));
+      return;
     }
     if (!this.welcomed) {
       this.checkPaths();
@@ -941,7 +955,7 @@ export class HostLink {
         return true;
       }
     }
-    if (isOwnRelay(relay, RELAY_URL)) {
+    if (isOwnRelay(relay, RELAY_URL) || this.options.isRelayBarred?.(origin) === true) {
       return false;
     }
     if (relay.groups !== undefined) {
@@ -1167,6 +1181,8 @@ export class HostLink {
       } else {
         this.joinSoon(0);
       }
+      // Turned off while this path was being opened.
+      if (this.isBarred(link)) this.relayChanged();
   }
 
   private compareSoon(delay: number = 0): void {
@@ -1678,7 +1694,8 @@ export class HostLink {
           await candidate.connectPrepared({
             resume: current.resumeCursor, cellularOnly: this.cellularOnly, standby: 'join',
           });
-          if (candidate.isStandby && generation === this.pathGeneration && this.connection === current && !this.moving) {
+          if (candidate.isStandby && generation === this.pathGeneration && this.connection === current && !this.moving &&
+            !this.isBarred(candidate)) {
             this.standby = candidate;
             candidate.setForeground(this.foreground);
             return;

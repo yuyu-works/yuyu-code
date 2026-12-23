@@ -385,12 +385,18 @@ internal fun SignInFailure.localizedNotice(): String = when (this) {
     } else {
         "Could not open the browser sign-in flow on this device."
     }
+    SignInFailure.WRONG_SERVER -> if (YuyuStrings.isChinese()) {
+        "没登录成功，再试一次。"
+    } else {
+        "Couldn’t sign in. Try again."
+    }
     // Only a company server ends a sign-in like this, and its own page says why.
     SignInFailure.UPGRADE_REQUIRED,
     SignInFailure.CERTIFICATE_CHANGED,
     SignInFailure.POLICY_BLOCKED,
     SignInFailure.NOT_ALLOWED,
     SignInFailure.PROVIDER_FAILED,
+    SignInFailure.SERVER_ERROR,
     -> YuyuInstanceStrings.t("Sign-in didn’t finish")
 }
 
@@ -402,7 +408,9 @@ internal fun SignedOutReason.localizedNotice(): String = if (YuyuStrings.isChine
         SignedOutReason.DISABLED -> "该账号当前已被停用。"
         SignedOutReason.REUSED -> "检测到刷新令牌异常，为保护安全已自动退出，请重新登录。"
         SignedOutReason.EXPIRED -> "登录已过期，请重新登录。"
-        SignedOutReason.INVALID -> "登录态已失效，请重新登录。"
+        SignedOutReason.INVALID,
+        SignedOutReason.NO_ACCESS,
+        -> "登录态已失效，请重新登录。"
     }
 } else {
     when (this) {
@@ -411,7 +419,9 @@ internal fun SignedOutReason.localizedNotice(): String = if (YuyuStrings.isChine
         SignedOutReason.DISABLED -> "This account has been disabled."
         SignedOutReason.REUSED -> "Signed out automatically to protect your account. Please sign in again."
         SignedOutReason.EXPIRED -> "Your sign-in expired. Please sign in again."
-        SignedOutReason.INVALID -> "Your sign-in is no longer valid. Please sign in again."
+        SignedOutReason.INVALID,
+        SignedOutReason.NO_ACCESS,
+        -> "Your sign-in is no longer valid. Please sign in again."
     }
 }
 
@@ -1132,8 +1142,9 @@ fun YouScreen(
     val signedInAccount = accountStatus.accountOrNull
     val isSigningIn = accountStatus is AccountStatus.SigningIn
     val serverWatch by app.companyServerWatch.collectAsState()
+    val renewal by app.account.renewal.collectAsState()
     // How the company server in use is, or null while the official service is.
-    val serverCondition = ui.activeServerCondition(serverWatch, accountStatus)
+    val serverCondition = ui.activeServerCondition(serverWatch, accountStatus, renewal)
         .takeIf { YuyuBrand.TEAM_INSTANCES && (ui.activeInstance.isSelfHosted || ui.instancePolicy.isLockedDown) }
     val availableUpdate by app.updater.availableRelease.collectAsState()
     val updateState by app.updater.state.collectAsState()

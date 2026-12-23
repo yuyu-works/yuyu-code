@@ -75,12 +75,51 @@ function makeHost(
     requests: new Map(),
     tasks: new Map(),
     botNames: new Map(),
+    botRequests: new Set(),
   }
 }
 
 afterEach(() => {
   vi.useRealTimers()
   setLocale('en')
+})
+
+describe('the name of the Bot whose work a session is', () => {
+  const HOME = 'a'.repeat(32)
+  const HOME_DEVICE = 'd'.repeat(32)
+  const OTHER = 'b'.repeat(32)
+  const work = (requestId = 'req-1') =>
+    makeSession('work', {
+      title: 'Fix login',
+      status: 'running',
+      origin: 'bot_work',
+      bot: { botId: 'bot-1', role: 'work', requestId, homeHostId: HOME_DEVICE, botName: 'Old' },
+    })
+  const computer = (id: string, name: string, requests: string[] = []): HostState => ({
+    ...makeHost([], { key: id, host: { id, name: id, offline: false } }),
+    botNames: new Map([['bot-1', name]]),
+    botRequests: new Set(requests),
+  })
+  const titleOf = (hosts: HostState[], hostOfDevice?: (id: string) => string | null) =>
+    buildView(hosts, NOW, null, 'used', hostOfDevice).view.rows[0]?.title
+
+  it('comes from the home a confirmed pairing names', () => {
+    const hosts = [makeHost([work()]), computer(OTHER, 'Synced'), computer(HOME, 'New')]
+    expect(titleOf(hosts, (id) => (id === HOME_DEVICE ? HOME : null))).toBe('New · Fix login')
+  })
+
+  it('comes from the home that keeps the request, here or on another computer', () => {
+    const home = computer(HOME, 'New', ['req-1'])
+    expect(titleOf([makeHost([work()]), computer(OTHER, 'Synced'), home])).toBe('New · Fix login')
+    const here = { ...makeHost([]), botNames: home.botNames, botRequests: home.botRequests }
+    const there = { ...computer(OTHER, 'Synced'), sessions: new Map([['work', work()]]) }
+    expect(titleOf([here, there])).toBe('New · Fix login')
+  })
+
+  it('stays the one the work started with when no computer is known to be its home', () => {
+    const here = { ...makeHost([work('req-gone')]), botNames: new Map([['bot-1', 'Local']]) }
+    expect(titleOf([here, computer(OTHER, 'Synced')])).toBe('Old · Fix login')
+  })
 })
 
 describe('a request for access the island does not list', () => {

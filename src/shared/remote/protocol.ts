@@ -117,6 +117,12 @@ export const QUEUE_REORDER_FEATURE = 'queue-reorder'
 export const BOT_ROUTINE_FULL_ACCESS_FEATURE = 'bot-routine-full-access'
 
 /**
+ * The welcome's feature of a host that keeps the chats of a Bot it moves to another computer, in
+ * its archive. Older hosts omit it and delete them, which clients say before the move.
+ */
+export const BOT_MOVE_KEEPS_CHATS_FEATURE = 'bot-move-keeps-chats'
+
+/**
  * The welcome's feature of a host whose `sessions.create` enforces realpath containment of
  * `projectPath` within `authorizedRoots` for remote Bot subdirectory dispatches.
  */
@@ -129,10 +135,10 @@ export const SESSION_AUTHORIZED_ROOT_FEATURE = 'session-authorized-root'
 export const SESSION_EXISTING_WORKTREE_FEATURE = 'session-existing-worktree'
 
 /**
- * The welcome's feature of a host whose sessions support manual settling (`settledAt` on
- * `SessionSummary` and the `sessions.settle` RPC). Older hosts omit it and clients hide the action.
+ * The welcome's feature of a host that keeps a session or task the user marked unread that way
+ * until they open it again, so one in view can be marked too.
  */
-export const SESSION_SETTLE_FEATURE = 'session-settle'
+export const MANUAL_UNREAD_FEATURE = 'manual-unread'
 
 /**
  * The welcome's feature of a host that moves sub-sessions to the top level (`sessions.setTopLevel`)

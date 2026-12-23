@@ -6,8 +6,8 @@ export interface Transport {
   send(message: Uint8Array): void
   /** Messages that arrive before a listener is set wait for it. */
   onMessage(listener: (message: Uint8Array) => void): void
-  /** The connection ended, from either side. */
-  onClose(listener: () => void): void
+  /** The connection ended, from either side; `code` says how the other did, where one is known. */
+  onClose(listener: (code?: number) => void): void
   close(): void
   /** Bytes sent that have not left for the other side yet; 0 when the carrier cannot tell. */
   buffered(): number

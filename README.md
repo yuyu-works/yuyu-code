@@ -8,7 +8,7 @@
   <p><a href="https://code.anzhiyu.com/download/">下载</a> · <a href="https://code.anzhiyu.com/">官网</a> · <a href="https://code.anzhiyu.com/#community">QQ 群</a> · <a href="./LICENSE">AGPL-3.0</a> · <a href="./README.en.md">English</a></p>
 </div>
 
-_同一个会话，在每块屏幕上都能接着处理。iPhone 和 iPad 版还没有发布，可以先[从源码编译](./apps/ios/README.md)。鸿蒙版为社区预览。Apple Watch 显示 iPhone 转来的通知，没有单独的手表 App。_
+_同一个会话，在每块屏幕上都能接着处理。iPhone 和 iPad 版在 [TestFlight](https://testflight.apple.com/join/pRDaYPyp) 公开测试，还没有上架 App Store。鸿蒙版为社区预览。Apple Watch 显示 iPhone 转来的通知，没有单独的手表 App。_
 
 <a href="https://code.anzhiyu.com/">
 <picture>
@@ -27,7 +27,7 @@ Mac 上装了 [Homebrew](https://brew.sh/zh-cn/) 的话，运行这条命令就�
 brew install --cask yuyu-works/tap/yuyu-code
 ```
 
-macOS、Windows、Linux 和 Android 的安装包都在[下载页](https://code.anzhiyu.com/download/)。
+macOS、Windows、Linux 和 Android 的安装包都在[下载页](https://code.anzhiyu.com/download/)，iPhone 和 iPad 从那一页的 TestFlight 链接安装。
 
 [鸿蒙版（社区预览）](./apps/harmonyos/README.md) 需要 HarmonyOS NEXT 6.1.0（API 23）及以上，不在华为应用市场提供。请自行签名后用开发者模式安装。远程桌面已随预览版接入，真机仍在验证；不支持华为推送和 App Linking。
 
@@ -93,7 +93,7 @@ macOS、Windows、Linux 和 Android 的安装包都在[下载页](https://code.a
 
 鱼鱼 Code 可以接入 40 多种编程 Agent，包括 **Claude Code、Codex、OpenCode、Gemini CLI、Pi 和 Cline**。在新会话里选择要用的 Agent，按它的要求完成安装或登录。
 
-想用豆包，可以直接选择 **Doubao CLI**（字节跳动官方豆包命令行 `@bytedance/doubao-cli`）或 **TRAE CLI**（字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型），也可以在「设置 › 模型 API」里添加 **火山方舟** 或 **方舟 Coding Plan**，供任意兼容的智能体使用。
+想用豆包，可以直接选择 **Doubao CLI**（字节跳动官方豆包命令行 `@bytedance/doubao-cli`）或 **TRAE CLI**（字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型），也可以在「设置 › 模型服务商」里添加 **火山方舟** 或 **方舟 Coding Plan**，供任意兼容的智能体使用。
 
 你还可以把当前会话交给另一个 Agent。等这一轮结束，发送下一条消息时切换 Agent，就能沿用之前的对话上下文。
 

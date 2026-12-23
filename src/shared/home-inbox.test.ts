@@ -7,7 +7,7 @@ import type { BotRequest, BotView } from './bots'
 import {
   applyAgentInboxArchiveReports,
   applyAgentInboxEvent,
-  applyAgentInboxList,
+  applyAgentInboxListPage,
   applyAgentInboxMarkAllRead,
   applyOverviewUndoResult,
   blockingTagToneOf,
@@ -41,8 +41,10 @@ import {
   selectOpenAgentInboxItems,
   selectOverviewSignInAgents,
   selectPendingBotWorktreeDeliveries,
+  startAgentInboxListRead,
   summarizeOverviewRefresh,
   undoOverviewSessions,
+  type AgentInboxStoreState,
   type HomeKeyInput,
   type OverviewDecisionSource,
   type OverviewUndoableHold,
@@ -67,6 +69,15 @@ function makeInboxItem(overrides: Partial<AgentInboxItem> = {}): AgentInboxItem 
     status: overrides.status ?? 'open',
     ...overrides,
   }
+}
+
+/** A host's whole list in one page. */
+function applyAgentInboxList(
+  state: AgentInboxStoreState,
+  hostId: string | null,
+  items: readonly AgentInboxItem[],
+): AgentInboxStoreState {
+  return applyAgentInboxListPage(state, startAgentInboxListRead(state, hostId), { items })
 }
 
 function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -514,6 +525,7 @@ describe('Running Now projection & Task Panel status', () => {
         pausedStep: 'Paused',
         waitingBgStep: 'Background',
         untitledRoutine: 'Routine',
+        subSessionsRunning: (count) => `${count} running`,
       },
     })
 
@@ -613,6 +625,7 @@ describe('Running Now projection & Task Panel status', () => {
         pausedStep: 'Paused',
         waitingBgStep: 'Background',
         untitledRoutine: 'Routine',
+        subSessionsRunning: (count) => `${count} running`,
       },
     })
 
@@ -640,6 +653,44 @@ describe('Running Now projection & Task Panel status', () => {
     })
   })
 
+  it('counts a stuck workflow as waiting for the user, at the step that is stuck (#963)', () => {
+    const step = (name: string, state: 'running' | 'error') => ({
+      id: name,
+      name,
+      state,
+      agentId: null,
+      sessionId: null,
+      startedAt: 1_000,
+      endedAt: null,
+      rounds: 1,
+    })
+    const stuck = makeTask({
+      id: 'stuck',
+      needsYou: true,
+      needKinds: ['stuck'],
+      error: true,
+      steps: [step('Docs', 'running'), step('Merge', 'error')],
+    })
+    expect(countBlockingHomeBadge({ stuck }, {})).toBe(1)
+
+    const [item] = buildRunningNowTasks({
+      tasks: { stuck },
+      sessionsById: {},
+      hostOfPath: () => null,
+      sessionTitleOf: (s) => s.title || s.id,
+      labels: {
+        waitingNeedsYou: 'Waiting on you',
+        runningStep: 'Working',
+        startingStep: 'Starting',
+        pausedStep: 'Paused',
+        waitingBgStep: 'Background',
+        untitledRoutine: 'Routine',
+        subSessionsRunning: (count) => `${count} running`,
+      },
+    })
+    expect(item).toMatchObject({ state: 'needs-you', step: 'Merge', canCancel: false })
+  })
+
   it('matches full-scan buildRunningNowTasks when given pre-filtered candidateSessions', () => {
     const sessions: Record<string, SessionSummary> = {
       'parent-idle': makeSession({ id: 'parent-idle', status: 'ready', updatedAt: 1_000 }),
@@ -665,6 +716,7 @@ describe('Running Now projection & Task Panel status', () => {
       pausedStep: 'Paused',
       waitingBgStep: 'Background',
       untitledRoutine: 'Routine',
+      subSessionsRunning: (count: number) => `${count} running`,
     }
     const fullScan = buildRunningNowTasks({
       tasks: {},
@@ -685,10 +737,14 @@ describe('Running Now projection & Task Panel status', () => {
       sessionTitleOf: (s) => s.title || s.id,
       labels,
     })
-    // child-running is skipped because its idle parent still exists in sessionsById,
-    // while child-waiting is included because userWaitingCount > 0.
+    // child-running has no row of its own but keeps its idle parent listed, while child-waiting is
+    // included because userWaitingCount > 0.
     expect(indexed).toEqual(fullScan)
-    expect(indexed.map((t) => t.id)).toEqual(['session:child-waiting', 'session:s-run'])
+    expect(indexed.map((t) => t.id)).toEqual([
+      'session:child-waiting',
+      'session:s-run',
+      'session:parent-idle',
+    ])
   })
 
   it('shows Waiting on you in Task Panel ONLY when selected item is blocking', () => {
@@ -933,6 +989,54 @@ describe('keyboard shortcut resolution', () => {
   })
 })
 
+describe('buildRunningNowTasks idle parents of running sub-sessions (#7501)', () => {
+  const project = (sessions: SessionSummary[]) =>
+    buildRunningNowTasks({
+      tasks: {},
+      sessionsById: Object.fromEntries(sessions.map((s) => [s.id, s])),
+      // As the store's index passes them: an idle parent is no candidate itself.
+      candidateSessions: sessions.filter((s) => s.status !== 'ready'),
+      hostOfPath: () => null,
+      sessionTitleOf: (s) => s.title ?? '',
+      labels: {
+        waitingNeedsYou: 'Needs you',
+        runningStep: 'Running',
+        startingStep: 'Starting',
+        pausedStep: 'Paused',
+        waitingBgStep: 'Background',
+        untitledRoutine: 'Routine',
+        subSessionsRunning: (count) => `${count} running`,
+      },
+    })
+  const child = (id: string, overrides: Partial<SessionSummary> = {}) =>
+    makeSession({ id, parentId: 'parent', status: 'running', ...overrides })
+
+  it('shows an idle parent once with the count of its running sub-sessions', () => {
+    const list = project([
+      makeSession({ id: 'parent', title: 'Parent' }),
+      child('a'),
+      child('b', { status: 'starting' }),
+      child('done', { status: 'ready' }),
+      child('agent', { origin: 'subagent' }),
+    ])
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({
+      id: 'session:parent',
+      sessionId: 'parent',
+      title: 'Parent',
+      step: '2 running',
+      state: 'running',
+      canPause: false,
+    })
+  })
+
+  it('leaves a running parent as it is and an archived one out', () => {
+    const running = project([makeSession({ id: 'parent', status: 'running' }), child('a')])
+    expect(running.map((item) => [item.id, item.step])).toEqual([['session:parent', 'Running']])
+    expect(project([makeSession({ id: 'parent', archivedAt: 1 }), child('a')])).toEqual([])
+  })
+})
+
 describe('buildRunningNowTasks bot_private visibility filtering', () => {
   it('hides bot_private work sessions while keeping project-visible bot_work sessions', () => {
     const sessionsById: Record<string, SessionSummary> = {
@@ -983,6 +1087,7 @@ describe('buildRunningNowTasks bot_private visibility filtering', () => {
         pausedStep: 'Paused',
         waitingBgStep: 'Background',
         untitledRoutine: 'Routine',
+        subSessionsRunning: (count) => `${count} running`,
       },
     })
     expect(running.map((item) => item.sessionId).sort()).toEqual([

@@ -15,6 +15,8 @@ export interface TeamHttpError {
   fromServer: boolean
   projectIds?: string[]
   message?: string
+  /** The whole answer of the server, for what only some routes say with an error. */
+  body?: Record<string, unknown>
 }
 
 export type TeamHttpResult<T> = { ok: true; status: number; data: T } | TeamHttpError
@@ -179,13 +181,38 @@ export interface WireResourceSummary {
   version: number
 }
 
+/** A model service that tasks of the team may use, and its addresses when it is not public. */
+export interface WireModelOrigin {
+  origin: string
+  cidrs?: string[]
+}
+
+/** An alarm raised here: why, where, and how far the record had been checked. Nothing else. */
+export interface WireSecurityAlarm {
+  reasonCode:
+    | 'invalid_format'
+    | 'invalid_signature'
+    | 'chain_conflict'
+    | 'stale_epoch'
+    | 'invalid_recipients'
+    | 'commit_forbidden'
+    | 'invalid_commit'
+    | 'invalid_object'
+    | 'invalid_receipt'
+    | 'invalid_envelope'
+  projectId?: string
+  /** With `hash`, or not at all. */
+  seq?: number
+  hash?: string
+}
+
 const REQUEST_TIMEOUT_MS = 15_000
 
 /** The team server names its errors in snake_case; gateways answer in prose, HTML or nothing. */
 const SERVER_ERROR_CODE = /^[a-z][a-z0-9_]*$/
 
 /** What a route's answer carries, which tells it from a page put in front of the server. */
-interface AnswerShape {
+export interface AnswerShape {
   /** Arrays; the server may write an empty one as `null`. */
   lists?: readonly string[]
   fields?: readonly string[]
@@ -236,11 +263,13 @@ export class TeamHttpClient {
     private readonly giveUp = false,
   ) {}
 
-  private async request<T>(
+  /** A `body` that is text goes as it is: a signature or a repeated request covers its bytes. */
+  protected async request<T>(
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     body?: unknown,
     shape: AnswerShape = {},
+    extra: { headers?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<TeamHttpResult<T>> {
     if (this.giveUp && this.unanswered >= 2) {
       return { ok: false, status: 0, errorCode: 'network', fromServer: false }
@@ -252,9 +281,16 @@ export class TeamHttpClient {
           accept: 'application/json',
           authorization: `Bearer ${this.bearer}`,
           ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+          ...extra.headers,
         },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        ...(body !== undefined
+          ? { body: typeof body === 'string' ? body : JSON.stringify(body) }
+          : {}),
+        signal: AbortSignal.any([
+          AbortSignal.timeout(extra.timeoutMs ?? REQUEST_TIMEOUT_MS),
+          ...(extra.signal ? [extra.signal] : []),
+        ]),
+        ...(extra.timeoutMs ? { idleTimeoutMs: extra.timeoutMs } : {}),
       })
       this.unanswered = 0
       const parsed = await readJsonBody(res)
@@ -278,6 +314,7 @@ export class TeamHttpClient {
           ? parsed.projectIds.filter((id): id is string => typeof id === 'string')
           : undefined,
         message: typeof parsed?.message === 'string' ? parsed.message : undefined,
+        body: parsed ?? undefined,
       }
     } catch (error) {
       this.unanswered++
@@ -307,6 +344,17 @@ export class TeamHttpClient {
     teamEnvelopes: WireEnvelopeItem[]
   }): Promise<TeamHttpResult<{ id: string; teamSeq: number; teamEpoch: number; receipt: string }>> {
     return this.request('POST', '/api/v1/teams', body, { fields: ['receipt'] })
+  }
+
+  postSecurityAlarm(teamId: string, alarm: WireSecurityAlarm): Promise<TeamHttpResult<unknown>> {
+    return this.request('POST', `/api/v1/teams/${teamId}/security-alarms`, alarm)
+  }
+
+  getModelOrigins(
+    teamId: string,
+  ): Promise<TeamHttpResult<{ modelOrigins: WireModelOrigin[]; policyVersion: number }>> {
+    const shape = { lists: ['modelOrigins'], fields: ['policyVersion'] }
+    return this.read(`/api/v1/teams/${teamId}/model-origins`, shape)
   }
 
   listMembers(teamId: string): Promise<TeamHttpResult<{ members: WireMemberRecord[] }>> {

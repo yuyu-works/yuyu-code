@@ -3,12 +3,13 @@
 // every word in the current language. The helper sorts, counts and words nothing itself.
 
 import { basename, isAbsolute, relative } from 'node:path'
-import type {
-  AgentOptions,
-  AgentStatus,
-  PlanProgress,
-  SessionActivity,
-  SessionSummary,
+import {
+  showsFailure,
+  type AgentOptions,
+  type AgentStatus,
+  type PlanProgress,
+  type SessionActivity,
+  type SessionSummary,
 } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
@@ -27,7 +28,7 @@ import {
   sessionModel,
 } from '@shared/session-groups'
 import { askedAccessOf, type AgentId, type PermissionKind, type ToolKind } from '@shared/thread'
-import type { TurnPhase } from '@shared/turn-phase'
+import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
@@ -73,6 +74,8 @@ export interface HostState {
   tasks: ReadonlyMap<string, IslandTaskState>
   /** 该宿主上每个 Bot 的最新名称（按 botId 索引），用于实时渲染 Bot 会话标题。 */
   botNames: ReadonlyMap<string, string>
+  /** The ids of the work requests its Bots made, which tell whose Bot a work session is. */
+  botRequests: ReadonlySet<string>
 }
 
 /** What the island keeps of a task. */
@@ -529,7 +532,11 @@ function runningLine(summary: SessionSummary): string {
   if (summary.phase === 'waiting_model') {
     return summary.modelWait?.attempt !== undefined
       ? islandT('line.retryingModel', { attempt: summary.modelWait.attempt })
-      : islandT('line.waitingModel')
+      : islandT(
+          modelWaitKind(summary.modelWait) === 'preparing'
+            ? 'line.preparingNext'
+            : 'line.waitingModel',
+        )
   }
   if (summary.activity) return activityLine(summary.activity, summary.projectPath)
   if (phase === 'think') return islandT('line.thinking')
@@ -552,22 +559,34 @@ function modelName(options: AgentOptions | undefined, model: string | null): str
   return option.choices?.find((c) => c.value === model)?.name ?? model
 }
 
+/** The hosts the view is built from, as the owner of a session's Bot is looked up in them. */
+interface BotHomes {
+  states: readonly HostState[]
+  byId: ReadonlyMap<string, HostState>
+  hostOfDevice: (deviceId: string) => string | null
+}
+
 /**
- * 按 `(hostId, botId)` 解析会话对应的实时 Bot 名称：
- * - `homeHostId` 为 null/undefined 时，Bot 位于当前会话所在宿主 `state`，只查该宿主的 `botNames`，
- *   避免多主机同 `botId` 互串；
- * - `homeHostId` 为非空宿主 ID 时（跨机派发工作会话），按目标宿主 ID 查 `hostsById` 中对应宿主的 `botNames`；
- * - 查不到或 Bot 已删除时返回 undefined，由 `botSessionTitle` 优雅回退至快照名 `summary.bot.botName`。
+ * The current name of a session's Bot, or undefined when its home is not known or no longer has it,
+ * where the title keeps the name the session was started with. Synced Bots share one id on every
+ * computer, so only the home's own name counts. Work sent from another computer names its home by
+ * device ID: a confirmed pairing or the request the home keeps tells which computer that is.
  */
 function liveBotName(
   state: HostState,
   summary: SessionSummary,
-  hostsById: ReadonlyMap<string, HostState>,
+  homes: BotHomes,
 ): string | undefined {
   const bot = summary.bot
   if (!bot) return undefined
-  const ownerHost = bot.homeHostId ? hostsById.get(bot.homeHostId) : state
-  return ownerHost?.botNames.get(bot.botId)
+  if (!bot.homeHostId) return state.botNames.get(bot.botId)
+  const { requestId } = bot
+  const home =
+    homes.byId.get(homes.hostOfDevice(bot.homeHostId) ?? bot.homeHostId) ??
+    (requestId !== undefined
+      ? homes.states.find((host) => host.botRequests.has(requestId))
+      : undefined)
+  return home?.botNames.get(bot.botId)
 }
 
 function buildRow(
@@ -575,7 +594,7 @@ function buildRow(
   group: IslandGroup,
   now: number,
   requests: { requests: PendingRequest[]; askedAt: Record<string, number> } | undefined,
-  hostsById: ReadonlyMap<string, HostState>,
+  homes: BotHomes,
   runningSubagentCount: number,
 ): IslandRow {
   const agent = state.agents.get(summary.agentId)
@@ -590,7 +609,7 @@ function buildRow(
         ? 'starting'
         : summary.status === 'auth_required'
           ? 'sign_in'
-          : summary.attention === 'error' || summary.status === 'failed'
+          : showsFailure(summary)
             ? 'failed'
             : limit
               ? 'limited'
@@ -643,7 +662,7 @@ function buildRow(
               ? botSessionTitle(
                   parentSession.bot,
                   parentSession.title ?? '',
-                  liveBotName(state, parentSession, hostsById),
+                  liveBotName(state, parentSession, homes),
                 )
               : (parentSession.title ?? null)
             : null,
@@ -659,11 +678,7 @@ function buildRow(
     sessionId: summary.id,
     host: state.host,
     parent,
-    title: botSessionTitle(
-      summary.bot,
-      summary.title ?? '',
-      liveBotName(state, summary, hostsById),
-    ),
+    title: botSessionTitle(summary.bot, summary.title ?? '', liveBotName(state, summary, homes)),
     project: summary.scratch ? '' : basename(summary.projectPath),
     agent: {
       id: summary.agentId,
@@ -760,9 +775,11 @@ export function buildView(
   now: number,
   update: UpdateStatus | null = null,
   limitView: LimitView = 'used',
+  hostOfDevice: (deviceId: string) => string | null = () => null,
 ): BuiltView {
   const owners = new Map<SessionSummary, HostState>()
   const hostsById = new Map<string, HostState>()
+  const homes: BotHomes = { states: hosts, byId: hostsById, hostOfDevice }
   const subagentCountsByHost = new Map<HostState, Map<string, number>>()
   for (const state of hosts) {
     if (state.host) hostsById.set(state.host.id, state)
@@ -808,7 +825,7 @@ export function buildView(
       listedIn.get(summary) ?? 'idle',
       now,
       waiting,
-      hostsById,
+      homes,
       subagentCountOf(summary),
     )
     rows.push(row)

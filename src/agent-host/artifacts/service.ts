@@ -628,6 +628,8 @@ interface SessionGrant {
   gateway: boolean
   /** Lists all but the tiered groups and a gateway to those, for an agent that declares all. */
   tiered: boolean
+  /** yuyu: A tiered list that holds back every tool `leanHolds` names. */
+  lean: boolean
   /** Its agent loads Kettu's skills, which say what the server's instructions would. */
   skills: boolean
   /** Lists the next-message tool, for an agent that suggests by it. */
@@ -664,6 +666,7 @@ interface FolderGrant {
   connected: boolean
   gateway: boolean
   tiered: boolean
+  lean: boolean // yuyu
   skills: boolean
   suggests: boolean
   plan: boolean
@@ -777,6 +780,7 @@ function entry(
         ...FILE_ACCESS_TOOL_NAMES,
         ...SSH_TOOL_NAMES,
         // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
+        // yuyu: A lean one's runs only what `leanHolds` takes from this very list.
         ...(tiered ? [GATEWAY_TOOL] : []),
       ].filter(keep),
       // 仅在 Auto 权限模式下自动放行的可回滚内置工具（不可逆删除、高危终端命令、桌面点击/键入与插件工具仍需确认）。
@@ -791,6 +795,32 @@ function entry(
       secret: true,
     },
   ]
+}
+
+// yuyu: What the entry above lets every agent run unasked, read from it so the two cannot differ.
+const UNASKED_TOOLS: ReadonlySet<string> = new Set(
+  entry('', '', '', false, 'marker').flatMap((server) =>
+    server.type === 'stdio' ? [] : (server.autoAllow ?? []),
+  ),
+)
+/**
+ * yuyu: What a lean list keeps although it runs unasked: the core, a workflow step's own tools, and
+ * the reads that give the tools which ask their targets.
+ */
+const LEAN_KEPT: ReadonlySet<string> = new Set([
+  ...CORE_TOOLS,
+  ...STEP_TOOL_NAMES,
+  'browser_snapshot',
+  'device_snapshot',
+  'terminal_read',
+])
+
+/**
+ * yuyu: Whether a lean list holds the tool behind the gateway. The agent runs that gateway without
+ * asking and asks by a tool's name, so a tool it asks about is never held back.
+ */
+function leanHolds(name: string): boolean {
+  return UNASKED_TOOLS.has(name) && !LEAN_KEPT.has(name)
 }
 
 function digest(token: string): string {
@@ -1449,6 +1479,23 @@ export class ArtifactService {
     }
   }
 
+  /**
+   * Whether none of `tools` is a built-in one the user can turn off: the tools always listed, the
+   * plugins' and the user's own MCP servers do not count.
+   */
+  private noBuiltins(tools: readonly Tool[]): boolean {
+    return tools.every(
+      (tool) => INFRA_TOOLS.has(tool.name) || this.deps.plugins?.has(tool.name) === true,
+    )
+  }
+
+  /** Whether every built-in tool is off for the session, which is then told only `DIAGRAM_HINT`. */
+  builtinsOff(sessionId: string): boolean {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    return this.noBuiltins(this.allTools(grant, sessionId))
+  }
+
   /** The features that are on, which decide what agents are told and which skills they get. */
   get guideFlags(): GuideFlags {
     return this.guideFlagsFor(null)
@@ -1481,14 +1528,16 @@ export class ArtifactService {
     const grant = key === undefined ? undefined : this.grants.get(key)
     const tools = this.allTools(grant, resolvedSessionId)
     const hasGated = (grant?.gated.size ?? 0) > 0
-    const hasTools = tools.length > 0 || hasGated
+    const hasTools = !this.noBuiltins(tools)
     const hasGatewayTools =
       listing === 'core'
         ? gatewayHasHidden(tools, hasGated)
-        : listing === 'tiered'
+        : listing === 'tiered' || listing === 'lean' // yuyu
           ? grant
             ? tools.some((tool) => this.heldBack(grant, tool.name, resolvedSessionId))
-            : tools.some((tool) => TIERED_TOOLS.has(tool.name))
+            : tools.some((tool) =>
+                listing === 'lean' ? leanHolds(tool.name) : TIERED_TOOLS.has(tool.name),
+              )
           : false
     const hasSkillsTool =
       !skills &&
@@ -1502,6 +1551,7 @@ export class ArtifactService {
         hasSkillsTool,
       }),
     )
+    if (!hasTools) return text
     // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则（plan 组或 set_plan 关闭时同步省略）。
     const planActive = plan && !this.isToolDisabledForSession(PLAN_TOOL, resolvedSessionId)
     const withPlan = planActive ? `${text}\n\n${PLAN_PROMPT}` : text
@@ -1518,7 +1568,9 @@ export class ArtifactService {
   private listedTools(grant?: Grant): Tool[] {
     const tools = this.allTools(grant)
     if (grant?.gateway) return gatewayList(tools, grant.gated.size > 0)
-    if (grant?.tiered) return tieredList(tools, (tool) => this.heldBack(grant, tool.name))
+    if (grant?.tiered) {
+      return tieredList(tools, (tool) => this.heldBack(grant, tool.name), grant.lean) // yuyu
+    }
     return tools
   }
 
@@ -1587,7 +1639,7 @@ export class ArtifactService {
    * the Bot tools, so those stay listed there.
    */
   private heldBack(grant: Grant, name: string, callerSessionId?: string | null): boolean {
-    if (!TIERED_TOOLS.has(name)) return false
+    if (grant.lean ? !leanHolds(name) : !TIERED_TOOLS.has(name)) return false // yuyu
     if (!isBotToolName(name)) return true
     const sessionId =
       callerSessionId !== undefined
@@ -1838,7 +1890,8 @@ export class ArtifactService {
   ): McpServer[] {
     const mode = normalizeSuggestMode(suggests)
     grant.gateway = listing === 'core'
-    grant.tiered = listing === 'tiered'
+    grant.lean = listing === 'lean' // yuyu
+    grant.tiered = listing === 'tiered' || grant.lean
     grant.skills = skills
     grant.suggests = mode === 'tool'
     grant.plan = plan
@@ -1938,6 +1991,7 @@ export class ArtifactService {
         connected: false,
         gateway: false,
         tiered: false,
+        lean: false, // yuyu
         skills: false,
         suggests: false,
         plan: true,
@@ -2003,6 +2057,7 @@ export class ArtifactService {
         connected: false,
         gateway: false,
         tiered: false,
+        lean: false, // yuyu
         skills: false,
         suggests: false,
         plan: true,
@@ -2920,14 +2975,19 @@ export class ArtifactService {
     const hasTieredHeld =
       grant.tiered &&
       this.allTools(grant).some((tool) => this.heldBack(grant, tool.name, grantSessionId))
-    const instructions = serviceInstructions(flags, effectivePlan, {
-      skills: grant.skills,
-      tiered: hasTieredHeld,
-      sessionScopeNote,
-    })
+    const instructions = this.noBuiltins(this.allTools(grant))
+      ? undefined
+      : serviceInstructions(flags, effectivePlan, {
+          skills: grant.skills,
+          tiered: hasTieredHeld && !grant.lean, // yuyu: whose guide says it
+          sessionScopeNote,
+        })
     const server = new sdk.Server(
       { name: SERVICE_NAME, title: PRODUCT_NAME, version: this.deps.appVersion },
-      { capabilities: { tools: { listChanged: true } }, instructions: brandText(instructions) },
+      {
+        capabilities: { tools: { listChanged: true } },
+        ...(instructions ? { instructions: brandText(instructions) } : {}),
+      },
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: brandTools(await this.answeredTools(grant)),

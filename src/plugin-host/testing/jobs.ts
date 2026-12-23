@@ -7,14 +7,15 @@ import {
   type PluginJobState,
 } from '@shared/plugin-jobs'
 import type { ProcessedImage } from '@shared/plugin-media'
-import { PluginCallError } from '@shared/plugin-host'
 import type { PluginPlatform } from '@shared/plugin-platform'
 import type { ProfileRow } from '@shared/plugin-profiles'
 import type { TestFixtures, TestJob } from '../../../packages/plugin-api/testing'
 import { PluginJobs, type JobExecuteReply } from '../../agent-host/plugin-runtime/jobs'
+import type { PluginMedia } from '../../agent-host/plugin-runtime/media'
 import type { PluginProfileDeps } from '../../agent-host/plugin-runtime/profiles-api'
+import type { TestImagesTimeline } from './images'
 
-const WINDOW = 'offline-window'
+export const WINDOW = 'offline-window'
 const UNDER_WAY: ReadonlySet<PluginJobState> = new Set(['submitting', 'running', 'downloading'])
 const PIXEL = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -28,10 +29,8 @@ const PICTURE: ProcessedImage = {
   thumbnail: PIXEL,
 }
 
-/** What outlives a restart: how far the clock is ahead, and how many pictures each job, in the order
- * they came, asked for. */
-export interface TestTimeline {
-  ahead: number
+/** What outlives a restart, with how many pictures each job, in the order they came, asked for. */
+export interface TestTimeline extends TestImagesTimeline {
   jobs: Map<string, number>
 }
 
@@ -44,6 +43,8 @@ export interface TestJobsDeps {
   fixtures: TestFixtures
   timeline: TestTimeline
   dir: string
+  /** The images the user chose, which a job may send. */
+  media: Pick<PluginMedia, 'pin' | 'take' | 'unpin'>
   stats: { requests: number; posts: number }
   /** Runs the script's listeners of an event, and resolves to whether they all finished. */
   deliver(event: string, payload: unknown): Promise<boolean>
@@ -92,11 +93,9 @@ export class TestJobs {
       emitPluginEvent: (_, event, payload) => {
         if (this.started) this.deliveries.push(deps.deliver(event, payload))
       },
-      pinMedia: () => {
-        throw new PluginCallError('not_found', 'No picture was picked offline')
-      },
-      takeMedia: () => [],
-      unpinMedia: () => {},
+      pinMedia: (page, refs, job) => deps.media.pin(page, refs, job),
+      takeMedia: (page, job) => deps.media.take(page, job),
+      unpinMedia: (job) => deps.media.unpin(job),
       prepareProfile: async ({ profileId, revision, operation }) => {
         const row = this.rows.find((item) => item.id === profileId)
         const template = platform.profiles.find((item) => item.id === row?.template)

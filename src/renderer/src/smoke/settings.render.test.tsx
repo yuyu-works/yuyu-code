@@ -1,0 +1,393 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { PlanLimit } from '@shared/agent-host'
+import {
+  CATALOG,
+  presentRows,
+  SETTINGS_SECTIONS,
+  settingsPlace,
+  type CatalogContext,
+  type SettingId,
+} from '@shared/settings-catalog'
+import type { AgentId } from '@shared/thread'
+import { WORKBENCH_MIGRATION } from '@shared/yuyu/features'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
+import { SettingsContent } from '@renderer/features/settings/settings-page'
+import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
+import UsagePage from '@renderer/features/usage/usage-page'
+import { useAgentsStore } from '@renderer/stores/agents'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { receiveSshVault } from '@renderer/stores/ssh-vault'
+import { setUsageView } from '@renderer/stores/usage'
+import {
+  openSettings,
+  openSettingsItem,
+  openSettingsRow,
+  useViewStore,
+  type SettingsPart,
+} from '@renderer/stores/view'
+import { mountGuard, seedStores, settle } from './fixtures'
+
+afterEach(() => cleanup())
+
+/** The ids of every Settings section, as the section list shows them. */
+function SectionIds({ onIds }: { onIds: (ids: SettingsPart[]) => void }) {
+  const groups = useSettingsSections(useClientParts())
+  onIds(groups.flat().map((section) => section.id))
+  return null
+}
+
+describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (locale) => {
+  it('opens each of the 24 sections and legacy aliases without a crash', async () => {
+    applyLanguage(locale)
+    seedStores()
+
+    let ids: SettingsPart[] = []
+    const probe = render(<SectionIds onIds={(found) => (ids = found)} />)
+    probe.unmount()
+    expect(ids).toEqual([...SETTINGS_SECTIONS])
+    expect(ids).toHaveLength(24)
+
+    // Opened as the section list opens one, starting from the first so no earlier run's choice
+    // carries over.
+    openSettings(ids[0])
+
+    const guard = mountGuard()
+    try {
+      render(<SettingsContent />, guard.rootOptions)
+      for (const id of ids) {
+        act(() => openSettings(id))
+        await settle()
+        guard.expectNoCrash(`Settings › ${id}`)
+      }
+      for (const [alias, expectedSection, expectedRow] of [
+        ['bots', 'workflows', 'bots-manage'],
+        ['usage', 'storage', 'from-computer'],
+        ['migration', 'storage', WORKBENCH_MIGRATION ? 'migration-orca' : 'migration-offline'],
+      ] as const) {
+        act(() => openSettings(alias))
+        await settle()
+        guard.expectNoCrash(`Settings alias › ${alias}`)
+        expect(useViewStore.getState().settings.section).toBe(expectedSection)
+        expect(document.querySelector(`[data-setting-row="${expectedRow}"]`)).not.toBeNull()
+      }
+      act(() => openSettingsRow('workflows', null, 'workflow-auto'))
+      await settle()
+      guard.expectNoCrash('Settings › workflows › workflow-auto')
+      expect(useViewStore.getState().settings.section).toBe('workflows')
+      expect(document.querySelector('[data-setting-row="workflow-auto"]')).not.toBeNull()
+      for (const sub of [
+        'always-allow-sites',
+        'always-allow-devices',
+        'always-allow-apps',
+        'always-allow-artifacts',
+        'always-allow-project-config',
+      ] as const) {
+        act(() => openSettingsItem('permissions', sub))
+        await settle()
+        guard.expectNoCrash(`Settings › permissions › ${sub}`)
+      }
+      act(() => openSettingsRow('devtools', null, 'font-family'))
+      await settle()
+      expect(useViewStore.getState().settings.section).toBe('appearance')
+      expect(document.querySelector('[data-setting-row="font-family"]')).not.toBeNull()
+      expect(document.querySelectorAll('[data-font-preview-role]')).toHaveLength(4)
+      act(() => openSettingsRow('hosts', null, 'relay-nodes'))
+      await settle()
+      expect(useViewStore.getState().settings.section).toBe('remote')
+      act(() => openSettingsRow('browser', null, 'remembered-sites'))
+      await settle()
+      expect(useViewStore.getState().settings.section).toBe('permissions')
+      expect(useViewStore.getState().settings.item).toBe('always-allow-sites')
+      for (const sub of ['audit'] as const) {
+        act(() => openSettingsItem('ssh-servers', sub))
+        await settle()
+        guard.expectNoCrash(`Settings › ssh-servers › ${sub}`)
+      }
+    } finally {
+      guard.restore()
+    }
+  })
+})
+
+describe.each(['en', 'zh-CN'] as const)('SSH servers opens its Add dialog (%s)', (locale) => {
+  it('opens Add server without a crash', async () => {
+    applyLanguage(locale)
+    seedStores()
+    receiveSshVault(null, { enabled: true, servers: [], credentials: [], plainTextSecrets: false })
+    openSettings('ssh-servers')
+
+    const guard = mountGuard()
+    try {
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+      const trigger = view.baseElement.querySelector('[data-ssh-add-trigger]')
+      expect(trigger).not.toBeNull()
+      act(() => {
+        fireEvent.click(trigger!)
+      })
+      await settle()
+      expect(view.baseElement.querySelector('[data-ssh-add-dialog]')).not.toBeNull()
+      guard.expectNoCrash('Settings › SSH servers › Add server')
+    } finally {
+      guard.restore()
+    }
+  })
+})
+
+describe.each(['en', 'zh-CN'] as const)(
+  'Settings pages with select-or-type number fields (%s)',
+  (locale) => {
+    it('opens Appearance, Agents, Workflows, and Developer tools and toggles their number-field menus without crashing', async () => {
+      applyLanguage(locale)
+      seedStores()
+      openSettings('appearance')
+
+      const guard = mountGuard()
+      try {
+        const view = render(<SettingsContent />, guard.rootOptions)
+        const expectedBySection = [
+          ['appearance', ['zoom', 'text-size', 'code-size', 'terminal-size']],
+          [
+            'agents',
+            ['started-working', 'started-reports', 'started-unarchived', 'routine-pause-percent'],
+          ],
+          ['workflows', ['workflow-steps', 'bots-max-concurrent']],
+          ['devtools', ['autofix-max-failures']],
+        ] as const
+
+        for (const [section, fieldIds] of expectedBySection) {
+          act(() => openSettings(section))
+          await settle()
+          guard.expectNoCrash(`Settings › ${section}`)
+          for (const fieldId of fieldIds) {
+            const root = view.baseElement.querySelector(`[data-number-field="${fieldId}"]`)
+            expect(root, `${section} › ${fieldId}`).not.toBeNull()
+            const toggle = root!.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')
+            expect(toggle, `${section} › ${fieldId} chevron`).not.toBeNull()
+            act(() => {
+              fireEvent.click(toggle!)
+            })
+            await settle()
+            const options = view.baseElement.querySelectorAll('[role="listbox"] [role="option"]')
+            expect(options.length, `${section} › ${fieldId} options`).toBeGreaterThan(0)
+            expect(options.length, `${section} › ${fieldId} max 10 presets`).toBeLessThanOrEqual(10)
+            act(() => {
+              fireEvent.click(toggle!)
+            })
+            await settle()
+            guard.expectNoCrash(`Settings › ${section} › ${fieldId}`)
+          }
+        }
+      } finally {
+        guard.restore()
+      }
+    })
+  },
+)
+
+/** Catalog rows the seeded computer does not list, since each waits for a state it is not in. */
+const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
+  'general.auto-expand-depth',
+  'general.marketplace-catalog',
+  'conversation.restore-attachments-on-cancel',
+  'appearance.sidebar-remoteDesktop',
+  'account.plan',
+  'account.devices',
+  'account.storage',
+  'account.points',
+  'account.subscription',
+  'hosts.auto-update-ssh-daemons',
+  'hosts.relay-nodes',
+  'browser.external-connection',
+  'browser.isolate-tabs',
+  'browser.idle-detach',
+  'browser.remembered-sites',
+  'computer-use.allow-remote-agent-automation',
+  'computer-use.pause-on-use',
+  'computer-use.stop-shortcut',
+  'memory.entries',
+  'sharing.kettu-storage',
+  'sharing.cloudflare',
+  'advanced.scratch-session-subdirs',
+  // Name a whole list, whose rows are its items.
+  'agents.agents',
+  'harnesses.installed',
+  'providers.discovered',
+])
+
+/** Sync and remote access list most of their rows only once they are on. */
+const isConditional = (id: SettingId): boolean =>
+  CONDITIONAL_ROWS.has(id) || id.startsWith('sync.') || id.startsWith('remote.')
+
+/** Every row each section holds, those only search finds included. */
+function SectionRows({ onRows }: { onRows: (rows: Set<string>) => void }) {
+  const sections = useSettingsSections(useClientParts()).flat()
+  onRows(new Set(sections.flatMap((s) => s.rows.map((row) => `${s.id}/${row.id}`))))
+  return null
+}
+
+const SOURCES = import.meta.glob<string>('../{app,components,features,stores}/**/*.{ts,tsx}', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+})
+const ROW_LINK =
+  /open(?:Host)?SettingsRow\(\s*(?:[\w.]+,\s*)?'([\w-]+)',\s*null,\s*'([\w-]+)',?\s*\)/g
+
+describe('Settings links', () => {
+  it('point the catalog and every fixed link at a row its section has', () => {
+    seedStores()
+    let rows = new Set<string>()
+    render(<SectionRows onRows={(found) => (rows = found)} />).unmount()
+
+    const at = (section: string, row: string) =>
+      `${settingsPlace(section as SettingsPart, null).section}/${row}`
+    const ctx: CatalogContext = {
+      platform: 'darwin',
+      desktop: true,
+      cloud: true,
+      agents: [],
+      harnesses: [],
+      modes: {},
+      plugins: [],
+    }
+    const lost = presentRows(ctx)
+      .filter(({ id }) => !isConditional(id))
+      .filter(({ id }) => !rows.has(at(CATALOG[id].section, CATALOG[id].row)))
+      .map(({ id }) => id)
+    expect(lost).toEqual([])
+
+    const known = new Set([
+      ...rows,
+      ...(Object.keys(CATALOG) as SettingId[])
+        .filter(isConditional)
+        .map((id) => at(CATALOG[id].section, CATALOG[id].row)),
+      // Drawn by the relay's card, once there are two relays to choose from.
+      'remote/webhook-relay',
+    ])
+    const links = Object.entries(SOURCES).flatMap(([file, source]) =>
+      [...source.matchAll(ROW_LINK)].map((match) => ({ file, target: at(match[1]!, match[2]!) })),
+    )
+    expect(links.length).toBeGreaterThan(10)
+    expect(links.filter(({ target }) => !known.has(target))).toEqual([])
+  })
+
+  it('takes former places of moved rows to where they are now', async () => {
+    seedStores()
+    openSettings('general')
+    const guard = mountGuard()
+    try {
+      render(<SettingsContent />, guard.rootOptions)
+      for (const [from, row, section, item, shown] of [
+        ['browser', 'proxy', 'advanced', null, 'browser-proxy'],
+        ['workflows', 'workflow-custom-models', 'agents', 'codex', 'workflow-custom-models'],
+        ['agents', 'workflow-custom-models', 'agents', 'codex', 'workflow-custom-models'],
+        ['computer-use', 'no-allowed-apps', 'permissions', null, 'always-allow-apps'],
+        ['permissions', 'page-permissions', 'permissions', null, 'always-allow-artifacts'],
+      ] as const) {
+        act(() => openSettingsRow(from, null, row))
+        await settle()
+        guard.expectNoCrash(`Settings link › ${from} › ${row}`)
+        expect(useViewStore.getState().settings).toMatchObject({ section, item })
+        expect(document.querySelector(`[data-setting-row="${shown}"]`), row).not.toBeNull()
+      }
+    } finally {
+      guard.restore()
+    }
+  })
+
+  /** Clicks the words the catalog marks as a note's link, which have to be the button's own. */
+  const follow = async (ns: string, note: string) => {
+    const text = i18n.getResource(i18n.language, ns, note) as string
+    const words = /<(\w+)>(.+?)<\/\1>/.exec(text)![2]!
+    fireEvent.click(screen.getByText(words, { selector: 'button' }))
+    await settle()
+  }
+
+  it.each(['en', 'zh-CN'] as const)('open from the words of each note (%s)', async (locale) => {
+    applyLanguage(locale)
+    seedStores()
+    const { settings } = useSettingsStore.getState()
+    const system = { mode: 'environment' } as const
+    const url = 'http://127.0.0.1:8899'
+    const custom = { mode: 'custom', url, noProxy: '', applyToBrowser: true } as const
+    const follows = { mode: 'follow' } as const
+    const direct = { mode: 'direct' } as const
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const guard = mountGuard()
+    try {
+      render(<SettingsContent />, guard.rootOptions)
+      for (const [note, proxy, browser, row] of [
+        ['advanced.proxy.browserFollowNote', system, follows, 'browser-proxy'],
+        ['advanced.proxy.browserOverriddenDirectNote', system, direct, 'browser-proxy'],
+        ['advanced.proxy.browserOverriddenCustomNote', system, custom, 'browser-proxy'],
+        ['advanced.proxy.applyToBrowser.description', custom, follows, 'browser-proxy'],
+        ['advanced.proxy.applyToBrowser.overriddenDirect', custom, direct, 'browser-proxy'],
+        ['advanced.proxy.applyToBrowser.overriddenCustom', custom, custom, 'browser-proxy'],
+        ['browser.proxy.followSystemNote', system, follows, 'proxy'],
+        ['browser.proxy.followGlobalCustomNote', custom, follows, 'proxy'],
+        ['agents.proxy.followEnvironmentNote', system, follows, 'proxy'],
+        ['agents.proxy.followGlobalCustomNote', custom, follows, 'proxy'],
+      ] as const) {
+        act(() => {
+          useSettingsStore.setState({
+            settings: { ...settings, proxy, browser: { ...settings.browser, proxy: browser } },
+          })
+          if (note.startsWith('agents.')) openSettingsItem('agents', 'codex')
+          else openSettings('advanced')
+        })
+        await settle()
+        scrolled.mockClear()
+        await follow('settings', note)
+        guard.expectNoCrash(`Settings link › ${note}`)
+        const { section, item } = useViewStore.getState().settings
+        const shown = scrolled.mock.contexts.map((el) => (el as HTMLElement).dataset.settingRow)
+        expect([section, item, ...shown.filter(Boolean)], note).toEqual(['advanced', null, row])
+      }
+      act(() => openSettings('hosts'))
+      await settle()
+      await follow('settings', 'hosts.note')
+      guard.expectNoCrash('Settings link › hosts.note')
+      expect(useViewStore.getState().settings.section).toBe('remote')
+    } finally {
+      useSettingsStore.setState({ settings })
+      scrolled.mockRestore()
+      guard.restore()
+    }
+  })
+
+  it.each(['en', 'zh-CN'] as const)('open an agent from its quota card (%s)', async (locale) => {
+    applyLanguage(locale)
+    seedStores()
+    const id = 'codex' as AgentId
+    const limits: PlanLimit[] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 42,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: 1,
+      },
+    ]
+    const limitsError = 'getaddrinfo ENOTFOUND api.example.com'
+    // One that is not ready is not read again, so its card keeps the error.
+    useAgentsStore.setState(({ byId }) => ({
+      byId: { ...byId, [id]: { ...byId[id]!, state: 'starting', limits, limitsError } },
+    }))
+    setUsageView('quota')
+    const guard = mountGuard()
+    try {
+      render(<UsagePage />, guard.rootOptions)
+      await settle()
+      guard.expectNoCrash('Usage › quota')
+      await follow('usage', 'quota.failure.proxyHint')
+      const { section, item, row } = useViewStore.getState().settings
+      expect([section, item, row]).toEqual(['agents', id, 'proxy'])
+    } finally {
+      setUsageView('usage')
+      guard.restore()
+    }
+  })
+})

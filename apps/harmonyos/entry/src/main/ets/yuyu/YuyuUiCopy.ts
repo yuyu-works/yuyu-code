@@ -173,7 +173,7 @@ const ZH: YuyuUiCopy = {
   showAllCount: '显示全部 {n} 条',
   planFallback: '套餐',
   providerContextShort: '上下文',
-  providerModelsMissing: '供应商已不再列出这些模型，勾选要移除的。',
+  providerModelsMissing: '服务商已不再列出这些模型，勾选要移除的。',
   syncAnotherDevice: '另一台设备',
   agentFallback: '智能体',
   genUiFallbackTitle: '交互卡片',

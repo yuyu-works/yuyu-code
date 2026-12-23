@@ -1,5 +1,6 @@
 import type { PluginProfiles } from './plugin-profiles'
 import type { PluginJobRunner } from './plugin-job-runner'
+import { pickPluginFiles } from './plugin-files'
 import { cancelPluginImage, parsePluginImage } from './plugin-media'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { McpInstallEntry } from '@shared/mcp-discovery'
@@ -56,6 +57,7 @@ import type {
   BotFileResult,
   BusyCounts,
   BusySession,
+  BusyTeamTask,
   ComputerControlAction,
   HostToMain,
   MainToHost,
@@ -245,7 +247,7 @@ export interface AgentHostDeps {
   botWebhookSecret?: (entryId: unknown, value: unknown) => Promise<string | null>
   botChannelSecret?: (connectionId: unknown, values: unknown) => Promise<string | null>
   /** 保存或清除（null）模型服务商 API Key；成功落盘后返回 null。 */
-  providerKey?: (providerId: unknown, value: unknown) => Promise<string | null>
+  providerKey?: (providerId: unknown, value: unknown, addresses: unknown) => Promise<string | null>
   /** The host's first start found the programs of these harnesses; main adds their agents. */
   onFirstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
@@ -513,14 +515,24 @@ function isMediaGrant(value: unknown): value is MediaGrantRecord {
 
 function isBusySession(value: unknown): value is BusySession {
   if (typeof value !== 'object' || value === null) return false
-  const { sessionId, agentId, title, turnStartedAt, background } = value as Record<string, unknown>
+  const { sessionId, agentId, title, turnStartedAt, background, teamTask } = value as Record<
+    string,
+    unknown
+  >
   return (
     typeof sessionId === 'string' &&
     typeof agentId === 'string' &&
     (title === null || typeof title === 'string') &&
     (turnStartedAt === null || Number.isFinite(turnStartedAt)) &&
-    (background === null || isBackgroundWork(background))
+    (background === null || isBackgroundWork(background)) &&
+    (teamTask === undefined || isBusyTeamTask(teamTask))
   )
+}
+
+function isBusyTeamTask(value: unknown): value is BusyTeamTask {
+  if (typeof value !== 'object' || value === null) return false
+  const { teamId, projectId, taskId } = value as Record<string, unknown>
+  return [teamId, projectId, taskId].every((id) => typeof id === 'string')
 }
 
 function isBackgroundWork(value: unknown): value is BackgroundWork {
@@ -644,6 +656,8 @@ export class AgentHost {
         mcpBridgePath: app.isPackaged
           ? join(process.resourcesPath, 'helpers', mcpBridgeFile(process.platform))
           : join(app.getAppPath(), 'out', 'helpers', mcpBridgeFile(process.platform)),
+        appImagePath:
+          app.isPackaged && process.platform === 'linux' ? (process.env.APPIMAGE ?? null) : null,
         settings: deps.settings(),
         computer: computerHostOptions(),
         userAgent: updaterUserAgent(app.getVersion(), process.platform, process.arch),
@@ -769,8 +783,8 @@ export class AgentHost {
   }
 
   /**
-   * A port of main's own, served as a window's, for the notch island; null while the host is not
-   * running. Main calls only the island's methods on it.
+   * A port of main's own, served as a window's, for the notch island and for team tasks; null while
+   * the host is not running. Each calls only its own methods on it, through `HostPort`.
    */
   connectMain(events?: readonly string[]): MessagePortMain | null {
     if (this.host.state !== 'ready') return null
@@ -1616,6 +1630,13 @@ export class AgentHost {
       case 'host:plugin-media-cancel':
         cancelPluginImage(message.id)
         break
+      case 'host:plugin-files-pick': {
+        const { id } = message
+        void pickPluginFiles(message, (answer) =>
+          this.host.post({ type: 'plugin-files-result', id, answer }),
+        )
+        break
+      }
       case 'host:plugin-job-prepare': {
         const { callId } = message
         if (typeof callId !== 'string' || !callId) break
@@ -1874,7 +1895,7 @@ export class AgentHost {
         const run = this.deps.providerKey
         void (
           run
-            ? run(message.providerId, message.value)
+            ? run(message.providerId, message.value, message.addresses)
             : Promise.resolve('This build keeps no API keys for model providers.')
         ).then((error) => this.host.post({ type: 'provider-key-result', callId, error }))
         break

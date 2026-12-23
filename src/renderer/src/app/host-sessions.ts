@@ -17,6 +17,7 @@ import {
   hostAt,
   learnSessionHosts,
   qualifySessionBot,
+  qualifySessionRoutine,
 } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
@@ -67,6 +68,8 @@ function hostCacheKey(hostId: string): string {
 export interface HostSessionHandlers {
   /** One of a host's events, its folders named as the window names them. */
   event(hostId: string, event: HostEvent): void
+  /** A new connection to the host opened; its lists are asked for next, and may fail or take long. */
+  connected(hostId: string): void
   /** A new connection to the host opened, after its lists were read again. */
   opened(hostId: string): void
   /** The connection to the host ended, or the host is no longer known here. */
@@ -609,7 +612,10 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
   for (const [hostId, lists] of Object.entries(kept)) {
     if (!Array.isArray(lists?.sessions) || !Array.isArray(lists.projects)) continue
     cachedHostIds.add(hostId)
-    for (const summary of lists.sessions) qualifySessionBot(hostId, summary)
+    for (const summary of lists.sessions) {
+      qualifySessionBot(hostId, summary)
+      qualifySessionRoutine(hostId, summary)
+    }
     learnSessionHosts(
       hostId,
       lists.sessions.map((summary) => summary.id),
@@ -652,6 +658,7 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
         openHosts.add(hostId)
         failedLists.delete(hostId)
         notifyHostListsChanged(hostId)
+        handlers.connected(hostId)
         readAgents(hostId, epoch)
         void readLists(hostId, epoch).then((ok) => {
           if (ok && isCurrentOpenEpoch(hostId, epoch)) handlers.opened(hostId)

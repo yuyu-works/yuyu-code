@@ -31,6 +31,7 @@ import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { checkForUpdates } from '@renderer/stores/updates'
+import { showZoomHint } from '@renderer/stores/zoom-hint'
 import {
   openArtifacts,
   openMarketplace,
@@ -141,6 +142,7 @@ export function useAppCommands(): void {
           tasksError: tasks.error,
           localHostFailed: connection === 'failed' || connection === 'revoked',
           remoteHostsDisabled: isWeb,
+          selfHostId: hosts.status?.self.hostId ?? null,
           remoteHosts: hosts.status?.hosts ?? null,
           remoteHostsKeyFailed: hosts.status?.keyFailed === true,
           isRemoteHostListed: hostListed,
@@ -303,6 +305,9 @@ export function useAppCommands(): void {
           break
         case 'quit-hint':
           showQuitHint(command.countdown)
+          break
+        case 'zoom-hint':
+          showZoomHint(command.zoom)
           break
         case 'confirm-debug-restart':
           confirmDebugRestart()

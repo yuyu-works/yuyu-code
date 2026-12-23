@@ -15,7 +15,7 @@ import {
   appliesCustomProxyToBrowser,
   APP_ICONS,
   checkCustomProxyUrl,
-  CODE_SIZES,
+  CODE_SIZE_PRESETS,
   CONVERSATION_WIDTHS,
   DEFAULT_AGENT_PROXY,
   DEFAULT_BROWSER_PROXY,
@@ -29,6 +29,8 @@ import {
   resolveEffectiveAgentProxy,
   stepZoom,
   PET_CHOICES,
+  TERMINAL_FONT_SIZE_PRESETS,
+  TEXT_SIZE_PRESETS,
   TOKEN_UNITS,
 } from '@shared/settings'
 import { asksAlways, CATALOG, coerce, lockedNow, mergePatches } from '@shared/settings-catalog'
@@ -37,7 +39,12 @@ import enHostsLocale from '@shared/locales/en/hosts.json'
 import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'
 import enSettingsLocale from '@shared/locales/en/settings.json'
 import zhSettingsLocale from '@shared/locales/zh-CN/settings.json'
-import { applyPortableSettings, CLIENT_PREFS_KEYS, extractPortableSettings } from './sync/provider'
+import {
+  applyPortableSettings,
+  CLIENT_PREFS_KEYS,
+  extractPortableSettings,
+  PORTABLE_SETTINGS_KEYS,
+} from './sync/provider'
 import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
 import { pathIssue, prepareInstallLocation } from './agent-install-location'
@@ -1207,6 +1214,36 @@ describe('continuing after a plan limit resets', () => {
     const shown = withHostSettings(structuredClone(DEFAULT_SETTINGS), hostSettingsPart(host))
     expect(shown.general.continueAfterLimit).toBe(false)
     expect(hostSettings(host, 'en').continueAfterLimit).toBe(false)
+  })
+})
+
+describe('the use of a plan limit that pauses routines (#1086)', () => {
+  it('is 90% until the user sets another whole percent from 50% to 100%', () => {
+    expect(DEFAULT_SETTINGS.general.routinePausePercent).toBe(90)
+    for (const routinePausePercent of [50, 72, 100]) {
+      const patch = { general: { routinePausePercent } }
+      expect(validateSettingsPatch(patch)).toEqual(patch)
+    }
+    for (const routinePausePercent of [0, 49, 101, 92.5, '90', null]) {
+      expect(() => validateSettingsPatch({ general: { routinePausePercent } })).toThrow()
+    }
+  })
+
+  it('is kept by the host, so a client changes the value its routines follow', () => {
+    const patch = { general: { routinePausePercent: 100 } }
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+    expect(readOnlyHostKeys(patch)).toEqual([])
+    const host = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(hostSettings(host, 'en').routinePausePercent).toBe(100)
+    const shown = withHostSettings(structuredClone(DEFAULT_SETTINGS), hostSettingsPart(host))
+    expect(shown.general.routinePausePercent).toBe(100)
+  })
+
+  it('is unknown on a host from before the setting, whatever this computer has', () => {
+    const own = mergeSettings(DEFAULT_SETTINGS, { general: { routinePausePercent: 70 } })
+    const older = hostSettingsPart(DEFAULT_SETTINGS)
+    delete older.general.routinePausePercent
+    expect(withHostSettings(own, older).general.routinePausePercent).toBeUndefined()
   })
 })
 
@@ -2604,66 +2641,49 @@ describe('what this computer is called', () => {
   })
 })
 
-describe('multi-computer sidebar pin placement', () => {
+describe('sidebar arrangement with several computers', () => {
   it('defaults to byHost and keeps a stored choice on load', async () => {
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('byHost')
-    await save({ version: 1, appearance: { sidebarPins: 'global' } })
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('global')
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarArrangement).toBe('byHost')
+    await save({ version: 1, appearance: { sidebarArrangement: 'flat' } })
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarArrangement).toBe('flat')
     for (const bad of ['top', true, null, {}]) {
-      await save({ version: 1, appearance: { sidebarPins: bad } })
-      expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('byHost')
+      await save({ version: 1, appearance: { sidebarArrangement: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.sidebarArrangement).toBe('byHost')
+    }
+  })
+
+  it('reads the two former choices of a file from before it, and prefers a new one', async () => {
+    for (const [appearance, expected] of [
+      [{ sidebarPins: 'global', sidebarBots: 'byHost' }, 'flat'],
+      [{ sidebarBots: 'global' }, 'flat'],
+      [{ sidebarPins: 'byHost', sidebarBots: 'byHost' }, 'byHost'],
+      [{ sidebarPins: 'global', sidebarArrangement: 'byHost' }, 'byHost'],
+      [{ sidebarPins: 'byHost', sidebarArrangement: 'flat' }, 'flat'],
+    ] as const) {
+      await save({ version: 1, appearance })
+      const loaded = (await SettingsStore.load(dir)).get().appearance
+      expect(loaded.sidebarArrangement, JSON.stringify(appearance)).toBe(expected)
+      expect(loaded).not.toHaveProperty('sidebarPins')
     }
   })
 
   it('validates, merges, persists and keeps the setting on the client', async () => {
-    const patch = validateSettingsPatch({ appearance: { sidebarPins: 'global' } })
-    expect(patch).toEqual({ appearance: { sidebarPins: 'global' } })
+    const patch = validateSettingsPatch({ appearance: { sidebarArrangement: 'flat' } })
+    expect(patch).toEqual({ appearance: { sidebarArrangement: 'flat' } })
     const next = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(next.appearance.sidebarPins).toBe('global')
+    expect(next.appearance.sidebarArrangement).toBe('flat')
     expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
-    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarPins).toBe(
-      'global',
-    )
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarArrangement,
+    ).toBe('flat')
 
     const store = await SettingsStore.load(dir)
     store.update(patch)
     await store.flush()
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('global')
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarArrangement).toBe('flat')
 
     for (const bad of ['top', 1, null, []]) {
-      expect(() => validateSettingsPatch({ appearance: { sidebarPins: bad } })).toThrow()
-    }
-  })
-})
-
-describe('multi-computer sidebar Bot placement', () => {
-  it('defaults to byHost and keeps a stored choice on load', async () => {
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('byHost')
-    await save({ version: 1, appearance: { sidebarBots: 'global' } })
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('global')
-    for (const bad of ['top', true, null, {}]) {
-      await save({ version: 1, appearance: { sidebarBots: bad } })
-      expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('byHost')
-    }
-  })
-
-  it('validates, merges, persists and keeps the setting host-local on the client', async () => {
-    const patch = validateSettingsPatch({ appearance: { sidebarBots: 'global' } })
-    expect(patch).toEqual({ appearance: { sidebarBots: 'global' } })
-    const next = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(next.appearance.sidebarBots).toBe('global')
-    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
-    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarBots).toBe(
-      'global',
-    )
-
-    const store = await SettingsStore.load(dir)
-    store.update(patch)
-    await store.flush()
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('global')
-
-    for (const bad of ['top', 1, null, []]) {
-      expect(() => validateSettingsPatch({ appearance: { sidebarBots: bad } })).toThrow()
+      expect(() => validateSettingsPatch({ appearance: { sidebarArrangement: bad } })).toThrow()
     }
   })
 })
@@ -2988,7 +3008,7 @@ describe('prompt cache expiry notice setting', () => {
     ).toBe(false)
 
     const entry = CATALOG['conversation.prompt-cache-expiry-notice']
-    expect(entry.section).toBe('conversation')
+    expect(entry.section).toBe('notifications')
     expect(entry.part).toBe('desktop')
     expect(entry.kind).toBe('switch')
     expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(true)
@@ -3083,42 +3103,111 @@ describe('conversation width preset', () => {
   })
 })
 
-describe('code font size setting', () => {
-  it('defaults to default for fresh and legacy files, accepts valid presets, and sanitizes invalid values', async () => {
-    expect((await SettingsStore.load(dir)).get().appearance.codeSize).toBe('default')
-    await save({ version: 1, appearance: { textSize: 'large' } })
-    const legacy = (await SettingsStore.load(dir)).get()
-    expect(legacy.appearance.textSize).toBe('large')
-    expect(legacy.appearance.codeSize).toBe('default')
+describe('size settings and legacy migrations (#8601)', () => {
+  it('defaults textSize/codeSize/terminal.fontSize/zoom, migrates legacy values without quarantine, and sanitizes invalid values', async () => {
+    const fresh = (await SettingsStore.load(dir)).get()
+    expect(fresh.appearance.textSize).toBe(15)
+    expect(fresh.appearance.codeSize).toBe(12)
+    expect(fresh.terminal.fontSize).toBe(13)
+    expect(fresh.appearance.zoom).toBe(1)
 
-    for (const preset of CODE_SIZES) {
+    // Text size migration: small -> 14, default -> 15, large -> 16 (and persists migrated number).
+    for (const [legacy, expected] of [
+      ['small', 14],
+      ['default', 15],
+      ['large', 16],
+    ] as const) {
+      await save({ version: 1, appearance: { textSize: legacy } })
+      const store = await SettingsStore.load(dir)
+      expect(store.get().appearance.textSize).toBe(expected)
+      expect(store.get().appearance.codeSize).toBe(12)
+      await store.flush()
+      const written = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+      expect(written.appearance.textSize).toBe(expected)
+    }
+
+    // Code size migration: -1 -> 11, 0 -> 12, +1 -> 13 and small/default/large -> 11/12/13.
+    for (const [legacy, expected] of [
+      [-1, 11],
+      [0, 12],
+      [1, 13],
+      ['small', 11],
+      ['default', 12],
+      ['large', 13],
+    ] as const) {
+      await save({ version: 1, appearance: { codeSize: legacy } })
+      const store = await SettingsStore.load(dir)
+      expect(store.get().appearance.codeSize).toBe(expected)
+      await store.flush()
+      const written = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+      expect(written.appearance.codeSize).toBe(expected)
+    }
+
+    // Numeric presets and full ranges accepted for textSize (12-22), codeSize (10-20), terminal (9-24).
+    for (const preset of TEXT_SIZE_PRESETS) {
+      await save({ version: 1, appearance: { textSize: preset } })
+      expect((await SettingsStore.load(dir)).get().appearance.textSize).toBe(preset)
+    }
+    for (const preset of CODE_SIZE_PRESETS) {
       await save({ version: 1, appearance: { codeSize: preset } })
       expect((await SettingsStore.load(dir)).get().appearance.codeSize).toBe(preset)
     }
-    for (const bad of ['medium', 'xlarge', '', 13, null, {}]) {
+    for (const preset of [9, 12, 13, 14, ...TERMINAL_FONT_SIZE_PRESETS]) {
+      await save({ version: 1, terminal: { fontSize: preset } })
+      expect((await SettingsStore.load(dir)).get().terminal.fontSize).toBe(preset)
+    }
+
+    for (const bad of ['medium', 'xlarge', '', 11, 23, 15.5, null, {}]) {
+      await save({ version: 1, appearance: { textSize: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.textSize).toBe(15)
+    }
+    for (const bad of ['medium', 'xlarge', '', 9, 21, 12.5, null, {}]) {
       await save({ version: 1, appearance: { codeSize: bad } })
-      expect((await SettingsStore.load(dir)).get().appearance.codeSize).toBe('default')
+      expect((await SettingsStore.load(dir)).get().appearance.codeSize).toBe(12)
+    }
+    for (const bad of ['13', 8, 25, 13.5, null, {}]) {
+      await save({ version: 1, terminal: { fontSize: bad } })
+      expect((await SettingsStore.load(dir)).get().terminal.fontSize).toBe(13)
     }
   })
 
-  it('validates, merges, persists and keeps the code size preset on the client', async () => {
-    const patch = validateSettingsPatch({ appearance: { codeSize: 'large' } })
-    expect(patch).toEqual({ appearance: { codeSize: 'large' } })
+  it('validates, merges, persists and keeps numeric size settings on the client', async () => {
+    const patch = validateSettingsPatch({
+      appearance: { textSize: 17, codeSize: 14, zoom: 1.15 },
+      terminal: { fontSize: 16 },
+    })
+    expect(patch).toEqual({
+      appearance: { textSize: 17, codeSize: 14, zoom: 1.15 },
+      terminal: { fontSize: 16 },
+    })
     const next = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(next.appearance.codeSize).toBe('large')
-    expect(next.appearance.textSize).toBe('default')
+    expect(next.appearance.textSize).toBe(17)
+    expect(next.appearance.codeSize).toBe(14)
+    expect(next.appearance.zoom).toBe(1.15)
+    expect(next.terminal.fontSize).toBe(16)
     expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
-    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.codeSize).toBe(
-      'large',
-    )
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.codeSize).toBe(14)
 
     const store = await SettingsStore.load(dir)
     store.update(patch)
     await store.flush()
-    expect((await SettingsStore.load(dir)).get().appearance.codeSize).toBe('large')
+    const reloaded = (await SettingsStore.load(dir)).get()
+    expect(reloaded.appearance.textSize).toBe(17)
+    expect(reloaded.appearance.codeSize).toBe(14)
+    expect(reloaded.appearance.zoom).toBe(1.15)
+    expect(reloaded.terminal.fontSize).toBe(16)
 
-    for (const bad of ['medium', 'tiny', '', 14, null, []]) {
+    for (const bad of ['medium', 'tiny', '', 9, 21, -1, 0, 1, 12.5, null, []]) {
       expect(() => validateSettingsPatch({ appearance: { codeSize: bad } })).toThrow()
+    }
+    for (const bad of ['medium', '', 11, 23, 15.5, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { textSize: bad } })).toThrow()
+    }
+    for (const bad of [8, 25, 13.5, '13', null]) {
+      expect(() => validateSettingsPatch({ terminal: { fontSize: bad } })).toThrow()
+    }
+    for (const bad of [0.49, 2.01, 1.155, 99, '100%', null]) {
+      expect(() => validateSettingsPatch({ appearance: { zoom: bad } })).toThrow()
     }
   })
 })
@@ -3131,7 +3220,7 @@ describe('code block appearance defaults', () => {
 
     await save({ version: 1, appearance: { textSize: 'large' } })
     const legacy = (await SettingsStore.load(dir)).get()
-    expect(legacy.appearance.textSize).toBe('large')
+    expect(legacy.appearance.textSize).toBe(16)
     expect(legacy.appearance.codeBlockWrap).toBe(false)
     expect(legacy.appearance.codeBlockExpand).toBe(false)
 
@@ -5249,9 +5338,15 @@ describe('appearance.zoom 默认缩放与重置行为', () => {
     expect(stepZoom(1.5, 0)).toBe(1)
   })
 
-  it('保留已有 settings.json 中保存的 110% 缩放，缺失或非法值时回退到 100%', async () => {
+  it('keeps a saved custom zoom within 50-200% and falls back to 100% when missing or invalid', async () => {
     await save({ version: 1, appearance: { zoom: 1.1 } })
     expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1.1)
+
+    await save({ version: 1, appearance: { zoom: 1.75 } })
+    expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1.75)
+
+    await save({ version: 1, appearance: { zoom: 0.65 } })
+    expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(0.65)
 
     await save({ version: 1, appearance: {} })
     expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1)
@@ -5639,8 +5734,8 @@ describe('agentProxies per-agent proxy settings (#3108)', () => {
     )
     for (const locale of [enSettingsLocale, zhSettingsLocale]) {
       expect(locale.agents.proxy.followGlobalCustomNote).toContain('{{url}}')
-      expect(locale.agents.proxy.followGlobalCustomNote).toContain('<link>')
-      expect(locale.agents.proxy.followEnvironmentNote).toContain('<link>')
+      expect(locale.agents.proxy.followGlobalCustomNote).toContain('<a>')
+      expect(locale.agents.proxy.followEnvironmentNote).toContain('<a>')
       expect(locale.agents.proxy.addFollowCustomHint).toContain('{{url}}')
       expect(locale.agentSettings.warning.agentProxy.trim().length).toBeGreaterThan(0)
     }
@@ -5997,6 +6092,44 @@ describe('notifications.botWork setting (#5503)', () => {
     }
   })
 
+  it('leaves Usage on this computer as a file from before it defaulted to on has it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-usage-logs-'))
+    const file = join(dir, 'settings.json')
+    const base = {
+      version: 1,
+      agentRegistrationVersion: 1,
+      remoteDirectVersion: 1,
+      startedSessionsLimitsVersion: 1,
+      initialSetup: { done: true },
+      onboarding: { done: true, step: 'welcome' },
+    }
+    const loaded = async (saved: object): Promise<boolean> => {
+      await writeFile(file, JSON.stringify({ ...base, ...saved }), 'utf8')
+      const store = await SettingsStore.load(dir)
+      await store.flush()
+      expect(JSON.parse(await readFile(file, 'utf8')).usageLogsVersion).toBe(1)
+      const { fromComputer } = store.get().usage
+      expect((await SettingsStore.load(dir)).get().usage.fromComputer).toBe(fromComputer)
+      return fromComputer
+    }
+    try {
+      expect((await SettingsStore.load(dir)).get().usage.fromComputer).toBe(true)
+      expect(await loaded({ usage: { fromComputer: false } })).toBe(false)
+      expect(await loaded({ usage: { fromComputer: true } })).toBe(true)
+      expect(await loaded({ usage: { fromComputer: 'yes' } })).toBe(false)
+      expect(await loaded({})).toBe(false)
+      expect(await loaded({ usageLogsVersion: 1, usage: { fromComputer: false } })).toBe(false)
+
+      // A computer that synced is not a new one when its file is gone.
+      await mkdir(join(dir, 'sync'))
+      await writeFile(join(dir, 'sync', 'owner.json'), '{}')
+      await rm(file)
+      expect((await SettingsStore.load(dir)).get().usage.fromComputer).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('loads persisted settings referencing retired harn without quarantine, clears defaultAgent, and skips it on first start (#7461)', async () => {
     const retiredDir = await mkdtemp(join(tmpdir(), 'kettu-settings-retired-harn-'))
     try {
@@ -6052,6 +6185,34 @@ describe('notifications.botWork setting (#5503)', () => {
     expect(fromOlder.general.autoArchiveFinishedBotWork).toBe(
       DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
     )
+  })
+
+  it('takes only the offered days to archive inactive sessions, and keeps the answer here', () => {
+    const patch = {
+      general: { archiveInactiveDays: 30, archiveInactiveConfirmedDays: 30 },
+    } as const
+    expect(validateSettingsPatch(patch)).toEqual(patch)
+    for (const days of [0, 8, '7', true]) {
+      expect(() => validateSettingsPatch({ general: { archiveInactiveDays: days } })).toThrow()
+      expect(() =>
+        validateSettingsPatch({ general: { archiveInactiveConfirmedDays: days } }),
+      ).toThrow()
+    }
+    expect(DEFAULT_SETTINGS.general.archiveInactiveDays).toBeNull()
+    expect(DEFAULT_SETTINGS.general.archiveInactiveConfirmedDays).toBeNull()
+
+    const remote = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(withHostSettings(DEFAULT_SETTINGS, hostSettingsPart(remote)).general).toMatchObject(
+      patch.general,
+    )
+    const older = hostSettingsPart(DEFAULT_SETTINGS)
+    delete older.general.archiveInactiveDays
+    delete older.general.archiveInactiveConfirmedDays
+    expect(withHostSettings(remote, older).general.archiveInactiveDays).toBeNull()
+
+    // The choice syncs; that its user saw what goes does not.
+    expect(PORTABLE_SETTINGS_KEYS).toContain('general.archiveInactiveDays')
+    expect(PORTABLE_SETTINGS_KEYS).not.toContain('general.archiveInactiveConfirmedDays')
   })
 
   it('validates and forwards optional bots search exclusion and archived work retention settings', () => {

@@ -20,6 +20,11 @@ const PLACEHOLDER_RE = /\{\{\s*-?\s*([^},\s]+)(?:[^}]*)\}\}/g
 const SELF_CLOSING_TAG_RE = /<([A-Za-z0-9_-]+)\s*\/>/g
 const OPEN_TAG_RE = /<([A-Za-z0-9_-]+)>/g
 const CLOSE_TAG_RE = /<\/([A-Za-z0-9_-]+)>/g
+// Trans reads its text as HTML, where these never hold anything: the component named so stays empty
+// and its words land after it, so a link would be plain text that opens nothing.
+const VOID_TAGS: ReadonlySet<string> = new Set(
+  'area base br col embed hr img input link meta param source track wbr'.split(' '),
+)
 const HAN_RE = /\p{Script=Han}/u
 
 interface PlaceholderException {
@@ -88,6 +93,11 @@ const PLACEHOLDER_MISMATCH_ALLOWLIST: Readonly<Record<string, PlaceholderExcepti
     en: ['cost', 'more'],
     zhCN: ['cost', 'count'],
     reason: 'Caller passes { cost, count, more }; en uses remaining count, zh-CN uses total.',
+  },
+  'settings:migration.wizard.reviewSubtitle': {
+    en: [],
+    zhCN: ['tool'],
+    reason: 'Caller passes { tool }; zh-CN names the app whose folders stay untouched.',
   },
 }
 
@@ -525,6 +535,19 @@ describe('locale catalogs (en vs zh-CN)', () => {
     expect(issues).toEqual([])
   })
 
+  it('wraps no words in a tag HTML keeps empty, such as <link>', () => {
+    const issues = pairs.flatMap(({ ns, enFlat, zhFlat }) =>
+      Object.entries({ en: enFlat, 'zh-CN': zhFlat }).flatMap(([locale, { entries }]) =>
+        [...entries].flatMap(([key, value]) =>
+          [...String(value).matchAll(CLOSE_TAG_RE)]
+            .filter(([, tag]) => VOID_TAGS.has(tag!))
+            .map(([tag]) => `${locale}:${ns}:${key} (${tag})`),
+        ),
+      ),
+    )
+    expect(issues).toEqual([])
+  })
+
   it('localizes DevEco, workflow pace, Claude auto, and fixed plural keys in zh-CN', () => {
     const testNamespaces = ['common', 'host', 'marketplace', 'session', 'settings', 'sidebar']
     const enT = createTestI18n('en', testNamespaces)
@@ -535,8 +558,9 @@ describe('locale catalogs (en vs zh-CN)', () => {
       'host:detect.devecoInstallNotice',
       'host:detect.hint.deveco',
       'host:deveco.noModel',
-      'host:deveco.auth.login',
-      'host:deveco.auth.description',
+      'host:deveco.auth.huawei',
+      'host:deveco.auth.huaweiDescription',
+      'host:deveco.auth.required',
       'session:workflow.pace',
       'settings:agents.claudeSettings.auto',
     ]

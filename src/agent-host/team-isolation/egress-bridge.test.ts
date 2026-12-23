@@ -424,4 +424,82 @@ describe('team egress bridge', () => {
       expect(resp.status, `expected 403 for ${tc.label}`).toBe(403)
     }
   })
+
+  it('judges NAT64 and 6to4 addresses by the IPv4 address inside as well', () => {
+    const allows = (ip: string, allowedCidrs?: string[], literal = '') =>
+      isAllowedResolvedEgressIp(ip, { explicitLiteralIp: parseCanonicalIp(literal), allowedCidrs })
+    const everything = ['0.0.0.0/0', '::/0']
+    const wrapped = (v4: string) => {
+      const [a, b, c, d] = v4.split('.').map((part) => Number(part).toString(16).padStart(2, '0'))
+      return [`64:ff9b::${v4}`, `64:ff9b::${a}${b}:${c}${d}`, `2002:${a}${b}:${c}${d}::1`]
+    }
+
+    for (const v4 of ['0.0.0.0', '127.0.0.1', '169.254.169.254', '224.0.0.1', '255.255.255.255']) {
+      for (const ip of wrapped(v4)) {
+        expect(allows(ip), ip).toBe(false)
+        expect(allows(ip, [...everything, `${ip}/128`], ip), ip).toBe(false)
+      }
+    }
+    for (const v4 of ['10.0.1.50', '100.64.0.1', '172.16.0.5', '192.168.1.10', '198.18.0.1']) {
+      for (const ip of wrapped(v4)) {
+        expect(allows(ip), ip).toBe(false)
+        expect(allows(ip, []), ip).toBe(false)
+        expect(allows(ip, ['::/0']), ip).toBe(false)
+        expect(allows(ip, [`${v4}/32`]), ip).toBe(false)
+        expect(allows(ip, [`${v4}/32`, `${ip}/128`]), ip).toBe(true)
+      }
+    }
+    for (const ip of wrapped('93.184.216.34')) {
+      expect(allows(ip), ip).toBe(true)
+      expect(allows(ip, [`${ip}/128`]), ip).toBe(true)
+      expect(allows(ip, ['93.184.216.34/32']), ip).toBe(false)
+    }
+  })
+
+  it('lets no new request out while it is held', async () => {
+    const hits: string[] = []
+    const server = http.createServer((req, res) => {
+      hits.push(req.url!)
+      res.end('ok')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    const { port } = server.address() as net.AddressInfo
+    const socketPath = path.join(await tempFolder('te-hold-'), 'api.sock')
+    const bridgeToken = 'bridge-token-hold-0123456789abcdef'
+    const bridge = await startTeamEgressBridge({
+      ...{ socketPath, bridgeToken, targetBaseUrl: `http://127.0.0.1:${port}/v1` },
+      ...{ authKind: 'bearer', localApiKey: 'key' },
+    })
+    cleanups.push(() => bridge.close())
+    const headers = { [BRIDGE_TOKEN_HEADER]: bridgeToken }
+    const settled: string[] = []
+    const ask = (name: string) => {
+      const answer = udsRequest(socketPath, { path: `/v1/${name}`, headers })
+      const end = () => void settled.push(name)
+      answer.then(end, end)
+      return answer
+    }
+
+    bridge.setHeld(true)
+    const first = ask('first')
+    const gone = http.get({ socketPath, path: '/v1/gone', headers })
+    gone.on('error', () => {})
+    expect((await udsRequest(socketPath, { path: '/v1/models' })).status).toBe(403)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    gone.destroy()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect([hits, settled]).toEqual([[], []])
+    bridge.setHeld(false)
+    expect(await first).toEqual({ status: 200, body: 'ok' })
+    expect(hits).toEqual(['/v1/first'])
+
+    bridge.setHeld(true)
+    const last = ask('last')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await bridge.close()
+    await last.catch(() => {})
+    expect(settled).toEqual(['first', 'last'])
+    expect(hits).toEqual(['/v1/first'])
+  })
 })

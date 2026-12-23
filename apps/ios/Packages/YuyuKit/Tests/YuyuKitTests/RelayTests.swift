@@ -1383,7 +1383,7 @@ private struct MoveSetup: Sendable {
     known.lastRelay = regionRelay
     let channel = setup.channel(known: known, timing: timing)
     let recorder = Recorder(channel.messages())
-    try await recorder.until { $0.states.last == .connected }
+    try await recorder.until(within: .seconds(8)) { $0.states.last == .connected }
     #expect(recorder.reaches == [Self.here])
     return (channel, recorder)
   }
@@ -1401,13 +1401,13 @@ private struct MoveSetup: Sendable {
     #expect(try await channel.request("echo", 0) == 0)
 
     pace(regionRelay, .milliseconds(200), heldUp: [.milliseconds(700)])
-    try await waitFor { waiting == 0 }
+    try await waitFor(within: .seconds(8)) { waiting == 0 }
     try await Task.sleep(for: .milliseconds(1200))
     #expect(tries == 0)
 
     pace(regionRelay, .milliseconds(200), heldUp: [.milliseconds(700), .milliseconds(700)])
-    try await waitFor { waiting == 0 }
-    try await waitFor { tries == 1 }
+    try await waitFor(within: .seconds(8)) { waiting == 0 }
+    try await waitFor(within: .seconds(8)) { tries == 1 }
     #expect(recorder.reaches == [Self.here])
     await channel.stop()
   }

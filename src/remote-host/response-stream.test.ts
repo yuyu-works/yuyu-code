@@ -2,7 +2,7 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateKeyPair } from '@shared/remote/noise'
 import { PROTOCOL_VERSION, RESPONSE_STREAM_FEATURE } from '@shared/remote/protocol'
 import { STREAMED_RESPONSE_BYTES } from '@shared/remote/streams'
@@ -208,5 +208,53 @@ describe('超过 64 KiB 的大响应流式分块传输（response-stream）', ()
       id: 12,
       error: { code: 'internal', message: 'cancelled' },
     })
+  })
+
+  it('says once a second that the parts of an answer keep coming (#1104)', async () => {
+    vi.useFakeTimers()
+    try {
+      const delivered: unknown[] = []
+      const links = new LinkRequests({
+        toMain: (message) => delivered.push(message),
+        nextStream: () => 1,
+        log: () => {},
+      })
+      let asked = 0
+      links.attach(
+        {
+          send: (value) => (asked = (value as { id: number }).id),
+          sendBytes: async () => {},
+          buffered: () => 0,
+          drained: async () => {},
+          bytes: true,
+        },
+        0,
+      )
+      const raw = Buffer.from(JSON.stringify('x'.repeat(98)), 'utf8')
+      const answer = (stream: number) => {
+        links.received({ type: 'response.stream', id: asked, stream, size: raw.length })
+        for (let part = 0; part < 10; part++) {
+          vi.advanceTimersByTime(250)
+          links.bytes(stream, raw.subarray(part * 10, (part + 1) * 10))
+        }
+        links.received({ type: 'stream.end', stream })
+      }
+
+      links.request({ type: 'request', id: 10, method: 'sessions.snapshot', params: {} })
+      answer(2)
+      expect(delivered).toEqual([
+        ...Array.from({ length: 3 }, () => ({ type: 'progress', id: 10 })),
+        { type: 'response', id: 10, result: 'x'.repeat(98) },
+      ])
+
+      // The link's own requests are no one else's to follow.
+      delivered.length = 0
+      const own = links.call('host.name', {})
+      answer(4)
+      await expect(own).resolves.toMatchObject({ type: 'response', result: 'x'.repeat(98) })
+      expect(delivered).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

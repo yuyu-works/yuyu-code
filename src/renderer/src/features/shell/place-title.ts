@@ -7,6 +7,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { listingTitle } from '@renderer/features/marketplace/model'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
+import { taskText } from '@renderer/features/team/tasks/text'
 import { teamText, teamWorkspaceText } from '@renderer/features/team/team-i18n'
 import { providerName, useProvidersStore } from '@renderer/stores/providers'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -43,6 +44,11 @@ export function placeTitle(place: HistoryPlace): string {
       return useRoutinesStore.getState().byId[place.routineId]?.name ?? t('history.places.routines')
     case 'bot':
       return useBotsStore.getState().byId[place.botId]?.name ?? i18n.t('bots:title')
+    case 'bot-settings':
+      return t('history.places.botSettings', {
+        name: useBotsStore.getState().byId[place.botId]?.name ?? i18n.t('bots:title'),
+        page: i18n.t(`bots:manage.pages.${place.page}`),
+      })
     case 'bot-edit':
       return place.botId
         ? (useBotsStore.getState().byId[place.botId]?.name ?? i18n.t('bots:editBot'))
@@ -84,6 +90,8 @@ export function placeTitle(place: HistoryPlace): string {
       return teamWorkspaceText('teamWorkspace.resources.title')
     case 'team-devices':
       return teamWorkspaceText('teamWorkspace.devices.title')
+    case 'team-tasks':
+      return taskText('board.title')
     case 'artifact': {
       const { list, deleted } = useArtifactsStore.getState()
       const found = [...(list ?? []), ...(deleted ?? [])].find((a) => a.id === place.id)
@@ -115,7 +123,9 @@ export function usePlaceTitle(place: HistoryPlace): string {
     place.kind === 'routine' && place.routineId ? s.byId[place.routineId]?.name : null,
   )
   useBotsStore((s) =>
-    place.kind === 'bot' || (place.kind === 'bot-edit' && place.botId)
+    place.kind === 'bot' ||
+    place.kind === 'bot-settings' ||
+    (place.kind === 'bot-edit' && place.botId)
       ? s.byId[place.botId!]?.name
       : null,
   )
@@ -136,10 +146,7 @@ export function usePlaceTitle(place: HistoryPlace): string {
 }
 
 function sectionName(section: SettingsPlace['section']): string {
-  // Plan usage is the one section named in its own feature's catalog.
-  return section === 'usage'
-    ? i18n.t('usage:settings.title')
-    : i18n.t(`settings:sections.${section}`)
+  return i18n.t(`settings:sections.${section}`)
 }
 
 /** The name of the item a Settings page shows, where the stores know it. */
@@ -156,6 +163,8 @@ function itemName({ section, item }: SettingsPlace): string | null {
       return AGENT_NAMES[item as HarnessId] ?? null
     case 'providers':
       return providerName(item)
+    case 'hosts':
+      return otherHosts(useHostsStore.getState()).find((host) => host.id === item)?.name ?? null
     case 'remote':
       return part === 'hosts'
         ? (otherHosts(useHostsStore.getState()).find((host) => host.id === own)?.name ?? null)

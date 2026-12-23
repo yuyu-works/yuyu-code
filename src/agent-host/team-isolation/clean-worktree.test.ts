@@ -1,19 +1,34 @@
 import { execFile } from 'node:child_process'
-import { chmod, mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { tempFolder } from '../testing/temp'
 import {
   createIsolatedTeamWorktree,
   inspectIsolatedWorktree,
+  makeReadOnly,
   normalizeGitRemoteUrl,
+  publicRemoteUrl,
   removeIsolatedDirectory,
   sha256Hex,
   validateApprovedTeamPrompts,
   validateApprovedTeamSkills,
+  verifySourceRepository,
 } from './clean-worktree'
 import {
   validateTeamAnswerConfirmation,
+  validateTeamHold,
   validateTeamRevoke,
   validateTeamStartRun,
 } from './validate'
@@ -131,6 +146,21 @@ describe('clean-worktree resource validation', () => {
     expect(normalizeGitRemoteUrl('file:///etc/passwd')).toBeNull()
   })
 
+  it.each([
+    ['https://me:s3cret@git.example.com/Org/app.git', 'https://git.example.com/Org/app.git'],
+    ['https://s3cret@git.example.com:8443/app?t=s3cret#s3cret', 'https://git.example.com:8443/app'],
+    ['ssh://git:s3cret@git.example.com:2222/app.git', 'ssh://git@git.example.com:2222/app.git'],
+    ['git@git.example.com:org/app.git', 'git@git.example.com:org/app.git'],
+    ['me:s3cret@git.example.com:org/app.git', null],
+    ['ext::sh -c s3cret', null],
+    ['ext::s3cret', null],
+    ['file:///srv/git/app.git', null],
+    ['/srv/git/app.git', null],
+    ['', null],
+  ])('tells no secret in the address of a remote: %s', (raw, told) => {
+    expect(publicRemoteUrl(raw)).toBe(told)
+  })
+
   it('validates teamIsolation RPC payloads strictly', () => {
     expect(() =>
       validateTeamAnswerConfirmation({
@@ -172,6 +202,43 @@ describe('clean-worktree resource validation', () => {
         'linux',
       ),
     ).toThrow(/absolute path/)
+  })
+
+  it('takes a run ID that names a folder, and a provider without a key beside it', () => {
+    const start = (more: object, destination: object = {}) =>
+      validateTeamStartRun(
+        {
+          scope: {
+            ...{ instanceId: 'i', instanceName: 'I', teamId: 't', teamName: 'T' },
+            ...{ projectId: 'p', projectName: 'P', taskId: 'k', attempt: 1 },
+          },
+          ...{ harnessId: 'pi', sourceRepoPath: '/work/app', boundRepoId: 'b1' },
+          ...{ baseCommit: 'a'.repeat(40), teamPolicy: null, projectRole: 'member' },
+          userChoice: 'read',
+          modelDestination: {
+            ...{ providerName: 'Intranet', protocol: 'chat', baseUrl: 'http://10.0.1.50/v1' },
+            ...{ modelId: 'corp', authKind: 'bearer' },
+            ...{ credentialSource: 'member_local_intranet_api', ...destination },
+          },
+          ...more,
+        },
+        'linux',
+      )
+    const runId = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    const told = { runId, endWhenDone: true, remoteName: 'team' }
+    expect(start(told, { localProviderId: 'intranet' })).toMatchObject({
+      ...{ ...told, modelDestination: { localProviderId: 'intranet' } },
+    })
+    for (const wrong of ['../../home', runId.toUpperCase(), `${runId}/..`, 'run-1', 7]) {
+      expect(() => start({ runId: wrong }), String(wrong)).toThrow()
+    }
+    for (const beside of [{ localApiKey: 'k' }, { headers: { 'x-a': '1' } }]) {
+      expect(() => start({}, { localProviderId: 'intranet', ...beside })).toThrow()
+    }
+    expect(() => start({}, { localProviderId: '../x' })).toThrow()
+
+    expect(validateTeamHold({ runId, hold: 'all' })).toEqual({ runId, hold: 'all' })
+    expect(() => validateTeamHold({ runId, hold: 'some' })).toThrow()
   })
 
   it('excludes sibling branch, stash, and tag objects from isolated .git/objects', async () => {
@@ -369,5 +436,131 @@ describe('clean-worktree resource validation', () => {
     await expect(stat(dstRo)).rejects.toThrow()
     const extStat = await stat(externalFile)
     expect(extStat.mode & 0o777).toBe(0o444)
+  })
+
+  /** What an attempt gets of a repository with one commit. */
+  async function attemptWorktree(remotes: Record<string, string> = {}, remoteName?: string) {
+    const root = await tempFolder('team-wt-attempt-')
+    const [src, workspacePath] = [path.join(root, 'src'), path.join(root, 'dst')]
+    await mkdir(path.join(src, 'lib'), { recursive: true })
+    await gitRun(['init', '-b', 'main'], src)
+    await writeFile(path.join(src, 'lib', 'app.sh'), 'ok\n', { mode: 0o755 })
+    await gitRun(['add', '.'], src)
+    await gitRun(['commit', '-m', 'base'], src)
+    const baseCommit = await gitRun(['rev-parse', 'HEAD'], src)
+    for (const [name, url] of Object.entries(remotes)) {
+      await gitRun(['remote', 'add', name, url], src)
+    }
+    const source = { sourceRepoPath: src, baseCommit, remoteName }
+    const { originUrl } = await verifySourceRepository(source)
+    const { branch, gitConfigSha256: expectedConfigSha256 } = await createIsolatedTeamWorktree({
+      ...{
+        sourceRepoRoot: src,
+        baseCommit,
+        workspacePath,
+        taskId: 'task-1',
+        attempt: 1,
+        originUrl,
+      },
+    })
+    const params = { runId: 'run-1', workspacePath, branch, baseCommit, expectedConfigSha256 }
+    return { root, source, params }
+  }
+
+  it('is pushed to the repository of the team, and can still be inspected', async () => {
+    const [address, name] = ['https://git.example.com/org/app.git', 'team']
+    const { root, source, params } = await attemptWorktree(
+      { origin: 'git@git.example.com:me/app.git', [name]: address.replace('//', '//me:s3cret@') },
+      name,
+    )
+    const { workspacePath, branch } = params
+    const config = path.join(workspacePath, '.git', 'config')
+    expect(await gitRun(['remote', 'get-url', 'origin'], workspacePath)).toBe(address)
+    expect(await readFile(config, 'utf8')).not.toContain('s3cret')
+
+    await gitRun(['commit', '--allow-empty', '-m', 'mine'], workspacePath)
+    const there = path.join(root, 'there.git')
+    await gitRun(['init', '--bare', there], root)
+    const push = ['push', '--set-upstream', 'origin', 'HEAD']
+    await gitRun(['-c', `url.${there}.insteadOf=${address}`, ...push], workspacePath)
+    expect(await readFile(config, 'utf8')).toContain(`merge = refs/heads/${branch}`)
+    const headCommit = await gitRun(['rev-parse', branch], there)
+    expect(await inspectIsolatedWorktree(params)).toMatchObject({ aheadCommits: 1, headCommit })
+    await chmod(config, 0o644)
+    await appendFile(config, '[core]\n\tfsmonitor = /tmp/evil.sh\n')
+    await expect(inspectIsolatedWorktree(params)).rejects.toThrow(/integrity/)
+
+    // The same remote as in the app's own comparison, which takes no notice of case.
+    const verify = (expectedRemoteUrl: string, remoteName = name) =>
+      verifySourceRepository({ ...source, expectedRemoteUrl, remoteName })
+    expect(await verify('https://git.example.com/Org/App')).toMatchObject({ originUrl: address })
+    await expect(verify('https://git.example.com/org/app', 'origin')).rejects.toThrow(/match/)
+  })
+
+  it('is inspected without entering its submodules', async () => {
+    const { source, params } = await attemptWorktree()
+    const { workspacePath } = params
+    const entry = `160000,${source.baseCommit},vendor/lib`
+    await gitRun(['update-index', '--add', '--cacheinfo', entry], workspacePath)
+    await gitRun(['commit', '-m', 'mine'], workspacePath)
+    // Git would take this for a repository, and find that it is none.
+    await mkdir(path.join(workspacePath, 'vendor', 'lib', '.git'), { recursive: true })
+    await writeFile(path.join(workspacePath, 'new.txt'), 'unfinished\n')
+    expect(await inspectIsolatedWorktree(params)).toMatchObject({
+      dirtyFiles: ['new.txt'],
+      aheadCommits: 1,
+    })
+  })
+
+  it('has the files that are not committed by their names', async () => {
+    const { params } = await attemptWorktree()
+    const { workspacePath } = params
+    const changed = async () => (await inspectIsolatedWorktree(params)).dirtyFiles.toSorted()
+    await appendFile(path.join(workspacePath, 'lib', 'app.sh'), 'more\n')
+    expect(await changed()).toEqual(['lib/app.sh'])
+
+    await gitRun(['mv', 'lib/app.sh', 'lib/run.sh'], workspacePath)
+    const added = ['my notes.txt', '\u8bf4\u660e.md']
+    for (const name of added) await writeFile(path.join(workspacePath, name), 'unfinished\n')
+    expect(await changed()).toEqual(['lib/run.sh', ...added])
+  })
+
+  it('names the last commit of a worktree while there is one', async () => {
+    const { params } = await attemptWorktree()
+    const { workspacePath, baseCommit } = params
+    const before = await inspectIsolatedWorktree(params)
+    expect(before).toMatchObject({ aheadCommits: 0, headCommit: baseCommit })
+    await writeFile(path.join(workspacePath, 'new.txt'), 'done\n')
+    await gitRun(['add', '.'], workspacePath)
+    await gitRun(['commit', '-m', 'mine'], workspacePath)
+    const headCommit = await gitRun(['rev-parse', 'HEAD'], workspacePath)
+    expect(headCommit).not.toBe(baseCommit)
+    expect(await inspectIsolatedWorktree(params)).toMatchObject({ aheadCommits: 1, headCommit })
+    await removeIsolatedDirectory(workspacePath)
+    const after = await inspectIsolatedWorktree(params)
+    expect(after).toMatchObject({ exists: false, headCommit: null })
+  })
+
+  it('makes all of a worktree read-only, which can still be inspected and deleted', async () => {
+    const { root, params } = await attemptWorktree()
+    const { workspacePath } = params
+    const outside = path.join(root, 'outside.txt')
+    await writeFile(outside, 'not ours\n', { mode: 0o644 })
+    await writeFile(path.join(workspacePath, 'lib', 'new.txt'), 'unfinished\n')
+    await symlink(outside, path.join(workspacePath, 'link'))
+
+    await makeReadOnly(workspacePath)
+    const entries = await readdir(workspacePath, { recursive: true, withFileTypes: true })
+    const own = entries.filter((entry) => !entry.isSymbolicLink())
+    const files = [workspacePath, ...own.map(({ parentPath, name }) => path.join(parentPath, name))]
+    expect(files.length).toBeGreaterThan(10)
+    for (const file of files) expect((await lstat(file)).mode & 0o222, file).toBe(0)
+    expect((await stat(path.join(workspacePath, 'lib', 'app.sh'))).mode & 0o111).toBe(0o111)
+    expect((await stat(outside)).mode & 0o777).toBe(0o644)
+
+    const { dirtyFiles } = await inspectIsolatedWorktree(params)
+    expect(dirtyFiles.join()).toContain('new.txt')
+    await removeIsolatedDirectory(workspacePath)
+    await expect(stat(workspacePath)).rejects.toThrow()
   })
 })

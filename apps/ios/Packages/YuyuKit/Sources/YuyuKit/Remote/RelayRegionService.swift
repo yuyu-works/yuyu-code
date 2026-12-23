@@ -1869,17 +1869,21 @@ public actor RelayRegionService {
     return selected.isEmpty ? nil : RelayRegions.preferMessage(selected, list: signed)
   }
 
-  /// What this device tells a host that reads it, `relay.prefer-sponsor`: its fastest sponsor nodes.
+  /// What this device tells a host that reads it, `relay.prefer-sponsor`: its fastest sponsor nodes
+  /// and its leg to each. While the user chose one of them the legs stay out, as `regions` then decides.
   public func preferSponsorMessage() -> JSONValue? {
     guard hasRelayToken, sponsorsOn, let list = sponsorList, let signed = saved.sponsors else { return nil }
     let at = now()
-    var selected = RelayRegions.fastest(
-      list, deviceRtt: { times[$0.origin]?.rtt },
-      isCoolingDown: { self.isRepeatedFailureCoolingDown($0.origin, at: at) })
+    let cooling: (ListedRegion) -> Bool = { self.isRepeatedFailureCoolingDown($0.origin, at: at) }
+    var selected = RelayRegions.fastest(list, deviceRtt: { times[$0.origin]?.rtt }, isCoolingDown: cooling)
+    var legs: [(id: String, rtt: Int?)]?
     if case .official(let id) = preference, let chosen = list.region(id: id), chosen.state == .active {
       selected = Array(([id] + selected.filter { $0 != id }).prefix(RelayRegions.preferred))
+    } else {
+      legs = RelayRegions.legs(
+        list, isTimed: { times[$0.origin] != nil }, deviceRtt: { times[$0.origin]?.rtt }, isCoolingDown: cooling)
     }
-    return selected.isEmpty ? nil : RelayRegions.preferMessage(selected, list: signed, sponsors: true)
+    return selected.isEmpty ? nil : RelayRegions.preferMessage(selected, list: signed, sponsors: true, legs: legs)
   }
 
   /// Records an unexpected connection drop or dial/probe failure on `origin`, activating the

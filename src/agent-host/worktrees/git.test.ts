@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import {
+  appendFile,
   chmod,
   mkdir,
   mkdtemp,
@@ -12,11 +13,11 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
-import { createExec } from '../git/exec'
+import { createExec, type Exec, type ExecResult } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
-import type { WorktreeGit } from './api'
+import { worktreeUnsettled, type WorktreeGit } from './api'
 import { createWorktreeGit, parseDotGitPointer, resolveGitPath, verifyWorktreeDotGit } from './git'
 import { WorktreeManager } from './manager'
 
@@ -321,6 +322,36 @@ describe('createWorktreeGit', () => {
       expect(await isThere(thrownAway.path)).toBe(false)
     })
 
+    it('tells which commits are on no branch for as long as they hold up the removal (#967)', async () => {
+      const record = await create('loose commits')
+      await commit(record.path, 'on-branch.txt', 'x\n')
+      expect(await worktrees.inspect(project, record)).not.toHaveProperty('loose')
+      git(record.path, 'switch', '-q', '--detach')
+      expect(await worktrees.inspect(project, record)).not.toHaveProperty('loose')
+
+      await commit(record.path, 'loose.txt', 'x\n')
+      await commit(record.path, 'loose.txt', 'y\n')
+      const head = git(record.path, 'rev-parse', 'HEAD').trim()
+      const state = await worktrees.inspect(project, record)
+      expect(state).toMatchObject({ unpushed: 3, loose: { count: 2, head } })
+      await expect(
+        worktrees.remove(project, record, { branch: 'keep', expected: state }),
+      ).rejects.toMatchObject({ code: 'restricted' })
+
+      // A tag keeps them as a branch does.
+      git(project, 'tag', 'keeps-loose', head)
+      expect(await worktrees.inspect(project, record)).not.toHaveProperty('loose')
+      git(project, 'tag', '-d', 'keeps-loose')
+
+      git(record.path, 'switch', '-q', '--create', 'fix/loose-commits')
+      const kept = await worktrees.inspect(project, record)
+      expect(kept).toMatchObject({ unpushed: 3 })
+      expect(kept).not.toHaveProperty('loose')
+      expect(await worktrees.remove(project, record, { branch: 'keep', expected: kept })).toEqual({
+        branchDeleted: false,
+      })
+    })
+
     it('does not take what a stopped rebase has checked out for the work', async () => {
       await commit(project, 'rebased.txt', 'base\n')
       const record = await create('stopped rebase')
@@ -345,6 +376,404 @@ describe('createWorktreeGit', () => {
         unpushed: 0,
         merged: true,
       })
+    })
+  })
+
+  // Before git 2.41 a missing upstream is an error, however quietly it is asked for.
+  describe('a base without an upstream on git 2.39 (#966, #984)', () => {
+    /** This computer's git, saying that there is no upstream as 2.39.5 does. */
+    const older: Exec = async (file, args, options) => {
+      const result = await exec(file, args, options)
+      const name = /^(.+)@\{upstream\}\^\{commit\}$/.exec(args.at(-1) ?? '')?.[1]
+      if (name === undefined || result.code !== 1) return result
+      let why = `no such branch: '${name}'`
+      if (name === 'main') why = "no upstream configured for branch 'main'"
+      if (name === 'HEAD') why = 'HEAD does not point to a branch'
+      return { ...result, code: 128, stderr: `fatal: ${why}\n` }
+    }
+    const treesWith = (run: Exec): WorktreeGit =>
+      createWorktreeGit({
+        exec: run,
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+        random: () => 'abcdef0123',
+      })
+    /** How a cleanup nobody was asked about removes a worktree. */
+    const settled = { branch: 'delete', onlySettled: true } as const
+    let n = 0
+    let repo: string
+    let trees: WorktreeGit
+
+    beforeEach(async () => {
+      repo = path.join(dir, `local-${++n}`)
+      trees = treesWith(older)
+      await mkdir(repo)
+      git(repo, 'init', '-q', '-b', 'main')
+      await commit(repo, 'a.txt', 'a\n')
+      git(repo, 'tag', 'v1')
+      git(repo, 'tag', '-a', '-m', 'v2', 'v2')
+    })
+
+    const cut = (text: string, from = 'main') =>
+      trees.create({ projectPath: repo, text, ...base, base: from })
+    const head = () => git(repo, 'rev-parse', 'HEAD').trim()
+    const branches = () =>
+      git(repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').trim().split('\n')
+    const addRemote = (name: string) => {
+      git(dir, 'init', '-q', '--bare', `local-${n}.git`)
+      git(repo, 'remote', 'add', name, path.join(dir, `local-${n}.git`))
+      git(repo, 'push', '-q', name, 'main')
+    }
+
+    it.each([
+      ['a project without a remote', 'main', () => {}],
+      ['a branch that tracks nothing', 'main', () => addRemote('origin')],
+      ['a branch of the remote', 'origin/main', () => addRemote('origin')],
+      [
+        'a branch whose upstream is not fetched',
+        'main',
+        () => {
+          git(repo, 'config', 'branch.main.remote', 'https://example.invalid/fork.git')
+          git(repo, 'config', 'branch.main.merge', 'refs/heads/main')
+        },
+      ],
+    ])('cleans up only what is merged into %s', async (_name, from, prepare) => {
+      prepare()
+      const merged = await cut('merged one', from)
+      const open = await cut('open one', from)
+      await commit(merged.path, 'merged.txt', 'x\n')
+      await commit(open.path, 'open.txt', 'x\n')
+      git(repo, 'merge', '-q', '--no-ff', '--no-edit', merged.branch)
+      if (from === 'origin/main') git(repo, 'push', '-q', 'origin', 'main')
+
+      const kept = await trees.inspect(repo, open)
+      expect(worktreeUnsettled(kept)).toBe('unpushed')
+      await expect(trees.remove(repo, open, { ...settled, expected: kept })).rejects.toMatchObject({
+        code: 'conflict',
+      })
+
+      const state = await trees.inspect(repo, merged)
+      expect(worktreeUnsettled(state)).toBeNull()
+      expect(await trees.remove(repo, merged, { ...settled, expected: state })).toEqual({
+        branchDeleted: true,
+      })
+      expect(await isThere(merged.path)).toBe(false)
+      expect(await isThere(path.join(open.path, 'open.txt'))).toBe(true)
+      expect(branches()).toEqual([open.branch, 'main'])
+    })
+
+    it.each([
+      ['a commit', head],
+      ['a tag', () => 'v1'],
+      ['an annotated tag', () => 'v2'],
+      [
+        'a detached HEAD',
+        () => {
+          git(repo, 'switch', '-q', '--detach')
+          return 'HEAD'
+        },
+      ],
+    ])('removes a worktree cut from %s, its branch only once merged', async (_name, from) => {
+      const start = from()
+      const untouched = await cut('nothing done', start)
+      const record = await cut('some work', start)
+      await commit(record.path, 'work.txt', 'x\n')
+
+      const same = await trees.inspect(repo, untouched)
+      expect(worktreeUnsettled(same)).toBeNull()
+      expect(await trees.remove(repo, untouched, { ...settled, expected: same })).toEqual({
+        branchDeleted: true,
+      })
+
+      // As for a workflow's branch step, whose work is merged where this base does not show it.
+      const state = await trees.inspect(repo, record)
+      expect(state).toMatchObject({ uncommitted: 0, unpushed: 1, merged: false })
+      expect(await trees.remove(repo, record, { branch: 'delete', expected: state })).toEqual({
+        branchDeleted: false,
+      })
+      expect(await isThere(record.path)).toBe(false)
+      expect(branches()).toEqual([record.branch, 'main'])
+      expect(git(repo, 'show', `${record.branch}:work.txt`)).toBe('x\n')
+    })
+
+    describe.each([
+      ['a branch', () => 'main'],
+      ['a tag', () => 'v1'],
+      ['a commit', head],
+    ])('cut from %s', (_from, from) => {
+      it.each([
+        ['a changed file', 'uncommitted', (tree: string) => writeFile(`${tree}/a.txt`, 'kept\n')],
+        [
+          'an untracked file',
+          'uncommitted',
+          (tree: string) => writeFile(`${tree}/b.txt`, 'kept\n'),
+        ],
+        ['a commit not merged', 'unpushed', (tree: string) => commit(tree, 'b.txt', 'kept\n')],
+      ])('keeps a worktree with %s', async (name, why, work) => {
+        const record = await cut('unsettled', from())
+        await work(record.path)
+        const state = await trees.inspect(repo, record)
+        expect(worktreeUnsettled(state)).toBe(why)
+        await expect(
+          trees.remove(repo, record, { ...settled, expected: state }),
+        ).rejects.toMatchObject({ code: 'conflict' })
+        const file = path.join(record.path, name === 'a changed file' ? 'a.txt' : 'b.txt')
+        expect(await readFile(file, 'utf8')).toBe('kept\n')
+        expect(branches()).toContain(record.branch)
+      })
+
+      it('keeps a worktree with a commit on no branch, however it is removed', async () => {
+        const record = await cut('detached', from())
+        git(record.path, 'switch', '-q', '--detach')
+        await commit(record.path, 'b.txt', 'kept\n')
+        const state = await trees.inspect(repo, record)
+        expect(worktreeUnsettled(state)).toBe('unpushed')
+        await expect(
+          trees.remove(repo, record, { ...settled, expected: state }),
+        ).rejects.toMatchObject({ code: 'conflict' })
+        await expect(
+          trees.remove(repo, record, { branch: 'delete', expected: state }),
+        ).rejects.toMatchObject({ code: 'restricted' })
+        expect(await readFile(path.join(record.path, 'b.txt'), 'utf8')).toBe('kept\n')
+      })
+    })
+
+    it('keeps a branch that another worktree has checked out', async () => {
+      const record = await cut('in use elsewhere')
+      git(record.path, 'switch', '-q', '--detach')
+      const other = path.join(dir, `local-${n}-other`)
+      git(repo, 'worktree', 'add', '-q', other, record.branch)
+      const state = await trees.inspect(repo, record)
+      expect(worktreeUnsettled(state)).toBeNull()
+      expect(await trees.remove(repo, record, { ...settled, expected: state })).toEqual({
+        branchDeleted: false,
+      })
+      expect(await isThere(record.path)).toBe(false)
+      expect(git(other, 'branch', '--show-current').trim()).toBe(record.branch)
+    })
+
+    it('keeps a worktree with a submodule, whose commits may be nowhere else', async () => {
+      const library = path.join(dir, `local-${n}-library`)
+      await mkdir(library)
+      git(library, 'init', '-q', '-b', 'main')
+      await commit(library, 'lib.txt', 'lib\n')
+      const submodule = (cwd: string, ...args: string[]) =>
+        git(cwd, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', ...args)
+      submodule(repo, 'add', library, 'vendor')
+      git(repo, 'commit', '-q', '-m', 'add vendor')
+      const record = await cut('with a submodule')
+      submodule(record.path, 'update', '--init')
+
+      const state = await trees.inspect(repo, record)
+      expect(worktreeUnsettled(state)).toBeNull()
+      await expect(
+        trees.remove(repo, record, { ...settled, expected: state }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+      expect(await isThere(path.join(record.path, 'vendor', 'lib.txt'))).toBe(true)
+      expect(branches()).toContain(record.branch)
+
+      await commit(path.join(record.path, 'vendor'), 'more.txt', 'x\n')
+      expect(worktreeUnsettled(await trees.inspect(repo, record))).toBe('uncommitted')
+    })
+
+    it('keeps a locked worktree', async () => {
+      const record = await cut('locked one')
+      git(repo, 'worktree', 'lock', record.path)
+      const state = await trees.inspect(repo, record)
+      await expect(
+        trees.remove(repo, record, { ...settled, expected: state }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+      expect(await isThere(path.join(record.path, 'a.txt'))).toBe(true)
+      expect(branches()).toContain(record.branch)
+    })
+
+    it.each<[string, string, Partial<ExecResult>]>([
+      ['fails', 'main', { code: 128, stderr: 'fatal: unable to read the repository\n' }],
+      ['fails with 1', 'main', { code: 1 }],
+      ['runs out of time', 'main', { code: null, failure: 'timeout' }],
+      ['fails for a detached HEAD', 'HEAD', { code: 128, stderr: 'fatal: No such ref: HEAD\n' }],
+      ['runs out of time for a detached HEAD', 'HEAD', { code: null, failure: 'timeout' }],
+    ])('deletes nothing when the question for the upstream %s', async (_name, from, answer) => {
+      if (from === 'HEAD') git(repo, 'switch', '-q', '--detach')
+      const record = await cut('nothing done', from)
+      const state = await trees.inspect(repo, record)
+      expect(worktreeUnsettled(state)).toBeNull()
+      const asked = from === 'HEAD' ? 'symbolic-ref' : 'for-each-ref'
+      const failing = treesWith((file, args, options) =>
+        args[0] === asked
+          ? Promise.resolve({
+              stdout: '',
+              stderr: '',
+              failure: null,
+              message: '',
+              code: 0,
+              ...answer,
+            })
+          : older(file, args, options),
+      )
+      await expect(failing.inspect(repo, record)).rejects.toMatchObject({ code: 'git_error' })
+      await expect(
+        failing.remove(repo, record, { ...settled, expected: state }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+      expect(await isThere(path.join(record.path, 'a.txt'))).toBe(true)
+      expect(branches()).toContain(record.branch)
+    })
+
+    const keepsAll = async (file: string, harm: (target: string) => Promise<void>) => {
+      for (const from of ['main', head()]) {
+        const record = await cut(`nothing done from ${from}`, from)
+        const state = await trees.inspect(repo, record)
+        expect(worktreeUnsettled(state)).toBeNull()
+        git(repo, 'pack-refs', '--all')
+        const target = path.join(repo, '.git', file)
+        const before = await readFile(target)
+        await harm(target)
+        await expect(trees.inspect(repo, record)).rejects.toMatchObject({ code: 'git_error' })
+        await expect(
+          trees.remove(repo, record, { ...settled, expected: state }),
+        ).rejects.toMatchObject({ code: 'git_error' })
+        await chmod(target, 0o644)
+        await writeFile(target, before)
+        expect(await isThere(path.join(record.path, 'a.txt'))).toBe(true)
+        expect(branches()).toContain(record.branch)
+      }
+    }
+
+    it.each([
+      ['config', '[branch "main\n'],
+      ['packed-refs', 'garbage\n'],
+    ])('deletes nothing when the %s file is damaged', (file, garbage) =>
+      keepsAll(file, (target) => appendFile(target, garbage)),
+    )
+
+    // Windows has no such rights, and they do not stop root.
+    it.skipIf(PLATFORM === 'win32' || process.getuid?.() === 0).each(['config', 'packed-refs'])(
+      'deletes nothing when the %s file cannot be read',
+      (file) => keepsAll(file, (target) => chmod(target, 0)),
+    )
+
+    it('still counts what only the upstream has, for the branch HEAD is on too', async () => {
+      git(repo, 'switch', '-q', '--detach')
+      const records = [await cut('from main'), await cut('from HEAD', 'HEAD')]
+      git(repo, 'switch', '-q', 'main')
+      addRemote('fork')
+      git(repo, 'branch', '-q', '--set-upstream-to=fork/main')
+      for (const record of records) {
+        await commit(record.path, 'work.txt', `${record.base}\n`)
+        expect((await trees.inspect(repo, record)).merged).toBe(false)
+        git(record.path, 'push', '-q', '--force', 'fork', 'HEAD:main')
+        expect(await trees.inspect(repo, record)).toMatchObject({ unpushed: 0, merged: true })
+      }
+      git(repo, 'update-ref', '-d', 'refs/remotes/fork/main')
+      expect(await trees.inspect(repo, records[1]!)).toMatchObject({ unpushed: 1, merged: false })
+    })
+
+    it('does not take the upstream of a branch below the name of a tag', async () => {
+      git(repo, 'tag', 'fix')
+      const record = await cut('from a tag', 'fix')
+      await commit(record.path, 'work.txt', 'x\n')
+      addRemote('fork')
+      git(record.path, 'push', '-q', 'fork', 'HEAD:refs/heads/fix/below')
+      git(repo, 'branch', '-q', '--track', 'fix/below', 'fork/fix/below')
+      expect((await trees.inspect(repo, record)).merged).toBe(false)
+    })
+  })
+
+  describe('remembering merge checks', () => {
+    let calls: string[][]
+    let fail: string | null
+    let counted: WorktreeGit
+
+    beforeEach(() => {
+      calls = []
+      fail = null
+      counted = createWorktreeGit({
+        exec: async (file, args, options) => {
+          calls.push([...args])
+          if (args[0] === fail) {
+            return { code: null, stdout: '', stderr: '', failure: 'timeout', message: 'timed out' }
+          }
+          return exec(file, args, options)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+      })
+    })
+
+    const expensive = (): string[] =>
+      calls
+        .filter(([command]) => command === 'merge-tree' || command === 'cherry')
+        .map((args) => args.join(' '))
+
+    it('computes a pair of commits once, and again after a new commit', async () => {
+      const record = await create('checked once')
+      await commit(record.path, 'once.txt', 'once\n')
+      // Two inspections at the same time share the checks as well.
+      const [first, second] = await Promise.all([
+        counted.inspect(project, record),
+        counted.inspect(project, record),
+      ])
+      expect(first.merged).toBe(false)
+      expect(second.merged).toBe(false)
+      const pass = expensive()
+      expect(pass.some((call) => call.startsWith('merge-tree'))).toBe(true)
+      expect(pass.some((call) => call.startsWith('cherry'))).toBe(true)
+      expect(new Set(pass).size).toBe(pass.length)
+
+      expect((await counted.inspect(project, record)).merged).toBe(false)
+      expect(expensive()).toEqual(pass)
+
+      await commit(record.path, 'once.txt', 'twice\n')
+      const head = git(record.path, 'rev-parse', 'HEAD').trim()
+      expect((await counted.inspect(project, record)).merged).toBe(false)
+      const added = expensive().slice(pass.length)
+      expect(added.length).toBeGreaterThan(0)
+      expect(added.every((call) => call.endsWith(head))).toBe(true)
+    })
+
+    it('recognizes a squash merge after remembering the branch as unmerged', async () => {
+      const record = await create('squashed later')
+      await commit(record.path, 'later.txt', 'later\n')
+      expect((await counted.inspect(project, record)).merged).toBe(false)
+      git(project, 'merge', '--squash', '-q', record.branch)
+      git(project, 'commit', '-q', '-m', 'squash later')
+      expect((await counted.inspect(project, record)).merged).toBe(true)
+      const pass = expensive()
+      expect((await counted.inspect(project, record)).merged).toBe(true)
+      expect(expensive()).toEqual(pass)
+    })
+
+    it.each(['merge-tree', 'cherry'])('does not remember a %s that failed to run', async (name) => {
+      const record = await create(`failed ${name}`)
+      await commit(record.path, 'a.txt', `from ${name}\n`)
+      const picked = git(record.path, 'rev-parse', 'HEAD').trim()
+      // On the same parent the pick could be the very same commit, an ancestor.
+      await commit(project, `beside-${name}.txt`, 'beside\n')
+      git(project, 'cherry-pick', picked)
+      if (name === 'cherry') await commit(project, 'a.txt', 'changed after the pick\n')
+      fail = name
+      const ran = (): number => calls.filter(([command]) => command === name).length
+      await counted.inspect(project, record)
+      const failed = ran()
+      expect(failed).toBeGreaterThan(0)
+      fail = null
+      expect((await counted.inspect(project, record)).merged).toBe(true)
+      expect(ran()).toBeGreaterThan(failed)
+    })
+
+    it('asks every target for the ancestor before any expensive check', async () => {
+      const record = await create('ancestor first')
+      await commit(record.path, 'ancestor.txt', 'ancestor\n')
+      // Merged on the remote only: the local base, looked at first, is behind.
+      git(project, 'push', '-q', 'origin', `${record.branch}:refs/heads/ahead`)
+      const before = git(project, 'rev-parse', 'refs/remotes/origin/main').trim()
+      git(project, 'update-ref', 'refs/remotes/origin/main', record.branch)
+      try {
+        expect((await counted.inspect(project, record)).merged).toBe(true)
+        expect(expensive()).toEqual([])
+      } finally {
+        git(project, 'update-ref', 'refs/remotes/origin/main', before)
+      }
     })
   })
 
@@ -1419,7 +1848,7 @@ describe('createWorktreeGit', () => {
       expect(await worktrees.isIntact!(retried)).toBe(true)
     })
 
-    it('never deletes a pre-existing or concurrently created branch when git worktree add fails because the branch already exists', async () => {
+    it('moves on from a branch created right before git worktree add, and never deletes it', async () => {
       const repoDir = path.join(dir, 'hook-single-race-repo')
       const customRoot = path.join(dir, 'hook-single-race-root')
       await mkdir(repoDir, { recursive: true })
@@ -1430,9 +1859,11 @@ describe('createWorktreeGit', () => {
       const repoReal = await realpath(repoDir)
 
       // 1. Branch appears standalone right before `git worktree add -b` runs.
+      let raced = false
       const standaloneRaceGit = createWorktreeGit({
         exec: async (file, args, options) => {
-          if (file === 'git' && args.includes('worktree') && args.includes('add')) {
+          if (!raced && args.includes('worktree') && args.includes('add')) {
+            raced = true
             git(repoReal, 'branch', 'race-existing', v1Oid)
           }
           return exec(file, args, options)
@@ -1450,14 +1881,16 @@ describe('createWorktreeGit', () => {
           text: 'race standalone',
           branch: 'race-existing',
         }),
-      ).rejects.toMatchObject({ code: 'git_error' })
+      ).resolves.toMatchObject({ branch: 'race-existing-2' })
       expect(git(repoReal, 'rev-parse', '--verify', 'refs/heads/race-existing').trim()).toBe(v1Oid)
 
       // 2. Branch appears checked out in another worktree right before `git worktree add -b` runs.
       const otherWt = path.join(dir, 'hook-single-race-other-wt')
+      raced = false
       const checkedOutRaceGit = createWorktreeGit({
         exec: async (file, args, options) => {
-          if (file === 'git' && args.includes('worktree') && args.includes('add')) {
+          if (!raced && args.includes('worktree') && args.includes('add')) {
+            raced = true
             git(repoReal, 'worktree', 'add', '-q', '-b', 'race-elsewhere', otherWt, v1Oid)
           }
           return exec(file, args, options)
@@ -1475,10 +1908,103 @@ describe('createWorktreeGit', () => {
           text: 'race elsewhere',
           branch: 'race-elsewhere',
         }),
-      ).rejects.toMatchObject({ code: 'git_error' })
+      ).resolves.toMatchObject({ branch: 'race-elsewhere-2' })
       expect(git(repoReal, 'rev-parse', '--verify', 'refs/heads/race-elsewhere').trim()).toBe(v1Oid)
       expect(await isThere(otherWt)).toBe(true)
       expect(git(otherWt, 'branch', '--show-current').trim()).toBe('race-elsewhere')
+    })
+  })
+
+  describe('names wanted more than once (#9281)', () => {
+    let repo: string
+    let root: string
+    let seq = 0
+
+    beforeEach(async () => {
+      repo = path.join(dir, `names-repo-${++seq}`)
+      root = path.join(dir, `names-root-${seq}`)
+      await mkdir(repo)
+      git(repo, 'init', '-q', '-b', 'main')
+      await commit(repo, 'a.txt', 'a\n')
+    })
+
+    const make = (text: string, extra: Partial<Parameters<WorktreeGit['create']>[0]> = {}) =>
+      worktrees.create({ ...base, projectPath: repo, root, text, ...extra })
+
+    it('gives calls that arrive together a worktree each', async () => {
+      const records = await Promise.all(Array.from({ length: 5 }, () => make('GitHub issues')))
+      expect(records.map((record) => record.branch).sort()).toEqual([
+        'kettu/github-issues',
+        'kettu/github-issues-2',
+        'kettu/github-issues-3',
+        'kettu/github-issues-4',
+        'kettu/github-issues-5',
+      ])
+      expect(new Set(records.map((record) => record.path)).size).toBe(5)
+      for (const record of records) {
+        expect(git(record.path, 'branch', '--show-current').trim()).toBe(record.branch)
+        expect(git(record.path, 'status', '--porcelain')).toBe('')
+      }
+    })
+
+    it('gives task folders that are made together a branch each', async () => {
+      const other = path.join(dir, `names-other-${seq}`)
+      await mkdir(other)
+      git(other, 'init', '-q', '-b', 'main')
+      await commit(other, 'b.txt', 'b\n')
+      const together = { projectRoot: dir, projectRepositories: [repo, other] }
+      const records = await Promise.all(
+        Array.from({ length: 3 }, () =>
+          make('GitHub issues', { ...together, repositories: [repo, other] }),
+        ),
+      )
+      expect(new Set(records.map((record) => record.branch)).size).toBe(3)
+      for (const record of records) {
+        expect(record.repositories).toHaveLength(2)
+        for (const entry of record.repositories!) {
+          expect(git(entry.path, 'branch', '--show-current').trim()).toBe(record.branch)
+        }
+      }
+    })
+
+    it('moves past a leftover branch, a leftover folder and a folder Git still lists', async () => {
+      const first = await make('12 issues')
+      await worktrees.remove(repo, first, {
+        branch: 'keep',
+        expected: await worktrees.inspect(repo, first),
+      })
+      const second = await make('12 issues')
+      expect(second.branch).toBe('kettu/12-issues-2')
+
+      await worktrees.remove(repo, second, {
+        branch: 'delete',
+        expected: await worktrees.inspect(repo, second),
+      })
+      await mkdir(second.path)
+      await writeFile(path.join(second.path, 'left.txt'), 'mine\n')
+      const third = await make('12 issues')
+      expect(third.branch).toBe('kettu/12-issues-3')
+      expect(await readdir(second.path)).toEqual(['left.txt'])
+
+      git(third.path, 'branch', '-m', 'renamed')
+      await rm(third.path, { recursive: true })
+      expect((await make('12 issues')).branch).toBe('kettu/12-issues-4')
+    })
+
+    it('still finds a name after a hundred, and when the name has no room for a suffix', async () => {
+      const head = git(repo, 'rev-parse', 'HEAD').trim()
+      const refs = Array.from({ length: 100 }, (_, i) =>
+        i === 0 ? 'kettu/busy' : `kettu/busy-${i + 1}`,
+      )
+      execFileSync('git', ['update-ref', '--stdin'], {
+        cwd: repo,
+        input: refs.map((ref) => `create refs/heads/${ref} ${head}\n`).join(''),
+      })
+      expect((await make('busy')).branch).toBe('kettu/busy-abcdef')
+
+      const long = 'b'.repeat(100)
+      expect((await make('x', { branch: long })).branch).toBe(long)
+      expect((await make('x', { branch: long })).branch).toBe(`${'b'.repeat(98)}-2`)
     })
   })
 })

@@ -8,6 +8,7 @@ import {
   ServerStack01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
+import { TEAM_TASKS } from '@shared/yuyu/features'
 import { useTeamText } from './team-i18n'
 import { canShow } from '@renderer/app/history'
 import { isWeb } from '@renderer/lib/platform'
@@ -17,8 +18,9 @@ import {
   signOutInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
-import { useTeamsStore } from '@renderer/stores/teams'
+import { useTeamsForInstance, useTeamsStore } from '@renderer/stores/teams'
 import { goBack, openNewSession, useViewStore } from '@renderer/stores/view'
+import { RemoveQuestion } from './tasks/remove-question'
 import {
   Button,
   FingerprintHex,
@@ -35,6 +37,7 @@ import {
   companyAccountDisplayName,
   formatShortDate,
   friendlyIssuerName,
+  isKeptSignIn,
 } from './team-status-format'
 
 export interface ServerInfoPageProps {
@@ -46,8 +49,10 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
   const snapshot = useInstancesStore((s) => s.snapshot)
   const instance = snapshot?.instances.find((item) => item.id === instanceId) ?? null
   const session = instance ? (snapshot?.accounts[instance.id] ?? null) : null
-  const policy = snapshot?.effectivePolicy ?? null
+  // The one in force is that of the server in use, which may be another by now.
+  const policy = snapshot?.activeInstanceId === instanceId ? snapshot.effectivePolicy : null
   const teamsSnap = useTeamsStore((s) => s.snapshot)
+  const teams = useTeamsForInstance(instanceId)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [copiedFp, setCopiedFp] = useState(false)
@@ -92,7 +97,8 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
     )
   }
 
-  const signedIn = session?.state === 'signed-in'
+  // One the app keeps going is signed in even while it waits, so signing out has to be here.
+  const signedIn = session?.state === 'signed-in' || isKeptSignIn(session)
   const accountName = companyAccountDisplayName(session, t('teamInstances.account.companyAccount'))
   const oidc = instance.identityProviders.find((p) => p.type === 'oidc')
   const loginHost = oidc ? (URL.parse(oidc.issuer)?.host ?? oidc.issuer) : null
@@ -138,6 +144,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
     if (ok) {
       openNewSession(null, null)
     }
+    return ok
   }
 
   return (
@@ -152,14 +159,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
         </span>
       }
       tone={signedIn ? 'ok' : undefined}
-      aside={
-        <ServerAsideCards
-          egress={instance.egress}
-          recovery={instance.recovery}
-          allowedModelEndpoints={policy?.allowedModelEndpoints ?? []}
-          allowedGitHosts={policy?.allowedGitHosts ?? []}
-        />
-      }
+      aside={<ServerAsideCards server={instance} policy={policy} />}
     >
       <Head title={t('teamInstances.addServer.serverCard')} />
       <TeamCard>
@@ -222,7 +222,11 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
               {t('teamInstances.account.signOut')}
             </Button>
           ) : !isWeb ? (
-            <Button size="md" variant="secondary" onClick={() => void signInInstance(instance.id)}>
+            <Button
+              size="md"
+              variant="secondary"
+              onClick={() => void signInInstance(instance.id, { toast: true })}
+            >
               {t('teamInstances.common.signIn')}
             </Button>
           ) : (
@@ -231,7 +235,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
             </span>
           )}
         </TeamLine>
-        {signedIn && session.account?.id && (
+        {signedIn && session?.account?.id && (
           <TeamLine
             title={t('teamInstances.info.accountId')}
             note={t('teamInstances.info.accountIdNote')}
@@ -315,30 +319,46 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
                 className="yy-team-remove-box"
                 role="alertdialog"
                 aria-labelledby="yy-remove-title"
+                aria-describedby="yy-remove-body yy-remove-keys"
               >
                 <b id="yy-remove-title">
                   {t('teamInstances.info.removeTitle', { server: instance.name })}
                 </b>
-                <p>{t('teamInstances.info.removeBody')}</p>
-                {!isWeb && <p className="yy-team-remove-box__keys">{removeKeysText}</p>}
-                <div className="yy-team-buttons">
-                  <Button
-                    size="md"
-                    variant="secondary"
-                    disabled={removing}
-                    onClick={() => setConfirmRemove(false)}
-                  >
-                    {t('teamInstances.common.cancel')}
-                  </Button>
-                  <Button
-                    size="md"
-                    variant="destructive"
-                    disabled={removing}
-                    onClick={() => void handleRemove()}
-                  >
-                    {t('teamInstances.info.removeConfirm')}
-                  </Button>
-                </div>
+                <p id="yy-remove-body">{t('teamInstances.info.removeBody')}</p>
+                {!isWeb && (
+                  <p id="yy-remove-keys" className="yy-team-remove-box__keys">
+                    {removeKeysText}
+                  </p>
+                )}
+                {TEAM_TASKS && !isWeb ? (
+                  <RemoveQuestion
+                    of="server"
+                    teams={teams.map((team) => team.teamId)}
+                    isSignedOut={!session?.account}
+                    action={t('teamInstances.info.removeConfirm')}
+                    onCancel={() => setConfirmRemove(false)}
+                    onRemove={handleRemove}
+                  />
+                ) : (
+                  <div className="yy-team-buttons">
+                    <Button
+                      size="md"
+                      variant="secondary"
+                      disabled={removing}
+                      onClick={() => setConfirmRemove(false)}
+                    >
+                      {t('teamInstances.common.cancel')}
+                    </Button>
+                    <Button
+                      size="md"
+                      variant="destructive"
+                      disabled={removing}
+                      onClick={() => void handleRemove()}
+                    >
+                      {t('teamInstances.info.removeConfirm')}
+                    </Button>
+                  </div>
+                )}
               </div>
             </TeamCard>
           )}

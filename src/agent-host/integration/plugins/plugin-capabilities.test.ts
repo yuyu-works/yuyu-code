@@ -629,6 +629,82 @@ describe('plugin-logs', () => {
   })
 })
 
+describe('plugin-permissions', () => {
+  it('asks once in a press for what the user refuses, and again in the next press', async () => {
+    const host = await startTestHost({ isDesktopApp: true, appVersion: '1.0.0', pluginHost: true })
+    try {
+      const window = host.connect()
+      const folder = await tempFolder('yuyu-plugins-permissions-')
+      await mkdir(path.join(folder, 'sh.kettu'))
+      await writeFile(
+        path.join(folder, 'plugin.json'),
+        JSON.stringify({
+          $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+          name: 'limits',
+          extensions: {
+            'sh.kettu': { format: 1, script: './sh.kettu/main.js', api: 1 },
+            [YUYU_PLUGIN_NAMESPACE]: {
+              app: '*',
+              platform: 2,
+              requires: ['yuyu.pages@1'],
+              permissions: ['yuyu.pages'],
+              optionalPermissions: ['usage.read'],
+              pages: [{ id: 'limits', title: 'Limits' }],
+            },
+          },
+        }),
+      )
+      await writeFile(
+        path.join(folder, 'sh.kettu/main.js'),
+        `
+          const read = () =>
+            kettu.call('usage.limits.list').then(() => 'read', (error) => error.code)
+          kettu.on('yuyu.page.data', () => ({
+            body: [{ type: 'button', action: 'read', label: 'Read' }],
+          }))
+          kettu.on('yuyu.page.action', async () => {
+            const said = [await read(), await read()]
+            said.push(await new Promise((done) => setTimeout(() => done(read()), 10)))
+            return { notice: said.join(' ') }
+          })
+        `,
+      )
+      const plan = await window.request('plugins.inspect', {
+        source: { kind: 'local', path: folder },
+        platform: 2,
+      })
+      const { id: pluginId } = await window.request('plugins.install', { token: plan.token })
+      const { instance, revision } = await window.request('plugins.pageData', {
+        pluginId,
+        pageId: 'limits',
+        widthClass: 'wide',
+      })
+      const asked = () => window.events.filter((e) => e.type === 'plugins.permissionAsked')
+      const press = async (card: number, allow: boolean) => {
+        const pressed = window.request('plugins.pageAction', {
+          pluginId,
+          instance,
+          revision,
+          action: 'read',
+        })
+        await window.until(() => asked().length === card)
+        const { requestId } = asked()[card - 1]!.ask
+        await window.request('plugins.answerPermission', { requestId, allow })
+        return (await pressed).result
+      }
+
+      expect(await press(1, false)).toMatchObject({
+        value: { notice: 'permission_denied permission_denied permission_denied' },
+      })
+      expect(asked()).toHaveLength(1)
+      expect(await press(2, true)).toMatchObject({ value: { notice: 'read read read' } })
+      expect(asked()).toHaveLength(2)
+    } finally {
+      await host.stop()
+    }
+  })
+})
+
 describe('plugin-network-proxy', () => {
   const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
   const TARGET_HOST = 'api.proxy-only.example'

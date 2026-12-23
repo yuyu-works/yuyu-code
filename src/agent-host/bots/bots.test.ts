@@ -2,7 +2,18 @@
 // dispatch pipeline, offline pending queue & online notice, merged reports & unattended limits,
 // controlled MCP mandatory confirmation cards, and Layer 3 Bot memory.
 
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
@@ -26,6 +37,7 @@ import {
   type BotRemoteCall,
   type BotRequest,
   type BotRequestSource,
+  type BotView,
   type BotWorkSessionState,
 } from '@shared/bots'
 import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
@@ -170,7 +182,7 @@ function makeFakeSessionBridge() {
   const deletedBots: string[] = []
   const releasedBots: string[] = []
   const detached: string[] = []
-  const reboundHomes: Array<{ botId: string; hostId: string }> = []
+  const reboundHomes: Array<{ botId: string; hostId: string; hostName: string }> = []
   const syncedIdentities: Array<{ botId: string; botName: string; botHandle: string }> = []
   const createdMainTitles: Array<{ sessionId: string; title: string }> = []
   const handoffs: Array<{
@@ -290,15 +302,19 @@ function makeFakeSessionBridge() {
     syncBotIdentity: vi.fn((botId, identity) => {
       syncedIdentities.push({ botId, ...identity })
     }),
-    rebindBotSessionsHome: vi.fn(async (botId, hostId) => {
-      reboundHomes.push({ botId, hostId })
+    // Like the host: chats with a message stay in the archive, empty ones go.
+    rebindBotSessionsHome: vi.fn(async (botId, hostId, hostName) => {
+      reboundHomes.push({ botId, hostId, hostName })
       const removed: string[] = []
       for (const [sid, meta] of [...mainSessions.entries()]) {
-        if (meta.botId === botId) {
-          mainSessions.delete(sid)
-          deleted.push(sid)
-          removed.push(sid)
+        if (meta.botId !== botId) continue
+        if (meta.nonEmpty) {
+          archived.push(sid)
+          continue
         }
+        mainSessions.delete(sid)
+        deleted.push(sid)
+        removed.push(sid)
       }
       return removed
     }),
@@ -4703,6 +4719,32 @@ describe('BotManager & BotTools', () => {
     expect((await manager.get(bot.id)).unread).toBe(true)
   })
 
+  it('does NOT mark a Bot unread when handed-off work reports to another session (#8545)', async () => {
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
+    })
+    const request = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Handed-off tests',
+      prompt: 'Run unit tests',
+      source: { kind: 'handoff', sessionId: 'user-session' },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: request.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === request.id)?.status).toBe(
+      'delivered',
+    )
+    expect((await manager.get(bot.id)).unread).toBe(false)
+  })
+
   it('does NOT mark a Bot unread when work finishes while the user is already viewing it, and resumes tracking after portClosed (#3473)', async () => {
     const bot = await manager.create({
       name: 'Live Bot',
@@ -5836,6 +5878,8 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
     expect(folder.level).toBe('read')
     expect(manager.isFolderWorkSession(folder.sessionId!)).toBe(true)
     expect(manager.folderDispatchLevel(folder.sessionId!)).toBe('read')
+    expect(manager.folderWorkLevel(folder.sessionId!, bot.id)).toBe('read')
+    expect(manager.folderWorkLevel(folder.sessionId!, 'another-bot')).toBeNull()
 
     const local = await manager.dispatch({
       botId: bot.id,
@@ -6379,6 +6423,109 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       await target.dispose()
       await rm(otherDir, { recursive: true, force: true })
     }
+  })
+
+  describe.each([
+    { host: 'that marks the chats a Bot leaves', marks: true },
+    { host: 'that cannot mark them', marks: false },
+  ])('moving a Bot away from a host $host', ({ marks }) => {
+    let manager: BotManager
+    let bot: BotView
+    let folder: string
+
+    beforeEach(async () => {
+      online = true
+      if (!marks) delete sessions.bridge.rebindBotSessionsHome
+      manager = makeManager()
+      bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+      folder = path.join(tmpDir, 'bots', bot.id)
+      await mkdir(path.join(folder, 'workspace', 'charts'), { recursive: true })
+      await writeFile(path.join(folder, 'workspace', 'charts', 'week.csv'), 'day,count')
+      await writeFile(path.join(folder, 'workspace', 'charts', 'week.png'), 'png')
+    })
+
+    it('archives a chat with a message and keeps its pictures', async () => {
+      const { sessionId } = await manager.sendMain({ botId: bot.id, text: 'Plan the week' })
+      await manager.moveHome(bot.id, 'devbox')
+
+      expect(sessions.deleted).toEqual([])
+      expect(sessions.archived).toEqual([sessionId])
+      expect(await readdir(folder)).toEqual(['workspace'])
+      expect(await readdir(path.join(folder, 'workspace'))).toEqual(['charts'])
+      expect(await readdir(path.join(folder, 'workspace', 'charts'))).toEqual(['week.png'])
+    })
+
+    it('deletes a chat without a message and the whole folder', async () => {
+      const sessionId = await manager.ensureMainSession(bot.id)
+      await manager.moveHome(bot.id, 'devbox')
+
+      expect(sessions.deleted).toEqual([sessionId])
+      expect(sessions.archived).toEqual([])
+      expect(await readdir(path.join(tmpDir, 'bots'))).not.toContain(bot.id)
+    })
+
+    describe('when the user keeps its files in a folder elsewhere', () => {
+      let workspace: string
+      let outside: string
+
+      const held = async (dir: string) => (await readdir(dir, { recursive: true })).sort()
+      const botsAtNextStart = async () => {
+        return (await makeManager().list()).bots
+      }
+
+      /** Puts `dir` at `outside` with a link in its place, and two files of the user's in the workspace. */
+      async function linkOutside(dir: string): Promise<void> {
+        await manager.sendMain({ botId: bot.id, text: 'Plan the week' })
+        await manager['botWrites'].get(bot.id)
+        await writeFile(path.join(workspace, 'thesis.docx'), 'thesis')
+        await writeFile(path.join(workspace, 'a.png'), 'png')
+        await rename(dir, outside)
+        await symlink(path.relative(await realpath(path.dirname(dir)), outside), dir)
+      }
+
+      beforeEach(() => {
+        workspace = path.join(folder, 'workspace')
+        outside = path.join(tmpDir, 'outside')
+      })
+
+      it('touches nothing behind a workspace that is a link, and leaves the link', async () => {
+        await linkOutside(workspace)
+        const before = await held(outside)
+        expect(before).toEqual(expect.arrayContaining(['a.png', 'thesis.docx']))
+
+        await manager.moveHome(bot.id, 'devbox')
+        expect(await held(outside)).toEqual(before)
+        expect(await readdir(folder)).toEqual(['workspace'])
+        expect(await held(workspace)).toEqual(before)
+
+        // Once the last chat it left is deleted, the link goes, and nothing behind it.
+        await manager['storage'].deleteLeftDir(bot.id)
+        expect(await readdir(path.join(tmpDir, 'bots'))).not.toContain(bot.id)
+        expect(await held(outside)).toEqual(before)
+      })
+
+      it('touches nothing behind a Bot folder that is a link, and does not come back by it', async () => {
+        await linkOutside(folder)
+        const before = await held(outside)
+        expect(before).toEqual(expect.arrayContaining(['workspace/a.png', 'workspace/thesis.docx']))
+
+        await manager.moveHome(bot.id, 'devbox')
+        expect(await held(outside)).toEqual(before)
+        expect(await botsAtNextStart()).toEqual([])
+        expect(await held(workspace)).toEqual(await held(path.join(outside, 'workspace')))
+      })
+
+      it('moves away while the folder its workspace links to is gone', async () => {
+        await linkOutside(workspace)
+        const before = await held(outside)
+        await rename(outside, `${outside}-unplugged`)
+
+        await manager.moveHome(bot.id, 'devbox')
+        expect(await botsAtNextStart()).toEqual([])
+        await rename(`${outside}-unplugged`, outside)
+        expect(await held(workspace)).toEqual(before)
+      })
+    })
   })
 
   it('disables bound Routines on the old host when moving a Bot home and prevents bot_unavailable skips (#7773)', async () => {
@@ -15683,7 +15830,7 @@ describe('Authorized project subdirectory inheritance & owner handoff_to_bot lev
           mgr.botIdOfMainSession(sid) ?? (mgr.isFolderWorkSession(sid) ? bot.id : null),
         sessionAgent: () => 'antigravity',
         agents: () => [fakeAgent('antigravity', 'Antigravity', true)],
-        fullAccess: () => true,
+        gate: () => 'allow',
         ask: () => null,
         settle: () => {},
         askTargetAccess: () => null,

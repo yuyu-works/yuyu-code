@@ -15,6 +15,7 @@ import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   TeamEffectivePermissions,
+  TeamRunHold,
   TeamToolConfirmationDecision,
   TeamToolConfirmationRequest,
 } from '@shared/team-isolation'
@@ -67,8 +68,8 @@ const FORBIDDEN_TOOL_PREFIXES: readonly string[] = [
   'workflow',
 ]
 
-// Early UX/audit rejection for `git push`; the hard push boundary is kernel `--net` isolation plus
-// stripping all Git remotes in the isolated checkout.
+// Early UX/audit rejection for `git push`. The hard boundary is the kernel's `--net` isolation: the
+// checkout names the project's repository as `origin`, but nothing in it can reach the network.
 const GIT_PUSH_RE =
   /(?:^|[\s;|&`(])git(?:\s+(?:-[A-Za-z](?:\s+\S+)?|--[a-z-]+(?:=\S+)?))*\s+push(?:\s|$|[;|&)])/i
 
@@ -347,6 +348,8 @@ interface PendingConfirmationEntry {
 export class TeamPermissionGate {
   private readonly pending = new Map<string, PendingConfirmationEntry>()
   private closedReason: string | null = null
+  private hold: TeamRunHold = 'none'
+  private held: Array<() => void> = []
   private readonly confirmWrites: boolean
   private readonly timeoutMs: number
   private readonly now: () => number
@@ -363,6 +366,31 @@ export class TeamPermissionGate {
 
   pendingRequests(): TeamToolConfirmationRequest[] {
     return [...this.pending.values()].map((entry) => entry.request)
+  }
+
+  /** Makes new tools wait, or lets those that wait go on. Nothing can be allowed on any hold. */
+  setHold(hold: TeamRunHold): void {
+    this.hold = hold
+    if (hold !== 'all') this.release()
+  }
+
+  private release(): void {
+    const held = this.held
+    this.held = []
+    for (const goOn of held) goOn()
+  }
+
+  /** Decides on a tool once nothing holds the run, by what is on the disk then. */
+  private async evaluateUnheld(rawPayload: string | undefined): Promise<TeamGateDecision> {
+    for (;;) {
+      while (this.hold === 'all' && this.closedReason === null) {
+        await new Promise<void>((resolve) => this.held.push(resolve))
+      }
+      const decision = await this.evaluateRawPayload(rawPayload)
+      if (this.hold !== 'all' || this.closedReason !== null || decision.action === 'deny') {
+        return this.closedReason === null ? decision : this.evaluateRawPayload(rawPayload)
+      }
+    }
   }
 
   /** Pure/canonicalized decision for a raw `__kettu_permission__` JSON payload. */
@@ -579,7 +607,7 @@ export class TeamPermissionGate {
         }
       }
       // Early UX denial for git push; the authoritative anti-push boundary is the isolated `--net`
-      // namespace combined with zero configured Git remotes in the standalone checkout.
+      // namespace, since the checkout does have an `origin`.
       if (GIT_PUSH_RE.test(parsed.raw)) {
         return {
           action: 'deny',
@@ -602,6 +630,7 @@ export class TeamPermissionGate {
         request: this.buildConfirmationRequest({
           payload,
           toolKind: 'execute',
+          command: rawCommand,
           executable: parsed.executable,
           args: parsed.args,
           targetPaths: [],
@@ -631,7 +660,7 @@ export class TeamPermissionGate {
    * local user submits `allow_once` or `reject_once` (or timeout / stop / revocation fires).
    */
   async handleGateConfirm(rawPayload: string | undefined): Promise<boolean> {
-    const decision = await this.evaluateRawPayload(rawPayload)
+    const decision = await this.evaluateUnheld(rawPayload)
     if (decision.action === 'allow_auto') {
       this.options.onAudit?.({
         action: 'tool_allowed_auto',
@@ -681,10 +710,11 @@ export class TeamPermissionGate {
 
   /**
    * Submits a one-time user decision (`allow_once` or `reject_once`) for a pending request.
-   * Returns false if the run is closed or the request no longer exists.
+   * Returns false if the run is closed or held, or the request no longer exists.
    */
   answer(requestId: string, decision: TeamToolConfirmationDecision): boolean {
     if (this.closedReason !== null) return false
+    if (this.hold !== 'none' && decision === 'allow_once') return false
     const entry = this.pending.get(requestId)
     if (!entry) return false
     this.pending.delete(requestId)
@@ -711,12 +741,14 @@ export class TeamPermissionGate {
       entry.resolve(false)
     }
     this.pending.clear()
+    this.release()
     return count
   }
 
   private buildConfirmationRequest(input: {
     payload: PiPermissionGatePayload
     toolKind: ToolKind
+    command?: string
     executable?: string
     args?: string[]
     targetPaths: string[]
@@ -731,6 +763,7 @@ export class TeamPermissionGate {
       toolCallId: input.payload.toolCallId,
       toolName: input.payload.toolName,
       toolKind: input.toolKind,
+      ...(input.command !== undefined ? { command: input.command } : {}),
       ...(input.executable !== undefined ? { executable: input.executable } : {}),
       ...(input.args !== undefined ? { args: input.args } : {}),
       cwd: SANDBOX_WORKSPACE_DIR,

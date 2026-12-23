@@ -31,6 +31,7 @@ jobs:
       relay: ${{ steps.changes.outputs.relay }}
       plugin_kit: ${{ steps.changes.outputs.plugin_kit }}
       build: ${{ steps.changes.outputs.build }}
+      gui: ${{ steps.changes.outputs.gui }}
       # Everything a step of Typecheck waits for. The job and CI below both read this one.
       typecheck: ${{ steps.changes.outputs.code == 'true' || steps.changes.outputs.plugin_kit == 'true' || steps.changes.outputs.build == 'true' }}
     steps:
@@ -58,6 +59,9 @@ jobs:
           fi
           if [ "$GITHUB_BASE_REF" = main ] || grep -qE '^(electron\.vite\.config\.ts|vite\.[^/]*config\.mts|electron-builder[^/]*\.yml|package\.json|pnpm-lock\.yaml|tsconfig[^/]*\.json)$' <<< "$changed"; then
             echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(src/(renderer|main|preload)/|tools/gui-smoke/|\.github/workflows/ci\.yml$)' <<< "$changed"; then
+            echo 'gui=true' >> "$GITHUB_OUTPUT"
           fi
           if grep -qE '\.(ts|tsx|mts|cts|js|mjs|cjs|json|yaml|yml)$' <<< "$changed"; then
             echo 'code=true' >> "$GITHUB_OUTPUT"
@@ -234,6 +238,58 @@ jobs:
         if: needs.quick.outputs.relay == 'true'
         working-directory: services/relay
         run: go test -race ./...
+
+  # Opens the built app and clicks through every page. CI below does not wait for it yet, so a red
+  # one shows on the pull request without blocking it.
+  gui-smoke:
+    name: GUI smoke
+    needs: quick
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.quick.outputs.gui == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # The walk opens no terminal, so node-pty stays uncompiled; Electron itself is still needed.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm exec install-electron
+      - name: Build the app
+        run: pnpm build:only
+      # The runner has no Chinese font, and the screenshots would show boxes. The walk needs none.
+      - name: Install a Chinese font
+        continue-on-error: true
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-droid-fallback
+      # Both passes run at once on this one machine: they mostly wait, and machines are scarce. A page
+      # that hangs must fail this step, not the job, or nothing would be uploaded.
+      - name: Click through the app
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          pass() {
+            xvfb-run --server-num="$3" --server-args='-screen 0 1440x900x24' \
+              node tools/gui-smoke/run.mjs --app "$(node -p "require('electron')")" --arg . \
+              --no-sandbox --locale "$1" --sidebar "$2" 2>&1 | sed -u "s/^/[$1] /"
+          }
+          pass en classic 90 & english=$!
+          pass zh-CN activity 91 & chinese=$!
+          failed=0
+          wait "$english" || failed=1
+          wait "$chinese" || failed=1
+          exit "$failed"
+      # The app runs in a throwaway profile, signed in to nothing, and this job has no secrets.
+      - name: Keep the screenshots and logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gui-smoke
+          path: gui-smoke-results/
+          retention-days: 7
 
   # The check the rulesets on dev and main require. It must always run: GitHub counts a skipped
   # check as passed. A pull request from dev into main shares its commit with the push to dev, which

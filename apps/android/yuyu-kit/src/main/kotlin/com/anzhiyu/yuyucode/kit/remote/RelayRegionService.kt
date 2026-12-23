@@ -2408,7 +2408,10 @@ class RelayRegionService(
         return if (selected.isEmpty()) null else RelayRegions.preferMessage(selected, signed)
     }
 
-    /** What this device tells a host that reads it, `relay.prefer-sponsor`: its fastest sponsor nodes. */
+    /**
+     * What this device tells a host that reads it, `relay.prefer-sponsor`: its fastest sponsor nodes and
+     * its leg to each. While the user chose one of them the legs stay out, as `regions` then decides.
+     */
     suspend fun preferSponsorMessage(): JsonObject? = mutex.withLock {
         val currentList = sponsorList
         val signed = saved.sponsors
@@ -2420,10 +2423,18 @@ class RelayRegionService(
             isCoolingDown = { isRepeatedFailureCoolingDownLocked(it.origin, now) },
         )
         val chosen = (preference as? RelayPreference.Official)?.let { currentList.regionById(it.id) }
+        var legs: List<Pair<String, Int?>>? = null
         if (chosen?.state == ListedRegion.State.ACTIVE) {
             selected = (listOf(chosen.id) + selected.filter { it != chosen.id }).take(RelayRegions.PREFERRED)
+        } else {
+            legs = RelayRegions.legs(
+                list = currentList,
+                isTimed = { it.origin in times },
+                deviceRtt = { times[it.origin]?.rtt },
+                isCoolingDown = { isRepeatedFailureCoolingDownLocked(it.origin, now) },
+            )
         }
-        if (selected.isEmpty()) null else RelayRegions.preferMessage(selected, signed, sponsors = true)
+        if (selected.isEmpty()) null else RelayRegions.preferMessage(selected, signed, sponsors = true, legs = legs)
     }
 
     /** Records an official relay dial outcome (including bare-IP pinned regions) into daily stats, cooldowns, and stale-list refresh. */

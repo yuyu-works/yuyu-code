@@ -113,10 +113,13 @@ export const HOST_SETTING_KEYS = {
     'sessionTitles',
     'promptSuggestions',
     'continueAfterLimit',
+    'routinePausePercent',
     'autoResumeAfterUpdate',
     'autoSwitchAccountOnLimit',
     'autoArchiveFinishedSessions',
     'autoArchiveFinishedBotWork',
+    'archiveInactiveDays',
+    'archiveInactiveConfirmedDays',
     'agentPasswords',
     'strictPermissions',
     'documentProjectFiles',
@@ -207,6 +210,8 @@ export interface HostSettingsPart {
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'
   > & {
+    /** The use of a plan limit that pauses routines; absent from older hosts, where it is fixed. */
+    routinePausePercent?: SettingsFile['general']['routinePausePercent']
     /** Require confirmation cards for non-dangerous guardrails; absent from older hosts (defaults to false). */
     strictPermissions?: SettingsFile['general']['strictPermissions']
     /** Absent from older hosts, which save no document into its project by themselves. */
@@ -231,6 +236,9 @@ export interface HostSettingsPart {
     autoArchiveFinishedSessions?: SettingsFile['general']['autoArchiveFinishedSessions']
     /** 允许自动归档已完成的 Bot 工作会话；旧版主机缺省时关闭。 */
     autoArchiveFinishedBotWork?: SettingsFile['general']['autoArchiveFinishedBotWork']
+    /** Days without activity after which sessions are archived; absent from older hosts, which never do. */
+    archiveInactiveDays?: SettingsFile['general']['archiveInactiveDays']
+    archiveInactiveConfirmedDays?: SettingsFile['general']['archiveInactiveConfirmedDays']
     sponsoredProviders?: boolean // yuyu: absent from older hosts, which list sponsored presets
   }
   agents: SettingsFile['agents']
@@ -698,6 +706,8 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         autoArchiveFinishedBotWork:
           hostGeneral.autoArchiveFinishedBotWork ??
           DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
+        archiveInactiveDays: hostGeneral.archiveInactiveDays ?? null,
+        archiveInactiveConfirmedDays: hostGeneral.archiveInactiveConfirmedDays ?? null,
         localizeUpstreamTitles:
           hostGeneral.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles,
         sessionTitleConstraints:
@@ -913,6 +923,13 @@ export interface HostInfo extends AppInfo {
    * before it.
    */
   pinnedModels?: boolean
+  /**
+   * Session Import 2.0 host engine (`sessions.discoverImportable`, `sessions.previewImportable`,
+   * `sessions.importBatch`, `sessions.registerImportConfigDir`); absent from older hosts.
+   */
+  sessionImportV2?: boolean
+  /** External workbench migration engine (`migration.*`); absent from older hosts. */
+  migration?: boolean
   /** Listing a Windows host's drives, with `paths.drives`; absent from hosts before it. */
   drives?: boolean
   /** Creating a folder on the host with `paths.mkdir`; absent from hosts before it. */

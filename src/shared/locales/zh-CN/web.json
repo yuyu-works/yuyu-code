@@ -162,6 +162,7 @@
     "choose": "选择"
   },
   "notifications": {
+    "stillRunning_other": "后台仍有 {{count}} 个任务运行 · {{body}}",
     "testTitle": "Kettu",
     "testBody": "通知已打开。这个页面开着时，需要你的智能体会这样找到你。",
     "openOnly": "这个页面要在浏览器里开着才有通知，放在后台标签页也行；关掉的页面收不到。",
@@ -193,6 +194,7 @@
       "failures": {
         "network": "Kettu 连不上账号服务。请检查网络后重试。",
         "service": "账号服务没能完成登录，请重试。",
+        "wrong-server": "没登录成功，再试一次。",
         "disabled": "这个 Kettu 账号已被停用。如需帮助，请联系 hello@kettu.sh。",
         "device-limit": "这个账号的设备已满。先登出一台，再重新登录。",
         "timeout": "登录没有完成，请重试。",

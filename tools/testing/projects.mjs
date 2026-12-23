@@ -9,6 +9,7 @@
 export const INTEGRATION_TESTS = [
   'src/agent-host/integration/**/*.test.ts',
   'src/agent-host/sessions.test.ts',
+  'src/agent-host/bots/resumed-work.test.ts',
   'src/agent-host/git/nested-repo-rebind.test.ts',
   'src/agent-host/git/operations.test.ts',
   'src/agent-host/git/push-tags.test.ts',
@@ -28,6 +29,7 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/plugin-runtime/media.test.ts',
   'src/agent-host/plugin-runtime/network.test.ts',
   'src/agent-host/plugin-runtime/remote-api.test.ts',
+  'src/agent-host/ssh/draft-probe.test.ts',
   'src/agent-host/ssh/ssh.test.ts',
   'src/daemon/plugin-host.test.ts',
   'src/daemon/service.test.ts',
@@ -42,6 +44,8 @@ export const INTEGRATION_TESTS = [
   'src/main/update-http.test.ts',
   // Spins up local TLS servers to verify direct public HTTPS, proxy blocking, and streaming jobs.
   'src/main/plugin-jobs-network.test.ts',
+  // Runs a task in the real Linux sandbox, behind a whole agent host.
+  'src/main/team-tasks/run-on-host.test.ts',
   // Packages and signs small apps with the system's tools, and stops the script while it runs.
   'src/main/yuyu/mac-sign.test.ts',
   // Rehearses a whole release, which signs and packages small apps too.
@@ -79,6 +83,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/claude/claude-root-sandbox.test.ts',
   'src/agent-host/inbox/auto-report.test.ts',
   'src/agent-host/mcp-router/router.test.ts',
+  'src/agent-host/migration/migration.test.ts',
   'src/agent-host/pi/extension.test.ts',
   'src/agent-host/plugins/market-review.test.ts',
   'src/agent-host/plugins/service.test.ts',
@@ -125,6 +130,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/notifications.test.ts',
   'src/main/open-file.test.ts',
   'src/main/own-relay.test.ts',
+  'src/main/plugin-files.test.ts',
   'src/main/plugin-job-runner.test.ts',
   'src/main/plugin-media.test.ts',
   'src/main/page-recovery.test.ts',
@@ -177,10 +183,14 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/settings/pages.test.ts',
   'src/renderer/src/features/settings/proxy.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
+  'src/renderer/src/features/team/tasks/off.test.ts',
+  'src/renderer/src/features/team/tasks/wiring.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
+  'src/renderer/src/features/session/composer/image-work.test.ts',
   'src/renderer/src/features/session/composer/use-pick.test.ts',
   'src/renderer/src/features/session/composer/use-prompt-stash.test.ts',
   'src/renderer/src/features/session/markdown/diff-pool.test.ts',
+  'src/renderer/src/features/session/markdown/mermaid-render.test.ts',
   'src/renderer/src/features/settings/providers/providers-section.test.ts',
   'src/renderer/src/features/settings/providers/turn-on-for-agents.test.ts',
   'src/renderer/src/features/sidebar/use-import-sessions.test.ts',
@@ -188,6 +198,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
   'src/renderer/src/stores/sent-messages.test.ts',
+  'src/renderer/src/stores/routines-isolation.test.ts',
   'src/renderer/src/stores/store-sync.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',
   'src/renderer/src/web/api.test.ts',

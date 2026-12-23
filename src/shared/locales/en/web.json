@@ -162,6 +162,8 @@
     "choose": "Choose"
   },
   "notifications": {
+    "stillRunning_one": "{{count}} background task still running · {{body}}",
+    "stillRunning_other": "{{count}} background tasks still running · {{body}}",
     "testTitle": "Kettu",
     "testBody": "Notifications are on. This is how an agent that needs you will reach you while this page is open.",
     "openOnly": "Notifications need this page open in the browser, even in a background tab; a closed page gets none.",
@@ -193,6 +195,7 @@
       "failures": {
         "network": "Kettu couldn’t reach the account service. Check your connection, then try again.",
         "service": "The account service couldn’t finish the sign-in. Try again.",
+        "wrong-server": "Couldn’t sign in. Try again.",
         "disabled": "This Kettu account is disabled. Contact hello@kettu.sh for help.",
         "device-limit": "This account’s devices are full. Sign one out, then sign in again.",
         "timeout": "The sign-in wasn’t finished. Try again.",

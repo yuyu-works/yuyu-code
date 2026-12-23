@@ -13,6 +13,7 @@ import com.anzhiyu.yuyucode.kit.core.arr
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
@@ -753,10 +754,36 @@ object RelayRegions {
             .map { it.id }
     }
 
-    /** 构造发送给主机的 `relay.prefer` 消息。 */
-    fun preferMessage(regions: List<String>, list: SignedRegionList, sponsors: Boolean = false): JsonObject = jsonObj(
+    /**
+     * This device's leg to each active region of [list] it tried to time, null for one that did not
+     * answer or that keeps failing. As in [fastest], while every region that answers is cooling
+     * down, none is held back.
+     */
+    internal fun legs(
+        list: RegionList,
+        isTimed: (ListedRegion) -> Boolean,
+        deviceRtt: (ListedRegion) -> Int?,
+        isCoolingDown: (ListedRegion) -> Boolean,
+    ): List<Pair<String, Int?>> {
+        val timed = list.regions.filter { it.state == ListedRegion.State.ACTIVE && isTimed(it) }
+        val spared = timed.any { deviceRtt(it) != null && !isCoolingDown(it) }
+        return timed.map { it.id to if (spared && isCoolingDown(it)) null else deviceRtt(it) }
+    }
+
+    /**
+     * 构造发送给主机的 `relay.prefer` 消息。
+     *
+     * With [sponsors], a `relay.prefer-sponsor`; [legs] then tells how far each node is from this device.
+     */
+    fun preferMessage(
+        regions: List<String>,
+        list: SignedRegionList,
+        sponsors: Boolean = false,
+        legs: List<Pair<String, Int?>>? = null,
+    ): JsonObject = jsonObj(
         "type" to if (sponsors) "relay.prefer-sponsor" else "relay.prefer",
         "regions" to JsonArray(regions.map { JsonPrimitive(it) }),
+        "rtts" to legs?.let { all -> JsonArray(all.map { (id, rtt) -> jsonObjNullable("id" to id, "rtt" to rtt) }) },
         "list" to list.toJson(),
     )
 

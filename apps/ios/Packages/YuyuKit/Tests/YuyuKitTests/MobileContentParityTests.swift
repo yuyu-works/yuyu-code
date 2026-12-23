@@ -659,6 +659,7 @@ import Testing
           "title": "Deploy target",
           "label": "Staging",
           "note": "Go ahead",
+          "answeredAt": 1_734_000_000_000,
         ],
       ],
     ])
@@ -669,7 +670,8 @@ import Testing
     #expect(
       inboxEntry.kettuEvent
         == .inboxAnswer(
-          inboxId: "inb-1", inboxKind: "choose", title: "Deploy target", label: "Staging", note: "Go ahead"))
+          inboxId: "inb-1", inboxKind: "choose", title: "Deploy target", label: "Staging", note: "Go ahead",
+          answeredAt: 1_734_000_000_000))
     #expect(inboxEntry.kettuEvent?.isKettuDivider == false)
 
     let handoffUser = ThreadEntry(json: [

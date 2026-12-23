@@ -83,6 +83,46 @@ export function companySignInProblem(
         title: t('teamInstances.home.disabledTitle', { server: name }),
         body: t('teamInstances.home.disabledBody'),
       }
+    case 'not-provisioned':
+      return {
+        title: t('teamInstances.browserSignIn.notProvisionedTitle'),
+        body: t('teamInstances.browserSignIn.notProvisionedBody'),
+      }
+    case 'provider-failed':
+      return {
+        title: t('teamInstances.browserSignIn.rejectedTitle'),
+        body: t('teamInstances.browserSignIn.providerFailedBody'),
+      }
+    case 'wrong-server':
+      return {
+        title: t('teamInstances.browserSignIn.wrongServerTitle'),
+        body: t('teamInstances.browserSignIn.wrongServerBody'),
+      }
+    case 'no-access':
+      return {
+        title: t('teamInstances.home.noAccessTitle', { server: name }),
+        body: t('teamInstances.home.noAccessBody'),
+      }
+    case 'signed-out-for-safety':
+      return {
+        title: t('teamInstances.home.signedOutForSafetyTitle', { server: name }),
+        body: t('teamInstances.home.signedOutForSafetyBody'),
+      }
+    case 'signed-out-elsewhere':
+      return {
+        title: t('teamInstances.home.signedOutElsewhereTitle', { server: name }),
+        body: t('teamInstances.home.signedOutElsewhereBody'),
+      }
+    case 'signed-out-by-admin':
+      return {
+        title: t('teamInstances.home.signedOutByAdminTitle', { server: name }),
+        body: t('teamInstances.home.signedOutByAdminBody'),
+      }
+    case 'sign-in-unconfirmed':
+      return {
+        title: t('teamInstances.home.unconfirmedTitle'),
+        body: t('teamInstances.home.unconfirmedBody', { server: name }),
+      }
     case 'network':
       return {
         title: t('teamInstances.home.unreachableTitle', { server: name }),
@@ -103,6 +143,32 @@ export function companySignInProblem(
     default:
       return null
   }
+}
+
+/**
+ * Why a sign-in came to nothing, for a toast where no page shows it. A server that was not reached,
+ * or is in trouble, is worth another try later.
+ */
+export function failedSignInText(
+  t: TeamTranslate,
+  instance: Pick<SavedInstanceRecord, 'name' | 'origin'>,
+  session: InstanceAccountSession,
+  clientVersion: string,
+): Pick<SignInProblem, 'title' | 'body'> | null {
+  const server = instance.name
+  if (session.failure === 'network') {
+    return {
+      title: t('teamInstances.home.unreachableTitle', { server }),
+      body: t('teamInstances.home.unreachableTryLater'),
+    }
+  }
+  if (session.failure === 'service') {
+    return {
+      title: t('teamInstances.home.serverErrorTitle', { server }),
+      body: t('teamInstances.home.serverErrorBody'),
+    }
+  }
+  return companySignInProblem(t, instance, session, clientVersion)
 }
 
 /** The same for the user's own account. */

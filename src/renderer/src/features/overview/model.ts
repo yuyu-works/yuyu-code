@@ -24,6 +24,7 @@ import {
 } from '@shared/overview-sessions'
 import { scopedRoutineBotId } from '@shared/routine-bot'
 import type { RoutineRun, RoutineView } from '@shared/routines'
+import { latestActivityOf } from '@shared/session-pin'
 import type { AgentId } from '@shared/thread'
 import type { StepState, TaskSummary } from '@shared/workflow'
 import { joinBackground, type Background } from '@renderer/features/sidebar/row-status'
@@ -92,8 +93,9 @@ export type OverviewRowOpenAction =
 function taskState(task: TaskSummary): OverviewState | null {
   if (task.archivedAt) return null
   if (task.status !== 'running') return task.unread ? 'ready' : null
-  if (task.error) return 'stopped'
+  // A stuck workflow sets both, and goes on only once the user has dealt with it.
   if (task.needsYou) return 'you'
+  if (task.error) return 'stopped'
   return 'running'
 }
 
@@ -119,12 +121,14 @@ export function sessionBackground(node: SessionNode): Background | null {
   const subagents = Math.max(joined?.subagents ?? 0, liveSubagents)
   const commands = joined?.commands ?? 0
   const monitors = joined?.monitors ?? 0
+  const workflows = joined?.workflows ?? 0
   const scheduled = joined?.scheduled ?? 0
-  if (commands + subagents + monitors + scheduled > 0) {
+  if (commands + subagents + monitors + workflows + scheduled > 0) {
     return {
       commands,
       subagents,
       ...(monitors > 0 ? { monitors } : {}),
+      ...(workflows > 0 ? { workflows } : {}),
       ...(scheduled > 0 ? { scheduled } : {}),
     }
   }
@@ -167,12 +171,13 @@ function buildStandaloneSessionNode(
   seen = new Set<string>(),
 ): SessionNode {
   seen.add(summary.id)
-  const rawChildren = getChildren
-    ? getChildren(summary.id)
-    : sessionsById
-      ? Object.values(sessionsById).filter((item) => item.parentId === summary.id)
-      : []
-  const direct = rawChildren.filter((item) => !item.archivedAt && !seen.has(item.id))
+  const childrenOf = (id: string): readonly SessionSummary[] =>
+    getChildren
+      ? getChildren(id)
+      : sessionsById
+        ? Object.values(sessionsById).filter((item) => item.parentId === id)
+        : []
+  const direct = childrenOf(summary.id).filter((item) => !item.archivedAt && !seen.has(item.id))
   const subagents = direct.filter((item) => item.origin === 'subagent')
   const children = direct
     .filter((item) => item.origin !== 'subagent')
@@ -192,6 +197,7 @@ function buildStandaloneSessionNode(
     permissionCount,
     running,
     own: { permissionCount: summary.permissionCount, running: ownRunning },
+    latestAt: latestActivityOf(childrenOf)(summary),
   }
 }
 
@@ -684,9 +690,21 @@ export function planSteps(
   }))
 }
 
-/** The step in front: the first that is neither done nor still to come. */
+/**
+ * The step in front: the first that waits for the user or failed, since others may still work
+ * beside it, else the first that is neither done nor still to come.
+ */
 export function frontStep(steps: readonly OverviewStep[] | null): OverviewStep | null {
-  return steps?.find((step) => step.look !== 'done' && step.look !== 'todo') ?? null
+  return (
+    steps?.find((step) => step.look === 'you' || step.look === 'error') ??
+    steps?.find((step) => step.look !== 'done' && step.look !== 'todo') ??
+    null
+  )
+}
+
+/** The jobs at work, of those Overview lists: one that waits or was cut off is not. */
+export function runningJobs<T extends { state: string }>(jobs: readonly T[]): T[] {
+  return jobs.filter((job) => job.state === 'running')
 }
 
 /** How many steps are done, as "3/5". */

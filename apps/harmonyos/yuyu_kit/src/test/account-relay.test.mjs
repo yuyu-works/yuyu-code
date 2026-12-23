@@ -21,6 +21,7 @@ import {
   collectOwnRelayHosts,
   currentCryptoPrimitives,
   decodeBase64Url,
+  deviceLegs,
   dialAccountHost,
   dialOwnRelayHost,
   dialRelays,
@@ -1955,6 +1956,15 @@ test('RegionListCache parses and serializes bounded forwardedSigned entries whil
   // Keeps the newest MAX_FORWARDED_SIGNED_LISTS entries.
   assert.equal(parsed.forwardedSigned[0].payload, 'payload_4');
   assert.equal(parsed.forwardedSigned.at(-1).payload, `payload_${MAX_FORWARDED_SIGNED_LISTS + 3}`);
+  // The sponsors' serial is kept beside the official one; without a sound one, the rest still holds.
+  assert.equal(legacy.sponsorSerial, undefined);
+  const cache = { version: 1, signed: mk(0), etag: null, serial: 5 };
+  assert.equal(parseRegionCache(serializeRegionCache({ ...cache, sponsorSerial: 0 })).sponsorSerial, 0);
+  for (const sponsorSerial of [null, '7', -2, 1.5]) {
+    const kept = parseRegionCache(JSON.stringify({ ...cache, sponsorSerial }));
+    assert.equal(kept.serial, 5);
+    assert.equal(kept.sponsorSerial, undefined);
+  }
   // Non-array forwardedSigned is rejected.
   assert.equal(parseRegionCache(JSON.stringify({ version: 1, signed: null, etag: null, serial: 1, forwardedSigned: 'bad' })), null);
 });
@@ -2334,6 +2344,21 @@ test('signed sponsor pool parsing enforces Ed25519 verification before reading p
   assert.deepEqual(sponsorMsg.regions, [{ id: 's-prem', rtt: 12 }, { id: 's-ord', rtt: null }]);
   assert.equal(parseRelaySponsorsMessage({ type: 'relay.regions', list: proSigned, regions: [] }), null);
   assert.equal(buildPreferMessage(['s-prem'], proSigned, true).type, 'relay.prefer-sponsor');
+});
+
+test('deviceLegs leaves out untimed nodes and nulls unreachable or failing ones while another answers', () => {
+  const times = { a: 10, down: null, cooling: 20 };
+  const list = {
+    serial: 1,
+    regions: ['a', 'down', 'cooling', 'untimed', 'draining'].map((id) => ({ id, state: id === 'draining' ? 'probe' : 'active' })),
+  };
+  const legs = (...cooling) => deviceLegs(list, (region) => times[region.id], (region) => cooling.includes(region.id));
+  assert.deepEqual(legs('cooling'), [{ id: 'a', rtt: 10 }, { id: 'down', rtt: null }, { id: 'cooling', rtt: null }]);
+  assert.deepEqual(legs('a', 'cooling'), [{ id: 'a', rtt: 10 }, { id: 'down', rtt: null }, { id: 'cooling', rtt: 20 }]);
+
+  const signed = vectors.channel.prefer.valid[0].list;
+  assert.deepEqual(buildPreferMessage(['a'], signed, true, legs()).rtts, legs());
+  assert.equal('rtts' in buildPreferMessage(['a'], signed, true), false);
 });
 
 test('rankRegions, fastestRegions, and rankedEndpoints go by speed, ordinary sponsors alone counting 30 ms slower', () => {

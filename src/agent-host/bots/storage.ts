@@ -10,9 +10,11 @@ import {
   open,
   readdir,
   readFile,
+  readlink,
   realpath,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
@@ -31,6 +33,7 @@ import {
   BOT_HANDOFF_TITLE_CHARS,
   BOT_ID_RE,
   BOT_MAX_AUTHORIZED_ROOTS,
+  BOT_MAX_JOINED_DEDUP_KEYS,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -47,6 +50,7 @@ import {
   normalizeBotAvatar,
   isBotFolderAccess,
   isBotGrantLevel,
+  upgradeBotGrantLevel,
   isBotHandle,
   isBotId,
   isBotLimits,
@@ -58,6 +62,8 @@ import {
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
   normalizeBotChannels,
+  normalizeBotGrantHolds,
+  settleBotGrantHolds,
   normalizeBotCollab,
   normalizeBotCreatedBy,
   normalizeBotDeliverables,
@@ -83,6 +89,7 @@ import {
   type BotAuthorizedHost,
   type BotAvatarMimeType,
   type BotGrant,
+  type BotGrantHold,
   type BotGrantLevel,
   type BotHandoffView,
   type BotMemoryProposal,
@@ -95,7 +102,7 @@ import {
   type BotWorkspaceList,
   type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
-import type { MediaFile, MediaGrant } from '@shared/media'
+import { mediaKindOfName, type MediaFile, type MediaGrant } from '@shared/media'
 import {
   grantLevelOfScope,
   grantsFromAuthorizedHosts,
@@ -137,6 +144,17 @@ const MIME_BY_EXT: Record<string, BotAvatarMimeType | 'image/svg+xml' | 'applica
 
 /** Bot limits schema 版本：v2 起四项防跑飞限额默认全为 null（无限制），按需开启。 */
 const BOT_LIMITS_VERSION = 2
+
+/**
+ * Marks a bot.json that may say which authorizations wait for the user (`grantHolds`). Kettu marks
+ * its own so, and one brought from there keeps its holds; ours never raise a level, so they add none.
+ */
+const BOT_GRANTS_VERSION = 1
+
+function hasGrantsVersion(raw: unknown): boolean {
+  const version = (raw as { grantsVersion?: unknown }).grantsVersion
+  return typeof version === 'number' && version >= BOT_GRANTS_VERSION
+}
 
 /** 计算 ROLE.md 文本的 SHA-256 十六进制摘要，用于精确识别外部编辑与写前冲突。 */
 export function hashRoleMarkdown(text: string): string {
@@ -194,6 +212,8 @@ export interface StoredBot {
   legacyTopics?: true
   /** 旧版强制设限时期写入的 bot.json，加载后需迁移为默认无限制并回写标记。 */
   legacyLimits?: true
+  /** Saved before levels were marked as confirmed: written back with what waits for the user. */
+  legacyGrants?: true
 }
 
 /** Settled outcome of a nested child hand-off, kept until its parent finishes. */
@@ -291,6 +311,8 @@ export interface BotStoredChannelReply {
 export interface BotTemporarySshGrant {
   serverId: string
   level: BotSshGrantLevel
+  /** Asked for in a turn that someone else's text set off; without it such turns cannot use it. */
+  outside?: true
 }
 
 /** Pre-seeded handoff brief carried into a sibling chat created with `open_bot_chat`. */
@@ -427,7 +449,11 @@ function parsePausedCall(raw: unknown): BotPausedCall | null {
 function parseTemporarySshGrant(raw: unknown): BotTemporarySshGrant | null {
   if (!isRecord(raw) || typeof raw.serverId !== 'string' || !raw.serverId) return null
   if (raw.level !== 'read' && raw.level !== 'exec') return null
-  return { serverId: raw.serverId, level: raw.level }
+  return {
+    serverId: raw.serverId,
+    level: raw.level,
+    ...(raw.outside === true ? { outside: true as const } : {}),
+  }
 }
 
 function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {
@@ -1246,6 +1272,14 @@ function legacyGrants(o: Record<string, unknown>): BotGrant[] {
   return grantsFromAuthorizedHosts(hosts, grantLevelOfScope(scope.level))
 }
 
+/**
+ * What waits for the user in a stored Bot: only what its file says. Every level is read as it was
+ * stored, never raised, so a file without the mark holds nothing the user did not choose.
+ */
+function grantHoldsOf(o: Record<string, unknown>): BotGrantHold[] {
+  return hasGrantsVersion(o) ? normalizeBotGrantHolds(o.grantHolds) : []
+}
+
 function parseBotJson(raw: unknown): Bot | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -1268,7 +1302,7 @@ function parseBotJson(raw: unknown): Bot | null {
     palette: 'fox' as const,
   }
   const grants = safeGrants(
-    Array.isArray(o.grants) ? normalizeBotGrants(o.grants) : legacyGrants(o),
+    normalizeBotGrants(Array.isArray(o.grants) ? o.grants : legacyGrants(o)),
   )
   // 旧版未标记 limitsVersion: 2 的 bot.json 采用当时强制默认上限，升级后统一迁移为无限制。
   const limits =
@@ -1283,6 +1317,7 @@ function parseBotJson(raw: unknown): Bot | null {
       : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
   const webhooks = normalizeBotWebhooks(o.webhooks)
+  const grantHolds = grantHoldsOf(o)
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
@@ -1304,7 +1339,7 @@ function parseBotJson(raw: unknown): Bot | null {
     typeof o.defaultChatId === 'string' && o.defaultChatId.length > 0 ? o.defaultChatId : undefined
   const chats = normalizeBotChats(o.chats, { mainSessionId, defaultChatId, createdAt })
   const resolvedDefault = botDefaultChat({ chats, mainSessionId, defaultChatId, createdAt })
-  return {
+  return settleBotGrantHolds({
     id: o.id,
     name: o.name,
     handle: o.handle,
@@ -1314,6 +1349,7 @@ function parseBotJson(raw: unknown): Bot | null {
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
     effort: typeof o.effort === 'string' && o.effort.length > 0 ? o.effort : null,
     grants,
+    ...(grantHolds.length > 0 ? { grantHolds } : {}),
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     ...(webhooks.length > 0 ? { webhooks } : {}),
@@ -1321,7 +1357,7 @@ function parseBotJson(raw: unknown): Bot | null {
     mainSessionId: resolvedDefault?.sessionId ?? mainSessionId,
     ...(defaultChatId ? { defaultChatId } : {}),
     chats,
-    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: o.chatLevel } : {}),
+    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: upgradeBotGrantLevel(o.chatLevel) } : {}),
     // Kept only once a switch is off, so a Bot with every one on stores none.
     ...(Object.values(notify).includes(false) ? { notify } : {}),
     // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.
@@ -1341,7 +1377,7 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(idleDismissedAt !== undefined ? { idleDismissedAt } : {}),
     createdAt,
     updatedAt,
-  }
+  })
 }
 
 const LEGACY_BOT_KEYS = [
@@ -1355,9 +1391,10 @@ const LEGACY_BOT_KEYS = [
 ] as const
 
 /** A Bot as written to bot.json, without the fields grants replaced, its main chat in step. */
-function storedBot(bot: Bot): Bot & { limitsVersion: number } {
-  const copy = { ...bot, limitsVersion: BOT_LIMITS_VERSION } as Bot & {
+function storedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: number } {
+  const copy = movedBot(bot) as Bot & {
     limitsVersion: number
+    grantsVersion: number
   } & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
   for (const key of LEGACY_BOT_KEYS) delete copy[key]
   const chats = botChats(bot)
@@ -1406,6 +1443,11 @@ function parseRequest(raw: unknown): BotRequest | null {
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const delivery = parseBotDelivery(o.delivery)
   const ignoredRemoteSessionIds = normalizeIgnoredRemoteSessionIds(o.ignoredRemoteSessionIds)
+  const joinedDedupKeys = Array.isArray(o.joinedDedupKeys)
+    ? o.joinedDedupKeys
+        .filter((key): key is string => typeof key === 'string')
+        .slice(-BOT_MAX_JOINED_DEDUP_KEYS)
+    : []
   const deliverables = normalizeBotDeliverables(o.deliverables)
   const routingReason = cleanBotRoutingReason(o.routingReason)
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
@@ -1466,6 +1508,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.worktreeBase === 'string' && normalizeWorktreeBaseBranch(o.worktreeBase) !== null
       ? { worktreeBase: normalizeWorktreeBaseBranch(o.worktreeBase) }
       : {}),
+    ...(isTime(o.remoteResumedAt) ? { remoteResumedAt: o.remoteResumedAt } : {}),
     branch: typeof o.branch === 'string' ? o.branch : null,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
     ...(ignoredRemoteSessionIds ? { ignoredRemoteSessionIds } : {}),
@@ -1490,6 +1533,7 @@ function parseRequest(raw: unknown): BotRequest | null {
         }
       : {}),
     dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
+    ...(joinedDedupKeys.length > 0 ? { joinedDedupKeys } : {}),
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,
     startedAt: typeof o.startedAt === 'number' ? o.startedAt : null,
@@ -1523,12 +1567,18 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(isTime(o.queuedSince) ? { queuedSince: o.queuedSince } : {}),
     ...(typeof o.queueAt === 'number' && Number.isFinite(o.queueAt) ? { queueAt: o.queueAt } : {}),
     ...(o.inPlace === true ? { inPlace: true as const } : {}),
+    ...(o.currentBranch === true ? { currentBranch: true as const } : {}),
     ...(delivery ? { delivery } : {}),
     ...(deliverables.length > 0 ? { deliverables } : {}),
     ...(routingReason ? { routingReason } : {}),
     ...(reassignedTo ? { reassignedTo } : {}),
     ...(reassignedFrom ? { reassignedFrom } : {}),
   }
+}
+
+/** A Bot as it goes to another computer, marked so that its limits and only its real holds stay. */
+export function movedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: number } {
+  return { ...bot, limitsVersion: BOT_LIMITS_VERSION, grantsVersion: BOT_GRANTS_VERSION }
 }
 
 /** A stored Bot definition read from untrusted input, or null when it is not one. */
@@ -1597,6 +1647,29 @@ export async function writeMoveFiles(root: string, files: readonly BotMoveFile[]
     await mkdir(path.dirname(target), { recursive: true })
     await writeFile(target, Buffer.from(file.data, 'base64'))
   }
+}
+
+async function isLink(target: string): Promise<boolean> {
+  try {
+    return (await lstat(target)).isSymbolicLink()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+/** Removes every file under `dir` but media, and each folder that leaves empty. */
+async function removeAllButMedia(dir: string): Promise<{ left: boolean }> {
+  let left = false
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    const keep = entry.isDirectory()
+      ? (await removeAllButMedia(full)).left
+      : entry.isFile() && mediaKindOfName(entry.name) !== null
+    if (keep) left = true
+    else await rm(full, { recursive: true, force: true })
+  }
+  return { left }
 }
 
 function isTime(value: unknown): value is number {
@@ -2510,6 +2583,9 @@ export class BotStorage {
   /** The Bots whose folder is there while its bot.json cannot be read. */
   unreadableBotIds: string[] = []
 
+  /** yuyu: The ledger of the work or of the hand-offs is there but could not all be read. */
+  workUnread = false
+
   /** Loads all persisted Bots and their ROLE.md files from disk. */
   async loadAllBots(): Promise<StoredBot[]> {
     this.unreadableBotIds = []
@@ -2550,6 +2626,7 @@ export class BotStorage {
           ...((raw as { limitsVersion?: unknown }).limitsVersion === BOT_LIMITS_VERSION
             ? {}
             : { legacyLimits: true as const }),
+          ...(hasGrantsVersion(raw) ? {} : { legacyGrants: true as const }),
         })
       } catch (error) {
         this.log('warn', `Could not read bot ${entry}: ${(error as Error).message}`)
@@ -2608,6 +2685,60 @@ export class BotStorage {
   async deleteBotDir(botId: string): Promise<void> {
     this.invalidateWorkspaceBytesCache(botId)
     await rm(this.botDir(botId), { recursive: true, force: true })
+  }
+
+  /**
+   * Removes a moved Bot's directory but for the pictures, clips and sounds in its workspace, which
+   * the chats it left on this computer show by their path. A workspace that is a link stays as it
+   * is, whether or not its folder is there: what lies behind a link is the user's, not the Bot's.
+   */
+  async keepOnlyMedia(botId: string): Promise<void> {
+    this.invalidateWorkspaceBytesCache(botId)
+    const dir = this.botDir(botId)
+    const workspace = this.workspaceDir(botId)
+    if (await isLink(dir)) return this.keepLinkedWorkspace(dir, workspace)
+    const linked = await isLink(workspace)
+    if (!linked) await mkdir(workspace, { recursive: true })
+    for (const name of await readdir(dir)) {
+      const target = path.join(dir, name)
+      if (target !== workspace) await rm(target, { recursive: true, force: true })
+    }
+    if (!linked) await removeAllButMedia(workspace)
+  }
+
+  /**
+   * Replaces `dir`, a link in place of the Bot's directory, with a directory that holds a link to
+   * the workspace alone: the bot.json behind it would bring the Bot back here at the next start.
+   */
+  private async keepLinkedWorkspace(dir: string, workspace: string): Promise<void> {
+    const parent = await realpath(path.dirname(dir))
+    const behind = path.resolve(parent, await readlink(dir), path.basename(workspace))
+    await rm(dir, { force: true })
+    try {
+      await mkdir(dir)
+      await symlink(behind, workspace, 'junction')
+    } catch (error) {
+      this.log('warn', `Could not link ${workspace} again: ${(error as Error).message}`)
+    }
+  }
+
+  /** The Bots with a directory here, one that moved away and left chats included. */
+  async botDirIds(): Promise<string[]> {
+    const names = await readdir(this.botsRoot).catch(() => [])
+    return names.filter((name) => BOT_ID_RE.test(name))
+  }
+
+  /** Lets go of the link `keepOnlyMedia` left, so that nothing is written behind it. */
+  async dropWorkspaceLink(botId: string): Promise<void> {
+    const workspace = this.workspaceDir(botId)
+    if (await isLink(workspace)) await rm(workspace, { force: true })
+  }
+
+  /** Removes what `keepOnlyMedia` left, unless a Bot's own files are in the directory again. */
+  async deleteLeftDir(botId: string): Promise<void> {
+    const hasConfig = (await readText(path.join(this.botDir(botId), 'bot.json'))) !== null
+    if (hasConfig || (await this.statRole(botId)).exists) return
+    await this.deleteBotDir(botId)
   }
 
   /** Saves an uploaded custom avatar after validating MIME type and <= 64 KB limit. */
@@ -2736,13 +2867,24 @@ export class BotStorage {
   /** Loads the Home Host local dispatch ledger and offline pending queue. */
   async loadRequests(): Promise<BotRequest[]> {
     const text = await readText(this.requestsFile)
-    if (!text) return []
+    if (!text) {
+      if (text !== null) this.workUnread = true
+      return []
+    }
     try {
       const parsed = JSON.parse(text) as Partial<RequestsEnvelope>
-      if (!Array.isArray(parsed.requests)) return []
-      return parsed.requests.map(parseRequest).filter((item): item is BotRequest => item !== null)
+      if (!Array.isArray(parsed.requests)) {
+        this.workUnread = true
+        return []
+      }
+      const requests = parsed.requests
+        .map(parseRequest)
+        .filter((item): item is BotRequest => item !== null)
+      if (requests.length < parsed.requests.length) this.workUnread = true
+      return requests
     } catch (error) {
       this.log('warn', `Could not read bot requests ledger: ${(error as Error).message}`)
+      this.workUnread = true
       return []
     }
   }
@@ -2786,7 +2928,10 @@ export class BotStorage {
     requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
   }> {
     const text = await readText(this.handoffsFile)
-    if (!text) return { handoffs: [], history: [], requestChildHandoffs: {} }
+    if (!text) {
+      if (text !== null) this.workUnread = true
+      return { handoffs: [], history: [], requestChildHandoffs: {} }
+    }
     try {
       const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
       const handoffs = Array.isArray(parsed.handoffs)
@@ -2794,6 +2939,9 @@ export class BotStorage {
             .map(parseHandoff)
             .filter((item): item is BotHandoffRecord => item !== null)
         : []
+      if (!Array.isArray(parsed.handoffs) || handoffs.length < parsed.handoffs.length) {
+        this.workUnread = true
+      }
       const history = Array.isArray(parsed.history)
         ? parsed.history
             .map(parseHandoffView)
@@ -2812,6 +2960,7 @@ export class BotStorage {
       return { handoffs, history, requestChildHandoffs }
     } catch (error) {
       this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
+      this.workUnread = true
       return { handoffs: [], history: [], requestChildHandoffs: {} }
     }
   }

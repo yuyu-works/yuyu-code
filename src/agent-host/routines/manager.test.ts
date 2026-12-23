@@ -12,6 +12,8 @@ import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
 import {
   FAILED_RUN_STATUSES,
+  RECENT_RUNS,
+  runDigest,
   WORKING_RUNS,
   type Routine,
   type RoutineRun,
@@ -136,6 +138,7 @@ class FakeRuns {
           unseenEnded: runs.filter((run) => !run.seen && !ACTIVE.has(run.status)).length,
           last: runs.at(-1) ?? null,
           active: runs.find((run) => ACTIVE.has(run.status)) ?? null,
+          recent: runs.slice(-RECENT_RUNS).reverse().map(runDigest),
         }
         return stats
       }
@@ -174,6 +177,7 @@ function setup(overrides?: {
   timings?: { minuteMs: number }
   limits?: () => readonly PlanLimit[]
   limitView?: () => LimitView
+  pausePercent?: () => number
   modelOption?: (agentId: string) => ConfigOption | undefined
   isOfficialDisabled?: (agentId: string) => boolean
   readLimits?: (agentId: string) => Promise<void>
@@ -210,6 +214,7 @@ function setup(overrides?: {
   let creating: Promise<void> = Promise.resolve()
   let now = overrides?.now ?? NOW
   let timer: (() => void) | null = null
+  let timerDelay: number | null = null
   const createdRuns: Parameters<RoutineSessions['createRun']>[0][] = []
   const cancelledSessions: string[] = []
   const addNotice = vi.fn()
@@ -268,6 +273,7 @@ function setup(overrides?: {
     ...(overrides?.timeZone ? { timeZone: overrides.timeZone } : {}),
     ...(overrides?.timings ? { timings: overrides.timings } : {}),
     ...(overrides?.limitView ? { limitView: overrides.limitView } : {}),
+    ...(overrides?.pausePercent ? { pausePercent: overrides.pausePercent } : {}),
     log: () => {},
     events: {
       changed: (view) => {
@@ -290,8 +296,9 @@ function setup(overrides?: {
     },
     clock: {
       now: () => now,
-      setTimeout: (callback) => {
+      setTimeout: (callback, ms) => {
         timer = callback
+        timerDelay = ms
         return 1
       },
       clearTimeout: () => {
@@ -354,6 +361,7 @@ function setup(overrides?: {
     holdCreate,
     advance,
     setNow,
+    timerDelay: () => timerDelay,
     running,
   }
 }
@@ -1506,6 +1514,118 @@ describe('RoutinesManager', () => {
     }
   })
 
+  describe('the share of a plan limit that pauses routines (#1086)', () => {
+    const dueAt = nextRuns(ROUTINE.trigger.schedule, NOW, { count: 1 })[0]!.at
+    const nextDueAt = nextRuns(ROUTINE.trigger.schedule, dueAt, { count: 1 })[0]!.at
+    const weekly = (usedPercent: number, state: PlanLimit['state'] = 'ok'): PlanLimit => ({
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent,
+      resetsAt: nextDueAt + 3_600_000,
+      state,
+      observedAt: NOW,
+    })
+
+    it.each([
+      ['starts at 89% by default', undefined, weekly(89), true],
+      ['waits at 90% by default', undefined, weekly(90), false],
+      ['starts at 95% when set to 100%', 100, weekly(95, 'warning'), true],
+      ['waits at a reached limit when set to 100%', 100, weekly(95, 'reached'), false],
+      ['starts at 69% when set to 70%', 70, weekly(69), true],
+      ['waits at 75% when set to 70%', 70, weekly(75), false],
+    ] as const)('%s', async (_name, percent, limit, starts) => {
+      const h = setup({
+        limits: () => [limit],
+        ...(percent === undefined ? {} : { pausePercent: () => percent }),
+      })
+      await h.manager.load()
+      h.manager.start()
+      h.advance(dueAt)
+      await settle()
+
+      const runs = [...h.store.runs.values()]
+      expect(runs).toHaveLength(1)
+      expect(h.createdRuns).toHaveLength(starts ? 1 : 0)
+      expect(h.shown.get(ID)).toMatchObject({ state: starts ? 'on' : 'paused' })
+      if (!starts) expect(runs[0]).toMatchObject({ status: 'skipped', reason: 'plan_limit' })
+    })
+
+    it('lifts and starts a pause at once when the share changes', async () => {
+      let percent = 90
+      const h = setup({ limits: () => [weekly(95)], pausePercent: () => percent })
+      await h.manager.load()
+      h.manager.start()
+      h.manager.limitsChanged('claude-code')
+      await settle()
+      expect(h.shown.get(ID)).toMatchObject({ state: 'paused', nextRunAt: null, pausePercent: 90 })
+
+      percent = 100
+      h.manager.pausePercentChanged()
+      await settle()
+      expect(h.shown.get(ID)).toMatchObject({ state: 'on', nextRunAt: dueAt, pausePercent: 100 })
+
+      percent = 70
+      h.manager.pausePercentChanged()
+      await settle()
+      expect(h.shown.get(ID)).toMatchObject({ state: 'paused', nextRunAt: null, pausePercent: 70 })
+
+      percent = 100
+      h.manager.pausePercentChanged()
+      h.advance(dueAt)
+      await settle()
+      expect(h.createdRuns).toHaveLength(1)
+    })
+
+    it('records the share a run was skipped at, the latest for skips counted in one', async () => {
+      let percent = 90
+      const h = setup({ limits: () => [weekly(95)], pausePercent: () => percent })
+      await h.manager.load()
+      h.manager.start()
+      // The first is held once its limits, too old to trust, are read again; the next at once.
+      h.advance(dueAt)
+      await settle()
+      const skips = () => [...h.store.runs.values()]
+      expect(skips()).toMatchObject([{ count: 1, reason: 'plan_limit', pausePercent: 90 }])
+
+      percent = 80
+      h.manager.pausePercentChanged()
+      h.advance(nextDueAt)
+      await settle()
+      expect(skips()).toMatchObject([{ count: 2, reason: 'plan_limit', pausePercent: 80 }])
+      expect(h.shown.get(ID)?.recent).toMatchObject([{ count: 2, pausePercent: 80 }])
+    })
+
+    it('names a changed share in the notification, unless the limit is reached', async () => {
+      const noticeAt = async (
+        percent: number | undefined,
+        limit: PlanLimit,
+      ): Promise<{ body: string; key: string | undefined }> => {
+        let limits: PlanLimit[] = []
+        const h = setup({
+          limits: () => limits,
+          ...(percent === undefined ? {} : { pausePercent: () => percent }),
+        })
+        await h.manager.load()
+        limits = [{ ...limit, resetsAt: null }]
+        h.manager.limitsChanged('claude-code')
+        expect(h.paused).toHaveLength(1)
+        return { body: h.paused[0]!.body, key: h.paused[0]!.bodyTemplate?.key }
+      }
+      setLocale('en')
+      const unchanged = { body: 'Weekly limit 92% used', key: 'routines.pausedUsedNoReset' }
+      expect(await noticeAt(undefined, weekly(92))).toEqual(unchanged)
+      expect(await noticeAt(90, weekly(92))).toEqual(unchanged)
+      expect(await noticeAt(70, weekly(75))).toEqual({
+        body: 'Weekly limit 75% used · routines pause at 70%',
+        key: 'joined.dot',
+      })
+      expect(await noticeAt(70, weekly(100, 'reached'))).toEqual({
+        body: 'Weekly limit reached',
+        key: 'routines.pausedReachedNoReset',
+      })
+    })
+  })
+
   it('settles timed_out and cancelled runs immediately when sessions.cancel returns on an idle session (#5510)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
@@ -1646,6 +1766,93 @@ describe('RoutinesManager', () => {
       agentId: 'opencode',
       options: { model: encodedGateway, effort: 'high' },
     })
+  })
+
+  it('orders the changes of a routine even when the clock stands still or goes back (#8763)', async () => {
+    const h = setup()
+    await h.manager.load()
+    const first = await h.manager.update(ID, { name: 'First' })
+    const second = await h.manager.update(ID, { name: 'Second' })
+    h.setNow(NOW - 60_000)
+    const third = await h.manager.update(ID, { name: 'Third' })
+    expect(first.updatedAt).toBeGreaterThan(ROUTINE.updatedAt)
+    expect(second.updatedAt).toBeGreaterThan(first.updatedAt)
+    expect(third.updatedAt).toBeGreaterThan(second.updatedAt)
+  })
+
+  it('runs a due one-off at once when a refresh replaces its timer (#8760)', async () => {
+    const dueAt = NOW + 60_000
+    const onceRoutine: Routine = {
+      ...ROUTINE,
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'once', at: '2026-11-25T12:01', timeZone: 'UTC' },
+      },
+    }
+    const h = setup({
+      initialRoutines: [onceRoutine, { ...ROUTINE, id: 'r-876000000001' }],
+    })
+    await h.manager.load()
+    h.manager.start()
+    expect(h.timerDelay()).toBe(60_000)
+
+    // Each update refreshes the scheduler before the due timer had its turn.
+    for (const late of [1, 30_001]) {
+      h.setNow(dueAt + late)
+      await h.manager.update('r-876000000001', { name: `Renamed ${late}` })
+      expect(h.timerDelay()).toBe(0)
+    }
+
+    h.advance(dueAt + 30_002)
+    await settle()
+    expect(h.createdRuns).toHaveLength(1)
+    expect(h.timerDelay()).toBe(60_000)
+  })
+
+  it('skips a one-off due during a pause whichever of the limits and the wake comes first (#8762)', async () => {
+    const minute = 60_000
+    const near: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 95,
+      resetsAt: NOW + 2 * minute,
+      state: 'ok',
+      observedAt: NOW,
+    }
+    const wake = async (at: string, limitsFirst: boolean) => {
+      let limits: PlanLimit[] = [near]
+      const h = setup({
+        initialRoutines: [
+          {
+            ...ROUTINE,
+            trigger: { kind: 'schedule', schedule: { kind: 'once', at, timeZone: 'UTC' } },
+          },
+        ],
+        limits: () => limits,
+      })
+      await h.manager.load()
+      h.manager.start()
+      h.manager.limitsChanged('claude-code')
+      expect(h.paused).toHaveLength(1)
+      h.manager.power('suspend')
+      h.setNow(NOW + 3 * minute)
+      limits = []
+      if (limitsFirst) h.manager.limitsChanged('claude-code')
+      h.manager.power('resume')
+      await settle()
+      return h
+    }
+
+    for (const limitsFirst of [false, true]) {
+      const held = await wake('2026-11-25T12:01', limitsFirst)
+      expect(held.createdRuns).toHaveLength(0)
+      expect([...held.store.runs.values()]).toMatchObject([
+        { status: 'skipped', reason: 'plan_limit' },
+      ])
+      // The time at the reset itself still runs.
+      const atReset = await wake('2026-11-25T12:02', limitsFirst)
+      expect(atReset.createdRuns).toHaveLength(1)
+    }
   })
 
   it('keeps a newly rescheduled future one-off enabled when an older scheduled run finishes (#5977)', async () => {
@@ -2738,6 +2945,80 @@ describe('RoutinesManager', () => {
     expect(h.manager.reportPolicyOf(syncedId)).toBe('always')
     const listed = (await h.manager.list()).routines.find((r) => r.id === syncedId)
     expect(listed?.reportPolicy).toBeUndefined()
+  })
+
+  describe('where a synced routine came from (#1085)', () => {
+    const COPY = 'r-ba9876543210'
+    const SOURCE = { deviceId: 'install-a', name: 'Studio' }
+    const template = {
+      kind: 'routine' as const,
+      id: COPY,
+      name: 'Daily',
+      prompt: 'Look around',
+      agentId: 'claude-code' as const,
+      projectName: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      timeLimitMinutes: 60 as const,
+      keptRunSessions: 100 as const,
+      enabled: true,
+    }
+
+    it('stays with the copy through later syncs, changes made here and a restart', async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'routine-source-'))
+      try {
+        const file = routinesFile(dir, () => {})
+        const { manager, shown } = setup({ file })
+        await manager.syncUpsertTemplate({ ...template, syncedFrom: SOURCE })
+        expect(shown.get(COPY)).toMatchObject({ enabled: false, syncedFrom: SOURCE })
+        const other = { deviceId: 'install-c', name: 'Laptop' }
+        await manager.syncUpsertTemplate({ ...template, prompt: 'Changed', syncedFrom: other })
+        await manager.syncUpsertTemplate({ ...template, prompt: 'Changed again' })
+        await manager.update(COPY, { enabled: true, name: 'Mine now' })
+        expect(shown.get(COPY)?.syncedFrom).toEqual(SOURCE)
+        await file.flush()
+
+        const restarted = setup({ file: routinesFile(dir, () => {}) })
+        expect((await restarted.manager.list()).routines).toMatchObject([
+          { id: COPY, name: 'Mine now', enabled: true, syncedFrom: SOURCE },
+        ])
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('is not added to a routine that is here already, nor touches its Full access', async () => {
+      const scope = { level: 'commands' as const, web: false }
+      const own = { ...ROUTINE, projectPath: null, botId: 'bot-a', botFullAccess: true, scope }
+      const { manager, saved } = setup({ initialRoutines: [own] })
+      const created = await manager.create({ ...template, projectPath: null })
+      const incoming = { ...template, prompt: own.prompt, scope, syncedFrom: SOURCE }
+      await manager.syncUpsertTemplate({ ...incoming, id: ID, name: 'Renamed there' })
+      await manager.syncUpsertTemplate({ ...incoming, id: created.id, name: 'Renamed there' })
+      expect(saved.at(-1)!.routines).toMatchObject([
+        { id: ID, name: 'Renamed there', enabled: true, botFullAccess: true },
+        { id: created.id, name: 'Renamed there', enabled: true },
+      ])
+      for (const routine of saved.at(-1)!.routines) expect(routine).not.toHaveProperty('syncedFrom')
+    })
+
+    it('takes only what reads as a source', async () => {
+      const { manager } = setup({ initialRoutines: [] })
+      const sources = [{ deviceId: 7, name: 'x'.repeat(10_000) }, 'Studio', undefined]
+      for (const [index, syncedFrom] of sources.entries()) {
+        await manager.syncUpsertTemplate({
+          ...template,
+          id: `r-00000000000${index}`,
+          syncedFrom,
+        } as Parameters<RoutinesManager['syncUpsertTemplate']>[0])
+      }
+      expect((await manager.list()).routines.map((routine) => routine.syncedFrom)).toEqual([
+        { deviceId: null, name: null },
+        undefined,
+        undefined,
+      ])
+    })
   })
 
   it('disableForBot disables all bound routines, stops timers, flushes to disk, and keeps other routines active (#7773)', async () => {

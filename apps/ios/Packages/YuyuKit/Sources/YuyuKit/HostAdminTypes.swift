@@ -16,6 +16,9 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var lightModel: LightModel?
     /// The agent new sessions start with by default; nil asks each time.
     public var defaultAgent: String?
+    /// The use of a plan limit, in percent, that pauses an agent's routines, changed on the
+    /// computer; nil from older hosts, where it is 90.
+    public var routinePausePercent: Double?
   }
 
   /// `small`: a small model of the task's agent, else the session's; `session`: the session's
