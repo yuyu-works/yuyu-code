@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Synchronization
+import Testing
 
 @testable import YuyuKit
 
@@ -31,7 +32,8 @@ final class TeamWorld: Sendable {
     var commits: [TeamWire.Commit] = []
     var states: [TeamChainState] = []
     var keys: [UInt64: Data] = [:]
-    var envelopes: [Data: [UInt64: Data]] = [:]
+    /// By device and epoch, of which there can be several.
+    var envelopes: [Data: [UInt64: [Data]]] = [:]
     var objects: [TeamObjectKey: [UInt64: JSONValue]] = [:]
   }
 
@@ -41,28 +43,48 @@ final class TeamWorld: Sendable {
     let mode: UInt64
     var name: String
     var receiptKey = Curve25519.Signing.PrivateKey()
+    var olderReceiptKeys: [Data] = []
     /// Nil stands for the team itself.
     var chains: [String?: Chain] = [:]
     var projects: [String] = []
     var people: [String: Person] = [:]
+    /// The team's recovery identities by kind: 3 for the team's own and 5 for the company's.
+    var recovery: [UInt64: TeamGeneratedDevice] = [:]
     /// The people in the server's list, with their standing there.
     var standing: [String: String] = [:]
     var requests: [JSONValue] = []
     var tasks: [JSONValue] = []
+    /// How many of the last commits of the team it does not give, although it names the last one.
+    var withheld = 0
     var isRestoring = false
     var alarms: [JSONValue] = []
     var asked: [String] = []
-    var isAway = false
+    /// What answers in front of the server, whatever is asked.
+    var front: Answer?
     var access: TeamServer.Access?
     /// What it answers instead, by how the path ends.
     var instead: [String: Answer] = [:]
+    /// The same, for the next time only.
+    var once: [String: Answer] = [:]
+    /// What happens right after an answer, by how its path ends.
+    var next: [String: @Sendable (inout State) -> Void] = [:]
+    /// How often it was asked who it is, and whether it does not say.
+    var identified = 0
+    var isNameless = false
+    var elapsed: TimeInterval = 0
     fileprivate var count = 0
+
+    var isAway: Bool {
+      get { if case .nothing? = front { true } else { false } }
+      set { front = newValue ? .nothing : nil }
+    }
   }
 
   static let url = URL(string: "https://yuyu.shanque.example")!
   static let start = 1_797_897_600
 
   private let state: Mutex<State>
+  private let origin = ContinuousClock.now
 
   /// The nth id, always the same.
   static func id(_ n: Int) -> String { "5a3c0000-0000-4000-8000-" + String(format: "%012x", n) }
@@ -70,6 +92,7 @@ final class TeamWorld: Sendable {
   /// - Parameter recovery: 1 when only members can recover the team, 2 when the company can as well.
   init(_ name: String = "支付组", number: Int = 2, mode: UInt64 = 2, recovery: UInt64 = 1) {
     let owner = Person(id: Self.id(number * 100), name: "林晓", devices: [TeamSuite.generateDevice()])
+    let kinds: [UInt64] = recovery == 2 ? [3, 5] : [3]
     var made = State(
       instance: TeamIDs.bytes(Self.id(1))!, team: TeamIDs.bytes(Self.id(number))!, mode: mode, name: name)
     made.people[owner.id] = owner
@@ -78,10 +101,11 @@ final class TeamWorld: Sendable {
     var ops: [TeamOperation] = [
       .genesis(mode: mode, recovery: recovery, owner: owner.account),
       .addDevice(account: owner.account, keys: owner.device.keys, kind: 1, method: 0, request: nil),
-      .addDevice(account: nil, keys: TeamSuite.generateDevice().keys, kind: 3, method: 0, request: nil),
     ]
-    if recovery == 2 {
-      ops.append(.addDevice(account: nil, keys: TeamSuite.generateDevice().keys, kind: 5, method: 0, request: nil))
+    for kind in kinds {
+      let device = TeamSuite.generateDevice()
+      made.recovery[kind] = device
+      ops.append(.addDevice(account: nil, keys: device.keys, kind: kind, method: 0, request: nil))
     }
     made.commit(ops, by: owner.device)
     state = Mutex(made)
@@ -113,6 +137,21 @@ final class TeamWorld: Sendable {
           .addDevice(account: person.account, keys: person.device.keys, kind: kind, method: method, request: request),
         ], by: signer)
       return person
+    }
+  }
+
+  /// Lets in the first device of somebody who asked for it.
+  func letIn(_ device: TeamGeneratedDevice, of person: Person, request: String, by: Person? = nil) {
+    let signer = (by ?? owner).device
+    change { state in
+      state.commit(
+        [
+          .memberJoin(account: person.account),
+          .addDevice(
+            account: person.account, keys: device.keys, kind: 2, method: 4, request: TeamIDs.bytes(request)!),
+        ], by: signer)
+      state.standing[person.id] = "active"
+      state.requests.removeAll { $0["requestId"]?.stringValue == request }
     }
   }
 
@@ -158,9 +197,36 @@ final class TeamWorld: Sendable {
     }
   }
 
-  func commit(_ ops: [TeamOperation], by device: TeamGeneratedDevice? = nil, in project: String? = nil) {
+  /// - Parameter team: the commit of the team that one in a project goes by, the last one when nil.
+  func commit(
+    _ ops: [TeamOperation], by device: TeamGeneratedDevice? = nil, in project: String? = nil, asOf team: Int? = nil
+  ) {
     let signer = device ?? owner.device
-    change { $0.commit(ops, by: signer, in: project) }
+    change { $0.commit(ops, by: signer, in: project, asOf: team) }
+  }
+
+  /// The company gives the team to somebody else.
+  func recover(for person: Person) {
+    change { state in
+      let head = state.chains[nil]!.states.last!.head!
+      let old = TeamSuite.deviceID(state.recovery[3]!.keys)
+      let new = TeamSuite.generateDevice()
+      let accepted = try! TeamCBOR.encode(
+        TeamCBOR.fields([
+          .bytes(state.instance), .bytes(state.team), .bytes(person.account), .bytes(old), .bytes(new.keys.sign),
+          .bytes(new.keys.kem), .bytes(TeamSuite.deviceID(person.device.keys)), head.cborValue,
+        ]))
+      let signature = try! TeamSuite.signRaw(
+        message: TeamSuite.domainMessage("transfer-accept", accepted), seed: person.device.signSeed)
+      state.commit(
+        [
+          .transferOwner(
+            newOwner: person.account, acceptDevice: TeamSuite.deviceID(person.device.keys), acceptSignature: signature),
+          .revokeDevice(device: old, reason: 4),
+          .addDevice(account: nil, keys: new.keys, kind: 3, method: 5, request: nil),
+        ], by: state.recovery[5]!)
+      state.recovery[3] = new
+    }
   }
 
   // MARK: - Projects and what is in them
@@ -177,6 +243,8 @@ final class TeamWorld: Sendable {
       for person in people {
         state.commit([.projectGrant(account: person.account, role: 2)], by: lead.device, in: id)
       }
+      // Each of them got a new key and none of those before it.
+      if !people.isEmpty { state.sealAgain(.project, id: id, version: 1, in: id, by: lead.device) }
       return id
     }
   }
@@ -184,14 +252,20 @@ final class TeamWorld: Sendable {
   @discardableResult
   func publish(
     _ kind: TeamObjectKind, id: String? = nil, _ payload: TeamCBORValue, in project: String? = nil,
-    by device: TeamGeneratedDevice? = nil
+    by device: TeamGeneratedDevice? = nil, asOf team: Int? = nil
   ) -> String {
     let signer = device ?? owner.device
     return change { state in
       let id = id ?? (kind == .repository || kind == .resource ? state.nextID() : project ?? TeamIDs.text(state.team))
-      state.publish(kind, id: id, payload, in: project, by: signer)
+      state.publish(kind, id: id, payload, in: project, by: signer, asOf: team)
       return id
     }
+  }
+
+  /// Seals the key of a text again, for the newest key of the team or the project it is in.
+  func sealAgain(_ kind: TeamObjectKind, id: String, version: UInt64, in project: String? = nil) {
+    let signer = owner.device
+    change { $0.sealAgain(kind, id: id, version: version, in: project, by: signer) }
   }
 
   @discardableResult
@@ -245,23 +319,66 @@ final class TeamWorld: Sendable {
 
   /// The team API as one of the people sees it.
   func server(as person: Person) -> TeamServer {
-    TeamServer(base: Self.url, fetch: { [self] request in try await answer(request) }) { [self] refused in
+    TeamServer(base: Self.url, fetch: { [self] request in try await fetch(request) }) { [self] refused in
       now.access ?? (refused == nil ? .token(person.id) : .token("\(person.id) again"))
     }
   }
 
   var receiptKeys: [Data] { [now.receiptKey.publicKey.rawRepresentation] }
 
-  private func answer(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+  /// Who it says it is. Nil when it does not say.
+  func identify() -> InstanceDiscovery? {
+    change { state in
+      state.identified += 1
+      if state.front != nil || state.isNameless { return nil }
+      let older = state.olderReceiptKeys.map { "\"\($0.base64EncodedString())\"" }.joined(separator: ",")
+      let document = """
+        {"schemaVersion":1,"instanceId":"\(TeamIDs.text(state.instance))",
+        "mode":"\(state.mode == 1 ? "hosted" : "self-hosted")","name":"山雀内网","egress":"internal",
+        "recovery":"members-only","minimumClientVersion":"0.1.0","modules":["account","teams"],
+        "identityProviders":[{"type":"oidc","issuer":"https://sso.shanque.example","start":"/api/auth/oidc/start"}],
+        "endpoints":{"account":"\(Self.url)","token":"/api/oauth/token","revoke":"/api/oauth/revoke","me":"/api/v1/me"},
+        "receiptPk":"\(state.receiptKey.publicKey.rawRepresentation.base64EncodedString())",
+        "receiptVerifyKeys":[\(older)]}
+        """
+      return try! InstanceDiscovery.parse(data: Data(document.utf8), expectedOrigin: "\(Self.url)")
+    }
+  }
+
+  // MARK: - Time
+
+  /// Clocks that stand still until a test lets time pass.
+  var time: SessionTime {
+    SessionTime(
+      now: { [self] in origin + .seconds(now.elapsed) },
+      date: { [self] in Date(timeIntervalSince1970: TimeInterval(Self.start) + now.elapsed) })
+  }
+
+  func pass(_ seconds: TimeInterval) { change { $0.elapsed += seconds } }
+
+  // MARK: - Answering
+
+  func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     let path = String(request.url!.path().dropFirst("/api/v1/teams".count))
     let method = request.httpMethod!
     let person = request.value(forHTTPHeaderField: "Authorization")!.split(separator: " ")[1]
     let body = try request.httpBody.map { try JSONDecoder().decode(JSONValue.self, from: $0) }
     let answer = change { state -> Answer in
       state.asked.append("\(method) \(path)")
-      if state.isAway { return .nothing }
-      if let other = state.instead.first(where: { path.hasSuffix($0.key) }) { return other.value }
-      return state.answer(method, path, body: body, as: String(person))
+      if let front = state.front { return front }
+      // The list of teams has no path of its own to go by.
+      let name = path.isEmpty ? "teams" : path
+      if let other = state.once.first(where: { name.hasSuffix($0.key) }) {
+        state.once[other.key] = nil
+        return other.value
+      }
+      if let other = state.instead.first(where: { name.hasSuffix($0.key) }) { return other.value }
+      let answer = state.answer(method, path, body: body, as: String(person))
+      if let next = state.next.first(where: { name.hasSuffix($0.key) }) {
+        state.next[next.key] = nil
+        next.value(&state)
+      }
+      return answer
     }
     let status: Int
     let data: Data
@@ -292,12 +409,13 @@ extension TeamWorld.State {
 
   /// Signs and records a commit. New keys come with it when what it does calls for them, sealed to all who get them.
   mutating func commit(
-    _ given: [TeamOperation], by device: TeamGeneratedDevice, in project: String? = nil, anchors: [TeamAnchor] = []
+    _ given: [TeamOperation], by device: TeamGeneratedDevice, in project: String? = nil, anchors: [TeamAnchor] = [],
+    asOf teamSeq: Int? = nil
   ) {
     let scope = scope(project)
     var chain = chains[project] ?? TeamWorld.Chain()
     let before = chain.states.last ?? (try! TeamChain.initial(scope: scope, mode: mode))
-    let team = project == nil ? nil : chains[nil]!.states.last!
+    let team = project == nil ? nil : chains[nil]!.states[teamSeq ?? chains[nil]!.states.count - 1]
     var ops = given
     var after = before
     let since = team?.head?.seq ?? UInt64(chain.commits.count)
@@ -319,6 +437,11 @@ extension TeamWorld.State {
           keys: keys, kind: kind, account: account, added: 0, revoked: false)
       case .revokeDevice(let id, _):
         after.devices[id]!.revoked = true
+        rotates = true
+      case .transferOwner(let account, _, _):
+        after.members[after.owner!]!.role = 2
+        after.members[account]!.role = 1
+        after.owner = account
         rotates = true
       default: break
       }
@@ -369,12 +492,13 @@ extension TeamWorld.State {
         scope: scope(project), epoch: epoch, recipient: id,
         check: try! TeamSuite.keyCheck(scope: scope(project), epoch: epoch, key: key))
       let sealed = try! TeamEnvelope.seal(context, recipientPublicKey: keys.kem, key: key)
-      chains[project]!.envelopes[id, default: [:]][epoch] = sealed
+      chains[project]!.envelopes[id, default: [:]][epoch] = [sealed]
     }
   }
 
   mutating func publish(
-    _ kind: TeamObjectKind, id: String, _ payload: TeamCBORValue, in project: String?, by device: TeamGeneratedDevice
+    _ kind: TeamObjectKind, id: String, _ payload: TeamCBORValue, in project: String?, by device: TeamGeneratedDevice,
+    asOf teamSeq: Int? = nil
   ) {
     let chain = chains[project]!
     let key = TeamObjectKey(type: kind.rawValue, id: TeamIDs.bytes(id)!)
@@ -383,8 +507,9 @@ extension TeamWorld.State {
     let sealed = try! TeamObject.sealObject(
       context: TeamObjectContext(
         scope: scope(project), type: kind.rawValue, id: key.id, version: version, epoch: state.epoch),
-      state: state, team: project == nil ? nil : chains[nil]!.states.last!, signer: TeamSuite.deviceID(device.keys),
-      seed: device.signSeed, scopeKey: chain.keys[state.epoch]!, plain: try! TeamCBOR.encode(payload, allowText: true))
+      state: state, team: project == nil ? nil : chains[nil]!.states[teamSeq ?? chains[nil]!.states.count - 1],
+      signer: TeamSuite.deviceID(device.keys), seed: device.signSeed, scopeKey: chain.keys[state.epoch]!,
+      plain: try! TeamCBOR.encode(payload, allowText: true))
     chains[project]!.objects[key, default: [:]][version] = [
       "version": .int(Int(version)), "header": .string(sealed.body.base64EncodedString()),
       "ciphertext": .string(sealed.ciphertext.base64EncodedString()),
@@ -397,7 +522,33 @@ extension TeamWorld.State {
         project == nil
           ? .publishTeamControl(type: key.type, id: key.id, version: version, digest: digest)
           : .publishProjectControl(type: key.type, id: key.id, version: version, digest: digest)
-      ], by: device, in: project)
+      ], by: device, in: project, asOf: teamSeq)
+  }
+
+  mutating func sealAgain(
+    _ kind: TeamObjectKind, id: String, version: UInt64, in project: String?, by device: TeamGeneratedDevice
+  ) {
+    let chain = chains[project]!
+    let key = TeamObjectKey(type: kind.rawValue, id: TeamIDs.bytes(id)!)
+    var object = chain.objects[key]![version]!.objectValue!
+    let header = TeamWire.bytes(object["header"]!.stringValue!)!
+    let fields = try! TeamCBOR.map(TeamCBOR.decode(header), required: [], optional: Array(0...13))
+    let original = TeamObjectContext(
+      scope: scope(project), type: key.type, id: key.id, version: version,
+      epoch: try! TeamCBOR.uint(fields[7], min: 1))
+    let dek = try! TeamObject.unwrapDEK(
+      key: chain.keys[original.epoch]!, nonce: TeamCBOR.bytes(fields[12], size: 12),
+      wrapped: TeamCBOR.bytes(fields[13], size: 48), aad: TeamObject.wrapAAD(original))
+    let copy = try! TeamObject.rewrap(
+      original: original, state: chain.states.last!, team: project == nil ? nil : chains[nil]!.states.last!,
+      signer: TeamSuite.deviceID(device.keys), seed: device.signSeed,
+      scopeKey: chain.keys[chain.states.last!.epoch]!, dek: dek)
+    object["wraps"] = [
+      [
+        "record": .string(copy.body.base64EncodedString()), "signature": .string(copy.signature.base64EncodedString()),
+      ]
+    ]
+    chains[project]!.objects[key]![version] = .object(object)
   }
 
   // MARK: - Answers
@@ -479,7 +630,8 @@ extension TeamWorld.State {
 
   private func chainPage(_ project: String?, from seq: Int) -> TeamWorld.Answer {
     let commits = chains[project]!.commits
-    let page = commits.dropFirst(seq).prefix(2)
+    let given = commits.dropLast(project == nil ? withheld : 0)
+    let page = given.dropFirst(seq).prefix(2)
     let rows = page.map { commit -> JSONValue in
       [
         "seq": .int(commit.seq), "hash": .string(commit.hash), "body": .string(commit.body),
@@ -490,7 +642,7 @@ extension TeamWorld.State {
     return .json(
       200,
       [
-        "commits": .array(rows), "hasMore": .bool(seq + page.count < commits.count),
+        "commits": .array(rows), "hasMore": .bool(seq + page.count < given.count),
         "head": ["seq": .int(last.seq), "hash": .string(last.hash)],
       ])
   }
@@ -503,7 +655,9 @@ extension TeamWorld.State {
       200,
       [
         "envelopes": .array(
-          page.map { ["epoch": .int(Int($0.key)), "envelope": .string($0.value.base64EncodedString())] }),
+          page.flatMap { epoch, sealed in
+            sealed.map { ["epoch": .int(Int(epoch)), "envelope": .string($0.base64EncodedString())] }
+          }),
         "nextEpoch": next.map { .int(Int($0)) } ?? .null,
       ])
   }
@@ -565,4 +719,51 @@ final class SecretBox: TeamSecretStore {
 final class TestFolder: Sendable {
   let url = URL.temporaryDirectory.appending(path: "teams-\(UUID().uuidString)", directoryHint: .isDirectory)
   deinit { try? FileManager.default.removeItem(at: url) }
+}
+
+/// A phone with the app on it, where somebody is signed in to a made-up server.
+final class TestPhone: Sendable {
+  let world: TeamWorld
+  let person: TeamWorld.Person
+  let device = TeamSuite.generateDevice()
+  let box = SecretBox()
+  let folder = TestFolder()
+
+  var vault: TeamVault { TeamVault(store: box) }
+  var files: TeamFiles { TeamFiles(root: folder.url) }
+  var place: TeamPlace { TeamPlace(server: "s1", account: person.id, team: world.id) }
+
+  /// - Parameters:
+  ///   - isApproved: whether the team let the phone in before.
+  ///   - handsOver: whether it has all keys then, or none yet.
+  init(_ world: TeamWorld, _ person: TeamWorld.Person, isApproved: Bool = true, handsOver: Bool = true) throws {
+    self.world = world
+    self.person = person
+    try files.beginInstall {}
+    guard isApproved else { return }
+    world.add(device, of: person, handsOver: handsOver)
+    try vault.write(TeamVault.Device(device), as: .device, of: place)
+  }
+
+  /// The app as it starts, with what the phone has kept.
+  func start(_ api: TeamServer? = nil) -> TeamSync {
+    let (world, person) = (world, person)
+    let account = TeamAccount(server: "s1", id: person.id, api: api ?? world.server(as: person)) { world.identify() }
+    return TeamSync(account!, vault: vault, files: files, time: world.time)
+  }
+
+  /// The team after one more look at the server.
+  func look(_ sync: TeamSync, open: Bool = true) async throws -> TeamDetail {
+    await sync.refresh(open: open ? world.id : nil)
+    return try #require(await sync.load().first)
+  }
+
+  var keys: TeamVault.Keys? { get throws { try vault.read(.keys, of: place) } }
+
+  /// Spoils a file of the team that is kept here.
+  func damage(_ name: String) throws {
+    let folder = folder.url.appending(path: "\(place.server)/\(place.name)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data("?".utf8).write(to: folder.appending(path: name))
+  }
 }

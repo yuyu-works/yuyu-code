@@ -5,7 +5,7 @@ import Testing
 @testable import YuyuKit
 
 /// Answers requests as a test tells it to, and notes what it was asked.
-private final class Wire: Sendable {
+private final class TestWire: Sendable {
   enum Answer: Sendable {
     case json(Int, String, headers: [String: String] = [:])
     case nothing
@@ -50,25 +50,25 @@ struct TeamServerTests {
   @Test(arguments: [403, 404, 500, 502, 503])
   func anAnswerWithoutTheServersOwnCodeSaysNothing(_ status: Int) async {
     for page in ["", "<html>Sign in</html>", #"{"message":"Not Found"}"#, #"{"error":"Not Found"}"#, "[]"] {
-      let server = Wire(.json(status, page)).server()
+      let server = TestWire(.json(status, page)).server()
       #expect(await failure { () async throws(TeamServerError) in try await server.teams() } == .unreached)
     }
   }
 
   @Test func aPageThatAnswersInItsPlaceIsNoEmptyList() async {
     for page in ["<html>Maintenance</html>", "{}", #"{"ok":true}"#, #"{"teams":"none"}"#] {
-      let server = Wire(.json(200, page)).server()
+      let server = TestWire(.json(200, page)).server()
       #expect(await failure { () async throws(TeamServerError) in try await server.teams() } == .unreached)
     }
   }
 
   @Test func theServerMayWriteAnEmptyListAsNull() async throws {
-    #expect(try await Wire(.json(200, #"{"teams":null}"#)).server().teams().isEmpty)
-    #expect(try await Wire(.json(200, #"{"teams":[]}"#)).server().teams().isEmpty)
+    #expect(try await TestWire(.json(200, #"{"teams":null}"#)).server().teams().isEmpty)
+    #expect(try await TestWire(.json(200, #"{"teams":[]}"#)).server().teams().isEmpty)
   }
 
   @Test func aRefusalInTheServersOwnWordsCounts() async {
-    let server = Wire(.json(404, #"{"error":"not_found","error_description":"not found"}"#)).server()
+    let server = TestWire(.json(404, #"{"error":"not_found","error_description":"not found"}"#)).server()
     let error = await failure { () async throws(TeamServerError) in try await server.members(team) }
     #expect(error == .refused(TeamRefusal(status: 404, code: "not_found")))
     #expect(TeamRefusal(status: 404, code: "not_found").deniesAccess)
@@ -80,25 +80,30 @@ struct TeamServerTests {
   }
 
   @Test func itSaysHowLongToWait() async {
-    let server = Wire(.json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "30"])).server()
+    let server = TestWire(.json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "30"])).server()
     let error = await failure { () async throws(TeamServerError) in try await server.teams() }
     #expect(error == .refused(TeamRefusal(status: 429, code: "rate_limited", retryAfter: 30)))
   }
 
   @Test func accessTheServerDoesNotTakeIsReplacedOnce() async throws {
-    let refusal = Wire.Answer.json(401, #"{"error":"invalid_token"}"#)
-    let wire = Wire(refusal, .json(200, #"{"teams":[]}"#))
+    let refusal = TestWire.Answer.json(401, #"{"error":"invalid_token"}"#)
+    let wire = TestWire(refusal, .json(200, #"{"teams":[]}"#))
     _ = try await wire.server { $0 == nil ? .token("a1") : .token("a2") }.teams()
     #expect(wire.asked.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer a1", "Bearer a2"])
 
-    let still = Wire(refusal)
-    let server = still.server { $0 == nil ? .token("a1") : .token("a2") }
+    // However much new access there is, and all the less with the same once more.
+    let still = TestWire(refusal, refusal, .json(200, #"{"teams":[]}"#))
+    let server = still.server { .token(($0 ?? "a") + "1") }
     #expect(await failure { () async throws(TeamServerError) in try await server.teams() } == .signInNeeded)
     #expect(still.asked.count == 2)
+    let same = TestWire(refusal, .json(200, #"{"teams":[]}"#))
+    let other = same.server { _ in .token("a1") }
+    #expect(await failure { () async throws(TeamServerError) in try await other.teams() } == .signInNeeded)
+    #expect(same.asked.count == 1)
   }
 
   @Test func withoutAccessNothingGoesOut() async {
-    let wire = Wire(.json(200, #"{"teams":[]}"#))
+    let wire = TestWire(.json(200, #"{"teams":[]}"#))
     let signedOut = wire.server { _ in .signedOut }
     #expect(await failure { () async throws(TeamServerError) in try await signedOut.teams() } == .signInNeeded)
     // Renewing did not work just now, which is no end of the sign-in.
@@ -108,19 +113,32 @@ struct TeamServerTests {
   }
 
   @Test func oneSyncGivesUpAfterTwoRequestsWithoutAnAnswer() async throws {
-    let wire = Wire(.nothing)
+    let wire = TestWire(.nothing)
     let sync = wire.server().forOneSync()
     for _ in 0..<5 {
       #expect(await failure { () async throws(TeamServerError) in try await sync.teams() } == .unreached)
     }
     #expect(wire.asked.count == 2)
 
-    let flaky = Wire(.nothing, .json(200, #"{"teams":[]}"#), .nothing, .json(200, #"{"teams":[]}"#))
+    let flaky = TestWire(.nothing, .json(200, #"{"teams":[]}"#), .nothing, .json(200, #"{"teams":[]}"#))
     let other = flaky.server().forOneSync()
     for _ in 0..<2 {
       #expect(await failure { () async throws(TeamServerError) in try await other.teams() } == .unreached)
       _ = try await other.teams()
     }
+  }
+
+  @Test func oneSyncStaysWithinWhatTheServerTakes() async throws {
+    let wire = TestWire(.json(200, #"{"teams":[]}"#))
+    let sync = wire.server().forOneSync()
+    for _ in 0..<100 { _ = try await sync.teams() }
+    #expect(await failure { () async throws(TeamServerError) in try await sync.teams() } == .unreached)
+    #expect(wire.asked.count == 100 && !sync.hasGivenUp)
+
+    let busy = TestWire(.json(429, #"{"error":"rate_limited"}"#), .json(200, #"{"teams":[]}"#))
+    let other = busy.server().forOneSync()
+    for _ in 0..<2 { _ = await failure { () async throws(TeamServerError) in try await other.teams() } }
+    #expect(busy.asked.count == 1 && other.hasGivenUp)
   }
 
   @Test func theServersSamplesRead() throws {
@@ -132,9 +150,9 @@ struct TeamServerTests {
       var samples: [Sample]
     }
     let file = try JSONDecoder().decode(File.self, from: resource("team-mobile"))
+    let samples = Dictionary(uniqueKeysWithValues: file.samples.map { ($0.name, $0.response) })
     func answer<Answer: Decodable>(_ name: String, as _: Answer.Type) throws -> Answer {
-      let sample = try #require(file.samples.first { $0.name == name })
-      return try JSONDecoder().decode(Answer.self, from: JSONEncoder().encode(sample.response))
+      try JSONDecoder().decode(Answer.self, from: JSONEncoder().encode(samples[name]))
     }
     let members = try answer("members", as: TeamWire.Members.self).members
     #expect(members.map(\.displayName) == ["林晓", "唐棠", "ch***@example.com"])

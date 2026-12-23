@@ -4,7 +4,12 @@ import Foundation
 /// What this phone saves of its teams, sealed with keys from its Keychain, so that without them the files say
 /// nothing. They are left out of backups.
 struct TeamFiles: Sendable {
-  enum Trouble: Error { case damaged }
+  enum Trouble: Error {
+    /// It does not open.
+    case damaged
+    /// It opens, and says something in a way this version of the app does not read.
+    case unfamiliar
+  }
 
   let root: URL
 
@@ -60,24 +65,26 @@ struct TeamFiles: Sendable {
     try write(Data(), to: mark)
   }
 
+  /// Nil when there is none. One that says nothing here is as good as none, since the server has the list as well.
   func index(_ server: String) throws -> Index? {
-    try contents(folder(server).appending(path: "index.json")).map { try JSONDecoder().decode(Index.self, from: $0) }
+    try contents(folder(server).appending(path: "index.json")).flatMap {
+      try? JSONDecoder().decode(Index.self, from: $0)
+    }
   }
 
   func write(_ index: Index, server: String) throws {
     try write(JSONEncoder().encode(index), to: folder(server).appending(path: "index.json"))
   }
 
-  /// Nil when nothing was saved under `name`. One that does not open throws `Trouble.damaged`.
+  /// Nil when nothing was saved under `name`. It throws `Trouble` for something that cannot be used.
   func read<Value: Decodable>(_ name: String, of place: TeamPlace, key: SymmetricKey, as _: Value.Type = Value.self)
     throws -> Value?
   {
     guard let sealed = try contents(folder(place).appending(path: name)) else { return nil }
-    do {
-      let plain = try AES.GCM.open(
-        AES.GCM.SealedBox(combined: sealed), using: key, authenticating: Data("\(place.name)/\(name)".utf8))
-      return try JSONDecoder().decode(Value.self, from: plain)
-    } catch { throw Trouble.damaged }
+    guard let box = try? AES.GCM.SealedBox(combined: sealed),
+      let plain = try? AES.GCM.open(box, using: key, authenticating: Data("\(place.name)/\(name)".utf8))
+    else { throw Trouble.damaged }
+    do { return try JSONDecoder().decode(Value.self, from: plain) } catch { throw Trouble.unfamiliar }
   }
 
   func write(_ value: some Encodable, as name: String, of place: TeamPlace, key: SymmetricKey) throws {

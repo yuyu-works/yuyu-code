@@ -10,6 +10,9 @@ public enum TeamServerError: Error, Equatable, Sendable {
   case signInNeeded
   /// The server itself said no.
   case refused(TeamRefusal)
+
+  /// Whether the server itself says that this is not there for the account.
+  var deniesAccess: Bool { if case .refused(let refusal) = self { refusal.deniesAccess } else { false } }
 }
 
 /// How the server words a refusal.
@@ -68,16 +71,28 @@ public struct TeamServer: Sendable {
     self.patience = patience
   }
 
-  /// The same server, given up on after two requests in a row without an answer. A sync makes dozens.
+  /// The same server, given up on after two requests in a row without an answer, or as soon as it asks for some
+  /// peace. It also stops short of the number of requests that the server takes in a minute, so the first sync of a
+  /// big team goes on in the next one.
   func forOneSync() -> TeamServer {
     TeamServer(base: base, fetch: fetch, access: access, patience: Patience())
   }
 
+  /// Whether the server was given up on. One that was only asked enough for now is still there.
+  var hasGivenUp: Bool { patience?.isOver == true }
+
   private final class Patience: Sendable {
-    private let unanswered = Mutex(0)
-    var isOver: Bool { unanswered.withLock { $0 >= 2 } }
-    func answered() { unanswered.withLock { $0 = 0 } }
-    func wentUnanswered() { unanswered.withLock { $0 += 1 } }
+    private let state = Mutex((left: 100, unanswered: 0, isBusy: false))
+    var isOver: Bool { state.withLock { $0.unanswered >= 2 || $0.isBusy } }
+    /// Counts one more request, and says whether it may go out.
+    func allowsOneMore() -> Bool {
+      state.withLock { state in
+        state.left -= 1
+        return state.left >= 0 && state.unanswered < 2 && !state.isBusy
+      }
+    }
+    func answered(_ status: Int) { state.withLock { ($0.unanswered, $0.isBusy) = (0, $0.isBusy || status == 429) } }
+    func wentUnanswered() { state.withLock { $0.unanswered += 1 } }
   }
 
   // MARK: - Requests
@@ -99,7 +114,7 @@ public struct TeamServer: Sendable {
     let bytes = try body.map(Self.encoded)
     var refused: String?
     while true {
-      if patience?.isOver == true { throw .unreached }
+      if patience?.allowsOneMore() == false { throw .unreached }
       let token: String
       switch await access(refused) {
       case .token(let given): token = given
@@ -123,7 +138,7 @@ public struct TeamServer: Sendable {
       let response: HTTPURLResponse
       do {
         (data, response) = try await fetch(request)
-        patience?.answered()
+        patience?.answered(response.statusCode)
       } catch {
         patience?.wentUnanswered()
         throw .unreached

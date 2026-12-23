@@ -126,13 +126,21 @@ enum TeamWire {
     var receipt: String
   }
 
+  struct Head: Decodable, Equatable, Sendable {
+    var seq: Int
+    var hash: String
+  }
+
   struct Chain: Decodable, Sendable {
     var commits: [Commit]
+    /// The last commit the server has.
+    var head: Head?
     var hasMore: Bool
-    enum CodingKeys: CodingKey { case commits, hasMore }
+    enum CodingKeys: CodingKey { case commits, head, hasMore }
     init(from decoder: any Decoder) throws {
       let answer = try decoder.container(keyedBy: CodingKeys.self)
       commits = try answer.list(.commits)
+      head = try answer.decodeIfPresent(Head.self, forKey: .head)
       hasMore = try answer.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
     }
   }

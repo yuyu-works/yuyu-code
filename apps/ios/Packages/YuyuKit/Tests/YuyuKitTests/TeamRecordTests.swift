@@ -70,6 +70,13 @@ struct TeamRecordTests {
       let error = #expect(throws: TeamProtocolError.self) { try record.add(wrong, receiptKeys: world.receiptKeys) }
       #expect(error?.code == .chainConflict)
     }
+    // The number that the server gives has to be the one that was signed.
+    for seq in [-1, 0, 2] {
+      var (record, wrong) = (try record(world), commits)
+      wrong[1].seq = seq
+      let error = #expect(throws: TeamProtocolError.self) { try record.add(wrong, receiptKeys: world.receiptKeys) }
+      #expect(error?.code == .chainConflict && record.commits.count == 1)
+    }
     // Another team's record is none of this one's.
     var record = try record(TeamWorld(number: 3))
     #expect(throws: TeamProtocolError.self) { try record.add(commits, receiptKeys: world.receiptKeys) }
@@ -125,7 +132,10 @@ struct TeamRecordTests {
     let world = TeamWorld()
     let he = world.join("何佳")
     let tang = world.join("唐棠")
-    // One more, approved by the first one, is nothing to tell.
+    // One more, approved by the first one, is nothing to tell, and neither is another one in its place.
+    let lost = TeamSuite.generateDevice()
+    world.add(lost, of: tang)
+    world.revoke(lost, by: tang.device)
     world.add(TeamSuite.generateDevice(), of: tang)
     #expect(try read(world).replaced.isEmpty)
     world.revoke(he.device)
@@ -137,6 +147,9 @@ struct TeamRecordTests {
     let addition = try #require(record.addition(of: TeamSuite.deviceID(phone.keys)))
     #expect(addition.method == 4 && addition.commit.account == world.owner.account)
     #expect(record.addition(of: Data(count: 16)) == nil)
+    // From here on it approves the next ones itself.
+    world.add(TeamSuite.generateDevice(), of: he, by: phone)
+    #expect(try read(world).replaced == record.replaced)
   }
 
   @Test func idsReadOnlyAsTheServerWritesThem() {
