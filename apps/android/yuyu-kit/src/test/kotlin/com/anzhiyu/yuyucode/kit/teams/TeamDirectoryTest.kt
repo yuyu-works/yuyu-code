@@ -696,8 +696,9 @@ class TeamDirectoryTest {
         settle()
         phone.app.refresh()
         val read = view
-        val lost = team.records.seq.toInt() - 1
-        team.records.loseFrom(lost)
+        val last = team.records.seq.toInt() - 1
+        team.records.loseFrom(last)
+        team.admit(Gear(Person("He Jia")))
         phone.app.refresh()
         assertStopped(read, "chain_conflict", isAnotherRecord = true)
 
@@ -709,9 +710,79 @@ class TeamDirectoryTest {
         phone.app.refresh()
         assertStopped(read, "chain_conflict", isAnotherRecord = true)
         // Only its records are looked at, for whether this phone is still in it.
-        assertEquals(setOf("/teams", "/teams/${team.id}/chain/from/${lost + 1}"), world.asked.drop(mark).toSet())
+        assertEquals(setOf("/teams", "/teams/${team.id}/chain/from/${last + 1}"), world.asked.drop(mark).toSet())
         assertEquals(1, world.alarms.size)
-        assertEquals(lost.toString(), world.alarms.single().getValue("seq").jsonPrimitive.content)
+        assertEquals(last.toString(), world.alarms.single().getValue("seq").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `another record stops a team or project wherever it ends`() = runTest {
+        // It ends before the one that this phone has, together with it, or after it.
+        val places = listOf(1, 2, 3).flatMap { count ->
+            val team = world.team("Team $count", desk)
+            phone.identify(team)
+            team.admit(phone.gear)
+            repeat(2) { team.admit(Gear(Person("Person $it"))) }
+            val around = world.team("Team with project $count", desk)
+            phone.identify(around)
+            around.admit(phone.gear)
+            val project = around.project("Settlement")
+            project.place(tang)
+            repeat(2) { project.rename("Settlement $it") }
+            listOf(Triple(team, null, count), Triple(around, project, count))
+        }
+        phone.app.refresh()
+        fun stopOf(team: WorldTeam, project: WorldProject?) =
+            if (project == null) phone.view(team).stop else phone.view(team).projects.single().stop
+        for ((team, project) in places) assertNull(stopOf(team, project))
+
+        for ((team, project, count) in places) {
+            val records = project?.records ?: team.records
+            records.loseFrom(records.seq.toInt() - 2)
+            repeat(count) { if (project == null) team.admit(Gear(Person("Zhou $it"))) else project.rename("Checkout $it") }
+        }
+        phone.app.refresh()
+        for ((team, project, count) in places) {
+            assertEquals(TeamStop("chain_conflict", project?.id, world.now, isAnotherRecord = true), stopOf(team, project), "$count")
+        }
+        assertEquals(List(places.size) { "chain_conflict" }, world.alarms.map { it.getValue("reasonCode").jsonPrimitive.content })
+
+        // Checked again from the first record, it is still another one.
+        for ((team, project, count) in places) {
+            phone.app.resync(team.id)
+            val stop = TeamStop("chain_conflict", project?.id, world.now, isAnotherRecord = true, isConfirmed = true)
+            assertEquals(stop, stopOf(team, project), "$count")
+        }
+    }
+
+    @Test
+    fun `a server with fewer of the same records has nothing new`() = runTest {
+        val project = settle()
+        team.admit(Gear(Person("Zhou Yuan")))
+        phone.app.refresh()
+        val read = view
+        val keys = phone.keys(team)!!.projects.keys
+        for ((records, expected) in listOf(project.records to read.copy(areResourcesRead = false), team.records to read)) {
+            // Down to none at all, and then all of them again.
+            val lost = (records.seq.toInt() - 1 downTo 0).map { left ->
+                records.loseFrom(left).also {
+                    phone.app.refresh()
+                    assertEquals(TeamReach.ANSWERED, state.reach, "$left")
+                    assertEquals(expected, view, "$left")
+                }
+            }
+            lost.asReversed().forEach { bringBack -> bringBack() }
+            phone.app.refresh()
+            assertEquals(read, view)
+        }
+        assertEquals(keys, phone.keys(team)!!.projects.keys)
+        assertTrue(world.alarms.isEmpty())
+
+        team.admit(Gear(Person("He Jia")))
+        project.rename("Settlement 2")
+        phone.app.refresh()
+        assertEquals(read.members.size + 1, view.members.size)
+        assertEquals("Settlement 2", viewOf(project).name)
     }
 
     private fun assertStopped(read: TeamView, reason: String, isAnotherRecord: Boolean = false) {
@@ -1132,6 +1203,13 @@ class TeamDirectoryTest {
         assertEquals(1, world.alarms.size)
 
         receipt[0]--
+        // Not all of the records that were there before are there now.
+        val bringBack = team.records.loseFrom(1)
+        phone.app.resync(team.id)
+        assertEquals(TeamStop("invalid_receipt", null, since, isConfirmed = true), view.stop)
+        assertEquals(read, view.copy(stop = null))
+        bringBack()
+
         phone.app.refresh()
         assertNotNull(view.stop)
         phone.app.resync(team.id)
@@ -1156,6 +1234,7 @@ class TeamDirectoryTest {
         // The records of one project are other ones, and the team has one that does not pass either.
         val read = viewOf(project)
         project.records.loseFrom(3)
+        project.rename("Settlement 2")
         phone.app.refresh()
         assertEquals(TeamStop("chain_conflict", project.id, world.now, isAnotherRecord = true), viewOf(project).stop)
         team.admit(Gear(Person("Zhou Yuan")))
@@ -1176,6 +1255,12 @@ class TeamDirectoryTest {
             phone.restart()
             phone.app.load()
         }
+        // What is left of its records is the same as before, which does not tell how they go on.
+        project.records.loseFrom(3)
+        phone.app.resync(team.id)
+        assertNull(view.stop)
+        assertEquals(TeamStop("chain_conflict", project.id, world.now, isAnotherRecord = true, isConfirmed = true), viewOf(project).stop)
+        assertEquals(read, viewOf(project).copy(stop = null))
     }
 
     @Test
@@ -1205,6 +1290,7 @@ class TeamDirectoryTest {
         team.isRestoring = false
         team.projects[other.id] = other
         other.records.loseFrom(2)
+        other.rename("Checkout 2")
         phone.app.refresh()
         assertEquals(TeamStop("chain_conflict", other.id, world.now, isAnotherRecord = true), viewOf(other).stop)
     }

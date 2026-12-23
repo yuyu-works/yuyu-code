@@ -351,11 +351,17 @@ internal class WorldRecords(private val world: TeamWorld, val scope: Scope, priv
         }
     }
 
-    /** Loses the records from number [seq] on, as a server does that was put back from a backup. */
-    fun loseFrom(seq: Int) {
+    /** Loses the records from number [seq] on, as a server does that was put back from a backup. Gives a way to bring them back. */
+    fun loseFrom(seq: Int): () -> Unit {
+        val lostRows = rows.drop(seq)
+        val lostStates = states.drop(seq)
         while (rows.size > seq) {
             rows.removeAt(rows.lastIndex)
             states.removeAt(states.lastIndex)
+        }
+        return {
+            rows.addAll(lostRows)
+            states.addAll(lostStates)
         }
     }
 

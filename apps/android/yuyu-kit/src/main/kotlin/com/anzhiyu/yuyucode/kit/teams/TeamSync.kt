@@ -92,11 +92,14 @@ internal class TeamSync(
     /** What did not pass in single projects. The rest of the team is read all the same. */
     val stopped = ArrayList<TeamStopException>()
 
+    /** Whether [project] was not read to the end, for whatever reason. */
+    fun leftAsItWas(project: String?): Boolean = project in untouched
+
     /** How a run came out, when nothing about the whole team stood in its way. */
     sealed interface Outcome {
         data object Read : Outcome
 
-        /** A server that is being put back from a backup knows less than this phone, so it has no news. */
+        /** The server has fewer of the same records than this phone checked, so it has no news. */
         data object Behind : Outcome
 
         /** By the records this phone was taken out, or its account was. */
@@ -217,8 +220,8 @@ internal class TeamSync(
     // Signed records.
 
     /**
-     * Reads on to the server's last record. False when this phone has checked later ones than that,
-     * which is only right while the server is being put back.
+     * Reads on to the server's last record. False when this phone has checked later ones than that. As they are
+     * the same up to there, the server is only behind and gets the rest again.
      */
     private suspend fun pull(project: String?): Boolean {
         val ledger = session.ledgerOf(project) ?: TeamLedger(
@@ -227,23 +230,19 @@ internal class TeamSync(
             if (project == null) null else session.ledger,
         )
         if (!ledger.scope.instance.contentEquals(server.get().instance)) throw TeamCallException.Unreachable()
-        val known = listOfNotNull(ledger.head, former?.ledgerOf(project)?.head, session.keys.head.takeIf { project == null })
+        val before = former?.ledgerOf(project)
+        val known = listOfNotNull(ledger.head, before?.head, session.keys.head.takeIf { project == null })
         try {
             val isCurrent = pull(ledger, TeamPlace(team, project))
-            val later = known.filter { it.seq >= ledger.size }
-            if ((later.isNotEmpty() && !isRestoring) || !(known - later.toSet()).all(ledger::holds)) {
-                throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
-            }
+            val (later, shared) = known.partition { it.seq >= ledger.size }
+            // Read again from the first, the records can also end before those that were there.
+            val isPartOfThem = before == null || ledger.size > before.size || before.holds(ledger.head!!)
+            if (!isPartOfThem || !shared.all(ledger::holds)) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
             return isCurrent && later.isEmpty()
         } catch (e: TeamCallException.Refused) {
+            // It has not even the first one.
             if (e.code != TeamCallException.NOT_INITIALIZED || known.isEmpty()) throw e
-            if (isRestoring) return false
-            throw TeamStopException(
-                ProtocolReason.CHAIN_CONFLICT.code,
-                project,
-                isAnotherRecord = true,
-                head = known.maxByOrNull { it.seq },
-            )
+            return false
         } catch (e: TeamCryptoException) {
             // Only what was checked before can tell another record from one that contradicts itself.
             val isAnother = known.isNotEmpty() && e.reason == ProtocolReason.CHAIN_CONFLICT
@@ -261,9 +260,7 @@ internal class TeamSync(
             val page = api.chain(place, ledger.size)
             val last = ledger.size - 1
             if (page.head.seq <= last) {
-                // Fewer records than there were before are only right while the server is put back.
-                val isRight = ledger.holds(page.head) && (page.head.seq == last || isRestoring)
-                if (!isRight) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
+                if (!ledger.holds(page.head)) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
                 return page.head.seq == last
             }
             for (row in page.commits) {

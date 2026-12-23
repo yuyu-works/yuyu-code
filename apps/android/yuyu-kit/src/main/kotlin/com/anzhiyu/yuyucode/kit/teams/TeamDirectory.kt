@@ -293,11 +293,11 @@ class TeamDirectory internal constructor(
         when (outcome) {
             is TeamSync.Outcome.Out -> guarded(session) { clear(session, outcome.ending) }
             // There is nothing yet to check it against.
-            TeamSync.Outcome.Behind -> session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = true))
+            TeamSync.Outcome.Behind ->
+                session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = row.isRestoring))
             TeamSync.Outcome.Read -> {
-                // A project that does not pass holds up neither the team nor the others.
-                val held = sync.stopped.mapNotNullTo(HashSet()) { it.project }
-                fresh.saved = fresh.saved.copy(stops = session.saved.stops.filter { it.project in held })
+                // A project that does not pass, or was not there to be checked, holds up neither the team nor the others.
+                fresh.saved = fresh.saved.copy(stops = session.saved.stops.filter { sync.leftAsItWas(it.project) })
                 for (e in sync.stopped) stop(fresh, e)
                 fresh.isOpen = true
                 sessions[session.id] = fresh
