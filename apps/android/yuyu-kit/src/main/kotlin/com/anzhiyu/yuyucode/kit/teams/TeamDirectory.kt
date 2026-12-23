@@ -42,15 +42,15 @@ class TeamDirectory internal constructor(
         val asked = begun.get()
         alone {
             if (begun.get() > asked) return@alone
-            begun.incrementAndGet()
+            val number = begun.incrementAndGet()
             if (!readKept()) return@alone
             current.update { it.copy(isRefreshing = true) }
             try {
-                readTeams()
+                readTeams(number)
                 current.update { it.copy(reach = TeamReach.ANSWERED) }
             } catch (e: TeamCallException) {
                 log("Teams were not read: ${e.message}")
-                current.update { it.copy(reach = if (e is TeamCallException.SignInNeeded) TeamReach.SIGN_IN else TeamReach.UNREACHABLE) }
+                current.update { it.copy(reach = reachAfter(e, it.reach)) }
             } finally {
                 current.update { it.copy(isRefreshing = false) }
                 publish()
@@ -75,7 +75,7 @@ class TeamDirectory internal constructor(
             current.update { it.copy(reach = TeamReach.ANSWERED) }
         } catch (e: TeamCallException) {
             log("A team was not checked again: ${e.message}")
-            current.update { it.copy(reach = if (e is TeamCallException.SignInNeeded) TeamReach.SIGN_IN else TeamReach.UNREACHABLE) }
+            current.update { it.copy(reach = reachAfter(e, it.reach)) }
         } finally {
             publish()
         }
@@ -117,6 +117,15 @@ class TeamDirectory internal constructor(
             log("A text was not read: ${e.message}")
             null
         }
+    }
+
+    /** Whether the service answers, after [e] ended a request to it. */
+    private fun reachAfter(e: TeamCallException, before: TeamReach): TeamReach = when {
+        e is TeamCallException.SignInNeeded -> TeamReach.SIGN_IN
+        !e.isEnough -> TeamReach.UNREACHABLE
+        // It is there, and what it has is known no better than before.
+        before == TeamReach.UNREACHABLE -> TeamReach.UNKNOWN
+        else -> before
     }
 
     private suspend fun alone(block: suspend () -> Unit) = withContext(dispatcher) {
@@ -181,9 +190,11 @@ class TeamDirectory internal constructor(
         false
     }
 
-    private suspend fun readTeams() {
+    /** Reads the list of teams, and then each of them unless that is too much for one reading. */
+    private suspend fun readTeams(number: Long) {
+        val once = api.forOneReading()
         val rows = try {
-            api.teams()
+            once.teams()
         } catch (e: TeamCallException.Refused) {
             // A server without teams. One that had them before does not answer as it should.
             if (e.isNotThere && sessions.isEmpty()) return
@@ -194,17 +205,30 @@ class TeamDirectory internal constructor(
             session.rename(row, position)
         }
         publish()
-        for (row in rows) {
-            try {
-                readTeam(sessions.getValue(row.id), row)
-            } catch (e: TeamCallException.Refused) {
-                // Taken out of it since the list was made. The next one will not have it.
-                if (!e.isNotThere) throw e
+        untilEnough {
+            // Those that had no turn the last time come first.
+            for (row in rows.sortedBy { sessions.getValue(it.id).lastReading }) {
+                val session = sessions.getValue(row.id)
+                session.lastReading = number
+                try {
+                    readTeam(session, row, once)
+                } catch (e: TeamCallException.Refused) {
+                    // Taken out of it since the list was made. The next one will not have it.
+                    if (!e.isNotThere) throw e
+                }
+                publish()
             }
-            publish()
         }
         val listed = rows.mapTo(HashSet()) { it.id }
-        for (session in sessions.values.filter { it.id !in listed }) leave(session, rows)
+        untilEnough { for (session in sessions.values.filter { it.id !in listed }) leave(session, rows) }
+    }
+
+    /** Runs [block] up to where enough was asked for. The rest has its turn the next time. */
+    private inline fun untilEnough(block: () -> Unit) = try {
+        block()
+    } catch (e: TeamCallException) {
+        if (!e.isEnough) throw e
+        log("Not all was read: ${e.message}")
     }
 
     private fun TeamSession.rename(row: TeamRow, position: Int) {
@@ -217,11 +241,11 @@ class TeamDirectory internal constructor(
         }
     }
 
-    private suspend fun readTeam(session: TeamSession, row: TeamRow) {
+    private suspend fun readTeam(session: TeamSession, row: TeamRow, once: TeamApi) {
         if (!finishClearing(session) || session.isStateLost) return
         if (!guarded(session) { session.open(store, account) }) return
         try {
-            guarded(session) { take(session, row) }
+            guarded(session) { take(session, row, once) }
         } finally {
             if (session.isOpen) guardedSave(session)
         }
@@ -234,8 +258,8 @@ class TeamDirectory internal constructor(
         if (trouble != null) session.trouble = trouble
     }
 
-    private suspend fun take(session: TeamSession, row: TeamRow) {
-        val sync = TeamSync(account, session, api, store, server, nowMs, row.isRestoring)
+    private suspend fun take(session: TeamSession, row: TeamRow, once: TeamApi) {
+        val sync = TeamSync(account, session, once, store, server, nowMs, row.isRestoring)
         if (session.saved.stops.any { it.project == null }) {
             // All that counts in a stopped team is whether this phone is still in it.
             sync.look()?.let { clear(session, it) }
@@ -265,7 +289,8 @@ class TeamDirectory internal constructor(
     }
 
     private suspend fun startOver(session: TeamSession, row: TeamRow, position: Int) {
-        val fresh = TeamSession(session.id, session.saved.copy(objects = emptyMap(), resources = emptyMap(), stops = emptyList()))
+        // What was opened stays good, as the records only pass when they go on from the ones it went by.
+        val fresh = TeamSession(session.id, session.saved.copy(stops = emptyList()))
         fresh.rename(row, position)
         fresh.reported.addAll(session.reported)
         if (!guarded(session) { fresh.keys = store.keys(account, session.id) ?: TeamKeys() }) return
@@ -386,7 +411,7 @@ class TeamDirectory internal constructor(
                 api.reportAlarm(session.id, alarm.reason, alarm.project, alarm.head?.toHead())
             } catch (e: TeamCallException) {
                 // A server that will not have it will not have it later either.
-                if (e !is TeamCallException.Refused || e.status == TOO_MANY_REQUESTS) break
+                if (e !is TeamCallException.Refused || e.isTooOften) break
             }
             session.reported.add(alarm)
             session.saved = session.saved.copy(alarms = session.saved.alarms - alarm)
@@ -396,7 +421,6 @@ class TeamDirectory internal constructor(
 
     companion object {
         const val STATE_DAMAGED: String = "state_damaged"
-        private const val TOO_MANY_REQUESTS = 429
 
         /** For how long after a restore a team may still come back. */
         private const val RESTORE_MS = 7 * 24 * 60 * 60_000L

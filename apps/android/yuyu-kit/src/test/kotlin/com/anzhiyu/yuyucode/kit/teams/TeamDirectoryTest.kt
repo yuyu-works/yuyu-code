@@ -183,9 +183,8 @@ class TeamDirectoryTest {
             TeamWorld.foreign(403),
             TeamWorld.foreign(200),
             TeamWorld.foreign(502),
-            // The service itself, in trouble or asked too much.
+            // The service itself, in trouble.
             TeamWorld.refusal(503, "unavailable"),
-            TeamWorld.refusal(429, "rate_limited"),
         )
         for (part in parts) for (answer in answers) {
             val wasAsked = once(part, answer)
@@ -200,6 +199,80 @@ class TeamDirectoryTest {
             assertEquals(read, view, case)
             assertEquals(TeamReach.ANSWERED, state.reach, case)
         }
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `a service that was asked enough for now is not out of reach`() = runTest {
+        val project = settle()
+        val limited = TeamWorld.refusal(429, "rate_limited")
+        // The list of teams was never there, which is not the same as none.
+        once("/teams", limited)
+        phone.app.refresh()
+        assertEquals(TeamsState(isLoaded = true), state)
+
+        phone.app.refresh()
+        val read = view
+        val parts = listOf(
+            "/teams", "/teams/${team.id}/chain/", "/teams/${team.id}/members", "/teams/${team.id}/projects", "/teams/${team.id}/devices",
+            "/devices/requests", "/projects/${project.id}/chain/", "/teams/${team.id}/resources", "/projects/${project.id}/resources",
+        )
+        for (part in parts) {
+            val wasAsked = once(part, limited)
+            val mark = world.asked.size
+            phone.app.refresh()
+            assertTrue(wasAsked(), part)
+            // It is left alone until the next time.
+            assertTrue(part in world.asked.last(), part)
+            assertTrue(world.asked.size > mark, part)
+            assertEquals(TeamReach.ANSWERED, state.reach, part)
+            assertEquals(read, view, part)
+        }
+
+        world.isOffline = true
+        phone.app.refresh()
+        assertEquals(TeamReach.UNREACHABLE, state.reach)
+        world.isOffline = false
+        once("/teams", limited)
+        phone.app.refresh()
+        assertEquals(TeamReach.UNKNOWN, state.reach)
+        assertEquals(read, view)
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `a reading that has asked enough goes on in the next one`() = runTest {
+        settle()
+        repeat(120) { team.records.resource(desk, UUID.randomUUID().toString(), "Prompt $it", "Text $it.", kind = 2) }
+        val other = world.team("Support", desk)
+        phone.identify(other)
+        other.admit(phone.gear)
+
+        // The service takes 120 requests a minute from a sign-in, and other parts of the app ask it as well.
+        phone.app.refresh()
+        assertEquals(100, world.asked.size)
+        assertEquals(TeamReach.ANSWERED, state.reach)
+        assertEquals("Settlement", view.projects.single().name)
+        assertFalse(view.areResourcesRead)
+        assertEquals(TeamStanding.UNKNOWN, phone.view(other).standing)
+
+        // What had no turn comes first.
+        val mark = world.asked.size
+        phone.app.refresh()
+        assertTrue(world.asked[mark + 1].startsWith("/teams/${other.id}/"))
+        assertTrue(world.asked.size - mark < 100)
+        assertEquals(TeamReach.ANSWERED, state.reach)
+        assertEquals(TeamStanding.APPROVED, phone.view(other).standing)
+        assertTrue(view.areResourcesRead)
+        assertEquals(122, view.resources.size)
+
+        // Checking again is about the records, and asks for nothing that was opened already.
+        val again = world.asked.size
+        phone.app.resync(team.id)
+        assertEquals(TeamReach.ANSWERED, state.reach)
+        assertEquals(1, askedSince(again, "/teams/${team.id}/chain/from/0"))
+        assertEquals(0, askedSince(again, "/versions/"))
+        assertEquals(122, view.resources.size)
         assertTrue(world.alarms.isEmpty())
     }
 
@@ -474,17 +547,17 @@ class TeamDirectoryTest {
         // The server does not have the account in the team, and nothing it says tells why.
         team.people.remove(tang.account)
         val answers = listOf(
-            TeamWorld.refusal(429, "rate_limited"),
-            TeamWorld.refusal(403, "forbidden"),
-            TeamWorld.refusal(409, "team_conflict"),
-            TeamWorld.foreign(400),
-            TeamWorld.foreign(409),
-            TeamWorld.answer { put("id", team.id) },
+            TeamWorld.refusal(429, "rate_limited") to TeamReach.ANSWERED,
+            TeamWorld.refusal(403, "forbidden") to TeamReach.UNREACHABLE,
+            TeamWorld.refusal(409, "team_conflict") to TeamReach.UNREACHABLE,
+            TeamWorld.foreign(400) to TeamReach.UNREACHABLE,
+            TeamWorld.foreign(409) to TeamReach.UNREACHABLE,
+            TeamWorld.answer { put("id", team.id) } to TeamReach.UNREACHABLE,
         )
-        for (answer in answers) {
+        for ((answer, reach) in answers) {
             world.toNoName = answer
             phone.app.refresh()
-            assertEquals(TeamReach.UNREACHABLE, state.reach)
+            assertEquals(reach, state.reach)
             assertKept(read)
         }
 

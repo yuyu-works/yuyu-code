@@ -17,6 +17,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Why a request about a team brought nothing to go by. */
 sealed class TeamCallException(message: String, cause: Throwable? = null) : Exception(message, cause) {
@@ -36,7 +37,16 @@ sealed class TeamCallException(message: String, cause: Throwable? = null) : Exce
         /** What the request was about is not there, or not for this account. */
         val isNotThere: Boolean
             get() = (status == 403 || status == 404) && code != DEVICE_NOT_ALLOWED && code != REAUTH_REQUIRED
+
+        /** The same can be asked for again later. */
+        val isTooOften: Boolean get() = status == 429
     }
+
+    /** One reading has asked for as much as it may. */
+    class Spent : TeamCallException("Enough was asked of the team service for now")
+
+    /** Whether the service was only asked enough for now. It is there, and said nothing about a team. */
+    val isEnough: Boolean get() = this is Spent || (this is Refused && isTooOften)
 
     companion object {
         const val DEVICE_NOT_ALLOWED: String = "device_not_allowed"
@@ -102,11 +112,19 @@ internal class DeviceRequestRow(
  * empty list, and a refusal without a reason is somebody else's.
  */
 internal class TeamApi(
-    origin: String,
+    private val origin: String,
     private val fetcher: AccountHttpFetcher,
     private val signIn: TeamSignIn,
+    /** How many requests may still go out. Null for as many as it takes. */
+    private val left: AtomicInteger? = null,
 ) {
     private val base = origin.trimEnd('/') + "/api/v1"
+
+    /**
+     * The same service for one reading of all teams. It stops short of the 120 requests that a sign-in has in a
+     * minute for all parts of the app, and ends with [TeamCallException.Spent] from there on.
+     */
+    fun forOneReading() = TeamApi(origin, fetcher, signIn, AtomicInteger(ONE_READING))
 
     /** The teams this account is an active member of. */
     suspend fun teams(): List<TeamRow> = get("/teams") { answer ->
@@ -132,6 +150,7 @@ internal class TeamApi(
         } catch (e: TeamCallException.Refused) {
             if (e.code == TeamCallException.RESTORING) return true
             if (e.status == 400) return false
+            if (e.isTooOften) throw e
             e.status
         }
         // Any other answer is one to something else.
@@ -278,8 +297,9 @@ internal class TeamApi(
     private fun noToken(): TeamCallException =
         if (signIn.isSignedIn) TeamCallException.Unreachable() else TeamCallException.SignInNeeded()
 
-    private suspend fun send(path: String, method: String, body: JsonObject?, token: String): AccountHttpResponse =
-        try {
+    private suspend fun send(path: String, method: String, body: JsonObject?, token: String): AccountHttpResponse {
+        if (left != null && left.getAndDecrement() <= 0) throw TeamCallException.Spent()
+        return try {
             fetcher.fetch(
                 AccountHttpRequest(
                     url = base + path,
@@ -294,6 +314,7 @@ internal class TeamApi(
         } catch (e: Exception) {
             throw TeamCallException.Unreachable(cause = e)
         }
+    }
 
     /** An answer that is not in the form the team service gives. */
     private class NotTheServiceException : Exception()
@@ -331,5 +352,6 @@ internal class TeamApi(
     private companion object {
         val ERROR_CODE = Regex("[a-z][a-z0-9_]*")
         const val MAX_RETRY_AFTER_S = 24L * 60 * 60
+        const val ONE_READING = 100
     }
 }

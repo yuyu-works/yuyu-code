@@ -117,6 +117,9 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
     /** What the server has been told while the app runs, so that it hears of each thing once. */
     val reported = HashSet<SavedAlarm>()
 
+    /** The number of the reading that it had its last turn in. */
+    var lastReading = 0L
+
     /** Why what is kept of the team cannot be read or written now. It passes once it can. */
     var trouble: TeamStop? = null
 
