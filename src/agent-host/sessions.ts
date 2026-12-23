@@ -3938,6 +3938,33 @@ interface ResolvedImport {
   remoteResumeId: string
 }
 
+type CreateParams = Parameters<SessionManager['create']>[0]
+
+/** What of a create a prepared session can take: what it was opened with, or `adopt` applies. */
+const PREPARED_CREATE_PARAMS: ReadonlySet<string> = new Set<keyof CreateParams>([
+  'agentId',
+  'projectPath',
+  'parentId',
+  'provider',
+  'options',
+  'preparedId',
+  'prompt',
+  'title',
+  'language',
+  'device',
+])
+
+/**
+ * Whether a prepared session can stand in for the one a create asks for. Anything else the create
+ * gives, such as who started it or the permissions it is held to, takes a session of its own: a
+ * prepared one would drop it, and may be in a wider mode the user picked in New session.
+ */
+function fitsPreparedSession(params: CreateParams): boolean {
+  return Object.entries(params).every(
+    ([name, value]) => PREPARED_CREATE_PARAMS.has(name) || value === undefined || value === null,
+  )
+}
+
 export class SessionManager {
   private readonly records = new Map<string, SessionRecord>()
   /** 按会话 ID 缓存单条记录的紧凑 JSON，避免大索引每次落盘对数千条记录重复 JSON.stringify。 */
@@ -23562,35 +23589,13 @@ export class SessionManager {
    * and parent when the first send races ahead of `sessions.prepare`'s response.
    */
   private preparedCandidateForCreate(
-    params: {
-      agentId: AgentId
-      projectPath: string | null
-      parentId?: string
-      provider?: SessionProviderView | null
-      options?: Record<string, string | boolean>
-      preparedId?: string
-      worktree?: { base?: string; branch?: string; repositories?: string[] } | { path: string }
-      existingWorktree?: WorktreeRecord
-      startedBy?: string
-      from?: FromSession
-      scope?: PermissionScope
-      bot?: BotSessionRef
-      allowedPaths?: string[]
-      authorizedRoots?: string[]
-    },
+    params: CreateParams,
     portId?: string,
   ):
     | { preparedId: string; explicit: true }
     | { preparedId: string; explicit: false; options?: Record<string, string | boolean> }
     | null {
-    if (
-      params.worktree !== undefined ||
-      params.existingWorktree !== undefined ||
-      (params.allowedPaths && params.allowedPaths.length > 0) ||
-      params.authorizedRoots !== undefined
-    ) {
-      return null
-    }
+    if (!fitsPreparedSession(params)) return null
     const resolved = this.resolveInitialProvider(params.agentId, params.provider, params.options)
     if (params.preparedId !== undefined) {
       const held = this.live.get(params.preparedId)
@@ -23610,15 +23615,7 @@ export class SessionManager {
       }
       return { preparedId: params.preparedId, explicit: true }
     }
-    if (
-      portId === undefined ||
-      params.bot !== undefined ||
-      params.scope !== undefined ||
-      params.startedBy !== undefined ||
-      params.from !== undefined
-    ) {
-      return null
-    }
+    if (portId === undefined) return null
     const slot = this.preparedSlots.get(portId)
     if (!slot) return null
     const key = preparedKey({
