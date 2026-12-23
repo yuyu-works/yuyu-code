@@ -20379,6 +20379,7 @@ export class BotManager {
       this.remoteTargetsEpoch += 1
       this.remoteTargetsInFlight = null
       this.remoteTargetsCacheAt = 0
+      this.deps.emit({ type: 'bot.targetsChanged' })
       await Promise.all(
         [...this.requests.values()]
           .filter((r) => r.pendingRoutineStop && r.targetHostId === event.hostId)
@@ -20401,6 +20402,7 @@ export class BotManager {
       this.remoteTargetsEpoch += 1
       this.remoteTargetsInFlight = null
       this.remoteTargetsCacheAt = 0
+      this.deps.emit({ type: 'bot.targetsChanged' })
       await this.markCut(event.hostId)
       return
     }

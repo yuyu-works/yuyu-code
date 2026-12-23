@@ -2,7 +2,7 @@
 // 分支的真实 DaemonHostPool 套接字路由、结果映射、错误处理，以及 session.summary 事件转发。
 
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -924,6 +924,72 @@ describe('Daemon Hosts device rename and discovery approval (#4978)', () => {
     internal.receiveRemote(statusWith([sampleDevice(id, 'New SSH Name', publicKey)]))
     await adding
     expect(addDone).toBe(true)
+  })
+})
+
+describe('Daemon Hosts messages with the forked agent host', () => {
+  it('hands it the bytes of a file in an artifact another computer made', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'yuyu-daemon-artifact-bytes-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 4 }))
+    const got = path.join(dir, 'got.json')
+    const call = {
+      kind: 'read_artifact',
+      op: 'file',
+      hostId: HOST_ONLINE,
+      id: 'art_1',
+      version: 1,
+      path: 'index.html',
+    }
+    await writeFile(
+      path.join(dir, 'agent-host.cjs'),
+      [
+        "const { renameSync, writeFileSync } = require('node:fs')",
+        "process.on('message', (msg) => {",
+        "  if (msg?.type === 'host:init') {",
+        "    process.send({ type: 'host:ready' })",
+        `    process.send({ type: 'host:bot-remote-call', callId: 1, call: ${JSON.stringify(call)} })`,
+        "  } else if (msg?.type === 'bot-remote-result') {",
+        '    const { type, bytes } = msg.answer.data',
+        '    const seen = bytes instanceof ArrayBuffer ? [...new Uint8Array(bytes)] : bytes',
+        `    writeFileSync(${JSON.stringify(`${got}.part`)}, JSON.stringify({ type, bytes: seen }))`,
+        `    renameSync(${JSON.stringify(`${got}.part`)}, ${JSON.stringify(got)})`,
+        "  } else if (msg?.type === 'host:shutdown') {",
+        "    process.send({ type: 'host:stopped' })",
+        '    setImmediate(() => process.exit(0))',
+        '  }',
+        '})',
+      ].join('\n'),
+    )
+
+    const hosts = makeDaemonHosts(undefined, {
+      bundleDir: dir,
+      timings: { readyMs: 10_000, stopMs: 3_000, killGraceMs: 1_000 },
+    })
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView
+    const remote = await connectPort(await internal.hostPool.start())
+    cleanups.push(() => remote.close())
+    remote.onMessage((raw) => {
+      const msg = raw as { type?: string; id?: number; method?: string }
+      if (msg.type !== 'request' || msg.method !== 'artifacts.file') return
+      remote.send({
+        type: 'response',
+        id: msg.id,
+        result: { type: 'text/html', bytes: new Uint8Array([60, 0, 128, 255]).buffer },
+      })
+    })
+    remote.send({ type: 'daemon-host:connect', hostId: HOST_ONLINE })
+    await vi.waitFor(() => expect(internal.hostPool.openHosts()).toEqual([HOST_ONLINE]))
+
+    await internal.agent.ready()
+    await vi.waitFor(
+      async () =>
+        expect(JSON.parse(await readFile(got, 'utf8'))).toEqual({
+          type: 'text/html',
+          bytes: [60, 0, 128, 255],
+        }),
+      { timeout: 10_000 },
+    )
   })
 })
 
