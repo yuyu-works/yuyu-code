@@ -627,7 +627,7 @@ const listed = ({ repo, repos }: ProjectFolder) =>
 async function changeSaved(
   { dir }: Project,
   name: string,
-  change: (saved: { sessions: Record<string, unknown>[]; requests: unknown[] }) => void,
+  change: (saved: Record<'sessions' | 'requests', Record<string, unknown>[]>) => void,
 ): Promise<void> {
   const file = path.join(dir, 'state', name)
   const saved = JSON.parse(await readFile(file, 'utf8'))
@@ -727,10 +727,14 @@ describe('work merged into another branch than the project sits on', () => {
 })
 
 describe('work with nothing to deliver', () => {
-  it('goes a day after it ended, when its session was held as it did', async () => {
+  it.each<[string, Partial<BotWorkSessionState>]>([
+    ['its session was held as it did', {}],
+    ['no turn of its session is known to have ended', { lastTurnEndedAt: null }],
+  ])('goes a day after it ended, when %s', async (_name, state) => {
     const project = await makeProject()
     const h = await startHost(project)
     const work = await heldWork(h, project)
+    h.seen.state = state
     await h.round(23 * HOUR)
     expect(h.left(work)).toEqual(KEPT)
     await h.round(HOUR)
@@ -932,7 +936,30 @@ describe.each([
     await plugIn()
     await h.round(DAY)
     expect(h.left(work)).toEqual(KEPT)
+    // Without this file nothing shows that the folder was ever a worktree.
+    await rm(path.join(checkout(project, work), '.git'))
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(KEPT)
     expect(await readFile(notes, 'utf8')).toBe('more\n')
+  })
+
+  it('stays when it and its project go out of reach just as it is removed', async () => {
+    const project = await make()
+    const h = await startHost(project)
+    const work = await heldWork(h, project)
+    const plugIn: (() => Promise<void>)[] = []
+    const remove = vi.spyOn(WorktreeManager.prototype, 'remove')
+    cleanups.push(async () => remove.mockRestore())
+    remove.mockImplementationOnce(async function (this: WorktreeManager, ...args) {
+      for (const folder of [project.repo, h.settings.root]) plugIn.push(await unplug(folder))
+      return this.remove(...args)
+    })
+    await h.round(DAY)
+    expect(plugIn).toHaveLength(2)
+    for (const back of plugIn) await back()
+    expect(h.left(work)).toEqual(KEPT)
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(GONE)
   })
 
   it('leaves the others on that drive as they are, also a pinned and an unmerged one', async () => {
@@ -1128,18 +1155,30 @@ describe('finished work whose worktree is gone', () => {
     expect(h.left(work)).toEqual(GONE)
   })
 
-  it('stays once the user took it back from the archive', async () => {
-    const project = await makeProject()
-    const h = await startHost(project)
-    const work = await cleanedWork(h, project)
-    await h.round()
-    expect(h.left(work)).toEqual(GONE)
-    await h.sessions.unarchive(work.sessionId)
-    await h.bots.unarchiveRequests([work.id])
-    await h.round()
-    await h.round(2 * DAY)
-    expect(h.left(work)).toEqual(CLEANED)
-  })
+  it.each(['this', 'an older'])(
+    'stays once the user took it back from the archive in %s version',
+    async (version) => {
+      const project = await makeProject()
+      const before = await startHost(project)
+      const work = await cleanedWork(before, project)
+      await before.round()
+      expect(before.left(work)).toEqual(GONE)
+      before.pass(HOUR)
+      await before.sessions.unarchive(work.sessionId)
+      await before.bots.unarchiveRequests([work.id])
+      const clock = await before.stop()
+      await changeSaved(project, 'bots-requests.json', ({ requests }) => {
+        const saved = requests.find((item) => item.id === work.id)!
+        expect(saved.restoredAt).toBe(clock)
+        // Only the record of the session told of it.
+        if (version === 'an older') delete saved.restoredAt
+      })
+      const h = await startHost(project, { clock })
+      await h.round()
+      await h.round(2 * DAY)
+      expect(h.left(work)).toEqual(CLEANED)
+    },
+  )
 
   it('stays once the user put it back in the Tasks panel, until it is gone on with', async () => {
     const project = await makeProject()
@@ -1243,7 +1282,7 @@ describe('finished work whose worktree is gone', () => {
     expect(delivery).toMatchObject({ choice: 'discard', cleanedAt: h.now() })
   })
 
-  it.each<[string, (work: Work) => unknown]>([
+  it.each<[string, (work: Work) => Record<string, unknown>]>([
     ['may be anything', () => ({})],
     ['went on in it', ({ sessionId }) => ({ id: 'later', sessionId })],
     ['came out of it', ({ id }) => ({ id: 'under', parentRequestId: id })],
