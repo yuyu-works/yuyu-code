@@ -391,7 +391,8 @@ describe('what is not a session', () => {
     expect(written).not.toMatch(/x-yuyu-code/i)
   })
 
-  it('marks the test of a model at YUYU.API and at no other provider', async () => {
+  /** A library that records which of its requests carried the marker. */
+  async function recordingLibrary() {
     const seen: { url: string; marker: string | null }[] = []
     const library = new ProviderLibrary({
       userDataPath: await folder(),
@@ -399,16 +400,50 @@ describe('what is not a session', () => {
       markRequests: requestMarker(yuyuApiOrigins(), VERSION),
       fetch: (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
         seen.push({ url: String(input), marker: new Headers(init?.headers).get('X-Yuyu-Code') })
-        return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify({ data: [{ id: MODEL }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
       }) as typeof fetch,
     })
     await library.load()
-    await library.test({ endpoints: CF, apiKey: KEY, authKind: 'bearer', modelId: MODEL })
-    expect(seen.length).toBeGreaterThan(0)
-    expect(seen.every((request) => request.marker === VERSION)).toBe(true)
-    seen.length = 0
-    await library.test({ endpoints: OTHER, apiKey: KEY, authKind: 'bearer', modelId: MODEL })
-    expect(seen.length).toBeGreaterThan(0)
-    expect(seen.every((request) => request.marker === null)).toBe(true)
+    /** The markers of the requests `act` makes, of which there is at least one. */
+    const markersOf = async (act: () => Promise<unknown>) => {
+      seen.length = 0
+      await act()
+      expect(seen.length).toBeGreaterThan(0)
+      return new Set(seen.map((request) => request.marker))
+    }
+    return { library, markersOf }
+  }
+
+  it('marks the test of a model at YUYU.API and at no other provider', async () => {
+    const { library, markersOf } = await recordingLibrary()
+    const test = (endpoints: typeof CF | typeof OTHER) =>
+      markersOf(() => library.test({ endpoints, apiKey: KEY, authKind: 'bearer', modelId: MODEL }))
+    expect(await test(CF)).toEqual(new Set([VERSION]))
+    expect(await test(OTHER)).toEqual(new Set([null]))
+  })
+
+  // Without it the listing fails once an account has only the letter's credit left.
+  it('marks the listing of models at YUYU.API and at no other provider', async () => {
+    const { library, markersOf } = await recordingLibrary()
+    const add = (name: string, endpoints: typeof CF | typeof OTHER) =>
+      library.create({
+        name,
+        endpoints,
+        apiKey: KEY,
+        authKind: 'bearer',
+        models: provider().models,
+      })
+    const fish = await add('YUYU.API', CF)
+    const other = await add('Relay', OTHER)
+    for (const list of [
+      (id: string) => library.syncModels(id),
+      (id: string) => library.refreshModels({ providerIds: [id], force: true }),
+    ]) {
+      expect(await markersOf(() => list(fish.id))).toEqual(new Set([VERSION]))
+      expect(await markersOf(() => list(other.id))).toEqual(new Set([null]))
+    }
   })
 })
