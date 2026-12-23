@@ -366,6 +366,16 @@ describe('what a path holds up and carries', () => {
     expect(times.awayFrom(steady.key)).toBe(true)
   })
 
+  it('is not away from a path it came back to when the one it moved to went', () => {
+    const times = new PathTimes()
+    for (const ms of [200, 230, 260]) times.sample(lossy.key, ms)
+    times.sample(steady.key, 160)
+    times.moved(lossy.key, steady.key, false)
+    times.failed(steady.key)
+    times.began(lossy.key)
+    expect(times.awayFrom(lossy.key)).toBe(false)
+  })
+
   it('takes no path for its quick answers that carries too little for what came of late', () => {
     const times = new PathTimes()
     times.sample(lossy.key, 100)

@@ -117,7 +117,7 @@ import {
   type PeerSystem,
 } from '@shared/remote/p2p'
 import type { Transport } from '@shared/remote/transport'
-import { PATH_TRIAL_FEATURE, PathTrial, tryChannel } from '@shared/remote/trial'
+import { isPadded, PATH_TRIAL_FEATURE, PathTrial, tryChannel } from '@shared/remote/trial'
 import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
   HOSTS_FEATURE,
@@ -823,7 +823,8 @@ class HostSession {
     if (!this.welcome) {
       const welcome = parseWelcome(value)
       if (!welcome) {
-        if (this.takenOver) return
+        // Before it may come what a trial of this path asked for and waited for no longer.
+        if (this.takenOver || isPadded(value)) return
         this.log('warn', 'A host answered the hello with something that is no welcome')
         return this.channel.close()
       }

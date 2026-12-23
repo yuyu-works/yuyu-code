@@ -1378,6 +1378,15 @@ describe('a session whose host has more to say than its path carries', () => {
   const slow = { ms: 600, bytesPerSec: 8 * KB }
   type Setup = Awaited<ReturnType<typeof setup>>
 
+  it('moves there though the trial ran out of time', { timeout: 60_000 }, async () => {
+    const lan = farLine({ ms: 230, bytesPerSec: 4 * KB })
+    const relay = farLine({ ms: 700, bytesPerSec: 4 * KB })
+    const t = await onDirect({ lan, [MAIN]: relay, [HK]: farLine(slow) })
+    keepSaying(t.agents, 24 * KB)
+    await vi.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(t.trail).toEqual(['direct', HK])
+  })
+
   it.each([
     { when: 'its relay drains', act: (t: Setup) => t.relays.relay(MAIN).drain() },
     { when: 'another is picked', act: (t: Setup) => t.client.setRelayPreference('official:hk-1') },

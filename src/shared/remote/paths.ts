@@ -368,6 +368,7 @@ export class PathTimes {
 
   /** A session begins on the path, whose median may rise from what it is now. */
   began(key: string): void {
+    this.leftAt.delete(key)
     this.levels.delete(key)
     this.settled(key)
   }
