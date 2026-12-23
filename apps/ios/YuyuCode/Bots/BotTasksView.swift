@@ -68,7 +68,7 @@ struct BotTasksView: View {
           HStack(spacing: 6) {
             Circle().fill(Palette.attDot).frame(width: 6.5, height: 6.5)
             CountedHeader(
-              title: Text("Waiting for you"),
+              title: Text("Waiting for you (board)"),
               count: grantAsks.count + replyWaits.count + current.needsYou.count + handed.needsYou.count
             )
             .foregroundStyle(Palette.att)
@@ -442,12 +442,12 @@ struct BotTasksView: View {
         parts.append(String(localized: "Changes discarded"))
       } else if delivery.steps.contains(where: { $0.kind == .merge && $0.state == .done }) {
         if let pr = delivery.steps.compactMap(\.pr).first {
-          parts.append(String(localized: "Merged #\(pr)"))
+          parts.append(String(localized: "Merged #\(String(pr))", table: "Yuyu"))
         } else {
           parts.append(String(localized: "Merged"))
         }
       } else if let pr = delivery.steps.compactMap(\.pr).first {
-        parts.append(String(localized: "PR #\(pr)"))
+        parts.append(String(localized: "PR #\(String(pr))", table: "Yuyu"))
       }
     } else if req.source.repliedAt != nil, let ch = req.source.channelTitle, !ch.isEmpty {
       parts.append(String(localized: "Sent back to \(ch)"))
@@ -1346,7 +1346,7 @@ private struct BotTaskProgressTimeline: View {
       if let d = request.delivery {
         if d.steps.contains(where: { $0.state == .failed }) {
           .failed
-        } else if d.steps.contains(where: { $0.state == .running }) || d.awaitsChoice || d.isUnfinished {
+        } else if d.steps.contains(where: { $0.state == .running }) || d.waitsForUser {
           .active
         } else if request.status == .delivered
           && (d.choice != nil || d.empty == true || d.steps.allSatisfy { $0.state == .done })
@@ -1536,6 +1536,8 @@ struct BotDeliveryDetailBlock: View {
   var disabled: Bool = false
   let onAction: (BotDeliveryAction) -> Void
 
+  @State private var confirmDiscard = false
+
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       if !delivery.summary.isEmpty {
@@ -1605,7 +1607,7 @@ struct BotDeliveryDetailBlock: View {
             Button("Continue delivery") { onAction(.continue) }
               .buttonStyle(.secondary(.regular, fill: true))
               .disabled(busy || disabled)
-            Button("Discard") { onAction(.discard) }
+            Button("Discard") { confirmDiscard = true }
               .buttonStyle(.quiet(.regular, fill: true))
               .disabled(busy || disabled)
           }
@@ -1618,7 +1620,7 @@ struct BotDeliveryDetailBlock: View {
           Button("Merge") { onAction(.merge) }
             .buttonStyle(.secondary(.regular, fill: true))
             .disabled(busy || disabled)
-          Button("Discard") { onAction(.discard) }
+          Button("Discard") { confirmDiscard = true }
             .buttonStyle(.quiet(.regular, fill: true))
             .disabled(busy || disabled)
         }
@@ -1626,7 +1628,7 @@ struct BotDeliveryDetailBlock: View {
         Button("Hold before merging") { onAction(.hold) }
           .buttonStyle(.secondary(.regular, fill: true))
           .disabled(busy || disabled)
-      } else if delivery.held == true {
+      } else if delivery.held == true, delivery.passedAt == nil {
         HStack(spacing: 8) {
           Text("Held before merging")
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
@@ -1652,6 +1654,14 @@ struct BotDeliveryDetailBlock: View {
         .font(Typography.scaled(12.5, relativeTo: .caption))
         .foregroundStyle(Palette.ink3)
       }
+    }
+    .alert(Text("Discard this change?", tableName: "Yuyu"), isPresented: $confirmDiscard) {
+      Button("Discard", role: .destructive) { onAction(.discard) }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text(
+        "This deletes its worktree and local branch on the computer, with anything not committed or pushed. This can’t be undone.",
+        tableName: "Yuyu")
     }
   }
 

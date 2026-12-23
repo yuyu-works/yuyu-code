@@ -21,6 +21,7 @@ import {
   hostSupportsArchivedLazy,
   hydrateSessionSummaryResult,
 } from '@renderer/stores/archived-sessions'
+import { landArtifact } from '@renderer/stores/artifact-walk'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { confirmDebugRestart } from '@renderer/stores/debug'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -33,6 +34,8 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { checkForUpdates } from '@renderer/stores/updates'
 import { showZoomHint } from '@renderer/stores/zoom-hint'
 import {
+  MAIN_ARTIFACT_PANEL,
+  openArtifact,
   openArtifacts,
   openMarketplace,
   openNewSession,
@@ -263,6 +266,11 @@ export function useAppCommands(): void {
         case 'open-artifacts':
           coordinator.cancel()
           openArtifacts()
+          break
+        case 'open-artifact':
+          coordinator.cancel()
+          openArtifact(command.artifactId)
+          landArtifact(MAIN_ARTIFACT_PANEL, command.artifactId, 'link', { place: command.place })
           break
         case 'open-team-server-add':
           coordinator.cancel()

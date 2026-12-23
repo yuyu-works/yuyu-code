@@ -64,6 +64,8 @@ public actor RemoteChannel: HostChannel {
     /// Whether this device may use the relay now; off, it reaches hosts directly alone, as on
     /// the user's own network or VPN.
     public var allowed: @Sendable () -> Bool
+    /// How a remote desktop reaches the node it was granted.
+    var node = RDRelayDial.System()
 
     public init(
       main: String = Relay.main, token: @escaping @Sendable (_ refused: String?) async -> String?,
@@ -366,9 +368,22 @@ public actor RemoteChannel: HostChannel {
 
   private var windows: [String: WindowSubscription] = [:]
   private var cancelledWindows: [String] = []
-  private var rdViewers: [String: RDPreparation] = [:]
+  /// A desktop on a connection of its own through a node.
+  private struct RDViewer {
+    let request: RDPreparation
+    /// What this device could use when it asked for it.
+    let context: DataLaneContext
+    /// The connection the host last heard of it on.
+    var connection: Int
+    /// Its picture is open, so it goes on with the session, and not with one connection.
+    var isOpen = false
+  }
+
+  private var rdViewers: [String: RDViewer] = [:]
   /// The desktops whose node somebody is being asked about, which the host has not heard of yet.
   private var rdOpening: [String: RDPreparation] = [:]
+  /// The open desktops that ended while the host could not be told. It is once the session is back.
+  private var rdEnded: [RDViewerBinding] = []
   /// Rising on the session in the order the requests go, so the host's last one read says which
   /// went before it; the stream ids rise on it too.
   private var nextId = 1
@@ -518,6 +533,8 @@ public actor RemoteChannel: HostChannel {
   private var p2pOffers: [String: PeerOffer] = [:]
   /// Reusable established PeerConnection for single-PC dual-channel sharing.
   private var activePeer: PeerOffer?
+  /// Those before it that the session's connection went under, for what is still open on them.
+  private var leftPeers: [PeerOffer] = []
   /// Exponential backoff after failed P2P punches (15s -> 30s -> 60s -> 120s).
   private var p2pBackoff = P2pBackoff()
 
@@ -812,7 +829,7 @@ public actor RemoteChannel: HostChannel {
   public func relayChanged() {
     guard !stopped, !ended else { return }
     guard relay?.allowed() == false else { return checkPaths() }
-    releaseRDViewers()
+    releaseRDViewers(withdrawn: true)
     if onKettuRelay(aside?.reach) {
       aside?.close()
       aside = nil
@@ -821,6 +838,8 @@ public actor RemoteChannel: HostChannel {
       standby?.close()
       standby = nil
     }
+    // What a session on it opened peer to peer ends too, though a drop alone leaves that open.
+    if session == nil || onKettuRelay(session?.reach) { closeP2pConnections() }
     if onKettuRelay(session?.reach) {
       session?.transport.close()
     } else if standby == nil, session?.reach.isRelay == false {
@@ -979,6 +998,9 @@ public actor RemoteChannel: HostChannel {
     // A direct connection can stay up across accounts. A visible page may already
     // have replaced its subscription by the time this notification arrives.
     for (id, window) in windows where window.account != signedIn { unsubscribeComputerLive(id) }
+    for viewer in rdViewers.values where viewer.context.client.account != signedIn {
+      releaseRD(viewer.request, withdrawn: true)
+    }
     let mustDropOfficial = signedIn == nil || signedIn != sentAccount
     var closedOfficialStandby = false
     if mustDropOfficial {
@@ -996,12 +1018,14 @@ public actor RemoteChannel: HostChannel {
       // End the connection if the host belongs to another account or is using the official Kettu
       // relay under a signed-out or switched account; direct and own-relay sessions stay up.
       if host.belongsElsewhere(signedIn: signedIn) || (mustDropOfficial && onKettuRelay(session?.reach)) {
+        closeP2pConnections()
         session?.transport.close()
       } else if closedOfficialStandby, standby == nil, session?.reach.isRelay == false {
         Task { await joinStandby() }
       }
       return
     }
+    if mustDropOfficial { closeP2pConnections() }
     failures = 0
     wake()
   }
@@ -1178,6 +1202,7 @@ public actor RemoteChannel: HostChannel {
         continuation.yield(.features(welcome.features))
         continuation.yield(.terminal(allowed: welcome.terminal))
         sendPace()
+        carryRDViewers()
         sentPrefer = nil
         sentPreferSponsor = nil
         Task {
@@ -2161,8 +2186,8 @@ public actor RemoteChannel: HostChannel {
     if isOfficial { await relay?.regions?.dialed(origin, attempt) }
   }
 
-  /// Whether a move would cut off something in use: a remote desktop through a node of its own, or
-  /// the view of a window an agent uses. Both belong to the connection, not to the session.
+  /// Whether a move would cut off something in use: a remote desktop through a node of its own, which
+  /// a host may end with the connection it was asked for on, or the view of a window an agent uses.
   private var inUse: Bool { !rdViewers.isEmpty || !rdOpening.isEmpty || !windows.isEmpty }
 
   /// Has the paths compared once nothing is in use, rather than now. No path is tried meanwhile,
@@ -2547,6 +2572,7 @@ public actor RemoteChannel: HostChannel {
   private var holdsRequests: Bool { moving || reclaiming || promoting }
 
   private func flushQueued() {
+    tellRDEnded()
     guard session != nil, !holdsRequests, !queued.isEmpty else { return }
     let waiting = queued
     queued = []
@@ -2804,7 +2830,7 @@ public actor RemoteChannel: HostChannel {
           windowStatus(status)
         }
       case "rd.prepared":
-        if let id = value["viewerId"]?.stringValue, let pending = rdViewers[id],
+        if let id = value["viewerId"]?.stringValue, let pending = rdViewers[id]?.request,
           pending.connection == connection, pending.binding.matches(value)
         {
           pending.reply.continuation.yield(value)
@@ -2865,7 +2891,7 @@ public actor RemoteChannel: HostChannel {
           } else {
             continue
           }
-          releaseRDViewers()
+          releaseRDViewers(withdrawn: true)
           host.lastRelay = nil
           keep()
           continuation.yield(.host(host))
@@ -2908,7 +2934,7 @@ public actor RemoteChannel: HostChannel {
               changedHost = true
             }
             if let nextGroups = message.groups, nextGroups != updated.groups {
-              if !nextGroups.contains(.community) { releaseRDViewers() }
+              if !nextGroups.contains(.community) { releaseRDViewers(withdrawn: true) }
               updated.groups = nextGroups
               changedHost = true
             }
@@ -3292,17 +3318,24 @@ public actor RemoteChannel: HostChannel {
   }
 
   /// Gives up the session the host kept once it would keep it no longer, unless a round that
-  /// names it is under way, whose welcome says.
+  /// names it is under way, whose welcome says. No picture waits for that one.
   private func expireKept() {
-    guard resumeToken != nil, session == nil, !attempting, let keptUntil, ContinuousClock.now >= keptUntil else {
-      return
-    }
-    endSession()
+    guard resumeToken != nil, session == nil, let keptUntil, ContinuousClock.now >= keptUntil else { return }
+    endPictures()
+    if !attempting { endSession() }
+  }
+
+  /// Ends the desktops that outlive a connection, which none does the session.
+  private func endPictures() {
+    releaseRDViewers()
+    closeP2pConnections()
   }
 
   /// The device session is over: what went on it fails, and the next welcome starts a new one.
   private func endSession() {
     resumeToken = nil
+    endPictures()
+    rdEnded = []
     keptUntil = nil
     keptTimer?.cancel()
     keptTimer = nil
@@ -3621,8 +3654,8 @@ public actor RemoteChannel: HostChannel {
     closeConnection()
     // A connection kept beside it goes with the session, and with a path that failed with it.
     closeAsides()
-    closeP2pConnections()
     guard keep else { return endSession() }
+    leaveP2pConnection()
     let kept = foreground ? timing.resume : timing.backgroundResume
     keptUntil = ContinuousClock.now + kept
     keptTimer?.cancel()
@@ -3643,7 +3676,7 @@ public actor RemoteChannel: HostChannel {
     clearPutOff()
     rdOpening.removeAll()
     releaseWindows(notify: false)
-    releaseRDViewers(notify: false)
+    for viewer in rdViewers.values where !viewer.isOpen { releaseRD(viewer.request, notify: false) }
     if closingTransport { session?.transport.close() }
     session = nil
     connection += 1
@@ -3926,9 +3959,19 @@ public actor RemoteChannel: HostChannel {
       && session?.features.contains(dataLaneFeature) == true && account() == context.client.account
   }
 
-  func rdCurrent(_ context: DataLaneContext) -> Bool {
-    !stopped && !ended && !holdsRequests && session != nil && connection == context.controlConnection
-      && host.id == context.host.id && host.relay?.id == context.host.relay?.id
+  /// Whether a desktop may still go through a node: one that is open on whichever connection the
+  /// session has, any other only on the one of `context`.
+  func rdCurrent(_ context: DataLaneContext, for request: RDPreparation? = nil) -> Bool {
+    guard rdPermits(context) else { return false }
+    if let request, let viewer = rdViewers[request.binding.viewerId], viewer.request === request, viewer.isOpen {
+      return true
+    }
+    return !holdsRequests && session != nil && connection == context.controlConnection
+  }
+
+  /// Whether the host, its relay and what this device may use are those of `context`.
+  private func rdPermits(_ context: DataLaneContext) -> Bool {
+    !stopped && !ended && host.id == context.host.id && host.relay?.id == context.host.relay?.id
       && host.relay?.groups?.contains(.community) != false && relay?.allowed() == true
       && account() == context.client.account
   }
@@ -3945,9 +3988,11 @@ public actor RemoteChannel: HostChannel {
     guard rdCurrent(context), session?.features.contains(rdRelayFeature) == true,
       request.connection == connection, rdViewers[id] == nil, !Task.isCancelled
     else { throw TransportError.closed }
-    rdViewers[id] = request
+    rdViewers[id] = RDViewer(request: request, context: context, connection: connection)
     rdOpening[id] = nil
     guard sendJSON(request.binding.message("rd.prepare")) else { throw TransportError.closed }
+    // The host may take a while over it, but not over this. A dead connection is not waited for.
+    checkConnection()
     let timeout = Task {
       guard (try? await Task.sleep(for: .seconds(15))) != nil else { return }
       request.reply.continuation.finish()
@@ -3955,27 +4000,88 @@ public actor RemoteChannel: HostChannel {
     defer { timeout.cancel() }
     for await result in request.reply.stream {
       try Task.checkCancellation()
-      guard rdCurrent(context), rdViewers[id] === request else { throw TransportError.closed }
+      guard rdCurrent(context), rdViewers[id]?.request === request else { throw TransportError.closed }
       return result
     }
     try Task.checkCancellation()
     throw TransportError.closed
   }
 
-  func releaseRD(_ request: RDPreparation, notify: Bool = true) {
+  /// The picture is open, on a connection of its own. From now on it stays while the session does.
+  func keepRD(_ request: RDPreparation, context: DataLaneContext) -> Bool {
+    let id = request.binding.viewerId
+    guard rdCurrent(context), rdViewers[id]?.request === request else { return false }
+    rdViewers[id]?.isOpen = true
+    return true
+  }
+
+  func releaseRD(_ request: RDPreparation, notify: Bool = true, withdrawn: Bool = false) {
     let id = request.binding.viewerId
     defer { useEnded() }
     if rdOpening[id] === request { rdOpening[id] = nil }
-    guard rdViewers[id] === request else { return }
+    guard let viewer = rdViewers[id], viewer.request === request else { return }
     rdViewers[id] = nil
-    if notify && connection == request.connection && !holdsRequests {
+    if notify, session != nil, connection == viewer.connection, !holdsRequests {
       sendJSON(request.binding.message("rd.cancel"))
+    } else if notify, viewer.isOpen, resumeToken != nil {
+      rdEnded.append(request.binding)
     }
-    request.invalidate()
+    request.invalidate(withdrawn: withdrawn)
   }
 
-  private func releaseRDViewers(notify: Bool = true) {
-    for request in rdViewers.values { releaseRD(request, notify: notify) }
+  /// `withdrawn` says that this device may not have them any more, so none is opened again by itself.
+  private func releaseRDViewers(withdrawn: Bool = false) {
+    for viewer in rdViewers.values { releaseRD(viewer.request, withdrawn: withdrawn) }
+  }
+
+  /// The session went on with this connection, and so do the pictures that are open, except those
+  /// this device could not open now.
+  private func carryRDViewers() {
+    for (id, viewer) in rdViewers {
+      rdViewers[id]?.connection = connection
+      if !rdPermits(viewer.context) || session?.features.contains(rdRelayFeature) != true {
+        releaseRD(viewer.request, withdrawn: true)
+      }
+    }
+    tellRDEnded()
+  }
+
+  private func tellRDEnded() {
+    guard session != nil, !holdsRequests else { return }
+    for binding in rdEnded { sendJSON(binding.message("rd.cancel")) }
+    rdEnded = []
+  }
+
+  /// Whether something new can be opened with the host now.
+  public enum Readiness: Sendable {
+    case ready
+    /// The session has no connection that is known to work, which the state only tells once it lasts.
+    case waiting
+    /// The channel ended, and does not connect again by itself.
+    case over
+  }
+
+  public var readiness: Readiness {
+    if stopped || ended { return .over }
+    return session != nil && !holdsRequests && !isPingPending ? .ready : .waiting
+  }
+
+  /// Has the session's connection answer within seconds, as once another one to the host went: what
+  /// took that may have taken this too.
+  public func checkConnection() {
+    guard let session, session.version >= keepaliveVersion else { return }
+    pingNow(quick: uploads.isEmpty)
+  }
+
+  /// Whether the session is still on the connection a `dataLaneContext()` was made for.
+  func isOn(_ connection: Int) -> Bool { session != nil && self.connection == connection }
+
+  /// Whether the host answers there too, once something that went over it or beside it failed.
+  func answers(on connection: Int) async -> Bool {
+    guard isOn(connection) else { return false }
+    checkConnection()
+    while isOn(connection), isPingPending, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+    return isOn(connection)
   }
 
   /// Returns a snapshot of connection parameters for dialing an independent `role: "data"` lane.
@@ -4129,10 +4235,22 @@ public actor RemoteChannel: HostChannel {
 
   /// Closes any active or in-flight WebRTC P2P connections (e.g. on backgrounding or disconnect).
   public func closeP2pConnections() {
+    for peer in leftPeers { peer.close() }
+    leftPeers.removeAll()
     let pending = Array(p2pOffers.values)
     p2pOffers.removeAll()
     for offer in pending { offer.close() }
     activePeer?.close()
+    activePeer = nil
+  }
+
+  /// The connection that carried their signals went. What is open on a peer goes on with the session,
+  /// while the next channel asks for a peer of its own: the network may be another one now.
+  private func leaveP2pConnection() {
+    for offer in p2pOffers.values { offer.close() }
+    p2pOffers.removeAll()
+    leftPeers.removeAll { !$0.isReusable }
+    if let activePeer { leftPeers.append(activePeer) }
     activePeer = nil
   }
 

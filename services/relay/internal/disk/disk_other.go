@@ -1,9 +1,10 @@
 //go:build !linux && !darwin
 
-package syncstore
+package disk
 
 import "errors"
 
-func freeBytes(string) (int64, error) {
+// Free is not known on this system.
+func Free(string) (int64, error) {
 	return 0, errors.New("not supported on this system")
 }

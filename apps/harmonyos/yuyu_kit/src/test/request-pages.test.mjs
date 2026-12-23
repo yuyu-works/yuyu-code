@@ -22,6 +22,7 @@ const parts = {
 };
 for (const path of [
   'theme/OverviewStrings.ets', 'theme/ProjectStrings.ets', 'theme/RequestStrings.ets', 'theme/WorkflowStrings.ets',
+  'theme/BotV2Strings.ets', 'yuyu/YuyuBotDiscard.ets',
   'components/RequestCopy.ets', 'components/RequestCardParts.ets', 'components/OverviewReviewTypes.ets',
 ]) Object.assign(parts, load(path, parts));
 const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', parts);
@@ -179,8 +180,39 @@ test('Overview shows the delivery its buttons answer when a Bot reports it again
   const page = open(OverviewDetailPage, { store, rowId: 'bot-delivery:mac/d1', palette: {}, lang: 'en' });
   const answers = () => shows(page, ['unit tests', 'smoke tests', 'Merge into dev', 'Continue']);
   assert.equal(answers(), 'unit tests,Merge into dev');
-  report('smoke tests', { reportedAt: 2, stoppedAt: 3 });
+  report('smoke tests', { reportedAt: 2, stoppedAt: 3, steps: [{ kind: 'pr', state: 'todo' }] });
   assert.equal(answers(), 'smoke tests,Continue');
+});
+
+test('a change is thrown away only once the user confirms it', async () => {
+  const { BotDeliveryDetailBlock } = load('components/BotV2Parts.ets', parts);
+  const store = waiting();
+  const failed = [{ kind: 'push', state: 'done' }, { kind: 'pr', state: 'failed' }];
+  let sent = [];
+  store.botDeliveryAction = async (_, id, action) => { sent.push(action); };
+  const pages = (steps) => {
+    const delivery = { summary: 'Done', base: 'dev', steps, checks: [], reportedAt: 1 };
+    store.deliveries = [{ id: 'd1', hostId: 'mac', botId: 'b1', title: 'Site', projectName: 'repo', delivery }];
+    return [
+      ['Discard', open(BotDeliveryDetailBlock, { delivery, palette: {}, lang: 'en', onAction: action => sent.push(action) })],
+      ['Discard worktree', open(OverviewDetailPage, { store, rowId: 'bot-delivery:mac/d1', palette: {}, lang: 'en' })],
+    ];
+  };
+  for (const steps of [[], failed]) {
+    for (const [label, page] of pages(steps)) {
+      let asked;
+      page.getUIContext = () => ({ showAlertDialog: options => { asked = options; } });
+      sent = [];
+      await press(page, label);
+      assert.deepEqual(sent, []);
+      asked.primaryButton.action();
+      assert.deepEqual(sent, []);
+      await press(page, label);
+      asked.secondaryButton.action();
+      await new Promise(setImmediate);
+      assert.deepEqual(sent, ['discard']);
+    }
+  }
 });
 
 test('the main button of a message says what it sends', async () => {

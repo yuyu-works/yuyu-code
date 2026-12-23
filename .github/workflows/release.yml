@@ -278,6 +278,7 @@ jobs:
           tools/yuyu/package-relay.sh "$VERSION" "$RUNNER_TEMP/relay"
           tar -xzf "$RUNNER_TEMP/relay/yuyu-relay-$VERSION-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/yuyu-relay-$VERSION-linux-amd64/yuyu-relay" version | grep -F "$VERSION"
+          "$RUNNER_TEMP/yuyu-relay-$VERSION-linux-amd64/yuyu-node-launcher" version | grep -F "$VERSION"
           node tools/yuyu/release-files.mjs pack relay "$VERSION" release-part "$RUNNER_TEMP/relay"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

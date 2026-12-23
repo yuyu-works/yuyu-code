@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import { RECORD_DAMAGED, type SessionSummary } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TaskPermissionPolicy } from '@shared/permission-modes'
@@ -286,6 +286,8 @@ async function harness(
     pendingRequests?: (sessionId: string) => readonly PendingSessionRequest[]
     /** Marks step sessions that report via structured fenced JSON instead of MCP tools. */
     usesStructuredReport?: (sessionId: string) => boolean
+    /** Sessions that are not listed because their records did not read. */
+    mayBeDamaged?: (sessionId: string) => boolean
     /** Optional non-blocking Agent inbox callbacks for verifying task lifecycle resolution. */
     agentInbox?: TaskEngineDeps['agentInbox']
     optionsOf?: TaskEngineDeps['optionsOf']
@@ -403,6 +405,7 @@ async function harness(
         sessions.delete(sessionId)
       },
       has: (sessionId) => sessions.has(sessionId),
+      ...(options.mayBeDamaged ? { mayBeDamaged: options.mayBeDamaged } : {}),
       ...(options.usesStructuredReport
         ? { usesStructuredReport: options.usesStructuredReport }
         : {}),
@@ -5910,9 +5913,31 @@ steps:
     await h4.settle()
     expect(h4.engine.get(task.id).rounds[0]).toMatchObject({
       state: 'stuck',
+      sessionId: null,
       stuck: { reason: 'session_gone' },
     })
     h4.engine.close()
+
+    // 4. A session whose record did not read is not gone: the step stops and stays linked to it.
+    for (const stored of [persisted!, midTurn]) {
+      const h5 = await harness({
+        workflows: { flow: INTERACTIVE_FLOW },
+        stored: [stored],
+        live: [],
+        mayBeDamaged: (id) => id === sid,
+        send: async () => {
+          throw new HostError('not_found', 'No such session')
+        },
+        useRealDefault: true,
+      })
+      await h5.settle()
+      expect(h5.engine.get(task.id).rounds[0]).toMatchObject({
+        state: 'stuck',
+        sessionId: sid,
+        stuck: { reason: 'start_failed', detail: "The session's record could not be read" },
+      })
+      h5.engine.close()
+    }
   })
 
   it('#4724：interactive: true 步骤遇到真实报错、显式取消、删会话或 picking 漏选时不吞错，且兼容本地结构化回报', async () => {
@@ -10880,6 +10905,109 @@ describe('remote step explicit project guard (#7756)', () => {
       },
     }
   }
+
+  it.each(['inspect_session', 'send_session'] as const)(
+    'keeps the session of a remote step when %s says its record did not read there',
+    async (kind) => {
+      const workflow = [
+        'format: 1',
+        'name: Remote build',
+        'steps:',
+        '  - id: build',
+        '    name: Build',
+        '    host: mac-mini',
+        '    project: /remote/repo',
+        '    prompt: Build it remotely',
+        '    outcomes:',
+        '      - name: Done',
+        '        end: done',
+      ].join('\n')
+      const calls: HostBridgeCall[] = []
+      const bridge = makeRemoteBridge(() => [{ path: '/remote/repo', name: 'repo' }], calls)
+      const damaged = { reason: RECORD_DAMAGED }
+      let refusal: { data?: object } | null = null
+      const summary = (id: string) =>
+        ({
+          id,
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'completed', endedAt: 1_000 },
+        }) as unknown as SessionSummary
+      const options = {
+        workflows: { build: workflow },
+        agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+        projectPath: '/local/repo',
+        remote: {
+          ...bridge,
+          call: async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
+            if (call.kind === kind && refusal) {
+              return { ok: false, code: 'not_found', message: 'Not there', ...refusal }
+            }
+            if (call.kind !== 'inspect_session') return bridge.call(call)
+            // It ends its turn without a report, so a reminder is due.
+            return { ok: true, data: { summary: summary(call.sessionId), lastReply: 'Built.' } }
+          },
+        },
+      }
+      const reminders = () => calls.filter((call) => call.kind === 'send_session').length
+
+      const first = await harness(options)
+      const { id } = await first.start('build')
+      await first.settle()
+      const sessionId = first.engine.get(id).rounds[0]!.sessionId!
+      const lost = {
+        state: 'stuck',
+        sessionId,
+        stuck: { reason: 'start_failed', detail: "The session's record could not be read" },
+      }
+      refusal = { data: damaged }
+      first.engine.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mini',
+        summary: summary(sessionId),
+      })
+      await first.settle()
+      expect(first.engine.get(id).rounds[0]).toMatchObject(lost)
+      const stored = [structuredClone(first.store.get(id)!)]
+      expect(taskRecordOf(structuredClone(stored[0]))).not.toBeNull()
+      first.engine.close()
+
+      // This computer starts again before the other one reads it, which then comes back.
+      const second = await harness({ ...options, stored })
+      await second.settle()
+      expect(second.engine.get(id).rounds[0]).toMatchObject(lost)
+      expect(reminders()).toBe(0)
+      refusal = null
+      second.engine.onRemoteEvent({
+        kind: 'host_online',
+        hostId: 'host-mini',
+        hostName: 'mac-mini',
+      })
+      await second.settle()
+      expect(second.engine.get(id).rounds[0]).toMatchObject({ state: 'working', sessionId })
+      expect(reminders()).toBe(1)
+      second.engine.close()
+
+      // The other one reads it before this computer starts again.
+      const third = await harness({ ...options, stored })
+      await third.settle()
+      expect(third.engine.get(id).rounds[0]).toMatchObject({ state: 'working', sessionId })
+      expect(reminders()).toBe(2)
+      third.engine.close()
+
+      // A version that gives no reason is taken at its word, as before.
+      refusal = {}
+      const fourth = await harness({ ...options, stored })
+      await fourth.settle()
+      expect(fourth.engine.get(id).rounds[0]).toMatchObject({
+        state: 'stuck',
+        sessionId: null,
+        stuck: { reason: 'session_gone', detail: null },
+      })
+      fourth.engine.close()
+    },
+  )
 
   it('blocks with project_unknown instead of falling back to a same-name remote repo, persists cleanly, and recovers on retry', async () => {
     const workflow = [

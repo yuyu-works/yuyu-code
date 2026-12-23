@@ -45,8 +45,14 @@ actor TestHost {
   private(set) var hellos: [JSONValue] = []
   private(set) var requests: [JSONValue] = []
   private(set) var desktopPreparations: [JSONValue] = []
-  private var desktopPrepareReason = "account-limit"
-  func setDesktopPrepareReason(_ reason: String) { desktopPrepareReason = reason }
+  /// Why it turns a desktop's viewer away; nil lets them in.
+  private var desktopPrepareReason: String? = "account-limit"
+  func setDesktopPrepareReason(_ reason: String?) { desktopPrepareReason = reason }
+  /// Whether it is still busy with the viewers that ask.
+  private var holdsDesktops = false
+  func holdDesktops(_ held: Bool) { holdsDesktops = held }
+  /// The viewers a device withdrew, each with how many hellos had come by then.
+  private(set) var desktopCancels: [(viewerId: String?, hellos: Int)] = []
   private(set) var connections = 0
   /// First messages the host dropped: neither a paired device's nor the open code's.
   private(set) var refusals = 0
@@ -472,12 +478,14 @@ actor TestHost {
       return
     case "rd.prepare":
       desktopPreparations.append(value)
+      if holdsDesktops { return }
       var prepared = value.objectValue!
       prepared["type"] = "rd.prepared"
-      prepared["reason"] = .string(desktopPrepareReason)
+      if let desktopPrepareReason { prepared["reason"] = .string(desktopPrepareReason) }
       try send(.object(prepared), on: transport)
       return
     case "rd.cancel":
+      desktopCancels.append((value["viewerId"]?.stringValue, hellos.count))
       return
     case "relay.prefer":
       prefers.append(value)

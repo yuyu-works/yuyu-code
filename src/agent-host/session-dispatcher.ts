@@ -4,13 +4,14 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
-import type {
-  AgentOptions,
-  AgentStatus,
-  YuyuRole,
-  Project,
-  RemoteDelegationRecordParams,
-  SessionSummary,
+import {
+  isRecordDamaged,
+  type AgentOptions,
+  type AgentStatus,
+  type YuyuRole,
+  type Project,
+  type RemoteDelegationRecordParams,
+  type SessionSummary,
 } from '@shared/agent-host'
 import { harnessOf, type AgentId } from '@shared/agents'
 import { countHostWorkingSessions, type BotWorkVisibility } from '@shared/bots'
@@ -47,7 +48,7 @@ import { isAbsolutePath, samePath } from './paths'
 import { classifyRemoteSessionFailure } from './session-failure'
 import { isRanked, normalizeModeAlias } from './started-mode'
 import type { CliSessionEvent } from './cli-agents'
-import { writeFileAtomic, type LogFn } from './storage'
+import { DamagedOriginal, writeFileAtomic, type LogFn } from './storage'
 
 const LEDGER_VERSION = 1
 const MAX_KEPT_DISPATCHES = 200
@@ -192,6 +193,8 @@ function maxTimestamp(...values: (number | null | undefined)[]): number | null {
 export class SessionDispatcher {
   private readonly now: () => number
   private readonly ledgerFile: string
+  /** yuyu: Keeps a ledger that did not all read as it was, before it is written again. */
+  private readonly ledgerOriginal: DamagedOriginal
   private readonly dispatches = new Map<string, PersistedRemoteDispatch>()
   /** Short-lived cache of recent remote summaries to avoid create/send vs session_update races. */
   private readonly recentSummaries = new Map<
@@ -400,12 +403,14 @@ export class SessionDispatcher {
   constructor(private readonly deps: SessionDispatcherDeps) {
     this.now = deps.now ?? Date.now
     this.ledgerFile = path.join(deps.userDataPath, 'state', 'dispatches.json')
+    this.ledgerOriginal = new DamagedOriginal({ file: this.ledgerFile, log: deps.log })
   }
 
   /** Loads the ledger; remote events are subscribed to only while a dispatch is unsettled. */
   async load(): Promise<void> {
     if (this.loaded) return
     this.loaded = true
+    const damaged: unknown[] = []
     try {
       const raw = await readFile(this.ledgerFile, 'utf8')
       const parsed = JSON.parse(raw) as Partial<PersistedLedgerFile>
@@ -422,6 +427,7 @@ export class SessionDispatcher {
             this.dispatches.set(item.id, item)
           } else {
             this.unread = true
+            damaged.push(item)
           }
         }
       }
@@ -429,6 +435,7 @@ export class SessionDispatcher {
       // No ledger yet on first start.
       this.unread = (error as NodeJS.ErrnoException).code !== 'ENOENT'
     }
+    if (this.unread) await this.ledgerOriginal.found(damaged.length > 0 ? damaged : null)
     this.syncEventsNeeded()
   }
 
@@ -1691,6 +1698,8 @@ export class SessionDispatcher {
       for (const item of pending) {
         const live = byId.get(item.targetSessionId)
         if (!live) {
+          // Whether it ended is not known: it stays open, as while its host is offline.
+          if (await this.isUnreadThere(event.hostId, item.targetSessionId)) continue
           await this.settleDispatch(
             item,
             'failed',
@@ -1702,6 +1711,18 @@ export class SessionDispatcher {
           await this.handleRemoteSessionSummary(event.hostId, live, ++this.summarySeq)
         }
       }
+    }
+  }
+
+  /** Whether the target host has the session but could not read its record. */
+  private async isUnreadThere(hostId: string, sessionId: string): Promise<boolean> {
+    try {
+      await this.inspectRemoteSession(hostId, sessionId)
+      return false
+    } catch (error) {
+      if (!(error instanceof HostError) || !isRecordDamaged(error.data)) return false
+      this.deps.log('warn', `The record of session ${sessionId} on ${hostId} could not be read`)
+      return true
     }
   }
 
@@ -2016,6 +2037,7 @@ export class SessionDispatcher {
     this.saveChain = this.saveChain
       .then(async () => {
         await mkdir(path.dirname(this.ledgerFile), { recursive: true })
+        await this.ledgerOriginal.keep()
         await writeFileAtomic(this.ledgerFile, JSON.stringify(payload, null, 2))
       })
       .catch((error: unknown) => {

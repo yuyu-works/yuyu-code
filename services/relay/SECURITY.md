@@ -33,6 +33,15 @@ week, and a fix is released before the problem is made public.
   relay's user alone, in a data directory kept at mode 0700. The container image runs as an
   unprivileged user and writes only to `/data`.
 - The install script checks the archive it downloads against the release's `SHA256SUMS`.
+- A node set up by `install-node.sh` updates itself unless its owner turned that off. Its launcher
+  checks the signature and the checksums of a downloaded version on every start, against a key built
+  into it, and runs the very file it checked; no setting skips that. The launcher, the version it came
+  with and the service file belong to root, and neither ever runs as root. The account service names a
+  version and never an address, so whoever controls it can only have nodes switch to a newer release of
+  ours, or keep them from it. Whoever controls a node's own user can keep that node from updating, and
+  cannot have the launcher start anything unsigned, or older than what the script installed. Nor can
+  they leave something behind that runs outside of the service: it opens no Unix sockets, which lead to
+  the system's own services, and its user has no home, where a key to log in with could go.
 
 ## Supported versions
 

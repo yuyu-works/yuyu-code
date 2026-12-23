@@ -182,7 +182,7 @@ enum BotV2Labels {
       String(localized: "Push branch")
     case .pr:
       if let pr = step.pr {
-        String(localized: "PR #\(pr)")
+        String(localized: "PR #\(String(pr))", table: "Yuyu")
       } else {
         String(localized: "Open PR")
       }
