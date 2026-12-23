@@ -14,6 +14,7 @@ final class FakeDesktop: Sendable {
     var silent: Set<ObjectIdentifier> = []
     var openings: [JSONObject] = []
     var controls: [MuxStream] = []
+    var pictures: [MuxStream] = []
     var endsAt: Point?
     var heard: [JSONValue] = []
   }
@@ -44,6 +45,14 @@ final class FakeDesktop: Sendable {
   /// Ends every viewer's connection, as a host that gives them up with the session's own.
   func endAll() {
     for lane in state.withLock({ $0.lanes }) { lane.close() }
+  }
+
+  /// Closes every viewer's streams without a word and leaves their connections. A computer does as
+  /// it ends them over a full one, where its last word waits for room and the close does not.
+  func closeStreams() {
+    for stream in state.withLock({ $0.pictures + $0.controls }) {
+      stream.cancel(HostRequestError(code: "unavailable", message: "Closed: host_disconnected"))
+    }
   }
 
   /// Says `message` on every viewer's `rd/control`.
@@ -105,6 +114,7 @@ final class FakeDesktop: Sendable {
     if isPicture, state.withLock({ $0.endsAt == .controlled }) { return endAll() }
     let stream = request.accept()
     if isPicture {
+      state.withLock { $0.pictures.append(stream) }
       Task { try await stream.write(RemoteDesktopBinaryCodec.encodeVideoPacket(Self.picture)) }
       return
     }

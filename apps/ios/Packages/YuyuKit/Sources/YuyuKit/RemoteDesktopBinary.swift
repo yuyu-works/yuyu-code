@@ -714,8 +714,10 @@ public final class RemoteDesktopBinarySession: Sendable {
   private struct State {
     var closed = false
     var receivedServerClose = false
-    /// Set once the computer's end of the connection through a node went. Asks whether the computer
-    /// still answers where the picture was opened, as one that ended the picture itself does.
+    /// Whether the computer's end of the connection through a node went.
+    var hasLeft = false
+    /// Asks whether the computer still answers where the picture was opened, as one that ended the
+    /// picture itself does.
     var hostAnswers: (@Sendable () async -> Bool)?
     var dialStages: [ClientDataLane.DialStage] = []
     var route: Route?
@@ -849,6 +851,7 @@ public final class RemoteDesktopBinarySession: Sendable {
   ) async {
     let ctx = await remote.dataLaneContext()
     guard !isClosed else { return }
+    state.withLock { $0.hostAnswers = { await remote.answers(on: ctx.controlConnection) } }
 
     /// Goes through a node: `last` alone, or the best there is now.
     func openNode(
@@ -866,8 +869,7 @@ public final class RemoteDesktopBinarySession: Sendable {
           switch ending {
           case .lost: self?.end(.closed(reason: nil, transportDropped: true, routeKind: .rdRelay))
           // The streams close next, after what the computer said on them before.
-          case .left:
-            self?.state.withLock { $0.hostAnswers = { await remote.answers(on: ctx.controlConnection) } }
+          case .left: self?.state.withLock { $0.hasLeft = true }
           case .refused: self?.end(.error(failure))
           }
         })
@@ -885,7 +887,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       // Where nothing was tried, nothing speaks against the connection either.
       let holds = await dialStages.isEmpty ? remote.isOn(connection) : remote.answers(on: connection)
       // One that left the node and still answers ended the picture itself.
-      let hasLeft = state.withLock { $0.hostAnswers != nil }
+      let hasLeft = state.withLock { $0.hasLeft }
       end(holds && !hasLeft ? .error(error) : .closed(reason: nil, transportDropped: !holds, routeKind: nil))
     }
 
@@ -922,7 +924,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       {
         return await fail(failure)
       } catch {
-        guard !isDeclined.withLock({ $0 }), state.withLock({ $0.hostAnswers == nil }),
+        guard !isDeclined.withLock({ $0 }), state.withLock({ !$0.hasLeft }),
           await remote.isOn(ctx.controlConnection)
         else {
           return await fail(original)
@@ -1116,18 +1118,20 @@ public final class RemoteDesktopBinarySession: Sendable {
       case .end:
         continue
       case .closed(let error):
-        let (hadServerClose, hostAnswers) = state.withLock { ($0.receivedServerClose, $0.hostAnswers) }
+        let (hadServerClose, hasLeft, hostAnswers) = state.withLock {
+          ($0.receivedServerClose, $0.hasLeft, $0.hostAnswers)
+        }
         if !hadServerClose {
-          if let hostAnswers {
-            emit(.closed(reason: nil, transportDropped: await !hostAnswers(), routeKind: .rdRelay))
-          } else if let error = error?.markingRemoteDesktopRelayRestrictedIfNeeded(), error.isOfficialRelayRestricted {
+          if let error = error?.markingRemoteDesktopRelayRestrictedIfNeeded(), error.isOfficialRelayRestricted {
             emit(.error(error))
           } else {
             // The computer may say with its last word that it wants this device no more.
-            let isRefused =
-              lane.closingReason.map { $0 == .remoteOff || !$0.reconnects } ?? (error?.code == "forbidden")
+            var isOver = lane.closingReason.map { $0 == .remoteOff || !$0.reconnects } ?? (error?.code == "forbidden")
+            // That word does not always get through. One that left the node, or closed the picture and
+            // not the connection, ended it if it still answers.
+            if !isOver, hasLeft || !lane.isClosed { isOver = await hostAnswers?() ?? false }
             let route = RemoteDesktopRouteKind(dataLaneRoute: lane.routeKind)
-            emit(.closed(reason: nil, transportDropped: !isRefused, routeKind: route))
+            emit(.closed(reason: nil, transportDropped: !isOver, routeKind: route))
           }
         }
         close()

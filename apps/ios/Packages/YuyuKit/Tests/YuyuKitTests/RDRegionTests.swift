@@ -1147,6 +1147,21 @@ extension RDRegionTests {
     await bench.control.stop()
   }
 
+  /// The computer's last word may stay behind on a connection that is full, whose streams close all
+  /// the same. Whether it ended the picture is asked there too.
+  @Test(arguments: [true, false]) func asksAboutAPictureClosedOnAConnectionThatStays(answers: Bool) async throws {
+    var timing = fastTiming
+    timing.waitingAnswer = .milliseconds(500)
+    let bench = try await NodeBench(timing: timing, p2p: .open)
+    let screen = await Screen(bench)
+    try await waitFor { await screen.pictures == 1 }
+    if !answers { await bench.host.silence() }
+    bench.desktop.closeStreams()
+    try await waitFor { if answers { await screen.isOver } else { await screen.pictures == 2 } }
+    #expect(await screen.pictures == (answers ? 1 : 2))
+    await bench.control.stop()
+  }
+
   /// Nor is another way tried for one the computer ended, be it the first or one that comes back.
   @Test(arguments: FakeDesktop.Point.allCases, FakeNode.goneCodes)
   func leavesAPictureEndedWhileItOpensToTheUser(at point: FakeDesktop.Point, code: Int) async throws {
