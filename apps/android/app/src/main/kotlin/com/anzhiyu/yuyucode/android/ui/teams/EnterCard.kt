@@ -105,7 +105,7 @@ private fun RequestCard(
 private fun RequestView.nextStep(view: TeamView, now: Long): Pair<String, String?> {
     val t = YuyuTeamStrings::t
     val check = checks.firstOrNull()
-    val minutes = check?.let { minutesLeft(it.expiresAtMs, now) } ?: 0
+    val minutes = check?.let { minutesLeft(it.endsAtMs(now), now) } ?: 0
     return when (stage) {
         RequestStage.SENDING, RequestStage.WAITING -> {
             val left = expiresAtMs?.let { timeLeft(it, now) }
@@ -121,8 +121,8 @@ private fun RequestView.nextStep(view: TeamView, now: Long): Pair<String, String
         }
         RequestStage.READY, RequestStage.CHOSEN -> when {
             check == null || checks.size > 1 -> t("Choose who you’re checking with") to null
-            check.isMine -> YuyuTeamStrings.tf("Check with %@", check.who) to timeLeft(check.expiresAtMs, now)
-            else -> YuyuTeamStrings.tf("%@ is ready to check", check.who.asStart) to timeLeft(check.expiresAtMs, now)
+            check.isMine -> YuyuTeamStrings.tf("Check with %@", check.who) to timeLeft(check.endsAtMs(now), now)
+            else -> YuyuTeamStrings.tf("%@ is ready to check", check.who.asStart) to timeLeft(check.endsAtMs(now), now)
         }
         RequestStage.COMPARING -> t("Did the numbers match?") to null
         RequestStage.MATCHED -> {

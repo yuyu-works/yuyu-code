@@ -197,7 +197,7 @@ private fun AwaitDigitsPage(place: ErrandPlace, device: WaitingDevice, check: Ap
     val team = place.view
     val now = rememberNow(CHECKING_CLOCK_MS)
     LookAtCheck(place, device)
-    SaysTimeLeft(check.expiresAtMs, now)
+    SaysTimeLeft(check.endsAtMs(now), now)
     StepPage(
         reach = Reach.Connecting,
         marks = YuyuIcon.Phone to device.kind.icon,
@@ -214,7 +214,7 @@ private fun AwaitDigitsPage(place: ErrandPlace, device: WaitingDevice, check: Ap
             )
         } else {
             YuyuTeamStrings.tf("Ask them to open %@ and tap Show 3-group security code.", team.title)
-        }.withTimeLeft(check.expiresAtMs, now),
+        }.withTimeLeft(check.endsAtMs(now), now),
         secondary = notNow(app),
         note = { StepNotes(place.offlineNote()) },
     )
@@ -250,10 +250,10 @@ private fun TypingPage(place: ErrandPlace, device: WaitingDevice, check: Approva
     val rights = groups.mapIndexed { index, typed -> typed.length == TypedDigits.GROUP_SIZE && isRight(index, typed) }
     val wrong = groups.indices.firstOrNull { groups[it].length == TypedDigits.GROUP_SIZE && !rights[it] }
     val areAllRight = rights.all { it }
-    val hasLittleTime = minutesLeft(check.expiresAtMs, now) in 1 until FEW_MINUTES
+    val hasLittleTime = minutesLeft(check.endsAtMs(now), now) in 1 until FEW_MINUTES
     // The request may be taken back or let in by somebody else meanwhile.
     LookAfterWaiting(app, view.id)
-    SaysTimeLeft(check.expiresAtMs, now)
+    SaysTimeLeft(check.endsAtMs(now), now)
 
     fun approve() = owner.before(t("Confirm it’s you before approving this device")) {
         app.teams.approve(view.id, device.request, groups, device.project)
@@ -315,7 +315,7 @@ private fun TypingPage(place: ErrandPlace, device: WaitingDevice, check: Approva
                     else -> t("A match moves you to the next group.").takeUnless { hasLittleTime }
                 },
                 isWrong = wrong != null,
-                timeLeft = timeLeft(check.expiresAtMs, now).takeIf { hasLittleTime },
+                timeLeft = timeLeft(check.endsAtMs(now), now).takeIf { hasLittleTime },
             ),
             isOpen = !isApproving,
             onType = { state.typed = TypedDigits.after(state.typed, it, isRight) },

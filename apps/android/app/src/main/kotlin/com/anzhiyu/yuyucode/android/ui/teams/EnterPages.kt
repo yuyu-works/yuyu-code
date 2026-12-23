@@ -401,7 +401,7 @@ private fun CheckPage(place: ErrandPlace, request: RequestView, check: DeviceChe
         },
         secondary = notNow(place.app),
         onBack = onBack.takeUnless { isChosen },
-        note = { StepNotes(place.blocker ?: place.offlineNote(), timeLeft = timeLeft(check.expiresAtMs, now)) },
+        note = { StepNotes(place.blocker ?: place.offlineNote(), timeLeft = timeLeft(check.endsAtMs(now), now)) },
     ) {
         StepFacts(
             listOfNotNull(
@@ -421,10 +421,10 @@ private fun DigitsPage(place: ErrandPlace, request: RequestView, check: DeviceCh
     val app = place.app
     val now = rememberNow(COMPARING_CLOCK_MS)
     val isMatched = request.stage == RequestStage.MATCHED
-    val isLate = minutesLeft(check.expiresAtMs, now) == 0L
+    val isLate = minutesLeft(check.endsAtMs(now), now) == 0L
     val texts = digitsTexts(check)
     ScreenStaysOn()
-    SaysTimeLeft(check.expiresAtMs, now)
+    SaysTimeLeft(check.endsAtMs(now), now)
     SaysChanges(texts.movesOn.takeIf { isMatched } ?: texts.isLate.takeIf { isLate })
     StepPage(
         reach = Reach.Connecting,
@@ -442,11 +442,11 @@ private fun DigitsPage(place: ErrandPlace, request: RequestView, check: DeviceCh
     ) {
         InStepRoom { room -> DigitRows(place.codes?.digits, room) }
         when {
-            isMatched -> StepRemark(texts.movesOn.withTimeLeft(check.expiresAtMs, now))
+            isMatched -> StepRemark(texts.movesOn.withTimeLeft(check.endsAtMs(now), now))
             // It may well be approved by now, which the user has to hear from the other side.
             isLate -> StepRemark(texts.isLate)
             else -> WaitingLine(
-                YuyuTeamStrings.tf("Waiting for %@… %@ min left", check.who, minutesLeft(check.expiresAtMs, now)),
+                YuyuTeamStrings.tf("Waiting for %@… %@ min left", check.who, minutesLeft(check.endsAtMs(now), now)),
             )
         }
     }

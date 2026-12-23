@@ -146,7 +146,14 @@ data class DeviceCheck(
     val isMine: Boolean = false,
     /** Whether the team belongs to that person, by its records. */
     val isOwner: Boolean = false,
-)
+) {
+    fun endsAtMs(nowMs: Long): Long = endOfCheck(expiresAtMs, nowMs)
+}
+
+/** When a check is over by this phone's clock. It has ten minutes, and the server that says so may be ahead. */
+private fun endOfCheck(saidMs: Long, nowMs: Long): Long = minOf(saidMs, nowMs + CHECK_LIFETIME_MS)
+
+private const val CHECK_LIFETIME_MS = 10 * 60_000L
 
 /** Who can read a team apart from its members. */
 @Serializable
@@ -227,7 +234,9 @@ data class ApprovalCheck(
     val isReady: Boolean = false,
     /** It ran out. This phone cannot do it a second time for the same request. */
     val isOver: Boolean = false,
-)
+) {
+    fun endsAtMs(nowMs: Long): Long = endOfCheck(expiresAtMs, nowMs)
+}
 
 /** Somebody comparing digits with a waiting device in place of this phone. */
 @Serializable

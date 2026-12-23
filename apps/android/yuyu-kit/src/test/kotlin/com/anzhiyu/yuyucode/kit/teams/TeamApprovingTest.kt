@@ -763,6 +763,19 @@ class TeamApprovingTest {
     }
 
     @Test
+    fun `a check has ten minutes at most, also when the server's clock is ahead`() {
+        val now = 1_700_000_000_000
+        val tenMinutes = 10 * 60_000L
+        val own = ApprovalCheck(expiresAtMs = now + tenMinutes)
+        val offered = DeviceCheck("d", "a", kind = TeamDeviceKind.PHONE, fingerprint = "", expiresAtMs = now + tenMinutes)
+        for (endsAtMs in listOf(own::endsAtMs, offered::endsAtMs)) {
+            assertEquals(now - 2_000 + tenMinutes, endsAtMs(now - 2_000))
+            assertEquals(now + tenMinutes, endsAtMs(now))
+            assertEquals(now + tenMinutes, endsAtMs(now + 60_000))
+        }
+    }
+
+    @Test
     fun `a check that ran out takes a new request`() = runTest {
         settle()
         val new = asking()
