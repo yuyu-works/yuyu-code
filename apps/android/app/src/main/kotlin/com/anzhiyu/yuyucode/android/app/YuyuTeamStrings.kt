@@ -412,6 +412,7 @@ object YuyuTeamStrings {
         "Withdraw the ones you don’t need, then request again." to "先撤回不用的，再来申请这台。",
         "View requests" to "看看是哪几台",
         "Withdraw request" to "撤回申请",
+        "Continue" to "继续",
         "You’ve reached the device limit in %@" to "你在%@的设备满了",
         "Each person can have 20. Revoke one you don’t use on an approved device or on the web, then request again." to
             "一个人最多 20 台。在已核准的设备或网页上注销一台不用的，再来申请。",
