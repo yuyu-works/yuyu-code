@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -392,5 +394,51 @@ func TestAProgramOpenedForWritingWhileItStartsIsKilled(t *testing.T) {
 	os.OpenFile(filepath.Join(dir, Program), os.O_WRONLY|syscall.O_NONBLOCK, 0)
 	if _, err := c.watch(program, nil); !errors.Is(err, errChanged) {
 		t.Errorf("it runs: %v", err)
+	}
+}
+
+// The test program stands in for the node's when ATTACH is set, as Attach takes descriptors 3 and 4
+// for the launcher's.
+func TestMain(m *testing.M) {
+	if os.Getenv("ATTACH") == "" {
+		os.Exit(m.Run())
+	}
+	generation, heartbeat := Attach()
+	heartbeat()
+	inherited, err := exec.Command("sh", "-c", "for fd in 3 4; do (: >&$fd) 2>&- && echo $fd; done; :").Output()
+	fmt.Printf("%d %q %v", generation, inherited, err)
+}
+
+func TestAttach(t *testing.T) {
+	heartbeats, pipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer heartbeats.Close()
+	file, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	for _, c := range []struct {
+		name, generation string
+		third            *os.File
+		want             string
+	}{
+		{"a launcher", "1", pipe, `1 "" <nil>`},
+		{"a later one", "2", pipe, `2 "" <nil>`},
+		{"none", "", pipe, `0 "3\n4\n" <nil>`},
+		{"a variable that somebody set", "1", file, `0 "3\n4\n" <nil>`},
+	} {
+		program := exec.Command(os.Args[0])
+		program.Env = append(os.Environ(), "ATTACH=1", Environment+"="+c.generation)
+		program.ExtraFiles = []*os.File{c.third, file}
+		if said, err := program.CombinedOutput(); err != nil || string(said) != c.want {
+			t.Errorf("%s: %q, %v, not %q", c.name, said, err, c.want)
+		}
+	}
+	pipe.Close()
+	if heard, err := io.ReadAll(heartbeats); err != nil || string(heard) != "heartbeat\nheartbeat\n" {
+		t.Errorf("the launcher hears %q, %v", heard, err)
 	}
 }
