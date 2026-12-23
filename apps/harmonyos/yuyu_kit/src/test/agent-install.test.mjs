@@ -144,6 +144,16 @@ test('a way to install whose program is missing is marked and cannot be pressed'
   assert.deepEqual(told, []);
 });
 
+test('each way to install is shown once, under the name of the agent', async () => {
+  const agent = await claudeCode([...CURL, BREW]);
+  const page = show(HostHarnessesPage, paired(agent));
+  for (const { label } of agent.installMethods) {
+    const [before, ...after] = textOn(page).split(label);
+    assert.equal(after.length, 1, label);
+    assert.ok(before.includes(agent.name), label);
+  }
+});
+
 test('a computer that does not say which ways it has lets each be tried', async () => {
   const agent = await claudeCode(CURL);
   for (const method of agent.installMethods) delete method.available;
