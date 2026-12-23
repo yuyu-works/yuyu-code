@@ -322,6 +322,36 @@ describe('createWorktreeGit', () => {
       expect(await isThere(thrownAway.path)).toBe(false)
     })
 
+    it('tells which commits are on no branch for as long as they hold up the removal (#967)', async () => {
+      const record = await create('loose commits')
+      await commit(record.path, 'on-branch.txt', 'x\n')
+      expect(await worktrees.inspect(project, record)).not.toHaveProperty('loose')
+      git(record.path, 'switch', '-q', '--detach')
+      expect(await worktrees.inspect(project, record)).not.toHaveProperty('loose')
+
+      await commit(record.path, 'loose.txt', 'x\n')
+      await commit(record.path, 'loose.txt', 'y\n')
+      const head = git(record.path, 'rev-parse', 'HEAD').trim()
+      const state = await worktrees.inspect(project, record)
+      expect(state).toMatchObject({ unpushed: 3, loose: { count: 2, head } })
+      await expect(
+        worktrees.remove(project, record, { branch: 'keep', expected: state }),
+      ).rejects.toMatchObject({ code: 'restricted' })
+
+      // A tag keeps them as a branch does.
+      git(project, 'tag', 'keeps-loose', head)
+      expect(await worktrees.inspect(project, record)).not.toHaveProperty('loose')
+      git(project, 'tag', '-d', 'keeps-loose')
+
+      git(record.path, 'switch', '-q', '--create', 'fix/loose-commits')
+      const kept = await worktrees.inspect(project, record)
+      expect(kept).toMatchObject({ unpushed: 3 })
+      expect(kept).not.toHaveProperty('loose')
+      expect(await worktrees.remove(project, record, { branch: 'keep', expected: kept })).toEqual({
+        branchDeleted: false,
+      })
+    })
+
     it('does not take what a stopped rebase has checked out for the work', async () => {
       await commit(project, 'rebased.txt', 'base\n')
       const record = await create('stopped rebase')

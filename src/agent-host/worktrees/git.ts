@@ -17,6 +17,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import type {
+  LooseCommits,
   WorktreeKeptRepository,
   WorktreeRepositoryInspection,
   WorktreeRepositoryRecord,
@@ -2027,6 +2028,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       head !== null &&
       !unsavedHead &&
       ((await isAncestor(repoPath, head, baseOid)) || (await mergedInto(repoPath, head, targets)))
+    const loose = own !== undefined && !merged ? await looseCommits(repoPath, own) : null
     return {
       exists: existsOnDisk,
       branchExists: head !== null,
@@ -2035,8 +2037,26 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       unpushed,
       merged,
       ...(unsavedHead ? { unsavedHead: true as const } : {}),
+      ...(loose ? { loose } : {}),
       ...(folderThere && !there ? { unlisted: true as const } : {}),
     }
+  }
+
+  /** What a worktree has checked out on no branch, tag or remote branch, or null without any. */
+  async function looseCommits(repoPath: string, own: ListedWorktree): Promise<LooseCommits | null> {
+    if (!own.detached || own.head === null) return null
+    const listed = await git(repoPath, [
+      'rev-list',
+      '--count',
+      own.head,
+      '--not',
+      '--branches',
+      '--tags',
+      '--remotes',
+    ])
+    if (!ok(listed)) throw gitError('git rev-list', listed)
+    const count = Number(listed.stdout.trim())
+    return count === 0 ? null : { count, head: own.head }
   }
 
   async function inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection> {
@@ -2068,6 +2088,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           unpushed: state.unpushed,
           merged: state.merged,
           ...(state.unsavedHead ? { unsavedHead: true as const } : {}),
+          ...(state.loose ? { loose: state.loose } : {}),
           ...(state.unlisted ? { unlisted: true as const } : {}),
         }
       },
@@ -2154,39 +2175,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return true
   }
 
-  /**
-   * Refuses to remove a worktree whose detached HEAD has commits on no branch, tag or remote: a
-   * branch's stay in the repository, but nothing keeps these once the folder is gone.
-   */
-  async function assertCommitsKept(
-    projectPath: string,
-    record: WorktreeRecord,
-    state: WorktreeInspection,
-  ): Promise<void> {
-    for (const entry of state.repositories ?? [
-      { ...state, repo: projectPath, path: record.path },
-    ]) {
-      if (!entry.exists || entry.merged) continue
-      const own = (await listWorktrees(entry.repo))
-        .slice(1)
-        .find((item) => samePath(item.path, entry.path, platform))
-      if (!own?.detached || own.head === null) continue
-      const loose = await git(entry.repo, [
-        'rev-list',
-        '--max-count=1',
-        own.head,
-        '--not',
-        '--branches',
-        '--tags',
-        '--remotes',
-      ])
-      if (!ok(loose)) throw gitError('git rev-list', loose)
-      if (loose.stdout.trim() !== '') {
-        throw new HostError('restricted', t('worktree.commitsOnNoBranch', { path: entry.path }))
-      }
-    }
-  }
-
   async function remove(
     projectPath: string,
     record: WorktreeRecord,
@@ -2207,7 +2195,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       throw new HostError('conflict', t('worktree.changedSinceInspected'))
     }
     if (options.branch !== 'discard' && !state.merged) {
-      await assertCommitsKept(projectPath, record, state)
+      // A branch's commits stay in the repository, but nothing keeps these once the folder is gone.
+      const at = (state.repositories ?? [{ ...state, path: record.path }]).find((r) => r.loose)
+      if (at) throw new HostError('restricted', t('worktree.commitsOnNoBranch', { path: at.path }))
     }
 
     if (record.repositories && record.repositories.length > 0) {

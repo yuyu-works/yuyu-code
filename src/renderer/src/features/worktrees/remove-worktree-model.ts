@@ -1,10 +1,10 @@
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
 import { dedupeWorktreeRemovalSessions } from '@shared/existing-worktree'
-import type { WorktreeInspection } from '@shared/git'
+import type { LooseCommits, WorktreeInspection } from '@shared/git'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { allowsTerminal } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -45,6 +45,17 @@ export function canRemoveWorktree(summary: Pick<SessionSummary, 'worktree'>): bo
   )
 }
 
+/** Commits on no branch, with the folder git has them checked out in. */
+export type LooseAt = LooseCommits & { path: string }
+
+/** Where the worktree has such commits: in its folder, or in some repositories of a task folder. */
+export function looseIn(inspected: WorktreeInspection, worktreePath: string): LooseAt[] {
+  const hostId = hostOfPath(worktreePath)
+  return (inspected.repositories ?? [{ ...inspected, path: worktreePath }]).flatMap((part) =>
+    part.loose ? [{ ...part.loose, path: onHost(hostId, hostPath(part.path)) }] : [],
+  )
+}
+
 /**
  * What the question offers: `branch` removes the worktree and its merged branch, `worktree` only
  * the folder, and `atStake` the folder after a warning about what it loses. Unpushed commits count
@@ -52,7 +63,8 @@ export function canRemoveWorktree(summary: Pick<SessionSummary, 'worktree'>): bo
  */
 export function removalChoice(inspected: WorktreeInspection): 'branch' | 'worktree' | 'atStake' {
   const clean = inspected.uncommitted === 0 && (inspected.unpushed === 0 || inspected.merged)
-  if (!clean) return 'atStake'
+  const loose = (inspected.repositories ?? [inspected]).some((part) => part.loose)
+  if (!clean || loose) return 'atStake'
   return inspected.merged && inspected.branchExists ? 'branch' : 'worktree'
 }
 
