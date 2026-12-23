@@ -95,7 +95,7 @@ private final class Computer: HostChannel {
 }
 
 /// A phone in front on a free network, whose user waits for nothing.
-@MainActor private final class Phone: ThreadReadAheadSource {
+@MainActor private class Phone: ThreadReadAheadSource {
   var summaries: [String: SessionSummary] = [:]
   var isInFront = true
   var isAwaited = false
@@ -156,6 +156,21 @@ private final class Computer: HostChannel {
 
   /// Which of these sessions have a thread saved.
   func saved(_ ids: String...) -> [String] { ids.filter { cache.thread($0, on: "mac") != nil } }
+}
+
+/// One whose sessions are archived while the first thread is being written.
+@MainActor private final class ArchivingPhone: Phone {
+  override var summaries: [String: SessionSummary] {
+    get {
+      guard cache.bytesWritten > 0 else { return super.summaries }
+      return super.summaries.mapValues { summary in
+        var archived = summary
+        archived.archivedAt = 5
+        return archived
+      }
+    }
+    set { super.summaries = newValue }
+  }
 }
 
 @MainActor @Suite struct ThreadReadAheads {
@@ -379,6 +394,47 @@ private final class Computer: HostChannel {
     phone.connect([try listedSession("later", archivedAt: 6), try listedSession("kept")])
     try await waitFor { await phone.saved("later").isEmpty }
     #expect(phone.saved("run", "kept") == ["run", "kept"])
+  }
+
+  /// Itself, the one above it, with which it leaves the list, or another.
+  @Test(arguments: ["s", "above", "other"])
+  func aSessionArchivedWhileItIsReadKeepsNoThread(_ archived: String) async throws {
+    let phone = Phone([
+      try listedSession("s", parentId: "above"), try listedSession("above"), try listedSession("other"),
+    ])
+    phone.followed = ["above", "other"]
+    phone.computer.state.withLock {
+      $0.arriving = { [weak phone] in
+        phone?.change(archived) { $0.archivedAt = 5 }
+        phone?.ahead.tidy()
+      }
+    }
+    phone.connect()
+    try await phone.clock.pass(phone.limits.idle)
+    // It looks at the list again after the read, since that changed.
+    try await phone.idle()
+    phone.cache.flushNow()
+    let kept = archived == "other" ? ["s"] : []
+    #expect(phone.computer.asked == ["s"])
+    #expect(phone.saved("s") == kept)
+    #expect(phone.readAhead == kept)
+
+    // Restored, for which its computer moves no time, it is read again.
+    phone.computer.state.withLock { $0.arriving = nil }
+    phone.change(archived) { $0.archivedAt = nil }
+    try await phone.idle()
+    #expect(phone.saved("s") == ["s"])
+    #expect(phone.readAhead == ["s"])
+  }
+
+  @Test func aSessionArchivedWhileItIsWrittenKeepsNoThread() async throws {
+    let phone = ArchivingPhone([try listedSession("s")])
+    phone.connect()
+    try await phone.idle()
+    phone.cache.flushNow()
+    #expect(phone.cache.bytesWritten > 0)
+    #expect(phone.saved("s").isEmpty)
+    #expect(phone.readAhead.isEmpty)
   }
 
   @Test func whatTheUserClearedStaysAwayUntilTheNextConnection() async throws {

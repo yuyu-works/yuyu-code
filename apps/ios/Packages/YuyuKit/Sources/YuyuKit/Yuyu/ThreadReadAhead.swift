@@ -160,7 +160,8 @@ public final class ThreadReadAhead {
     update()
   }
 
-  /// Deletes the saved threads of the sessions that are archived.
+  /// Deletes the saved threads of the sessions that are archived. One that is just being read may
+  /// have none yet, so `readAhead` looks again once it is saved.
   public func tidy() {
     Task {
       guard let notes = await cache.notes(on: hostId), let sessions = source?.summaries else { return }
@@ -246,7 +247,12 @@ public final class ThreadReadAhead {
       let thread = try? await ThreadState.reading(snapshot)
       // Ended meanwhile, as when all that was saved of the host is deleted with its server.
       guard let source else { return false }
-      if let thread, await cache.save(thread, read: place, listed: summary) {
+      let isKept = if let thread { await cache.save(thread, read: place, listed: summary) } else { false }
+      if HomeTreeBuilder.isArchived(id, summaries: source.summaries) {
+        // Archived meanwhile, maybe only as it was being written. It is not refused either, since
+        // the host moves no time when it restores it.
+        cache.remove([id], on: hostId)
+      } else if isKept {
         caughtUp.insert(id)
         source.didReadAhead(id)
       } else {
