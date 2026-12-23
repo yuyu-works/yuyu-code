@@ -2150,7 +2150,7 @@
     "errors": {
       "offline": "Can’t reach the server. Nothing changed. Try again once you’re online.",
       "signed_out": "Your sign-in expired. Nothing changed. Sign in and try again.",
-      "account_changed": "Another account has signed in since. Nothing changed.",
+      "account_changed": "Another account signed in partway through. Nothing changed. Try again.",
       "unconfirmed": "No answer came back, so it’s not known whether it went through. Trying again can’t do it twice.",
       "task_changed": "Someone just changed this task. It’s up to date now, so take a look and try again.",
       "already_claimed": "Someone else claimed it first.",
