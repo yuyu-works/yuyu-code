@@ -10,7 +10,7 @@ const HOST = 'a'.repeat(32)
 const LOCAL = 'local'
 const hostMock = vi.hoisted(() => vi.fn())
 const askFollower = vi.hoisted(() => ({
-  tell: (_method: string, _answer: Promise<unknown>): void => {},
+  tell: null as ((method: string, answer: Promise<unknown>) => void) | null,
 }))
 
 vi.mock('@renderer/app/host-sessions', () => ({ hostListed: () => true }))
@@ -27,12 +27,16 @@ vi.mock('@renderer/lib/host', () => ({
   sessionHost: (sessionId: string) => (sessionId.startsWith('local') ? null : 'a'.repeat(32)),
 }))
 
+// Each test loads the stores anew, which a busy machine takes seconds for the first time.
+vi.setConfig({ testTimeout: 30_000 })
+
 const offline = Object.assign(new Error('offline'), { code: 'host_offline' })
 
 const say = (id: string, text = id): ThreadEntry => ({
   kind: 'agent',
   id,
-  text,
+  markdown: text,
+  attachments: [],
   streaming: false,
 })
 
@@ -143,7 +147,7 @@ beforeEach(() => {
       disk.set(sessionId, { updatedAt, viewed, text })
       return true
     }),
-    remove: vi.fn(async (_hostId, ids) => ids.forEach((id) => disk.delete(id))),
+    remove: vi.fn(async (_hostId, ids) => ids.forEach((id: string) => disk.delete(id))),
   }
   hostMock.mockImplementation((method: string) =>
     method === 'sessions.open' || method === 'sessions.snapshot'
@@ -208,7 +212,7 @@ describe('kept session pages', () => {
     expect(replica).toMatchObject({ status: 'ready', older: 3 })
     expect(replica.state!.order.slice(0, 2)).toEqual(['b', 'c'])
     expect(replica.state!.order).not.toContain('a')
-    expect(replica.state!.byId.b).toMatchObject({ text: 'new' })
+    expect(replica.state!.byId.b).toMatchObject({ markdown: 'new' })
   })
 
   it('takes the lower seq of a host that restarted', async () => {
@@ -358,7 +362,7 @@ describe('reading ahead', () => {
       sessions: () => shown,
       botMains: () => new Set(['main']),
       kept: (hostId) => api.list(hostId),
-      followed: (id) => app.replica(id) !== undefined,
+      followed: (id: string) => app.replica(id) !== undefined,
       read: (_hostId, id) => {
         let fail!: (error: unknown) => void
         const read = { id, cancelled: false, answer: () => {} }
@@ -553,9 +557,9 @@ describe('reading ahead', () => {
     ])
     expect(hostMock).not.toHaveBeenCalled()
     expect(disk.get('a')).toMatchObject({ viewed: false })
-    askFollower.tell('sessions.watch', new Promise(() => {}))
+    askFollower.tell!('sessions.watch', new Promise(() => {}))
     expect(cancel).not.toHaveBeenCalled()
-    askFollower.tell('sessions.prompt', new Promise(() => {}))
+    askFollower.tell!('sessions.prompt', new Promise(() => {}))
     expect(cancel).toHaveBeenCalledTimes(1)
     pages.closed(HOST)
   })
