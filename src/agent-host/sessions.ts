@@ -847,6 +847,7 @@ import { gateFor, type AccessTier, type GateAction, type GateDecision } from './
 import {
   joinedOrigin,
   originOfPrompt,
+  promptHasBotFullAccess,
   turnOriginOf,
   type TurnOrigin,
   type TurnPrompt,
@@ -1519,6 +1520,8 @@ export interface BotWorkPermissionSnapshot {
   mcpTool?: { server: string; tool: string }
   /** A routine's run asked: its Bot's chat shows the request, but nobody but the user answers it. */
   userOnly?: true
+  /** The other computer says its session runs in Full access; the grant is still to be checked. */
+  remoteFullAccess?: true
 }
 
 export interface SessionManagerDeps {
@@ -1700,6 +1703,11 @@ export interface SessionManagerDeps {
   botReadRoots?(botId: string, sessionId: string): string[]
   /** Extra local folders explicitly granted write/commands/full access to a Bot. */
   botWriteRoots?(botId: string, sessionId: string): string[]
+  /**
+   * Whether work a Bot of this computer runs in `sessionId` is the user's own (their chat with the
+   * Bot, or a Routine with Full access) and the user's grant for its project is Full access now.
+   */
+  botWorkHasFullAccess?(botId: string, sessionId: string, requestId: string | undefined): boolean
   /** Whether this Bot currently holds a persistent MCP tool grant for `(server, tool)`. */
   botHasMcpToolGrant?(botId: string, server: string, tool: string): boolean
   /** Persists a concrete MCP tool grant on this Bot after explicit user approval. */
@@ -13707,7 +13715,17 @@ export class SessionManager {
     const added = prompts
       .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
       .reduce(joinedOrigin)
+    const botFullAccess =
+      record.origin === 'bot_work' &&
+      (!options?.joins || record.botFullAccessTurn === true) &&
+      prompts.every(
+        (prompt) =>
+          promptHasBotFullAccess(record, prompt) &&
+          !(prompt.from?.sessionId && this.isChannelTurn(prompt.from.sessionId)),
+      )
     record.turnOrigin = options?.joins ? joinedOrigin(turnOriginOf(record), added) : added
+    if (botFullAccess) record.botFullAccessTurn = true
+    else delete record.botFullAccessTurn
   }
 
   /** Who set off the session's last turn; a subagent's work belongs to its session's turn. */
@@ -16273,7 +16291,11 @@ export class SessionManager {
   async requests(
     sessionId: string,
     images: ImageMode = 'refs',
-  ): Promise<{ entries: ThreadEntry[]; askedAt?: Record<string, number> }> {
+  ): Promise<{
+    entries: ThreadEntry[]
+    askedAt?: Record<string, number>
+    fullAccess?: string[]
+  }> {
     const record = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
     if (!live) {
@@ -16319,7 +16341,8 @@ export class SessionManager {
         if (at !== undefined) askedAt[entry.id] = at
         else if (entry.kind === 'decision') askedAt[entry.id] = entry.at
       }
-      return { entries, askedAt }
+      const fullAccess = this.remoteFullAccessRequests(live)
+      return { entries, askedAt, ...(fullAccess.length > 0 ? { fullAccess } : {}) }
     })
   }
 
@@ -45453,7 +45476,7 @@ export class SessionManager {
     const deny = request.options.find((option) => option.kind === 'reject_once')
     if (
       !plugins?.wants('session.permissionRequested') ||
-      live.record.origin !== 'user' ||
+      (live.record.origin !== 'user' && !this.botWorkRunsInFullAccess(live)) ||
       request.questions ||
       request.plan !== undefined ||
       request.elicitation ||
@@ -45527,7 +45550,7 @@ export class SessionManager {
     if (
       request.pluginChecked ||
       !plugins?.wants('session.permissionRequested') ||
-      live.record.origin !== 'user' ||
+      (live.record.origin !== 'user' && !this.botWorkRunsInFullAccess(live)) ||
       request.questions ||
       request.plan !== undefined ||
       request.elicitation ||
@@ -45578,6 +45601,60 @@ export class SessionManager {
         },
       },
     ])
+  }
+
+  /**
+   * Whether Antigravity work a Bot handed out runs in Full access, so that Kettu answers the tool
+   * requests agy still sends there. It widens no other gate: `isSessionFullAccess` stays the
+   * owner's own turns. On another computer than the Bot's it says only what the session knows; the
+   * Bot's home computer holds the grant and answers.
+   */
+  private botWorkRunsInFullAccess(live: Live): boolean {
+    const { record } = live
+    const { bot } = record
+    if (
+      record.origin !== 'bot_work' ||
+      !bot ||
+      harnessOf(record.agentId) !== 'antigravity' ||
+      record.botFullAccessTurn !== true ||
+      record.botTurnRestore ||
+      live.botTurn ||
+      live.routineScope !== null ||
+      live.closing ||
+      live.removing ||
+      this.isChannelTurn(live.id)
+    ) {
+      return false
+    }
+    const { config } = live.thread.session
+    if (config.some((option) => option.category === 'mode' && option.pending)) return false
+    const mode = effectiveModeOf(record.agentId, config)
+    if (!mode || mode.planning || !isFullAccessMode(mode.value)) return false
+    return (
+      bot.homeHostId != null ||
+      this.deps.botWorkHasFullAccess?.(bot.botId, live.id, bot.requestId) === true
+    )
+  }
+
+  /** The waiting requests of a remote Bot's work here that its home computer may allow at once. */
+  private remoteFullAccessRequests(live: Live): string[] {
+    if (live.record.bot?.homeHostId == null || !this.botWorkRunsInFullAccess(live)) return []
+    const out: string[] = []
+    for (const [requestId, pending] of live.permissions) {
+      const entry = live.thread.byId[pending.toolEntryId]
+      if (
+        entry?.kind === 'tool' &&
+        entry.question === undefined &&
+        !pending.questions &&
+        !pending.plan &&
+        !pending.elicitation &&
+        !pending.nonBlocking &&
+        !this.isOutsideStepAllowedPaths(live, entry)
+      ) {
+        out.push(requestId)
+      }
+    }
+    return out
   }
 
   /** Effective workflow `allowed_paths` on `live`, inheriting from parent for native subagents. */
@@ -45685,7 +45762,13 @@ export class SessionManager {
       !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
     // A delegated session must reach its own scope and permission checks below.
     const requireApproval = request.requireTraeApproval && live.record.origin === 'user'
-    if (isPlainToolGate && !requireApproval && this.isSessionFullAccess(live.id)) {
+    const botFullAccess =
+      isPlainToolGate && live.record.bot?.homeHostId == null && this.botWorkRunsInFullAccess(live)
+    if (
+      isPlainToolGate &&
+      !requireApproval &&
+      (botFullAccess || this.isSessionFullAccess(live.id))
+    ) {
       const allowOption =
         request.options.find((option) => option.kind === 'allow_once') ??
         request.options.find((option) => option.kind === 'allow_always')
@@ -49055,7 +49138,7 @@ export class SessionManager {
   }
 
   /** Whether the session's turn came through a channel, a webhook or work either handed on. */
-  private isChannelTurn(sessionId: string): boolean {
+  isChannelTurn(sessionId: string): boolean {
     if (this.live.get(sessionId)?.channelTurn) return true
     const origin = this.turnOrigin(sessionId)
     return origin === 'owner_channel' || origin === 'outside'

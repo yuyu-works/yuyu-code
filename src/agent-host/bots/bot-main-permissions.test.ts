@@ -122,6 +122,8 @@ describe("A Bot main chat's permissions in its workspace", () => {
 
   function createHarness(options?: {
     botHasMcpToolGrant?: ConstructorParameters<typeof SessionManager>[0]['botHasMcpToolGrant']
+    botWorkHasFullAccess?: ConstructorParameters<typeof SessionManager>[0]['botWorkHasFullAccess']
+    plugins?: ConstructorParameters<typeof SessionManager>[0]['plugins']
     botMainScope?: ConstructorParameters<typeof SessionManager>[0]['botMainScope']
     botChatLevel?: ConstructorParameters<typeof SessionManager>[0]['botChatLevel']
     botChatCeiling?: ConstructorParameters<typeof SessionManager>[0]['botChatCeiling']
@@ -240,6 +242,10 @@ describe("A Bot main chat's permissions in its workspace", () => {
         ? { timings: { releaseHiddenMs: options.releaseHiddenMs } }
         : {}),
       ...(options?.botHasMcpToolGrant ? { botHasMcpToolGrant: options.botHasMcpToolGrant } : {}),
+      ...(options?.botWorkHasFullAccess
+        ? { botWorkHasFullAccess: options.botWorkHasFullAccess }
+        : {}),
+      ...(options?.plugins ? { plugins: options.plugins } : {}),
       ...(options?.botMainScope ? { botMainScope: options.botMainScope } : {}),
       ...(options?.botChatLevel ? { botChatLevel: options.botChatLevel } : {}),
       ...(options?.botChatCeiling ? { botChatCeiling: options.botChatCeiling } : {}),
@@ -613,6 +619,246 @@ describe("A Bot main chat's permissions in its workspace", () => {
       }
     },
   )
+
+  describe('Antigravity work a Bot hands out in Full access (#1087)', () => {
+    const agyMode = (value: string): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value,
+      choices: ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS].map((v) => ({
+        value: v,
+        name: v,
+      })),
+    })
+
+    async function startWork(options?: {
+      agentId?: AgentId
+      level?: BotGrantLevel
+      sourceKind?: 'main' | 'routine' | 'channel' | 'webhook'
+      homeHostId?: string
+      grant?: () => boolean
+      plugins?: ConstructorParameters<typeof SessionManager>[0]['plugins']
+    }) {
+      const agentId = options?.agentId ?? 'antigravity'
+      const level = options?.level ?? 'full'
+      const h = createHarness({
+        agentId,
+        initialConfig: [agentId === 'antigravity' ? agyMode('default') : claudeMode],
+        botWorkHasFullAccess: options?.grant ?? (() => true),
+        ...(options?.plugins ? { plugins: options.plugins } : {}),
+      })
+      await h.sessions.load()
+      const { sessionId: id } = await h.sessions.createBotWorkSession({
+        projectPath: projectDir,
+        agentId,
+        model: null,
+        prompt: 'Tidy the docs',
+        title: 'Tidy',
+        level,
+        worktree: false,
+        bot: {
+          botId: 'bot-aabbcc112233',
+          botName: 'Dev Lead',
+          botHandle: 'dev',
+          role: 'work',
+          sourceKind: options?.sourceKind ?? 'main',
+          requestId: 'req-1087',
+          ...(options?.homeHostId ? { homeHostId: options.homeHostId } : {}),
+        },
+        from: fromBot(level),
+      })
+      await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
+      return { ...h, id }
+    }
+
+    const fromBot = (level: BotGrantLevel, extra?: { channel?: true }): FromSession => ({
+      sessionId: 'chat-1',
+      title: 'Dev Lead',
+      report: false,
+      bot: { id: 'bot-aabbcc112233', name: 'Dev Lead', level, ...extra },
+    })
+
+    /** The answer Kettu gave at once, or 'waits' when a card came up. */
+    async function answerOf(
+      work: Awaited<ReturnType<typeof startWork>>,
+      request: PermissionRequest = makeToolPermissionRequest('edit-1', 'edit', [
+        path.join(projectDir, 'new', 'a.md'),
+      ]),
+    ): Promise<unknown> {
+      const abort = new AbortController()
+      let answer: unknown = 'waits'
+      const asked = work
+        .getTarget()!
+        .requestPermission(request, abort.signal)
+        .then(
+          (given) => {
+            if (!abort.signal.aborted) answer = given
+          },
+          () => {},
+        )
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      const waits = work.sessions.summary(work.id).permissionCount > 0
+      abort.abort(new Error('test cleanup'))
+      await asked
+      return waits ? 'waits' : answer
+    }
+
+    const follow = async (
+      work: Awaited<ReturnType<typeof startWork>>,
+      from: FromSession,
+    ): Promise<void> => {
+      await work.sessions.sendFromTool(work.id, 'Go on', from, false)
+      await vi.waitFor(() => expect(work.sessions.summary(work.id).status).toBe('ready'))
+    }
+
+    it.each(['main', 'routine'] as const)(
+      'answers its tool requests for work from %s, and leaves other gates alone',
+      async (sourceKind) => {
+        const work = await startWork({ sourceKind })
+        expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
+        // As in the user's own Full access sessions, a risky request is not asked either.
+        expect(
+          await answerOf(work, {
+            ...makeToolPermissionRequest('rm-1', 'execute', [], 'rm -rf build'),
+            risk: 'destructive',
+          }),
+        ).toEqual({ optionId: 'allow-once' })
+        expect(work.sessions.isSessionFullAccess(work.id)).toBe(false)
+        expect(work.sessions.accessTier(work.id)).toBe('ask')
+      },
+    )
+
+    it.each([
+      ['the level is below Full access', { level: 'commands' }],
+      ['a group chat set it off', { sourceKind: 'channel' }],
+      ['a webhook set it off', { sourceKind: 'webhook' }],
+      ['the grant is not Full access now', { grant: () => false }],
+      ['another agent runs it', { agentId: 'claude-code' }],
+    ] as const)('asks when %s', async (_name, options) => {
+      const work = await startWork(options)
+      const request = {
+        ...makeToolPermissionRequest('edit-out', 'edit', [path.join(tmpDir, 'other', 'a.md')]),
+        risk: 'risky' as const,
+      }
+      expect(await answerOf(work, request)).toBe('waits')
+    })
+
+    it('asks once the grant is taken back or lowered', async () => {
+      let granted = true
+      const work = await startWork({ grant: () => granted })
+      expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
+      granted = false
+      expect(await answerOf(work, makeToolPermissionRequest('edit-2', 'edit', ['b.md']))).toBe(
+        'waits',
+      )
+    })
+
+    it('asks in another mode and while one waits to take effect', async () => {
+      const work = await startWork()
+      const live = (
+        work.sessions as unknown as {
+          live: Map<string, { thread: { session: { config: ConfigOption[] } } }>
+        }
+      ).live.get(work.id)!
+      const full = live.thread.session.config
+      live.thread.session.config = full.map((option) => ({
+        ...option,
+        pending: { value: 'default' } as ConfigOption['pending'],
+      }))
+      expect(await answerOf(work)).toBe('waits')
+      live.thread.session.config = full
+      await work.sessions.setConfigOption(work.id, 'mode', 'default')
+      expect(await answerOf(work, makeToolPermissionRequest('edit-2', 'edit', ['b.md']))).toBe(
+        'waits',
+      )
+    })
+
+    it.each([
+      ['a Routine without Full access', fromBot('commands')],
+      ['a chat channel', fromBot('full', { channel: true })],
+      ['someone outside', { ...fromBot('full'), outside: true as const }],
+      ['another session', { sessionId: 's-2', title: 'Other' }],
+    ])('asks in a turn %s set off, until the Bot writes again', async (_name, from) => {
+      const work = await startWork()
+      await follow(work, from)
+      expect(await answerOf(work)).toBe('waits')
+      await follow(work, fromBot('full'))
+      expect(await answerOf(work, makeToolPermissionRequest('edit-2', 'edit', ['b.md']))).toEqual({
+        optionId: 'allow-once',
+      })
+    })
+
+    it('leaves questions, plans and forms to the user', async () => {
+      const work = await startWork()
+      const plain = makeToolPermissionRequest('ask-1', 'other', [])
+      expect(await answerOf(work, { ...plain, plan: '# Plan' })).toBe('waits')
+      expect(
+        await answerOf(work, {
+          ...makeToolPermissionRequest('ask-2', 'other', []),
+          questions: [
+            {
+              header: 'Which',
+              question: 'Which one?',
+              options: [],
+              multiSelect: false,
+              allowsText: true,
+              secret: false,
+            },
+          ],
+        }),
+      ).toBe('waits')
+      expect(
+        await answerOf(work, {
+          ...makeToolPermissionRequest('ask-3', 'other', []),
+          elicitation: { server: 'docs', kind: 'url', message: 'Sign in', url: 'https://a.test' },
+        } as PermissionRequest),
+      ).toBe('waits')
+    })
+
+    it('lets a plugin deny the request first', async () => {
+      const check = vi.fn(async () => ({ pluginId: 'p1', plugin: 'Guard', reason: 'Not there' }))
+      const work = await startWork({
+        plugins: {
+          wants: (event: string) => event === 'session.permissionRequested',
+          check,
+        } as unknown as ConstructorParameters<typeof SessionManager>[0]['plugins'],
+      })
+      expect(await answerOf(work)).toMatchObject({ optionId: 'reject-once' })
+      expect(check).toHaveBeenCalledOnce()
+    })
+
+    it("only tells the Bot's computer about requests here, and never answers them itself", async () => {
+      const work = await startWork({ homeHostId: 'home' })
+      const abort = new AbortController()
+      const ask = (request: PermissionRequest) =>
+        work
+          .getTarget()!
+          .requestPermission(request, abort.signal)
+          .catch(() => {})
+      const asked = [
+        ask(makeToolPermissionRequest('edit-1', 'edit', ['a.md'])),
+        ask({ ...makeToolPermissionRequest('plan-1', 'other', []), plan: '# Plan' }),
+      ]
+      try {
+        const { entries, fullAccess } = await work.sessions.requests(work.id)
+        expect(entries).toHaveLength(2)
+        const edit = entries.find((entry) => entry.id === 'edit-1') as ToolEntry
+        expect(fullAccess).toEqual([edit.permission!.requestId])
+        const live = (
+          work.sessions as unknown as {
+            live: Map<string, { record: { botFullAccessTurn?: true } }>
+          }
+        ).live.get(work.id)!
+        delete live.record.botFullAccessTurn
+        expect((await work.sessions.requests(work.id)).fullAccess).toBeUndefined()
+      } finally {
+        abort.abort()
+        await Promise.all(asked)
+      }
+    })
+  })
 
   it('keeps an outside-scope card pending when Bot work switches to Full access', async () => {
     let release!: () => void

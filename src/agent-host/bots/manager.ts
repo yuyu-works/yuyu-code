@@ -8668,6 +8668,8 @@ export class BotManager {
       wakeDispatched: false,
     }
 
+    if (await this.answerRemoteFullAccess(tracked, key)) return
+
     if (snapshot.userOnly || snapshot.requiresUser) {
       this.workPermissions.set(key, tracked)
       await this.escalateTrackedPermission(tracked)
@@ -8792,6 +8794,57 @@ export class BotManager {
       }
     } finally {
       releaseOpening?.()
+    }
+  }
+
+  /**
+   * Allows a tool request of Full access work on another computer, as that computer does for the
+   * user's own sessions there. Only this computer holds the grant, so it answers; false leaves the
+   * request to the usual card.
+   */
+  private async answerRemoteFullAccess(
+    tracked: TrackedWorkPermission,
+    key: string,
+  ): Promise<boolean> {
+    const { snapshot } = tracked
+    const { permission } = snapshot
+    const allowOnce = permission.options.find((o) => o.kind === 'allow_once')
+    if (
+      !snapshot.remoteFullAccess ||
+      snapshot.userOnly ||
+      snapshot.remoteRequestId === undefined ||
+      tracked.targetHostId === null ||
+      harnessOf(snapshot.agentId) !== 'antigravity' ||
+      permission.questions ||
+      permission.plan !== undefined ||
+      permission.elicitation ||
+      !allowOnce ||
+      !this.workHasFullAccess(
+        tracked.botId,
+        tracked.targetHostId,
+        tracked.workSessionId,
+        tracked.botRequestId,
+      )
+    ) {
+      return false
+    }
+    this.workPermissions.set(key, tracked)
+    try {
+      const result = await this.forwardWorkPermissionAnswer(tracked, { optionId: allowOnce.id })
+      await this.onWorkPermissionSettled(snapshot.workSessionId, snapshot.requestId, result)
+      return true
+    } catch (error) {
+      if (this.workPermissions.get(key) !== tracked) return true
+      this.workPermissions.delete(key)
+      if (isWorkPermissionAlreadySettledError(error)) {
+        this.rememberSettledWorkPermission(key)
+        return true
+      }
+      this.deps.log(
+        'warn',
+        `Could not allow remote Full access request ${snapshot.requestId}: ${String(error)}`,
+      )
+      return false
     }
   }
 
@@ -9691,7 +9744,8 @@ export class BotManager {
           sessionId: workSessionId,
         })
         if (!current()) return
-        if (!res.ok || !Array.isArray(res.data)) {
+        const waiting = res.ok ? remoteWorkRequests(res.data) : null
+        if (!waiting) {
           if (!res.ok) {
             this.deps.log(
               'warn',
@@ -9712,7 +9766,7 @@ export class BotManager {
         sync.failures = 0
         const activeIds = new Set<string>()
         const next = new Map<string, BotWorkPermissionSnapshot>()
-        for (const entry of res.data as ThreadEntry[]) {
+        for (const entry of waiting.entries) {
           if (!current()) return
           if (entry.kind !== 'tool' || !entry.permission) continue
           const id = remotePermissionId(hostId, workSessionId, entry.permission.requestId)
@@ -9720,8 +9774,14 @@ export class BotManager {
           const key = workPermissionKey(workSessionId, id)
           if (this.workPermissions.has(key) || this.settledWorkPermissions.has(key)) continue
           const snapshot = remoteToolEntryToSnapshot(request, entry, id)
-          if (unconfirmed.has(id)) await this.onWorkPermissionRequested(snapshot)
-          else next.set(id, snapshot)
+          if (unconfirmed.has(id)) {
+            // Only this fresh answer tells how the session runs now, never the one kept before.
+            await this.onWorkPermissionRequested(
+              waiting.fullAccess.has(entry.permission.requestId)
+                ? { ...snapshot, remoteFullAccess: true }
+                : snapshot,
+            )
+          } else next.set(id, snapshot)
         }
         for (const tracked of [...this.workPermissions.values()]) {
           if (!current()) return
@@ -15968,6 +16028,68 @@ export class BotManager {
       cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
     }
     return false
+  }
+
+  /** Whether work began outside or in any chat of a chat channel, the user's own one included. */
+  private isRequestFromChannel(request: BotRequest): boolean {
+    if (this.isRequestFromOutside(request)) return true
+    const bot = this.bots.get(request.botId)
+    const seen = new Set<string>()
+    let cur: BotRequest | undefined = request
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      if (bot && botChatOfSession(bot, cur.source.sessionId)?.kind === 'channel') return true
+      cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
+    }
+    return false
+  }
+
+  /**
+   * Whether a work session is the user's own work, from their chat with the Bot or a Routine that
+   * still has Full access, and the user's grant for its project is Full access at this moment.
+   * What the request was given when it was sent never stands in for the grant.
+   */
+  workHasFullAccess(
+    botId: string,
+    hostId: string | null,
+    sessionId: string,
+    requestId?: string,
+  ): boolean {
+    const bot = this.bots.get(botId)
+    const request =
+      requestId !== undefined
+        ? this.requests.get(requestId)
+        : this.findLatestRequestForSession(hostId, sessionId)
+    if (
+      !bot ||
+      bot.paused ||
+      !request ||
+      request.botId !== botId ||
+      request.targetHostId !== hostId ||
+      // A session may ask before the launch has recorded its ID.
+      (request.sessionId !== null && request.sessionId !== sessionId) ||
+      request.workspace ||
+      request.supersededBy ||
+      effectiveBotRequestLevel(request) !== 'full' ||
+      (request.source.kind !== 'main' && request.source.kind !== 'routine') ||
+      this.isRequestFromHandoff(request) ||
+      this.isRequestFromChannel(request) ||
+      this.routineAccessRevoked(request)
+    ) {
+      return false
+    }
+    return (
+      grantLevelForTarget(
+        bot.grants,
+        this.getTemporaryGrants(bot.id, request.source.sessionId ?? bot.mainSessionId),
+        {
+          hostId,
+          path: request.projectPath,
+          source: request.extraFolder ? 'extra_folder' : 'project',
+        },
+        request.targetPlatform,
+      ) === 'full'
+    )
   }
 
   /**
@@ -26794,6 +26916,20 @@ function titleMcpToolTarget(
     toolKind: snapshot.toolKind,
     rawInput: snapshot.rawInput,
   })
+}
+
+/** A remote session's waiting entries, and those it says run in Full access; null when malformed. */
+function remoteWorkRequests(
+  data: unknown,
+): { entries: ThreadEntry[]; fullAccess: ReadonlySet<unknown> } | null {
+  if (Array.isArray(data)) return { entries: data as ThreadEntry[], fullAccess: new Set() }
+  if (typeof data !== 'object' || data === null) return null
+  const { entries, fullAccess } = data as { entries?: unknown; fullAccess?: unknown }
+  if (!Array.isArray(entries)) return null
+  return {
+    entries: entries as ThreadEntry[],
+    fullAccess: new Set(Array.isArray(fullAccess) ? fullAccess : []),
+  }
 }
 
 function remoteToolEntryToSnapshot(

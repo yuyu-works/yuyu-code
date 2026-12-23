@@ -415,6 +415,8 @@ export interface SessionToolsDeps {
     callerId: string,
     target: { hostId: string | null; projectPath: string; platform?: Platform },
   ): BotGrantLevel | null
+  /** Whether a session's turn came through a chat channel, a webhook or work either handed on. */
+  isChannelTurn?(sessionId: string): boolean
   /**
    * Shows the missing-grant card for a project; null once the user granted it, otherwise what
    * to tell the agent (denied, still waiting, or no card could be shown).
@@ -6595,9 +6597,10 @@ export class SessionTools {
           remoteWantedLevel,
         )
         if (level !== null) {
-          bot = this.fromBot(botId, level)
+          bot = this.fromBot(caller, botId, level)
         } else if (session.origin === 'bot_work' && session.botId === botId) {
           ownWorkBot = this.fromBot(
+            caller,
             botId,
             this.botLevelFor(caller, session, remoteHost) ?? 'commands',
           )
@@ -6651,7 +6654,7 @@ export class SessionTools {
             bot.level,
             remoteWantedLevel,
           )
-          bot = this.fromBot(botId, upgraded)
+          bot = this.fromBot(caller, botId, upgraded)
           try {
             const res = await this.withRemoteNotFoundFallback(caller, remoteHost, targetId, (sid) =>
               sendTo(sid, bot),
@@ -6752,7 +6755,7 @@ export class SessionTools {
             ? false
             : reported
         const sendBotMessage = async (activeLevel: BotGrantLevel) => {
-          const bot = this.fromBot(botId, activeLevel)
+          const bot = this.fromBot(caller, botId, activeLevel)
           const from: FromSession = {
             sessionId: caller.sessionId,
             title: this.deps.name(caller.sessionId),
@@ -6815,7 +6818,7 @@ export class SessionTools {
         : reported
     const ownWorkBot =
       botId && session.origin === 'bot_work' && session.botId === botId
-        ? this.fromBot(botId, this.botLevelFor(caller, session, null) ?? 'commands')
+        ? this.fromBot(caller, botId, this.botLevelFor(caller, session, null) ?? 'commands')
         : undefined
     let delivery: ToolDelivery
     try {
@@ -7104,7 +7107,7 @@ export class SessionTools {
     let rearmed: { rollback(): Promise<void> } | null = null
 
     if (botId && botUserLevel !== null) {
-      bot = this.fromBot(botId, botUserLevel)
+      bot = this.fromBot(caller, botId, botUserLevel)
       botUserSession = true
       from = {
         sessionId: caller.sessionId,
@@ -7123,7 +7126,7 @@ export class SessionTools {
           : reported
       ownWorkBot =
         botId && session.origin === 'bot_work' && session.botId === botId
-          ? this.fromBot(botId, effectiveBotGrant ?? 'commands')
+          ? this.fromBot(caller, botId, effectiveBotGrant ?? 'commands')
           : undefined
       from = {
         sessionId: ownerId,
@@ -7397,10 +7400,10 @@ export class SessionTools {
     let ownWorkBot: FromBot | undefined
     let botUserSession = false
     if (botId && botUserLevel !== null) {
-      bot = this.fromBot(botId, botUserLevel)
+      bot = this.fromBot(caller, botId, botUserLevel)
       botUserSession = true
     } else if (botId && remoteSession.origin === 'bot_work' && remoteSession.botId === botId) {
-      ownWorkBot = this.fromBot(botId, effectiveBotGrant ?? 'commands')
+      ownWorkBot = this.fromBot(caller, botId, effectiveBotGrant ?? 'commands')
     }
 
     const shouldRearm =
@@ -7525,13 +7528,14 @@ export class SessionTools {
   }
 
   /** Who the Bot is, for its message in the user's session, and the level it had. */
-  private fromBot(botId: string, level: BotGrantLevel): FromBot {
+  private fromBot(caller: Caller, botId: string, level: BotGrantLevel): FromBot {
     const sender = this.deps.botSender?.(botId)
     return {
       id: botId,
       name: sender?.name ?? 'Bot',
       ...(sender?.avatar ? { avatar: sender.avatar } : {}),
       level,
+      ...(this.deps.isChannelTurn?.(caller.sessionId) ? { channel: true as const } : {}),
     }
   }
 

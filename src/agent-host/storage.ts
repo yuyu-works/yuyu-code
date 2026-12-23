@@ -673,6 +673,8 @@ export interface SessionRecord {
   stepPathBase?: PathBase[]
   /** Who set off the session's last turn, which the turns that carry it on keep. */
   turnOrigin?: TurnOrigin
+  /** Set while all that a Bot work session's last turn was sent may run at the Bot's Full access. */
+  botFullAccessTurn?: true
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
@@ -2225,6 +2227,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         : {}),
       ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
       ...(isTurnOrigin(item.turnOrigin) ? { turnOrigin: item.turnOrigin } : {}),
+      ...(item.botFullAccessTurn === true ? { botFullAccessTurn: true as const } : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
         ? { routineAllowSubsessions: item.routineAllowSubsessions }
         : {}),

@@ -3420,6 +3420,7 @@ export class AgentHost {
             target,
           )
         },
+        isChannelTurn: (sessionId) => this.sessions.isChannelTurn(sessionId),
         requestBotGrant: async (callerId, target, level, reason) => {
           const answer = await this.botTools.requestForDispatch(
             { sessionId: callerId, project: '' },
@@ -4299,6 +4300,8 @@ export class AgentHost {
       },
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       botWriteRoots: (botId, sessionId) => this.bots?.writeRoots(botId, sessionId) ?? [],
+      botWorkHasFullAccess: (botId, sessionId, requestId) =>
+        this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
       botHasMcpToolGrant: (botId, server, tool) =>
         this.bots?.hasMcpToolGrant(botId, server, tool) ?? false,
       grantBotMcpTool: (botId, server, tool) =>

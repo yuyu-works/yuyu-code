@@ -3874,10 +3874,14 @@ export interface HostContract {
   // `suggestions`: the workflow suggestions that wait for Start or Do it here, which the count
   // includes, until answered or the session's next turn starts; `workflows.answerSuggestion`
   // answers them, and one a turn passed too. Absent from older hosts.
+  // `fullAccess`: the permission requests of a Bot's work here that its home computer may allow
+  // at once, as the session runs in Full access now; whether the grant still says so is for that
+  // computer to check. Absent when there are none and from older hosts.
   'sessions.requests': {
     params: { sessionId: string }
     result: {
       entries: ThreadEntry[]
+      fullAccess?: string[]
       askedAt?: Record<string, number>
       suggestions?: WorkflowSuggestion[]
     }

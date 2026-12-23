@@ -13,6 +13,7 @@ import {
   botChatOfSession,
   botChats,
   botRequestChatSession,
+  type Bot,
   type BotRemoteAnswer,
   type BotRequest,
 } from '@shared/bots'
@@ -3972,6 +3973,250 @@ describe('BotManager plan-limit guard on work the user did not start in person (
     await expect(manager.dispatch({ botId, ...PROJECT_WORK })).resolves.toMatchObject({
       status: 'running',
     })
+  })
+})
+
+describe('What a Bot may do with the work it sent out itself', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+  let routineFull: boolean
+
+  const APP = '/Users/dev/app'
+  const FAR = '/srv/app'
+  const ROUTINE = { id: 'r-000000001090', name: 'Triage', prompt: 'Triage', options: [] }
+  const RUN = 'sess-routine-run'
+  const OWNER_DM = 'sess-owner-dm'
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-own-work-'))
+    h = createHarness(tmpDir)
+    routineFull = true
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  const agent = (id: AgentId): AgentStatus =>
+    ({
+      id,
+      name: id,
+      harnessId: id,
+      state: 'ready',
+      signIn: 'signed-in',
+      disabled: false,
+      limits: [],
+      kettuServer: { runs: true, active: true },
+      capabilities: { mcpHttp: true },
+    }) as unknown as AgentStatus
+
+  const grantsAt = (level: 'read' | 'commands' | 'full') => [
+    { kind: 'project' as const, hostId: null, path: APP, level },
+    { kind: 'project' as const, hostId: 'far', path: FAR, level },
+  ]
+
+  async function setUp(extra?: Partial<BotManagerDeps>) {
+    const manager = h.makeManager({
+      agents: () => [agent('antigravity')],
+      allowsFullRoutineDispatch: () => routineFull,
+      allowsFullRoutineWork: () => routineFull,
+      ...extra,
+    })
+    await manager.load()
+    const make = (handle: string) =>
+      manager.create({
+        name: handle,
+        handle,
+        agentId: 'antigravity',
+        grants: grantsAt('full'),
+      })
+    const bot = await make('triage')
+    const other = await make('release')
+    const record = (botId: string, routineId: string, sessionId: string) =>
+      manager.recordRoutineRun({
+        botId,
+        routine: { ...ROUTINE, id: routineId, botId, projectPath: null } as unknown as Routine,
+        run: { id: `run-${sessionId}`, routineId } as unknown as RoutineRun,
+        sessionId,
+        projectPath: tmpDir,
+        agentId: 'antigravity',
+        scope: { level: 'commands', web: true },
+        workspace: true,
+      })
+    await record(bot.id, ROUTINE.id, RUN)
+    const work = (params?: Partial<Parameters<BotManager['dispatch']>[0]>) =>
+      manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: APP,
+        title: 'Fix it',
+        prompt: 'Fix it',
+        level: 'full',
+        ...params,
+      })
+    return { manager, bot, other, record, work }
+  }
+
+  /** The user's own chat with the Bot in a chat channel, which is not an outside one. */
+  const addOwnerChannelChat = (manager: BotManager, botId: string) => {
+    const stored = (manager as unknown as { bots: Map<string, Bot> }).bots.get(botId)!
+    stored.chats = [
+      ...(stored.chats ?? []),
+      {
+        id: 'chat-dm',
+        kind: 'channel',
+        sessionId: OWNER_DM,
+        channel: { channelKey: TG_KEY, chatId: 'dm-1', direct: true },
+      } as unknown as NonNullable<Bot['chats']>[number],
+    ]
+  }
+
+  it('finds Full access only while the grant and the Routine still give it (#1087)', async () => {
+    const { manager, bot, other, work } = await setUp()
+    const mine = await work()
+    const routine = await work({ parentSessionId: RUN })
+    const lower = await work({ level: 'commands' })
+    const full = (request: BotRequest, botId = bot.id) =>
+      manager.workHasFullAccess(botId, null, request.sessionId!, request.id)
+    expect([full(mine), full(routine), full(lower)]).toEqual([true, true, false])
+    expect(full(mine, other.id)).toBe(false)
+    expect(manager.workHasFullAccess(bot.id, null, 'another', mine.id)).toBe(false)
+    expect(manager.workHasFullAccess(bot.id, 'far', mine.sessionId!, mine.id)).toBe(false)
+
+    routineFull = false
+    expect([full(mine), full(routine)]).toEqual([true, false])
+    routineFull = true
+    await manager.update(bot.id, { grants: grantsAt('commands') })
+    expect([full(mine), full(routine)]).toEqual([false, false])
+    await manager.update(bot.id, { grants: grantsAt('full') })
+    expect(full(mine)).toBe(true)
+    await manager.update(bot.id, { grants: [] })
+    expect(full(mine)).toBe(false)
+  })
+
+  it('never finds Full access for work from a chat channel or a webhook (#1087)', async () => {
+    const { manager, bot, work } = await setUp()
+    for (const source of [
+      { kind: 'webhook' as const, webhookId: 'wh-1' },
+      { kind: 'channel' as const, channelKey: TG_KEY },
+    ]) {
+      const request = await work({ source })
+      request.level = 'full'
+      const stored = (manager as unknown as { requests: Map<string, BotRequest> }).requests
+      stored.get(request.id)!.level = 'full'
+      expect(manager.workHasFullAccess(bot.id, null, request.sessionId!, request.id)).toBe(false)
+    }
+    const request = await work()
+    const full = () => manager.workHasFullAccess(bot.id, null, request.sessionId!, request.id)
+    expect(full()).toBe(true)
+    addOwnerChannelChat(manager, bot.id)
+    const stored = (manager as unknown as { requests: Map<string, BotRequest> }).requests
+    stored.get(request.id)!.source = { kind: 'main', sessionId: OWNER_DM }
+    expect(full()).toBe(false)
+  })
+
+  it.each([
+    ['allows it with the grant', true, 'full', null, true],
+    ['asks once the grant is lowered', true, 'commands', null, false],
+    ['asks when the other computer does not say so', false, 'full', null, false],
+    ['asks about a plan', true, 'full', 'plan', false],
+    ['asks a question', true, 'full', 'questions', false],
+    ['shows a form', true, 'full', 'elicitation', false],
+  ] as const)('on another computer, %s (#1087)', async (_name, says, level, kind, allowed) => {
+    const answers: string[] = []
+    const cards: string[] = []
+    let waiting = true
+    const permission = {
+      requestId: 'far-1',
+      options: [
+        { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+        { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+      ],
+      ...(kind === 'plan' ? { plan: { markdown: '# Plan', previous: null } } : {}),
+      ...(kind === 'questions'
+        ? { questions: [{ header: 'Q', question: 'Which?', options: [], multiSelect: false }] }
+        : {}),
+      ...(kind === 'elicitation'
+        ? {
+            elicitation: { server: 'docs', kind: 'url', message: 'Sign in', url: 'https://a.test' },
+          }
+        : {}),
+    }
+    const entries = [
+      {
+        kind: 'tool',
+        id: 'tool-far',
+        title: 'Edit a.md',
+        toolKind: 'edit',
+        status: 'pending',
+        content: [],
+        locations: [{ path: `${FAR}/new/a.md` }],
+        permission,
+        permissionResult: null,
+      },
+    ]
+    const { manager, bot, work } = await setUp({
+      sessions: {
+        ...h.bridge,
+        addBotWorkRequestEntry: async (_chat, card) => {
+          cards.push(card.permission!.requestId)
+          return 'card-1'
+        },
+      },
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'far',
+                name: 'Far',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: FAR, name: 'app' }],
+                agents: [{ id: 'antigravity', name: 'Antigravity', ready: true, mcp: true }],
+                load: null,
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: 'far-work', branch: null } }
+        }
+        if (call.kind === 'read_work_requests') {
+          const now = waiting ? entries : []
+          return { ok: true, data: says ? { entries: now, fullAccess: ['far-1'] } : now }
+        }
+        if (call.kind === 'respond_permission') {
+          answers.push('optionId' in call.answer ? call.answer.optionId : 'other')
+          waiting = false
+          return { ok: true, data: null }
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await work({ targetHostId: 'far', projectPath: FAR })
+    if (level !== 'full') await manager.update(bot.id, { grants: grantsAt(level) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'far',
+        sessionId: 'far-work',
+        status: 'awaiting_permission',
+        permissionCount: 1,
+      })
+      await vi.advanceTimersByTimeAsync(2_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    await vi.waitFor(() =>
+      expect(answers.length + cards.length + h.workReports.length).toBeGreaterThan(0),
+    )
+    expect(answers).toEqual(allowed ? ['allow-once'] : [])
+    if (allowed) expect(cards).toEqual([])
   })
 })
 

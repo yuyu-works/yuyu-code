@@ -1018,6 +1018,8 @@ export interface FromBot {
   name: string
   avatar?: BotAvatar
   level: BotGrantLevel
+  /** Set when a chat channel's message made the Bot write it, whoever sent that message. */
+  channel?: true
 }
 
 function parseFromBot(value: unknown): FromBot | undefined {
@@ -1031,6 +1033,7 @@ function parseFromBot(value: unknown): FromBot | undefined {
     name: raw.name,
     ...(avatar ? { avatar } : {}),
     level: raw.level,
+    ...(raw.channel === true ? { channel: true as const } : {}),
   }
 }
 

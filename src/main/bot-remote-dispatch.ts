@@ -730,11 +730,12 @@ export async function readRemoteBotWorkRequests(params: {
   const { call, callHost } = params
   const res = (await callHost(call.hostId, 'sessions.requests', {
     sessionId: call.sessionId,
-  })) as { entries?: unknown[] }
+  })) as { entries?: unknown[]; fullAccess?: unknown }
   if (!Array.isArray(res?.entries)) {
     return { ok: false, code: 'failed', message: 'Invalid remote work request list.' }
   }
-  return { ok: true, data: res.entries }
+  if (!Array.isArray(res.fullAccess)) return { ok: true, data: res.entries }
+  return { ok: true, data: { entries: res.entries, fullAccess: res.fullAccess } }
 }
 
 /** Answers a pending permission request on a remote Bot work session. */

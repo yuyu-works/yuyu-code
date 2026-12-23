@@ -81,6 +81,22 @@ export function originOfPrompt(
   return 'unattended'
 }
 
+/**
+ * Whether a turn that `prompt` starts may run at a Bot's Full access: the user wrote it in the
+ * session, or their Bot sent it at that level, not on behalf of a chat channel or anyone outside.
+ * Kettu's own prompts keep what the work they carry on had.
+ */
+export function promptHasBotFullAccess(
+  record: OriginRecord & Pick<SessionRecord, 'botFullAccessTurn'>,
+  prompt: TurnPrompt,
+): boolean {
+  if (prompt.channel || holdsOutsideText(record)) return false
+  if (carriesOn(prompt)) return record.botFullAccessTurn === true
+  const { from } = prompt
+  if (from === undefined) return prompt.own
+  return from.outside !== true && from.bot?.level === 'full' && from.bot.channel !== true
+}
+
 /** The origin of a running turn once a message of `added` joins it: it never becomes more trusted. */
 export function joinedOrigin(running: TurnOrigin, added: TurnOrigin): TurnOrigin {
   if (running === 'outside' || added === 'outside') return 'outside'
