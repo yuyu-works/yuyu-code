@@ -47,6 +47,8 @@ import com.anzhiyu.yuyucode.android.ui.common.FadesIn
 import com.anzhiyu.yuyucode.android.ui.common.StepFact
 import com.anzhiyu.yuyucode.android.ui.common.stepBlockColor
 import com.anzhiyu.yuyucode.kit.teams.DeviceCheck
+import com.anzhiyu.yuyucode.kit.teams.HandledDevice
+import com.anzhiyu.yuyucode.kit.teams.OtherCheck
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import com.anzhiyu.yuyucode.kit.teams.TeamTrouble
 import com.anzhiyu.yuyucode.kit.teams.TypedDigits
@@ -64,7 +66,7 @@ internal val TeamDeviceKind.inText: String
 internal val DeviceCheck.who: String
     get() = when {
         isMine -> YuyuTeamStrings.t(if (kind == TeamDeviceKind.PHONE) "your other phone" else "your computer")
-        else -> name ?: YuyuTeamStrings.t(if (isOwner) "the team owner" else "an admin")
+        else -> name ?: roleInText(isOwner)
     }
 
 /** The same with the role that lets them do this. */
@@ -72,6 +74,15 @@ internal val DeviceCheck.whoAndRole: String
     get() = if (name == null) who.asStart else YuyuTeamStrings.tf("%@ (%@)", who, YuyuTeamStrings.t(if (isOwner) "Owner" else "Admin"))
 
 internal val WaitingDevice.who: String get() = name ?: YuyuTeamStrings.t("the new member")
+
+/** Who else let a device in. */
+internal val HandledDevice.byWhom: String get() = byName ?: roleInText(isByOwner)
+
+/** Who else compares digits with a device. */
+internal val OtherCheck.byWhom: String get() = byName ?: roleInText(isByOwner)
+
+/** What lets somebody whose name nobody knows let others in. */
+private fun roleInText(isOwner: Boolean): String = YuyuTeamStrings.t(if (isOwner) "the team owner" else "an admin")
 
 // Fingerprints and digits.
 

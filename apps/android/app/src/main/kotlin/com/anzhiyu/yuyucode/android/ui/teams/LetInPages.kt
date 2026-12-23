@@ -24,6 +24,7 @@ import com.anzhiyu.yuyucode.android.ui.common.StepRemark
 import com.anzhiyu.yuyucode.kit.teams.ApprovalCheck
 import com.anzhiyu.yuyucode.kit.teams.HandledDevice
 import com.anzhiyu.yuyucode.kit.teams.JoinedBy
+import com.anzhiyu.yuyucode.kit.teams.OtherCheck
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceView
 import com.anzhiyu.yuyucode.kit.teams.TeamProgress
@@ -495,7 +496,7 @@ private fun AlreadyApprovedPage(place: ErrandPlace, handled: HandledDevice) = En
     title = if (handled.isByMe) {
         YuyuTeamStrings.t("You already approved it on another device")
     } else {
-        YuyuTeamStrings.tf("%@ already approved it", (handled.byName ?: YuyuTeamStrings.t("an admin")).asStart)
+        YuyuTeamStrings.tf("%@ already approved it", handled.byWhom.asStart)
     },
     text = null,
     reach = Reach.Done,
@@ -511,23 +512,21 @@ internal fun GonePage(place: ErrandPlace) = EndedPage(
 
 /** The device compares its digits with somebody else, or with another device of the user's. */
 @Composable
-private fun CheckedElsewherePage(place: ErrandPlace, device: WaitingDevice) = EndedPage(
-    place,
-    device,
-    title = when {
-        device.isMine -> YuyuTeamStrings.t("You’re already checking it on another device")
-        device.otherCheck?.isByMe == true ->
-            YuyuTeamStrings.tf("You’re already checking with %@ on another device", device.who)
-        else -> YuyuTeamStrings.tf(
-            "%@ is already checking with %@",
-            (device.otherCheck?.byName ?: YuyuTeamStrings.t("an admin")).asStart,
-            device.who,
-        )
-    },
-    text = null,
-    button = YuyuTeamStrings.t("Got it"),
-    reach = Reach.Asking,
-)
+private fun CheckedElsewherePage(place: ErrandPlace, device: WaitingDevice) {
+    val other = device.otherCheck ?: OtherCheck()
+    EndedPage(
+        place,
+        device,
+        title = when {
+            device.isMine -> YuyuTeamStrings.t("You’re already checking it on another device")
+            other.isByMe -> YuyuTeamStrings.tf("You’re already checking with %@ on another device", device.who)
+            else -> YuyuTeamStrings.tf("%@ is already checking with %@", other.byWhom.asStart, device.who)
+        },
+        text = null,
+        button = YuyuTeamStrings.t("Got it"),
+        reach = Reach.Asking,
+    )
+}
 
 /** This phone read the code of the device before, and can only go on with that. */
 @Composable

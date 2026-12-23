@@ -174,7 +174,8 @@ internal class TeamApproving(
         val only = others.entries.singleOrNull()
         val by = only?.key
         val name = by?.let { session.saved.names[TeamIds.textOfHex(it)] } ?: only?.value?.firstNotNullOfOrNull { it.name }
-        put(shown(asked).copy(otherCheck = OtherCheck(isByMe = by == me, byName = name.takeUnless { by == me })))
+        val other = OtherCheck(isByMe = by == me, byName = name.takeUnless { by == me }, isByOwner = by != me && by == state.owner)
+        put(shown(asked).copy(otherCheck = other))
         stuck(TeamTrouble.ELSEWHERE)
     }
 

@@ -162,6 +162,7 @@ internal class TeamWaiting(
     /** Moves a device from those that wait to those that do not any more. Without [by] it was this phone, just now. */
     fun close(device: WaitingDevice, isApproved: Boolean, by: LedgerEntry? = null, atMs: Long? = null) {
         val isByMe = by == null || isByMe(by)
+        val other = by?.verified?.account?.takeIf { !isByMe }
         val handled = HandledDevice(
             request = device.request,
             name = device.name,
@@ -169,7 +170,8 @@ internal class TeamWaiting(
             isMine = device.isMine,
             isApproved = isApproved,
             isByMe = isByMe,
-            byName = by?.verified?.account?.takeIf { !isByMe }?.let { session.saved.names[TeamIds.text(it)] },
+            byName = other?.let { session.saved.names[TeamIds.text(it)] },
+            isByOwner = other != null && TeamSuite.hexEncode(other) == state.owner,
             atMs = atMs ?: (by!!.verified.commit.time * 1000),
         )
         view = view.copy(

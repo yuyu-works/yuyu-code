@@ -42,6 +42,7 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.teams.asStart
+import com.anzhiyu.yuyucode.android.ui.teams.byWhom
 import com.anzhiyu.yuyucode.android.ui.teams.icon
 import com.anzhiyu.yuyucode.android.ui.teams.title
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
@@ -254,7 +255,7 @@ private val HandledDevice.outcome: String
         val isPhone = kind == TeamDeviceKind.PHONE
         return when {
             isApproved && !isByMe ->
-                YuyuTeamStrings.tf("%@ already approved it", (byName ?: YuyuTeamStrings.t("an admin")).asStart)
+                YuyuTeamStrings.tf("%@ already approved it", byWhom.asStart)
             isMine -> YuyuTeamStrings.t(
                 when {
                     isApproved -> if (isPhone) "Approved your new phone" else "Approved your new computer"

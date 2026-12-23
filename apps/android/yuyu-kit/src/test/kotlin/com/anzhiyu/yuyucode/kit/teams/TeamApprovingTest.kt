@@ -394,15 +394,24 @@ class TeamApprovingTest {
         assertEquals(TeamTrouble.ALREADY, approve(theirs.request.id, digits))
         val done = view.handled.single()
         assertEquals("Su He" to "Tang Tang", done.byName to done.name)
-        assertFalse(done.isByMe || done.isMine)
+        assertFalse(done.isByMe || done.isMine || done.isByOwner)
 
         // Another device of the same person is as good as this phone.
         val mine = asking()
         team.answerScan(mine.codes.scan!!, desk)
         team.approve(mine.request.id, by = desk, method = 1)
         assertNull(phone.app.approve(mine.code))
-        assertTrue(view.handled.first().isByMe)
+        assertTrue(view.handled.first().run { isByMe && !isByOwner })
         assertUntouched(rows + 1)
+
+        // The owner can be known by that alone.
+        phone = approved(he, by = admin)
+        val another = asking(Person("Zhou Yuan"))
+        phone.look()
+        team.check(another.request.id, desk)
+        team.approve(another.request.id, by = desk, method = 4)
+        phone.look()
+        assertTrue(view.handled.first().run { request == another.request.id && isByOwner && !isByMe })
     }
 
     @Test
@@ -828,6 +837,7 @@ class TeamApprovingTest {
             phone.look()
             assertEquals(other to null, waiting(id).run { otherCheck to check })
         }
+        val lins = phone
         val own = asking()
         own.compareWith(desk)
         assertElsewhere(own, OtherCheck(isByMe = true))
@@ -840,6 +850,12 @@ class TeamApprovingTest {
         team.check(chosen.request.id, desk)
         chosen.compareWith(admin)
         assertElsewhere(chosen, OtherCheck())
+        // The owner can be known by that alone.
+        phone = approved(he, by = admin)
+        val another = asking(Person("Xu Qin"))
+        another.compareWith(desk)
+        assertElsewhere(another, OtherCheck(byName = "Lin Xiao", isByOwner = true))
+        phone = lins
 
         // Once their time is over as well, it takes a new request.
         world.now += Asking.CHECK_MS

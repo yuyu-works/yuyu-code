@@ -235,6 +235,8 @@ data class OtherCheck(
     /** Whether it is this account, with another device. Otherwise [byName] is who it is, as far as that is known. */
     val isByMe: Boolean = false,
     val byName: String? = null,
+    /** Whether the team belongs to that person, when it is somebody else. */
+    val isByOwner: Boolean = false,
 )
 
 /** A device that waits to be let in. */
@@ -274,6 +276,8 @@ data class HandledDevice(
     /** Whether it was this account, with whichever device. Otherwise [byName] is who it was. */
     val isByMe: Boolean = false,
     val byName: String? = null,
+    /** Whether the team belongs to that person, when it was somebody else. */
+    val isByOwner: Boolean = false,
     val atMs: Long,
 )
 
