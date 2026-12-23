@@ -33,7 +33,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotChatDeleteDialog, BotChatRenameDialog } from '@renderer/features/bots/bot-chat-dialogs'
-import { startNewBotChat } from '@renderer/features/bots/open-bot-chat'
+import { startNewBotChat } from '@renderer/features/bots/start-bot-chat'
 import {
   useHostSupportsPersonalAgent,
   usePersonalBotId,

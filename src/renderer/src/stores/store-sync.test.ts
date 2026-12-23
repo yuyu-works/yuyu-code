@@ -15434,7 +15434,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           const page = await openBotPage(chats)
           const { waitsForNewChat } = await import('./bots')
           const view = await import('./view')
-          const { startNewBotChat } = await import('@renderer/features/bots/open-bot-chat')
+          const { startNewBotChat } = await import('@renderer/features/bots/start-bot-chat')
           const made = deferred<{ chatId: string; bot: BotView }>()
           hostAtMock.mockReturnValue(made.promise)
           view.openOverview()

@@ -85,7 +85,7 @@ import {
 import '@renderer/features/bots/personal-agent.css'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
-import { startNewBotChat } from '@renderer/features/bots/open-bot-chat'
+import { startNewBotChat } from '@renderer/features/bots/start-bot-chat'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
