@@ -309,6 +309,59 @@ describe('plugin kit replay', () => {
     await expect(replay(dir, prepared, await wasmPromise, validate)).resolves.toBeUndefined()
   })
 
+  it('gives the reasons the app does for images it does not take', async () => {
+    const wasm = await wasmPromise
+    const pick = {
+      event: 'yuyu.page.action',
+      payload: { page: 'studio', action: 'add' },
+      keys: [],
+      expect: {},
+    }
+    const { dir, prepared } = await makeProject(
+      `
+        const reasons: string[] = []
+        kettu.on('yuyu.page.action', async () => {
+          await kettu.call('yuyu.files.pick', { accept: ['image/png'] })
+          return {}
+        })
+        kettu.on('yuyu.page.result', (result) => {
+          reasons.push(result.outcome === 'failed' ? result.failureCode : result.outcome)
+        })
+        kettu.on('yuyu.page.data', () => ({ body: [{ type: 'text', text: reasons.join() }] }))
+      `,
+      [
+        {
+          fixtures: {
+            picks: [
+              { images: [{ width: 8064, height: 6048 }] },
+              { images: [{ bytes: 21 * 1024 * 1024 }] },
+              { images: [{ mime: 'image/webp' }] },
+            ],
+          },
+          steps: [
+            pick,
+            pick,
+            pick,
+            {
+              event: 'yuyu.page.data',
+              payload: { page: 'studio' },
+              keys: ['body'],
+              expect: { body: [{ type: 'text', text: 'too_large,too_large,unsupported_type' }] },
+            },
+          ],
+          posts: 0,
+          requests: 0,
+        },
+      ],
+      {
+        requires: ['yuyu.pages@1', 'yuyu.files@1'],
+        permissions: ['yuyu.pages', 'yuyu.files.pick'],
+        pages: [{ id: 'studio', title: 'Studio' }],
+      },
+    )
+    await expect(replay(dir, prepared, wasm, true)).resolves.toBeUndefined()
+  })
+
   it('calls a tool with the arguments it declares', async () => {
     const wasm = await wasmPromise
     const add = (payload: object, expect: object) => ({
