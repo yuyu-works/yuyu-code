@@ -121,7 +121,7 @@ internal data class SavedTeam(
     val unwrapped: Set<String> = emptySet(),
     /** The generations of keys that each device has which this phone let in, by [handedName]. */
     val handed: Map<String, Set<Long>> = emptyMap(),
-    /** This phone has nothing left to tell a scanned code by, so its next requests go by digits only. */
+    /** This phone was turned down, or has nothing to tell a scanned code by. Its next requests go by digits only. */
     val isDigitsOnly: Boolean = false,
     /** The devices that this phone was or asked to be, whose keys it has deleted. The records may still have one. */
     val lost: Set<String> = emptySet(),

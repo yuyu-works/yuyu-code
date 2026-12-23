@@ -657,6 +657,7 @@ class TeamDirectory internal constructor(
             invitedBy = saved.invited?.inviter,
             joinedBy = saved.invited?.joinedBy,
             isGuest = isGuest,
+            goesByDigits = saved.isDigitsOnly && view.standing == TeamStanding.NOT_APPROVED,
             stop = stops[null] ?: trouble,
             projects = view.projects.map { it.copy(stop = stops[it.id]) },
             waiting = view.waiting.map { device ->

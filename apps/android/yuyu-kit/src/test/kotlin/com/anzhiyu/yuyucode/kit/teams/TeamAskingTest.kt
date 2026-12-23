@@ -116,10 +116,11 @@ class TeamAskingTest {
 
     private fun alarms() = world.alarms.map { it.getValue("reasonCode").jsonPrimitive.content }
 
-    /** Asking again after an approval that did not count goes by digits only, also after a restart. */
+    /** Asking again goes by digits only from here on, also after a restart. */
     private suspend fun assertDigitsOnly() {
         phone.restart()
         phone.app.load()
+        assertTrue(view.goesByDigits)
         ask()
         assertFalse(request.canBeScanned)
         assertNull(codes!!.scan)
@@ -352,10 +353,27 @@ class TeamAskingTest {
 
         val again = ask()
         assertNull(view.lastRequest)
-        assertTrue(request.canBeScanned)
         team.decline(again, by = tang)
         look()
         assertTrue(view.lastRequest!!.isByMe)
+    }
+
+    @Test
+    fun `whoever was turned down goes by digits the next time`() = runTest {
+        settle()
+        assertFalse(view.goesByDigits)
+        // One that ran out was not turned down.
+        ask()
+        world.now += 49 * Asking.HOUR_MS
+        look()
+        assertOut(RequestEnd.EXPIRED)
+        assertFalse(view.goesByDigits)
+        val id = ask()
+        assertTrue(request.canBeScanned)
+        team.decline(id, by = tang)
+        look()
+        assertOut(RequestEnd.DECLINED)
+        assertDigitsOnly()
     }
 
     @Test

@@ -249,6 +249,7 @@ internal class TeamAsking(
             DeviceRequestAnswer.DECLINED -> {
                 val isByMe = answer.declinedBy == account
                 val name = answer.declinedBy?.let { session.saved.names[it] } ?: answer.declinedByName
+                session.saved = session.saved.copy(isDigitsOnly = true)
                 end(request, RequestEnd.DECLINED, byName = name, isByMe = isByMe)
             }
             DeviceRequestAnswer.WITHDRAWN -> {

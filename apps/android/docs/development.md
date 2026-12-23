@@ -88,10 +88,12 @@ comparing digits, letting in or revoking a device, changing a key. A call ends w
 `TeamTrouble` that stood in its way, and pages then show what the records say rather than what was asked for.
 Nothing is signed or handed over while the server is behind this phone, is being put back or does not list the
 team. The phone's own request (`OwnRequest`) is kept with the keys before the server hears of it, and it compares
-digits with one other device only. A phone hands over the keys it still owes to devices it let in before it takes
-itself out. `TeamWork` keeps what was begun while pages come and go, and goes on once the server answers, the
-user has signed in or the team has its new keys. A page that waits for somebody asks one thing at a time
-(`TeamDirectory.lookAtRequest` and `lookAtWaiting`), and the team is only read once there is news.
+digits with one other device only. After one that was turned down or did not pass, or once this phone was out of
+the team, the next ones have no code to scan and go by digits. A phone hands over the keys it still owes to
+devices it let in before it takes itself out. `TeamWork` keeps what was begun while pages come and go, and goes
+on once the server answers, the user has signed in or the team has its new keys. A page that waits for somebody
+asks one thing at a time (`TeamDirectory.lookAtRequest` and `lookAtWaiting`), and the team is only read once
+there is news.
 
 Whoever lets in somebody new also gives them what the records name already: what the team and its projects are
 called, their repositories, and which skills and prompts are in use or withdrawn. The older texts of these are

@@ -61,7 +61,7 @@ private fun BeginCard(app: AppModel, view: TeamView, modifier: Modifier) {
         title = YuyuTeamStrings.t(
             if (isMoved) "New phone? Approve it once more" else "Approve this phone to see your projects",
         ),
-        text = if (isMoved && view.otherDevices.isNotEmpty()) {
+        text = if (isMoved && view.otherDevices.isNotEmpty() && !view.goesByDigits) {
             YuyuTeamStrings.t(
                 "Team keys don’t move with a backup. Scan it with your old phone, or check 3 groups of digits on a computer.",
             )
@@ -177,13 +177,17 @@ private fun CardButton(
     maxLines = 2,
 )
 
-/** What lets this phone in: a device of the user's own, or else somebody who manages the team, or a recovery code. */
-private val TeamView.wayIn: String
+/**
+ * What lets this phone in: a device of the user's own, or else somebody who manages the team, or a recovery code.
+ * Null where only the pages can say it, as with another phone and no code for it to scan.
+ */
+private val TeamView.wayIn: String?
     get() = when {
-        otherDevices.any { it.kind == TeamDeviceKind.PHONE } ->
+        !goesByDigits && otherDevices.any { it.kind == TeamDeviceKind.PHONE } ->
             YuyuTeamStrings.t("Scan it with a phone you’ve already approved.")
-        otherDevices.isNotEmpty() ->
+        otherDevices.any { it.kind == TeamDeviceKind.COMPUTER } ->
             YuyuTeamStrings.t("Check 3 groups of digits on a computer you’ve already approved.")
+        otherDevices.isNotEmpty() -> null
         isOwnedByMe -> YuyuTeamStrings.tf(RECOVERING, title)
         else -> YuyuTeamStrings.t("Check 3 groups of digits with the owner or an admin.")
     }

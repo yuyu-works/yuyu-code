@@ -134,13 +134,14 @@ private fun WaitingPages(place: ErrandPlace, request: RequestView?) {
     var usesDigits by rememberSaveable(request?.id) { mutableStateOf(false) }
     val own = view.otherDevices
     val hasPhone = own.any { it.kind == TeamDeviceKind.PHONE }
+    val canBeScanned = request?.canBeScanned ?: !view.goesByDigits
     when {
         own.isEmpty() && view.isOwnedByMe -> RecoveryCodePage(place)
         // Nobody else lets in somebody who has a device already, even if it is of no use.
         own.isEmpty() && view.devices.any { it.isLost } ->
             LaunchedEffect(Unit) { place.app.teams.begin(TeamErrand.WithoutDevices(view.id)) }
         own.isEmpty() -> WaitForSomebodyPage(place, request)
-        hasPhone && request?.canBeScanned != false && !usesDigits ->
+        hasPhone && canBeScanned && !usesDigits ->
             CodePage(place, request, onDigits = { usesDigits = true })
         else -> StartElsewherePage(place, request, hasComputer = own.any { it.kind == TeamDeviceKind.COMPUTER })
     }

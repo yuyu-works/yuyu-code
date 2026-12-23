@@ -388,6 +388,8 @@ data class TeamView(
     val request: RequestView? = null,
     /** How the one before came to nothing, until there is a new one. */
     val lastRequest: EndedRequest? = null,
+    /** Whether this phone is not in and its next request has no code to scan, as after one that was turned down. */
+    val goesByDigits: Boolean = false,
     /** The other devices that wait. */
     val waiting: List<WaitingDevice> = emptyList(),
     /** Those that did until lately, the last one first. */
