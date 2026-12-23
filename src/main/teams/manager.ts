@@ -155,6 +155,7 @@ import {
 import type { InstanceFetch } from '../instances/tls'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
+import { reportAlarm } from './alarm'
 import {
   TeamHttpClient,
   type TeamHttpError,
@@ -900,6 +901,8 @@ function unreadProject(teamId: string, projectId: string): TeamProjectSummary {
 export class TeamManager {
   private activeTeamId: string | null = null
   private keyringAvailable = true
+  /** Why the alarms that stand were raised, by team and project. */
+  private readonly alarms = new Map<string, Set<string | undefined>>()
   private details = new Map<string, TeamDetailSnapshot>()
   private teamLists = new Map<string, 'read' | 'failed'>()
   /** Maps teamId -> owning instanceId for quick command routing. */
@@ -1474,7 +1477,6 @@ export class TeamManager {
 
   private async raiseScopeAlarm(
     ctx: TeamTransportContext,
-    _http: TeamHttpClient,
     teamId: string,
     localState: StoredTeamState,
     reasonCode: string,
@@ -1488,6 +1490,7 @@ export class TeamManager {
       message: messageText,
       detectedAt: this.now(),
     }
+    const isNew = this.isNewAlarm(teamId, projectId, lockOf(localState, projectId), reasonCode)
     if (projectId) {
       localState.projectLockStates[projectId] = lock
     } else {
@@ -1502,6 +1505,25 @@ export class TeamManager {
       reasonCode,
       headSeq: head?.[0],
     })
+    if (!isNew) return
+    const chain = projectId ? localState.projectChains[projectId] : localState.teamChain
+    const last = chain?.at(-1)
+    const checked = last && { seq: last.seq, hash: last.hashB64 }
+    reportAlarm(ctx, teamId, { reason: reasonCode, projectId, head: checked })
+  }
+
+  /** An alarm that stands is raised again by every sync, which is no news. */
+  private isNewAlarm(
+    teamId: string,
+    projectId: string | undefined,
+    standing: TeamScopeLockState,
+    reason: string,
+  ): boolean {
+    const scope = `${teamId}/${projectId ?? ''}`
+    const stands = standing.level === 'alarm'
+    const known = (stands && this.alarms.get(scope)) || new Set(stands ? [standing.reasonCode] : [])
+    this.alarms.set(scope, known)
+    return known.size < known.add(reason).size
   }
 
   /** Creates a new team with verified 4-group YTRK backup, genesis commit, and epoch-1 envelopes. */
@@ -1830,7 +1852,7 @@ export class TeamManager {
     }
 
     const chain = pulled.ok ? pulled.chain : localState.teamChain
-    const replay = await this.acceptTeamChain(ctx, http, teamId, localState, chain)
+    const replay = await this.acceptTeamChain(ctx, teamId, localState, chain)
     if (!replay) return asSaved('online')
     localState.removedInfo = null
     const asked = resync ? lockOf(localState, resync === teamId ? null : resync) : null
@@ -1844,7 +1866,7 @@ export class TeamManager {
     }
     if (meta) localState.cachedTeamName = meta.name
 
-    if (!(await this.takeApproval(ctx, http, teamId, local, replay))) return asSaved('online')
+    if (!(await this.takeApproval(ctx, teamId, local, replay))) return asSaved('online')
     if (local.secrets?.device) {
       const own = replay.state.devices.get(bytesToHex(uuidToBytes(local.secrets.device.deviceId)))
       if (own?.revoked) return this.leaveTeam(ctx, teamId)
@@ -1906,7 +1928,6 @@ export class TeamManager {
    */
   private async takeApproval(
     ctx: TeamTransportContext,
-    http: TeamHttpClient,
     teamId: string,
     local: LocalTeam,
     replay: VerifiedReplay,
@@ -1941,7 +1962,7 @@ export class TeamManager {
     if (fault) {
       const message = 'The approval of this computer does not match what was checked before.'
       const { head } = replay.state
-      await this.raiseScopeAlarm(ctx, http, teamId, localState, fault, message, undefined, head)
+      await this.raiseScopeAlarm(ctx, teamId, localState, fault, message, undefined, head)
       await this.wipe(ctx, teamId, false)
       local.secrets = null
       localState.safetyCodeOnly = true
@@ -2031,7 +2052,6 @@ export class TeamManager {
       if (damaged.includes(epoch) && !secrets.teamKeys[String(epoch)]) {
         await this.raiseScopeAlarm(
           ctx,
-          http,
           teamId,
           localState,
           'invalid_envelope',
@@ -2050,7 +2070,7 @@ export class TeamManager {
           http.getTeamChain(teamId, seq),
         )
         if (more.ok) {
-          const longer = await this.acceptTeamChain(ctx, http, teamId, localState, more.chain)
+          const longer = await this.acceptTeamChain(ctx, teamId, localState, more.chain)
           if (!longer) return { detail: this.savedDetail(ctx, teamId, local, 'online') }
           replay = longer
         } else {
@@ -2499,7 +2519,6 @@ export class TeamManager {
   /** Checks a team's chain and keeps it. One that fails the check pauses the team instead. */
   private async acceptTeamChain(
     ctx: TeamTransportContext,
-    http: TeamHttpClient,
     teamId: string,
     localState: StoredTeamState,
     chain: StoredChainCommit[],
@@ -2512,7 +2531,7 @@ export class TeamManager {
       if (err instanceof ReceiptKeysUnreadError) throw err
       const reason = err instanceof ProtocolError ? err.code : 'chain_conflict'
       const message = 'Team verification history failed integrity checks.'
-      await this.raiseScopeAlarm(ctx, http, teamId, localState, reason, message)
+      await this.raiseScopeAlarm(ctx, teamId, localState, reason, message)
       return null
     }
   }
@@ -2522,11 +2541,11 @@ export class TeamManager {
    * refers to commits not read yet is only behind, and waits for them.
    */
   private async acceptProjectChain(
-    pass: Pick<SyncPass, 'ctx' | 'http' | 'teamId' | 'localState' | 'team' | 'behind'>,
+    pass: Pick<SyncPass, 'ctx' | 'teamId' | 'localState' | 'team' | 'behind'>,
     projectId: string,
     chain: StoredChainCommit[],
   ): Promise<ProjectReplay | null> {
-    const { ctx, http, teamId, localState, team } = pass
+    const { ctx, teamId, localState, team } = pass
     try {
       const replay = await this.withReceiptKeys(ctx, () =>
         this.checkProjectChain(ctx, teamId, projectId, chain, team),
@@ -2541,7 +2560,7 @@ export class TeamManager {
         return null
       }
       const message = 'Project verification history failed integrity checks.'
-      await this.raiseScopeAlarm(ctx, http, teamId, localState, reason, message, projectId)
+      await this.raiseScopeAlarm(ctx, teamId, localState, reason, message, projectId)
       return null
     }
   }
@@ -2676,7 +2695,6 @@ export class TeamManager {
       } catch {
         await this.raiseScopeAlarm(
           ctx,
-          http,
           teamId,
           localState,
           'invalid_signature',
@@ -2822,7 +2840,6 @@ export class TeamManager {
       } catch {
         await this.raiseScopeAlarm(
           ctx,
-          http,
           teamId,
           localState,
           'invalid_signature',
@@ -3002,7 +3019,7 @@ export class TeamManager {
     if (isLocked(localState, projectId, pass.checking)) return unread
     const alarm = async (reason: string, message: string) => {
       const { head } = scope.state
-      await this.raiseScopeAlarm(ctx, http, teamId, localState, reason, message, projectId, head)
+      await this.raiseScopeAlarm(ctx, teamId, localState, reason, message, projectId, head)
       return unread
     }
     const contents: Contents = []
@@ -3123,7 +3140,6 @@ export class TeamManager {
     if (resource !== 'rollback') return resource
     await this.raiseScopeAlarm(
       ctx,
-      http,
       teamId,
       localState,
       'chain_conflict',
@@ -3336,7 +3352,6 @@ export class TeamManager {
       ) {
         await this.raiseScopeAlarm(
           ctx,
-          http,
           teamId,
           localState,
           'commit_forbidden',
@@ -3351,7 +3366,6 @@ export class TeamManager {
         if (dev && (dev.kind >= 3 || dev.account === teamState.owner)) {
           await this.raiseScopeAlarm(
             ctx,
-            http,
             teamId,
             localState,
             'commit_forbidden',
@@ -4440,7 +4454,6 @@ export class TeamManager {
     } catch {
       await this.raiseScopeAlarm(
         ctx,
-        http,
         teamId,
         localState,
         'invalid_signature',
@@ -4561,7 +4574,6 @@ export class TeamManager {
       if (!equalBytes(scannedBytes, rawReqBody)) {
         await this.raiseScopeAlarm(
           ctx,
-          http,
           params.teamId,
           localState,
           'invalid_signature',
@@ -4585,7 +4597,6 @@ export class TeamManager {
       } catch {
         await this.raiseScopeAlarm(
           ctx,
-          http,
           params.teamId,
           localState,
           'invalid_signature',
@@ -4612,7 +4623,6 @@ export class TeamManager {
       if (!equalBytes(nonceCommit(revealed), fromBase64(challenge.nonceCommitB64))) {
         await this.raiseScopeAlarm(
           ctx,
-          http,
           params.teamId,
           localState,
           'invalid_signature',
@@ -4632,7 +4642,6 @@ export class TeamManager {
       } catch {
         await this.raiseScopeAlarm(
           ctx,
-          http,
           params.teamId,
           localState,
           'invalid_signature',
@@ -6863,10 +6872,10 @@ export class TeamManager {
         const projectRead = await this.pullChain(localState.projectChains[projectId] ?? [], (seq) =>
           http.getProjectChain(teamId, projectId, seq),
         )
-        const team = await this.acceptTeamChain(ctx, http, teamId, localState, teamRead.chain)
+        const team = await this.acceptTeamChain(ctx, teamId, localState, teamRead.chain)
         if (!team) return { failed: null }
         if (!projectRead.ok) return { failed: projectRead }
-        const pass = { ctx, http, teamId, localState, team, behind: false }
+        const pass = { ctx, teamId, localState, team, behind: false }
         const project = await this.acceptProjectChain(pass, projectId, projectRead.chain)
         if (!project) {
           if (pass.behind) continue

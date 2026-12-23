@@ -4,7 +4,7 @@
 
 import { createHash } from 'node:crypto'
 import { bytesToHex as hex } from '@noble/hashes/utils.js'
-import { ProtocolError } from '@shared/team-crypto/cbor'
+import { ProtocolError, type Reason } from '@shared/team-crypto/cbor'
 import { active, lead } from '@shared/team-crypto/chain'
 import { TaskObject } from '@shared/team-crypto/tasks'
 import {
@@ -40,6 +40,7 @@ import {
   type TeamTaskSubmission,
   type UpdateTeamTaskInput,
 } from '@shared/teams'
+import { reportAlarm } from '../teams/alarm'
 import type { TeamHttpResult } from '../teams/http'
 import type {
   TeamAccount,
@@ -145,6 +146,8 @@ interface Sent {
   state: TeamTaskSubmission['state']
 }
 type Outcome = TeamTaskResult<TeamTaskDetail>
+/** Why a task is locked, and the protocol's name for it. */
+type FoundWrong = Pick<TeamTaskLock, 'reason' | 'seq'> & { code: Reason }
 
 const PAGE_SIZE = 100
 const LOADERS = 4
@@ -760,20 +763,20 @@ export class TeamTasks {
     { afresh = false, contentOnly = false }: { afresh?: boolean; contentOnly?: boolean },
   ): Promise<
     | { ok: true; data: { stored: StoredTask & { server: ServerTask }; history: TaskHistory } }
-    | { ok: false; lock: Pick<TeamTaskLock, 'reason' | 'seq'>; step?: ServerStep }
+    | { ok: false; lock: FoundWrong; step?: ServerStep }
     | { ok: false; lock: null; message: string }
   > {
-    const bad = (reason: TeamTaskLock['reason'], seq: number) => ({
+    const bad = (reason: TeamTaskLock['reason'], seq: number, code: Reason) => ({
       ok: false as const,
-      lock: { reason, seq },
+      lock: { reason, seq, code },
       ...(given[seq - 1] ? { step: given[seq - 1] } : {}),
     })
     const torn = (message: string) => ({ ok: false as const, lock: null, message })
     const chains: ScopeStates = scope.chains!
     const known = before?.stored.steps ?? []
     for (const [i, { body }] of known.entries()) {
-      if (!given[i]) return bad('rollback', i + 1)
-      if (toBase64(given[i].body) !== body) return bad('fork', i + 1)
+      if (!given[i]) return bad('rollback', i + 1, 'chain_conflict')
+      if (toBase64(given[i].body) !== body) return bad('fork', i + 1, 'chain_conflict')
     }
     const steps = [...known]
     let history = afresh ? null : (before?.history ?? null)
@@ -785,7 +788,7 @@ export class TeamTasks {
         history = receiveStep(chains, task, history, step, receipt, scope.receiptKeys)
       } catch (error) {
         if (!(error instanceof ProtocolError)) throw error
-        return error.code === 'sync_required' ? torn(error.code) : bad('invalid', seq)
+        return error.code === 'sync_required' ? torn(error.code) : bad('invalid', seq, error.code)
       }
       const stored = storedStep(step, history.steps.at(-1)!.account)
       // A text that came with it before was checked against the same bytes.
@@ -820,7 +823,7 @@ export class TeamTasks {
         steps[seq - 1] = { ...steps[seq - 1]!, object: storedObject(object) }
       } catch (error) {
         if (!(error instanceof ProtocolError)) throw error
-        return bad('invalid', seq)
+        return bad('invalid', seq, error.code)
       }
     }
     const stored = {
@@ -828,7 +831,7 @@ export class TeamTasks {
       ...{ server: task, syncedAt: this.now() },
     }
     const { wrong } = openTexts(scope, { stored, history })
-    return wrong ? bad('invalid', wrong) : { ok: true, data: { stored, history } }
+    return wrong ? bad('invalid', wrong, 'invalid_object') : { ok: true, data: { stored, history } }
   }
 
   private async keep(
@@ -852,16 +855,25 @@ export class TeamTasks {
     opened: OpenProject,
     ref: TeamTaskRef,
     before: SavedTask | null,
-    found: Pick<TeamTaskLock, 'reason' | 'seq'>,
+    { reason, seq, code }: FoundWrong,
     step?: ServerStep,
   ): Promise<SavedTask> {
-    this.options.log.error(`Task ${ref.taskId}: ${found.reason} at step ${found.seq}`)
+    this.options.log.error(`Task ${ref.taskId}: ${reason} at step ${seq}`)
     const stored: StoredTask = {
       ...(before?.stored ?? emptyTask()),
-      lock: { ...found, detectedAt: this.now() },
+      lock: { reason, seq, detectedAt: this.now() },
       contradiction: step ? storedStep(step, '') : null,
     }
-    return this.keep(opened, ref, before, { stored, history: before?.history ?? null })
+    const kept = await this.keep(opened, ref, before, { stored, history: before?.history ?? null })
+    const { ctx, chains } = opened.scope
+    const known = before?.stored.lock
+    // One that was checked again and is still wrong is no news.
+    if (ctx && chains && !(known?.reason === reason && known.seq === seq)) {
+      const [last, hash] = chains.newestProject.head!
+      const head = { seq: last, hash: toBase64(hash) }
+      reportAlarm(ctx, ref.teamId, { reason: code, projectId: ref.projectId, head })
+    }
+    return kept
   }
 
   private async detail(opened: OpenProject, ref: TeamTaskRef, saved: SavedTask): Promise<Outcome> {
@@ -869,7 +881,9 @@ export class TeamTasks {
     const { texts, wrong } = openTexts(scope, saved)
     if (wrong && !saved.stored.lock) {
       // Its key came after it was checked, and does not open it.
-      saved = await this.lock(opened, ref, saved, { reason: 'invalid', seq: wrong })
+      saved = await this.lock(opened, ref, saved, {
+        ...{ reason: 'invalid', seq: wrong, code: 'invalid_object' },
+      })
     }
     const { stored, history } = saved
     if (!stored.server) {

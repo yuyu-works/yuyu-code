@@ -89,6 +89,8 @@ class FakeTeamServer {
   rollbackResourceVersion: { resourceId: string; version: number } | null = null
   tamperSasChallengeNonce: string | null = null
   confirmOpenInviteCalls = 0
+  /** The alarms that computers had recorded, as they sent them. */
+  readonly alarms: Array<Record<string, unknown>> = []
   /** Those that run the company's server, who can read the record of every project. */
   readonly administrators = new Set<string>()
   /** Company recovery as its discovery document names it, when it offers that. */
@@ -992,6 +994,11 @@ class FakeTeamServer {
           })
         }
         return this.json(200, { stored: list.length })
+      }
+
+      if (method === 'POST' && sub === '/security-alarms') {
+        this.alarms.push(body)
+        return this.json(200, { recorded: true })
       }
 
       if (method === 'GET' && sub === '/model-origins') {
@@ -2998,6 +3005,69 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   }
 
   it.each(['team', 'project'] as const)(
+    '2 has the server record an alarm of a %s once, by its reason, its place and the last good head',
+    async (which) => {
+      const { earlier, teamId, projectId, scope, chain, lockOf } = await alarmed(which)
+      const { seq, hash } = chain.commits.at(-2)!
+      const place = which === 'project' ? { projectId } : {}
+      const alarm = { reasonCode: 'invalid_receipt', ...place, seq, hash }
+      await vi.waitFor(() => expect(server.alarms).toEqual([alarm]))
+
+      const last = chain.commits.at(-1)!
+      const { receipt } = last
+      last.receipt = chain.commits[0]!.receipt
+      const restarted = makeManager(secondDevDir, ownerId)
+      for (const manager of [earlier, restarted]) {
+        await manager.syncTeam(server.instanceId, teamId)
+        await manager.resyncScope(teamId, scope ?? undefined)
+        expect(lockOf(manager).level).toBe('alarm')
+      }
+      expect(server.alarms).toHaveLength(1)
+
+      // One that comes up after the first was over is another one.
+      last.receipt = receipt
+      expect((await earlier.resyncScope(teamId, scope ?? undefined)).ok).toBe(true)
+      last.receipt = chain.commits[0]!.receipt
+      const fresh = { ...last, seq: last.seq + 1 }
+      last.receipt = receipt
+      chain.commits.push(fresh)
+      await earlier.syncTeam(server.instanceId, teamId)
+      expect(lockOf(earlier).level).toBe('alarm')
+      await vi.waitFor(() => expect(server.alarms).toHaveLength(2))
+      expect(server.alarms[1]).toMatchObject({ ...place, seq: last.seq, hash: last.hash })
+    },
+  )
+
+  it.each([
+    ['refuses to record it', { status: 403, body: '{"error":"forbidden"}' }],
+    ['has had too many of them', { status: 429, body: '{"error":"rate_limited","retryAfter":1}' }],
+    ['cannot be reached for it', 'network'],
+  ] as const)('2 locks and warns just the same when the server %s', async (_, how) => {
+    const path = /\/security-alarms$/
+    drop = { path, how }
+    const { earlier, teamId } = await alarmed('team')
+    const asked = () => sent.filter((request) => path.test(request)).length
+    await vi.waitFor(() => expect(asked()).toBe(1))
+    expect(summaryOf(earlier, teamId)?.lockState).toMatchObject({
+      ...{ level: 'alarm', reasonCode: 'invalid_receipt' },
+      message: expect.any(String),
+    })
+    await earlier.syncTeam(server.instanceId, teamId)
+    const restarted = makeManager(secondDevDir, ownerId)
+    await restarted.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(restarted, teamId)?.lockState.level).toBe('alarm')
+    expect(asked()).toBe(1)
+  })
+
+  it('2 locks and warns before the server has answered for an alarm', async () => {
+    between = async (path, forward) =>
+      path.endsWith('/security-alarms') ? new Promise(() => {}) : forward()
+    const { earlier, teamId } = await alarmed('team')
+    expect(sent.filter((request) => request.endsWith('/security-alarms'))).toHaveLength(1)
+    expect(summaryOf(earlier, teamId)?.lockState.level).toBe('alarm')
+  })
+
+  it.each(['team', 'project'] as const)(
     '2 ends the alarm of a %s only once all of it was checked again',
     async (which) => {
       const { earlier, teamId, scope, shown, lockOf } = await alarmed(which)
@@ -3333,9 +3403,13 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       requestId,
     })
     force(team, approval, teamId)
+    team.members.set(memberId, { accountId: memberId, role: 'member', status: 'active' })
     await member.syncTeam(server.instanceId, teamId)
     expect(summaryOf(member, teamId)?.lockState).toMatchObject({ level: 'alarm', reasonCode })
     expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+    const { seq, hash } = team.commits.at(-1)!
+    const recorded = reasonCode.endsWith('_mismatch') ? 'chain_conflict' : reasonCode
+    await vi.waitFor(() => expect(server.alarms).toEqual([{ reasonCode: recorded, seq, hash }]))
   })
 
   it('lets a company recover a team only when the owner has the fingerprint of its key', async () => {

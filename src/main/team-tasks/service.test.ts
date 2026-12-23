@@ -354,6 +354,39 @@ describe('a server that changes its story', () => {
     expect(right.allowed).toContain('reject')
   })
 
+  it('has the server record a lock once, by its reason and the head of the project alone', async () => {
+    const { ann, ref, stored } = await watched()
+    const [seq, hash] = world.project.head!
+    const alarm = { projectId: world.projectId, seq, hash: toBase64(hash) }
+    const [, claim] = stored.steps
+    stored.steps.length = 1
+    expect((await locked(ann, ref)).task.read).toBe('locked')
+    await vi.waitFor(() => expect(world.alarms).toHaveLength(1))
+    expect(world.alarms).toEqual([{ reasonCode: 'chain_conflict', ...alarm }])
+    await locked(ann, ref)
+    done(await computer('ann', ann.dir).tasks.recheck(ref))
+    done(await ann.tasks.recheck(ref))
+    stored.steps.push({ ...claim!, receipt: toBase64(new Uint8Array(64).fill(1)) })
+    const wrong = failed(await computer('bo').tasks.get(ref))
+    expect(wrong.lock).toMatchObject({ reason: 'invalid', seq: 2 })
+    await vi.waitFor(() => expect(world.alarms).toHaveLength(2))
+    expect(world.alarms[1]).toEqual({ reasonCode: 'invalid_receipt', ...alarm })
+  })
+
+  it.each([
+    ['refuses to record it', () => refusal(403, 'forbidden')],
+    ['cannot be reached for it', () => 'lost' as const],
+  ])('locks a task just the same when the server %s', async (_, fate) => {
+    const { ann, ref, stored } = await watched()
+    const asked = () => world.requests.filter((r) => r.endsWith('/security-alarms')).length
+    world.network = (request) => (request.endsWith('/security-alarms') ? fate() : 'ok')
+    stored.steps.length = 1
+    expect((await locked(ann, ref)).task.lock).toMatchObject({ reason: 'rollback' })
+    await vi.waitFor(() => expect(asked()).toBe(1))
+    expect((await locked(ann, ref)).task.lock).toMatchObject({ reason: 'rollback' })
+    expect(asked()).toBe(1)
+  })
+
   it('locks a task whose verified step was replaced by another valid one', async () => {
     const { ann, ref, stored } = await watched()
     const bo = computer('bo')

@@ -187,6 +187,25 @@ export interface WireModelOrigin {
   cidrs?: string[]
 }
 
+/** An alarm raised here: why, where, and how far the record had been checked. Nothing else. */
+export interface WireSecurityAlarm {
+  reasonCode:
+    | 'invalid_format'
+    | 'invalid_signature'
+    | 'chain_conflict'
+    | 'stale_epoch'
+    | 'invalid_recipients'
+    | 'commit_forbidden'
+    | 'invalid_commit'
+    | 'invalid_object'
+    | 'invalid_receipt'
+    | 'invalid_envelope'
+  projectId?: string
+  /** With `hash`, or not at all. */
+  seq?: number
+  hash?: string
+}
+
 const REQUEST_TIMEOUT_MS = 15_000
 
 /** The team server names its errors in snake_case; gateways answer in prose, HTML or nothing. */
@@ -325,6 +344,10 @@ export class TeamHttpClient {
     teamEnvelopes: WireEnvelopeItem[]
   }): Promise<TeamHttpResult<{ id: string; teamSeq: number; teamEpoch: number; receipt: string }>> {
     return this.request('POST', '/api/v1/teams', body, { fields: ['receipt'] })
+  }
+
+  postSecurityAlarm(teamId: string, alarm: WireSecurityAlarm): Promise<TeamHttpResult<unknown>> {
+    return this.request('POST', `/api/v1/teams/${teamId}/security-alarms`, alarm)
   }
 
   getModelOrigins(
