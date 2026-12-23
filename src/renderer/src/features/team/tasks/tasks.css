@@ -268,6 +268,11 @@
     display: none;
   }
 
+  /* A head without buttons keeps its one line, or how the task stands would go there alone. */
+  .yy-task-page .k-routine__bar:not(:has(> .k-routine__acts > *)) {
+    flex-wrap: nowrap;
+  }
+
   .yy-task-page .k-routine__title {
     flex: 1 1 160px;
     max-width: max-content;
