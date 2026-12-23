@@ -43,9 +43,10 @@ import {
   AgentDefaultProviderChoice,
   AgentProvidersConfig,
   AgentSignInLinkEvent,
+  artifactLinkHostStatus,
   ArtifactLinkHostHandle,
   ArtifactLinkHostProbeResult,
-  ArtifactLinkResolution,
+  ArtifactLinkSearch,
   ArtifactSummary,
   resolveArtifactLinkOnHosts,
   BoundModelProvider,
@@ -287,6 +288,8 @@ import {
   trackerDismissCompleted,
   trackerFailAction,
   trackerFinishAction,
+  trackerIsRestarting,
+  trackerIsRestartTimedOut,
   trackerReconcileAfterReconnect,
   UpdateConfirmationAction,
   UpdateOwnRelayInput,
@@ -517,6 +520,10 @@ import {
   parseRawFileChunkReadResult,
 } from './DeliverableFileLoader';
 import type { RawFileChunkReadResult } from './DeliverableFileLoader';
+import {
+  artifactLinkCancelText, artifactLinkNoticeText, artifactLinkOpeningText, artifactLinkRetryText,
+  artifactLinkSwitchedHostText,
+} from '../yuyu/YuyuArtifactLinkText';
 import { personalAgentCopy, shareFailureText } from '../yuyu/YuyuPersonalAgentText';
 import type { YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { botActionErrorWords, shareRefusal } from '../yuyu/YuyuBotRefusalText';
@@ -651,7 +658,7 @@ import {
   pendingAskReadKey,
 } from './RequestStore';
 import type { NeedItem, PendingSessionAskState } from './RequestStore';
-import { showAppToast } from '../components/ToastOverlay';
+import { dismissAppToast, showAppToast } from '../components/ToastOverlay';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
 import {
   allDiscoveredBotTargets,
@@ -1262,24 +1269,95 @@ export class AppStore {
     }
   }
 
-  async resolveArtifactLink(
-    rawUrl: string,
-    preferredHostId: string | null = null,
-  ): Promise<ArtifactLinkResolution> {
-    const handles: ArtifactLinkHostHandle[] = [];
-    for (let i = 0; i < this.hosts.length; i++) {
-      const host = this.hosts[i];
+  /** The number of the last artifact link, and that of the last toast of one, or 0 before there is any. */
+  private artifactLink: number = 0;
+  private artifactLinkToast: number = 0;
+
+  /** The paired computers as an artifact link finds them, or null while they are still being read. */
+  private artifactLinkHosts(): ArtifactLinkHostHandle[] | null {
+    if (this.hosts.length === 0 && !this.hostsRead) return null;
+    return this.hosts.map((host: HostSummary): ArtifactLinkHostHandle => {
       const hostId = host.id;
-      const hostName = host.name;
-      handles.push({
+      const tracker = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
+      return {
         id: hostId,
-        name: hostName,
-        isOnline: this.hostOnline(hostId),
+        name: host.name,
+        status: artifactLinkHostStatus({
+          signal: this.signal(host),
+          reason: host.connectionReason,
+          timeToDial: this.connections.get(hostId)?.timeToDial ?? null,
+          isRestarting: trackerIsRestarting(tracker) && !trackerIsRestartTimedOut(tracker),
+        }),
         findArtifact: (artifactId: string): Promise<ArtifactLinkHostProbeResult> =>
           this.probeArtifactOnHost(hostId, artifactId),
-      });
+      };
+    });
+  }
+
+  /**
+   * Opens the artifact of a link once a computer answers that it has it, and says when that takes time or fails.
+   * `hostId` is the computer whose page has the link, or empty for a link from elsewhere. Returns the number
+   * of the link for `dropArtifactLink`. A link that still waits gives way to the next.
+   */
+  openArtifactLink(
+    rawUrl: string,
+    hostId: string,
+    open: (artifact: ArtifactSummary, inTrash: boolean, placePath: string) => void,
+  ): number {
+    this.dropArtifactLink();
+    const link = this.artifactLink;
+    void this.followArtifactLink(link, rawUrl, hostId, open);
+    return link;
+  }
+
+  /** Gives up on the link that still waits, or only on the one numbered `link`, and takes its toast away. */
+  dropArtifactLink(link?: number): void {
+    if (link !== undefined && link !== this.artifactLink) return;
+    this.artifactLink++;
+    if (this.artifactLinkToast !== 0) dismissAppToast(this.artifactLinkToast);
+  }
+
+  private async followArtifactLink(
+    link: number,
+    rawUrl: string,
+    hostId: string,
+    open: (artifact: ArtifactSummary, inTrash: boolean, placePath: string) => void,
+  ): Promise<void> {
+    const language = this.effectiveAppLanguage();
+    const search: ArtifactLinkSearch = {
+      hosts: (): ArtifactLinkHostHandle[] | null => this.artifactLinkHosts(),
+      onWait: (): void => {
+        // It goes when the wait ends, which is well before its own time.
+        this.artifactLinkToast = showAppToast(artifactLinkOpeningText(language), artifactLinkCancelText(language),
+          (): void => this.dropArtifactLink(link), '', 60);
+      },
+      isCancelled: (): boolean => link !== this.artifactLink,
+    };
+    if (hostId.length > 0) {
+      search.onlyHostId = hostId;
+    } else if (this.selectedHostId !== null) {
+      search.firstHostId = this.selectedHostId;
     }
-    return resolveArtifactLinkOnHosts(rawUrl, handles, preferredHostId, this.selectedHostId);
+    const result = await resolveArtifactLinkOnHosts(rawUrl, search);
+    if (result.kind === 'cancelled') return;
+    dismissAppToast(this.artifactLinkToast);
+    if (result.kind === 'open' && result.artifact !== undefined) {
+      if (result.switchedHost === true) this.showToast(artifactLinkSwitchedHostText(result.hostName ?? '', language));
+      open(result.artifact, result.inTrash === true, result.placePath ?? '');
+      return;
+    }
+    const text = artifactLinkNoticeText(result.noticeCode, result.hostName ?? '', language);
+    if (result.noticeCode !== 'host_unanswered' && result.noticeCode !== 'some_unanswered') {
+      this.showToast(text);
+      return;
+    }
+    this.artifactLinkToast = showAppToast(text, artifactLinkRetryText(language), (): void => {
+      // By itself the app waits longer each time before it dials a computer again.
+      for (const host of this.hosts) {
+        if (this.connections.get(host.id)?.timeToDial !== 0) void this.reconnect(host.id);
+      }
+      void this.followArtifactLink(link, rawUrl, hostId, open);
+    }, '', 6);
   }
 
   selectedHostId: string | null = null;
@@ -1390,6 +1468,8 @@ export class AppStore {
   threadError: string | null = null;
   readySession: string | null = null;
   hostStorageError: boolean = false;
+  /** Whether the paired computers have been read. Until then an empty `hosts` says nothing. */
+  private hostsRead: boolean = false;
   failedListHosts: string[] = [];
   // The current list request, or zero after a successful full read.
   private listRequests: Map<string, number> = new Map();
@@ -8306,6 +8386,7 @@ export class AppStore {
 
   closeConnections(): void {
     this.hostGeneration++;
+    this.dropArtifactLink();
     clearTimeout(this.notifSyncTimer);
     this.notifSyncTimer = -1;
     this.closeUsage();
@@ -8354,6 +8435,7 @@ export class AppStore {
     this.listRequests.clear();
     this.failedListHosts = [];
     this.hostStorageError = false;
+    this.hostsRead = false;
   }
 
   /**
@@ -10960,6 +11042,7 @@ export class AppStore {
       const hosts = await LiveHost.loadPairedHosts();
       if (generation !== this.hostGeneration) { return; }
       this.hostStorageError = false;
+      this.hostsRead = true;
       if (hosts.length > 0) {
         this.onServerChosen?.();
       }

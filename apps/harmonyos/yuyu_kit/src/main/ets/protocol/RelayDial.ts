@@ -18,6 +18,11 @@ export class HostClosedError extends Error {
   }
 }
 
+/** Whether connecting again can work without the user doing anything, after the host closed for `reason`. */
+export function reconnectsAfter(reason: string): boolean {
+  return !['update_client', 'update_host', 'invalid', 'removed', 'rejected', 'other_account'].includes(reason);
+}
+
 export class RelayDialCancelledError extends Error {
   constructor() {
     super('Relay dial cancelled');
