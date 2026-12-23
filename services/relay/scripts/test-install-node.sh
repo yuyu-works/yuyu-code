@@ -114,8 +114,8 @@ case $parts in
 		name=yuyu-relay-$version-linux-$arch.tar.gz
 		for file in SHA256SUMS SHA256SUMS.sig "$name"; do
 			[ -f "$cache/$version/$file" ] && continue
-			curl -fsSL --retry 3 --max-time 300 -o "$cache/$version/$file.part" "$downloads/download/v$version/$file"
-			mv "$cache/$version/$file.part" "$cache/$version/$file"
+			curl -fsSL --retry 3 --max-time 300 -o "$cache/$version/$file.$$" "$downloads/download/v$version/$file"
+			mv "$cache/$version/$file.$$" "$cache/$version/$file"
 		done
 		openssl dgst -sha256 -verify "$work/official.pem" -signature "$cache/$version/SHA256SUMS.sig" "$cache/$version/SHA256SUMS" >/dev/null
 		[ "$(openssl dgst -sha256 -r "$cache/$version/$name" | cut -d ' ' -f 1)" = "$(awk -v f="$name" '$2 == f { print $1 }' "$cache/$version/SHA256SUMS")" ]
