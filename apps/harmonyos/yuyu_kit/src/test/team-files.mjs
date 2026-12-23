@@ -10,37 +10,40 @@ export class MemoryFiles {
   log = [];
   /** What fails, when it says so for `read teams/...` and the like. */
   fails = () => false;
+  /** What a step waits for. */
+  waits = () => null;
 
-  step(action, path) {
+  async step(action, path) {
     if (this.fails(`${action} ${path}`)) throw new Error('no storage');
+    await this.waits(`${action} ${path}`);
     if (action !== 'read' && action !== 'list') this.log.push(`${action} ${path}`);
   }
 
   async read(path) {
-    this.step('read', path);
+    await this.step('read', path);
     return this.all.get(path)?.slice() ?? null;
   }
 
   async write(path, bytes) {
-    this.step('write', path);
+    await this.step('write', path);
     this.all.set(path, bytes.slice());
   }
 
   async move(from, to) {
-    this.step('move', from);
+    await this.step('move', from);
     this.all.set(to, this.all.get(from));
     this.all.delete(from);
   }
 
   async remove(path) {
-    this.step('remove', path);
+    await this.step('remove', path);
     for (const name of [...this.all.keys()]) {
       if (name === path || name.startsWith(`${path}/`)) this.all.delete(name);
     }
   }
 
   async list(path) {
-    this.step('list', path);
+    await this.step('list', path);
     return [...new Set([...this.all.keys()].filter((name) => name.startsWith(`${path}/`))
       .map((name) => name.slice(path.length + 1).split('/')[0]))];
   }

@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { generateTeamDevice, signTeamEnrollment, teamNonceCommit } from '../main/ets/index.ts';
+import { AccountError, generateTeamDevice, signTeamEnrollment, teamNonceCommit } from '../main/ets/index.ts';
 import {
   fields, hexOf, idBytes, MEMBER, newDevice, paymentsTeam, person, PHONE, PROMPT, STOP, TeamWorld,
 } from './team-world.mjs';
@@ -881,11 +881,28 @@ test('after an account or a server has changed nothing is saved or shown any mor
   assert.deepEqual(phone.files.log, []);
 });
 
+test('closing waits for nobody who does not answer', async () => {
+  const { phone, world } = await chensPhone();
+  await phone.sync.refresh();
+  await phone.restart();
+  world.answer = () => new Promise(() => {});
+  const refreshed = phone.sync.refresh();
+  while (world.seen.at(-1).path !== '/api/v1/teams') await new Promise((resolve) => setImmediate(resolve));
+  await Promise.all([phone.sync.close(), refreshed]);
+
+  await phone.restart();
+  world.answer = null;
+  phone.signer = () => new Promise(() => {});
+  const checked = phone.sync.refresh();
+  while (world.seen.at(-1).path !== '/api/v1/teams') await new Promise((resolve) => setImmediate(resolve));
+  await Promise.all([phone.sync.close(), checked]);
+});
+
 test('nobody signed in to a server still sees what was saved of its teams', async () => {
   const { phone, world } = await chensPhone();
   await phone.sync.refresh();
   const before = structuredClone(phone.content);
-  world.sender = () => null;
+  world.sender = () => async () => { throw new AccountError('expired'); };
   await phone.restart();
   await phone.sync.refresh();
   assert.deepEqual([phone.team.connection, phone.team.approval, phone.content], ['signed-out', 'approved', before]);

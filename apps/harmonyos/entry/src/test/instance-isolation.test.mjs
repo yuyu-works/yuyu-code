@@ -18,6 +18,9 @@ import { dirname, join } from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { CompanyServer, MINUTE, reply, REQUEST_ID } from '../../../yuyu_kit/src/test/company-server.mjs';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { MemoryFiles, MemorySafe } from '../../../yuyu_kit/src/test/team-files.mjs';
+import { person, TeamWorld } from '../../../yuyu_kit/src/test/team-world.mjs';
 import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
 import { AccountAvatarCache } from '../main/ets/state/AccountAvatarCache.ts';
 import {
@@ -943,7 +946,7 @@ test('End-to-end in-memory fake company server: real X.509 TLS verify, OIDC PKCE
  * The app's own InstanceStore and AccountState wired together over fake system interfaces, recording what each
  * server receives. `official` and `company` answer requests and may be replaced per test.
  */
-function createWiredInstances() {
+function createWiredInstances(TEAM_INSTANCES = true) {
   const { VaultClass, SessionVaultClass, keyMap } = createSecureVaultClass();
   const wired = {
     assets: keyMap,
@@ -1053,7 +1056,8 @@ function createWiredInstances() {
   wired.account = new Function(
     ...Object.keys(acctBindings),
     stripTypeScriptTypes(acctSrc) +
-      '\nreturn { accountSession, initializeAccount, applyAccountInstanceBinding, leaveActiveSelfHostedAccount, ' +
+      '\nreturn { accountSession, accountScopeKey, observeAccountState, initializeAccount, ' +
+      'applyAccountInstanceBinding, leaveActiveSelfHostedAccount, ' +
       'isActiveAccountSelfHosted, refreshAccount, signInAccount, openAccountDevices, openAccountManage };',
   )(...Object.values(acctBindings));
 
@@ -1071,7 +1075,7 @@ function createWiredInstances() {
     ...kit,
     PinnedCertificateError: wired.PinnedCertificateError,
     Date: clock,
-    TEAM_INSTANCES: true,
+    TEAM_INSTANCES,
     preferences: {
       getPreferencesSync: () => {
         if (wired.prefsUnreadable) throw new Error('unreadable');
@@ -1498,6 +1502,156 @@ function restart(wired, dir, managed = null) {
   store.initialize({}, dir, managed);
   return store;
 }
+
+/** The teams of the app: what pages are told of them, and what the device keeps. */
+function wireTeams(wired, store, parts = {}, { files, safe } = { files: new MemoryFiles(), safe: new MemorySafe() }) {
+  const told = new Map();
+  const { initializeTeams, TEAM_STATE_KEY, teamDesk } = load('state/TeamState.ets', {
+    ...kit, ...wired.account, TEAM_INSTANCES: true, instanceStore: store,
+    AppTeamFiles: function () { return files; }, SystemTeamSafe: function () { return safe; },
+    AppStorage: { setOrCreate: (key, value) => { told.set(key, value); } },
+    hilog: { warn: (_domain, _tag, _format, line) => { wired.logged.push(line); } },
+    setTimeout: (run, delayMs) => setTimeout(run, delayMs).unref(), clearTimeout, ...parts,
+  });
+  initializeTeams('/data');
+  void teamDesk()?.setInFront(true);
+  return {
+    files, safe, told, desk: teamDesk(),
+    /** Every team as `server name connection`, with a star when the server is in use. */
+    get list() {
+      return (told.get(TEAM_STATE_KEY)?.servers ?? []).flatMap(({ serverId, isInUse, teams }) =>
+        teams.map(({ name, connection }) => `${serverId}${isInUse ? '*' : ''} ${name} ${connection}`));
+    },
+  };
+}
+
+async function until(check) {
+  for (let i = 0; !check(); i++) {
+    assert.ok(i < 5000, `It never happened: ${check}`);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+const aboutTeams = ({ path }) => path.startsWith('/api/v1/teams');
+
+/** Somebody with a team on a company server, and somebody else with one on the official service, which is in use. */
+async function wiredWithTeams(t, prefix) {
+  const wiring = await wiredWithCompany(t, prefix);
+  const { wired, store, company, session } = wiring;
+  const teams = wireTeams(wired, store);
+  const [payments, books] = await Promise.all([
+    TeamWorld.start(person('林晓'), { instanceId: COMPANY_A_ID }), TeamWorld.start(person('何佳'), { mode: 'hosted' }),
+  ]);
+  books.name = '读书会';
+  const keyOf = (world) => Buffer.from(world.receiptKey).toString('base64');
+  const server = renewingServer(wired);
+  server.accountId = payments.owner.id;
+  server.says = { receiptPk: keyOf(payments) };
+  server.answer = (request) => aboutTeams(request) ? payments.sender(payments.owner)(request) : null;
+  wired.official = async (request) => {
+    if (aboutTeams(request)) return books.sender(books.owner)(request);
+    if (request.path === kit.INSTANCE_DISCOVERY_PATH) {
+      return { status: 200, body: discoveryBody(kit.ACCOUNT_ORIGIN, books.instanceId, {
+        mode: 'hosted', egress: 'hosted', recovery: 'members-only', identityProviders: [{ type: 'email' }],
+        receiptPk: keyOf(books),
+      }) };
+    }
+    return request.path === '/api/v1/me'
+      ? { status: 200, body: officialMe.body.replace('user-1', books.owner.id) } : officialTokens(1);
+  };
+  const signIn = async () => {
+    let opened = '';
+    await session.signIn(clientInfo, async (url) => { opened = url; });
+    assert.equal(await session.completeSignIn(server.browse(opened)), true);
+  };
+  assert.equal(store.switchInstance(company.id).ok, true);
+  await signIn();
+  await until(() => teams.list[0] === `${company.id}* 支付组 online`);
+  assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  assert.equal(await session.completeSignIn(await openSignIn(session)), true);
+  await until(() => teams.list[0] === 'official* 读书会 online');
+  return { ...wiring, teams, payments, books, signIn };
+}
+
+test('the teams of a server stay with it and with the sign-in to it', async (t) => {
+  const { wired, store, company, session, teams, payments, books, signIn } = await wiredWithTeams(t, 'yuyu-teams-');
+  await teams.desk.refresh();
+  assert.equal(teams.list.length, 2);
+  // Neither server heard of the other's team, or of anybody but its own account.
+  const namesOther = (requests, { teamId }) => requests.some(({ path }) => path.includes(teamId));
+  assert.ok(namesOther(wired.pinnedRequests, payments) && namesOther(wired.hostedRequests, books));
+  assert.ok(!namesOther(wired.pinnedRequests, books) && !namesOther(wired.hostedRequests, payments));
+
+  // Leaving the company server ended the sign-in there, and what was saved stays to read.
+  assert.equal(store.switchInstance(company.id).ok, true);
+  await until(() => teams.list[1] === `${company.id}* 支付组 signed-out`);
+  assert.equal(teams.desk.state().servers[1].teams[0].content.people.length, 1);
+  await signIn();
+  await until(() => teams.list[1] === `${company.id}* 支付组 online`);
+  await session.signOut();
+  await until(() => teams.list.length === 1);
+  await signIn();
+  await until(() => teams.list[1] === `${company.id}* 支付组 online`);
+
+  const kept = () => [teams.files.find('/record.json').length, teams.safe.keys.size];
+  assert.deepEqual(kept(), [2, 2]);
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  assert.deepEqual(kept(), [1, 1]);
+  await until(() => teams.list.join() === 'official* 读书会 online');
+  assert.deepEqual(wired.logged.filter((line) => line.startsWith('Teams')), []);
+});
+
+test('removing a server that is not in use takes its teams off the list', async (t) => {
+  const { store, company, teams } = await wiredWithTeams(t, 'yuyu-teams-other-');
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  assert.deepEqual([teams.files.find('/record.json').length, teams.safe.keys.size], [1, 1]);
+  await until(() => teams.list.join() === 'official* 读书会 online');
+});
+
+test('teams are open only on servers that may be used, and once the sign-in is known', async (t) => {
+  const { wired, store, company, teams } = await wiredWithTeams(t, 'yuyu-teams-gate-');
+  // While the company server is in use, its company may rule out personal use.
+  assert.equal(store.switchInstance(company.id).ok, true);
+  await until(() => teams.list.length === 2 && teams.list[1].startsWith(`${company.id}*`));
+  store.managedPolicy = { disallowPersonalSpace: true };
+  store.refreshPolicy();
+  await until(() => teams.list.length === 1 && teams.list[0].startsWith(company.id));
+  store.managedPolicy = null;
+  store.refreshPolicy();
+  await until(() => teams.list.length === 2);
+  // The company's settings for this device cannot be read, so every server is closed.
+  store.managedCorrupted = true;
+  store.refreshPolicy();
+  await until(() => teams.list.length === 0);
+
+  store.managedCorrupted = false;
+  store.refreshPolicy();
+  const session = { state: { status: 'loading', reading: null, error: '' } };
+  const starting = wireTeams(wired, store, { accountSession: session }, teams);
+  await settle();
+  assert.deepEqual(starting.desk.state().servers, []);
+  session.state = { status: 'signedOut', reading: null, error: 'expired' };
+  await starting.desk.follow();
+  assert.equal(starting.desk.state().servers.length, 2);
+});
+
+test('with teams switched off nothing about them is asked, read, kept or shown', async (t) => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-teams-off-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const wired = createWiredInstances(false);
+  const store = new wired.InstanceStore();
+  store.initialize({}, dir, null);
+  wired.account.initializeAccount(dir);
+  wired.official = async (request) => (request.path === '/api/v1/me' ? officialMe : officialTokens(1));
+  const teams = wireTeams(wired, store, { TEAM_INSTANCES: false });
+  const steps = [];
+  teams.files.fails = (step) => { steps.push(step); return false; };
+  const { accountSession: session } = wired.account;
+  assert.equal(await session.completeSignIn(await openSignIn(session)), true);
+  await settle();
+  assert.equal(session.state.status, 'signedIn');
+  assert.deepEqual([teams.desk, wired.hostedRequests.filter(aboutTeams), steps, [...teams.told]], [null, [], [], []]);
+});
 
 test('a damaged server list keeps every server closed until the user picks one', async (t) => {
   const { dir, wired, store, company, probe, session } = await wiredWithCompany(t, 'yuyu-recovery-');

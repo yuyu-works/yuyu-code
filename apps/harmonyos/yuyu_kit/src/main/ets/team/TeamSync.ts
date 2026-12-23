@@ -42,8 +42,8 @@ export interface TeamSnapshot {
 export interface TeamSyncOptions {
   place: TeamPlace;
   store: TeamStore;
-  /** Sends a request as the account, or null when nobody is signed in to it here. */
-  sender: TeamSender | null;
+  /** Sends a request as the account. */
+  sender: TeamSender;
   signer: () => Promise<ServerSigner>;
   /** In milliseconds. */
   now: () => number;
@@ -120,7 +120,7 @@ function wipe(keys: TeamKeys): void {
 export class TeamSync {
   private readonly place: TeamPlace;
   private readonly store: TeamStore;
-  private readonly sender: TeamSender | null;
+  private readonly sender: TeamSender;
   private readonly signer: TeamSigner;
   private readonly now: () => number;
   private readonly changed: () => void;
@@ -131,15 +131,17 @@ export class TeamSync {
   /** A refresh that has not begun yet. */
   private next: Promise<void> | null = null;
   private isNextQuiet = true;
+  /** Ends each wait for an answer. */
+  private readonly asking = new Set<() => void>();
   private isClosed = false;
 
   constructor(options: TeamSyncOptions) {
     this.place = options.place;
     this.store = options.store;
-    const { sender } = options;
-    this.sender = sender === null ? null : inTurn((request: AccountRequest): Promise<AccountResponse> =>
-      this.isClosed ? Promise.reject(new AccountError('cancelled')) : sender(request), MOST_REQUESTS);
-    this.signer = new TeamSigner(options.signer);
+    const { sender, signer } = options;
+    this.sender = inTurn((request: AccountRequest): Promise<AccountResponse> =>
+      this.untilClosed((): Promise<AccountResponse> => sender(request)), MOST_REQUESTS);
+    this.signer = new TeamSigner((): Promise<ServerSigner> => this.untilClosed(signer));
     this.now = options.now;
     this.changed = options.changed;
   }
@@ -187,9 +189,9 @@ export class TeamSync {
     this.changed();
     return this.inOrder(async (): Promise<void> => {
       try {
-        const api = this.api(false);
+        const api = new TeamApi(this.sender, true);
         const listings = await this.list(api);
-        if (api !== null && listings !== null) {
+        if (listings !== null) {
           await this.bring(teamId, api, listings, true);
         }
       } finally {
@@ -232,10 +234,26 @@ export class TeamSync {
   /** Ends all of it when another account or server takes over. From now on nothing is saved or shown any more. */
   close(): Promise<void> {
     this.isClosed = true;
+    this.asking.forEach((stop: () => void): void => stop());
     return this.inOrder(async (): Promise<void> => {
       this.entries.forEach(({ work }: Entry): void => wipe(work.saved.keys));
       this.entries.clear();
       this.unreadable.clear();
+    });
+  }
+
+  /** Asks the server, and stops waiting for the answer when all of this ends. */
+  private untilClosed<T>(ask: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve: (answer: T) => void, reject: (error: Error) => void): void => {
+      const stop = (): void => reject(new AccountError('cancelled'));
+      if (this.isClosed) {
+        stop();
+        return;
+      }
+      this.asking.add(stop);
+      ask().then(resolve, reject).finally((): void => {
+        this.asking.delete(stop);
+      });
     });
   }
 
@@ -247,31 +265,24 @@ export class TeamSync {
     return turn;
   }
 
-  private api(isQuiet: boolean): TeamApi | null {
-    return this.sender === null || this.isClosed ? null : new TeamApi(this.sender, true, isQuiet);
-  }
-
   /** The account's teams on the server, or null after taking down why they cannot be told. */
-  private async list(api: TeamApi | null): Promise<TeamListing[] | null> {
-    let trouble = 'signed-out';
+  private async list(api: TeamApi): Promise<TeamListing[] | null> {
     try {
-      if (api !== null) {
-        return await api.teams();
-      }
+      return await api.teams();
     } catch (error) {
-      trouble = asTeamRequestError(error).trouble;
+      const { trouble } = asTeamRequestError(error);
+      this.entries.forEach((entry: Entry): void => {
+        entry.connection = trouble === 'signed-out' ? 'signed-out' : 'offline';
+      });
+      this.show();
+      return null;
     }
-    this.entries.forEach((entry: Entry): void => {
-      entry.connection = trouble === 'signed-out' ? 'signed-out' : 'offline';
-    });
-    this.show();
-    return null;
   }
 
   private async refreshAll(isQuiet: boolean): Promise<void> {
-    const api = this.api(isQuiet);
+    const api = new TeamApi(this.sender, true, isQuiet);
     const listings = await this.list(api);
-    if (api === null || listings === null) {
+    if (listings === null) {
       return;
     }
     const ids = new Set([
@@ -385,7 +396,7 @@ export class TeamSync {
     try {
       const work = await this.load(teamId);
       const entry: Entry = {
-        work, listing: null, connection: this.sender === null ? 'signed-out' : 'waiting', isChecking: false,
+        work, listing: null, connection: 'waiting', isChecking: false,
         hasNewRows: false, hasNewKeys: false, savedText: work.content === null ? '' : timeless(work.content),
         savedAt: work.content?.view.savedAt ?? 0,
       };

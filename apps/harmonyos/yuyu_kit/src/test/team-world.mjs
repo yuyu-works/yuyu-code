@@ -77,7 +77,6 @@ class Scope {
 }
 
 export class TeamWorld {
-  instanceId = randomUUID();
   teamId = randomUUID();
   name = '支付组';
   mode = 'self-hosted';
@@ -101,9 +100,10 @@ export class TeamWorld {
   alarms = [];
 
   /** A team with an owner, who has a computer. */
-  static async start(owner, { company = false, mode = 'self-hosted' } = {}) {
+  static async start(owner, { company = false, mode = 'self-hosted', instanceId = randomUUID() } = {}) {
     const world = new TeamWorld();
     world.mode = mode;
+    world.instanceId = instanceId;
     const receipt = await generateTeamDevice();
     world.receiptSeed = receipt.seed;
     world.receiptKey = receipt.sign;

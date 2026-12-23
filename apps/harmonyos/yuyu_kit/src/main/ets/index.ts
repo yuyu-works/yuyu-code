@@ -169,6 +169,7 @@ export * from './remote-desktop/RemoteDesktopInput';
 export * from './remote-desktop/TrackpadViewport';
 export * from './remote-desktop/RemoteDesktopClient';
 export * from './team/TeamContent';
+export * from './team/TeamDesk';
 export * from './team/TeamHttp';
 export * from './team/TeamObjects';
 export * from './team/TeamPass';

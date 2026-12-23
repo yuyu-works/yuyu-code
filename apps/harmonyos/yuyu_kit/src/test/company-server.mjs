@@ -102,8 +102,9 @@ export class CompanyServer {
   accountId = 'account-1';
   /** Off for a server that renews nothing, which also refuses parameters it does not know. */
   renews = true;
-  /** What it says it is. */
+  /** What it says it is, and what else it says of itself. */
   mode = 'self-hosted';
+  says = {};
   accessMs = 15 * MINUTE;
   sessionMs = 7 * DAY;
   isIdpDown = false;
@@ -190,6 +191,7 @@ export class CompanyServer {
           minimumClientVersion: '0.1.20', modules: ['account'], egress: 'internal',
           recovery: this.mode === 'hosted' ? 'members-only' : 'company-optional',
           ...(this.renews ? { session: { renewal: 'idp', accessTtlSeconds: this.accessMs / SECOND } } : {}),
+          ...this.says,
         });
       case `POST ${TOKEN}`:
         return request.form.grant_type === 'refresh_token' ? this.#renew(request) : this.#exchange(request);

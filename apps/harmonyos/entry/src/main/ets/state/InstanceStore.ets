@@ -264,6 +264,10 @@ function fileExistsSync(path: string): boolean {
 export class InstanceStore {
   /** Hook attached by AppStore to tear down old hosts/UI state and restore the newly active instance. */
   onInstanceSwitched: ((nextScopeKey: string) => void) | null = null;
+  /** Told when the servers, or which of them may be used, can be different. */
+  onServersChanged: (() => void) | null = null;
+  /** Clears what else there is of a server that was removed. */
+  onServerRemoved: ((scopeKey: string) => Promise<void>) | null = null;
 
   private readonly registry: InstanceRegistry = new InstanceRegistry();
   private prefs: preferences.Preferences | undefined = undefined;
@@ -431,7 +435,7 @@ export class InstanceStore {
   }
 
   /** The company may rule out personal use for this device or, while its server is in use, for whoever uses it. */
-  private isPersonalAllowed(): boolean {
+  isPersonalAllowed(): boolean {
     if (this.managedCorrupted || this.registry.isManagedLocked() || this.managedPolicy?.disallowPersonalSpace === true) {
       return false;
     }
@@ -937,6 +941,7 @@ export class InstanceStore {
     purgeInstanceCache(result.removedScope);
     await LiveHost.purgeScopeHosts(result.removedScope);
     await ownRelayDiscoveryStore.purgeScope(result.removedScope);
+    await this.onServerRemoved?.(result.removedScope);
 
     if (result.transition !== null) {
       this.applyActiveScope(true);
@@ -1128,6 +1133,7 @@ export class InstanceStore {
     } catch {
       // Ignore outside UIAbility stage lifecycle (e.g. unit tests).
     }
+    this.onServersChanged?.();
   }
 }
 

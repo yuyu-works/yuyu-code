@@ -5,7 +5,8 @@
 //   were checked. Sealed by the system's key store with a key that never leaves it, so a copy opens nowhere else.
 // - `content`: what people read, such as names and texts. Sealed with a key that lies in `keys`.
 //
-// A fourth, `farewell.json`, takes their place when this device is no longer in the team.
+// A fourth, `farewell.json`, takes their place when this device is no longer in the team. The folder of the server has
+// a file `last.json` besides: which account was signed in there last, and which team was open.
 
 import { concatBytes, decodeHex, encodeHex, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
@@ -33,7 +34,7 @@ export interface TeamFiles {
 /** The system's key store. `name` is a key that it makes on first use and never hands out. */
 export interface TeamSafe {
   seal(name: string, plain: Uint8Array, bound: Uint8Array): Promise<Uint8Array>;
-  /** Null when it can never be opened again: the key is gone, or it was sealed otherwise. Throws when it may be later. */
+  /** Null when it can never be opened: the key is gone, or it was sealed otherwise. Throws when it may be later. */
   open(name: string, sealed: Uint8Array, bound: Uint8Array): Promise<Uint8Array | null>;
   forget(name: string): Promise<void>;
 }
@@ -111,6 +112,14 @@ export interface TeamSaved {
   farewell: TeamFarewell | null;
 }
 
+/** Who used a server last on this device. */
+export interface TeamLastUse {
+  /** '' for nobody. */
+  accountId: string;
+  /** The team whose pages were open, or ''. */
+  teamId: string;
+}
+
 /** A file is there and cannot be read now. Nothing may be written over it. */
 export class TeamStoreError extends Error {
   readonly code: 'unreadable' | 'newer';
@@ -126,6 +135,7 @@ const RECORD = 'record.json';
 const KEYS = 'keys';
 const CONTENT = 'content';
 const FAREWELL = 'farewell.json';
+const LAST_USE = 'last.json';
 const NONCE_BYTES = 12;
 
 export function emptyTeamScopeKeys(): TeamScopeKeys {
@@ -373,6 +383,28 @@ export class TeamStore {
   async forget(teamId: string): Promise<void> {
     await this.safe.forget(await this.keyName(teamId));
     await this.files.remove(`${this.folder}/${teamId}`);
+  }
+
+  static async readLastUse(files: TeamFiles, server: string): Promise<TeamLastUse> {
+    let bytes: Uint8Array | null = null;
+    try {
+      bytes = await files.read(`${TeamStore.folderOf(server)}/${LAST_USE}`);
+    } catch {
+      throw new TeamStoreError('unreadable');
+    }
+    let file: TeamJson = {};
+    try {
+      file = bytes === null ? file : JSON.parse(utf8Decode(bytes)) as TeamJson;
+    } catch {
+      // The next sign-in says it again.
+    }
+    const { accountId, teamId } = file;
+    return { accountId: isTeamUuid(accountId) ? accountId : '', teamId: isTeamUuid(teamId) ? teamId : '' };
+  }
+
+  static async writeLastUse(files: TeamFiles, server: string, last: TeamLastUse): Promise<void> {
+    const text = JSON.stringify({ format: FORMAT, accountId: last.accountId, teamId: last.teamId });
+    await files.write(`${TeamStore.folderOf(server)}/${LAST_USE}`, utf8Encode(text));
   }
 
   /** Destroys what there is of every team on a server, whoever was signed in to it. */

@@ -176,6 +176,11 @@ export function applyAccountInstanceBinding(binding: AccountInstanceBinding): vo
   accountSession.reconfigure(service, scopedVault, sessionVault(binding));
 }
 
+/** The server that `accountSession` asks, by the name its things are kept under. */
+export function accountScopeKey(): string {
+  return activeAccountBinding?.scopeKey ?? '';
+}
+
 export function isActiveAccountSelfHosted(): boolean {
   return activeAccountBinding !== null && activeAccountBinding.config.mode === 'self-hosted';
 }
