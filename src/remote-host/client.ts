@@ -2952,6 +2952,7 @@ class HostLink {
     const offer = new PeerOffer({
       system,
       label: P2P_DATA_LABEL,
+      log: (line) => this.client.options.log('info', `Host ${this.id}: P2P ${line}`),
       send: (message) => {
         if (this.session === session && session.open) {
           session.send(message)

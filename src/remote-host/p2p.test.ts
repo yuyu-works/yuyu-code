@@ -398,9 +398,13 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
     expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBefore)
     expect(env.relays.relay(REGIONAL).sockets.length).toBe(regionalSocketsBefore)
     expect(env.acceptedViaList).toEqual(['p2p', 'p2p'])
+    // The real library's candidates and pair, read into a line that names no address or port.
+    const found = env.diagnostics.shift()
+    expect(found).toMatch(
+      /^Data lane: P2P connected in \d+ ms from (local|seen) to (local|seen) over IPv[46]; here: local .+; there: local .+$/,
+    )
+    expect(found).not.toMatch(/\d+\.\d+\.\d+\.\d+|[0-9a-f]+:[0-9a-f]*:|\bport \d/)
     expect(env.diagnostics).toEqual([
-      'Data lane: P2P offer received (direct=0)',
-      'Data lane: P2P answer sent',
       'Data lane: P2P channel opened',
       'Data lane: p2p authenticated',
       'Data lane: p2p welcome sent',
