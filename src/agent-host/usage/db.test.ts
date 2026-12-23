@@ -115,6 +115,26 @@ describe('priceFor variant matching', () => {
     expect(priceFor('claude-3-5-sonnet')).toEqual(PRICES.models['claude-3-5-sonnet'])
   })
 
+  it('prices Claude 5.6 models and their effort and date variants (#1097)', () => {
+    for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+      const price = priceFor(model)
+      expect(price).not.toBeNull()
+      expect(price).toMatchObject({
+        input: expect.any(Number),
+        output: expect.any(Number),
+        cacheRead: expect.any(Number),
+        cacheWrite: expect.any(Number),
+      })
+      expect(price!.input).toBeGreaterThan(0)
+      expect(price!.output).toBeGreaterThan(0)
+      expect(price!.cacheRead).toBeGreaterThan(0)
+      expect(price!.cacheWrite).toBeGreaterThan(0)
+
+      expect(priceFor(`${model}/high`)).toEqual(price)
+      expect(priceFor(`${model}-2026-12-01/high`)).toEqual(price)
+    }
+  })
+
   it('reprices stale unpriced TurnUsage models while preserving already-priced entries (#7580)', () => {
     const stale = {
       models: [
