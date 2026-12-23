@@ -77,6 +77,7 @@ class HostCache {
     private val _summaries = linkedMapOf<String, SessionSummary>()
     private val _tasks = linkedMapOf<String, TaskSummary>()
     private val _bots = linkedMapOf<String, BotView>()
+    private val botChatsOrder = BotChatsOrder()
     private val _botRequests = linkedMapOf<String, BotRequest>()
     private var _botChannels: List<BotChannelView> = emptyList()
     private val _botMemoryProposals = linkedMapOf<String, List<BotMemoryProposal>>()
@@ -123,6 +124,8 @@ class HostCache {
     val tasks: Map<String, TaskSummary> get() = _tasks.toMap()
     /** The host's Bots, dispatch requests, and installed plugin Bot channels. */
     val bots: Map<String, BotView> get() = _bots.toMap()
+    /** Grows with every state a Bot's chats are taken from; to be read before asking for a list of Bots. */
+    val botChatsTaken: Long get() = botChatsOrder.taken
     val botRequests: Map<String, BotRequest> get() = _botRequests.toMap()
     val botChannels: List<BotChannelView> get() = _botChannels
     val botMemoryProposals: Map<String, List<BotMemoryProposal>> get() = _botMemoryProposals.toMap()
@@ -307,16 +310,25 @@ class HostCache {
         reconcileTaskStepSessions(checkOrphansWithoutRef = true)
     }
 
-    /** Loads Bots, dispatch requests, personal agent state, and installed plugin Bot channels from bots.list. */
-    fun loadBots(list: BotList) {
+    /**
+     * Loads Bots, dispatch requests, personal agent state, and installed plugin Bot channels from bots.list.
+     * [askedAt] is what [botChatsTaken] was when the list was asked for, by default just now.
+     */
+    fun loadBots(list: BotList, askedAt: Long = botChatsTaken) {
         _bots.clear()
-        for (bot in list.bots) _bots[bot.id] = bot
+        for (bot in list.bots) _bots[bot.id] = botChatsOrder.listed(bot, askedAt)
+        botChatsOrder.keepOnly(_bots.keys)
         _botRequests.clear()
         for (req in list.requests) _botRequests[req.id] = req
         _botChannels = list.channels
         _personalBotId = list.personalBotId?.takeIf { it in _bots }
         _botRoutingMode = list.routingMode ?: BotRoutingMode.AUTO
         _botOrder = list.order
+    }
+
+    /** Takes a Bot from the answer to a call, which may come before events the host sent earlier. */
+    fun applyBotAnswer(bot: BotView) {
+        _bots[bot.id] = botChatsOrder.answered(bot)
     }
 
     /** Takes the order the host answered a move with. */
@@ -440,10 +452,11 @@ class HostCache {
                 _summaries.entries.removeAll { (_, s) -> s.task?.taskId == event.taskId }
             }
             is HostEventMessage.BotChanged -> {
-                _bots[event.bot.id] = event.bot
+                _bots[event.bot.id] = botChatsOrder.pushed(event.bot)
             }
             is HostEventMessage.BotRemoved -> {
                 _bots.remove(event.botId)
+                botChatsOrder.keepOnly(_bots.keys)
                 _botRequests.entries.removeAll { it.value.botId == event.botId }
                 _botMemoryProposals.remove(event.botId)
                 if (_personalBotId == event.botId) {
@@ -774,6 +787,7 @@ class HostCache {
         _summaries.clear()
         _tasks.clear()
         _bots.clear()
+        botChatsOrder.keepOnly(emptySet())
         _botRequests.clear()
         _botChannels = emptyList()
         _botMemoryProposals.clear()

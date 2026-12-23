@@ -2283,6 +2283,7 @@ class HostModel(
         var startProvidersRev = 0L
         var startAgentProvidersRev = 0L
         val startSessionsSyncEpoch = sessionsSyncEpoch.get()
+        val botsAskedAt = hostCache.botChatsTaken
         // Always buffer concurrent session events so high-frequency session.summary updates from active
         // sessions merge cleanly over the baseline snapshot on round 1 instead of discarding sessions.list.
         val bufferedDomains: Set<ListDomain> = when {
@@ -2520,7 +2521,7 @@ class HostModel(
         if (ListDomain.BOTS in domainsToApply) {
             fetched.bots?.onSuccess {
                 val previousBots = hostCache.bots.toMap()
-                hostCache.loadBots(it)
+                hostCache.loadBots(it, botsAskedAt)
                 if (endRevisions[ListDomain.BOTS.ordinal] != startRevisions[ListDomain.BOTS.ordinal]) {
                     for (event in recordedEvents[ListDomain.BOTS].orEmpty()) {
                         hostCache.apply(event)
@@ -4121,7 +4122,7 @@ class HostModel(
     suspend fun createBot(draft: BotDraft): Result<BotView> =
         runCatching {
             val created = client.createBot(draft)
-            hostCache.apply(HostEventMessage.BotChanged(created))
+            hostCache.applyBotAnswer(created)
             publishCache()
             persistLists()
             created
@@ -4144,7 +4145,7 @@ class HostModel(
                     BotAvatarRegistry.retagVersion(id, botId, updatedKey)
                 }
             }
-            hostCache.apply(HostEventMessage.BotChanged(updated))
+            hostCache.applyBotAnswer(updated)
             publishCache()
             persistLists()
             updated
@@ -4181,7 +4182,7 @@ class HostModel(
     ): Result<BotSendMainResult> =
         runCatching {
             val result = client.sendBotMain(botId = botId, text = text, content = content, start = start)
-            hostCache.apply(HostEventMessage.BotChanged(result.bot))
+            hostCache.applyBotAnswer(result.bot)
             publishCache()
             persistLists()
             result
@@ -4210,7 +4211,7 @@ class HostModel(
         scope.launch {
             runCatching {
                 val updated = client.setBotPaused(botId, paused)
-                hostCache.apply(HostEventMessage.BotChanged(updated))
+                hostCache.applyBotAnswer(updated)
                 publishCache()
                 persistLists()
             }.onFailure { reportActionError(it.message) }
@@ -4351,7 +4352,7 @@ class HostModel(
     ): Result<BotView> =
         runCatching {
             val updated = client.bindBotChannel(botId, channelKey, binding)
-            hostCache.apply(HostEventMessage.BotChanged(updated))
+            hostCache.applyBotAnswer(updated)
             publishCache()
             persistLists()
             updated
@@ -4416,8 +4417,9 @@ class HostModel(
     /** Refreshes the full Bot list, requests, and installed channel plugins (`bots.list`). */
     suspend fun refreshBots(): Result<BotList> = runCatching {
         val previousBots = hostCache.bots.toMap()
+        val askedAt = hostCache.botChatsTaken
         val list = client.bots()
-        hostCache.loadBots(list)
+        hostCache.loadBots(list, askedAt)
         if (isOnline) {
             for (botId in botScreens.shownBotIds) {
                 hostCache.clearBotUnread(botId)
@@ -4442,7 +4444,7 @@ class HostModel(
         } else {
             fresh
         }
-        hostCache.apply(HostEventMessage.BotChanged(shown))
+        hostCache.applyBotAnswer(shown)
         publishCache()
         reconcileSingleBotAvatar(previousBot, shown)
         persistLists()
@@ -4508,7 +4510,7 @@ class HostModel(
     /** Resets a Bot's main conversation thread (`bots.resetMain`). */
     suspend fun resetBotMain(botId: String): Result<BotView> = runCatching {
         val updated = client.resetBotMain(botId)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         updated
@@ -4536,7 +4538,7 @@ class HostModel(
         } else {
             evictCachedBotAvatar(botId)
         }
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         if (shouldRevalidate && uploadedKey != null) {
             triggerBotAvatarRevalidate(botId, uploadedKey)
@@ -4552,7 +4554,7 @@ class HostModel(
     /** Opens a new parallel user conversation on a Bot (`bots.newChat`). */
     suspend fun newBotChat(botId: String): Result<BotNewChatResult> = runCatching {
         val result = client.newBotChat(botId)
-        hostCache.apply(HostEventMessage.BotChanged(result.bot))
+        hostCache.applyBotAnswer(result.bot)
         publishCache()
         persistLists()
         result
@@ -4567,7 +4569,7 @@ class HostModel(
         start: BotChatStart? = null,
     ): Result<BotSendMainResult> = runCatching {
         val result = client.sendBotChat(botId, chatId, text, content, start)
-        hostCache.apply(HostEventMessage.BotChanged(result.bot))
+        hostCache.applyBotAnswer(result.bot)
         publishCache()
         persistLists()
         result
@@ -4576,7 +4578,7 @@ class HostModel(
     /** Archives a Bot conversation (`bots.archiveChat`). */
     suspend fun archiveBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
         val updated = client.archiveBotChat(botId, chatId)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         updated
@@ -4585,7 +4587,7 @@ class HostModel(
     /** Restores an archived Bot conversation (`bots.restoreChat`). */
     suspend fun restoreBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
         val updated = client.restoreBotChat(botId, chatId)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         updated
@@ -4594,7 +4596,7 @@ class HostModel(
     /** Permanently deletes a Bot conversation (`bots.deleteChat`). */
     suspend fun deleteBotChat(botId: String, chatId: String): Result<BotView> = runCatching {
         val updated = client.deleteBotChat(botId, chatId)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         updated
@@ -4603,7 +4605,7 @@ class HostModel(
     /** Renames a Bot conversation (`bots.renameChat`). */
     suspend fun renameBotChat(botId: String, chatId: String, title: String): Result<BotView> = runCatching {
         val updated = client.renameBotChat(botId, chatId, title)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         updated
@@ -4612,7 +4614,7 @@ class HostModel(
     /** Sets a personal Bot conversation as the Bot's default chat (`bots.setDefaultChat`). */
     suspend fun setBotDefaultChat(botId: String, chatId: String): Result<BotView> = runCatching {
         val updated = client.setBotDefaultChat(botId, chatId)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         updated
@@ -4625,7 +4627,7 @@ class HostModel(
         level: BotGrantLevel,
     ): Result<BotView> = runCatching {
         val updated = client.setBotChatLevel(botId, chatId, level)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         updated
@@ -4768,7 +4770,7 @@ class HostModel(
         binding: BotChannelBindingPatch,
     ): Result<BotView> = runCatching {
         val updated = client.bindBotChannel(botId, channelKey, binding)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         updated
@@ -4781,7 +4783,7 @@ class HostModel(
         credentials: Map<String, String>,
     ): Result<BotView> = runCatching {
         val updated = client.connectBotChannel(botId, channelKey, credentials)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         runCatching { refreshBotChannels() }
@@ -4791,7 +4793,7 @@ class HostModel(
     /** Disconnects a Bot's 1:1 external channel connection (`bots.channelDisconnect`). */
     suspend fun disconnectBotChannel(botId: String, channelKey: String): Result<BotView> = runCatching {
         val updated = client.disconnectBotChannel(botId, channelKey)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         runCatching { refreshBotChannels() }
@@ -4837,7 +4839,7 @@ class HostModel(
         text: String? = null,
     ): Result<BotView> = runCatching {
         val updated = client.answerBotChannelReply(botId, replyId, sendToChannel, text)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         updated
@@ -4870,7 +4872,7 @@ class HostModel(
         webhook: BotWebhookInput,
     ): Result<BotWebhookSecretResult> = runCatching {
         val result = client.createBotWebhook(botId, webhook)
-        hostCache.apply(HostEventMessage.BotChanged(result.bot))
+        hostCache.applyBotAnswer(result.bot)
         publishCache()
         persistLists()
         result
@@ -4883,7 +4885,7 @@ class HostModel(
         changes: BotWebhookInput,
     ): Result<BotView> = runCatching {
         val updated = client.updateBotWebhook(botId, webhookId, changes)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         updated
@@ -4895,7 +4897,7 @@ class HostModel(
         webhookId: String,
     ): Result<BotWebhookSecretResult> = runCatching {
         val result = client.rotateBotWebhook(botId, webhookId)
-        hostCache.apply(HostEventMessage.BotChanged(result.bot))
+        hostCache.applyBotAnswer(result.bot)
         publishCache()
         persistLists()
         result
@@ -4904,7 +4906,7 @@ class HostModel(
     /** Removes a Bot webhook (`bots.webhookRemove`). */
     suspend fun removeBotWebhook(botId: String, webhookId: String): Result<BotView> = runCatching {
         val updated = client.removeBotWebhook(botId, webhookId)
-        hostCache.apply(HostEventMessage.BotChanged(updated))
+        hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
         updated
