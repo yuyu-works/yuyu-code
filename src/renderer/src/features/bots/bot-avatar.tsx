@@ -139,7 +139,7 @@ export interface BotAvatarProps {
   unread?: boolean
   /**
    * Surface behind the avatar. The sidebar's Bot row names the state itself, so there the avatar
-   * draws no badge or corner mark and plays each change of state once instead of looping.
+   * draws no badge, mark or light and plays each change of state once instead of looping.
    */
   surface?: 'app' | 'sidebar'
   /**
@@ -258,16 +258,12 @@ export function BotAvatar({
   const resolvedImage = imageDataUrl ?? cachedUrl ?? fallbackUrl ?? null
   // Older hosts still send the ids from before these presets.
   const preset = avatar.kind === 'preset' ? (botAvatarPreset(avatar.preset) ?? 'fox') : null
-  const paletteStyle =
-    avatar.kind === 'image'
-      ? PALETTE_STYLE.slate
-      : avatar.kind === 'pack'
-        ? avatar.mode === 'tinted'
-          ? figureStyle(avatar.palette ?? 'fox')
-          : PALETTE_STYLE.slate
-        : preset
-          ? figureStyle(avatar.palette)
-          : (PALETTE_STYLE[avatar.palette] ?? PALETTE_STYLE.fox)
+  // A photo and a pack's own art have no palette.
+  const palette =
+    avatar.kind === 'image' || (avatar.kind === 'pack' && avatar.mode !== 'tinted')
+      ? null
+      : (avatar.palette ?? 'fox')
+  const paletteStyle = palette ? figureStyle(palette) : PALETTE_STYLE.slate
   const fallbackInitial = [...(name.trim() || 'B')].slice(0, 1).join('').toUpperCase()
   const paused = status === 'paused'
   const quiet = surface === 'sidebar'
@@ -297,8 +293,8 @@ export function BotAvatar({
     size,
   })
   const pressable = touch !== undefined && interactive === true
-  // Keep the sidebar quiet. Elsewhere the corner mark says what the Bot is doing from 28 px, except
-  // on a plush blob from 32 px, whose props say it.
+  // Keep the sidebar quiet. Elsewhere a light round the tile says the Bot is at work, and a corner
+  // mark the other states from 28 px, except on a plush blob from 32 px, whose props say them.
   const marks = !quiet && preset !== null && size >= 28 && (set === 'geo' || size <= 30)
   const badge = quiet || (preset !== null && size >= 28) ? undefined : status
   const radius = size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`
@@ -394,6 +390,23 @@ export function BotAvatar({
         )}
       </span>
 
+      {figureState === 'working' && !quiet && (
+        <span
+          ref={watchOnScreen}
+          aria-hidden
+          className="kbf-busy"
+          style={
+            {
+              '--c': 'var(--thread-fox)',
+              ...(palette && figureColors(palette)),
+              borderRadius: radius,
+            } as CSSProperties
+          }
+        >
+          <i />
+        </span>
+      )}
+
       {mood === 'asleep' && (
         <span ref={watchOnScreen} aria-hidden className="ym-zz">
           <i>z</i>
@@ -415,7 +428,7 @@ export function BotAvatar({
         </span>
       )}
 
-      {/* Bottom-right status indicator (needs_you / running / paused; idle stays clean) */}
+      {/* Bottom-right status indicator (needs_you / paused; idle stays clean) */}
       {badge === 'needs_you' && (
         <span
           aria-hidden
@@ -425,21 +438,6 @@ export function BotAvatar({
             size <= 24 ? 'size-[7px]' : size <= 36 ? 'size-[9px]' : 'size-[10px]',
           )}
         />
-      )}
-      {badge === 'running' && (
-        <span
-          data-running-mark
-          aria-hidden
-          className={cn(
-            'absolute -right-1 -bottom-0.5 inline-flex items-center gap-[1.5px] rounded-full bg-(--bg-raised) px-[3px] py-[2px] ring-1 ring-(--border-default)',
-            size <= 24 && 'scale-90',
-            size < 20 && '[&>span]:animate-none',
-          )}
-        >
-          <span className="size-[3px] animate-pulse rounded-full bg-(--thread-fox)" />
-          <span className="size-[3px] animate-pulse rounded-full bg-(--thread-fox) [animation-delay:150ms]" />
-          <span className="size-[3px] animate-pulse rounded-full bg-(--thread-fox) [animation-delay:300ms]" />
-        </span>
       )}
       {badge === 'paused' && (
         <span

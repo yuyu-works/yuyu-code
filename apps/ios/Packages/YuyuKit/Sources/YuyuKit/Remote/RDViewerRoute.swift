@@ -248,17 +248,23 @@ extension ClientDataLane {
     }
 
     guard await valid(grant) else { throw original }
-    switch try await awaitApproval(node, timeout: approvalTimeout, approve: approve) {
-    case .timedOut:
-      throw failure.restricted(.approvalTimeout, p2p: p2p)
-    case .answered(let approved):
-      guard await valid(grant) else { throw original }
-      guard approved else {
-        throw purpose == .computerLive ? failure.restricted(.declined, p2p: p2p) : original
-      }
-    }
     let binding = RDViewerBinding(node: node, viewerId: viewerId, purpose: purpose)
     let pending = RDPreparation(binding, connection: context.controlConnection)
+    await remote.openRD(pending)
+    do {
+      switch try await awaitApproval(node, timeout: approvalTimeout, approve: approve) {
+      case .timedOut:
+        throw failure.restricted(.approvalTimeout, p2p: p2p)
+      case .answered(let approved):
+        guard await valid(grant) else { throw original }
+        guard approved else {
+          throw purpose == .computerLive ? failure.restricted(.declined, p2p: p2p) : original
+        }
+      }
+    } catch {
+      await remote.releaseRD(pending)
+      throw error
+    }
     // Once the host has been asked, withdraw its reservation even if the reply
     // has not arrived yet. The joined socket installs its own renewal-aware watch.
     let changes = regions.changes()

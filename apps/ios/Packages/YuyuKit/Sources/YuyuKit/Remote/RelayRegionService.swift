@@ -1526,23 +1526,27 @@ public actor RelayRegionService {
       return 0
     }
 
+    /// The whole path's round trip through `endpoint`, and this device's leg of it.
+    func roundTrips(through endpoint: RelayEndpoint) -> (full: Int?, device: Int?) {
+      let device: Int?
+      let hostLeg: Int?
+      if !endpoint.sendsToken {
+        device = ownTimes[endpoint.origin]?.rtt
+        hostLeg = live?.entries.first(where: { $0.url == endpoint.origin })?.hostRtt
+      } else {
+        device = times[endpoint.origin]?.rtt
+        hostLeg = legs(of: hostId)?.first(where: { $0.region.origin == endpoint.origin })?.hostRtt
+      }
+      return (device.flatMap { d in hostLeg.map { d + $0 } }, device)
+    }
+
     func scores(for endpoint: RelayEndpoint) -> (full: Double?, device: Double?, unknownPenalty: Double) {
       let penalty =
         endpoint.sendsToken
         ? Double(max(0, verifiedRegion(origin: endpoint.origin)?.penaltyMs ?? endpoint.penaltyMs))
         : 0
       let failPenalty = PathTimes.failurePenalty(for: recentFailureCount(endpoint.origin, at: at))
-      let device: Int?
-      let full: Int?
-      if !endpoint.sendsToken {
-        device = ownTimes[endpoint.origin]?.rtt
-        let pushed = live?.entries.first(where: { $0.url == endpoint.origin })?.hostRtt
-        full = device.flatMap { d in pushed.map { d + $0 } }
-      } else {
-        device = times[endpoint.origin]?.rtt
-        let hostLeg = legs(of: hostId)?.first(where: { $0.region.origin == endpoint.origin })?.hostRtt
-        full = device.flatMap { d in hostLeg.map { d + $0 } }
-      }
+      let (full, device) = roundTrips(through: endpoint)
       let handicap = endpoint.isSponsor && endpoint.proPool != .premium ? RelayRegions.sponsorHandicapMs : 0
       let fullScore = full.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
       let deviceScore = device.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
@@ -1556,7 +1560,6 @@ public actor RelayRegionService {
       let leftTier = healthTier(for: lhs.endpoint)
       let rightTier = healthTier(for: rhs.endpoint)
       if leftTier != rightTier { return leftTier < rightTier }
-      if lhs.endpoint.isPoolFallback != rhs.endpoint.isPoolFallback { return !lhs.endpoint.isPoolFallback }
       let a = scores(for: lhs.endpoint)
       let b = scores(for: rhs.endpoint)
       switch (a.full, b.full) {
@@ -1617,6 +1620,7 @@ public actor RelayRegionService {
         var tagged = endpoint
         tagged.tier = slot
         tagged.coolingDown = health > 0
+        tagged.rttMs = health < 2 ? roundTrips(through: endpoint).full : nil
         tagged.isPicked = endpoint.sendsToken && endpoint.origin == preferredOfficialOrigin
         return (tagged, slot, health, endpoint.sendsToken && endpoint.origin == normalizedMain, idx)
       }
@@ -1626,7 +1630,6 @@ public actor RelayRegionService {
         if lhs.endpoint.sendsToken, rhs.endpoint.sendsToken, lhs.endpoint.isPicked != rhs.endpoint.isPicked {
           return lhs.endpoint.isPicked
         }
-        if lhs.endpoint.isPoolFallback != rhs.endpoint.isPoolFallback { return !lhs.endpoint.isPoolFallback }
         if lhs.endpoint.sendsToken && rhs.endpoint.sendsToken && lhs.isMain != rhs.isMain {
           return !lhs.isMain
         }
@@ -1640,7 +1643,9 @@ public actor RelayRegionService {
       .sorted { compareHealthAndScore(($0.element, $0.offset), ($1.element, $1.offset)) }
       .map { entry -> RelayEndpoint in
         var tagged = entry.element
-        tagged.coolingDown = healthTier(for: tagged) > 0
+        let health = healthTier(for: tagged)
+        tagged.coolingDown = health > 0
+        tagged.rttMs = health < 2 ? roundTrips(through: tagged).full : nil
         return tagged
       }
     guard orderedAuto.count > 1 else {

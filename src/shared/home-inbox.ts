@@ -2,6 +2,11 @@
 // multi-host `agentInbox` store reducer, blocking-only sidebar badge counter, open/done list
 // ordering and grouping, Running Now task projection, and keyboard shortcut resolution.
 
+import {
+  needsAgentSignInPrompt,
+  type AgentProviderOverlay,
+  type AgentSignInPromptInput,
+} from './agent-availability'
 import { hasActiveBackgroundWork, isActivelyRunning, type SessionSummary } from './agent-host'
 import {
   agentInboxToneOf,
@@ -1243,23 +1248,23 @@ export interface OverviewSignInAgent<T = { id: string }> {
 /**
  * Collects active agents requiring sign-in across hosts matching Overview's host scope filter.
  * Respects local sidebar sign-in dismissals only for the local host (`null`) and skips offline
- * remote hosts.
+ * remote hosts. `localProviders` refines only the local host's agents; a remote host's are judged by
+ * what that host reports.
  */
-export function selectOverviewSignInAgents<
-  T extends { id: string; registered?: boolean; disabled?: boolean; signIn?: string },
->(input: {
+export function selectOverviewSignInAgents<T extends AgentSignInPromptInput>(input: {
   hostFilter: string | null
   hosts: readonly { hostId: string | null; online?: boolean; agents: readonly T[] }[]
   dismissedLocalAgentIds?: readonly string[]
+  localProviders?: AgentProviderOverlay
 }): OverviewSignInAgent<T>[] {
   const dismissed = new Set(input.dismissedLocalAgentIds ?? [])
   const out: OverviewSignInAgent<T>[] = []
   for (const host of input.hosts) {
     if (!matchesOverviewHostFilter(host.hostId, input.hostFilter)) continue
     if (host.hostId !== null && host.online === false) continue
+    const overlay = host.hostId === null ? input.localProviders : undefined
     for (const agent of host.agents) {
-      if (agent.registered === false || agent.disabled) continue
-      if (agent.signIn !== 'required') continue
+      if (!needsAgentSignInPrompt(agent, overlay)) continue
       if (host.hostId === null && dismissed.has(agent.id)) continue
       out.push({ hostId: host.hostId, agent })
     }

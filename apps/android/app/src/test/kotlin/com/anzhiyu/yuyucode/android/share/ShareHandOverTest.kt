@@ -72,13 +72,25 @@ class ShareHandOverTest {
         val longest = "x".repeat(4_096)
         page.handOver.start(share(longest + "yes"))
         runCurrent()
-        assertEquals(3, handOverTextExcess(longest + "yes"))
+        assertEquals(3, handOverTextExcess(longest + "yes", takesLongText = false))
         assertTrue(page.sent.isEmpty() && page.outbox.snapshot().isEmpty())
         assertEquals(ShareHandOverState.Idle, page.handOver.state.value)
 
         page.handOver.start(share(longest))
         runCurrent()
         assertEquals(listOf(longest), page.sent)
+    }
+
+    @Test
+    fun `a computer from 0_2_7 on takes a text of any length`() = runTest {
+        val page = Page(backgroundScope)
+        val long = "x".repeat(20_000)
+        page.handOver.start(share(long).copy(takesLongText = takesLongHandOver("0.2.7")))
+        runCurrent()
+        assertEquals(listOf(long), page.sent)
+
+        assertTrue(takesLongHandOver("0.3.0"))
+        for (older in listOf("0.2.6", "0.2.7-beta.1", null)) assertFalse(takesLongHandOver(older), "$older")
     }
 
     @Test

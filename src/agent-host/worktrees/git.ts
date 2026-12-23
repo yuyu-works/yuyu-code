@@ -43,6 +43,7 @@ import {
   type RecreateWorktreeOptions,
   type RemoveWorktreeOptions,
   type RemoveWorktreeResult,
+  type RepositoryBase,
   type WorktreeGit,
   type WorktreeInspection,
   type WorktreeRequest,
@@ -1301,10 +1302,24 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
     const selected = selection.selected
     const explicitBase = request.base !== undefined ? checkWorktreeBase(request.base) : undefined
-    const resolvedBases = await mapLimit(selected, TASK_FOLDER_CONCURRENCY, async (repo) => ({
-      repo,
-      ...(await resolveRepoBase(repo, explicitBase)),
-    }))
+    const givenBases = new Map<string, RepositoryBase>()
+    for (const given of request.repositoryBases ?? []) {
+      const repo = await canonical(given.repo).catch(() => given.repo)
+      if (!selected.some((entry) => samePath(entry, repo, platform))) {
+        throw invalidParams(t('worktree.repoNotInProject', { path: given.repo }))
+      }
+      givenBases.set(pathKey(repo, platform), given)
+    }
+    const resolvedBases = await mapLimit(selected, TASK_FOLDER_CONCURRENCY, async (repo) => {
+      const given = givenBases.get(pathKey(repo, platform))
+      if (given === undefined) return { repo, ...(await resolveRepoBase(repo, explicitBase)) }
+      const baseOid = await resolveCommit(repo, checkWorktreeBase(given.baseOid))
+      if (baseOid === null) {
+        const missing = t('worktree.baseNotFound', { base: JSON.stringify(given.baseOid) })
+        throw invalidParams(`${repo}: ${missing}`)
+      }
+      return { repo, base: checkWorktreeBase(given.base), baseOid, matchedPreferred: true }
+    })
     if (explicitBase !== undefined && !resolvedBases.some((entry) => entry.matchedPreferred)) {
       throw invalidParams(t('worktree.baseNotFound', { base: JSON.stringify(request.base) }))
     }

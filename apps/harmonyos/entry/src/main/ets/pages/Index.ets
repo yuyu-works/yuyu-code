@@ -145,7 +145,6 @@ import { cleanupStagedShareFiles } from '../state/OfflineShareStore';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
-import { artifactLinkNoticeText, artifactLinkSwitchedHostText } from '../yuyu/YuyuArtifactLinkText';
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { PairingRequestSheet } from '../components/PairingRequestSheet';
@@ -996,17 +995,10 @@ struct Index {
     });
   }
 
-  private async openArtifactLink(rawUrl: string, hostId?: string): Promise<void> {
-    const preferredHost = hostId !== undefined && hostId.length > 0 ? hostId : null;
-    const res = await this.store.resolveArtifactLink(rawUrl, preferredHost);
-    if (res.kind === 'open' && res.artifact !== undefined) {
-      if (res.switchedHost === true && res.hostName !== undefined && res.hostName.length > 0) {
-        this.store.showToast(artifactLinkSwitchedHostText(res.hostName, this.strings().language));
-      }
-      this.openArtifactViewer(res.artifact, '', res.inTrash === true, res.placePath ?? '', true);
-      return;
-    }
-    this.store.showToast(artifactLinkNoticeText(res.noticeCode, res.hostName ?? '', this.strings().language));
+  private openArtifactLink(rawUrl: string, hostId: string = ''): void {
+    this.store.openArtifactLink(rawUrl, hostId, (art: ArtifactSummary, inTrash: boolean, placePath: string): void => {
+      this.openArtifactViewer(art, '', inTrash, placePath, true);
+    });
   }
 
   private handleLinkOrArtifact(url: string, hostId?: string): void {
@@ -1498,6 +1490,7 @@ struct Index {
         isBot: ev.isBot,
         botId: ev.botId,
         botName: ev.botName,
+        chatId: ev.chatId,
         requestId: ev.requestId,
         deliverableCount: ev.deliverableCount,
         primaryDeliverable: ev.primaryDeliverable,
@@ -1907,6 +1900,7 @@ struct Index {
   }
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
+    this.store.dropArtifactLink();
     if (link.kind === 'team_unsupported') {
       this.teamUnsupportedTarget = link.teamTarget ?? 'team';
       return;
@@ -1984,7 +1978,9 @@ struct Index {
     const action = link.action ?? 'open';
     const fullSessionId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
     if (action === 'mute' && fullSessionId.length > 0) {
-      await this.store.setSessionMuted(fullSessionId, true);
+      if (await this.store.setSessionMuted(fullSessionId, true)) return;
+      // Not muted: open the session, where the user can try again.
+      this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
       return;
     }
     if ((action === 'allow' || action === 'deny') && fullSessionId.length > 0) {

@@ -2368,6 +2368,13 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
   return out
 }
 
+/** Work a later attempt replaced while it was still in line, so it never ran. */
+function isRedoneBeforeStart(request: BotRequest): boolean {
+  return (
+    request.status === 'cancelled' && request.startedAt === null && Boolean(request.supersededBy)
+  )
+}
+
 type DetailTone = 'bad' | 'warn' | 'ok' | 'attn' | 'muted' | 'run'
 
 function TaskAlertCard({ request }: { request: BotRequest }) {
@@ -2409,8 +2416,9 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
     hint = said || t('tasks.expiredHint')
   } else if (status === 'cancelled') {
     tone = 'muted'
-    label = t('tasks.cancelled')
-    hint = said || t('tasks.cancelledHint')
+    const redone = isRedoneBeforeStart(request)
+    label = t(redone ? 'tasks.redone' : 'tasks.cancelled')
+    hint = said || t(redone ? 'tasks.redoneHint' : 'tasks.cancelledHint')
   } else if (sessionLost) {
     tone = 'bad'
     label = t('tasks.sessionLostTitle')
@@ -2572,7 +2580,10 @@ function TaskDetail({
       cat === 'failed' ? t('tasks.failed') : `${t('tasks.failed')} · ${t(`tasks.reasons.${cat}`)}`
   } else {
     stateTone = 'muted'
-    stateText = status === 'expired' ? t('tasks.expired') : t('tasks.cancelled')
+    stateText =
+      status === 'expired'
+        ? t('tasks.expired')
+        : t(isRedoneBeforeStart(request) ? 'tasks.redone' : 'tasks.cancelled')
   }
 
   const stateTime =

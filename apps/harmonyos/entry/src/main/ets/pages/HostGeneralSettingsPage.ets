@@ -215,21 +215,21 @@ export struct HostGeneralSettingsPage {
               Scroll() {
                 Row({ space: 8 }) {
                   Button(providersThemesStrings(this.strings.language).askEachTimeLabel)
-                    .height(32).padding({ left: 12, right: 12 }).borderRadius(16)
+                    .height(32).padding({ left: 12, right: 12 })
                     .fontSize(scaledFont(13, this.store.textSizeIndex))
                     .fontColor((this.settings()?.general.defaultAgent ?? '').length === 0 ? '#FFFFFF' : this.palette.ink2)
                     .backgroundColor((this.settings()?.general.defaultAgent ?? '').length === 0 ? this.palette.control : this.palette.card)
-                    .border({ width: 0.5, color: this.palette.line })
+                    .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
                     .onClick((): void => {
                       this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: '' } }));
                     });
                   ForEach(this.enabledAgents(), (agent: RichAgentStatus) => {
                     Button(agent.name)
-                      .height(32).padding({ left: 12, right: 12 }).borderRadius(16)
+                      .height(32).padding({ left: 12, right: 12 })
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.settings()?.general.defaultAgent === agent.id ? '#FFFFFF' : this.palette.ink2)
                       .backgroundColor(this.settings()?.general.defaultAgent === agent.id ? this.palette.control : this.palette.card)
-                      .border({ width: 0.5, color: this.palette.line })
+                      .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
                       .onClick((): void => {
                         this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: agent.id } }));
                       });

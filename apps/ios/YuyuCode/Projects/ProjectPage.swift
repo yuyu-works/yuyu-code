@@ -311,17 +311,24 @@ struct ProjectPage: View {
             if activeBots.count > 1 {
               Text("\(activeBots.count)")
                 .font(Typography.scaled(9.5, .bold, relativeTo: .caption2))
-                .foregroundStyle(.white)
+                .foregroundStyle(Palette.onFill)
+                .padding(.horizontal, 3)
                 .frame(minWidth: 15, minHeight: 15)
-                .background(Palette.primaryInk, in: Circle())
+                .background(Palette.primaryInk, in: Capsule())
                 .offset(x: 6, y: 4)
             } else {
               TypingBadge(live: first.home.state.isConnected).scaleEffect(0.8).offset(x: 6, y: 4)
             }
           }
+          .frame(width: 44, height: 44)
+          // Keep glass behind the label so its vibrancy doesn't recolor the avatar and badge.
+          .background { Color.clear.yuyuGlass(in: Circle(), interactive: true) }
+          .contentShape(Circle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(Text("\(first.bot.name) is working here"))
       }
+      .yuyuSharedBackgroundHidden()
       YuyuToolbarSpacer()
     }
     if let project {

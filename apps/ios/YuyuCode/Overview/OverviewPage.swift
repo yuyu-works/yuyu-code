@@ -443,7 +443,7 @@ struct OverviewPage: View {
 
 // MARK: - Inbox Rows
 
-/// Fixed 2-line row for a blocking `Needs you` item (`g15-inbox-list.png`, `.ix-row`).
+/// 2-line row for a blocking `Needs you` item (`g15-inbox-list.png`, `.ix-row`), taller where a batch may allow it.
 private struct InboxBlockingRow: View {
   let item: NeedItem
   let unread: Bool
@@ -456,9 +456,15 @@ private struct InboxBlockingRow: View {
     let asks = app.requests.asks
     let view = app.requests.view(item)
     let eligible = item.isBatchEligible(asks)
+    // A batch answers from here, so what it may allow is whole. It scrolls in place, because the lazy list can lay
+    // itself out without end beside a row much taller than the rest.
+    let whole = selecting && eligible
     let bot = item.bot(in: app)
     let tag = InboxCopy.blockingTag(for: item, asks: asks)
-    let title = InboxCopy.blockingTitle(for: item, asks: asks, view: view)
+    let title = Text(verbatim: InboxCopy.blockingTitle(for: item, asks: asks, view: view, whole: whole))
+      .font(Typography.scaled(16, unread ? .semibold : .medium, relativeTo: .body))
+      .tracking(-0.16)
+      .foregroundStyle(Palette.ink)
     let taskName = item.name(in: app)
     let failure = item.sessionId.flatMap { asks.failure(item.host, $0, entryId: item.entryId) }
 
@@ -474,12 +480,13 @@ private struct InboxBlockingRow: View {
           .padding(.top, 1)
 
         VStack(alignment: .leading, spacing: 3) {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(verbatim: title)
-              .font(Typography.scaled(16, unread ? .semibold : .medium, relativeTo: .body))
-              .tracking(-0.16)
-              .foregroundStyle(Palette.ink)
-              .lineLimit(1)
+          HStack(alignment: whole ? .top : .firstTextBaseline, spacing: 8) {
+            if whole {
+              // The button's own words leave out what scrolls in it.
+              RequestScroll { title }.accessibilityRepresentation { title }
+            } else {
+              title.lineLimit(1)
+            }
             Spacer(minLength: 0)
             TimelineView(.periodic(from: .now, by: 30)) { context in
               let ago =

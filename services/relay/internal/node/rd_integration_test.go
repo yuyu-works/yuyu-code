@@ -29,7 +29,12 @@ type rdWorld struct {
 
 func startRD(t *testing.T) (*rdWorld, func() error) {
 	t.Helper()
-	w := newWorld(t, "sponsor")
+	return startRDIn(t, newWorld(t, "sponsor"), 0)
+}
+
+// startRDIn starts a sponsor node in w with leases of the given length, 0 for the longest.
+func startRDIn(t *testing.T, w *world, lease time.Duration) (*rdWorld, func() error) {
+	t.Helper()
 	_, stop := w.joined()
 	row := w.api.Update(nodeID, nil)
 	if row.RDCores < 1 || row.RDVersion != 1 || row.RDGeneration != 0 {
@@ -52,7 +57,7 @@ func startRD(t *testing.T) (*rdWorld, func() error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := fakeapi.RDPolicy{V: 1, Enabled: true, Generation: 7, Port: freePort(t), LimitMbps: 37, MaxStreams: 1}
+	p := fakeapi.RDPolicy{V: 1, Enabled: true, Generation: 7, Port: freePort(t), LimitMbps: 37, MaxStreams: 1, Lifetime: lease}
 	d := &rdWorld{world: w, client: client, address: fmt.Sprintf("127.0.0.1:%d", p.Port), id: relay.HostID(pub), key: key}
 	w.api.Update(nodeID, func(n *fakeapi.Node) { n.RDPolicy = p })
 	d.waitReady(p.Generation)

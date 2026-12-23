@@ -1464,6 +1464,8 @@
     "approvalWaitingHint": "该任务需要你在对应对话的确认卡片中批准或拒绝，也可直接停止并清理。",
     "expiredHint": "该任务因等待超时未执行。你可以再试一次，或直接清理掉。",
     "cancelledHint": "该任务已停止执行。你可以再试一次，或彻底清理掉。",
+    "redone": "已重新派",
+    "redoneHint": "还没开始就重新派了一份，以新的那份为准。",
     "timelineHeading": "执行轨迹",
     "stepNotRun": "未执行",
     "stepInterrupted": "在 {{time}} 暂停等待恢复",
@@ -1589,6 +1591,7 @@
       "failed": "没做成",
       "stopped": "已停止",
       "cancelled": "已取消",
+      "redone": "已重新派",
       "expired": "过期"
     },
     "afterPrevious": "等上一件做完"

@@ -47,8 +47,14 @@ import {
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import type { WorktreeRecord } from '../storage'
+import type { RepositoryBase } from '../worktrees/api'
 
 export const TASK_ID = /^t-[0-9a-f]{12}$/
+
+export interface LaneRepositoryBase {
+  repo: string
+  start: Pick<RepositoryBase, 'base' | 'baseOid'> | null
+}
 
 /** Where steps work: the task's own folder, or a parallel branch's worktree. */
 export interface LaneRecord {
@@ -58,6 +64,11 @@ export interface LaneRecord {
   worktree: WorktreeRecord | null
   /** The commit a parallel branch's worktree is cut from when its first step starts. */
   base: string | null
+  /**
+   * The same for each repository of a multi-repository task. A null start could not be read at the
+   * split and is read when the step starts; a record stored before this field has none.
+   */
+  repositoryBases?: LaneRepositoryBase[]
   state: 'open' | 'merged' | 'abandoned' | 'removed'
   createdAt: number
 }
@@ -375,6 +386,15 @@ function isBlocked(value: unknown): value is BlockedReason {
   }
 }
 
+function isLaneRepositoryBase(value: unknown): value is LaneRepositoryBase {
+  return (
+    isRecord(value) &&
+    isString(value.repo) &&
+    (value.start === null ||
+      (isRecord(value.start) && isString(value.start.base) && isString(value.start.baseOid)))
+  )
+}
+
 function isLane(value: unknown): value is LaneRecord {
   return (
     isRecord(value) &&
@@ -382,6 +402,9 @@ function isLane(value: unknown): value is LaneRecord {
     isNullableString(value.parent) &&
     (value.worktree === null || isWorktree(value.worktree)) &&
     isNullableString(value.base) &&
+    (value.repositoryBases === undefined ||
+      (Array.isArray(value.repositoryBases) &&
+        value.repositoryBases.every(isLaneRepositoryBase))) &&
     LANE_STATES.has(value.state) &&
     isTime(value.createdAt)
   )

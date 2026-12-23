@@ -293,7 +293,10 @@ internal data class ShareBotTarget(
     val bot: BotView,
     val isPersonalAgent: Boolean,
     val hostConnecting: Boolean = false,
+    val hostVersion: String? = null,
 ) {
+    val takesLongText: Boolean get() = takesLongHandOver(hostVersion)
+
     val stableKey: String get() = "$hostId/${bot.id}"
 }
 
@@ -321,6 +324,7 @@ internal fun resolveShareBotTargets(
                 bot = bot,
                 isPersonalAgent = personalId != null && bot.id == personalId,
                 hostConnecting = !online && st.isConnecting,
+                hostVersion = st.version,
             )
         }
     }
@@ -331,6 +335,29 @@ internal fun resolveShareBotTargets(
             .thenByDescending { it.bot.sortTimestamp }
             .thenBy { it.bot.name.lowercase() },
     )
+}
+
+/** A computer that cannot be reached has the Bots it had; one that can be has still to say. */
+private val HostUiState.knowsItsBots: Boolean
+    get() = hasSyncedBots || (loaded && !isConnecting && effectiveLinkVisual() != HostLinkVisual.Online)
+
+/** What the share page says of Bots before, or instead of, letting one be picked. */
+internal enum class ShareBotNote {
+    /** The computers' Bots are not known yet, which is not the same as there being none. */
+    LOADING,
+    NO_BOTS,
+    NO_ASSISTANT,
+}
+
+/** The note for [hosts], null when a Personal Assistant can be picked. */
+internal fun shareBotNote(hosts: List<HostUiState>): ShareBotNote? {
+    val eligible = hosts.filter { it.supportsPersonalAgent }
+    return when {
+        eligible.any { it.personalBot != null } -> null
+        eligible.any { it.bots.isNotEmpty() } -> ShareBotNote.NO_ASSISTANT
+        eligible.any { !it.knowsItsBots } -> ShareBotNote.LOADING
+        else -> ShareBotNote.NO_BOTS
+    }
 }
 
 /** Returns whether any host supports `personal-agent-v1` so the Personal Agent share segment should show. */
@@ -494,6 +521,7 @@ private fun ShareSheetScreen(
     val botTargets = remember(hostStates) {
         resolveShareBotTargets(hostStates.map { (host, st) -> st to host.isOnline })
     }
+    val botNote = remember(hostStates) { shareBotNote(hostStates.map { it.second }) }
     val multiBotHosts = remember(botTargets) {
         botTargets.mapTo(HashSet()) { it.hostId }.size > 1
     }
@@ -614,6 +642,7 @@ private fun ShareSheetScreen(
         initialText = initialText,
         personalSegmentVisible = personalSegmentVisible,
     )
+    val excess = selectedBot?.let { handOverTextExcess(finalText, it.takesLongText) } ?: 0
     val hasPayload = finalText.isNotBlank() || !copies?.files.isNullOrEmpty()
 
     Column(
@@ -735,22 +764,30 @@ private fun ShareSheetScreen(
                             )
                         }
                     }
-                } else if (botTargets.isEmpty()) {
+                } else if (botNote != null) {
                     YuyuCard {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = YuyuStrings.t("No Personal Assistant set up yet"),
+                                text = when (botNote) {
+                                    ShareBotNote.LOADING -> YuyuStrings.t("Loading…")
+                                    ShareBotNote.NO_BOTS -> YuyuStrings.t("No Bots yet")
+                                    ShareBotNote.NO_ASSISTANT -> YuyuStrings.t("No Personal Assistant set up yet")
+                                },
                                 style = YuyuType.rowTitle,
                                 color = colors.ink,
                             )
-                            Text(
-                                text = YuyuStrings.t("Pick a Bot below, or set a Personal Assistant in Bot settings."),
-                                style = YuyuType.facts,
-                                color = colors.ink3,
-                            )
+                            when (botNote) {
+                                ShareBotNote.LOADING -> null
+                                ShareBotNote.NO_BOTS -> YuyuStrings.t("Create a Bot on your computer to coordinate work")
+                                ShareBotNote.NO_ASSISTANT ->
+                                    YuyuStrings.t("Pick a Bot below, or set a Personal Assistant in Bot settings.")
+                            }?.let { hint ->
+                                Text(text = hint, style = YuyuType.facts, color = colors.ink3)
+                            }
                         }
                     }
-                } else {
+                }
+                if (botTargets.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = YuyuStrings.t("Hand over to"),
@@ -968,8 +1005,7 @@ private fun ShareSheetScreen(
 
             if (!personalSegmentVisible) segments()
 
-            val excess = handOverTextExcess(finalText)
-            if (selectedSegment == ShareTargetSegment.PERSONAL_AGENT && excess > 0) {
+            if (selectedSegment == ShareTargetSegment.PERSONAL_AGENT && selectedBot != null && excess > 0) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -979,8 +1015,9 @@ private fun ShareSheetScreen(
                     YuyuIconView(icon = YuyuIcon.AlertCircle, size = 15.dp, tint = colors.dangerStrong)
                     Text(
                         text = YuyuStrings.tf(
-                            "%@ characters too long. At most %@ can be handed over at once; save it to the draft and shorten it there.",
+                            "%@ characters too long. Before version 0.2.7, Yuyu Code on %@ takes at most %@ at once: update it, or save this to the draft and shorten it there.",
                             formatInteger(excess),
+                            selectedBot.hostName,
                             formatInteger(MAX_HAND_OVER_TEXT),
                         ),
                         style = YuyuType.facts,
@@ -1347,7 +1384,7 @@ private fun ShareSheetScreen(
                 YuyuButton(
                     text = if (submitting) YuyuStrings.t("Sending… (assistant)") else YuyuStrings.t("Hand over"),
                     style = YuyuButtonStyle.Primary,
-                    enabled = canSubmit && handOverTextExcess(finalText) == 0,
+                    enabled = canSubmit && excess == 0,
                     onClick = {
                         val target = selectedBot ?: return@YuyuButton
                         handOver.start(
@@ -1357,6 +1394,7 @@ private fun ShareSheetScreen(
                                 botName = target.bot.name,
                                 text = finalText,
                                 files = copies?.files.orEmpty(),
+                                takesLongText = target.takesLongText,
                             ),
                         )
                     },

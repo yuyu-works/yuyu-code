@@ -1306,6 +1306,169 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
     expect(xRec.error).toMatch(/Circular dependency/i)
     expect(yRec.status).toBe('failed')
   })
+
+  describe('retry_of on work still in line', () => {
+    const inSpace = (
+      botId: string,
+      title: string,
+      extra: { retryOf?: string; after?: string } = {},
+    ) => ({
+      botId,
+      title,
+      prompt: title,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true as const,
+      ...extra,
+    })
+    const find = async (manager: BotManager, botId: string, id: string) =>
+      (await manager.workOf(botId)).find((r) => r.id === id)!
+    const end = (manager: BotManager, request: BotRequest, reason: 'end_turn' | 'failed') =>
+      manager.onLocalSessionUpdate({
+        sessionId: request.sessionId!,
+        status: reason === 'failed' ? 'failed' : 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+        lastTurnReason: reason,
+        ...(reason === 'failed' ? { error: 'broke' } : {}),
+      })
+    const startedTitles = () =>
+      vi.mocked(h.bridge.createWorkSession).mock.calls.map(([params]) => params.title)
+
+    async function lineUp(manager: BotManager) {
+      const bot = await createBot(manager)
+      await manager.update(bot.id, { limits: { maxConcurrent: 1 } })
+      const a = await manager.dispatch(inSpace(bot.id, 'A'))
+      const b = await manager.dispatch(inSpace(bot.id, 'B'))
+      expect([a.status, b.status]).toEqual(['running', 'queued'])
+      return { bot, a, b }
+    }
+
+    it('starts only the retry once the work ahead ends', async () => {
+      const manager = h.makeManager()
+      const { bot, a, b } = await lineUp(manager)
+      const b2 = await manager.dispatch(inSpace(bot.id, 'B2', { retryOf: b.id }))
+      expect(await find(manager, bot.id, b.id)).toMatchObject({
+        status: 'cancelled',
+        supersededBy: b2.id,
+        startedAt: null,
+      })
+
+      await end(manager, a, 'end_turn')
+      await vi.waitFor(async () =>
+        expect((await find(manager, bot.id, b2.id)).status).toBe('running'),
+      )
+      await end(manager, await find(manager, bot.id, b2.id), 'end_turn')
+      await (manager as unknown as { drainQueue: (id: string) => Promise<void> }).drainQueue(bot.id)
+      expect(startedTitles()).toEqual(['A', 'B2'])
+      expect((await find(manager, bot.id, b.id)).sessionId).toBeNull()
+    })
+
+    it.each(['end_turn', 'failed'] as const)(
+      'moves what waits for it to the last retry, which ends %s',
+      async (reason) => {
+        const manager = h.makeManager()
+        const { bot, a, b } = await lineUp(manager)
+        const c = await manager.dispatch(inSpace(bot.id, 'C', { after: b.id }))
+        const b2 = await manager.dispatch(inSpace(bot.id, 'B2', { retryOf: b.id }))
+        expect((await find(manager, bot.id, c.id)).waitsFor).toBe(b2.id)
+        const b3 = await manager.dispatch(inSpace(bot.id, 'B3', { retryOf: b2.id }))
+        expect((await find(manager, bot.id, c.id)).waitsFor).toBe(b3.id)
+
+        await end(manager, a, 'end_turn')
+        await vi.waitFor(async () =>
+          expect((await find(manager, bot.id, b3.id)).status).toBe('running'),
+        )
+        expect((await find(manager, bot.id, c.id)).status).toBe('queued')
+        await end(manager, await find(manager, bot.id, b3.id), reason)
+        await vi.waitFor(async () =>
+          expect((await find(manager, bot.id, c.id)).status).toBe(
+            reason === 'failed' ? 'failed' : 'running',
+          ),
+        )
+        expect(startedTitles()).toEqual(reason === 'failed' ? ['A', 'B3'] : ['A', 'B3', 'C'])
+      },
+    )
+
+    it('settles a replaced attempt an earlier version stored as queued', async () => {
+      const manager = h.makeManager()
+      const { bot, a, b } = await lineUp(manager)
+      const c = await manager.dispatch(inSpace(bot.id, 'C', { after: b.id }))
+      const b2 = await manager.dispatch(inSpace(bot.id, 'B2', { retryOf: b.id }))
+      await manager.dispose()
+
+      const storage = new BotStorage(tmpDir, () => {})
+      const stored = await storage.loadRequests()
+      await storage.saveRequests(
+        stored.map((r) =>
+          r.id === b.id
+            ? { ...r, status: 'queued' as const, endedAt: null, queuedSince: r.createdAt }
+            : r.id === c.id
+              ? { ...r, waitsFor: b.id }
+              : r,
+        ),
+      )
+
+      const reloaded = h.makeManager()
+      await reloaded.load()
+      expect(await find(reloaded, bot.id, b.id)).toMatchObject({
+        status: 'cancelled',
+        supersededBy: b2.id,
+      })
+      expect((await find(reloaded, bot.id, c.id)).waitsFor).toBe(b2.id)
+      await end(reloaded, a, 'end_turn')
+      await vi.waitFor(async () =>
+        expect((await find(reloaded, bot.id, b2.id)).status).toBe('running'),
+      )
+      expect(startedTitles()).toEqual(['A', 'B2'])
+    })
+
+    it('keeps the retry the only one to start after a restart', async () => {
+      const manager = h.makeManager()
+      const { bot, a, b } = await lineUp(manager)
+      const b2 = await manager.dispatch(inSpace(bot.id, 'B2', { retryOf: b.id }))
+      await manager.dispose()
+      const reloaded = h.makeManager()
+      await reloaded.load()
+      await end(reloaded, a, 'end_turn')
+      await vi.waitFor(async () =>
+        expect((await find(reloaded, bot.id, b2.id)).status).toBe('running'),
+      )
+      expect((await find(reloaded, bot.id, b.id)).status).toBe('cancelled')
+      expect(startedTitles()).toEqual(['A', 'B2'])
+    })
+
+    it('makes a hand-off that waited for it wait for the retry', async () => {
+      const manager = h.makeManager()
+      const { bot, b } = await lineUp(manager)
+      const { handoffs } = manager as unknown as {
+        handoffs: Map<string, { requestIds: string[] } & Record<string, unknown>>
+      }
+      handoffs.set('handoff-1', {
+        id: 'handoff-1',
+        botId: bot.id,
+        sourceSessionId: 'asker',
+        entryId: 'entry-1',
+        title: 'Handed over',
+        fromBotId: null,
+        chain: [],
+        origin: 'owner',
+        phase: 'waiting_requests',
+        requestIds: [b.id],
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      const b2 = await manager.dispatch(inSpace(bot.id, 'B2', { retryOf: b.id }))
+      expect(handoffs.get('handoff-1')?.requestIds).toEqual([b2.id])
+    })
+
+    it('leaves an attempt that already runs alone', async () => {
+      const manager = h.makeManager()
+      const { bot, a } = await lineUp(manager)
+      await manager.dispatch(inSpace(bot.id, 'A2', { retryOf: a.id }))
+      expect((await find(manager, bot.id, a.id)).status).toBe('running')
+    })
+  })
 })
 
 describe('Bot persistence coalescing and terminal compaction (#6503)', () => {

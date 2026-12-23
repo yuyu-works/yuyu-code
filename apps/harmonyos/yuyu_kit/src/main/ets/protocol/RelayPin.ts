@@ -351,7 +351,7 @@ export function buildPinnedGetRequest(
   return buildPinnedHttpRequest(target, 'GET', path, headers);
 }
 
-/** Builds a minimal HTTP/1.1 request (GET/POST/DELETE) for a pinned HTTPS socket, rejecting header injection. */
+/** Builds a minimal HTTP/1.1 request (GET/POST/PATCH/DELETE) for a pinned HTTPS socket, rejecting header injection. */
 export function buildPinnedHttpRequest(
   target: PinnedTarget,
   method: string,
@@ -360,7 +360,7 @@ export function buildPinnedHttpRequest(
   body?: Uint8Array
 ): Uint8Array {
   const upperMethod = method.toUpperCase();
-  if (upperMethod !== 'GET' && upperMethod !== 'POST' && upperMethod !== 'DELETE') {
+  if (upperMethod !== 'GET' && upperMethod !== 'POST' && upperMethod !== 'PATCH' && upperMethod !== 'DELETE') {
     throw new Error('invalid pinned request method');
   }
   if (!path.startsWith('/') || /[\r\n\s]/.test(path)) {

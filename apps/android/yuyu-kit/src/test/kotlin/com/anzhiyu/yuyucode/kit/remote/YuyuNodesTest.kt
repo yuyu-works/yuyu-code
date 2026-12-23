@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.core.strList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
@@ -283,7 +284,7 @@ class YuyuNodesTest {
     }
 
     @Test
-    fun `only a boolean Pro flag promotes premium sponsors and demotes unknown pools`() {
+    fun `only a boolean Pro flag spares premium sponsors the 30 ms, and unknown pools are ordinary`() {
         val fixture = RdTestCatalog("reader")
         try {
             fun ranked(pro: Any?): List<String> {
@@ -295,10 +296,10 @@ class YuyuNodesTest {
                 val sponsors = RelayRegions.parseList(body, fixture.main, sponsors = true)!!
                 val official = ListedRegion(id = "main", name = "Main", origin = fixture.main)
                 val legs = (sponsors.regions + official).map { HostLegRegion(it, hostRtt = 10) }
-                val rtts = mapOf(fixture.id to 90, fixture.secondId to 1, "main" to 100)
+                val rtts = mapOf(fixture.id to 90, fixture.secondId to 80, "main" to 100)
                 return RelayRegions.rank(legs, { rtts[it.id] }).map { it.id }
             }
-            val free = listOf(fixture.secondId, "main", fixture.id)
+            val free = listOf("main", fixture.secondId, fixture.id)
             assertEquals(free, ranked(null))
             assertEquals(free, ranked(false))
             assertEquals(free, ranked("true"))
@@ -308,14 +309,19 @@ class YuyuNodesTest {
         }
     }
 
-    private fun withProNodes(test: suspend (RdTestCatalog, HostRelay) -> Unit) = runBlocking {
+    /** The main relay 100 ms away and two sponsor nodes, a premium one 50 ms and an ordinary one [ordinaryMs]. */
+    private fun withProNodes(
+        pro: Boolean = true,
+        ordinaryMs: Int = 30,
+        test: suspend (RdTestCatalog, HostRelay) -> Unit,
+    ) = runBlocking {
         val fixture = RdTestCatalog("reader").apply {
             official = JsonArray(listOf(jsonObj("id" to "main", "name" to "Main", "url" to main, "state" to "active")))
             secondLoad = 0
             marked = false
-            firstRouting = jsonObj("pool" to "premium", "pro" to true)
-            secondRouting = jsonObj("pool" to "sponsor", "pro" to true)
-            val rtts = mapOf(ordinary to 90, secondOrdinary to 1, main to 100)
+            firstRouting = jsonObj("pool" to "premium", "pro" to pro)
+            secondRouting = jsonObj("pool" to "sponsor", "pro" to pro)
+            val rtts = mapOf(ordinary to 50, secondOrdinary to ordinaryMs, main to 100)
             ping = { rtts[it] }
         }
         val service = fixture.service
@@ -343,9 +349,82 @@ class YuyuNodesTest {
     }
 
     @Test
-    fun `local Pro view ranks premium like official across host preferences sessions and files`() = withProNodes { f, host ->
+    fun `nodes go by speed for Pro too, ordinary sponsors alone counting 30 ms slower`() {
+        fun check(pro: Boolean, ordinaryMs: Int, vararg expected: String) = withProNodes(pro, ordinaryMs) { f, host ->
+            val names = mapOf(f.ordinary to "premium", f.secondOrdinary to "ordinary", f.main to "main")
+            suspend fun order(relay: HostRelay) =
+                f.service.rankedEndpoints(HOST, relay, includeOfficial = true).map { names[it.origin] }
+            assertEquals(expected.toList(), f.service.ranked(HOST)!!.map { names[it.origin] })
+            assertEquals(expected.toList(), order(host))
+            // The main relay goes last within a tier.
+            val sponsors = expected.filter { it != "main" }
+            val policy = RelayPolicy(mode = RelayRoutingMode.PRIORITY, order = listOf("community"))
+            assertEquals(sponsors + "main", order(host.copy(policy = policy)))
+            val asked = f.service.preferSponsorMessage().strList("regions")
+            assertEquals(sponsors, asked.map { if (it == f.id) "premium" else "ordinary" })
+        }
+        for (pro in listOf(true, false)) {
+            check(pro, 1, "ordinary", "premium", "main")
+            check(pro, 80, "premium", "main", "ordinary")
+        }
+        // Without Pro both sponsor nodes are ordinary.
+        check(true, 30, "premium", "ordinary", "main")
+        check(false, 30, "ordinary", "premium", "main")
+        check(true, 50, "premium", "ordinary", "main")
+    }
+
+    /** An official node without a pool, else a sponsor's, whose pool only a Pro view tells. */
+    private fun node(id: String, pool: ProSponsorPool?, pro: Boolean) = ListedRegion(
+        id = id, name = id, origin = "https://$id.example.com", isSponsor = pool != null, proPool = pool.takeIf { pro },
+    )
+
+    @Test
+    fun `a host is asked for the fastest nodes, with 30 ms more for ordinary ones`() {
+        fun fastest(pro: Boolean, premium: Int): List<String> {
+            val rtts = mapOf("s-0" to 1, "s-1" to premium, "s-2" to 5)
+            val regions = rtts.keys.map { id ->
+                node(id, if (id == "s-1") ProSponsorPool.PREMIUM else ProSponsorPool.SPONSOR, pro)
+            }
+            return RelayRegions.fastest(RegionList(serial = 1, regions = regions), { rtts[it.id] })
+        }
+        assertEquals(listOf("s-1", "s-0"), fastest(pro = true, premium = 20))
+        assertEquals(listOf("s-0", "s-2"), fastest(pro = false, premium = 20))
+        for (pro in listOf(true, false)) assertEquals(listOf("s-0", "s-2"), fastest(pro, premium = 150))
+    }
+
+    @Test
+    fun `Pro gets no node over 30 ms slower than Free, whatever the speeds`() {
+        class Node(val pool: ProSponsorPool?, val device: Int, val host: Int)
+        var seed = 920L
+        fun random(below: Int): Int {
+            seed = seed * 48_271 % 2_147_483_647
+            return (seed % below).toInt()
+        }
+        val pools = listOf(null, ProSponsorPool.PREMIUM, ProSponsorPool.SPONSOR)
+        repeat(500) { round ->
+            val nodes = List(2 + random(7)) { "n-$it" to Node(pools[random(3)], random(250), random(250)) }.toMap()
+            // How far the nodes are that the device tries, and those it asks its host for.
+            fun chosen(pro: Boolean): List<List<Int>> {
+                val regions = nodes.map { (id, node) -> node(id, node.pool, pro) }
+                val legs = regions.map { HostLegRegion(it, hostRtt = nodes.getValue(it.id).host) }
+                return listOf(
+                    RelayRegions.rank(legs, { nodes.getValue(it.id).device })
+                        .map { nodes.getValue(it.id).run { device + host } },
+                    RelayRegions.fastest(RegionList(serial = 1, regions = regions), { nodes.getValue(it.id).device })
+                        .map { nodes.getValue(it).device },
+                )
+            }
+            val free = chosen(pro = false)
+            val slower = chosen(pro = true)
+                .mapIndexed { i, all -> all.filterIndexed { n, ms -> ms - free[i][n] > 30 } }
+            assertEquals(listOf(emptyList<Int>(), emptyList()), slower, "round $round")
+        }
+    }
+
+    @Test
+    fun `local Pro view spares premium the 30 ms across host preferences sessions and files`() = withProNodes { f, host ->
         val service = f.service
-        val expected = listOf(f.ordinary, f.main, f.secondOrdinary)
+        val expected = listOf(f.ordinary, f.secondOrdinary, f.main)
         suspend fun sessions() = service.rankedEndpoints(HOST, host, includeOfficial = true).map { it.origin }
         assertEquals(expected, sessions())
         val priority = host.copy(policy = RelayPolicy(mode = RelayRoutingMode.PRIORITY, order = listOf("community")))
@@ -355,10 +434,11 @@ class YuyuNodesTest {
         assertEquals(expected, files.endpoints.map { it.origin })
         assertEquals(JsonPrimitive(f.id), service.preferSponsorMessage().arr("regions")!!.first())
         assertEquals(f.secondId, service.rdGrant()?.id)
-        service.drained(f.ordinary)
-        assertEquals(listOf(f.main, f.secondOrdinary, f.ordinary), sessions())
         service.setPreference(RelayPreference.Official(f.secondId))
         assertEquals(f.secondOrdinary, sessions().first())
+        service.setPreference(RelayPreference.Automatic)
+        service.drained(f.ordinary)
+        assertEquals(listOf(f.secondOrdinary, f.main, f.ordinary), sessions())
         service.setOfficialOnly(true)
         assertEquals(listOf(f.main), sessions())
     }
@@ -384,7 +464,7 @@ class YuyuNodesTest {
             awaitAllMeasured(f.service)
         }
         f.service.hostSponsors(HOST, message("relay.sponsors", forwarded, listOf(f.id, f.secondId)))
-        val expected = listOf(f.secondOrdinary, f.main, f.ordinary)
+        val expected = listOf(f.secondOrdinary, f.ordinary, f.main)
         assertEquals(expected, f.service.ranked(HOST)!!.map { it.origin })
         assertEquals(expected, f.service.rankedEndpoints(HOST, host, includeOfficial = true).map { it.origin })
     }

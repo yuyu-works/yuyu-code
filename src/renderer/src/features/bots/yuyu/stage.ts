@@ -65,7 +65,7 @@ export function createStage() {
   }
 
   /** Has one turn to `news` now, if it can see it and is not with the user. */
-  const turn = (player: Player, find: () => Place, { ms, act }: (typeof NEWS)[News]) => {
+  const turn = (player: Player, find: () => Place | null, { ms, act }: (typeof NEWS)[News]) => {
     const { actor } = player
     const misses = quietPage() || actor.offscreen || actor.hovered || (actor.drowsy && !act)
     actor.turn(misses ? null : find)
@@ -102,7 +102,7 @@ export function createStage() {
     /** Turns the others to `avatar`; the function it returns calls off those yet to turn. */
     tell(avatar: HTMLElement, news: News): () => void {
       const waiting = new Map<Player, number>()
-      const find = () => middle(avatar.getBoundingClientRect())
+      const find = () => (avatar.isConnected ? middle(avatar.getBoundingClientRect()) : null)
       const { act } = NEWS[news]
       let wait = act ? CHEER_MS : 0
       for (const player of quietPage() ? [] : players) {
@@ -122,7 +122,8 @@ export function createStage() {
     },
     /** Whether one more may doze off, as some stay awake. */
     dozes: () =>
-      [...players].filter(({ actor }) => actor.drowsy).length < Math.ceil(players.size / DOZERS),
+      [...players].filter(({ actor }) => actor.drowsy).length <
+      Math.max(1, Math.floor(players.size / DOZERS)),
   }
 }
 

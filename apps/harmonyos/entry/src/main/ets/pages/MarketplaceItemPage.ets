@@ -16,6 +16,7 @@ import {
   KETTU_THEME_BUILTIN_ID,
   marketThemePinnedMode,
   resolveDiscoverTrustSignal,
+  resolveMarketplaceAbout,
   resolveMarketplaceLocalizedText,
 } from '@yuyu/kit';
 import type {
@@ -28,6 +29,7 @@ import type {
   MarketplaceAddsGroup,
   MarketplaceDiscoverItem,
   MarketplaceInstallMode,
+  MarketplaceShownAbout,
   MarketThemeSummary,
 } from '@yuyu/kit';
 import { HostIcon } from '../components/HostIcon';
@@ -56,6 +58,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { formatThemeInstallError } from '../state/ThemesProtocol';
+import { yuyuEnglishOriginal } from '../yuyu/YuyuMarketText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
@@ -209,6 +212,11 @@ export struct MarketplaceItemPage {
     const loc = resolveMarketplaceLocalizedText(this.item.name, this.item.description, this.item.locales, this.lang);
     if (loc.description.length > 0) return loc.description;
     return this.detail?.description ?? '';
+  }
+
+  private shownAbout(): MarketplaceShownAbout | null {
+    if (this.detail === null) return null;
+    return resolveMarketplaceAbout(this.detail.about, this.detail.aboutLocales, this.lang);
   }
 
   private effectiveAddsGroups(): MarketplaceAddsGroup[] {
@@ -1206,14 +1214,25 @@ export struct MarketplaceItemPage {
             }
 
             // 5. About section (when community listing provides long-form about text)
-            if ((this.detail?.about ?? '').length > 0) {
+            if (this.shownAbout() !== null) {
               Column({ space: 6 }) {
-                Text(this.ms().itemAbout)
-                  .fontSize(scaledFont(13, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ink3)
-                  .padding({ left: 4 });
-                Text(this.detail?.about ?? '')
+                Row({ space: 6 }) {
+                  Text(this.ms().itemAbout)
+                    .fontSize(scaledFont(13, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink3);
+                  if (this.shownAbout()?.englishFallback === true) {
+                    Text(yuyuEnglishOriginal(this.lang))
+                      .fontSize(scaledFont(11, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink2)
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .borderRadius(9)
+                      .backgroundColor(this.palette.selected);
+                  }
+                }
+                .padding({ left: 4 });
+                Text(this.shownAbout()?.text ?? '')
                   .fontSize(scaledFont(14, this.textSizeIndex))
                   .fontColor(this.palette.ink2)
                   .lineHeight(21)

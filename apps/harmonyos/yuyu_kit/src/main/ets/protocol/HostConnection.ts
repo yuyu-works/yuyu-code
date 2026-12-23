@@ -1345,11 +1345,6 @@ export class HostConnection {
       if (a.cooling !== b.cooling) {
         return a.cooling ? 1 : -1;
       }
-      const aFallback = a.endpoint.proPool === 'sponsor';
-      const bFallback = b.endpoint.proPool === 'sponsor';
-      if (aFallback !== bFallback) {
-        return aFallback ? 1 : -1;
-      }
       if (a.penalty !== b.penalty) {
         return a.penalty - b.penalty;
       }

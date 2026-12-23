@@ -18,6 +18,7 @@ import {
   AvatarMotionController,
   avatarPersonality,
   blobFaceForPreset,
+  botAvatarShowsCornerMark,
   buildAvatarMovePlan,
   buildAvatarParticles,
   buildAvatarPetPulsePlan,
@@ -721,5 +722,25 @@ test('a glancing pupil turns about the middle of its eye, from wherever it rests
         assert.deepEqual(geoPupilShift(eye, state, 0, 0, 0), [0, 0]);
       });
     }
+  }
+});
+
+test('corner state mark shows on geometric monsters from 28 vp up and on plush blobs only at 28..30 vp', () => {
+  for (const size of [0, 16, 20, 24, 27]) {
+    assert.equal(botAvatarShowsCornerMark('geo', size, false), false, `geo ${size}`);
+    assert.equal(botAvatarShowsCornerMark('blob', size, false), false, `blob ${size}`);
+  }
+  for (const size of [28, 30]) {
+    assert.equal(botAvatarShowsCornerMark('geo', size, false), true, `geo ${size}`);
+    assert.equal(botAvatarShowsCornerMark('blob', size, false), true, `blob ${size}`);
+  }
+  for (const size of [32, 36, 44, 56, 64]) {
+    assert.equal(botAvatarShowsCornerMark('geo', size, false), true, `geo ${size}`);
+    assert.equal(botAvatarShowsCornerMark('blob', size, false), false, `blob ${size}`);
+    assert.equal(botAvatarShowsCornerMark('unknown-future-set', size, false), true, `fallback ${size}`);
+  }
+  for (const size of [28, 30, 32, 44]) {
+    assert.equal(botAvatarShowsCornerMark('geo', size, true), false, `quiet geo ${size}`);
+    assert.equal(botAvatarShowsCornerMark('blob', size, true), false, `quiet blob ${size}`);
   }
 });

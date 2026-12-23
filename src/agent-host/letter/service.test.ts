@@ -310,6 +310,15 @@ describe('asking about the letter', () => {
     })
   })
 
+  it('asks again soon after the credit was spent, as some may come back', async () => {
+    answer = () => reply({ ...CLAIMED, remaining: '0.00' })
+    const service = start()
+    expect((await settled(service)).credits).toEqual({})
+    answer = () => reply({ ...CLAIMED, remaining: '1.10' })
+    now += HOUR / 6 + 1000
+    expect((await settled(service)).credits.fish?.remaining).toBe('1.10')
+  })
+
   it('says what is left until it is spent or lapses', async () => {
     answer = () => reply({ ...CLAIMED, remaining: '4.20' })
     const service = start()

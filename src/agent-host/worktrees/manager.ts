@@ -17,6 +17,7 @@ import type {
   RecreateWorktreeOptions,
   RemoveWorktreeOptions,
   RemoveWorktreeResult,
+  RepositoryBase,
   WorktreeGit,
   WorktreeInspection,
 } from './api'
@@ -86,6 +87,8 @@ export class WorktreeManager {
       base?: string
       branch?: string
       repositories?: string[]
+      /** Only workflow branch steps give these: where each repository starts. */
+      repositoryBases?: RepositoryBase[]
       projectRoot?: string
       projectRepositories?: string[]
       ignoreRepositories?: string[]
@@ -120,6 +123,9 @@ export class WorktreeManager {
       ...(request.base === undefined ? {} : { base: request.base }),
       ...(request.branch === undefined ? {} : { branch: request.branch }),
       ...(request.repositories === undefined ? {} : { repositories: request.repositories }),
+      ...(request.repositoryBases === undefined
+        ? {}
+        : { repositoryBases: request.repositoryBases }),
       ...(projectRepositories === undefined ? {} : { projectRepositories }),
       ...(ignoreRepositories === undefined ? {} : { ignoreRepositories }),
       ...(settings.repositories === undefined

@@ -9,6 +9,14 @@ import type {
 import type { WorktreeRecord } from '../storage'
 
 /** What a new worktree is made from; every path canonical, every name unchecked. */
+/** Where one repository of a task folder starts, read from what a worktree had checked out. */
+export interface RepositoryBase {
+  repo: string
+  /** The branch checked out, or the commit id on a detached HEAD. */
+  base: string
+  baseOid: string
+}
+
 export interface WorktreeRequest {
   projectPath: string
   /** Primary folder of the owning project when `projectPath` is a secondary folder or sub-repo. */
@@ -21,6 +29,8 @@ export interface WorktreeRequest {
   branch?: string
   /** Explicit source repository roots selected for a multi-repository worktree. */
   repositories?: string[]
+  /** Starts for single repositories of a task folder; the others follow `base`. */
+  repositoryBases?: RepositoryBase[]
   /** All Git repository roots belonging to the project (root, discovered, and added). */
   projectRepositories?: string[]
   /** Relative repository paths explicitly ignored by the project. */

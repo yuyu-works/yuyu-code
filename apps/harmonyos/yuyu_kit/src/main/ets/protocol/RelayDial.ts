@@ -18,6 +18,11 @@ export class HostClosedError extends Error {
   }
 }
 
+/** Whether connecting again can work without the user doing anything, after the host closed for `reason`. */
+export function reconnectsAfter(reason: string): boolean {
+  return !['update_client', 'update_host', 'invalid', 'removed', 'rejected', 'other_account'].includes(reason);
+}
+
 export class RelayDialCancelledError extends Error {
   constructor() {
     super('Relay dial cancelled');
@@ -261,9 +266,8 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
         const baseTier = ep.tier !== undefined ? ep.tier : i;
         const cooling = ep.coolingDown === true || options.isCoolingDown?.(ep.origin) === true;
         const picked = ep.isPicked === true && !cooling;
-        const fallback = ep.proPool === 'sponsor';
-        // Within a tier, try a healthy manual pick first and ordinary Pro fallbacks last.
-        const tierKey = 3 * baseTier + (picked ? 0 : fallback ? 2 : 1);
+        // Within a tier, try a healthy manual pick first.
+        const tierKey = 2 * baseTier + (picked ? 0 : 1);
         const bucket = cooling ? coolingByTier : healthyByTier;
         const existing = bucket.get(tierKey);
         if (existing !== undefined) {

@@ -77,3 +77,17 @@ test('hero Bot avatars enable interactive touch reactions', () => {
     assert.match(src, /interactive:\s*true/, `${rel} should enable interactive hero avatar`);
   }
 });
+
+test('BotAvatarView shows corner marks on geometric monsters at 32 vp and above', () => {
+  const src = readEts('components/BotAvatarView.ets');
+  assert.match(src, /botAvatarShowsCornerMark\(/);
+  assert.match(
+    src,
+    /private\s+marksSize\(\):\s*boolean\s*\{\s*return\s+this\.showMarks\s*&&\s*botAvatarShowsCornerMark\(this\.figureSet,\s*this\.sizeVp\(\),\s*this\.quiet\);\s*\}/,
+  );
+  assert.match(
+    src,
+    /showMarks:\s*botAvatarShowsCornerMark\(botAvatarDrawnSet\(this\.avatar\),\s*this\.avatarSize,\s*this\.quiet\)/,
+  );
+  assert.doesNotMatch(src, /avatarSize\s*<=\s*30/);
+});

@@ -255,10 +255,10 @@ export struct HostPluginsSettingsPage {
       Scroll() {
         Column({ space: 14 }) {
           Button(this.checking ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).pluginsCheckUpdates)
-            .width('100%').height(40).borderRadius(12)
+            .width('100%').height(40)
             .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink).backgroundColor(this.palette.card)
-            .border({ width: 0.5, color: this.palette.line })
+            .border({ width: 0.5, color: this.palette.line }).borderRadius(12)
             .enabled(!this.checking)
             .onClick((): void => { void this.runCheckUpdates(); });
 

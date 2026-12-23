@@ -215,14 +215,17 @@ struct HomeView: View {
   }
 
   /// Running counts sessions at work now and not waiting for the user, who is counted once, under
-  /// need you: the requests of the computers shown, as the request bar holds them.
+  /// need you: the requests of the computers shown, as the request bar holds them, and the Bots'
+  /// work a restart interrupted, which waits to be resumed and has nothing to answer there.
   private func greetingLine(nodes: [HomeNode], running: [HomeNode]) -> HomeGreeting.Line {
     if isEmpty { return .empty }
     if !reaching.isEmpty && filtered == nil { return .reaching(reaching) }
     let ready = nodes.count { OverviewRow.state($0) == .ready }
     let requests = app.requests.items(in: app, on: hosts)
+    let interrupted = hosts.flatMap { BotRequest.waitingToResume(in: $0.botRequests) }
     return .status(
-      requests: requests.count, requestAgents: requests.flatMap(\.agentIds),
+      requests: requests.count + interrupted.count,
+      requestAgents: requests.flatMap(\.agentIds) + interrupted.map(\.agentId),
       running: running.count, runningAgents: running.flatMap(\.runningAgents), ready: ready, host: filtered)
   }
 

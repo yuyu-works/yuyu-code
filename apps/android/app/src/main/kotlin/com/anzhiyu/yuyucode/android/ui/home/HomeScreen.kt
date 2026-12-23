@@ -102,6 +102,7 @@ import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.share.pendingSharesForHome
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -115,6 +116,7 @@ import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.bots.BotPanelSection
 import com.anzhiyu.yuyucode.android.ui.bots.BotSettingsTab
 import com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels
+import com.anzhiyu.yuyucode.android.ui.bots.PendingBotSharesStrip
 import com.anzhiyu.yuyucode.android.ui.bots.PersonalAgentBadgePill
 import com.anzhiyu.yuyucode.android.ui.bots.botMotionEnabled
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
@@ -351,6 +353,7 @@ fun HomeScreen(
                 archivedSessionIds = st.archivedSessions.mapTo(HashSet()) { it.id },
                 isOnline = st.effectiveLinkVisual(nowMs) == HostLinkVisual.Online,
                 workAskedInChats = st.workAskedInChats,
+                botRequests = st.botRequests,
             )
         }
         HomeNeedsYouAggregator.aggregate(
@@ -394,6 +397,9 @@ fun HomeScreen(
             },
         )
     }
+
+    val allPendingShares by app.pendingBotShares.items.collectAsState()
+    val pendingShares = pendingSharesForHome(allPendingShares, visiblePairs.map { it.second }, nowMs)
 
     val isEmpty = remember(allHosts, allHostStates) {
         val anyLoaded = allHosts.isEmpty() || allHostStates.values.any { it.loaded }
@@ -805,6 +811,20 @@ fun HomeScreen(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     )
                 }
+            }
+        }
+
+        // Shares that wait on this phone for their computer
+        pendingShares.forEach { (hostId, shares) ->
+            item(key = "home_pending_shares_$hostId", contentType = "home_pending_shares") {
+                PendingBotSharesStrip(
+                    items = shares,
+                    isOnline = hostsById[hostId]?.isOnline == true,
+                    onRetry = { shareId -> app.retryPendingBotShare(shareId) },
+                    onCancel = { shareId -> app.cancelPendingBotShare(shareId) },
+                    namesBot = true,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
             }
         }
 
