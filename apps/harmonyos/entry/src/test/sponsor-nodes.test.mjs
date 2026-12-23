@@ -21,12 +21,14 @@ const official = { id: 'cn-1', origin: 'https://203.0.113.10:7443', pin: pinOf(1
 const nodeA = { id: 's-a', origin: 'https://203.0.113.11:7443', pin: pinOf(11) };
 const nodeB = { id: 's-b', origin: 'https://203.0.113.12:7443', pin: pinOf(12) };
 
-async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id] } = {}) {
+/** The app as it opens; after `from`, it finds the files that one left. */
+async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id], from = null, online = true } = {}) {
   const crypto = kit.currentCryptoPrimitives();
-  const signer = await crypto.generateEd25519KeyPair();
+  const signer = from?.signer ?? await crypto.generateEd25519KeyPair();
   const keys = { test: kit.encodeBase64Url(signer.publicKey) };
   const f = {
-    uptime: 1_000_000, wall: 1_700_000_000_000, dials: [], timed: [], exchanges: 0, serial: 0, tokens: new Set(tokens),
+    signer, files: new Map(from?.files), online,
+    uptime: 1_000_000, wall: 1_700_000_000_000, dials: [], timed: [], exchanges: 0, serial: from?.serial ?? 0, tokens: new Set(tokens),
     pings: { [official.origin]: 80, [nodeA.origin]: 10, [nodeB.origin]: 20 },
     answer: () => { throw new kit.HostClosedError('offline'); },
   };
@@ -69,6 +71,7 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id] 
   const http = { RequestMethod: { GET: 'GET' }, HttpDataType: { STRING: 'STRING' }, createHttp: () => ({
     destroy() {},
     async request(url) {
+      if (!f.online) throw new Error('offline');
       if (url === MAIN + '/v1') {
         return { responseCode: 200, result: JSON.stringify({ relay: 'kettu', protocol: 1, features: ['regions', 'relay-tokens'] }) };
       }
@@ -80,8 +83,10 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id] 
     ...kit, http, accountSession: f.account, Date: { now: () => f.wall }, setTimeout: () => 0,
     verifySignedRegionList: (signed, main, _keys, kind) => kit.verifySignedRegionList(signed, main, keys, kind),
     verifyRdSponsors: signed => kit.verifyRdSponsors(signed, MAIN, keys),
-    fileIo: { OpenMode: {}, accessSync: () => false, openSync: () => ({ fd: 1 }), closeSync() {}, fsyncSync() {},
-      writeSync: (_fd, text) => text.length, renameSync() {} },
+    fileIo: { OpenMode: {}, accessSync: path => f.files.has(path), readTextSync: path => f.files.get(path),
+      openSync: path => ({ fd: path }), closeSync() {}, fsyncSync() {},
+      writeSync: (path, text) => { f.files.set(path, text); return text.length; },
+      renameSync: (path, to) => { f.files.set(to, f.files.get(path)); f.files.delete(path); } },
     preferences: { getPreferencesSync: () => ({ getSync: (_key, fallback) => fallback, putSync() {}, async flush() {} }) },
     AppStorage: { setOrCreate() {} }, pinnedPing: async (origin, pin) => { f.timed.push([origin, pin]); return f.pings[origin] ?? null; }, pinnedHttpGet: async () => null,
     systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => f.uptime },
@@ -377,4 +382,79 @@ test('LiveHost hands the connection what a sponsor node needs', () => {
   const source = readFileSync(new URL('../main/ets/state/LiveHost.ets', import.meta.url), 'utf8');
   assert.match(source, /getSponsorNode: this\.options\.getSponsorNode,/);
   assert.match(source, /isRelayBarred: this\.options\.isRelayBarred,/);
+});
+
+const CACHE = '/cache/relay-regions.json';
+const moved = { ...nodeA, origin: 'https://203.0.113.21:7443', pin: pinOf(21) };
+
+/** Whether `f` takes a host's list of `serial` that has node A where it was before it moved. */
+async function takesOldList(f, serial) {
+  await f.store.adoptHostSponsors(HOST, await f.sponsorsMessage([nodeA], serial));
+  await f.dial();
+  assertTokensKept(f);
+  assert.equal(f.store.sponsorNode(nodeA.origin) !== null, f.dialed(nodeA.origin).length > 0);
+  return f.dialed(nodeA.origin).length > 0;
+}
+
+test('opened again, the app takes no sponsor list older than the newest it has seen', async () => {
+  const before = await setup({ sponsors: [] });
+  await before.store.adoptHostSponsors(HOST, await before.sponsorsMessage([moved], 7));
+  const f = await setup({ sponsors: [], from: before });
+  assert.equal(await takesOldList(f, 6), false);
+  assert.equal(f.dialed(official.origin).length, 1);
+  // The same list again is no older one.
+  await f.store.adoptHostSponsors(HOST, await f.sponsorsMessage([moved], 7));
+  await f.dial();
+  assert.deepEqual(f.dialed(moved.origin).map(dial => [dial.pin, nodeOf(dial.token)]), [[moved.pin, nodeA.id]]);
+});
+
+test('the serial of a sponsor list from the main relay is kept, whatever comes of the official one', async () => {
+  for (const officialSerial of [9, 0]) {
+    const before = await setup({ sponsors: [] });
+    before.officialList = {
+      ...await before.sign(kit.REGIONS_CONTEXT, [official], officialSerial),
+      sponsors: await before.sign(kit.SPONSOR_LIST_CONTEXT, [moved], 7),
+    };
+    await before.store.refreshList();
+    const f = await setup({ sponsors: [], from: before });
+    assert.equal(await takesOldList(f, 6), false, `official serial ${officialSerial}`);
+  }
+});
+
+test('switching servers keeps the sponsor serial, as it keeps the official one', async () => {
+  const before = await setup({ sponsors: [] });
+  await before.store.adoptHostSponsors(HOST, await before.sponsorsMessage([moved], 7));
+  before.store.onInstanceSwitched();
+  assert.equal(await takesOldList(before, 6), false);
+  assert.equal(await takesOldList(await setup({ sponsors: [], from: before }), 6), false);
+});
+
+test('signing out keeps the sponsor serial, as it keeps the official one', async () => {
+  const before = await setup({ sponsors: [] });
+  await before.store.adoptHostSponsors(HOST, await before.sponsorsMessage([moved], 7));
+  await before.account.signOut();
+  before.store.accountChanged();
+  await before.store.adoptHostSponsors(HOST, await before.sponsorsMessage([nodeA], 6));
+  assert.equal(before.store.sponsorNode(nodeA.origin), null);
+  assert.equal(await takesOldList(await setup({ sponsors: [], from: before }), 6), false);
+});
+
+test('clearing the data of the app clears the sponsor serial with the official one', async () => {
+  const before = await setup({ sponsors: [] });
+  await before.store.adoptHostSponsors(HOST, await before.sponsorsMessage([moved], 7));
+  assert.deepEqual([...before.files.keys()], [CACHE]);
+  assert.equal(JSON.parse(before.files.get(CACHE)).sponsorSerial, 7);
+  before.files.clear();
+  assert.equal(await takesOldList(await setup({ sponsors: [], from: before }), 6), true);
+});
+
+test('a cache from before sponsor serials were kept still gives its official list, and takes any sponsor list', async () => {
+  const before = await setup({ sponsors: [] });
+  const cache = JSON.parse(before.files.get(CACHE));
+  delete cache.sponsorSerial;
+  before.files.set(CACHE, JSON.stringify(cache));
+  const f = await setup({ sponsors: [], from: before, online: false });
+  assert.equal(f.store.signedList().payload, before.officialList.payload);
+  assert.equal(await takesOldList(f, 0), true);
+  assert.equal(JSON.parse(f.files.get(CACHE)).sponsorSerial, 0);
 });
