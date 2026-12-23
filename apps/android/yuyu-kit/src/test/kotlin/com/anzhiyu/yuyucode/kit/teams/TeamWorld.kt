@@ -1,0 +1,690 @@
+package com.anzhiyu.yuyucode.kit.teams
+
+import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
+import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
+import com.anzhiyu.yuyucode.kit.remote.SecretStore
+import com.anzhiyu.yuyucode.kit.teamcrypto.CborArray
+import com.anzhiyu.yuyucode.kit.teamcrypto.CborBytes
+import com.anzhiyu.yuyucode.kit.teamcrypto.CborMap
+import com.anzhiyu.yuyucode.kit.teamcrypto.CborText
+import com.anzhiyu.yuyucode.kit.teamcrypto.CborUint
+import com.anzhiyu.yuyucode.kit.teamcrypto.CborValue
+import com.anzhiyu.yuyucode.kit.teamcrypto.ChainDevice
+import com.anzhiyu.yuyucode.kit.teamcrypto.ChainMember
+import com.anzhiyu.yuyucode.kit.teamcrypto.ChainState
+import com.anzhiyu.yuyucode.kit.teamcrypto.Enrollment
+import com.anzhiyu.yuyucode.kit.teamcrypto.EnvelopeContext
+import com.anzhiyu.yuyucode.kit.teamcrypto.GeneratedDevice
+import com.anzhiyu.yuyucode.kit.teamcrypto.ObjectContext
+import com.anzhiyu.yuyucode.kit.teamcrypto.Scope
+import com.anzhiyu.yuyucode.kit.teamcrypto.SealedObject
+import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamCbor
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamChain
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamEnvelope
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamObject
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamSuite
+import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.io.File
+import java.io.IOException
+import java.time.Instant
+import java.util.UUID
+
+/** Someone with an account. */
+internal class Person(val name: String?) {
+    val account: String = UUID.randomUUID().toString()
+    val id: ByteArray = TeamIds.bytes(account)
+    val hex: String = TeamIds.hex(account)
+}
+
+/** A computer or phone of someone, with keys of its own. */
+internal class Gear(
+    val person: Person,
+    val kind: Int = 1,
+    val model: String? = null,
+    val keys: GeneratedDevice = TeamSuite.generateDevice(),
+) {
+    val id: ByteArray = TeamSuite.deviceId(keys.keys())
+    val hex: String = TeamSuite.hexEncode(id)
+
+    /** As a record that is number [added] would leave it. */
+    fun entry(added: Long) = ChainDevice(keys.sign, keys.kem, kind, person.hex, revoked = false, added = added)
+}
+
+/**
+ * A server with teams, in memory. Its records are signed and its keys sealed as real ones are, and a
+ * test can have it say what it should not.
+ */
+internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
+    val instance: ByteArray = TeamSuite.hexDecode(UUID.randomUUID().toString().replace("-", ""))
+    var now: Long = Instant.parse("2026-12-01T09:12:00Z").toEpochMilli()
+    val teams = LinkedHashMap<String, WorldTeam>()
+
+    /** Who a token stands for. */
+    val tokens = HashMap<String, Person>()
+
+    /** What was asked for, without the part all addresses share. */
+    val asked = ArrayList<String>()
+
+    /** What clients said did not pass. */
+    val alarms = ArrayList<JsonObject>()
+
+    /** Answers in the service's place where it gives something. */
+    var instead: (path: String) -> AccountHttpResponse? = { null }
+    var isOffline = false
+
+    /** The keys its receipts are signed with, the one in use last. */
+    private val receiptSeeds = arrayListOf(TeamSuite.randomBytes(32))
+
+    /** What the server is now. */
+    val server: TeamServer
+        get() = TeamServer(instance, mode, receiptSeeds.map(TeamSuite::ed25519PublicKey))
+
+    /** What it says it is when it is asked, or null when no answer comes. */
+    var saysItIs: () -> TeamServer? = { server.takeIf { !isOffline } }
+
+    fun changeReceiptKey() {
+        receiptSeeds.add(TeamSuite.randomBytes(32))
+    }
+
+    fun receipt(message: ByteArray): ByteArray = TeamSuite.signEd25519(receiptSeeds.last(), message)
+
+    fun team(name: String, owner: Gear, recovery: Int = 1): WorldTeam =
+        WorldTeam(this, UUID.randomUUID().toString(), name, owner, mode, recovery).also { teams[it.id] = it }
+
+    override suspend fun fetch(request: AccountHttpRequest): AccountHttpResponse {
+        val path = request.url.removePrefix("$ORIGIN/api/v1")
+        check(path != request.url) { "Asked somebody else: ${request.url}" }
+        asked.add(path)
+        if (isOffline) throw IOException("No network")
+        instead(path)?.let { return it }
+        val person = tokens[request.headers["Authorization"]?.removePrefix("Bearer ")] ?: return refusal(401, "invalid_token")
+        if (request.method == "POST") {
+            check(path.endsWith("/security-alarms")) { "Nothing else is written: $path" }
+            alarms.add(Json.parseToJsonElement(request.body!!.toString(Charsets.UTF_8)).jsonObject)
+            return answer { }
+        }
+        return read(person, path)
+    }
+
+    private fun read(person: Person, path: String): AccountHttpResponse {
+        if (path == "/teams") {
+            return answer {
+                putJsonArray("teams") {
+                    for (team in teams.values.filter { person.account in it.people }) addJsonObject {
+                        put("id", team.id)
+                        put("name", team.name)
+                        put("role", "member")
+                        put("restoreReplayMode", team.isRestoring)
+                    }
+                }
+            }
+        }
+        val parts = path.split('/').drop(2)
+        val team = teams[parts[0]]?.takeIf { person.account in it.people } ?: return refusal(404, "not_found")
+        when (val rest = parts.drop(1).joinToString("/")) {
+            "members" -> return answer {
+                putJsonArray("members") {
+                    for (member in team.people.values) addJsonObject {
+                        put("accountId", member.account)
+                        member.name?.let { put("displayName", it) }
+                        put("role", "member")
+                        put("status", "active")
+                        put("accountStatus", "active")
+                    }
+                }
+            }
+            "projects" -> return answer {
+                putJsonArray("projects") {
+                    for (project in team.projects.values.filter { person.account in it.people }) addJsonObject {
+                        put("id", project.id)
+                        put("code", "P${project.id.take(4)}")
+                        put("role", "member")
+                    }
+                }
+            }
+            "devices" -> return answer {
+                putJsonArray("devices") {
+                    for (gear in team.gear.values) addJsonObject {
+                        put("deviceId", TeamIds.text(gear.id))
+                        gear.model?.let { put("deviceModel", it) }
+                    }
+                }
+            }
+            "devices/requests" -> return answer {
+                putJsonArray("requests") {
+                    for ((id, asking) in team.requests) addJsonObject {
+                        put("requestId", id)
+                        asking.gear.person.name?.let { put("displayName", it) }
+                        put("body", TeamBytes.encode(asking.record.body))
+                        put("signature", TeamBytes.encode(asking.record.signature))
+                        put("expiresAt", Instant.ofEpochMilli(asking.atMs + 48 * 3_600_000L).toString())
+                    }
+                }
+            }
+            else -> {
+                val project = if (parts.getOrNull(1) == "projects") {
+                    team.projects[parts[2]]?.takeIf { person.account in it.people } ?: return refusal(404, "not_found")
+                } else {
+                    null
+                }
+                return if (project == null) team.records.read(rest) else project.records.read(parts.drop(3).joinToString("/"))
+            }
+        }
+    }
+
+    companion object {
+        const val ORIGIN = "https://yuyu.example"
+
+        fun answer(build: JsonObjectBuilder.() -> Unit) =
+            AccountHttpResponse(200, buildJsonObject(build).toString().toByteArray())
+
+        /** The service's own way to say no. */
+        fun refusal(status: Int, code: String) = AccountHttpResponse(status, """{"error":"$code"}""".toByteArray())
+
+        /** What a proxy or a maintenance page says. */
+        fun foreign(status: Int) = AccountHttpResponse(status, "<html>$status</html>".toByteArray())
+    }
+}
+
+/** One version of an encrypted item, with the keys to it that were wrapped again since. */
+internal class WorldItem(val context: ObjectContext, var sealed: SealedObject) {
+    val wraps = ArrayList<SignedRecord>()
+
+    fun contentKey(key: ByteArray): ByteArray {
+        val header = (TeamCbor.decode(sealed.body) as CborMap).entries
+        return TeamObject.unwrapDek(key, TeamCbor.bytes(header[12], 12), TeamCbor.bytes(header[13], 48), TeamObject.wrapAad(context))
+    }
+}
+
+/** The records, keys and items of a team, or of a project of [team]. */
+internal class WorldRecords(private val world: TeamWorld, val scope: Scope, private val mode: Int, private val team: WorldRecords?) {
+    class Row(val record: SignedRecord, var receipt: ByteArray)
+
+    val rows = ArrayList<Row>()
+    val states = ArrayList<ChainState>()
+    val keys = HashMap<Long, ByteArray>()
+
+    /** The keys as they were handed over, by generation and device. */
+    val envelopes = HashMap<Pair<Long, String>, ByteArray>()
+
+    /** The items by their address in the service. */
+    val items = LinkedHashMap<String, WorldItem>()
+
+    /** The newest version of each skill and prompt. */
+    val resources = LinkedHashMap<String, Long>()
+
+    val state: ChainState get() = states.last()
+    val seq: Long get() = rows.size.toLong()
+
+    /** Signs a record, applies it and answers with a receipt, as the server would. */
+    fun record(by: Gear, ops: List<CborValue>) {
+        val before = states.lastOrNull() ?: TeamChain.initial(scope, mode)
+        val (instance, group, project) = TeamSuite.scopeValues(scope)
+        val record = TeamSuite.signBody(
+            "commit",
+            TeamCbor.fields(
+                CborUint(1),
+                CborUint(if (team == null) 1 else 2),
+                instance,
+                group,
+                project,
+                CborUint(seq),
+                before.head?.let { CborBytes(it.hash) },
+                CborBytes(by.id),
+                CborArray(ops),
+                team?.state?.head?.let(TeamSuite::headToCbor),
+                null,
+                CborUint(world.now / 1000),
+            ),
+            by.keys.seed,
+        )
+        val after = TeamChain.apply(before, record, team?.state)
+        val head = after.head!!
+        val receipt = TeamSuite.message(
+            "receipt",
+            TeamCbor.encode(TeamCbor.fields(instance, group, project, CborUint(head.seq), CborBytes(head.hash))),
+        )
+        rows.add(Row(record, world.receipt(receipt)))
+        states.add(after)
+        if (after.epoch != before.epoch) after.recipients.forEach { handOver(after.epoch, it) }
+    }
+
+    /** The change of keys that [next], what the other steps of the record lead to, asks for. */
+    fun rotation(next: ChainState): CborValue {
+        val epoch = (states.lastOrNull()?.epoch ?: 0) + 1
+        val key = TeamSuite.randomBytes(32).also { keys[epoch] = it }
+        return TeamCbor.fields(
+            CborUint(if (team == null) 8 else 27),
+            CborUint(epoch),
+            CborBytes(TeamSuite.keyCheck(scope, epoch, key)),
+            CborBytes(TeamSuite.recipientsHash(TeamChain.recipientIds(next, team?.state ?: next))),
+        )
+    }
+
+    private fun handOver(epoch: Long, device: ByteArray) {
+        val hex = TeamSuite.hexEncode(device)
+        val kem = (team?.state?.devices?.get(hex) ?: state.devices.getValue(hex)).kem
+        val key = keys.getValue(epoch)
+        val context = EnvelopeContext(scope, epoch, device, TeamSuite.keyCheck(scope, epoch, key))
+        envelopes[epoch to hex] = TeamEnvelope.sealEnvelope(context, kem, key)
+    }
+
+    /** Hands [gear] every key its person had before. */
+    fun handOverAll(gear: Gear) {
+        val since = state.members[gear.person.hex]?.epoch ?: return
+        for (epoch in since..state.epoch) handOver(epoch, gear.id)
+    }
+
+    /** Seals an item without telling anybody about it. */
+    fun seal(by: Gear, type: Int, id: ByteArray, version: Long, content: CborValue): WorldItem {
+        val context = ObjectContext(scope, type, id, version, state.epoch)
+        val plain = TeamCbor.encode(content, allowText = true)
+        return WorldItem(
+            context,
+            TeamObject.sealObject(context, state, team?.state, by.id, by.keys.seed, keys.getValue(state.epoch), plain),
+        )
+    }
+
+    /** Announces a new version of an item in the records, and keeps the item. */
+    fun publish(by: Gear, type: Int, id: ByteArray, content: CborValue) {
+        val version = (state.publications[TeamChain.objectKey(type, id)]?.version ?: 0) + 1
+        val item = seal(by, type, id, version, content)
+        record(by, listOf(announcement(type, id, version, TeamObject.objectDigest(item.sealed.body, item.sealed.ciphertext))))
+        items[address(type, TeamIds.text(id), version)] = item
+    }
+
+    fun announcement(type: Int, id: ByteArray, version: Long, digest: ByteArray): CborValue = TeamCbor.fields(
+        CborUint(if (team == null) 9 else 28),
+        CborUint(type.toLong()),
+        CborBytes(id),
+        CborUint(version),
+        CborBytes(digest),
+    )
+
+    /** Puts up a new version of a skill (kind 1) or prompt (kind 2). */
+    fun resource(by: Gear, id: String, name: String, text: String, kind: Long = 1, summary: String? = null): WorldItem {
+        val version = (resources[id] ?: 0) + 1
+        val content = TeamCbor.fields(CborUint(kind), CborText(name), CborText(text), summary?.let(::CborText))
+        val item = seal(by, 3, TeamIds.bytes(id), version, content)
+        items[address(3, id, version)] = item
+        resources[id] = version
+        return item
+    }
+
+    /** Takes versions back. Each is an id, whether it is the team's own, and a version. */
+    fun withdraw(by: Gear, vararg versions: Triple<String, Boolean, Long>) {
+        val rows = versions.map { (id, isTeams, version) ->
+            CborArray(listOf(CborBytes(TeamIds.bytes(id)), CborUint(if (isTeams) 1 else 2), CborUint(version), CborUint(2), CborUint(2)))
+        }
+        publish(by, 5, scope.project ?: scope.team, TeamCbor.fields(CborArray(rows)))
+    }
+
+    /** Wraps the keys to all items again, for who only has the newest generation. */
+    fun rewrap(by: Gear) {
+        for (item in items.values) {
+            if (item.context.epoch == state.epoch) continue
+            val content = item.contentKey(keys.getValue(item.context.epoch))
+            item.wraps.add(TeamObject.rewrap(item.context, state, team?.state, by.id, by.keys.seed, keys.getValue(state.epoch), content))
+        }
+    }
+
+    /** Loses the records from number [seq] on, as a server does that was put back from a backup. */
+    fun loseFrom(seq: Int) {
+        while (rows.size > seq) {
+            rows.removeAt(rows.lastIndex)
+            states.removeAt(states.lastIndex)
+        }
+    }
+
+    private fun address(type: Int, id: String, version: Long): String = when (type) {
+        1 -> ""
+        2 -> "repositories/$id/"
+        3 -> "resources/$id/"
+        4 -> "activations/"
+        else -> "withdrawals/"
+    } + "versions/$version"
+
+    fun read(path: String): AccountHttpResponse {
+        val parts = path.split('/')
+        return when {
+            path.startsWith("chain/from/") -> chain(parts[2].toInt())
+            path == "resources" -> TeamWorld.answer {
+                putJsonArray("resources") {
+                    for ((resource, version) in resources) addJsonObject {
+                        put("id", resource)
+                        put("kind", 1)
+                        put("version", version)
+                    }
+                }
+            }
+            parts.getOrNull(2) == "envelopes" -> envelopes(TeamIds.hex(parts[1]), parts[4].toLong())
+            else -> items[path]?.let { item(it) } ?: TeamWorld.refusal(404, "not_found")
+        }
+    }
+
+    private fun chain(from: Int): AccountHttpResponse {
+        val head = states.lastOrNull()?.head ?: return TeamWorld.refusal(409, "not_initialized")
+        val page = rows.drop(from).take(PAGE)
+        return TeamWorld.answer {
+            putJsonObject("head") {
+                put("seq", head.seq)
+                put("hash", TeamBytes.encode(head.hash))
+            }
+            putJsonArray("commits") {
+                for ((index, row) in page.withIndex()) addJsonObject {
+                    put("seq", from + index)
+                    put("body", TeamBytes.encode(row.record.body))
+                    put("signature", TeamBytes.encode(row.record.signature))
+                    put("receipt", TeamBytes.encode(row.receipt))
+                }
+            }
+            put("hasMore", from + page.size < rows.size)
+        }
+    }
+
+    private fun envelopes(device: String, from: Long): AccountHttpResponse {
+        val found = envelopes.filterKeys { (epoch, hex) -> hex == device && epoch >= from }.toSortedMap(compareBy { it.first }).entries.toList()
+        val page = found.take(PAGE)
+        return TeamWorld.answer {
+            putJsonArray("envelopes") {
+                for ((at, sealed) in page) addJsonObject {
+                    put("epoch", at.first)
+                    put("envelope", TeamBytes.encode(sealed))
+                }
+            }
+            if (found.size > page.size) put("nextEpoch", page.last().key.first + 1)
+        }
+    }
+
+    private fun item(item: WorldItem) = TeamWorld.answer {
+        put("version", item.context.version)
+        put("header", TeamBytes.encode(item.sealed.body))
+        put("ciphertext", TeamBytes.encode(item.sealed.ciphertext))
+        put("signature", TeamBytes.encode(item.sealed.signature))
+        putJsonArray("wraps") {
+            for (wrap in item.wraps) addJsonObject {
+                put("record", TeamBytes.encode(wrap.body))
+                put("signature", TeamBytes.encode(wrap.signature))
+            }
+        }
+    }
+
+    private companion object {
+        /** Small, so that every list comes in several parts. */
+        const val PAGE = 2
+    }
+}
+
+internal class WorldTeam(
+    private val world: TeamWorld,
+    val id: String,
+    var name: String,
+    private val owner: Gear,
+    mode: Int,
+    recovery: Int,
+) {
+    class Asking(val gear: Gear, val record: SignedRecord, val atMs: Long)
+
+    val records = WorldRecords(world, Scope(world.instance, TeamIds.bytes(id)), mode, team = null)
+    val projects = LinkedHashMap<String, WorldProject>()
+
+    /** Who the server lets in, which is not always what the records say. */
+    val people = linkedMapOf(owner.person.account to owner.person)
+    val gear = linkedMapOf(owner.hex to owner)
+    val requests = LinkedHashMap<String, Asking>()
+    var isRestoring = false
+
+    /** Stands for the codes kept on paper: the owner's, and the company's where the team has one. */
+    private val paper = List(recovery) { TeamSuite.generateDevice() }
+
+    init {
+        val devices = LinkedHashMap<String, ChainDevice>()
+        devices[owner.hex] = owner.entry(0)
+        for ((index, keys) in paper.withIndex()) {
+            val kind = if (index == 0) 3 else 5
+            devices[TeamSuite.hexEncode(TeamSuite.deviceId(keys.keys()))] = ChainDevice(keys.sign, keys.kem, kind, "", false, 0)
+        }
+        val next = TeamChain.initial(records.scope, mode).copy(
+            recovery = recovery,
+            owner = owner.person.hex,
+            members = mapOf(owner.person.hex to ChainMember(1, 0, 1)),
+            devices = devices,
+        )
+        val genesis = TeamCbor.fields(CborUint(1), CborUint(mode.toLong()), CborUint(recovery.toLong()), CborBytes(owner.person.id))
+        val papers = paper.mapIndexed { index, keys ->
+            TeamCbor.fields(CborUint(6), null, CborBytes(keys.sign), CborBytes(keys.kem), CborUint(if (index == 0) 3 else 5), CborUint(0))
+        }
+        records.record(owner, listOf(genesis, addition(owner, method = 0)) + papers + records.rotation(next))
+    }
+
+    private fun addition(gear: Gear, method: Long): CborValue = TeamCbor.fields(
+        CborUint(6),
+        CborBytes(gear.person.id),
+        CborBytes(gear.keys.sign),
+        CborBytes(gear.keys.kem),
+        CborUint(gear.kind.toLong()),
+        CborUint(method),
+        if (method == 0L) null else CborBytes(TeamIds.bytes(UUID.randomUUID().toString())),
+    )
+
+    /** Brings someone in with a first device, or lets in one of who has none left. */
+    fun admit(gear: Gear, by: Gear = owner) {
+        val state = records.state
+        val person = gear.person
+        val isNew = person.hex !in state.members
+        val members = if (isNew) state.members + (person.hex to ChainMember(2, records.seq, state.epoch + 1)) else state.members
+        val next = state.copy(members = members, devices = state.devices + (gear.hex to gear.entry(records.seq)))
+        val join = TeamCbor.fields(CborUint(2), CborBytes(person.id))
+        this.gear[gear.hex] = gear
+        people[person.account] = person
+        records.record(by, listOfNotNull(join.takeIf { isNew }, addition(gear, method = 4)) + records.rotation(next))
+        records.handOverAll(gear)
+    }
+
+    /** Lets in another device of who has [by], with the keys unless they are still to come. */
+    fun add(gear: Gear, by: Gear, withKeys: Boolean = true) {
+        this.gear[gear.hex] = gear
+        records.record(by, listOf(addition(gear, method = 1)))
+        if (withKeys) (listOf(records) + projects.values.map { it.records }).forEach { it.handOverAll(gear) }
+    }
+
+    fun revoke(gear: Gear, by: Gear = owner) {
+        val state = records.state
+        val next = state.copy(devices = state.devices + (gear.hex to state.devices.getValue(gear.hex).copy(revoked = true)))
+        records.record(by, listOf(TeamCbor.fields(CborUint(7), CborBytes(gear.id), CborUint(1)), records.rotation(next)))
+    }
+
+    /** Takes someone out in the records. The server itself still lets them in until [people] says otherwise. */
+    fun remove(person: Person, by: Gear = owner) {
+        val state = records.state
+        val theirs = gear.values.filter { it.person === person && state.devices[it.hex]?.revoked == false }
+        val next = state.copy(
+            members = state.members - person.hex,
+            devices = state.devices + theirs.map { it.hex to state.devices.getValue(it.hex).copy(revoked = true) },
+        )
+        val steps = listOf(TeamCbor.fields(CborUint(3), CborBytes(person.id), CborUint(1))) +
+            theirs.map { TeamCbor.fields(CborUint(7), CborBytes(it.id), CborUint(2)) }
+        records.record(by, steps + records.rotation(next))
+    }
+
+    fun promote(person: Person) =
+        records.record(owner, listOf(TeamCbor.fields(CborUint(4), CborBytes(person.id), CborUint(1))))
+
+    /** The company makes [accepting]'s person the owner with the code it keeps on paper. */
+    fun recoverTo(accepting: Gear) {
+        val state = records.state
+        val old = paper[0]
+        val new = TeamSuite.generateDevice()
+        val acceptance = TeamCbor.fields(
+            CborBytes(records.scope.instance),
+            CborBytes(records.scope.team),
+            CborBytes(accepting.person.id),
+            CborBytes(TeamSuite.deviceId(old.keys())),
+            CborBytes(new.sign),
+            CborBytes(new.kem),
+            CborBytes(accepting.id),
+            TeamSuite.headToCbor(state.head!!),
+        )
+        val oldHex = TeamSuite.hexEncode(TeamSuite.deviceId(old.keys()))
+        val newHex = TeamSuite.hexEncode(TeamSuite.deviceId(new.keys()))
+        val next = state.copy(
+            devices = state.devices + (oldHex to state.devices.getValue(oldHex).copy(revoked = true)) +
+                (newHex to ChainDevice(new.sign, new.kem, 3, "", false, records.seq)),
+        )
+        records.record(
+            Gear(Person(null), kind = 5, keys = paper[1]),
+            listOf(
+                TeamCbor.fields(
+                    CborUint(5),
+                    CborBytes(accepting.person.id),
+                    CborBytes(accepting.id),
+                    CborBytes(TeamSuite.signBody("transfer-accept", acceptance, accepting.keys.seed).signature),
+                ),
+                TeamCbor.fields(CborUint(7), CborBytes(TeamSuite.deviceId(old.keys())), CborUint(4)),
+                TeamCbor.fields(CborUint(6), null, CborBytes(new.sign), CborBytes(new.kem), CborUint(3), CborUint(5)),
+                records.rotation(next),
+            ),
+        )
+    }
+
+    fun project(name: String, lead: Gear = owner): WorldProject =
+        WorldProject(world, UUID.randomUUID().toString(), records, name, lead).also { projects[it.id] = it }
+
+    /** Files the request of a device to be let in, and gives its id. */
+    fun ask(gear: Gear, invite: String? = null): String {
+        val id = UUID.randomUUID().toString()
+        val enrollment = Enrollment(
+            instance = world.instance,
+            team = records.scope.team,
+            account = gear.person.id,
+            sign = gear.keys.sign,
+            kem = gear.keys.kem,
+            kind = gear.kind,
+            commitment = TeamIdentity.nonceCommit(TeamSuite.randomBytes(16)),
+            request = TeamIds.bytes(id),
+            invite = invite?.let(TeamIds::bytes),
+        )
+        requests[id] = Asking(gear, TeamIdentity.signEnrollment(enrollment, gear.keys.seed), world.now)
+        return id
+    }
+}
+
+internal class WorldProject(world: TeamWorld, val id: String, private val team: WorldRecords, name: String, private val lead: Gear) {
+    val records = WorldRecords(world, Scope(world.instance, team.scope.team, TeamIds.bytes(id)), team.state.mode, team)
+    val people = linkedMapOf(lead.person.account to lead.person)
+
+    init {
+        val next = TeamChain.initial(records.scope, team.state.mode)
+            .copy(members = mapOf(lead.person.hex to ChainMember(1, team.state.head!!.seq, 1)))
+        records.record(lead, listOf(TeamCbor.fields(CborUint(21), CborBytes(lead.person.id)), records.rotation(next)))
+        rename(name)
+    }
+
+    fun rename(name: String) = records.publish(lead, 1, TeamIds.bytes(id), TeamCbor.fields(CborText(name)))
+
+    /** Gives someone a place in the project, and with [rewraps] the keys to what is in it already. */
+    fun place(person: Person, isLead: Boolean = false, rewraps: Boolean = true) {
+        val state = records.state
+        val since = state.members[person.hex]?.since ?: team.state.head!!.seq
+        val next = state.copy(members = state.members + (person.hex to ChainMember(if (isLead) 1 else 2, since, state.epoch + 1)))
+        people[person.account] = person
+        val step = TeamCbor.fields(CborUint(22), CborBytes(person.id), CborUint(if (isLead) 1 else 2))
+        records.record(lead, listOf(step, records.rotation(next)))
+        if (rewraps) records.rewrap(lead)
+    }
+
+    fun repository(address: String, branch: String? = null, id: String = UUID.randomUUID().toString()) =
+        records.publish(lead, 2, TeamIds.bytes(id), TeamCbor.fields(CborUint(1), CborText(address), null, branch?.let(::CborText)))
+
+    /** Switches on exactly these versions: an id, whether it is the team's own, and the item. */
+    fun activate(vararg items: Triple<String, Boolean, WorldItem>) {
+        val rows = items.map { (id, isTeams, item) ->
+            CborArray(
+                listOf(
+                    CborBytes(TeamIds.bytes(id)),
+                    CborUint(if (isTeams) 1 else 2),
+                    CborUint(item.context.version),
+                    CborBytes(TeamObject.objectDigest(item.sealed.body, item.sealed.ciphertext)),
+                ),
+            )
+        }
+        records.publish(lead, 4, TeamIds.bytes(id), TeamCbor.fields(CborArray(rows)))
+    }
+}
+
+/** A sign-in that the world knows. */
+internal class WorldSignIn(private val world: TeamWorld, private val person: Person) : TeamSignIn {
+    override var isSignedIn = true
+    private var token = issue()
+
+    private fun issue() = "token-${UUID.randomUUID()}".also { world.tokens[it] = person }
+
+    override suspend fun token(refused: String?): String? {
+        if (!isSignedIn) return null
+        if (refused == token) token = issue()
+        return token
+    }
+}
+
+/** A keystore that can refuse to delete, as one does while the phone is in trouble. */
+internal class WorldVault(private val kept: SecretStore = MemorySecretStore()) : SecretStore by kept {
+    var isStuck = false
+
+    override fun delete(account: String) {
+        if (isStuck) throw IllegalStateException("The keystore does not answer")
+        kept.delete(account)
+    }
+}
+
+/** A phone of someone. What it keeps outlives the app, which [restart] starts anew. */
+internal class WorldPhone(private val world: TeamWorld, val person: Person, val folder: File) {
+    val gear = Gear(person, kind = 2, model = "Pixel 9")
+    val secrets = WorldVault()
+    val signIn = WorldSignIn(world, person)
+    val store = TeamStore(folder, secrets)
+
+    /** What the phone takes the server to be. */
+    private val known: TeamServer = world.server
+    var app: TeamDirectory = start()
+        private set
+
+    private fun start() = TeamDirectory(
+        account = person.account,
+        api = TeamApi(TeamWorld.ORIGIN, world, signIn),
+        store = TeamStore(folder, secrets),
+        server = TeamServerSource(known) { world.saysItIs() },
+        nowMs = { world.now },
+        dispatcher = Dispatchers.Unconfined,
+        log = {},
+    )
+
+    fun restart() {
+        app = start()
+    }
+
+    /** Gives the phone the identity it is let in to [team] with. */
+    fun identify(team: WorldTeam) = store.saveKeys(person.account, team.id, TeamKeys(device = gear.keys))
+
+    fun keys(team: WorldTeam): TeamKeys? = store.keys(person.account, team.id)
+
+    fun files(team: WorldTeam): List<String> = store.names(person.account, team.id)
+
+    fun file(team: WorldTeam, name: String) = File(File(File(folder, person.account), team.id), name)
+
+    fun view(team: WorldTeam): TeamView = app.state.value.teams.single { it.id == team.id }
+
+    suspend fun text(team: WorldTeam, resource: TeamResourceView): String? = app.text(team.id, resource)
+}
