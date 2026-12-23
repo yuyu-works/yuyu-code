@@ -1169,6 +1169,54 @@ test('accountChanged wakes relayRegions, empty relay.prefer is suppressed, and r
   assert.equal(link.regionChanges, 1);
 });
 
+test('a host that reads it hears of the sponsor nodes once, and again only when they change', async () => {
+  const f = storeFixture();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const sent = link => link.controls.filter(message => message.type === 'relay.prefer-sponsor');
+  const say = rtt => {
+    f.regions.preferSponsorMessage = () =>
+      rtt === null ? null : JSON.stringify({ type: 'relay.prefer-sponsor', rtts: [{ id: 's-1', rtt }] });
+  };
+  f.regions.preferring = { kind: 'auto' };
+  f.store.refreshHostRelayLabels = () => {};
+  await f.store.restoreHosts();
+  const older = f.store.newLink('older');
+  const link = f.store.newLink('host');
+  older.welcomeFeatures = [kit.RELAY_REGIONS_FEATURE];
+  link.welcomeFeatures = [kit.RELAY_REGIONS_FEATURE, kit.SPONSORS_CHANNEL_FEATURE];
+  f.store.connections.set('older', older);
+  f.store.connections.set('host', link);
+
+  say(null);
+  f.regions.onStateChange();
+  await settle();
+  assert.equal(sent(link).length, 0);
+  say(10);
+  for (let i = 0; i < 3; i++) f.regions.onStateChange();
+  await settle();
+  f.regions.onStateChange();
+  await settle();
+  assert.deepEqual(sent(link).map(message => message.rtts[0].rtt), [10]);
+
+  // One that did not go is sent at the next change.
+  say(12);
+  const send = link.sendControl;
+  link.sendControl = async () => { throw new Error('offline'); };
+  f.regions.onStateChange();
+  await settle();
+  link.sendControl = send;
+  f.regions.onStateChange();
+  await settle();
+  assert.deepEqual(sent(link).map(message => message.rtts[0].rtt), [10, 12]);
+
+  f.account.relayToken = async () => null;
+  say(14);
+  f.regions.onStateChange();
+  await settle();
+  assert.equal(sent(link).length, 2);
+  assert.equal(sent(older).length, 0);
+});
+
 test('account discovery queries active verified regional IP nodes with SPKI pin, deduplicates by relayId, and survives blocked main', async () => {
   const f = discoveryFixture();
   const cnOrigin = 'https://47.77.214.74:34945';
