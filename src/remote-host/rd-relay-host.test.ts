@@ -17,6 +17,7 @@ import {
   type RdRelayBinding,
 } from '@shared/remote/rd-relay'
 import type { IncomingLaneRequest } from './data-lane'
+import { FAREWELL_MS } from './device-remote-desktop'
 import { RdRelayPreparations } from './rd-relay-preparations'
 import type { AcceptVia, RemoteServerOptions } from './server'
 import { connectDevice, type TestDevice } from './testing/device'
@@ -771,22 +772,46 @@ describe('a picture this computer ends itself', () => {
     return { t, since }
   }
 
+  /** The device has the goodbye, while the clock stands still but for what a message takes. */
+  const told = async (order?: readonly number[]) => {
+    const t = await watch()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const since = Date.now()
+    end(t, order)
+    await vi.waitFor(() => expect(heard(t)).toEqual([goodbye]), { interval: 1, timeout: 4_000 })
+    return { t, since }
+  }
+
   it.each([
     ['picture', [1, 0]],
     ['control', [0, 1]],
-  ] as const)('tells the device why before it closes, %s stream first', async (_first, order) => {
-    const t = await watch()
-    end(t, order)
-    await t.ended(here)
-    expect(heard(t)).toEqual([goodbye])
+  ] as const)('tells the device why, which then closes it, %s first', async (_first, order) => {
+    const { t } = await told(order)
+    // The goodbye left this computer, yet the node may still hold it: only the device can tell.
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.open()).toBe(true)
     // A viewer told of a closed stream first would take it for a lost connection.
     expect(t.lane.cancels).toEqual([])
+    t.lane.close()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(t.open()).toBe(false)
+    await t.ended(here)
+  })
+
+  it('closes in time when the device heard and does not', async () => {
+    const { t, since } = await told()
+    // Main's messages take a moment to get here, and the wait begins with them.
+    await vi.advanceTimersByTimeAsync(since + FAREWELL_MS - 10 - Date.now())
+    expect(t.open()).toBe(true)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(t.open()).toBe(false)
+    await t.ended(here)
   })
 
   it('closes in time when the device takes nothing', async () => {
     const { t, since } = await stuck()
     expect(t.open()).toBe(true)
-    await vi.advanceTimersByTimeAsync(Math.max(0, since + 500 - Date.now()))
+    await vi.advanceTimersByTimeAsync(Math.max(0, since + FAREWELL_MS + 100 - Date.now()))
     expect(t.open()).toBe(false)
     await t.ended(here)
     expect(t.lane.streams.get(1)!.received).toBe(262_144)
@@ -803,12 +828,14 @@ describe('a picture this computer ends itself', () => {
       },
     ],
     ['remote access is turned off', ({ env }) => env.server.stop('remote_off')],
+    ['the session is closed', ({ agents }) => agents[0]!.close()],
   ])('does not wait once %s', async (_cause, revoke) => {
     const { t } = await stuck()
     expect(t.open()).toBe(true)
-    // No clock may run on from here: only the revocation can close it.
+    // This drops the timers there were, so only the revocation can close it.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     void revoke(t)
+    await vi.advanceTimersByTimeAsync(5)
     for (let i = 0; i < 200 && t.open(); i++) await new Promise((next) => setImmediate(next))
     expect(t.open()).toBe(false)
   })

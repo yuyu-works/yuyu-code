@@ -21,8 +21,12 @@ import type { DataLaneRouter, IncomingLaneRequest } from './data-lane'
 
 const MAX_WAITING = 1024
 
-/** The longest a dedicated connection stays open for its viewer to hear why it ends. */
-const FAREWELL_MS = 400
+/**
+ * The longest a dedicated connection stays open for its viewer to hear why it ends. A viewer that
+ * hears closes it within a round trip; a busy node takes about this long to pass the goodbye on.
+ * The viewer's slot at the node stays taken meanwhile.
+ */
+export const FAREWELL_MS = 1_000
 
 const unavailable = (): PortError => ({
   code: 'unavailable',
@@ -294,9 +298,10 @@ export function bridgeRemoteDesktopDataLane(
   let expected: string | null = REMOTE_DESKTOP_CONTROL_CHANNEL
   const leaving = new AbortController()
   // Main says goodbye on rd/control and closes both streams at once, on ports with no order between
-  // them. Releasing drops the connection with all that is still being encrypted, so the picture
-  // and input stop here at once, and the release waits for rd/control. The device hears of no
-  // closed stream before the goodbye, since a viewer takes that for a lost connection.
+  // them. The picture and input stop here at once, but the connection stays until the device, having
+  // heard, closes it: releasing it drops what this computer has not encrypted yet and what the node
+  // still queues, and no write here tells when the node has passed the goodbye on. The device hears
+  // of no closed stream before it, since a viewer takes that for a lost connection.
   const leave = (): void => {
     if (!dedicated || leaving.signal.aborted) return
     leaving.abort()
@@ -348,27 +353,17 @@ export function bridgeRemoteDesktopDataLane(
 
     await new Promise<void>((resolve) => {
       let settled = false
-      let endedHere = false
       let stream: ReturnType<IncomingLaneRequest['accept']> | null = null
-      let written: Promise<void> = Promise.resolve()
       const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
         const picture = dedicated && channel === REMOTE_DESKTOP_VIDEO_CHANNEL
-        written = to
+        void to
           .write(data, picture ? { signal: leaving.signal } : undefined)
           .then(() => reportBackpressure())
           .catch(() => {})
       }
       const endHere = (error?: PortError): void => {
-        if (endedHere) return
-        endedHere = true
-        if (!dedicated) {
-          void stream?.cancel(error).catch(() => {})
-          return
-        }
-        leave()
-        if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) {
-          void written.then(() => dedicated.release('here'))
-        }
+        if (dedicated) leave()
+        else void stream?.cancel(error).catch(() => {})
       }
       const pendingFromMain: Uint8Array[] = []
       let lastReportedBucket = 0
