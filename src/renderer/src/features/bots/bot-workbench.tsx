@@ -130,7 +130,7 @@ import {
   FirstMessage,
   StartingComposer,
   ThreadSkeleton,
-  WaitingComposer,
+  WaitingLine,
 } from '@renderer/features/session/session-states'
 import { SessionFamilyMenu } from '@renderer/features/session/session-family-menu'
 import { useSessionFamily } from '@renderer/features/session/session-header-hooks'
@@ -814,9 +814,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         {strip}
         {banner}
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          <NewChatIntro bot={bot} disabled />
+          <NewChatIntro bot={bot} waiting />
           <NewChatDock>
-            <WaitingComposer text={t('chats.starting')} />
+            <WaitingComposer hostId={homeHostId} />
           </NewChatDock>
         </div>
       </div>
@@ -2203,12 +2203,15 @@ function ChatMenuTitle({ chat }: { chat: BotChat }) {
 function NewChatIntro({
   bot,
   offline = false,
-  disabled,
+  disabled = false,
+  waiting = false,
   onStarter,
 }: {
   bot: BotView
   offline?: boolean
-  disabled: boolean
+  disabled?: boolean
+  /** The chat is on its way. */
+  waiting?: boolean
   onStarter?: (text: string) => void
 }) {
   const { t } = useTranslation('bots')
@@ -2230,7 +2233,12 @@ function NewChatIntro({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={disabled}
+                disabled={disabled || waiting}
+                // Dims after a moment, so a short wait does not blink.
+                className={cn(
+                  waiting &&
+                    'animate-in fade-in-100 fill-mode-backwards delay-200 animation-duration-(--duration-base)',
+                )}
                 onClick={() => onStarter?.(starter.text)}
               >
                 <Glyph icon={starter.icon} size={14} className="text-(--icon-default)" />
@@ -2257,6 +2265,59 @@ function NewChatDock({ children }: { children: ReactNode }) {
           {children}
         </div>
       </div>
+    </div>
+  )
+}
+
+/** Where a chat works before its first message: the Bot's computer and its workspace. */
+function NewChatTray({ hostId, error = null }: { hostId: string | null; error?: string | null }) {
+  const { t } = useTranslation('bots')
+  return (
+    <div className="ui-as-composer__tray kettu-tray">
+      <TrayStyles />
+      <span className="kettu-tray__group">
+        <HostChip hostId={hostId} />
+        <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
+          <ProjectMark open folderSize={17} />
+          <span className="kettu-tray-link__text">{t('workbench.space')}</span>
+        </span>
+      </span>
+      {error && (
+        <p className="kettu-tray__error" role="alert" title={error}>
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** The new chat's composer until the Bot's computer answers, in the size it will have. */
+function WaitingComposer({ hostId }: { hostId: string | null }) {
+  const { t } = useTranslation('bots')
+  const { t: tc } = useTranslation('composer')
+  const text = t('chats.starting')
+  return (
+    <div className="kettu-composer kbw-composer" data-kettu-region="composer">
+      <ThemeRegionBackground region="composer" />
+      <ChatComposer
+        field={
+          <div
+            role="status"
+            className="kettu-prompt text-prose text-muted-foreground"
+            style={COMPOSER_EDITOR_SIZE}
+          >
+            <WaitingLine text={text} />
+          </div>
+        }
+        addSections={[]}
+        addDisabled={text}
+        approvalModes={[]}
+        models={[]}
+        voice={false}
+        send={<SendButton disabled label={t('workbench.send')} />}
+        labels={{ composer: text, add: tc('attachments.add') }}
+        foot={<NewChatTray hostId={hostId} />}
+      />
     </div>
   )
 }
@@ -2784,23 +2845,7 @@ export function BotEmptyComposer({
           discardRecording: tc('controls.discardRecording'),
           useRecording: tc('controls.useRecording'),
         }}
-        foot={
-          <div className="ui-as-composer__tray kettu-tray">
-            <TrayStyles />
-            <span className="kettu-tray__group">
-              <HostChip hostId={hostId} />
-              <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
-                <ProjectMark open folderSize={17} />
-                <span className="kettu-tray-link__text">{t('workbench.space')}</span>
-              </span>
-            </span>
-            {shownError && (
-              <p className="kettu-tray__error" role="alert" title={shownError}>
-                {shownError}
-              </p>
-            )}
-          </div>
-        }
+        foot={<NewChatTray hostId={hostId} error={shownError} />}
       />
     </div>
   )
