@@ -31,7 +31,7 @@ import type { AgentId } from '@shared/agents'
 import type { ArtifactDoing, ArtifactFocus } from '@shared/artifacts'
 import type { PageKey } from '@shared/artifact-runtime/page-messages'
 import { clampArtifactScrollPosition, type ArtifactScrollTarget } from '@shared/artifact-scroll'
-import { artifactLink } from '@shared/artifact-links'
+import { copiedArtifactLink } from '@shared/artifact-links'
 import { strokePath } from '@shared/canvas-stroke'
 import {
   joinedEnds,
@@ -2092,7 +2092,7 @@ function FrameActs({
   const { t } = useTranslation('artifacts')
   const copyLink = () => {
     void navigator.clipboard
-      .writeText(artifactLink(artifactId, { kind: 'frame', id: frame.id }))
+      .writeText(copiedArtifactLink(artifactId, { kind: 'frame', id: frame.id }))
       .then(() => toast(t('frame.linkCopied', { name: frame.name })))
   }
   const more = [
