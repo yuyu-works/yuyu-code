@@ -587,13 +587,13 @@ export class AccountService {
 
   /**
    * Whether a company server renews sign-ins, which it can start or stop doing between two of them. Throws when it
-   * gives no answer, which is not a no: a sign-in for 15 minutes would take the place of one for days.
+   * gives no answer that can be read, which is not a no: a sign-in for 15 minutes would take the place of one for days.
    */
   async renewsSignIns(): Promise<boolean> {
     const answer = await this.send(INSTANCE_DISCOVERY_PATH, 'GET', {}, '');
     const discovery = parseInstanceDiscovery(answer, this.instance.origin);
     if (!discovery.ok) {
-      return false;
+      throw new AccountError('service');
     }
     if (discovery.document.instanceId !== this.instance.instanceId) {
       throw new AccountError('instance_mismatch');

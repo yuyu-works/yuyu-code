@@ -1060,6 +1060,8 @@ function resolveAccessTrouble(
     default:
       view.title = formatInstanceTemplate(c.problemServerErrorTitle, 'server', input.serverName);
       view.body = c.problemServerErrorBody;
+      // In case the sign-in is over after all, in words this version does not know.
+      view.signInAgainLabel = c.actionSignInAgain;
       break;
   }
   return view;

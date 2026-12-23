@@ -188,28 +188,34 @@ test('renews before anything else after 20 minutes of sleep', () => withPhone(as
   phone.assertQuiet(phone.states.slice(from));
 }));
 
-test('says nothing while the company cannot confirm the sign-in, until access runs out, and goes on by itself', () =>
-  withPhone(async (at) => {
+for (const [what, trouble, fail] of [
+  ['the company cannot confirm the sign-in', 'sign_in_unconfirmed', (server) => { server.isIdpDown = true; }],
+  ['renewals are refused in words it does not know', 'service',
+    (server) => { server.answer = refuse(404, 'something_new'); }],
+]) {
+  test(`says nothing while ${what}, until access runs out, and goes on by itself`, () => withPhone(async (at) => {
     const { clock, server, phone } = at;
     await phone.signIn();
     const from = phone.states.length;
-    server.isIdpDown = true;
+    fail(server);
     await clock.pass(15 * MINUTE - SECOND);
     assert.ok(server.renewals().length > 1);
     phone.assertQuiet(phone.states.slice(from));
 
     await clock.pass(SECOND);
-    assert.deepEqual([phone.state.status, phone.state.accessTrouble], ['signedIn', 'sign_in_unconfirmed']);
+    assert.deepEqual([phone.state.status, phone.state.accessTrouble], ['signedIn', trouble]);
     await clock.pass(30 * MINUTE);
     const times = server.renewals().map((request) => request.at);
     const pauses = times.slice(1).map((time, i) => time - times[i]);
     assert.deepEqual(pauses.slice(0, 5).map((pause) => Math.round(pause / SECOND)), [33, 66, 132, 330, 330]);
 
     server.isIdpDown = false;
+    server.answer = null;
     await clock.pass(6 * MINUTE);
     phone.assertQuiet();
     assert.equal(server.sessions.length, 1);
   }));
+}
 
 for (const [status, error, reason, shown] of [
   [400, 'invalid_grant', 'expired', 'expired'],
@@ -220,7 +226,6 @@ for (const [status, error, reason, shown] of [
   [403, 'group_not_allowed', undefined, 'no_access'],
   [403, 'account_disabled', 'account_disabled', 'account_disabled'],
   [400, 'invalid_session_proof', 'signature', 'expired'],
-  [404, 'something_new', undefined, 'expired'],
 ]) {
   test(`is over, with nothing left of it, on ${status} ${error} ${reason ?? ''}`, () => withPhone(async (at) => {
     const { clock, server, phone } = at;
@@ -250,6 +255,9 @@ for (const [what, trouble, fail] of [
   ['500 server_error', 'service', ({ server }) => { server.answer = refuse(500, 'server_error'); }],
   ['503 server_error', 'service', ({ server }) => { server.answer = refuse(503, 'server_error'); }],
   ['403 forbidden', 'service', ({ server }) => { server.answer = () => reply(403, { error: 'forbidden' }); }],
+  ['401 invalid_token', 'service', ({ server }) => { server.answer = () => reply(401, { error: 'invalid_token' }); }],
+  ['401 unauthorized', 'service', ({ server }) => { server.answer = () => reply(401, { error: 'unauthorized' }); }],
+  ['404 something_new', 'service', ({ server }) => { server.answer = () => reply(404, { error: 'something_new' }); }],
   ['the page of a gateway', 'service', ({ server }) => { server.answer = () => reply(502, '<h1>Bad gateway</h1>'); }],
   ['no network', 'network', ({ phone }) => { phone.isOffline = true; }],
 ]) {
@@ -310,6 +318,17 @@ for (const [status, error, seconds] of [[409, 'refresh_in_progress', 2], [429, '
     phone.assertQuiet(phone.states.slice(from));
   }));
 }
+
+test('waits longer when whatever refuses a renewal asks for it', () => withPhone(async (at) => {
+  const { clock, server, phone } = at;
+  await phone.signIn();
+  server.answer = refuse(404, 'something_new', undefined, { 'retry-after': '100' });
+  await nextRenewal(at);
+  await clock.pass(110 * SECOND - SECOND);
+  assert.equal(server.renewals().length, 1);
+  await clock.pass(SECOND);
+  assert.equal(server.renewals().length, 2);
+}));
 
 for (const [reason, details] of SKEW_AND_REPLAY) {
   test(`signs again once, with a new number, when refused as ${reason}`, () => withPhone(async (at) => {
@@ -389,12 +408,19 @@ test('does not take a server that gives no answer for one that renews nothing', 
     const gateway = ({ path }) => (path === '/api/v1/instance' ? reply(502, '<h1>Bad gateway</h1>') : null);
     server.answer = gateway;
     await refused('signedOut', 'service');
+    // As from a page that wants the user to agree to something first, and from a server of the future.
+    for (const unreadable of ['<h1>Welcome</h1>', '', { schemaVersion: 2, instanceId: server.instanceId }]) {
+      server.answer = ({ path }) => (path === '/api/v1/instance' ? reply(200, unreadable) : null);
+      await refused('signedOut', 'service');
+    }
     server.answer = null;
     await phone.signIn();
     phone.isOffline = true;
     await refused('signedIn', 'network');
     phone.isOffline = false;
     server.answer = gateway;
+    await refused('signedIn', 'service');
+    server.answer = () => reply(200, '<h1>Welcome</h1>');
     await refused('signedIn', 'service');
     server.answer = null;
     phone.start();

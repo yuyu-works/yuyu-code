@@ -45,8 +45,8 @@ const PAGES = {
     ['Can’t confirm your sign-in right now', 'Try again', 'Sign in again', 'Can’t confirm sign-in'],
   ],
   serverError: [
-    ['Shanque 出了点问题', '再试一次', '', '连不上'],
-    ['Something went wrong on Shanque', 'Try again', '', 'Can’t connect'],
+    ['Shanque 出了点问题', '再试一次', '重新登录', '连不上'],
+    ['Something went wrong on Shanque', 'Try again', 'Sign in again', 'Can’t connect'],
   ],
   offline: [
     ['连不上 Shanque', '再试一次', '', '连不上'],
@@ -109,7 +109,16 @@ for (const [what, fail, whileAccessLasts, afterwards] of [
   ['500 server_error', refuse(99, 500, 'server_error'), 'signedIn', 'serverError'],
   ['503 server_error', refuse(99, 503, 'server_error'), 'signedIn', 'serverError'],
   ['no network', ({ phone }) => { phone.isOffline = true; }, 'signedIn', 'offline'],
-  ['404 something_new', refuse(99, 404, 'something_new'), 'expired', 'expired'],
+  // Nothing below says that the sign-in is over: not in words the app knows, or not the way the server does.
+  ['403 forbidden', refuse(99, 403, 'forbidden'), 'signedIn', 'serverError'],
+  ['400 invalid_request', refuse(99, 400, 'invalid_request'), 'signedIn', 'serverError'],
+  ['400 invalid_session_proof something_new', refuse(99, 400, 'invalid_session_proof', 'something_new'),
+    'signedIn', 'serverError'],
+  ['400 account_disabled', refuse(99, 400, 'account_disabled'), 'signedIn', 'serverError'],
+  ['401 invalid_token', refuse(99, 401, 'invalid_token'), 'signedIn', 'serverError'],
+  ['401 unauthorized', refuse(99, 401, 'unauthorized'), 'signedIn', 'serverError'],
+  ['403 invalid_grant', refuse(99, 403, 'invalid_grant', 'expired'), 'signedIn', 'serverError'],
+  ['404 something_new', refuse(99, 404, 'something_new'), 'signedIn', 'serverError'],
 ]) {
   test(`${what} shows ${whileAccessLasts} while access lasts and ${afterwards} afterwards`, () =>
     withPhone(async (at) => {
