@@ -55,6 +55,11 @@ struct PathTimes: Sendable {
   /// Two pings in a row on the current path over this many times its median make the device compare
   /// again.
   static let slowRatio = 2.0
+  /// So does a median over this many times what it was when the session settled on the path. No single
+  /// ping shows a path that slows bit by bit, or to less than twice as long.
+  static let riseRatio = 1.5
+  /// How much more than it was that median has to be as well, or the jitter of a near path would do.
+  static let riseMs: Double = 40
 
   /// Compresses latency differences inside the 150 ms sweet spot, leaving higher RTT linear.
   static func effectiveRtt(_ ms: Double) -> Double {
@@ -86,6 +91,8 @@ struct PathTimes: Sendable {
   private var times: [String: [Double]] = [:]
   /// Samples set aside until the path's next one, as they may have been held up.
   private var doubted: [String: Double] = [:]
+  /// What each path's median was when the session settled on it, from which it may rise.
+  private var levels: [String: Double] = [:]
   private var failures: [String: [ContinuousClock.Instant]] = [:]
   private var repeatedCooldownUntil: [String: ContinuousClock.Instant] = [:]
 
@@ -108,6 +115,32 @@ struct PathTimes: Sendable {
   /// Whether a round trip of `rtt` is far slower than the path has been.
   func isSlow(_ key: String, _ rtt: Duration) -> Bool {
     self.rtt(key).map { Self.milliseconds(rtt) > $0 * Self.slowRatio } ?? false
+  }
+
+  /// A session begins on the path, whose median may rise from what it is now.
+  mutating func began(_ key: String) {
+    levels[key] = nil
+    settled(key)
+  }
+
+  /// A comparison left the session on the path, whose median may rise from what it is now. A lower
+  /// one replaces what it could rise from only once every sample is far below that: where round trips
+  /// jitter, the median dips by chance now and then, and would soon seem to have risen again.
+  mutating func settled(_ key: String) {
+    guard let kept = times[key], let slowest = kept.max(), let rtt = rtt(key) else { return }
+    if let level = levels[key], rtt < level, !Self.isRise(from: slowest, to: level) { return }
+    levels[key] = rtt
+  }
+
+  /// Whether the path has become far slower than when the session settled on it.
+  func hasRisen(_ key: String) -> Bool {
+    guard let level = levels[key], let rtt = rtt(key) else { return false }
+    return Self.isRise(from: level, to: rtt)
+  }
+
+  /// Whether a round trip that went from `from` to `to` got far slower.
+  private static func isRise(from: Double, to: Double) -> Bool {
+    to > from * riseRatio && to - from > riseMs
   }
 
   /// After a comparison that did not move to `path`: true, setting its last sample aside, when that
@@ -240,6 +273,13 @@ struct PathTimes: Sendable {
     return Self.isClearlyBetter(to, than: from)
   }
 
+  /// Whether the session would leave a path that scores `current` for `path`, if that took `rttMs`.
+  func isWorthMoving(
+    to path: PathRef, rttMs: Double, from current: Double, at now: ContinuousClock.Instant = .now
+  ) -> Bool {
+    Self.isClearlyBetter(score(path, rtt: rttMs, at: now), than: current)
+  }
+
   /// Whether a path's score beats the current one's by enough to move there.
   private static func isClearlyBetter(_ score: Double, than current: Double) -> Bool {
     score <= current * moveRatio && current - score >= minMoveGain
@@ -258,12 +298,16 @@ struct PathTimes: Sendable {
 /// long. The handshake a session begins with is checked so as well, slow or not: of a new path there
 /// is nothing else to go by. The channel sends the pings and keeps the time.
 struct PathPings: Sendable {
+  /// How long after something long went over a path a ping may still wait behind more of it: longer
+  /// than a host that takes something long goes between the pings it sends meanwhile.
+  static let holdTime: Duration = .seconds(2)
+
   /// What the channel does next.
   enum Step: Equatable, Sendable {
     case nothing
     /// Send a ping now, and call `unanswered(_:_:)` with this check once `limit` has passed.
     case check(Check, limit: Duration)
-    /// Two in a row were slow, the first of which went at `since`.
+    /// Two in a row were slow, or the path has risen: the ping that showed it went at `since`.
     case slow(since: ContinuousClock.Instant)
   }
 
@@ -271,11 +315,15 @@ struct PathPings: Sendable {
   struct Check: Equatable, Sendable {
     let sentAt: ContinuousClock.Instant
     let rtt: Duration
+    var isHandshake = false
   }
 
   let key: String
   /// When the ping went whose answer is awaited.
   private var sentAt: ContinuousClock.Instant?
+  /// Whether that answer may have waited behind something long, and until when others may.
+  private var held = false
+  private var heldUntil: ContinuousClock.Instant?
   private(set) var checking: Check?
 
   init(key: String) { self.key = key }
@@ -283,12 +331,21 @@ struct PathPings: Sendable {
   /// The session begins, its handshake being the path's last sample.
   mutating func begin(_ times: inout PathTimes, at now: ContinuousClock.Instant = .now) -> Step {
     guard let rtt = times.takeLast(key) else { return .nothing }
-    return check(Check(sentAt: now, rtt: rtt), at: now)
+    return check(Check(sentAt: now, rtt: rtt, isHandshake: true), at: now)
   }
 
   /// A ping went, whose answer comes after that to any still awaited.
   mutating func pinged(at now: ContinuousClock.Instant = .now) {
-    if sentAt == nil { sentAt = now }
+    guard sentAt == nil else { return }
+    sentAt = now
+    held = heldUntil.map { now < $0 } ?? false
+  }
+
+  /// Something long goes over the path, either way: a part of it came, or the host pinged, as it does
+  /// while it takes one. Pings and their answers wait behind it, so a slow one tells nothing.
+  mutating func hold(at now: ContinuousClock.Instant = .now) {
+    held = true
+    heldUntil = now + Self.holdTime
   }
 
   /// An answer came.
@@ -297,9 +354,10 @@ struct PathPings: Sendable {
     let rtt = now - sentAt
     if let checking { return settle(checking, rtt, &times) }
     stop()
+    if held { return .nothing }
     if times.isSlow(key, rtt) { return check(Check(sentAt: sentAt, rtt: rtt), at: now) }
     times.sample(key, rtt)
-    return .nothing
+    return times.hasRisen(key) ? .slow(since: sentAt) : .nothing
   }
 
   /// The ping that makes `check` has gone without an answer for as long as the first took.
@@ -321,22 +379,49 @@ struct PathPings: Sendable {
   }
 
   private mutating func settle(_ first: Check, _ rtt: Duration, _ times: inout PathTimes) -> Step {
-    let slow = times.isSlow(key, rtt)
-    times.sample(key, min(rtt, first.rtt))
+    let faster = min(rtt, first.rtt)
+    let slow = times.isSlow(key, faster)
+    // Of two slow ones nothing is known when the second waited behind something long.
+    let known = !slow || !held
+    if known { times.sample(key, faster) }
+    if first.isHandshake { times.began(key) }
     stop()
-    return slow ? .slow(since: first.sentAt) : .nothing
+    return known && (slow || times.hasRisen(key)) ? .slow(since: first.sentAt) : .nothing
   }
+}
+
+/// When a ping goes whatever is heard, as the hosts' `Keepalive` sends its steady ones: a host that
+/// keeps sending would otherwise hide that the path got slow. They go as often as on an idle
+/// connection, counted from the first thing heard after the last ping, as its answer is there.
+struct SteadyPings: Sendable {
+  /// When something first came after the last ping, or nil until then.
+  private var answeredAt: ContinuousClock.Instant?
+
+  init(at now: ContinuousClock.Instant = .now) { answeredAt = now }
+
+  /// Something came from the host.
+  mutating func heard(at now: ContinuousClock.Instant = .now) {
+    if answeredAt == nil { answeredAt = now }
+  }
+
+  /// A ping went, this one or another.
+  mutating func pinged() { answeredAt = nil }
+
+  /// When the next one goes; nil while the last ping has no answer.
+  func due(after quiet: Duration) -> ContinuousClock.Instant? { answeredAt.map { $0 + quiet } }
 }
 
 /// When slow pings may have the paths compared, as the hosts' `CompareTimer`: each comparison opens a
 /// handshake on every other path, so where round trips jitter they wait until `slowGap` after the
-/// last one. Nothing else is held back.
+/// last one they asked for. Nothing else is held back, nor holds them back.
 struct CompareSchedule: Sendable {
   /// The least time from one comparison to the next that slow pings ask for.
   static let slowCompareGap: Duration = .seconds(120)
 
   let slowGap: Duration
+  /// When the last comparison began that slow pings asked for, and whether they ask for one now.
   private(set) var lastStartedAt: ContinuousClock.Instant?
+  private var wanted = false
 
   init(slowGap: Duration = Self.slowCompareGap) {
     self.slowGap = slowGap
@@ -344,12 +429,14 @@ struct CompareSchedule: Sendable {
 
   /// A comparison opens its handshakes now, whatever asked for it.
   mutating func started(at now: ContinuousClock.Instant = .now) {
-    lastStartedAt = now
+    if wanted { lastStartedAt = now }
+    wanted = false
   }
 
-  /// How long to wait after pings from `since` on were slow, which a comparison begun meanwhile may
-  /// not have known.
-  func slowPingDelay(since: ContinuousClock.Instant, at now: ContinuousClock.Instant = .now) -> Duration {
+  /// How long the comparison waits that pings from `since` on ask for, as they were slow, which one
+  /// begun meanwhile may not have known.
+  mutating func slowPingDelay(since: ContinuousClock.Instant, at now: ContinuousClock.Instant = .now) -> Duration {
+    wanted = true
     guard let lastStartedAt, lastStartedAt < since else { return .zero }
     return max(.zero, lastStartedAt + slowGap - now)
   }
