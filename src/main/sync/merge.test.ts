@@ -119,6 +119,51 @@ describe('sync merge engine & local backup rollback', () => {
     expect(mergeCollectionItem(local, record('dev_b', { name: 'Other' })).winner).toBe('conflict')
   })
 
+  it.each(['before the later fields', 'with the later fields'])(
+    'tells a change from fields that an update added, whatever the base was noted %s',
+    (noted) => {
+      const before = {
+        kind: 'model_provider',
+        id: 'openai',
+        name: 'OpenAI',
+        endpoints: { chat: 'https://api.example.com/v1' },
+      }
+      const here = { ...before, endpointsModified: false }
+      const baseChecksum = computeSyncChecksum(noted === 'with the later fields' ? here : before)
+      const at = { domain: 'optional', itemId: 'model-provider:openai', lamport: 2 } as const
+      const record = (deviceId: string, value: unknown) =>
+        createActiveRecord({ ...at, value, updatedAt: 2, deviceId, baseChecksum })
+      const removed = (deviceId: string) =>
+        createTombstoneRecord({ ...at, deletedAt: 2, deviceId, baseChecksum })
+      const renamed = { ...before, name: 'Renamed' }
+      const moved = {
+        ...here,
+        endpoints: { chat: 'https://other.example.com/v1' },
+        endpointsModified: true,
+      }
+
+      // Unchanged but for the fields added here, it gives way.
+      const local = record('dev_a', here)
+      const taken = { winner: 'remote', conflict: null }
+      expect(mergeCollectionItem(local, record('dev_b', renamed))).toMatchObject(taken)
+      expect(mergeCollectionItem(local, removed('dev_b'))).toMatchObject(taken)
+      // The other computer's copy does too.
+      const kept = { winner: 'local', conflict: null }
+      expect(mergeCollectionItem(record('dev_a', renamed), record('dev_b', here))).toMatchObject(
+        kept,
+      )
+      expect(mergeCollectionItem(removed('dev_a'), record('dev_b', here))).toMatchObject(kept)
+      // Fields added here still go out when the cloud's copy is as it was.
+      const added = { ...before, endpointsModified: false, routeId: 'cn' }
+      const asItWas = record('dev_b', noted === 'with the later fields' ? here : before)
+      expect(mergeCollectionItem(record('dev_a', added), asItWas)).toMatchObject(kept)
+      // An address changed since the update is a change like any other.
+      const changed = record('dev_a', moved)
+      expect(mergeCollectionItem(changed, record('dev_b', renamed)).winner).toBe('conflict')
+      expect(mergeCollectionItem(changed, removed('dev_b')).winner).toBe('conflict')
+    },
+  )
+
   it('preserves both local and remote copies on concurrent edits without silent data loss', () => {
     const base = { id: 'role-arch', kind: 'role', name: 'Architect', content: 'v1 prompt' }
     const baseChecksum = computeSyncChecksum(base)

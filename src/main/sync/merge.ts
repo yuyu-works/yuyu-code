@@ -218,6 +218,17 @@ export function createTombstoneRecord<T = unknown>(params: {
   }
 }
 
+/**
+ * Whether an item is as it was at `base`, a checksum both sides agreed on. An update may have added
+ * fields to it since, which are no change of the user's; a base noted with them has them too.
+ */
+function isUnchangedSince({ value, checksum }: CollectionItemRecord, base: string | null): boolean {
+  if (base === null) return false
+  if (checksum === base) return true
+  const before = withoutLaterFields(value)
+  return before !== value && computeSyncChecksum(before) === base
+}
+
 /** 判断墓碑在 `now` 时刻是否仍处于有效期内。 */
 export function isActiveTombstone(record: CollectionItemRecord, now: number): boolean {
   if (!record.deleted) return false
@@ -298,8 +309,7 @@ export function mergeCollectionItem<T = unknown>(
     // A deletion counts however old it is: only content changed since both sides agreed outlives
     // it, and then the user decides.
     const liveUnchangedSinceBase =
-      live.checksum !== null &&
-      (live.checksum === tomb.baseChecksum || live.checksum === live.baseChecksum)
+      isUnchangedSince(live, tomb.baseChecksum) || isUnchangedSince(live, live.baseChecksum)
 
     if (liveUnchangedSinceBase) {
       return {
@@ -352,8 +362,8 @@ export function mergeCollectionItem<T = unknown>(
   }
 
   // 三方基线快进：本地未修改，远端已修改 -> 采纳远端
-  const localModified = l.baseChecksum !== null ? l.checksum !== l.baseChecksum : true
-  const remoteModified = l.baseChecksum !== null ? r.checksum !== l.baseChecksum : true
+  const localModified = !isUnchangedSince(l, l.baseChecksum)
+  const remoteModified = !isUnchangedSince(r, l.baseChecksum)
 
   if (!localModified && remoteModified) {
     return {
@@ -367,7 +377,8 @@ export function mergeCollectionItem<T = unknown>(
   }
 
   // 远端未相对本地基线修改，本地已修改 -> 保留本地
-  if (localModified && !remoteModified) {
+  // Fields that an update added here go out as well, while the cloud's copy has none to compare.
+  if (!remoteModified && (localModified || r.checksum === l.baseChecksum)) {
     return {
       winner: 'local',
       record: structuredClone(l),

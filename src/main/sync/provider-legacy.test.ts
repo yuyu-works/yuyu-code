@@ -1,10 +1,10 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncDomain } from '@shared/config-sync'
 import * as probe from '../../agent-host/providers/probe'
 import { FakeSyncGateway } from './fake-gateway'
-import { computeSyncChecksum } from './merge'
+import { computeSyncChecksum, withoutLaterFields } from './merge'
 import { manager, removeDevices } from './test-devices'
 import { host, type TestHost } from './test-hosts'
 
@@ -564,4 +564,98 @@ it('keeps legacy headers added on a second computer to a provider created here',
   expect(a.providers().get(ID)?.name).toBe('From 0.2.1')
   expect(a.providers().getForHost(ID)?.headers).toEqual({ Accept: 'application/json' })
   expect((await a.sync.sync()).pushed).toBe(0)
+})
+
+describe('a provider of a preset that 0.2.6 synced, without the fields added since', () => {
+  const PROVIDER = `model-provider:${ID}`
+
+  /** Makes a computer export its providers as 0.2.6 does; `reopen` is its update. */
+  function exportAsBefore(of: TestHost) {
+    type Local = { exported: { optional: Record<string, unknown> } }
+    const reader = of.sync as unknown as { readLocal: (...args: unknown[]) => Promise<Local> }
+    const read = reader.readLocal.bind(reader)
+    reader.readLocal = async (...args) => {
+      const local = await read(...args)
+      const { optional } = local.exported
+      for (const [id, item] of Object.entries(optional)) optional[id] = withoutLaterFields(item)
+      return local
+    }
+  }
+
+  /** Both have the provider the first one added, and neither is updated yet. */
+  async function synced(apiKey?: string) {
+    const gateway = new FakeSyncGateway()
+    const a = await host(gateway, 'dev-a', undefined, DOMAINS)
+    const b = await host(gateway, 'dev-b', a, DOMAINS)
+    for (const each of [a, b]) exportAsBefore(each)
+    await a.providers().create({
+      id: ID,
+      name: 'DeepSeek',
+      presetId: 'deepseek',
+      endpoints: { chat: 'https://api.deepseek.com/v1' },
+      apiKey,
+    })
+    for (const each of [a, b, a]) {
+      expect(await each.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+    }
+    expect(b.providers().getSecretKey(ID)).toBe(apiKey ?? null)
+    const path = join(a.device.dir, 'sync', 'acc', 'state.json')
+    const { items } = JSON.parse(await readFile(path, 'utf8'))
+    expect(items[`optional\0${PROVIDER}`].record.value).not.toHaveProperty('endpointsModified')
+    return { gateway, a, b }
+  }
+
+  it.each([
+    { change: 'renamed', apiKey: undefined },
+    { change: 'renamed', apiKey: KEY },
+    { change: 'removed', apiKey: undefined },
+    { change: 'removed', apiKey: KEY },
+  ])(
+    'asks nothing after the update when it was $change elsewhere just before (key: $apiKey)',
+    async ({ change, apiKey }) => {
+      const { gateway, a, b } = await synced(apiKey)
+      if (change === 'renamed') await b.providers().update(ID, { name: 'Renamed' })
+      else await b.providers().remove(ID)
+      await b.sync.sync()
+
+      const sync = reopen(a, gateway, 'dev-a')
+      expect(await sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+      expect(await sync.listConflicts()).toEqual([])
+      const isKept = change === 'renamed'
+      expect(a.providers().get(ID)?.name).toBe(isKept ? 'Renamed' : undefined)
+      expect(a.providers().getSecretKey(ID)).toBe(isKept && apiKey ? apiKey : null)
+      expect(gateway.live('acc', 'optional')).toHaveLength(isKept ? 1 : 0)
+      expect(gateway.live('acc', 'secrets')).toHaveLength(isKept && apiKey ? 1 : 0)
+      for (const each of [b.sync, sync, b.sync, sync]) {
+        expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0, deleted: 0 })
+      }
+    },
+  )
+
+  it.each(['renamed', 'removed'])(
+    'asks when its address was changed here after the update and it was %s elsewhere',
+    async (change) => {
+      const { gateway, a, b } = await synced()
+      if (change === 'renamed') await b.providers().update(ID, { name: 'Renamed' })
+      else await b.providers().remove(ID)
+      await b.sync.sync()
+
+      await a.providers().update(ID, { endpoints: { chat: OTHER } })
+      const { conflicts } = await reopen(a, gateway, 'dev-a').sync()
+      expect(conflicts.map(({ itemId }) => itemId)).toEqual([PROVIDER])
+      expect(a.providers().get(ID)).toMatchObject({ name: 'DeepSeek', endpoints: { chat: OTHER } })
+    },
+  )
+
+  it('keeps a change made here after the update when the other computer only updated', async () => {
+    const { gateway, a, b } = await synced()
+    // The one that added it sends it once more with what it did not know before.
+    const syncA = reopen(a, gateway, 'dev-a')
+    expect(await syncA.sync()).toMatchObject({ conflicts: [], pushed: 1 })
+    await b.providers().update(ID, { name: 'Renamed' })
+    const syncB = reopen(b, gateway, 'dev-b')
+    expect(await syncB.sync()).toMatchObject({ conflicts: [], pushed: 1 })
+    await syncA.sync()
+    expect(a.providers().get(ID)?.name).toBe('Renamed')
+  })
 })
