@@ -437,6 +437,7 @@ extension TeamSync {
     let look = await visit(team, api, try await list(api), isBrief: true)
     guard !isOver, let held = teams[team], held.saved.detail.ending == nil else { throw .gone }
     guard !held.isPaused() else { throw .paused }
+    guard look.listed != nil || !held.saved.detail.isRestoring else { throw .restoring }
     guard look.gaps.isEmpty, let record = held.record else { throw look.isSignedOut ? .signInNeeded : .unreached }
     return (held, record)
   }

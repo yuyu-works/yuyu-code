@@ -499,7 +499,7 @@ struct TeamApprovingTests {
 
   @Test func theServerSaysWhyItLetsNobodyIn() async throws {
     let setting = try Setting()
-    let world = setting.world
+    let (world, lin) = (setting.world, setting.lin)
     let sync = await setting.opened()
     let newcomer = try await setting.newcomer()
     let (device, code) = try await read(newcomer, sync)
@@ -509,6 +509,12 @@ struct TeamApprovingTests {
     let length = setting.length
     world.change { $0.isRestoring = true }
     await approve(.restoring)
+    // A server that went back to a time before the team says the same, and is told of nothing that is signed.
+    let asked = setting.asked("/sas") + setting.asked("/approve")
+    world.change { $0.standing[lin.id] = nil }
+    await approve(.restoring)
+    #expect(setting.asked("/sas") + setting.asked("/approve") == asked)
+    world.change { $0.standing[lin.id] = "active" }
     world.change { ($0.isRestoring, $0.once["/approve"]) = (false, .refusal(403, "commit_forbidden")) }
     await approve(.notAllowed)
     world.change { $0.once["/approve"] = .refusal(429, "quota_exceeded") }
