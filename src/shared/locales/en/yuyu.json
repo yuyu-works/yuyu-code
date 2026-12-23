@@ -1945,5 +1945,14 @@
       "openedBare": "Thank you for this year.",
       "taken": "Accepted {{amount}} of credit, good until {{time}}"
     }
+  },
+  "contextTools": {
+    "onDemand": "On demand",
+    "onDemandNote": "MCP tools load only when the model needs them, and take no context until then.",
+    "everyRequest": "Always sent",
+    "everyRequestNote": "{{agent}} does not know this model, so it sends these MCP tools with every request. They are part of the context above.",
+    "unsureNote": "This is how much {{agent}} can load. With some models it sends these MCP tools with every request.",
+    "turnOff": "Turn off tools you don’t use",
+    "pageNote": "With a model Codex does not know, each request carries more. The session’s context usage shows how much."
   }
 }
