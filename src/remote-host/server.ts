@@ -3556,6 +3556,7 @@ class DeviceSession {
           ? ids.filter((id) => opened.includes(id) || this.openedAway.includes(id))
           : []
         this.shown = new Set(ids)
+        this.outbox.setFront(this.shown)
         this.shownFocused = show.focused
         if (show.order > this.showBeforeResume && isMobileApprovalDevice(this.device)) {
           this.outbox.showSessions(show.patchResync ? this.shown : null)

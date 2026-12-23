@@ -59,13 +59,16 @@ interface Client {
 }
 
 interface ClientOptions {
+  /** The test's own, as others run beside it. */
+  expect: TestContext['expect']
   dir: string
   key: KeyPair
   hostKey: Uint8Array
   connect: () => Promise<Transport>
 }
 
-async function desktop({ dir, key, hostKey, connect }: ClientOptions): Promise<Client> {
+async function desktop(options: ClientOptions): Promise<Client> {
+  const { expect, dir, key, hostKey, connect } = options
   const hosts = await HostStore.load(path.join(dir, 'client'), log)
   const address = { host: '192.168.1.8', port: 47821 }
   const { id: hostId } = (await hosts.add({
@@ -119,7 +122,7 @@ async function desktop({ dir, key, hostKey, connect }: ClientOptions): Promise<C
   }
 }
 
-async function browser({ key, hostKey, connect }: ClientOptions): Promise<Client> {
+async function browser({ expect, key, hostKey, connect }: ClientOptions): Promise<Client> {
   const routes = ['relay here', 'relay there'].map((key): LinkRoute => ({
     key,
     relay: true,
@@ -148,7 +151,7 @@ async function browser({ key, hostKey, connect }: ClientOptions): Promise<Client
 
 /** A client on a slow line to a host whose agent host answers as `answer` does. */
 async function connect(
-  { onTestFinished }: TestContext,
+  { expect, onTestFinished }: TestContext,
   make: (options: ClientOptions) => Promise<Client>,
   answer: (agent: PortChannel, request: { id: number; params: unknown }) => void = () => {},
   line = SLOW,
@@ -190,6 +193,7 @@ async function connect(
   onTestFinished(() => server.stop('stopping'))
   let connections = 0
   const client = await make({
+    expect,
     dir,
     key,
     hostKey: hostKey.publicKey,
@@ -213,7 +217,7 @@ describe.each([
     const { client, agent, connections } = await connect(context, make)
     const event = { type: 'test.long', text: longText() }
     agent.send({ type: 'event', event })
-    await expect.poll(() => client.events, { timeout: 10_000 }).toEqual([event])
+    await context.expect.poll(() => client.events, { timeout: 10_000 }).toEqual([event])
     expect(connections()).toBe(1)
   })
 
@@ -228,6 +232,57 @@ describe.each([
     expect(client.events).toEqual([short])
     expect(result).toEqual({ text })
     expect(connections()).toBe(1)
+  })
+
+  it.concurrent('brings the session on screen first', { timeout: 20_000 }, async (context) => {
+    const patches = (sessionId: string) => ({
+      type: 'session.patches',
+      batch: { sessionId, seq: 1, patches: [{ op: 'test', text: base64(randomBytes(3072)) }] },
+    })
+    const { client, agent } = await connect(context, make, (agent, { id }) => {
+      agent.send({ type: 'response', id, result: null })
+    })
+    await client.request('sessions.show', { sessionIds: ['shown'] })
+    // 1 MB of the others, of which the line takes 128 KB at once.
+    for (let i = 0; i < 256; i++) agent.send({ type: 'event', event: patches(`hidden-${i}`) })
+    const shown = patches('shown')
+    agent.send({ type: 'event', event: shown })
+    await context.expect.poll(() => client.events, { timeout: 10_000 }).toContainEqual(shown)
+    expect(client.events.length).toBeLessThan(128)
+  })
+
+  it.concurrent('opens a session before states kept back', { timeout: 20_000 }, async (context) => {
+    const snapshot = base64(randomBytes(30 * 1024))
+    const { client, agent } = await connect(context, make, (agent, { id }) => {
+      agent.send({ type: 'response', id, result: { snapshot } })
+    })
+    const names = Array.from({ length: 128 }, () => base64(randomBytes(1536)))
+    /** The sessions and Bots at work: from one time to the next only how far they are changes. */
+    const send = (updatedAt: number) => {
+      const events = names.map((title, i) =>
+        i % 4 === 0
+          ? { type: 'bot.changed', bot: { id: `bot-${i}`, name: title, updatedAt } }
+          : {
+              type: 'session.summary',
+              rev: updatedAt * names.length + i,
+              summary: { id: `session-${i}`, title, updatedAt },
+            },
+      )
+      for (const event of events) agent.send({ type: 'event', event })
+      return events
+    }
+    const first = send(1)
+    const came = (count: number) =>
+      context.expect.poll(() => client.events, { timeout: 10_000 }).toHaveLength(count)
+    await came(first.length)
+    const later = send(2)
+    await expect(client.request('sessions.open', { sessionId: 'session-1' })).resolves.toEqual({
+      snapshot,
+    })
+    // The states go out before the answer, 256 KB of which the line takes 128 KB at once.
+    expect(client.events.length - first.length).toBeLessThan(later.length * 0.75)
+    await came(first.length + later.length)
+    expect(client.events.slice(first.length)).toEqual(expect.arrayContaining(later))
   })
 
   it.concurrent('carries a picture once', { timeout: 20_000 }, async (context) => {
