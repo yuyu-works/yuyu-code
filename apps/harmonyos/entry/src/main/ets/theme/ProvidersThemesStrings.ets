@@ -645,15 +645,15 @@ const ZH: ProvidersThemesCopy = {
   optional: '可选',
   defaultLabel: '默认',
 
-  providersTitle: '模型供应商',
-  providersEmptyTitle: '尚未添加模型供应商',
-  providersEmptyBody: '先在这台电脑上添加模型供应商，再前往各智能体设置中选择要使用的供应商。',
+  providersTitle: '模型服务商',
+  providersEmptyTitle: '尚未添加模型服务商',
+  providersEmptyBody: '先在这台电脑上添加模型服务商，再前往各智能体设置中选择要使用的服务商。',
   providersAdd: '添加供应商',
   providersDiscoveredTitle: '在本地配置文件中发现',
   providersDiscoveredFooter: '已在这台电脑的本地配置中检测到，可一键导入统一管理密钥与模型。',
   providersImport: '导入',
   providersImporting: '导入中…',
-  providersImported: '已导入模型供应商',
+  providersImported: '已导入模型服务商',
   providersEnabledModels: '已启用 {n} 个模型',
   providersKeySet: '已保存 API 密钥',
   providersKeyMissing: '未配置密钥',
@@ -670,7 +670,7 @@ const ZH: ProvidersThemesCopy = {
   providersAnthropicEndpoint: 'Anthropic Messages 地址',
   providersChatEndpoint: 'OpenAI Chat Completions 地址',
   providersResponsesEndpoint: 'OpenAI Responses 地址',
-  providersCodexResponsesHint: 'Codex 使用自定义模型供应商时需要配置 OpenAI Responses 接口地址。',
+  providersCodexResponsesHint: 'Codex 使用自定义模型服务商时需要配置 OpenAI Responses 接口地址。',
   providersFollowPreset: '跟随预设更新',
   providersFollowPresetSub: '自动同步鱼鱼 Code 官方预设中的默认模型列表与端点更新。',
   providersBalanceSection: '账户余额',
@@ -685,11 +685,11 @@ const ZH: ProvidersThemesCopy = {
   providersModelNamePlaceholder: '显示名称（可选）',
   providersContextTitle: '上下文窗口',
   providersUsedInSection: '正在使用此供应商的智能体',
-  providersUsedInFooter: '模型供应商只负责提供端点、密钥与模型目录；请在各智能体详情页选择要使用的供应商。',
+  providersUsedInFooter: '模型服务商只负责提供端点、密钥与模型目录；请在各智能体详情页选择要使用的服务商。',
   providersUsedInNone: '当前没有智能体选择此供应商。',
-  providersRemoveConfirmTitle: '移除模型供应商？',
+  providersRemoveConfirmTitle: '移除模型服务商？',
   providersRemoveConfirmBody: '将从此电脑移除「{name}」及其保存的 API 密钥。',
-  providersWizardTitle: '添加模型供应商',
+  providersWizardTitle: '添加模型服务商',
   providersWizardStep1: '选择预设',
   providersWizardStep2: '端点与密钥',
   providersWizardStep3: '选择模型',
@@ -936,7 +936,7 @@ export function syncDomainLabel(key: string, lang: AppLanguage): string {
   switch (key) {
     case 'settings': return zh ? '通用设置' : 'Settings';
     case 'agents': return zh ? '智能体配置' : 'Agents';
-    case 'providers': return zh ? '模型供应商' : 'Model Providers';
+    case 'providers': return zh ? '模型服务商' : 'Model Providers';
     case 'mcp': return zh ? 'MCP 服务器' : 'MCP Servers';
     case 'workflows': return zh ? '工作流' : 'Workflows';
     case 'skills': return zh ? '技能' : 'Skills';
@@ -978,8 +978,8 @@ export const HELP_FAQ_ITEMS: HelpFaqItem[] = [
     id: 'providers',
     questionEn: 'How do Model Providers work with agents?',
     answerEn: 'Model Providers store your API endpoints, keys, and model catalogs in one place. Each agent then selects one or more providers inside its own detail page.',
-    questionZh: '模型供应商与智能体之间是什么关系？',
-    answerZh: '模型供应商只统一管理端点、密钥与模型列表；每个智能体会在各自的详情设置中主动选择 1 个或多个模型供应商。',
+    questionZh: '模型服务商与智能体之间是什么关系？',
+    answerZh: '模型服务商只统一管理端点、密钥与模型列表；每个智能体会在各自的详情设置中主动选择 1 个或多个模型服务商。',
   },
   {
     id: 'ssh',

@@ -951,6 +951,22 @@ function brandTable(source) {
       'Official models are turned off and no model provider is enabled. Enable one in Agent Settings on your computer.',
       '官方模型已关闭，且未启用模型服务商。请在电脑端智能体设置中开启。',
     ],
+    // Model provider, worded as on the desktop.
+    ['Could not create provider', '无法创建模型服务商'],
+    ['Loading model providers…', '正在加载模型服务商…'],
+    ['Model providers are not supported by this computer.', '此电脑不支持模型服务商管理。'],
+    [
+      "Not selected by any agent yet. Choose model providers on each agent's page.",
+      '暂未被任何智能体选用。请在各智能体页面选择模型服务商。',
+    ],
+    ['Provider removed', '模型服务商已移除'],
+    [
+      "Providers supply endpoints, keys, and models. Choose which providers an agent uses on that agent's page.",
+      '模型服务商提供端点、密钥与模型。请在各智能体页面选择要使用的服务商。',
+    ],
+    ['Remove provider', '移除模型服务商'],
+    ['Rename provider', '重命名模型服务商'],
+    ['This model provider was removed.', '此模型服务商已被移除。'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

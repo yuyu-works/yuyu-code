@@ -1575,7 +1575,7 @@
       "reject": "Deny"
     },
     "provider": {
-      "noBuiltIn": "ZCode can run on a model API only with the built-in provider file of ZCode Desktop beside it. Install ZCode Desktop or choose its CLI in Settings › Harnesses.",
+      "noBuiltIn": "ZCode can use a model provider only with the built-in provider file of ZCode Desktop beside it. Install ZCode Desktop or choose its CLI in Settings › Harnesses.",
       "modelFixed": "ZCode keeps the model a conversation began on. Start a new session to use another model."
     },
     "loginFailed": "ZCode sign-in failed.",
@@ -1797,7 +1797,7 @@
     },
     "model": "Model",
     "provider": {
-      "needsSdk": "Cline can run on a model API only through its SDK, which did not start for this version. Update Cline in Settings › Harnesses, or use another model.",
+      "needsSdk": "Cline can use a model provider only through its SDK, which did not start for this version. Update Cline in Settings › Harnesses, or use another model.",
       "name": "Provider",
       "description": "The provider Cline reaches the model through"
     },
