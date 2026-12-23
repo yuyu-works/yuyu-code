@@ -68,7 +68,18 @@ export interface StoredPendingEnrollment {
   lockedApproverNonceB64?: string
   lockedApproverSignB64?: string
   lockedApproverKemB64?: string
+  /** The rest of that check, so that its code shows without the server too. */
+  lockedCheck?: {
+    instanceUuid: string
+    approverAccountId: string
+    approverName: string | null
+    expiresAt: string
+  }
   revealed: boolean
+  /** The user has said here that the approver has the same code. */
+  codeConfirmed?: boolean
+  /** The approval is on the chain, and only the user's word on the code is missing. */
+  approvalWaits?: boolean
   expiresAt: string
   /** Set for method-4 invites so post-approval chain verification can compare against preview. */
   method4Preview?: {
