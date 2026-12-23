@@ -889,7 +889,13 @@ class TeamDirectory internal constructor(
             if (!isCurrent) stuck(TeamTrouble.FAILED)
             return
         }
-        val row = api.teams().firstOrNull { it.id == session.id } ?: stuck(TeamTrouble.NOT_ALLOWED)
+        if (session.device == null) stuck(TeamTrouble.NOT_ALLOWED)
+        val rows = api.teams()
+        val row = rows.firstOrNull { it.id == session.id }
+        if (row == null) {
+            val isAwaited = leave(session, rows)
+            stuck(if (isAwaited) TeamTrouble.RESTORING else TeamTrouble.NOT_ALLOWED)
+        }
         if (row.isRestoring) stuck(TeamTrouble.RESTORING)
         readTeam(session, row.isRestoring, depth)
         when {

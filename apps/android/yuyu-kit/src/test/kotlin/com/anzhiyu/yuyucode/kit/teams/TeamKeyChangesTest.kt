@@ -529,8 +529,37 @@ class TeamKeyChangesTest {
         assertTrue(world.sent.isEmpty())
         team.isRestoring = false
         phone.app.refresh()
+
+        // It may not be on the list again yet.
+        team.people.remove(tang.account)
+        world.toNoName = TeamWorld.refusal(409, "restore_replay_mode")
+        phone.app.changeKeys()
+        assertTrue(view.isRestoring)
+        assertEquals(TeamTrouble.RESTORING, revoke(laptop))
+        world.toNoName = null
+        team.people[tang.account] = tang
+        // A server that is behind may lack the very thing that somebody else just did.
+        val bringBack = records.loseFrom(records.rows.size - 1)
+        phone.app.refresh()
+        assertTrue(view.isRekeying)
+        phone.app.changeKeys()
+        assertEquals(TeamTrouble.FAILED, revoke(laptop))
+        assertTrue(world.sent.all { it == "{}" })
+        bringBack()
+        phone.app.refresh()
         phone.app.changeKeys()
         assertDone()
+    }
+
+    @Test
+    fun `whoever the server's list does not have takes nothing out`() = runTest {
+        settle()
+        team.people.remove(tang.account)
+        val rows = records.rows.size
+        assertEquals(TeamTrouble.NOT_ALLOWED, revoke(laptop))
+        assertEquals(TeamEnding.REMOVED, view.ending)
+        assertNull(phone.keys(team))
+        assertEquals(rows, records.rows.size)
     }
 
     @Test

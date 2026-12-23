@@ -429,12 +429,14 @@ class TeamApprovingTest {
         val code = new.code
         val id = new.request.id
         phone.look()
+        // Without a name for a team this only asks whether a backup is being put back.
+        fun written() = world.sent.count { it != "{}" }
         suspend fun assertHeld(trouble: TeamTrouble) {
-            val (rows, sent) = records.rows.size to world.sent.size
+            val (rows, sent) = records.rows.size to written()
             assertEquals(trouble, phone.app.approve(code))
             assertEquals(ScanResult.Stuck(trouble), phone.app.recognise(code))
             assertEquals(trouble, start(id))
-            assertEquals(rows to sent, records.rows.size to world.sent.size)
+            assertEquals(rows to sent, records.rows.size to written())
             assertEquals(listOf(id), view.waiting.map { it.request })
             assertNull(waiting(id).check)
         }
@@ -448,6 +450,17 @@ class TeamApprovingTest {
         team.isRestoring = true
         assertHeld(TeamTrouble.RESTORING)
         team.isRestoring = false
+        // It may not be on the list again yet.
+        team.people.remove(lin.account)
+        world.toNoName = TeamWorld.refusal(409, "restore_replay_mode")
+        assertHeld(TeamTrouble.RESTORING)
+        assertTrue(view.isRestoring)
+        world.toNoName = null
+        team.people[lin.account] = lin
+        // A server that is behind may lack the very thing that somebody else just did.
+        val bringBack = records.loseFrom(records.rows.size - 1)
+        assertHeld(TeamTrouble.FAILED)
+        bringBack()
 
         // The keys have to change first, which others do.
         team.demand("restore")
@@ -516,6 +529,12 @@ class TeamApprovingTest {
         val new = asking()
         assertNull(phone.app.approve(new.code))
         val device = TeamSuite.hexEncode(new.store.request(lin.account, team.id)!!.deviceId)
+        // A server that is behind may not know the device.
+        val bringBack = records.loseFrom(records.rows.size - 1)
+        val before = world.asked.size
+        follow()
+        assertEquals(0, askedSince(before, "/envelopes"))
+        bringBack()
 
         // The keys of projects go after that, and wait while the service does not take them.
         team.demand("restore", project)
