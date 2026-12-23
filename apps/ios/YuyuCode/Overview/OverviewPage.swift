@@ -190,7 +190,7 @@ struct OverviewPage: View {
           selecting = true
           selectedIds.formUnion(safeWaitingIds)
         }
-        if HomeGallery.startInDone {
+        if HomeGallery.startInDone || YouGallery.startsInDone {
           tab = .done
         }
         if HomeGallery.startInRunningSheet {
