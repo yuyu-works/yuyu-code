@@ -114,6 +114,7 @@ import {
   type RankedHarness,
   type StartedScope,
 } from './started-mode'
+import { isOwnOrigin, type TurnOrigin } from './turn-origin'
 
 export const TITLE_CHARS = SESSION_TITLE_CHARS
 export const TEXT_CHARS = SESSION_TEXT_CHARS
@@ -423,8 +424,12 @@ export interface SessionToolsDeps {
     callerId: string,
     target: { hostId: string | null; sessionId: string },
   ): BotGrantLevel | null
-  /** Whether a session's turn came through a chat channel, a webhook or work either handed on. */
-  isChannelTurn?(sessionId: string): boolean
+  /**
+   * Who set off the turn a session is in, which the work it sends out keeps; undefined when
+   * unknown. Read it as the call comes in: the session may be in another turn by the time a card
+   * is answered or another computer has replied.
+   */
+  turnOrigin?(sessionId: string): TurnOrigin | undefined
   /**
    * Shows the missing-grant card for a project; null once the user granted it, otherwise what
    * to tell the agent (denied, still waiting, or no card could be shown).
@@ -456,21 +461,25 @@ export interface SessionToolsDeps {
   ): Promise<ToolDelivery>
   /**
    * Sends a follow-up to the session running a job the caller handed to a Bot while that job is
-   * open; null when the target runs no job the caller handed over.
+   * open; null when the target runs no job the caller handed over. `origin` is who set off the turn
+   * that writes, which counts for the job from then on.
    */
   handoffFollowUp?(
     callerSessionId: string,
     targetSessionId: string,
     text: string,
-    now?: boolean,
+    now: boolean,
+    origin: TurnOrigin | undefined,
   ): Promise<ToolDelivery | null>
   /**
    * 显式重新武装处于终态或已归档的 Bot 工作任务，供 `send_message` 返工使用；
    * 返回幂等回滚句柄，供后续消息投递失败时恢复任务原状态。
+   * `origin` is who set off the turn that writes to the work, which counts for the work from then on.
    */
   rearmBotWork?(
     targetHostId: string | null,
     sessionId: string,
+    origin: TurnOrigin | undefined,
   ): Promise<{ rollback(): Promise<void> } | null>
   /**
    * Whether BotManager already reports completion of `(targetHostId, sessionId)` back to
@@ -510,6 +519,8 @@ export interface SessionToolsDeps {
     /** Optional one-line routing reason shown on the Personal Agent receipt card. */
     routingReason?: string
     sourceSessionId: string
+    /** Who set off the turn that sends the work; absent when unknown. */
+    turnOrigin?: TurnOrigin
     /** The caller is a Bot work session in the Bot's own folder, not the main chat. */
     fromFolderWork?: true
     /** An earlier request this work redoes. */
@@ -5325,6 +5336,7 @@ export class SessionTools {
   }
 
   private async start(caller: Caller, o: Args): Promise<CallToolResult> {
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
     const ownerId = this.ownerId(caller)
     const external = caller.external !== undefined
     const prompt = text(o, 'prompt')
@@ -5434,6 +5446,7 @@ export class SessionTools {
     if (botDispatchId && this.deps.botDispatch) {
       return this.startForBotMain(caller, botDispatchId, {
         ...(botMainId === null ? { fromFolderWork: true as const } : {}),
+        turnOrigin,
         remoteHost,
         projectParam,
         prompt,
@@ -5834,6 +5847,7 @@ export class SessionTools {
       visibility?: BotWorkVisibility
       routingReason?: string
       fromFolderWork?: true
+      turnOrigin: TurnOrigin | undefined
       retryOf?: string
       after?: string
       replaces?: string[]
@@ -6063,6 +6077,7 @@ export class SessionTools {
       ...(params.visibility ? { visibility: params.visibility } : {}),
       ...(params.routingReason ? { routingReason: params.routingReason } : {}),
       sourceSessionId: caller.sessionId,
+      ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
       ...(params.retryOf ? { retryOf: params.retryOf } : {}),
       ...(params.after ? { after: params.after } : {}),
@@ -6577,6 +6592,7 @@ export class SessionTools {
   }
 
   private async send(caller: Caller, o: Args): Promise<CallToolResult> {
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
     const ownerId = this.ownerId(caller)
     const external = caller.external !== undefined
     const value = text(o, 'text')
@@ -6619,12 +6635,12 @@ export class SessionTools {
           remoteWantedLevel,
         )
         if (level !== null) {
-          bot = this.fromBot(caller, botId, level)
+          bot = this.fromBot(botId, level, turnOrigin)
         } else if (session.origin === 'bot_work' && session.botId === botId) {
           ownWorkBot = this.fromBot(
-            caller,
             botId,
             this.ownWorkLevel(caller, session, remoteHost) ?? 'commands',
+            turnOrigin,
           )
         }
       }
@@ -6633,7 +6649,9 @@ export class SessionTools {
       const shouldRearm =
         !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
       const sendTo = async (sid: string, activeBot?: FromBot): Promise<ToolDelivery> => {
-        const rearmed = shouldRearm ? await this.deps.rearmBotWork?.(remoteHost.hostId, sid) : null
+        const rearmed = shouldRearm
+          ? await this.deps.rearmBotWork?.(remoteHost.hostId, sid, turnOrigin)
+          : null
         const reportFlag =
           this.deps.botReportsWorkTo?.(remoteHost.hostId, sid, ownerId) === true ? false : reported
         const useNow = activeBot ? urgent && ownerDirect && activeBot.level !== 'read' : urgent
@@ -6676,7 +6694,7 @@ export class SessionTools {
             bot.level,
             remoteWantedLevel,
           )
-          bot = this.fromBot(caller, botId, upgraded)
+          bot = this.fromBot(botId, upgraded, turnOrigin)
           try {
             const res = await this.withRemoteNotFoundFallback(caller, remoteHost, targetId, (sid) =>
               sendTo(sid, bot),
@@ -6726,7 +6744,13 @@ export class SessionTools {
     if (session.origin === 'bot_work' && this.deps.handoffFollowUp) {
       let delivery: ToolDelivery | null
       try {
-        delivery = await this.deps.handoffFollowUp(caller.sessionId, session.id, value, urgent)
+        delivery = await this.deps.handoffFollowUp(
+          caller.sessionId,
+          session.id,
+          value,
+          urgent,
+          turnOrigin,
+        )
       } catch (error) {
         mapHostError(error)
       }
@@ -6769,7 +6793,7 @@ export class SessionTools {
         const ownerDirect = this.isOwnerDirectBot(caller)
         const allowNow = ownerDirect && level !== 'read'
         const rearmed = isCollaborativeOwnWork
-          ? await this.deps.rearmBotWork?.(null, session.id)
+          ? await this.deps.rearmBotWork?.(null, session.id, turnOrigin)
           : null
         const botReportFlag =
           isCollaborativeOwnWork &&
@@ -6777,7 +6801,7 @@ export class SessionTools {
             ? false
             : reported
         const sendBotMessage = async (activeLevel: BotGrantLevel) => {
-          const bot = this.fromBot(caller, botId, activeLevel)
+          const bot = this.fromBot(botId, activeLevel, turnOrigin)
           const from: FromSession = {
             sessionId: caller.sessionId,
             title: this.deps.name(caller.sessionId),
@@ -6832,7 +6856,9 @@ export class SessionTools {
     }
     // 鉴权通过且未走 handoffFollowUp / sendFromBot 时，向本地 bot_work 返工前显式重新武装任务状态。
     const rearmed =
-      session.origin === 'bot_work' ? await this.deps.rearmBotWork?.(null, session.id) : null
+      session.origin === 'bot_work'
+        ? await this.deps.rearmBotWork?.(null, session.id, turnOrigin)
+        : null
     const localReportFlag =
       session.origin === 'bot_work' &&
       this.deps.botReportsWorkTo?.(null, session.id, ownerId) === true
@@ -6840,7 +6866,7 @@ export class SessionTools {
         : reported
     const ownWorkBot =
       botId && session.origin === 'bot_work' && session.botId === botId
-        ? this.fromBot(caller, botId, this.ownWorkLevel(caller, session, null) ?? 'commands')
+        ? this.fromBot(botId, this.ownWorkLevel(caller, session, null) ?? 'commands', turnOrigin)
         : undefined
     let delivery: ToolDelivery
     try {
@@ -6880,6 +6906,7 @@ export class SessionTools {
 
   /** Switches an existing idle local or paired-host session's agent or options in place. */
   private async switchAgent(caller: Caller, o: Args): Promise<CallToolResult> {
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
     const ownerId = this.ownerId(caller)
     const external = caller.external !== undefined
     const rawTargetId = id(o, true)!
@@ -6942,6 +6969,7 @@ export class SessionTools {
         summarize,
         followUpText,
         reported,
+        turnOrigin,
       })
     }
 
@@ -7129,7 +7157,7 @@ export class SessionTools {
     let rearmed: { rollback(): Promise<void> } | null = null
 
     if (botId && botUserLevel !== null) {
-      bot = this.fromBot(caller, botId, botUserLevel)
+      bot = this.fromBot(botId, botUserLevel, turnOrigin)
       botUserSession = true
       from = {
         sessionId: caller.sessionId,
@@ -7139,7 +7167,7 @@ export class SessionTools {
       }
     } else if (followUpText !== undefined) {
       if (session.origin === 'bot_work') {
-        rearmed = (await this.deps.rearmBotWork?.(null, session.id)) ?? null
+        rearmed = (await this.deps.rearmBotWork?.(null, session.id, turnOrigin)) ?? null
       }
       const localReportFlag =
         session.origin === 'bot_work' &&
@@ -7148,7 +7176,7 @@ export class SessionTools {
           : reported
       ownWorkBot =
         botId && session.origin === 'bot_work' && session.botId === botId
-          ? this.fromBot(caller, botId, effectiveBotGrant ?? 'commands')
+          ? this.fromBot(botId, effectiveBotGrant ?? 'commands', turnOrigin)
           : undefined
       from = {
         sessionId: ownerId,
@@ -7205,6 +7233,7 @@ export class SessionTools {
       summarize: boolean
       followUpText?: string
       reported: boolean
+      turnOrigin: TurnOrigin | undefined
     },
   ): Promise<CallToolResult> {
     const external = caller.external !== undefined
@@ -7422,10 +7451,10 @@ export class SessionTools {
     let ownWorkBot: FromBot | undefined
     let botUserSession = false
     if (botId && botUserLevel !== null) {
-      bot = this.fromBot(caller, botId, botUserLevel)
+      bot = this.fromBot(botId, botUserLevel, params.turnOrigin)
       botUserSession = true
     } else if (botId && remoteSession.origin === 'bot_work' && remoteSession.botId === botId) {
-      ownWorkBot = this.fromBot(caller, botId, effectiveBotGrant ?? 'commands')
+      ownWorkBot = this.fromBot(botId, effectiveBotGrant ?? 'commands', params.turnOrigin)
     }
 
     const shouldRearm =
@@ -7433,7 +7462,7 @@ export class SessionTools {
       !bot &&
       (!botId || remoteSession.origin === 'bot_work' || remoteSession.origin === undefined)
     const rearmed = shouldRearm
-      ? ((await this.deps.rearmBotWork?.(remoteHost.hostId, targetId)) ?? null)
+      ? ((await this.deps.rearmBotWork?.(remoteHost.hostId, targetId, params.turnOrigin)) ?? null)
       : null
     const reportFlag =
       params.followUpText !== undefined
@@ -7549,15 +7578,22 @@ export class SessionTools {
     })
   }
 
-  /** Who the Bot is, for its message in the user's session, and the level it had. */
-  private fromBot(caller: Caller, botId: string, level: BotGrantLevel): FromBot {
+  /**
+   * Who the Bot is, for its message in the user's session, and the level it had. A turn of the
+   * Bot's that is not known to be the user's own marks it as from a channel.
+   */
+  private fromBot(
+    botId: string,
+    level: BotGrantLevel,
+    turnOrigin: TurnOrigin | undefined,
+  ): FromBot {
     const sender = this.deps.botSender?.(botId)
     return {
       id: botId,
       name: sender?.name ?? 'Bot',
       ...(sender?.avatar ? { avatar: sender.avatar } : {}),
       level,
-      ...(this.deps.isChannelTurn?.(caller.sessionId) ? { channel: true as const } : {}),
+      ...(isOwnOrigin(turnOrigin) ? {} : { channel: true as const }),
     }
   }
 

@@ -1,22 +1,10 @@
-// Who set off a session's turn, the one judgment Kettu's own confirmations follow. It belongs to
-// the turn, not to the session: the same session can answer its owner and then someone else.
+// How a session's turn gets its origin, and how the origins of several turns come together.
 
 import type { FromSession, QueuedPrompt } from '@shared/thread'
+import type { TurnOrigin } from '@shared/turn-origin'
 import type { SessionRecord } from './storage'
 
-/**
- * - `owner`: the user's own message in this session, from this computer or a paired device.
- * - `owner_channel`: the user's own message from their paired private chat.
- * - `outside`: someone else's text, from a group chat, a comment or a webhook, or work that a turn
- *   of that kind handed on.
- * - `unattended`: anything else, such as a Routine, a Bot's work or another session's message.
- */
-export const TURN_ORIGINS = ['owner', 'owner_channel', 'outside', 'unattended'] as const
-export type TurnOrigin = (typeof TURN_ORIGINS)[number]
-
-export function isTurnOrigin(value: unknown): value is TurnOrigin {
-  return TURN_ORIGINS.some((origin) => origin === value)
-}
+export { isTurnOrigin, type TurnOrigin } from '@shared/turn-origin'
 
 /** A prompt as its origin is read from it; `own` when the user wrote it in this session. */
 export interface TurnPrompt extends Pick<QueuedPrompt, 'from' | 'channel' | 'approval' | 'kettu'> {
@@ -78,7 +66,7 @@ export function originOfPrompt(
   if (carriesOn(prompt)) return turnOriginOf(record)
   if (prompt.from === undefined && prompt.own) return 'owner'
   if (holdsOutsideText(record) || (prompt.from && fromOutside(prompt.from))) return 'outside'
-  return 'unattended'
+  return prompt.from?.channel ? 'owner_channel' : 'unattended'
 }
 
 /**
@@ -101,4 +89,29 @@ export function promptHasBotFullAccess(
 export function joinedOrigin(running: TurnOrigin, added: TurnOrigin): TurnOrigin {
   if (running === 'outside' || added === 'outside') return 'outside'
   return added === 'owner_channel' ? added : running
+}
+
+const LEAST_TRUSTED_FIRST: readonly TurnOrigin[] = [
+  'outside',
+  'owner_channel',
+  'unattended',
+  'owner',
+]
+
+/**
+ * The least trusted of the origins that work goes back to. One that is not known leaves the whole
+ * unknown, unless another is `outside` already: nothing makes up for it.
+ */
+export function leastTrusted(...origins: (TurnOrigin | undefined)[]): TurnOrigin | undefined {
+  if (origins.includes('outside')) return 'outside'
+  if (origins.includes(undefined)) return undefined
+  return LEAST_TRUSTED_FIRST.find((origin) => origins.includes(origin))
+}
+
+/**
+ * Whether work of that origin is the user's own: what they asked for in the app, or what their
+ * Routines and Bots went on with by themselves. Work of an unknown origin is not.
+ */
+export function isOwnOrigin(origin: TurnOrigin | undefined): boolean {
+  return origin === 'owner' || origin === 'unattended'
 }

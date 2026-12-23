@@ -723,6 +723,11 @@ export interface FromSession {
   event?: FromYuyuEvent
   /** The sender's turn was set off by someone else's text, so the receiver's is too. */
   outside?: true
+  /**
+   * Set on what Kettu says of a Bot's work that a chat channel's message set off, or that nobody
+   * knows who did.
+   */
+  channel?: true
 }
 
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
@@ -1018,7 +1023,10 @@ export interface FromBot {
   name: string
   avatar?: BotAvatar
   level: BotGrantLevel
-  /** Set when a chat channel's message made the Bot write it, whoever sent that message. */
+  /**
+   * Set when a chat channel's message made the Bot write it, whoever sent that message, or when
+   * nobody knows what did.
+   */
   channel?: true
 }
 
@@ -1116,6 +1124,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(handoff ? { handoff } : {}),
     ...(event ? { event } : {}),
     ...(raw.outside === true ? { outside: true as const } : {}),
+    ...(raw.channel === true ? { channel: true as const } : {}),
   }
 }
 

@@ -75,6 +75,7 @@ import {
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, BotTargetAccessEntry, QuestionAnswer } from '@shared/thread'
+import type { TurnOrigin } from '@shared/turn-origin'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import monsterNames from '@shared/yuyu/monster-names.json'
 import type { Caller } from '../artifacts/tools'
@@ -1150,12 +1151,15 @@ export interface BotToolsDeps {
     title?: string
     mode?: string
     routingReason?: string
+    turnOrigin?: TurnOrigin
   }): Promise<{
     botSessionId: string | null
     entryId: string
     requestId?: string
     status?: BotRequestStatus
   }>
+  /** Who set off the turn a session is in, which a job it hands over keeps; undefined when unknown. */
+  turnOrigin?(sessionId: string): TurnOrigin | undefined
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
   countSessions(botId: string): number
@@ -2931,6 +2935,7 @@ export class BotTools {
     if (!this.deps.allowAgentHandoff()) {
       throw new Refusal('Agent handoff to Bots is turned off in Settings.')
     }
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
     const target = await this.resolveBot(o.bot, caller)
     const ownBotId = this.deps.botIdOfSession(caller.sessionId)
     if (ownBotId && ownBotId === target.id) {
@@ -2969,6 +2974,7 @@ export class BotTools {
       ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
       ...(mode ? { mode } : {}),
       ...(routingReason ? { routingReason } : {}),
+      ...(turnOrigin ? { turnOrigin } : {}),
     })
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`

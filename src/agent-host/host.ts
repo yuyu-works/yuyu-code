@@ -2354,6 +2354,7 @@ export class AgentHost {
           ? this.sessions.reportRemoteBotDelivery(sessionId, report)
           : this.bots.reportDelivery(sessionId, report),
       handoff: (params) => this.bots.handoff(params),
+      turnOrigin: (sessionId) => this.bots.originOf(sessionId),
       canSeeBot: (sessionId, botId) => this.bots.canSeeBot(sessionId, botId),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
@@ -3424,7 +3425,7 @@ export class AgentHost {
           const botId = this.sessions.botIdOfSession(callerId)
           return botId ? this.bots.routineWorkLevel(botId, callerId, target) : null
         },
-        isChannelTurn: (sessionId) => this.sessions.isChannelTurn(sessionId),
+        turnOrigin: (sessionId) => this.bots.originOf(sessionId),
         requestBotGrant: async (callerId, target, level, reason) => {
           const answer = await this.botTools.requestForDispatch(
             { sessionId: callerId, project: '' },
@@ -3438,10 +3439,10 @@ export class AgentHost {
         botSender: (botId) => this.bots.senderOf(botId),
         sendFromBot: (sessionId, text, from, options) =>
           this.sessions.sendFromBot(sessionId, text, from, options),
-        handoffFollowUp: (callerSessionId, targetSessionId, text, now) =>
-          this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now),
-        rearmBotWork: (targetHostId, sessionId) =>
-          this.bots.rearmForRework(targetHostId, sessionId),
+        handoffFollowUp: (callerSessionId, targetSessionId, text, now, origin) =>
+          this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now, origin),
+        rearmBotWork: (targetHostId, sessionId, origin) =>
+          this.bots.rearmForRework(targetHostId, sessionId, { sentBy: { origin } }),
         botReportsWorkTo: (targetHostId, sessionId, callerSessionId) =>
           this.bots.reportsWorkSessionTo(targetHostId, sessionId, callerSessionId),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
@@ -3468,6 +3469,7 @@ export class AgentHost {
               ...(params.routingReason ? { routingReason: params.routingReason } : {}),
               ...(params.retryOf ? { retryOf: params.retryOf } : {}),
               ...(params.after ? { after: params.after } : {}),
+              ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
               ...(params.fromFolderWork
                 ? { parentSessionId: params.sourceSessionId }
                 : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
@@ -4935,7 +4937,8 @@ export class AgentHost {
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
         botWorktreeOf: (botId, sessionId) => this.sessions.botWorktreeOf(botId, sessionId),
-        isChannelTurn: (sessionId) => this.sessions.isChannelTurn(sessionId),
+        turnOrigin: (sessionId) =>
+          this.sessions.has(sessionId) ? this.sessions.turnOrigin(sessionId) : undefined,
         isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
         removeBotWorktree: (sessionId, why, options) =>
           this.sessions.removeBotWorktree(sessionId, why, options),
@@ -12758,6 +12761,8 @@ export class AgentHost {
       'bots.dispatch': (params) =>
         this.bots.dispatch({
           ...params,
+          // A client's own request, whatever it says itself.
+          turnOrigin: 'owner',
           source: params.sourceSessionId
             ? {
                 kind: 'mention',

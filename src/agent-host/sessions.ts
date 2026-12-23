@@ -49147,7 +49147,7 @@ export class SessionManager {
   }
 
   /** Whether the session's turn came through a channel, a webhook or work either handed on. */
-  isChannelTurn(sessionId: string): boolean {
+  private isChannelTurn(sessionId: string): boolean {
     if (this.live.get(sessionId)?.channelTurn) return true
     const origin = this.turnOrigin(sessionId)
     return origin === 'owner_channel' || origin === 'outside'

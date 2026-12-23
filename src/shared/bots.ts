@@ -46,6 +46,7 @@ import type {
   SessionInterrupted,
   StopReason,
 } from './thread'
+import type { TurnOrigin } from './turn-origin'
 import { HOME_FOLDER } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
@@ -2671,6 +2672,13 @@ export interface BotRequest extends ErrorTemplate {
   workspace?: true
   /** The work in the Bot's own folder that started this work; its outcome goes back there. */
   parentRequestId?: string
+  /**
+   * Who set off the turn that sent this work, kept from that moment, since the chat may be in
+   * another turn, or gone, by the time the work starts. It only ever gets less trusted, as when
+   * another message reaches the work. Absent when unknown, which counts as not the user's own; only
+   * the host uses it.
+   */
+  turnOrigin?: TurnOrigin
   /** True when this work was dispatched to fulfill a handoff. */
   handedOff?: true
   /** The hand-off's chain when this work serves one: Bots already on it cannot be handed it. */

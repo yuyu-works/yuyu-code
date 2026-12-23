@@ -47,6 +47,7 @@ import {
   type ToolSwitchAgentResult,
 } from './session-tools'
 import type { ModeRank, StartedScope } from './started-mode'
+import type { TurnOrigin } from './turn-origin'
 
 const caller: Caller = { sessionId: 'starter', project: '/repo' }
 
@@ -153,11 +154,18 @@ describe("send_message to a Bot's job", () => {
       name: () => 'Starter',
       send,
       handoffFollowUp,
+      turnOrigin: () => 'outside',
     } as unknown as SessionToolsDeps)
 
     const followed = await t.call(caller, 'send_message', { id: 'job-1', text: 'Also check v2' })
     expect(followed.isError).toBeUndefined()
-    expect(handoffFollowUp).toHaveBeenCalledWith('starter', 'job-1', 'Also check v2', false)
+    expect(handoffFollowUp).toHaveBeenCalledWith(
+      'starter',
+      'job-1',
+      'Also check v2',
+      false,
+      'outside',
+    )
     expect(followed.structuredContent).toEqual({ id: 'job-1', delivered: 'sent' })
     expect(send).not.toHaveBeenCalled()
 
@@ -167,7 +175,13 @@ describe("send_message to a Bot's job", () => {
       now: true,
     })
     expect(urgentFollow.isError).toBeUndefined()
-    expect(handoffFollowUp).toHaveBeenLastCalledWith('starter', 'job-1', 'Stop and wrap up', true)
+    expect(handoffFollowUp).toHaveBeenLastCalledWith(
+      'starter',
+      'job-1',
+      'Stop and wrap up',
+      true,
+      'outside',
+    )
     expect(urgentFollow.structuredContent).toEqual({ id: 'job-1', delivered: 'interrupted' })
 
     handoffFollowUp.mockResolvedValueOnce({ delivered: 'queued', reason: 'its turn was ending' })
@@ -544,6 +558,7 @@ describe("send_message to a Bot's job", () => {
       starterRank: () => null,
       botIdOfSession: (sid: string) => sessions.find((item) => item.id === sid)?.botId ?? null,
       botUserSessionLevel: () => 'write',
+      turnOrigin: () => 'owner',
       botSender: () => ({ name: 'Github Issue', avatar }),
       dispatcher: {
         resolveHost: async (ref: string) => (ref === 'devbox' ? remoteHost : null),
@@ -4027,6 +4042,7 @@ describe("a Bot's reach into the user's sessions", () => {
       unarchive: async () => {},
       markRead: () => ({ cleared: true, attention: 'none', when: 'now' }),
       sendFromBot,
+      turnOrigin: () => 'owner',
       requestBotGrant,
       botIdOfSession: (id: string) => info(id)?.botId ?? null,
       botUserSessionLevel: (_caller: string, target: { projectPath: string }) =>
@@ -4111,6 +4127,159 @@ describe("a Bot's reach into the user's sessions", () => {
     const out = await t.call(botCaller, 'list_sessions', { project: '*' })
     const ids = (out.structuredContent as { sessions: { id: string }[] }).sessions.map((s) => s.id)
     expect(ids.sort()).toEqual(['bot-main', 'mine', 'sub', 'user-a'])
+  })
+})
+
+describe("who set off a Bot's turn, for the work it sends out and writes to", () => {
+  const devbox: HostBridgeTarget = {
+    hostId: 'devbox',
+    name: 'DevBox',
+    platform: 'linux',
+    online: true,
+    self: false,
+    projects: [{ path: '/granted', name: 'granted' }],
+    agents: [],
+    load: null,
+  }
+
+  /** A Bot whose chat is in the user's own turn by the time a computer it names has answered. */
+  function harness(atCall: TurnOrigin | undefined) {
+    let turn = atCall
+    const ownWork = { origin: 'bot_work' as const, botId: 'bot-a', projectPath: '/granted' }
+    const sessions: ToolSession[] = [
+      { ...session('bot-main', null), origin: 'bot_main', botId: 'bot-a' },
+      { ...session('own', null), ...ownWork },
+      { ...session('job', null), ...ownWork, botId: 'bot-b' },
+    ]
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
+      requestId: 'req-1',
+      sessionId: 'far-work',
+      status: 'running',
+      targetHostName: 'DevBox',
+      projectName: 'granted',
+      branch: null,
+      error: null,
+    }))
+    const rearmBotWork = vi.fn<NonNullable<SessionToolsDeps['rearmBotWork']>>(async () => null)
+    const handoffFollowUp = vi.fn<NonNullable<SessionToolsDeps['handoffFollowUp']>>(
+      async (_caller, target) => (target === 'job' ? { delivered: 'sent' } : null),
+    )
+    const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
+    const sendRemoteFromTool = vi.fn<SessionDispatcher['sendRemoteFromTool']>(async () => ({
+      delivered: 'sent',
+    }))
+    const summary = {
+      id: 'far-own',
+      title: 'Far work',
+      agentId: 'codex',
+      status: 'ready',
+      attention: 'none',
+      permissionCount: 0,
+      createdAt: 0,
+      updatedAt: 0,
+      parentId: null,
+      origin: 'bot_work',
+      bot: { botId: 'bot-a', role: 'work' },
+      projectPath: '/granted',
+      archivedAt: null,
+      worktree: null,
+    } as unknown as SessionSummary
+    const switchRemoteSessionAgentFromTool = vi.fn<
+      SessionDispatcher['switchRemoteSessionAgentFromTool']
+    >(async () => ({
+      summary,
+      previousAgentId: 'codex',
+      switched: false,
+      mode: null,
+      choices: { model: null, effort: null },
+    }))
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      name: (id: string) => id,
+      send,
+      botDispatch,
+      rearmBotWork,
+      handoffFollowUp,
+      turnOrigin: () => turn,
+      starterRank: () => null,
+      botIdOfSession: (id: string) => sessions.find((item) => item.id === id)?.botId ?? null,
+      botUserSessionLevel: () => null,
+      botSender: () => ({ name: 'Dev Bot' }),
+      dispatcher: {
+        resolveHost: async (ref: string) => {
+          turn = 'owner'
+          return ref === 'devbox' ? devbox : { ...devbox, hostId: null, self: true }
+        },
+        resolveProject: () => ({ path: '/granted', name: 'granted' }),
+        inspectRemoteSession: async () => ({
+          summary,
+          mode: null,
+          choices: { model: null, effort: null },
+        }),
+        listRemoteAgents: async () => ({
+          agents: [{ id: 'codex', name: 'Codex', status: 'ready', models: null, modes: null }],
+        }),
+        isRemoteStartedBy: () => false,
+        sendRemoteFromTool,
+        switchRemoteSessionAgentFromTool,
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+    const call = async (name: string, input: Record<string, unknown>) => {
+      turn = atCall
+      const out = await t.call({ sessionId: 'bot-main', project: '/bot' }, name, input)
+      expect(out.isError, text(out)).toBeUndefined()
+    }
+    return {
+      call,
+      botDispatch,
+      rearmBotWork,
+      handoffFollowUp,
+      send,
+      sendRemoteFromTool,
+      switchRemoteSessionAgentFromTool,
+    }
+  }
+
+  it.each([
+    ['outside', true],
+    ['owner_channel', true],
+    [undefined, true],
+    ['unattended', undefined],
+    ['owner', undefined],
+  ] as const)('is read as the call comes in: %s', async (origin, channel) => {
+    const h = harness(origin)
+
+    await h.call('start_session', { host: 'devbox', project: 'granted', prompt: 'Fix it' })
+    expect(h.botDispatch.mock.calls[0]![0].turnOrigin).toBe(origin)
+
+    await h.call('send_message', { host: 'here', id: 'job', text: 'And this' })
+    expect(h.handoffFollowUp.mock.lastCall).toEqual(['bot-main', 'job', 'And this', false, origin])
+
+    await h.call('send_message', { host: 'here', id: 'own', text: 'Go on' })
+    expect(h.rearmBotWork.mock.lastCall).toEqual([null, 'own', origin])
+
+    await h.call('send_message', { host: 'devbox', id: 'far-own', text: 'Go on' })
+    expect(h.rearmBotWork.mock.lastCall).toEqual(['devbox', 'far-own', origin])
+
+    h.rearmBotWork.mockClear()
+    await h.call('switch_session_agent', {
+      host: 'devbox',
+      id: 'far-own',
+      agent: 'codex',
+      text: 'Go on',
+    })
+    expect(h.rearmBotWork.mock.lastCall).toEqual(['devbox', 'far-own', origin])
+
+    const senders = [
+      h.send.mock.lastCall![2].bot,
+      h.sendRemoteFromTool.mock.lastCall![0].bot,
+      h.switchRemoteSessionAgentFromTool.mock.lastCall![0].bot,
+    ]
+    expect(senders.map((bot) => [bot?.id, bot?.channel])).toEqual([
+      ['bot-a', channel],
+      ['bot-a', channel],
+      ['bot-a', channel],
+    ])
   })
 })
 
@@ -11206,6 +11375,7 @@ describe('switch_session_agent (#7573)', () => {
     botFolderWorkLevel?: SessionToolsDeps['botFolderWorkLevel']
     botUserSessionLevel?: SessionToolsDeps['botUserSessionLevel']
     rearmBotWork?: SessionToolsDeps['rearmBotWork']
+    turnOrigin?: SessionToolsDeps['turnOrigin']
     botReportsWorkTo?: SessionToolsDeps['botReportsWorkTo']
     dispatcher?: SessionDispatcher
     switchAgentImpl?: SessionToolsDeps['switchAgent']
@@ -11495,6 +11665,7 @@ describe('switch_session_agent (#7573)', () => {
       botUserSessionLevel: overrides?.botUserSessionLevel,
       botSender: (botId) => ({ name: `Bot ${botId}` }),
       rearmBotWork: overrides?.rearmBotWork,
+      turnOrigin: overrides?.turnOrigin,
       botReportsWorkTo: overrides?.botReportsWorkTo,
     })
 
@@ -11897,6 +12068,7 @@ describe('switch_session_agent (#7573)', () => {
       isOwnerDirectBot: (id) => id === 'bot-main',
       botUserSessionLevel: (_callerId, target) => grants[target.projectPath] ?? null,
       rearmBotWork,
+      turnOrigin: () => 'outside',
       botReportsWorkTo,
     })
     const botCaller: Caller = { sessionId: 'bot-main', project: '/bot' }
@@ -11931,7 +12103,7 @@ describe('switch_session_agent (#7573)', () => {
       text: 'Resume task on Codex',
     })
     expect(okWork.isError).toBeUndefined()
-    expect(rearmBotWork).toHaveBeenCalledWith(null, 'own-work')
+    expect(rearmBotWork).toHaveBeenCalledWith(null, 'own-work', 'outside')
     expect(h.switchAgent).toHaveBeenCalledWith(
       'own-work',
       expect.objectContaining({
@@ -11942,7 +12114,7 @@ describe('switch_session_agent (#7573)', () => {
         from: expect.objectContaining({
           sessionId: 'bot-main',
           report: false,
-          bot: expect.objectContaining({ id: 'bot-1', level: 'write' }),
+          bot: expect.objectContaining({ id: 'bot-1', level: 'write', channel: true }),
         }),
       }),
     )

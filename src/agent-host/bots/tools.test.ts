@@ -15,6 +15,7 @@ import {
 } from '@shared/bots'
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { CONTROL_WAIT_MS } from '@shared/control'
+import type { TurnOrigin } from '@shared/turn-origin'
 import { REPORT_DELIVERY } from './delivery'
 import {
   BOT_AUTO_ALLOW_TOOLS,
@@ -923,6 +924,44 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
       expect(resultText(bad)).toContain('mode must be a non-empty string')
     }
     expect(handoffSpy).not.toHaveBeenCalled()
+  })
+
+  it('hands a job over with who set off the turn, read as the call comes in (#1087)', async () => {
+    const devBot = makeBotView({ id: 'bot-dev-1', handle: 'dev', name: 'Dev' })
+    let turn: TurnOrigin = 'outside'
+    const handoff = vi.fn(async () => ({ botSessionId: 'work-dev-1', entryId: 'entry-1' }))
+    const tools = new BotTools({
+      // The user writes in the chat while the Bot is looked up.
+      list: async () => {
+        turn = 'owner'
+        return { bots: [devBot], requests: [], channels: [] }
+      },
+      get: async () => devBot,
+      findByHandle: () => {
+        turn = 'owner'
+        return devBot
+      },
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff,
+      turnOrigin: () => turn,
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => 'bot-coord-1',
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+    })
+    const out = await tools.call({ sessionId: 'main-coord', project: '/tmp/ws' }, HANDOFF_TO_BOT, {
+      bot: '@dev',
+      text: 'Look into it',
+    })
+    expect(out.isError).toBeFalsy()
+    expect(turn).toBe('owner')
+    expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ turnOrigin: 'outside' }))
   })
 
   it('blocks create_bot when the turn was not started by the user', async () => {

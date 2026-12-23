@@ -9112,6 +9112,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
     // 1. Single local completed work session carries its sessionId, title, agent name, and completedAt.
     const localReq = await manager.dispatch({
       botId: bot.id,
+      turnOrigin: 'owner',
       targetHostId: null,
       projectPath: '/Users/dev/app',
       title: 'Audit auth flow',
@@ -9146,6 +9147,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
     // 2. Single remote failed work session includes host attribution and null stopReason.
     const remoteReq = await manager.dispatch({
       botId: bot.id,
+      turnOrigin: 'owner',
       targetHostId: 'devbox',
       projectPath: '/srv/app',
       title: 'Deploy staging',
@@ -9186,6 +9188,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
     // 3. Coalesced multi-item batch aggregates titles and falls back to the Bot name across agents.
     const batchA = await manager.dispatch({
       botId: bot.id,
+      turnOrigin: 'owner',
       targetHostId: null,
       projectPath: '/Users/dev/app',
       title: 'Lint API',
@@ -9194,6 +9197,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
     })
     const batchB = await manager.dispatch({
       botId: bot.id,
+      turnOrigin: 'owner',
       targetHostId: null,
       projectPath: '/Users/dev/app',
       title: 'Test web',

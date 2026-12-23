@@ -2077,6 +2077,16 @@ describe("a Bot's message origin", () => {
     ).toEqual({ sessionId: 'main', title: 'Dev', bot: { id: 'b1', name: 'Dev', level: 'write' } })
   })
 
+  it('keeps that a chat channel or someone outside set the message off (#1087)', () => {
+    const from = { sessionId: 'work', title: 'Fix it' }
+    expect(parseFromSession({ ...from, outside: true, channel: true })).toEqual({
+      ...from,
+      outside: true,
+      channel: true,
+    })
+    expect(parseFromSession({ ...from, outside: 'yes', channel: 1 })).toEqual(from)
+  })
+
   it('drops the whole origin when the Bot or its level is unreadable', () => {
     expect(
       parseFromSession({ sessionId: 'main', title: 'Dev', bot: { id: 'b1', name: 'Dev' } }),
