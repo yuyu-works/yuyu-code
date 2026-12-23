@@ -8,6 +8,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -6461,6 +6462,69 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       expect(sessions.deleted).toEqual([sessionId])
       expect(sessions.archived).toEqual([])
       expect(await readdir(path.join(tmpDir, 'bots'))).not.toContain(bot.id)
+    })
+
+    describe('when the user keeps its files in a folder elsewhere', () => {
+      let workspace: string
+      let outside: string
+
+      const held = async (dir: string) => (await readdir(dir, { recursive: true })).sort()
+      const botsAtNextStart = async () => {
+        return (await makeManager().list()).bots
+      }
+
+      /** Puts `dir` at `outside` with a link in its place, and two files of the user's in the workspace. */
+      async function linkOutside(dir: string): Promise<void> {
+        await manager.sendMain({ botId: bot.id, text: 'Plan the week' })
+        await manager['botWrites'].get(bot.id)
+        await writeFile(path.join(workspace, 'thesis.docx'), 'thesis')
+        await writeFile(path.join(workspace, 'a.png'), 'png')
+        await rename(dir, outside)
+        await symlink(path.relative(await realpath(path.dirname(dir)), outside), dir)
+      }
+
+      beforeEach(() => {
+        workspace = path.join(folder, 'workspace')
+        outside = path.join(tmpDir, 'outside')
+      })
+
+      it('touches nothing behind a workspace that is a link, and leaves the link', async () => {
+        await linkOutside(workspace)
+        const before = await held(outside)
+        expect(before).toEqual(expect.arrayContaining(['a.png', 'thesis.docx']))
+
+        await manager.moveHome(bot.id, 'devbox')
+        expect(await held(outside)).toEqual(before)
+        expect(await readdir(folder)).toEqual(['workspace'])
+        expect(await held(workspace)).toEqual(before)
+
+        // Once the last chat it left is deleted, the link goes, and nothing behind it.
+        await manager['storage'].deleteLeftDir(bot.id)
+        expect(await readdir(path.join(tmpDir, 'bots'))).not.toContain(bot.id)
+        expect(await held(outside)).toEqual(before)
+      })
+
+      it('touches nothing behind a Bot folder that is a link, and does not come back by it', async () => {
+        await linkOutside(folder)
+        const before = await held(outside)
+        expect(before).toEqual(expect.arrayContaining(['workspace/a.png', 'workspace/thesis.docx']))
+
+        await manager.moveHome(bot.id, 'devbox')
+        expect(await held(outside)).toEqual(before)
+        expect(await botsAtNextStart()).toEqual([])
+        expect(await held(workspace)).toEqual(await held(path.join(outside, 'workspace')))
+      })
+
+      it('moves away while the folder its workspace links to is gone', async () => {
+        await linkOutside(workspace)
+        const before = await held(outside)
+        await rename(outside, `${outside}-unplugged`)
+
+        await manager.moveHome(bot.id, 'devbox')
+        expect(await botsAtNextStart()).toEqual([])
+        await rename(`${outside}-unplugged`, outside)
+        expect(await held(workspace)).toEqual(before)
+      })
     })
   })
 

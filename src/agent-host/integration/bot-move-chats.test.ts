@@ -1,7 +1,7 @@
 // A Bot's chats are the user's own words. Moving the Bot to another computer leaves the ones with a
 // message in the archive of the computer it left, to read and not to go on with, and clears only
 // those without one. Two whole hosts stand in for the two computers.
-import { mkdir, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
@@ -155,6 +155,44 @@ it.each([
     summary: null,
   })
   expect(await readdir(path.join(dirs.get(LAPTOP.id)!, 'bots'))).not.toContain(bot.id)
+})
+
+it.each([
+  { linked: 'workspace', at: (space: string) => space },
+  { linked: 'whole folder', at: (space: string) => path.dirname(space) },
+])('leaves the user files behind a link in place of its $linked', async ({ at }) => {
+  const devbox = await start(DEVBOX, LAPTOP)
+  let window = await start(LAPTOP, DEVBOX)
+  const { bot, chats, ids } = await botWithThreeChats(window)
+  await running.get(LAPTOP.id)!.host['bots']['botWrites'].get(bot.id)
+  const space = spaceOf(bot.id)
+  const outside = path.join(await tempFolder('yuyu-bot-move-c-'), 'outside')
+  await rename(at(space), outside)
+  await symlink(outside, at(space), 'junction')
+  const mine = path.join(outside, path.relative(at(space), space))
+  await writeFile(path.join(mine, 'thesis.docx'), 'first draft')
+  await writeFile(path.join(mine, 'a.png'), PNG)
+
+  await window.request('bots.moveHome', { botId: bot.id, hostId: DEVBOX.id })
+  for (const again of [false, true]) {
+    if (again) window = await start(LAPTOP, DEVBOX)
+    expect((await window.request('bots.list', undefined)).bots).toEqual([])
+    expect(await readFile(path.join(mine, 'thesis.docx'), 'utf8')).toBe('first draft')
+    // The chats it left still show their pictures through the link, and it opens no other folder.
+    const picture = { projectPath: space, path: 'a.png', sessionId: chats[0]!.sessionId }
+    expect((await window.request('media.open', picture)).kind).toBe('granted')
+    const above = { projectPath: path.dirname(mine), path: `${path.basename(mine)}/a.png` }
+    await expect(window.request('media.open', { ...picture, ...above })).rejects.toMatchObject({
+      code: 'not_found',
+    })
+  }
+
+  // The Bot comes back with the files it left with, which are older than the user's by now.
+  await writeFile(path.join(mine, 'thesis.docx'), 'second draft')
+  await devbox.request('bots.moveHome', { botId: bot.id, hostId: LAPTOP.id })
+  expect(await readFile(path.join(space, 'thesis.docx'), 'utf8')).toBe('first draft')
+  expect(await readFile(path.join(mine, 'thesis.docx'), 'utf8')).toBe('second draft')
+  expect((await archivedOf(window)).map((summary) => summary.id)).toEqual(ids)
 })
 
 it('lets nobody go on with a chat the Bot left behind', async () => {

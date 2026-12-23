@@ -10,9 +10,11 @@ import {
   open,
   readdir,
   readFile,
+  readlink,
   realpath,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
@@ -1640,6 +1642,15 @@ export async function writeMoveFiles(root: string, files: readonly BotMoveFile[]
   }
 }
 
+async function isLink(target: string): Promise<boolean> {
+  try {
+    return (await lstat(target)).isSymbolicLink()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
 /** Removes every file under `dir` but media, and each folder that leaves empty. */
 async function removeAllButMedia(dir: string): Promise<{ left: boolean }> {
   let left = false
@@ -2668,18 +2679,49 @@ export class BotStorage {
 
   /**
    * Removes a moved Bot's directory but for the pictures, clips and sounds in its workspace, which
-   * the chats it left on this computer show by their path.
+   * the chats it left on this computer show by their path. A workspace that is a link stays as it
+   * is, whether or not its folder is there: what lies behind a link is the user's, not the Bot's.
    */
   async keepOnlyMedia(botId: string): Promise<void> {
     this.invalidateWorkspaceBytesCache(botId)
     const dir = this.botDir(botId)
     const workspace = this.workspaceDir(botId)
-    await mkdir(workspace, { recursive: true })
+    if (await isLink(dir)) return this.keepLinkedWorkspace(dir, workspace)
+    const linked = await isLink(workspace)
+    if (!linked) await mkdir(workspace, { recursive: true })
     for (const name of await readdir(dir)) {
       const target = path.join(dir, name)
       if (target !== workspace) await rm(target, { recursive: true, force: true })
     }
-    await removeAllButMedia(workspace)
+    if (!linked) await removeAllButMedia(workspace)
+  }
+
+  /**
+   * Replaces `dir`, a link in place of the Bot's directory, with a directory that holds a link to
+   * the workspace alone: the bot.json behind it would bring the Bot back here at the next start.
+   */
+  private async keepLinkedWorkspace(dir: string, workspace: string): Promise<void> {
+    const parent = await realpath(path.dirname(dir))
+    const behind = path.resolve(parent, await readlink(dir), path.basename(workspace))
+    await rm(dir, { force: true })
+    try {
+      await mkdir(dir)
+      await symlink(behind, workspace, 'junction')
+    } catch (error) {
+      this.log('warn', `Could not link ${workspace} again: ${(error as Error).message}`)
+    }
+  }
+
+  /** The Bots with a directory here, one that moved away and left chats included. */
+  async botDirIds(): Promise<string[]> {
+    const names = await readdir(this.botsRoot).catch(() => [])
+    return names.filter((name) => BOT_ID_RE.test(name))
+  }
+
+  /** Lets go of the link `keepOnlyMedia` left, so that nothing is written behind it. */
+  async dropWorkspaceLink(botId: string): Promise<void> {
+    const workspace = this.workspaceDir(botId)
+    if (await isLink(workspace)) await rm(workspace, { force: true })
   }
 
   /** Removes what `keepOnlyMedia` left, unless a Bot's own files are in the directory again. */

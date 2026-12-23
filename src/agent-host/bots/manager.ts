@@ -4579,10 +4579,10 @@ export class BotManager {
   /** Whether `canonical` is the workspace of a Bot on this host, or of one that left chats here. */
   async isWorkspaceDir(canonical: string): Promise<boolean> {
     await this.load()
-    const botIds = [...this.bots.keys()]
-    const named = path.basename(path.dirname(canonical))
-    if (BOT_ID_RE.test(named) && this.hasLeftChats(named)) botIds.push(named)
-    for (const botId of botIds) {
+    const left = (await this.storage.botDirIds()).filter(
+      (botId) => !this.bots.has(botId) && this.hasLeftChats(botId),
+    )
+    for (const botId of [...this.bots.keys(), ...left]) {
       const dir = this.storage.workspaceDir(botId)
       const resolved = await canonicalizePath(dir, this.deps.platform, realpath).catch(() => null)
       if (resolved !== null && samePath(canonical, resolved, this.deps.platform)) {
@@ -8492,6 +8492,9 @@ export class BotManager {
     const movedRoleMarkdown = bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS)
     const movedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     await this.writeBot(bot.id, async () => {
+      // The files it brings go in a folder of its own, not over the user's behind a link that an
+      // earlier stay left.
+      await this.storage.dropWorkspaceLink(bot.id)
       await this.storage.saveBotConfig(bot)
       movedRole.snapshot = await this.storage.saveRole(bot.id, movedRoleMarkdown)
     })
