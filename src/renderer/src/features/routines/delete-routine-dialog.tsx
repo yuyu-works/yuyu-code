@@ -15,6 +15,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
+import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { useRoutinesStore } from '@renderer/stores/routines'
 
 export function DeleteRoutineDialog({
@@ -29,6 +30,9 @@ export function DeleteRoutineDialog({
   onDeleted?: () => void
 }) {
   const { t } = useTranslation('routines')
+  const synced = useConfigSyncStore(
+    ({ state }) => !!state?.enabled && state.keyInitialized && state.optionalDomains.routines,
+  )
   const deletingRef = useRef(false)
 
   const remove = async () => {
@@ -48,7 +52,7 @@ export function DeleteRoutineDialog({
   }
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('routine.deleteTitle', { name: routine.name })}</AlertDialogTitle>
@@ -56,6 +60,7 @@ export function DeleteRoutineDialog({
             {routine.sessions > 0
               ? t('routine.deleteWithSessions', { count: routine.sessions })
               : t('routine.deleteNoSessions')}
+            {synced && <span className="mt-1 block">{t('routine.deleteSynced')}</span>}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

@@ -1,7 +1,9 @@
 // The git a task needs beyond worktrees: whether a folder is a repository, its commit, what is not
 // committed, and merging a parallel branch into the folder where its steps join.
 
-import { realpath } from 'node:fs/promises'
+import { copyFile, mkdtemp, realpath, rm, stat, utimes } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import type { ErrorTemplate } from '@shared/message-templates'
 import type { Platform } from '@shared/platform'
 import {
@@ -16,6 +18,7 @@ import { canonicalizePath, samePath } from '../paths'
 import { exists, parseWorktreeList, stoppedMidway } from '../worktrees/git'
 
 const MERGE_TIMEOUT_MS = 120_000
+const SNAPSHOT_TIMEOUT_MS = 120_000
 const MAX_LISTED = 50
 
 export interface MergeResult extends ErrorTemplate {
@@ -57,6 +60,13 @@ export interface TaskGit {
   /** Whether `branch` is already part of what `cwd` has checked out. */
   contains(cwd: string, branch: string, options?: GitCallOptions): Promise<boolean>
   /**
+   * Records the files in `cwd` as they are now, committed or not, as a Git tree and returns its id.
+   * Ignored files are left out, and neither the index nor any branch changes.
+   */
+  snapshot(cwd: string, options?: GitCallOptions): Promise<string>
+  /** Every file in `cwd` that differs from an earlier `snapshot` of it, relative to `cwd`. */
+  changedSince(cwd: string, tree: string, options?: GitCallOptions): Promise<string[]>
+  /**
    * What the worktree at `worktreePath`, of the same repository as `cwd`, has checked out; null
    * when that is nothing: its branch has no commit yet, or folder and registration are both gone.
    * Rejects when git cannot tell, or while a rebase or bisect there is unfinished.
@@ -87,7 +97,52 @@ export function createTaskGit(exec: Exec): TaskGit {
     return result.stdout.split('\0').filter(Boolean).slice(0, MAX_LISTED)
   }
 
+  const snapshot = async (cwd: string, options?: GitCallOptions): Promise<string> => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-index-'))
+    try {
+      const index = path.join(dir, 'index')
+      const run = async (args: string[], env?: NodeJS.ProcessEnv): Promise<string> => {
+        const result = await exec('git', args, {
+          cwd,
+          timeoutMs: SNAPSHOT_TIMEOUT_MS,
+          ...(env ? { env } : {}),
+          ...(options?.signal ? { signal: options.signal } : {}),
+        })
+        if (!ok(result)) throw new Error(commandFailureText(`git ${args[0]}`, result))
+        return result.stdout.replace(/\r?\n$/, '')
+      }
+      // A copy of the real index keeps what Git knows of unchanged files, so it need not read them.
+      const own = path.resolve(cwd, await run(['rev-parse', '--git-path', 'index']))
+      try {
+        const { atime, mtime } = await stat(own)
+        await copyFile(own, index)
+        // Git reads a file again when it changed as late as the index did, so the copy keeps its time.
+        await utimes(index, atime, mtime)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      const env = { GIT_INDEX_FILE: index }
+      await run(['-c', 'core.safecrlf=false', 'add', '-A', '--', '.'], env)
+      return await run(['write-tree'], env)
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
   return {
+    snapshot,
+    async changedSince(cwd, tree, options) {
+      const now = await snapshot(cwd, options)
+      if (now === tree) return []
+      const result = await git(
+        cwd,
+        ['diff-tree', '-r', '--no-renames', '--name-only', '--relative', '-z', tree, now],
+        SNAPSHOT_TIMEOUT_MS,
+        options?.signal,
+      )
+      if (!ok(result)) throw new Error(commandFailureText('git diff-tree', result))
+      return result.stdout.split('\0').filter(Boolean)
+    },
     async isRepo(cwd) {
       const result = await git(cwd, ['rev-parse', '--is-inside-work-tree'])
       return ok(result) && result.stdout.trim() === 'true'

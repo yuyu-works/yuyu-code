@@ -10,11 +10,10 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
-import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { isAgentId } from '@shared/agents'
 import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
-import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
-import { keepOwnAgent } from '@shared/left-out-values'
+import { withLocalAgentChoice, type HostSyncRoutineItem } from '@shared/config-sync-bridge'
 import { markdownFirstLine } from '@shared/markdown-line'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -29,6 +28,7 @@ import {
   isRoutineReportPolicy,
   isSchedule,
   isTimeLimit,
+  revisedAt,
   ROUTINE_ID,
   RUN_OUTPUT_BYTES,
   RUNS_PAGE,
@@ -118,6 +118,8 @@ export interface RoutineAgents {
   name(agentId: AgentId): string
   /** Whether the agent's official/native source is disabled (bypassing official plan limits). */
   isOfficialDisabled?(agentId: AgentId): boolean
+  /** The agents the user added on this computer; none when omitted. */
+  added?(): readonly { id: AgentId }[]
 }
 
 export interface RoutineBotBridge {
@@ -300,6 +302,7 @@ export class RoutinesManager {
     waiting: (sessionId, waiting, title) => this.setWaiting(sessionId, waiting, title),
     turnEnded: (sessionId, result) => this.turnEnded(sessionId, result),
     sessionGone: (sessionId) => this.sessionGone(sessionId),
+    routineName: (routineId) => this.routines.get(routineId)?.name ?? null,
   }
 
   load(): Promise<void> {
@@ -476,7 +479,11 @@ export class RoutinesManager {
         ...existing,
         name: routineName(item.name ?? '', item.prompt),
         prompt: item.prompt,
-        agentId: keepOwnAgent(item.agentId, existing.agentId),
+        agentId: withLocalAgentChoice(
+          item.agentId,
+          existing.agentId,
+          this.deps.agents.added?.() ?? [],
+        ),
         // 本机已绑定项目时保持原路径，仅在未绑定且找到同名项目时自动补全
         projectPath: existing.projectPath ?? matchedProjectPath,
         options: cleanOptions,
@@ -487,7 +494,7 @@ export class RoutinesManager {
         // 安全红线：绝不擅自把本机原本暂停的定时任务改为开启
         enabled: existing.enabled,
         checkedThrough: triggerChanged ? now : existing.checkedThrough,
-        updatedAt: now,
+        updatedAt: revisedAt(existing, now),
       }
       if (item.permissionMode !== undefined) {
         if (item.permissionMode === null || !isWorkflowPermissionMode(item.permissionMode)) {
@@ -577,6 +584,20 @@ export class RoutinesManager {
     return { status: 'created' }
   }
 
+  /** Points the model choices of Routines at a provider's new id. */
+  async moveProvider(fromId: string, toId: string): Promise<void> {
+    if (!this.loaded) await this.load()
+    for (const routine of [...this.routines.values()]) {
+      const next = moveProviderRefs(routine, fromId, toId)
+      if (next === routine) continue
+      this.routines.set(routine.id, next)
+      this.save()
+      const view = await this.viewOf(next)
+      this.lastViews.set(routine.id, JSON.stringify(view))
+      this.deps.events.changed(view)
+    }
+  }
+
   /** 安全移除远端同步删除的定时任务并刷新调度器（兼容无 threadDb 的隔离测试环境）。 */
   async syncDeleteTemplate(routineId: string): Promise<boolean> {
     if (!this.loaded) await this.load()
@@ -611,6 +632,7 @@ export class RoutinesManager {
       allowSubsessions,
       reportPolicy,
       readRoots: draftReadRoots,
+      enabled: draftEnabled,
       ...rest
     } = draft
     const projectPath =
@@ -638,7 +660,7 @@ export class RoutinesManager {
       id: `r-${randomBytes(6).toString('hex')}`,
       name: routineName(draft.name, draft.prompt),
       projectPath,
-      enabled: true,
+      enabled: draftEnabled !== false,
       createdAt: now,
       updatedAt: now,
       checkedThrough: now,
@@ -733,7 +755,7 @@ export class RoutinesManager {
     // Turning on or changing the schedule never catches up the time it was off or different.
     if (turnedOn || changes.trigger !== undefined) next.checkedThrough = now
     if (triggerChanged) this.bumpScheduleGeneration(routineId)
-    next.updatedAt = now
+    next.updatedAt = revisedAt(routine, now)
     this.routines.set(routineId, next)
     this.save()
     await this.stopRevokedWork(routine, next)
@@ -774,7 +796,11 @@ export class RoutinesManager {
       if (routine.botId !== botId || this.deleting.has(routine.id)) continue
       boundIds.add(routine.id)
       if (!routine.enabled) continue
-      const next: Routine = { ...routine, enabled: false, updatedAt: now }
+      const next: Routine = {
+        ...routine,
+        enabled: false,
+        updatedAt: revisedAt(routine, now),
+      }
       this.routines.set(routine.id, next)
       disabledIds.push(routine.id)
     }
@@ -1154,7 +1180,11 @@ export class RoutinesManager {
   private finishOnce(routineId: string): void {
     const routine = this.routines.get(routineId)
     if (!routine || !routine.enabled || routine.trigger.schedule.kind !== 'once') return
-    const next: Routine = { ...routine, enabled: false, updatedAt: this.now() }
+    const next: Routine = {
+      ...routine,
+      enabled: false,
+      updatedAt: revisedAt(routine, this.now()),
+    }
     this.routines.set(routineId, next)
     this.save()
     void this.publish(routineId)
@@ -1619,6 +1649,8 @@ export class RoutinesManager {
           ...(botRef
             ? {
                 bot: botRef,
+                // The prompt starts with a block for the agent, which no title may come from.
+                title: routine.name,
                 worktree: botWorktree,
                 worktreeText: routine.name,
               }
@@ -2113,12 +2145,21 @@ export class RoutinesManager {
       unseen: { failed: stats.unseenFailed, ended: stats.unseenEnded },
       runs: stats.runs,
       sessions: stats.sessions,
+      recent: stats.recent,
     }
   }
 
   private async stats(routineId: string): Promise<RoutineRunStats> {
     if (!this.deps.threads) {
-      return { runs: 0, sessions: 0, unseenFailed: 0, unseenEnded: 0, last: null, active: null }
+      return {
+        runs: 0,
+        sessions: 0,
+        unseenFailed: 0,
+        unseenEnded: 0,
+        last: null,
+        active: null,
+        recent: [],
+      }
     }
     return this.deps.threads.routine('stats', { routineId })
   }

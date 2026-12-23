@@ -3,10 +3,12 @@
 // what a browser can do itself. What needs the desktop app's own window is never offered: the
 // page hides it, and a call that comes anyway is refused.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { DEFAULT_INBOX_DIR_NAME } from '@shared/settings'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import {
   ATTENTION_SETTING,
+  attentionBackgroundTasks,
   attentionNotice,
   attentionSoundScenario,
   pushedAttention,
@@ -93,7 +95,12 @@ import {
   saveMedia,
   type SaveProgress,
 } from './media'
-import { browserNotifications, notifyAttention, notifyTest } from './notifications'
+import {
+  browserNotifications,
+  notifyAttention,
+  notifyTest,
+  type WebNotifyDeps,
+} from './notifications'
 import { playWebAudioBytes, playWebNotificationSound } from '@renderer/lib/notification-sound'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { SettingsFile } from '@shared/settings'
@@ -490,14 +497,24 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       context.push?.active === true &&
       pushedAttention({ type: 'host:attention', ...attention } as AttentionMessage) !== null
     noteTabAttention(attention, { settings: () => currentSettings, inFront })
-    notifyAttention(attention, {
+    const deps: WebNotifyDeps = {
       notifications: browserNotifications(),
       settings: () => currentSettings,
       inFront,
       open,
       // The host pushes a page out of view what it pushes any device.
       pushed: () => isPushed,
-    })
+    }
+    if (attentionBackgroundTasks(attention) > 0 && !inFront()) {
+      void import('@renderer/lib/i18n').then(({ i18n }) =>
+        notifyAttention(attention, {
+          ...deps,
+          stillRunning: (count, body) => i18n.t('web:notifications.stillRunning', { count, body }),
+        }),
+      )
+    } else {
+      notifyAttention(attention, deps)
+    }
     if (!isPushed && currentSettings.notifications[ATTENTION_SETTING[attention.kind]]) {
       const scenario = attentionSoundScenario(attention)
       const preset = resolveNotificationSound(currentSettings.notifications, scenario, {
@@ -856,6 +873,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         }),
       chooseInboxDir: () => unsupported('open a native folder dialog on the host'),
       openInboxDir: () => unsupported('open the host file manager'),
+      // Only the windows of the receiving computer itself are asked.
+      pendingInboxAsks: () => Promise.resolve([]),
+      answerInboxAsk: () => Promise.reject(new Error('Answered on the host itself')),
       listHostPorts: () => admin('forwards.listPorts').catch(() => []),
       downloadFile: (input) => downloadRemoteFileWeb(link, input, emitWebTransfer),
       downloadArchive: (input) => downloadRemoteArchiveWeb(link, input, emitWebTransfer),
@@ -875,6 +895,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onUserForwardsChanged: (listener) =>
         adminEvent('forwards.changed', (event) => listener(event.status)),
       onInboxChanged: (listener) => adminEvent('inbox.changed', (event) => listener(event.status)),
+      onInboxAsks: () => () => {},
       onTransferEvent: (listener) => {
         webTransferListeners.add(listener)
         return () => {
@@ -1011,6 +1032,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseMcpbFile: () => Promise.resolve(null),
       chooseExtensionFile: () => Promise.resolve(null),
       choosePublishZip: () => Promise.resolve(null),
+      chooseMigrationFolder: (defaultPath = null) => askPath('agentFolder', defaultPath ?? null),
+      chooseMigrationPackage: () => askPath('agentFolder', null),
       chooseAgentBinary: (harnessId) =>
         askPath(
           'agentProgram',
@@ -1067,6 +1090,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     shell: {
       showDataFolder: async () => copyPath((await hostInfo()).userDataPath),
       showItem: (path) => copyPath(path),
+      locateItem: (path) => copyPath(path),
       openFile: () => unsupported('open files in another app'),
     },
     // The host's files open in apps on the host, which a browser cannot start.
@@ -1289,6 +1313,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     fileAccess: {
       status: async () => (await admin('computer.status')).fullDiskAccess ?? 'unknown',
+      startRecovery: async () => null,
+      restart: () => unsupported(`restart ${PRODUCT_NAME}`),
       openSettings: () => unsupported('open System Settings'),
       startAppDrag: async () => false,
     },
@@ -1297,6 +1323,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       hide: async () => {},
       close: async () => {},
       newTab: () => unsupported('show the browser'),
+      openTab: () => unsupported('show the browser'),
+      restoreTab: () => unsupported('show the browser'),
       selectTab: () => unsupported('show the browser'),
       closeTab: () => unsupported('show the browser'),
       revokeTab: () => unsupported('show the browser'),
@@ -1315,6 +1343,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       focusPage: async () => {},
       setDevTools: async () => 'closed',
       setDevToolsBounds: async () => {},
+      setResizing: async () => {},
       consoleErrors: async () => [],
       clearConsoleErrors: async () => {},
       freeze: async () => null,
@@ -1442,6 +1471,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setKey: (providerId, apiKey) =>
         link.request('providers.setKey', { providerId, apiKey }) as ReturnType<
           YuyuApi['providers']['setKey']
+        >,
+      confirmKey: (providerId, endpoints) =>
+        link.request('providers.confirmKey', { providerId, endpoints }) as ReturnType<
+          YuyuApi['providers']['confirmKey']
         >,
       clearKey: (providerId) =>
         link.request('providers.clearKey', { providerId }) as ReturnType<

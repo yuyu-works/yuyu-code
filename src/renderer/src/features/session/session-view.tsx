@@ -884,6 +884,8 @@ function useEscapeToCancel({
         pressWaitingCard(sessionId, 'escape')
         return
       }
+      // One Escape does one thing: this one is not also taken as leaving the sidebar's Activity.
+      event.preventDefault()
       cancelTurnWithRestore({
         sessionId,
         hostId,

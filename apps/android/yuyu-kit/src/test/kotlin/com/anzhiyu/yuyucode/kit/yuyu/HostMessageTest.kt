@@ -71,7 +71,7 @@ class HostMessageTest {
         inChinese {
             assertEquals("连不上 DeepSeek", entry.shownTitle)
             assertEquals(
-                "检查网络或代理后点「重试」。也可以在「设置 › 模型 API › DeepSeek」里换一条线路。\nHTTP 502 · Bad gateway",
+                "检查网络或代理后点「重试」。也可以在「设置 › 模型服务商 › DeepSeek」里换一条线路。\nHTTP 502 · Bad gateway",
                 entry.shownDescription,
             )
             assertEquals(

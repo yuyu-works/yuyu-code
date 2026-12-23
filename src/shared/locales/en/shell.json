@@ -122,7 +122,8 @@
       "marketplace": "Marketplace",
       "marketplaceItem": "Marketplace › {{item}}",
       "settings": "Settings › {{section}}",
-      "settingsItem": "Settings › {{section}} › {{item}}"
+      "settingsItem": "Settings › {{section}} › {{item}}",
+      "botSettings": "{{name}} › Settings › {{page}}"
     }
   },
   "debugMode": {
@@ -186,7 +187,7 @@
         "computer": "While an agent uses it"
       }
     },
-    "reference": "Reference in conversation",
+    "reference": "Mention in conversation",
     "keep": "Keep",
     "uncommitted": "Uncommitted changes",
     "stopSharing": "Stop {{agent}} using it",

@@ -8,16 +8,16 @@ import {
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
-import { invalidParams } from '../errors'
+import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
 import { pathKey } from '../paths'
 import type { WorktreeRecord } from '../storage'
 import type {
   LinkedWorktreeResolution,
   RecreateWorktreeOptions,
+  RemoveWorktreeOptions,
   RemoveWorktreeResult,
   RepositoryBase,
-  WorktreeBranchRemoval,
   WorktreeGit,
   WorktreeInspection,
 } from './api'
@@ -306,8 +306,11 @@ export class WorktreeManager {
   async remove(
     projectPath: string,
     record: WorktreeRecord,
-    options: { branch: WorktreeBranchRemoval; expected: WorktreeInspection },
+    options: RemoveWorktreeOptions,
   ): Promise<RemoveWorktreeResult> {
+    if (record.externalWorktree === true) {
+      throw new HostError('restricted', t('session.externalWorktreeProtected'))
+    }
     await this.stopAndWait(record.path)
     const result = await this.deps.git.remove(projectPath, record, options)
     if (!result.kept || result.kept.length === 0) {
@@ -366,6 +369,9 @@ export class WorktreeManager {
    * first start; the setup command is the user's to run again, since it may take long.
    */
   async recreate(projectPath: string, record: WorktreeRecord): Promise<void> {
+    if (record.externalWorktree === true) {
+      throw new HostError('restricted', t('session.externalWorktreeProtected'))
+    }
     let options: RecreateWorktreeOptions | undefined
     if (record.repositories && record.repositories.length > 0 && this.deps.projectRepositories) {
       const discovered = await this.deps.projectRepositories(projectPath)
@@ -381,6 +387,7 @@ export class WorktreeManager {
   }
 
   prune(projectPath: string, record?: WorktreeRecord): Promise<void> {
+    if (record?.externalWorktree === true) return Promise.resolve()
     return this.deps.git.prune(projectPath, record)
   }
 

@@ -129,10 +129,10 @@ export const SESSION_AUTHORIZED_ROOT_FEATURE = 'session-authorized-root'
 export const SESSION_EXISTING_WORKTREE_FEATURE = 'session-existing-worktree'
 
 /**
- * The welcome's feature of a host whose sessions support manual settling (`settledAt` on
- * `SessionSummary` and the `sessions.settle` RPC). Older hosts omit it and clients hide the action.
+ * The welcome's feature of a host that keeps a session or task the user marked unread that way
+ * until they open it again, so one in view can be marked too.
  */
-export const SESSION_SETTLE_FEATURE = 'session-settle'
+export const MANUAL_UNREAD_FEATURE = 'manual-unread'
 
 /**
  * The welcome's feature of a host that moves sub-sessions to the top level (`sessions.setTopLevel`)
