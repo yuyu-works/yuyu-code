@@ -152,7 +152,7 @@ export function createActor(on: {
   const home = (box?: DOMRect) => {
     window.clearTimeout(looking)
     left.delete(looking)
-    const to = (turned ?? rest)?.()
+    const to = turned?.() ?? rest?.()
     if (!el || !to) {
       for (const name of ['--gx', '--gy', '--look']) el?.style.removeProperty(name)
       return
