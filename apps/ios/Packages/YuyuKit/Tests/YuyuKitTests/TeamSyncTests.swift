@@ -461,7 +461,14 @@ struct TeamSyncTests {
       state.chains[nil]!.commits[last].signature = state.chains[nil]!.commits[0].signature
     }
     let team = try await phone.look(sync)
-    #expect(team.pause?.reason == "invalid_signature" && team.pause?.isConflict == false && team.standing == .paused)
+    let pause = try #require(team.pause)
+    #expect(pause.reason == "invalid_signature" && !pause.isConflict && team.standing == .paused)
+    #expect(
+      team.details(of: pause) == """
+        Time: \(world.time.date().ISO8601Format())
+        Team: \(world.id)
+        Reason: invalid_signature
+        """)
     #expect(team.projects == before.projects && team.people == before.people && team.readAt == before.readAt)
     for resource in team.resources { #expect(await sync.text(of: resource.id, in: world.id) != nil) }
     // It has stood since then, however often it is looked at.
@@ -844,7 +851,50 @@ struct TeamSyncTests {
     #expect(team.person(he.id)?.role == .owner && team.person(owner.id)?.role == .member)
   }
 
+  @Test func itSaysHowTheListCame() async throws {
+    let setting = Setting()
+    let world = setting.world
+    let sync = try TestPhone(world, setting.tang).start()
+    // Whoever asks while others wait gets the same answer.
+    async let one = sync.refresh()
+    async let two = sync.refresh()
+    #expect(await [one, two] == [.read, .read])
+    world.change { $0.isAway = true }
+    #expect(await sync.refresh() == .unreached)
+    world.change { $0.front = .page(404) }
+    #expect(await sync.refresh() == .unreached)
+    world.change { ($0.front, $0.instead) = (nil, ["teams": .refusal(404, "not_found")]) }
+    #expect(await sync.refresh() == .refused)
+    world.change { $0.access = .signedOut }
+    #expect(await sync.refresh() == .signInNeeded)
+    #expect(await sync.load().count == 1)
+    await sync.end()
+    #expect(await sync.refresh() == .unreached)
+  }
+
+  @Test func whatCouldNotBeSavedIsSavedLater() async throws {
+    let setting = Setting()
+    let phone = try TestPhone(setting.world, setting.tang)
+    let folder = phone.folder.url.appending(path: phone.place.server)
+    try FileManager.default.createDirectory(
+      at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o500])
+    let sync = phone.start()
+    _ = try await phone.look(sync)
+    #expect(await phone.start().load().isEmpty)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+    let team = try await phone.look(sync)
+    #expect(await phone.start().load() == [team])
+  }
+
   // MARK: - Signing out and other accounts
+
+  /// As the app is built now. Whatever it shows of teams comes from a `TeamAccount`.
+  @Test func whileTeamsAreSwitchedOffThereAreNone() throws {
+    let setting = Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    #expect(TeamAccount(server: "s1", id: tang.id, api: world.server(as: tang)) { world.identify() } == nil)
+    #expect(world.now.asked.isEmpty && world.now.identified == 0)
+  }
 
   @Test func aSignInThatIsOverIsSaid() async throws {
     let setting = Setting()
@@ -865,11 +915,15 @@ struct TeamSyncTests {
     let phone = try TestPhone(world, tang)
     _ = try await phone.look(phone.start())
     let api = world.server(as: world.owner)
-    let account = TeamAccount(server: "s1", id: world.owner.id, api: api) { world.identify() }
+    let account = TeamAccount(server: "s1", id: world.owner.id, api: api, isOn: true) { world.identify() }
     let owners = TeamSync(try #require(account), vault: phone.vault, files: phone.files, time: world.time)
+    #expect(TeamSync.lastAccount(on: "s1", files: phone.files) == tang.id)
+    // Its own list may still be on its way, or not come at all.
     #expect(await owners.load().isEmpty)
+    #expect(TeamSync.lastAccount(on: "s1", files: phone.files) == nil)
     await owners.refresh()
     #expect(await owners.load().map(\.phone) == [.unapproved])
+    #expect(TeamSync.lastAccount(on: "s1", files: phone.files) == world.owner.id)
     // Back in the first one, all is there once the server names the team.
     let sync = phone.start()
     #expect(await sync.load().isEmpty)

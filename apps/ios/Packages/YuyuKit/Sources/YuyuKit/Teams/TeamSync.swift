@@ -12,11 +12,13 @@ public struct TeamAccount: Sendable {
   /// Reads who the server says it is. Nil when it does not answer, or answers as another one.
   let identify: @Sendable () async -> InstanceDiscovery?
 
-  /// Nil for an account that no team can name.
+  /// Nil for an account that no team can name, and for everybody while teams are switched off, so that nothing is
+  /// asked for, kept or shown then.
   public init?(
-    server: String, id: String, api: TeamServer, identify: @escaping @Sendable () async -> InstanceDiscovery?
+    server: String, id: String, api: TeamServer, isOn: Bool = YuyuBrand.TEAM_INSTANCES,
+    identify: @escaping @Sendable () async -> InstanceDiscovery?
   ) {
-    guard let bytes = TeamIDs.bytes(id.lowercased()) else { return nil }
+    guard isOn, let bytes = TeamIDs.bytes(id.lowercased()) else { return nil }
     self.server = server
     self.id = id.lowercased()
     self.bytes = bytes
@@ -30,6 +32,14 @@ public struct TeamAccount: Sendable {
 /// Nothing is shown, kept or used before it passed its check, and nothing is given up because something did not
 /// answer.
 public actor TeamSync {
+  /// How asking for the account's list of teams went.
+  public enum Listing: Sendable {
+    case read
+    /// The server itself says no to it.
+    case refused
+    case unreached, signInNeeded
+  }
+
   /// What `check(again:)` came to.
   public enum Recheck: Sendable {
     case passed, stillPaused, unreached
@@ -135,12 +145,14 @@ public actor TeamSync {
   private var identity: Identity?
   /// The teams in the order of the server, nil until the saved ones were looked up.
   private var order: [String]?
+  /// What the disk says of whose teams are saved.
+  private var indexed: TeamFiles.Index?
   private var teams: [String: Held] = [:]
   private var isPrepared = false
   private(set) var isOver = false
   private var opened: String?
-  private var running: Task<Void, Never>?
-  private var next: Task<Void, Never>?
+  private var running: Task<Listing, Never>?
+  private var next: Task<Listing, Never>?
   private var turns: [String: [CheckedContinuation<Void, Never>]] = [:]
   private var shown: [TeamDetail] = []
 
@@ -166,10 +178,11 @@ public actor TeamSync {
     guard !isOver else { return [] }
     do {
       if order == nil {
-        let index = try files.index(account.server)
-        order = index?.account == account.id ? index?.teams ?? [] : []
+        indexed = try files.index(account.server)
+        // Whoever was signed in before is not the last one from here on, also when the list does not come.
+        try keep(order: indexed?.account == account.id ? indexed?.teams ?? [] : [])
       }
-    } catch { Logger.teams.error("Could not read which teams are saved: \(error.localizedDescription)") }
+    } catch { Logger.teams.error("Could not look up which teams are saved: \(error.localizedDescription)") }
     for id in order ?? [] { _ = try? hold(id) }
     publish()
     return shown
@@ -178,19 +191,20 @@ public actor TeamSync {
   /// Reads the teams again. What does not come stays as it was last known.
   ///
   /// - Parameter open: the team on the screen, which is read first and in full.
-  public func refresh(open: String? = nil) async {
+  /// - Returns: how the list of teams came. Until it was read, no teams here does not mean that there are none.
+  @discardableResult
+  public func refresh(open: String? = nil) async -> Listing {
     opened = open
-    if next == nil {
-      let before = running
-      let one = Task {
-        await before?.value
-        self.next = nil
-        await self.pass()
-      }
-      next = one
-      running = one
+    if let next { return await next.value }
+    let before = running
+    let one = Task {
+      _ = await before?.value
+      self.next = nil
+      return await self.pass()
     }
-    await next?.value
+    next = one
+    running = one
+    return await one.value
   }
 
   /// Checks a paused team again from its first commit on. It goes on only when all of it passes. Nothing that is saved
@@ -198,8 +212,9 @@ public actor TeamSync {
   public func check(again id: String) async -> Recheck {
     guard !isOver else { return .unreached }
     let api = account.api.forOneSync()
-    guard let listed = try? await api.teams() else {
-      show(id, reach: .unreached)
+    let listed: [TeamWire.Team]
+    do { listed = try await api.teams() } catch {
+      show(id, reach: TeamReach(error))
       return .unreached
     }
     return await inTurn(id) {
@@ -249,9 +264,25 @@ public actor TeamSync {
   public func end() async {
     isOver = true
     publisher.finish()
-    await next?.value
-    await running?.value
+    // Nobody waits for what is still on its way.
+    running?.cancel()
+    next?.cancel()
+    _ = await next?.value
+    _ = await running?.value
     for team in Array(turns.keys) { await inTurn(team) {} }
+  }
+
+  /// Whose teams on a server are saved here: those of the account that was signed in there last.
+  public static func lastAccount(on server: String) -> String? { lastAccount(on: server, files: TeamFiles()) }
+
+  static func lastAccount(on server: String, files: TeamFiles) -> String? {
+    do {
+      guard let index = try files.index(server), !index.teams.isEmpty else { return nil }
+      return index.account
+    } catch {
+      Logger.teams.error("Could not look up whose teams are saved: \(error.localizedDescription)")
+      return nil
+    }
   }
 
   /// Forgets all teams of a server on this phone, whatever account they belong to.
@@ -266,17 +297,21 @@ public actor TeamSync {
 
   // MARK: - One pass
 
-  private func pass() async {
-    guard !isOver else { return }
+  private func pass() async -> Listing {
+    guard !isOver else { return .unreached }
     load()
     let api = account.api.forOneSync()
     let listed: [TeamWire.Team]
     do { listed = try await api.teams() } catch {
       // Also when the server itself will not say: only a list that was read tells who is not in it.
-      for id in order ?? [] { show(id, reach: error == .signInNeeded ? .signInNeeded : .unreached) }
-      return
+      for id in order ?? [] { show(id, reach: TeamReach(error)) }
+      return switch error {
+      case .unreached: .unreached
+      case .signInNeeded: .signInNeeded
+      case .refused: .refused
+      }
     }
-    guard !isOver, let known = order else { return }
+    guard !isOver, let known = order else { return .unreached }
     let ids = listed.map(\.id).filter { TeamIDs.bytes($0) != nil }
     let all = ids + known.filter { !ids.contains($0) }
     do { try keep(order: all) } catch {
@@ -285,6 +320,7 @@ public actor TeamSync {
     for id in all.filter({ $0 == opened }) + all.filter({ $0 != opened }) {
       await inTurn(id) { _ = await visit(id, api, listed) }
     }
+    return .read
   }
 
   /// Looks at a team until its records agree: a commit made between two requests leaves one of them referring to
@@ -580,9 +616,12 @@ public actor TeamSync {
   }
 
   private func keep(order: [String]) throws {
-    guard order != self.order, !isOver else { return }
+    guard !isOver else { return }
     self.order = order
-    try files.write(TeamFiles.Index(account: account.id, teams: order), server: account.server)
+    let index = TeamFiles.Index(account: account.id, teams: order)
+    guard index != indexed, indexed != nil || !order.isEmpty else { return }
+    try files.write(index, server: account.server)
+    indexed = index
   }
 
   static let textPrefix = "text-"
@@ -602,7 +641,7 @@ public actor TeamSync {
   /// Shows that a team could not be read, and why.
   private func show(_ held: Held, _ error: TeamServerError, _ look: Look) {
     look.missed(nil, error)
-    show(held.saved.detail.id, reach: error == .signInNeeded ? .signInNeeded : .unreached)
+    show(held.saved.detail.id, reach: TeamReach(error))
   }
 
   private func publish() {
@@ -751,6 +790,10 @@ extension TeamResource {
 }
 
 extension TeamErrorReason: Codable {}
+
+extension TeamReach {
+  init(_ error: TeamServerError) { self = error == .signInNeeded ? .signInNeeded : .unreached }
+}
 
 extension Logger {
   static let teams = Logger(subsystem: "com.anzhiyu.yuyucode.ios", category: "teams")

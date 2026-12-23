@@ -40,7 +40,7 @@ public struct TeamRefusal: Error, Equatable, Hashable, Sendable {
 /// hold here as they do there.
 public struct TeamServer: Sendable {
   /// What the account has to show the server.
-  public enum Access: Sendable {
+  public enum Access: Equatable, Sendable {
     case token(String)
     case signedOut
     /// Signed in, but there is no access to be had right now.
@@ -260,5 +260,19 @@ extension TeamServer {
       body["hash"] = .string(head.hash.base64EncodedString())
     }
     let _: JSONValue = try await post("\(Self.path(team))/security-alarms", .object(body))
+  }
+}
+
+// MARK: - The signed-in account
+
+extension YuyuAccount {
+  /// Access for the teams of `account` and of nobody else: asked as whoever signed in meanwhile, the server would say
+  /// that these teams are not there.
+  /// - Parameter account: as `TeamAccount.id` writes it.
+  public func teamAccess(of account: String, refused: String?) async -> TeamServer.Access {
+    let token = await accessToken(refused: refused)
+    // Only now, since that can be the access of a sign-in that took the place of the last one.
+    guard status.account?.profile.id.lowercased() == account else { return .signedOut }
+    return token.map { .token($0) } ?? .unavailable
   }
 }

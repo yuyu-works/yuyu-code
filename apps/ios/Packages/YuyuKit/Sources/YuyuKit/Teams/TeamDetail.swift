@@ -267,6 +267,12 @@ extension TeamDetail {
     return waiting.isEmpty ? .normal : .devicesWaiting(waiting.count)
   }
 
+  /// What to send to IT about a pause of the team or one of its projects: when, which team and what for, and nothing
+  /// else.
+  public func details(of pause: TeamPause) -> String {
+    ["Time: \(pause.since.ISO8601Format())", "Team: \(id)", "Reason: \(pause.reason)"].joined(separator: "\n")
+  }
+
   public func person(_ account: String) -> TeamPerson? { people.first { $0.id == account } }
 
   /// The versions of skills and prompts that a project uses and that are here. Nil while it is not known which.

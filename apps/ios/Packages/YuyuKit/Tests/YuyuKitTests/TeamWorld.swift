@@ -748,7 +748,9 @@ final class TestPhone: Sendable {
   /// The app as it starts, with what the phone has kept.
   func start(_ api: TeamServer? = nil) -> TeamSync {
     let (world, person) = (world, person)
-    let account = TeamAccount(server: "s1", id: person.id, api: api ?? world.server(as: person)) { world.identify() }
+    let account = TeamAccount(server: "s1", id: person.id, api: api ?? world.server(as: person), isOn: true) {
+      world.identify()
+    }
     return TeamSync(account!, vault: vault, files: files, time: world.time)
   }
 

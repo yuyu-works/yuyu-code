@@ -656,6 +656,10 @@ public struct InstanceStorageScope: Hashable, Sendable {
     isOfficial ? "computerFilter" : "instance.\(instanceKey).computerFilter"
   }
 
+  public var openTeamDefaultsKey: String {
+    isOfficial ? "openTeam" : "instance.\(instanceKey).openTeam"
+  }
+
   public var hostOrderDefaultsKey: String {
     isOfficial ? HomeDisplayStorageKeys.hostOrder : "instance.\(instanceKey).hostOrder"
   }
