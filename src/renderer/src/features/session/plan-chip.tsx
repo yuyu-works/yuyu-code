@@ -14,6 +14,7 @@ import {
   type TrailStep,
   type TrailSubstep,
 } from '@renderer/components/affect/agent-trail'
+import { GlideList } from '@renderer/components/glide-list'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -235,7 +236,6 @@ export function PlanChipPopoverContent({
       tone={tone}
       waitingText={waitingText}
       open={open}
-      flat
       onOpenSubagent={(child) => {
         onClose()
         openSession(child.id, child.projectPath)
@@ -397,8 +397,7 @@ function Chip({
     />
   )
 
-  const popoverClassName =
-    'ks-plan-pop app-region-no-drag w-[380px] max-w-[calc(100vw-24px)] bg-transparent p-0 shadow-none'
+  const popoverClassName = 'ks-plan-pop app-region-no-drag w-max overflow-hidden p-0'
 
   if (tapToOpen) {
     return (
@@ -465,7 +464,6 @@ export function PlanPopoverBody({
   tone,
   waitingText,
   open,
-  flat = false,
   onOpenSubagent,
 }: {
   items: readonly PlanItem[]
@@ -476,8 +474,6 @@ export function PlanPopoverBody({
   /** yuyu: what the waiting step shows at its end. */
   waitingText: string
   open: boolean
-  /** Drops the trail's own card when another panel already frames it. */
-  flat?: boolean
   onOpenSubagent: (child: SessionSummary) => void
 }) {
   const { t } = useTranslation('session')
@@ -590,26 +586,28 @@ export function PlanPopoverBody({
 
   return (
     <div ref={body} data-testid="plan-popover-body">
-      <AgentTrail
-        steps={steps}
-        title={t('planChip.title')}
-        formatTime={shortDuration}
-        className={flat ? 'ks-plan-trail ks-plan-trail--flat' : 'ks-plan-trail'}
-        labels={{
-          title: t('planChip.title'),
-          running: t('planChip.trail.running'),
-          waiting: waitingText, // yuyu
-          failed: t('planChip.trail.failed'),
-          done: t('planChip.trail.done'),
-          pending: t('planChip.trail.pending'),
-          empty: t('planChip.trail.empty'),
-          untitled: t('planChip.trail.untitled'),
-          earlier: t('planChip.trail.earlier'),
-          more: t('planChip.trail.more'),
-          fewer: t('planChip.trail.fewer'),
-          count: t('planChip.trail.count'),
-        }}
-      />
+      <GlideList rows=".ui-atrc__row, .ui-atrc__subbtn, .ui-atrc__fold">
+        <AgentTrail
+          steps={steps}
+          title={t('planChip.title')}
+          formatTime={shortDuration}
+          className="ks-plan-trail"
+          labels={{
+            title: t('planChip.title'),
+            running: t('planChip.trail.running'),
+            waiting: waitingText, // yuyu
+            failed: t('planChip.trail.failed'),
+            done: t('planChip.trail.done'),
+            pending: t('planChip.trail.pending'),
+            empty: t('planChip.trail.empty'),
+            untitled: t('planChip.trail.untitled'),
+            earlier: t('planChip.trail.earlier'),
+            more: t('planChip.trail.more'),
+            fewer: t('planChip.trail.fewer'),
+            count: t('planChip.trail.count'),
+          }}
+        />
+      </GlideList>
     </div>
   )
 }
