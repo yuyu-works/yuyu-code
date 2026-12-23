@@ -35,8 +35,11 @@ internal class RemoteDesktopTwoFingers {
     fun land(a: Offset, b: Offset, time: Long) {
         landed = Both(a, b)
         speed.resetTracking()
-        pass(landed, time)
+        reach(landed, time)
     }
+
+    /** Where they were on their way to the next step, which tells how fast they go. */
+    fun pass(a: Offset, b: Offset, time: Long) = speed.addPosition(time, (a + b) / 2f)
 
     /**
      * Returns null until it is clear what the fingers do. The first step counts from where that became
@@ -45,7 +48,7 @@ internal class RemoteDesktopTwoFingers {
     fun move(a: Offset, b: Offset, time: Long): Step? {
         var from = last
         val to = Both(a, b)
-        pass(to, time)
+        reach(to, time)
         if (intent == TwoFingerIntent.UNDECIDED) {
             intent = twoFingerIntent(travel(to), spanChange(to), CLEAR_DISTANCE)
             if (intent == TwoFingerIntent.UNDECIDED) return null
@@ -65,7 +68,7 @@ internal class RemoteDesktopTwoFingers {
         return Offset(velocity.x, velocity.y)
     }
 
-    private fun pass(both: Both, time: Long) {
+    private fun reach(both: Both, time: Long) {
         last = both
         movedAt = time
         speed.addPosition(time, both.middle)

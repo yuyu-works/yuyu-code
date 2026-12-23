@@ -2,8 +2,10 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import androidx.compose.animation.core.FloatExponentialDecaySpec
 import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.HistoricalChange
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -43,7 +45,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
 class RemoteDesktopGesturesTest {
 
     /** Hands touches to the gestures without a device. They are done with one when [tell] returns. */
@@ -164,7 +166,8 @@ class RemoteDesktopGesturesTest {
             }
         }
 
-        private fun tell(now: Map<Long, Offset>, taken: Boolean = false) {
+        /** Of the places [before] the app hears only now. */
+        private fun tell(now: Map<Long, Offset>, taken: Boolean = false, before: List<Pair<Long, Map<Long, Offset>>> = emptyList()) {
             val time = test.currentTime
             screen.tell(
                 PointerEvent(
@@ -179,7 +182,7 @@ class RemoteDesktopGesturesTest {
                             previousPressed = id in fingers,
                             isInitiallyConsumed = taken,
                             type = type,
-                        )
+                        ).copy(historical = before.map { (then, places) -> HistoricalChange(then, places.getValue(id) * density) })
                     },
                 ),
             )
@@ -196,13 +199,18 @@ class RemoteDesktopGesturesTest {
 
         fun up(finger: Long = 1) = tell(fingers - finger)
 
-        /** Every finger that is down goes its [way], a step with each frame. */
-        fun move(ms: Long, way: (finger: Long) -> Offset) = repeat((ms / 16).toInt()) {
+        /** Every finger that is down goes its [way]. The app hears of it with each frame, or [every] so many ms if it is busy. */
+        fun move(ms: Long, every: Long = 16, way: (finger: Long) -> Offset) = repeat((ms / every).toInt()) {
+            fun after(time: Long) = fingers.mapValues { (finger, at) -> at + way(finger) * (time.toFloat() / ms) }
+            val before = (16 until every step 16).map { time ->
+                rest(16)
+                test.currentTime to after(time)
+            }
             rest(16)
-            tell(fingers.mapValues { (finger, at) -> at + way(finger) * (16f / ms) })
+            tell(after(every), before = before)
         }
 
-        fun slide(dx: Float, dy: Float = 0f, ms: Long = 160) = move(ms) { Offset(dx, dy) }
+        fun slide(dx: Float, dy: Float = 0f, ms: Long = 160, every: Long = 16) = move(ms, every) { Offset(dx, dy) }
 
         /** Two fingers 60 dp apart, with their middle at 130 across and 400 down. */
         fun twoDown() {
@@ -759,9 +767,9 @@ class RemoteDesktopGesturesTest {
     }
 
     /** Two fingers let go of the page on their way up. */
-    private fun Phone.fling() {
+    private fun Phone.fling(every: Long = 16) {
         twoDown()
-        slide(dx = 0f, dy = -80f)
+        slide(dx = 0f, dy = -80f, every = every)
         twoUp()
     }
 
@@ -780,6 +788,12 @@ class RemoteDesktopGesturesTest {
             assertTrue(gone.sum() > 300, "$mode: $gone")
             assertEquals(1, phone.wheels.map { place(it.x, it.y) }.toSet().size, "$mode")
             assertEquals(listOf("scroll"), phone.sent, "$mode")
+
+            // It goes as far when the app is busy and hears of the fingers only now and then.
+            val busy = Phone(this, mode)
+            busy.fling(every = 80)
+            busy.rest(5_000)
+            assertEquals(phone.wheels.sumOf { it.deltaY }.toFloat(), busy.wheels.sumOf { it.deltaY }.toFloat(), 2f, "$mode")
 
             // Fingers that rest before they lift let go of a page at rest.
             val still = Phone(this, mode)

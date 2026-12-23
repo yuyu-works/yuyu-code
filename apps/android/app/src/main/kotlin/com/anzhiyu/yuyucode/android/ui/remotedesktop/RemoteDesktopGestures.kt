@@ -521,6 +521,10 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                         onSetLocalDragging(false)
                     }
                     if (pair == first.id to second.id) {
+                        // An app that is busy hears of several places at once.
+                        for ((a, b) in first.historical.zip(second.historical)) {
+                            twoFingers.pass(a.position / density, b.position / density, a.uptimeMillis)
+                        }
                         twoFingers.move(first.position / density, second.position / density, time)
                             ?.let { moveTwoFingers(it, middle) }
                     } else {
