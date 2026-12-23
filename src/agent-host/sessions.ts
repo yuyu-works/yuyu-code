@@ -4028,6 +4028,7 @@ const PREPARED_CREATE_PARAMS: ReadonlySet<string> = new Set<keyof CreateParams>(
   'options',
   'preparedId',
   'prompt',
+  'source',
   'title',
   'language',
   'device',
