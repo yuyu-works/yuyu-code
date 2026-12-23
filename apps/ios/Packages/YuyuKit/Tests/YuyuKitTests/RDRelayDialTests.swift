@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Synchronization
 import Testing
 
@@ -271,5 +272,105 @@ private final class DesktopSocket: RelaySocket {
       try await waitFor { closed.withLock { !$0.isEmpty } }
       #expect(closed.withLock { $0 } == [code], "\(change)")
     }
+  }
+
+  /// A line may bring the end of the picture and the node's reason all at once, while the phone is
+  /// still at an earlier part, and the connection takes no input from then on.
+  @Test(arguments: FakeNode.goneCodes) func readsTheNodesReasonAfterTheRest(_ code: Int) async throws {
+    let node = try LoopbackNode(parts: 20, code: code)
+    defer { node.stop() }
+    let socket = try await node.socket()
+    #expect(try await socket.receive() == .text("0"))
+    for _ in 0..<20 {
+      socket.send(.text("input"))
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    for part in 1..<20 { #expect(try await socket.receive() == .text("\(part)")) }
+    await #expect(throws: RelaySocketClosed(code: code)) { try await socket.receive() }
+  }
+
+  @Test func readsNothingMoreOnceItClosedItsSocket() async throws {
+    let node = try LoopbackNode(parts: 200)
+    defer { node.stop() }
+    let socket = try await node.socket()
+    for part in 0..<180 { #expect(try await socket.receive() == .text("\(part)")) }
+    try await Task.sleep(for: .milliseconds(50))
+    socket.close()
+    await #expect(throws: RelaySocketClosed(code: nil)) { try await socket.receive() }
+  }
+
+  @Test(arguments: ["node", "line", "phone", "reader"])
+  func tellsAWaitingReaderOfTheEnd(by who: String) async throws {
+    let node = try LoopbackNode(parts: 1)
+    defer { node.stop() }
+    let socket = try await node.socket()
+    #expect(try await socket.receive() == .text("0"))
+    let reading = Task { try await socket.receive() }
+    try await Task.sleep(for: .milliseconds(50))
+    switch who {
+    case "node": node.close(4404)
+    case "line": node.stop()
+    case "phone": socket.close()
+    default: reading.cancel()
+    }
+    await #expect(throws: RelaySocketClosed(code: who == "node" ? 4404 : nil)) { try await reading.value }
+  }
+}
+
+/// A node on loopback, without TLS. A viewer that says something gets its parts all at once, each
+/// after a ping, and the `code` it closes with if there is one.
+private final class LoopbackNode: Sendable {
+  private let listener: NWListener
+  private let viewers = Mutex<[NWConnection]>([])
+
+  init(parts: Int, code: Int? = nil) throws {
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+    listener = try NWListener(using: parameters)
+    listener.newConnectionHandler = { [weak self] viewer in
+      self?.viewers.withLock { $0.append(viewer) }
+      viewer.receiveMessage { _, _, _, _ in
+        for part in 0..<parts {
+          Self.say(.ping, to: viewer)
+          Self.say(.text, "\(part)", to: viewer)
+        }
+        if let code { self?.close(code) }
+      }
+      viewer.start(queue: DispatchQueue(label: "test.node"))
+    }
+  }
+
+  /// A viewer's open socket, that said something.
+  func socket() async throws -> NWRelaySocket {
+    let ports = AsyncStream<UInt16>.makeStream()
+    listener.stateUpdateHandler = { [weak listener] state in
+      if case .ready = state, let port = listener?.port { ports.continuation.yield(port.rawValue) }
+    }
+    listener.start(queue: DispatchQueue(label: "test.node"))
+    var ready = ports.stream.makeAsyncIterator()
+    let port = try #require(await ready.next())
+    let socket = NWRelaySocket(url: try #require(URL(string: "ws://127.0.0.1:\(port)"))) { _ in nil }
+    try await socket.open()
+    socket.send(.text("hello"))
+    return socket
+  }
+
+  func close(_ code: Int) {
+    for viewer in viewers.withLock({ $0 }) { Self.say(.close, code: code, to: viewer) }
+  }
+
+  func stop() {
+    listener.cancel()
+    for viewer in viewers.withLock({ $0 }) { viewer.forceCancel() }
+  }
+
+  private static func say(
+    _ opcode: NWProtocolWebSocket.Opcode, _ text: String = "", code: Int? = nil, to viewer: NWConnection
+  ) {
+    let metadata = NWProtocolWebSocket.Metadata(opcode: opcode)
+    if let code { metadata.closeCode = code == 1000 ? .protocolCode(.normalClosure) : .privateCode(UInt16(code)) }
+    let context = NWConnection.ContentContext(identifier: "test", metadata: [metadata])
+    viewer.send(content: Data(text.utf8), contentContext: context, completion: .idempotent)
   }
 }
