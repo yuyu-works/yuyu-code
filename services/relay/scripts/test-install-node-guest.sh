@@ -165,7 +165,7 @@ hung_up() {
 	setsid sh -s -- upgrade </test/install.sh >/dev/null 2>&1 &
 	upgrading=$!
 	soon 40 stopping
-	kill -HUP -- "-$upgrading"
+	kill -HUP "-$upgrading"
 	wait "$upgrading"
 	[ $? = 143 ] && stopping
 }
