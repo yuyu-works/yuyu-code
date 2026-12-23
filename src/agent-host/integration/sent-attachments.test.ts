@@ -234,6 +234,42 @@ it('removes a file with the last session that sent it', async () => {
   await expect.poll(sentFiles).toEqual(['other'])
 })
 
+it('keeps the files of a Bot that moves to another computer', async () => {
+  const { host, window, send, withFile, botWithJob, read } = await start()
+  const target = {
+    hostId: 'devbox',
+    name: 'DevBox',
+    platform: process.platform,
+    online: true,
+    self: false,
+    projects: [],
+    agents: [],
+    load: null,
+  }
+  // The other computer takes the Bot in.
+  host.host.botRemoteCall = async (call) => ({
+    ok: true,
+    data: call.kind === 'list_targets' ? [target] : null,
+  })
+  const { botId, work } = await botWithJob()
+  await send('work', work)
+  const { sessionId: chat } = await window.request('bots.sendMain', {
+    botId,
+    text: 'Read chat',
+    content: await withFile('chat'),
+  })
+  await window.open(chat)
+  await window.until(() => linked(window.entries(chat)).length === 1)
+  await window.untilStatus(chat, 'ready')
+  const last = await send('last')
+
+  await window.request('bots.moveHome', { botId, hostId: target.hostId })
+  // Files are looked at in turn, so once this one is gone the Bot's have been.
+  await window.request('sessions.delete', { sessionId: last })
+  await expect.poll(sentFiles).toEqual(['chat', 'work'])
+  expect(await read(work)).toEqual(['work'])
+})
+
 it('removes the files of archived work with the work, after the days the settings name', async () => {
   const before = await startLastMonth()
   const { work, job } = await before.botWithJob()

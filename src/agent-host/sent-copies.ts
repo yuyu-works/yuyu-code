@@ -16,12 +16,8 @@ const STAT_LIMIT = 8
 const COPY_NAME = /^([0-9a-f]{64})(?:\.[a-z0-9]+)?$/
 /** The lists of sessions, returned messages and drafts, and the threads, moved aside as damaged. */
 const MOVED_ASIDE = /^(?:sessions\.json|returned\.json|attachments\.json|threads\.db)\.corrupt-/
-/** The files in state/ whose content memory holds as it is now. */
-const IN_MEMORY: ReadonlySet<string> = new Set([
-  'sessions.json',
-  'returned.json',
-  'attachments.json',
-])
+/** The files in state/ whose content the sessions tell as it is now. */
+const IN_SESSIONS: ReadonlySet<string> = new Set(['sessions.json', 'returned.json'])
 
 /** What the sessions hold beside their stored threads. */
 export interface SessionSentRefs {
@@ -212,12 +208,13 @@ export class SentCopies {
 
   /**
    * Adds the copies the other files in state/ name: a Bot's job that waits for its session, a
-   * Routine and a workflow keep prompts of their own, and a list moved aside what it held.
+   * Routine and a workflow keep prompts of their own, a list of drafts from a newer app was not
+   * read, and a list moved aside is there with what it held.
    */
   private async addFromState(hashes: Set<string>): Promise<void> {
     const { stateDir } = this.options
     for (const entry of await readdir(stateDir, { withFileTypes: true })) {
-      if (entry.isDirectory() || !entry.name.endsWith('.json') || IN_MEMORY.has(entry.name)) {
+      if (entry.isDirectory() || !entry.name.endsWith('.json') || IN_SESSIONS.has(entry.name)) {
         continue
       }
       addSentHashes(await readFile(path.join(stateDir, entry.name), 'utf8'), hashes)

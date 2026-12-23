@@ -264,7 +264,7 @@ const holders: [string, Folder][] = [
     },
   ],
   [
-    'the draft of an edited message',
+    'a draft',
     {
       state: {
         'attachments.json': JSON.stringify({
@@ -281,6 +281,17 @@ const holders: [string, Folder][] = [
               addedAt: 1,
             },
           ],
+        }),
+      },
+    },
+  ],
+  [
+    'a draft in a list from a newer app',
+    {
+      state: {
+        'attachments.json': JSON.stringify({
+          version: 999,
+          drafts: [{ file: `/data/attachments/sent/${nameOf('a')}` }],
         }),
       },
     },
@@ -325,6 +336,15 @@ describe('the sweep at a start', () => {
     await host.copy('b', 29)
     await host.attachments.sent.sweep()
     expect(await host.copies()).toEqual(['b'])
+  })
+
+  it('counts a draft that is not saved yet, as of a sent message that is edited', async () => {
+    const host = await start()
+    const file = path.join(host.attachments.sentFolder, nameOf('a'))
+    await host.attachments.addPath(file, 'file', null)
+    await host.attachments.sent.sweep()
+    expect(await host.copies()).toEqual(['a'])
+    await host.attachments.flush()
   })
 
   it('counts a thread in memory, as of a fork that is not stored yet', () => {
