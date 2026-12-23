@@ -263,6 +263,26 @@ describe('Computer live on a paired connection', () => {
     },
   )
 
+  it.each([
+    ['claimed', 'drops'],
+    ['claimed', 'moves'],
+    ['open', 'drops'],
+    ['open', 'moves'],
+  ])('ends a dedicated window lane that is %s when its connection %s', async (phase, how) => {
+    const { env, control, viewerId, rd, signal } = await prepareWindow()
+    const lane = await env.connect({ role: 'data', rd }, rd)
+    if (phase === 'open') await openStream(lane, viewerId, true)
+    const { resume: token } = (await control.first) as Welcome
+    if (how === 'drops') control.close()
+    else {
+      const resume = { token, received: control.received() }
+      await env.connect({ resume, standby: 'keep' }, 'direct')
+    }
+    await lane.closing
+    expect(signal.aborted).toBe(true)
+    expect(env.server.online()).toHaveLength(how === 'drops' ? 0 : 1)
+  })
+
   it('releases a dedicated window lane without opening the desktop plugin', async () => {
     const { env, control, viewerId, rd, signal } = await prepareWindow()
     const lane = await env.connect({ role: 'data', rd }, rd)

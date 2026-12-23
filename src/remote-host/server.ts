@@ -177,6 +177,7 @@ import {
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
+import { closedWith, type ConnectionEnd } from './connection-end'
 import { DataLaneRouter, HostDataLane } from './data-lane'
 import { DeviceDevices, isDeviceMethod } from './device-devices'
 import {
@@ -510,8 +511,8 @@ export class RemoteServer {
     )
   }
 
-  resetRdRelay(node?: Pick<RdRelayBinding, 'regionId' | 'generation'>): void {
-    this.rdRelay.reset(node)
+  resetRdRelay(node?: Pick<RdRelayBinding, 'regionId' | 'generation'>, why?: ConnectionEnd): void {
+    this.rdRelay.reset(node, why)
     // A lost registration already closes its accepted sockets. Keep other nodes alive.
     if (node) return
     for (const connection of this.connections) {
@@ -707,6 +708,7 @@ export class RemoteServer {
     for (const session of this.sessions) {
       if (session.device.id === added.id) session.syncDevice(added)
     }
+    this.rdRelay.recheck(added.id)
     this.options.changed()
     if (!this.options.devices.isCurrent(added)) return null
     if (!before) this.options.joined?.(added, via)
@@ -736,6 +738,7 @@ export class RemoteServer {
     // The store forgets the device before its write, so a handshake meanwhile finds it removed.
     const expired = by !== 'owner' && !!device?.twoWayHostId
     const removing = this.options.devices.remove(id, expired)
+    this.rdRelay.recheck(id)
     // Stop serving the old sessions immediately, but only acknowledge a durable removal.
     const reason = removing.then<ClosingReason>((written) => {
       if (!written || provisional) return 'unavailable'
@@ -866,7 +869,7 @@ export class RemoteServer {
   /** Tells every device why, ends every connection and writes the devices' last connections. */
   async stop(reason: 'remote_off' | 'stopping'): Promise<void> {
     this.stopped = true
-    this.resetRdRelay()
+    this.resetRdRelay(undefined, `by this computer (${reason})`)
     if (this.refusedTimer) clearTimeout(this.refusedTimer)
     this.refusedTimer = null
     if (this.sweeper) clearInterval(this.sweeper)
@@ -1054,7 +1057,7 @@ class DeviceConnection {
   supportsComputerLive = false
   supportsRdRelay = false
   helloAccount: string | null = null
-  private releaseRdRelay?: () => void
+  private releaseRdRelay?: (why: ConnectionEnd) => void
   /** 客户端是否在 hello 中声明支持超过 64 KiB 的大响应走字节流分块传输。 */
   responseStream = false
   /** Whether the device's hello advertised explicit device list watch polling. */
@@ -1120,7 +1123,7 @@ class DeviceConnection {
     this.viaBlockedRdRelay = isRemoteDesktopBlockedVia(via)
     const { options } = server
     this.timer = setTimeout(() => this.end(), options.helloTimeoutMs ?? HELLO_TIMEOUT_MS)
-    transport.onClose(() => this.end())
+    transport.onClose((code) => this.end(closedWith(code)))
     transport.onMessage((message) => {
       if (this.state === 'closed') return
       this.keepalive?.heard()
@@ -1153,14 +1156,13 @@ class DeviceConnection {
     }
     this.state = 'closing'
     this.closing = (async () => {
+      let said = typeof reason === 'string' ? reason : null
       if (this.channel) {
-        const closing: Closing = {
-          type: 'closing',
-          reason: typeof reason === 'string' ? reason : await reason,
-        }
+        said ??= await reason
+        const closing: Closing = { type: 'closing', reason: said }
         await this.channel.send({ kind: 'json', value: closing }).catch(() => {})
       }
-      this.end()
+      this.end(`by this computer (${said ?? 'session ended'})`)
     })()
     return this.closing
   }
@@ -1203,7 +1205,7 @@ class DeviceConnection {
       write: (frame) => this.transport.send(frame),
       message: (channelMessage) => this.receive(channelMessage),
       part: () => this.keepalive?.coming(),
-      end: () => this.end(),
+      end: () => this.end('by this computer (invalid data)'),
     })
     this.state = discovered && discovered !== 'refused' ? 'commit' : 'hello'
     this.transport.send(reply)
@@ -1440,7 +1442,10 @@ class DeviceConnection {
     const hostAccount = this.server.account
     if (account !== null && hostAccount !== null && account !== hostAccount) {
       // Neither a failed try at the code nor a request the owner hears of: the code stays open.
-      if (this.device) this.server.options.devices.noteAccount(this.device.id, account)
+      if (this.device) {
+        this.server.options.devices.noteAccount(this.device.id, account)
+        this.server.rdRelay.recheck(this.device.id)
+      }
       this.server.options.log(
         'info',
         `Turned away ${this.device ? `device ${this.device.id}` : 'a device'} of another account`,
@@ -1478,6 +1483,7 @@ class DeviceConnection {
     this.device = device
     if (!joining && !this.rdOffers) {
       this.server.options.devices.noteAccount(device.id, account)
+      if (hello.role !== 'data') this.server.rdRelay.recheck(device.id)
       if (this.server.options.devices.notePlatform(device.id, hello.client.platform)) {
         this.device = this.server.options.devices.get(device.id) ?? device
       }
@@ -1538,6 +1544,7 @@ class DeviceConnection {
         log: this.server.options.log,
         idleMs: this.server.options.dataLaneIdleMs,
         keepalive: this.server.options.keepalive,
+        onSilent: () => this.releaseRdRelay?.('by this computer (device stopped answering)'),
         onEnded: () => this.end(),
       })
       this.dataLane = lane
@@ -1734,10 +1741,7 @@ class DeviceConnection {
         this.probedAt = Date.now()
         this.sendNow({ type: 'ping' } satisfies Ping)
       },
-      silent: () => {
-        this.server.options.log('info', `Device ${this.device?.id} stopped answering`)
-        this.end()
-      },
+      silent: () => this.end('by this computer (device stopped answering)'),
     })
   }
 
@@ -1798,16 +1802,18 @@ class DeviceConnection {
     this.channel?.send({ kind: 'json', value }, { priority: 'high' }).catch(() => {})
   }
 
-  private end(): void {
+  private end(why: ConnectionEnd = 'by this computer (session ended)'): void {
     if (this.state === 'closed') return
     if (this.dataLane) {
-      this.server.options.log('info', `Data lane: ${this.acceptVia} closed`)
+      // Releasing a dedicated lane's reservation logs its end, with who ended it and why.
+      if (!this.releaseRdRelay) {
+        this.server.options.log('info', `Data lane: ${this.acceptVia} closed`)
+      }
     } else if (this.acceptVia === 'p2p' && (this.state === 'handshake' || this.state === 'hello')) {
       this.server.options.log('info', `Data lane: P2P closed during ${this.state}`)
     }
     this.state = 'closed'
-    this.releaseRdRelay?.()
-    if (this.session) this.server.rdRelay.cancel(this)
+    this.releaseRdRelay?.(why)
     clearTimeout(this.timer)
     this.keepalive?.stop()
     this.transport.close()
@@ -1819,7 +1825,7 @@ class DeviceConnection {
       lane.end()
       this.server.dataLaneEnded(lane)
     } else if (this.session) {
-      this.session.detached(this)
+      this.session.detached(this, why)
     } else {
       this.server.connectionEnded(this)
       if (this.device && this.pairingOwner)
@@ -2046,6 +2052,7 @@ class DeviceSession {
   /** Runs on the connection whose hello opened it. */
   start(connection: DeviceConnection): void {
     this.connection = connection
+    this.logPath(`connected over ${connection.acceptVia}: new session`)
     this.server.clearStaleFocusedSessions(this.device.id)
     const port = this.port!
     // Sent before the port's listener is set, so nothing from the agent host comes before it.
@@ -2109,9 +2116,18 @@ class DeviceSession {
     const previous = this.connection
     if (previous) this.server.computerLive.revoke(previous)
     if (previous && previous !== connection) this.countBytes(previous)
+    const promoted = this.standby === connection
     this.connection = connection
     this.state = 'open'
-    if (this.standby === connection) this.standby = null
+    if (promoted) this.standby = null
+    const via = connection.acceptVia
+    const how = promoted ? 'standby took over' : previous ? 'new connection' : 'session resumed'
+    const kept = keep && this.standbys ? ', old one kept as standby' : ''
+    if (previous === connection) this.logPath(`stayed on ${via}: move given up`)
+    else if (previous) this.logPath(`moved from ${previous.acceptVia} to ${via}: ${how}${kept}`)
+    else this.logPath(`connected over ${via}: ${how}`)
+    // The desktop the device has open goes along, if this connection may have one too.
+    this.server.rdRelay.move(this, connection)
     if (connection.viaBlockedRdRelay) {
       this.remoteDesktop?.movedToBlockedRelay()
     }
@@ -2123,7 +2139,6 @@ class DeviceSession {
     // previous one, even when it is this one, so what it had half sent there it sends again.
     if (previous) {
       if (previous !== connection) {
-        this.server.rdRelay.cancel(previous)
         if (keep && this.standbys) this.standBy(previous)
         else previous.drop()
       }
@@ -2252,6 +2267,7 @@ class DeviceSession {
   /** Keeps `connection` beside the session's own as its standby; false when it cannot. */
   join(connection: DeviceConnection): boolean {
     if (!this.live || !this.standbys || connection === this.connection) return false
+    this.logPath(`connected over ${connection.acceptVia}: standby`)
     this.standBy(connection)
     return true
   }
@@ -2274,13 +2290,20 @@ class DeviceSession {
     this.end()
   }
 
+  /** How the device's connections come and go, by the kind of path and never the address. */
+  private logPath(what: string): void {
+    this.server.options.log('info', `Device ${this.device.id} ${what}`)
+  }
+
   /** A connection of the session ended: the session waits for its device, or ends with it. */
-  detached(connection: DeviceConnection): void {
+  detached(connection: DeviceConnection, why: ConnectionEnd): void {
     if (connection === this.standby) {
       this.standby = null
+      this.logPath(`disconnected from ${connection.acceptVia}: standby closed ${why}`)
       return
     }
     if (connection !== this.connection) return
+    this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`)
     const wasForeground = this.foreground
     this.server.options.twoWay?.disconnected(connection)
     this.server.computerLive.revoke(connection)
@@ -2288,8 +2311,10 @@ class DeviceSession {
     this.connection = null
     this.outbox.detach()
     if (this.state !== 'open') return
-    if (!this.resumable) return this.end()
+    if (!this.resumable) return this.end('with its connection')
     this.state = 'away'
+    // The desktop the device has open waits with the session, which alone can take it up again.
+    this.server.rdRelay.move(this, null)
     if (wasForeground && !this.foreground) {
       this.syncHostShown()
       this.server.options.notifications?.()?.deviceChanged()
@@ -2302,7 +2327,10 @@ class DeviceSession {
       this.paceMs >= BACKGROUND_PACE_MS
         ? (options.backgroundResumeMs ?? BACKGROUND_RESUME_MS)
         : (options.resumeMs ?? RESUME_MS)
-    this.awayTimer = setTimeout(() => this.end(), waitMs)
+    this.awayTimer = setTimeout(
+      () => this.end('by this computer (session did not come back)'),
+      waitMs,
+    )
     options.changed()
   }
 
@@ -2315,7 +2343,8 @@ class DeviceSession {
     if (this.connection) this.server.options.twoWay?.disconnected(this.connection)
     this.state = 'closing'
     if (this.connection) this.server.computerLive.revoke(this.connection)
-    if (this.connection) this.server.rdRelay.cancel(this.connection)
+    const said = typeof reason === 'string' ? reason : 'session ended'
+    this.server.rdRelay.end(this, `by this computer (${said})`)
     if (wasForeground && !this.foreground) {
       this.server.options.notifications?.()?.deviceChanged()
     }
@@ -2333,12 +2362,13 @@ class DeviceSession {
   }
 
   /** Ends the session at once: its device's next hello finds no session to resume. */
-  end(): void {
+  end(why: ConnectionEnd = 'by this computer (session ended)'): void {
     if (this.state === 'closed') return
     const wasForeground = this.foreground
     if (this.connection) this.server.options.twoWay?.disconnected(this.connection)
     this.state = 'closed'
     if (this.connection) this.server.computerLive.revoke(this.connection)
+    this.server.rdRelay.end(this, why)
     this.finishPairing()
     if (wasForeground && !this.foreground) {
       this.server.options.notifications?.()?.deviceChanged()
@@ -2370,6 +2400,7 @@ class DeviceSession {
     const standby = this.standby
     this.connection = null
     this.standby = null
+    if (connection) this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`)
     connection?.drop()
     standby?.drop()
     this.server.sessionEnded(this)
@@ -2442,7 +2473,6 @@ class DeviceSession {
   syncDevice(device: PairedDevice): void {
     if (this.connection?.device && !this.server.options.devices.isCurrent(this.connection.device)) {
       this.server.computerLive.revoke(this.connection)
-      this.server.rdRelay.cancel(this.connection)
     }
     const nameChanged = this.device.name !== device.name
     this.device = device
@@ -2619,7 +2649,7 @@ class DeviceSession {
         const control = this.connection
         if (!binding || !control) return
         if (type === 'rd.cancel') return this.server.rdRelay.cancel(control, binding)
-        void this.server.rdRelay.prepare(control, binding, (reply) => {
+        void this.server.rdRelay.prepare(this, control, binding, (reply) => {
           if (this.connection === control && this.connected) this.send(reply)
         })
         return
