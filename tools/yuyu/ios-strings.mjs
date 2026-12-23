@@ -160,6 +160,8 @@ const MISSING_APP_KEYS = [
 // Keys superseded by newer upstream source copy; remove them from the main app catalog on sync.
 const STALE_APP_KEYS = [
   'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
+  // The desktop says model provider now, so the model menu has its own text in the Yuyu table.
+  'Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.',
 ]
 
 // What macOS calls the permission to control the computer, by version, as mac-permissions.ts has it

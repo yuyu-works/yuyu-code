@@ -341,7 +341,8 @@ test('AccountSession switches cleanly between Official and self-hosted instances
 
   // Complete Company A sign-in -> verifies 15-min cap, instanceAdmin, and no official calls made
   const aPending = JSON.parse(vaults.companyA.value).pending;
-  assert.equal(await session.completeSignIn(`${kit.ACCOUNT_REDIRECT_URI}?state=${aPending.state}&code=corp-code`), true);
+  const fromA = `iss=${encodeURIComponent(COMPANY_A_ORIGIN)}`;
+  assert.equal(await session.completeSignIn(`${kit.ACCOUNT_REDIRECT_URI}?state=${aPending.state}&code=corp-code&${fromA}`), true);
   assert.equal(session.state.status, 'signedIn');
   assert.equal(session.state.reading.account.id, 'corp-user-42');
   assert.equal(session.state.reading.account.instanceAdmin, true);
@@ -725,7 +726,8 @@ test('End-to-end in-memory fake company server: real X.509 TLS verify, OIDC PKCE
         challenge: params.get('code_challenge'),
         redirectUri: params.get('redirect_uri'),
       });
-      const cb = `${params.get('redirect_uri')}?code=${code}&state=${encodeURIComponent(params.get('state') ?? '')}`;
+      const cb = `${params.get('redirect_uri')}?code=${code}&iss=${encodeURIComponent(origin)}` +
+        `&state=${encodeURIComponent(params.get('state') ?? '')}`;
       return buildRawHttpResponse(302, { Location: cb }, '');
     }
     if (req.method === 'POST' && reqUrl.pathname === '/api/oauth/token') {
@@ -906,7 +908,8 @@ test('End-to-end in-memory fake company server: real X.509 TLS verify, OIDC PKCE
   await errSession.signIn(clientInfo, async () => {});
   const errPending = JSON.parse(errVault.value).pending;
   assert.equal(
-    await errSession.completeSignIn(`${kit.ACCOUNT_REDIRECT_URI}?state=${errPending.state}&error=group_not_allowed`),
+    await errSession.completeSignIn(
+      `${kit.ACCOUNT_REDIRECT_URI}?state=${errPending.state}&error=group_not_allowed&iss=${encodeURIComponent(origin)}`),
     true,
   );
   assert.equal(errSession.state.status, 'signedOut');
@@ -1209,7 +1212,8 @@ async function openSignIn(session) {
   let opened = '';
   await session.signIn(clientInfo, async (url) => { opened = url; });
   assert.equal(session.state.status, 'signingIn');
-  return `${kit.ACCOUNT_REDIRECT_URI}?state=${new URL(opened).searchParams.get('state')}&code=ok-code`;
+  const { origin, searchParams } = new URL(opened);
+  return `${kit.ACCOUNT_REDIRECT_URI}?state=${searchParams.get('state')}&code=ok-code&iss=${encodeURIComponent(origin)}`;
 }
 
 test('a token refresh that returns after a server switch stays with the official service', async (t) => {
@@ -1351,6 +1355,48 @@ test('a sign-in that returns after a server switch stays with the server it was 
   );
   assert.equal(session.state.status, 'signedIn');
   assert.equal(session.state.reading.account.id, 'user-1');
+});
+
+test('a sign-in is settled by the server it began at, whichever is in use when the answer comes', async (t) => {
+  const { wired, store, company, session } = await wiredWithCompany(t, 'yuyu-answers-');
+  wired.official = async (request) => (request.path === '/api/v1/me' ? officialMe : officialTokens(1));
+  const named = (answer, origin) => answer.replace(/iss=.*/, `iss=${encodeURIComponent(origin)}`);
+  const exchanges = () => [...wired.hostedRequests, ...wired.pinnedRequests]
+    .filter(({ path }) => path === '/api/oauth/token').map(({ origin }) => origin);
+  const switchTo = async (id) => {
+    assert.equal(store.switchInstance(id).ok, true);
+    await settle();
+  };
+
+  const official = await openSignIn(session);
+  assert.match(official, /iss=https%3A%2F%2Fcode\.anzhiyu\.com$/);
+  await switchTo(company.id);
+  assert.equal(await session.completeSignIn(named(official, COMPANY_A_ORIGIN)), false);
+  assert.equal(await session.completeSignIn(official), false);
+  await switchTo(kit.OFFICIAL_INSTANCE_ID);
+  assert.equal(session.state.status, 'signingIn');
+  assert.equal(await session.completeSignIn(named(official, COMPANY_A_ORIGIN)), true);
+  assert.deepEqual([session.state.status, session.state.error], ['signedOut', 'wrong_server']);
+  assert.equal(await session.completeSignIn(official), false);
+  assert.deepEqual(wired.logged, ['A sign-in came back from another server']);
+
+  // Leaving a company server ends what began there.
+  await switchTo(company.id);
+  const atCompany = await openSignIn(session);
+  await switchTo(kit.OFFICIAL_INSTANCE_ID);
+  assert.equal(await session.completeSignIn(named(atCompany, kit.ACCOUNT_ORIGIN)), false);
+  assert.equal(await session.completeSignIn(atCompany), false);
+  await switchTo(company.id);
+  assert.equal(await session.completeSignIn(atCompany), false);
+  assert.deepEqual(exchanges(), []);
+
+  assert.equal(await session.completeSignIn(await openSignIn(session)), true);
+  assert.equal(session.state.status, 'signedIn');
+  await switchTo(kit.OFFICIAL_INSTANCE_ID);
+  assert.equal(await session.completeSignIn(await openSignIn(session)), true);
+  assert.equal(session.state.status, 'signedIn');
+  assert.equal(exchanges().length, 2);
+  assert.equal(wired.logged.length, 1);
 });
 
 test('a company sign-in that is renewed keeps to its server and leaves no secret behind', async (t) => {
@@ -1782,8 +1828,9 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
   const signInCompanyA = async () => {
     let startUrl = '';
     await acctMod.accountSession.signIn(clientInfo, async (u) => { startUrl = u; });
-    const state = new URL(startUrl).searchParams.get('state');
-    assert.equal(await acctMod.accountSession.completeSignIn(`${kit.ACCOUNT_REDIRECT_URI}?state=${state}&code=ok-code`), true);
+    const { origin, searchParams } = new URL(startUrl);
+    const back = new URLSearchParams({ state: searchParams.get('state'), code: 'ok-code', iss: origin });
+    assert.equal(await acctMod.accountSession.completeSignIn(`${kit.ACCOUNT_REDIRECT_URI}?${back}`), true);
     assert.equal(acctMod.accountSession.state.status, 'signedIn');
   };
 
@@ -2158,6 +2205,14 @@ test('Company status, AccountPage, Step 3 sign-in view, and responsive fingerpri
     minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
   }, 'zh-CN');
   assert.equal(providerErrStep3.title, yuyuInstanceCopy('zh-CN').signInFailedTitle);
+
+  const wrongServerStep3 = resolveStep3SignInView({
+    accountStatus: 'signedOut', accountError: 'wrong_server', signInTimedOut: false, signInAttempted: true,
+    personalAllowed: true, updatesAllowed: true, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
+  }, 'zh-CN');
+  assert.deepEqual([wrongServerStep3.title, wrongServerStep3.body, wrongServerStep3.primaryAction],
+    ['没登录成功', '再试一次。', 'tryAgain']);
 
   const timeoutStep3 = resolveStep3SignInView({
     accountStatus: 'signedOut', accountError: '', signInTimedOut: true, signInAttempted: true,

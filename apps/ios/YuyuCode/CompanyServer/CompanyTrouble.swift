@@ -28,13 +28,22 @@ enum CompanyTrouble: Equatable {
   case signIn(SignInFailure)
   case disabled
   case expired
+  /// The server ended the sign-in to be safe, as after a connection that dropped while it was renewed.
+  case signedOutForSafety
+  /// The user ended it on another device.
+  case signedOutElsewhere
+  case signedOutByAdmin
+  /// The company lets the account use the server no more.
+  case noAccess
+  /// The server cannot reach the company's sign-in service, which has to confirm the sign-in.
+  case unconfirmed
   case signedOut
 }
 
 /// What a company server's page offers to do.
 enum CompanyAction: Hashable {
-  case retry, checkAgain, signIn, tryToSignIn, certificate, howToInstall, checkForUpdates, copyDetails, remove, add,
-    chooseServer, personal, signOut
+  case retry, checkAgain, signIn, tryToSignIn, signInAgain, certificate, howToInstall, checkForUpdates, copyDetails,
+    remove, add, chooseServer, personal, signOut
 }
 
 /// What a page says of a company server: its mark, a title, a line or two, and a small last line.
@@ -101,8 +110,33 @@ extension CompanyTrouble {
     case .upgradeRequired: self = CompanyTrouble(policy) ?? .updateRequired(minimum: nil)
     case .policyBlocked: self = CompanyTrouble(policy) ?? .settingsOutdated(code: "policy_blocked")
     case .network: self = .unreachable
+    case .serverError: self = .serverError
     default: self = .signIn(failure)
     }
+  }
+
+  /// Why the server ended a sign-in.
+  init(_ reason: SignedOutReason) {
+    self =
+      switch reason {
+      case .accountPage: .signedOutElsewhere
+      case .admin: .signedOutByAdmin
+      case .disabled: .disabled
+      case .reused: .signedOutForSafety
+      case .noAccess: .noAccess
+      case .expired, .invalid: .expired
+      }
+  }
+
+  /// Why a sign-in that goes on gives no access for now.
+  init(_ trouble: RenewalTrouble) {
+    self =
+      switch trouble {
+      case .unreachable: .unreachable
+      case .serverError: .serverError
+      case .unconfirmed: .unconfirmed
+      case .updateRequired(let minimum): .updateRequired(minimum: minimum)
+      }
   }
 
   /// Whether it is about the certificate, which comes before anything else the server says.
@@ -142,11 +176,14 @@ extension CompanyTrouble {
     case .replaced: [.remove, .personal]
     case .updateRequired, .missingFeature: [.checkForUpdates, .personal]
     case .settingsOutdated: [.checkAgain, .personal]
-    case .offline, .unreachable, .serverError: [.retry, .personal]
+    case .offline, .unreachable: [.retry, .personal]
     case .signIn(.certificateChanged), .signIn(.certificateUntrusted): [.certificate, .personal]
     case .signIn: [.tryToSignIn, .personal]
     case .disabled: [.personal, .signOut]
-    case .expired, .signedOut: [.signIn, .personal]
+    case .noAccess: [.personal, .signInAgain]
+    // The browser helps where the company changed its sign-in service, or something in between refuses the renewal.
+    case .unconfirmed, .serverError: [.retry, .signInAgain, .personal]
+    case .expired, .signedOutForSafety, .signedOutElsewhere, .signedOutByAdmin, .signedOut: [.signIn, .personal]
     }
   }
 
@@ -237,6 +274,8 @@ extension CompanyTrouble {
     case .signIn(.local):
       CompanyWords(
         title: yuyuText("Sign-in didn’t finish"), text: yuyuText("The sign-in page couldn’t open. Try again."))
+    case .signIn(.wrongServer):
+      CompanyWords(title: yuyuText("Couldn’t sign in"), text: yuyuText("company.signIn.tryAgain"))
     case .signIn(.certificateChanged), .signIn(.certificateUntrusted):
       CompanyWords(
         title: yuyuText("Sign-in didn’t finish"),
@@ -254,6 +293,34 @@ extension CompanyTrouble {
         icon: .shieldCheck, tone: .warn, title: yuyuText("Your \(server) sign-in expired"),
         text: yuyuText(
           "Your company asks you to sign in again from time to time. Choose Sign in and confirm in your browser."))
+    case .signedOutForSafety:
+      CompanyWords(
+        icon: .shieldCheck, tone: .warn, title: yuyuText("This device was signed out of \(server) to stay safe"),
+        text: yuyuText(
+          "This usually means the connection dropped at a bad moment. Sign in to pick up where you left off, and tell IT if it keeps happening."
+        ))
+    case .signedOutElsewhere:
+      CompanyWords(
+        icon: .shieldCheck, tone: .warn, title: yuyuText("This device was signed out of \(server)"),
+        text: yuyuText(
+          "It was done from another of your devices. Sign in to keep using it. If that wasn’t you, tell your company’s IT."
+        ))
+    case .signedOutByAdmin:
+      CompanyWords(
+        icon: .shieldCheck, tone: .warn, title: yuyuText("An admin signed you out of \(server)"),
+        text: yuyuText("Sign in to keep using it. Ask your company’s IT if you’re not sure why."))
+    case .noAccess:
+      CompanyWords(
+        title: yuyuText("Your company account can’t use \(server) anymore"),
+        text: yuyuText(
+          "Your team or access may have changed. Ask your company’s IT. Your own computers and sessions aren’t affected."
+        ))
+    case .unconfirmed:
+      CompanyWords(
+        tone: .warn, title: yuyuText("Can’t confirm your sign-in right now"),
+        text: yuyuText(
+          "\(server) can’t reach your company’s sign-in service. It keeps trying on its own, so you don’t need to sign in again."
+        ))
     case .signedOut:
       CompanyWords(
         icon: .shieldCheck, tone: .blue, title: yuyuText("Sign in to \(server)"),
@@ -279,7 +346,10 @@ extension CompanyTrouble {
     case .signIn(.notAllowed): yuyuText("Not set up for Yuyu Code")
     case .signIn: yuyuText("Sign-in didn’t finish")
     case .disabled: yuyuText("Account turned off")
-    case .expired: yuyuText("company.status.signInAgain")
+    case .expired, .signedOutForSafety, .signedOutElsewhere, .signedOutByAdmin:
+      yuyuText("company.status.signInAgain")
+    case .noAccess: yuyuText("No access")
+    case .unconfirmed: yuyuText("Can’t confirm sign-in")
     }
   }
 

@@ -3732,6 +3732,68 @@ describe('agent-given session titles', () => {
     )
   })
 
+  it.each(['fresh', 'prepared', 'in-flight prepared', 'picked prepared'] as const)(
+    'keeps the title a device gives sessions.create over generated ones (%s)',
+    async (kind) => {
+      const agent = titleAgent({
+        ownTitles: 'sent',
+        onPrompt: (_id, target) => {
+          target.apply({
+            patches: [{ op: 'session.update', changes: { title: 'Generated title' } }],
+            effects: [{ kind: 'title', title: 'Generated title' }],
+          })
+        },
+      })
+      const { sessions } = manager({}, { agents: agent.agents, settings: titleSettings })
+      await sessions.load()
+
+      const target = { agentId: 'claude-code' as const, projectPath: '/repo' }
+      const preparing = kind === 'fresh' ? null : sessions.prepare(target, 'device-1')
+      if (preparing) await vi.waitFor(() => expect(agent.newSession).toHaveBeenCalledTimes(1))
+      const prepared = kind === 'in-flight prepared' ? null : await preparing
+      const created = await sessions.create(
+        {
+          ...target,
+          title: 'My own title',
+          ...(kind === 'picked prepared' && prepared ? { preparedId: prepared.id } : {}),
+          prompt: [{ type: 'text', text: 'Check the login flow' }],
+        },
+        'device-1',
+      )
+      await preparing
+      await vi.waitFor(() => expect(agent.prompt).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      expect(agent.newSession).toHaveBeenCalledTimes(1)
+      expect(sessions.summary(created.id).title).toBe('My own title')
+      await sessions.flush()
+      const saved = (await index())?.sessions.find((record) => record.id === created.id)
+      expect(saved).toMatchObject({ title: 'My own title', titleSource: 'given' })
+    },
+  )
+
+  it('still generates a title for a prepared session created without one', async () => {
+    const agent = titleAgent({
+      ownTitles: 'sent',
+      onPrompt: (_id, target) => {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Generated title' } }],
+          effects: [{ kind: 'title', title: 'Generated title' }],
+        })
+      },
+    })
+    const { sessions } = manager({}, { agents: agent.agents, settings: titleSettings })
+    await sessions.load()
+    const target = { agentId: 'claude-code' as const, projectPath: '/repo' }
+    await sessions.prepare(target, 'device-1')
+    const { id } = await sessions.create(
+      { ...target, title: ' ', prompt: [{ type: 'text', text: 'Check the login flow' }] },
+      'device-1',
+    )
+    await vi.waitFor(() => expect(sessions.summary(id).title).toBe('Generated title'))
+    await sessions.flush()
+  })
+
   it('skips Kettu auto-titling and listed-title reads when start_session gives a title', async () => {
     const written = titleAgent({ ownTitles: null, writtenTitle: 'Auto written title' })
     const { sessions: s1 } = manager({}, { agents: written.agents, settings: titleSettings })
@@ -50631,6 +50693,157 @@ describe('Antigravity ACP OAuth network EOF and process-exit subagent convergenc
       await sessions.flush()
     }
   })
+})
+
+describe('sessions another computer starts beside a prepared session', () => {
+  const target = (agentId: 'claude-code' | 'gemini') => ({
+    agentId,
+    projectPath: path.join(dir, 'repo-prepared-step'),
+  })
+
+  /** Two agents with a Full access mode, noting the mode each prompt runs in. */
+  async function preparedHost() {
+    await mkdir(target('gemini').projectPath, { recursive: true })
+    const configs = new Map<string, ConfigOption[]>()
+    const ran: { text: string; mode: unknown }[] = []
+    let opened = 0
+    const runtime = (agentId: 'claude-code' | 'gemini') => {
+      const full = agentId === 'gemini' ? 'yolo' : 'bypassPermissions'
+      return {
+        agentId,
+        init: {
+          capabilities: { prompt: { image: false, audio: false, embeddedContext: false } },
+        },
+        connection: {
+          isClosed: false,
+          closed: new Promise<void>(() => {}),
+          register: () => {},
+          unregister: () => {},
+          reopen: () => {},
+          newSession: async (_cwd: string, options: SessionOptions = {}) => {
+            const sessionId = `acp-${++opened}`
+            const config: ConfigOption[] = [
+              {
+                id: 'mode',
+                name: 'Mode',
+                category: 'mode',
+                type: 'select',
+                value: options.fullAccess ? full : 'default',
+                choices: [
+                  { value: 'default', name: 'Ask' },
+                  { value: full, name: 'Full access' },
+                ],
+              },
+            ]
+            configs.set(sessionId, config)
+            return { sessionId, config }
+          },
+          setConfigOption: async (id: string, optionId: string, value: string) => {
+            const config = configs
+              .get(id)!
+              .map((option) => (option.id === optionId ? { ...option, value } : option))
+            configs.set(id, config as ConfigOption[])
+            return config
+          },
+          prompt: async (id: string, content: { type: string; text?: string }[]) => {
+            const text = content.map((part) => part.text ?? '').join('')
+            ran.push({ text, mode: configs.get(id)!.find((o) => o.id === 'mode')?.value })
+            return { stopReason: 'end_turn', tokens: null, models: [] }
+          },
+          cancel: async () => {},
+          deleteSession: async () => {},
+        },
+      }
+    }
+    const runtimes = { 'claude-code': runtime('claude-code'), gemini: runtime('gemini') }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: (id: string) => id,
+          signedIn: () => {},
+          authRequired: () => {},
+          offersFullAccess: () => true,
+          status: () => ({ capabilities: runtimes.gemini.init.capabilities, limits: [] }),
+          runtime: (id: 'claude-code' | 'gemini') => runtimes[id],
+          ensureReady: async (id: 'claude-code' | 'gemini') => runtimes[id],
+        },
+      },
+    )
+    await sessions.load()
+    return { sessions, ran }
+  }
+
+  const remoteStartedBy = { hostId: 'host-a', hostName: 'Desk', sessionId: 'task-1' }
+
+  it.each<{
+    agentId: 'gemini' | 'claude-code'
+    full: string
+    opened: boolean
+    options: Record<string, string>
+  }>([
+    // How the prepared session came to Full access, and what the step's request says of the mode.
+    { agentId: 'gemini', full: 'yolo', opened: false, options: {} },
+    { agentId: 'gemini', full: 'yolo', opened: true, options: {} },
+    { agentId: 'claude-code', full: 'bypassPermissions', opened: false, options: {} },
+    { agentId: 'claude-code', full: 'bypassPermissions', opened: true, options: {} },
+    {
+      agentId: 'claude-code',
+      full: 'bypassPermissions',
+      opened: false,
+      options: { mode: 'default' },
+    },
+    {
+      agentId: 'claude-code',
+      full: 'bypassPermissions',
+      opened: true,
+      options: { mode: 'default' },
+    },
+  ])(
+    'runs a step at its own level, not in the prepared Full access session: $agentId, opened in it $opened, $options',
+    async ({ agentId, full, opened, options }) => {
+      const { sessions, ran } = await preparedHost()
+      const port = 'desktop-1'
+      const prepared = await sessions.prepare(
+        { ...target(agentId), ...(opened ? { options: { mode: full } } : {}) },
+        port,
+      )
+      if (!opened) await sessions.setConfigOption(prepared.id, 'mode', full)
+      expect((await sessions.toolMode(prepared.id))?.id).toBe(full)
+
+      const step = await sessions.create(
+        {
+          ...target(agentId),
+          options,
+          permissionMode: 'ask',
+          title: 'Docs step',
+          remoteStartedBy,
+          prompt: [{ type: 'text', text: 'Run the step' }],
+        },
+        port,
+      )
+      await vi.waitFor(() => expect(ran).toHaveLength(1))
+      await sessions.flush()
+      const saved = (await index())?.sessions.find((record) => record.id === step.id)
+      expect(ran[0]?.mode).toBe('default')
+      expect(step.id).not.toBe(prepared.id)
+      expect(saved).toMatchObject({
+        remoteStartedBy,
+        permissionPolicy: { source: 'explicit', level: 'ask' },
+      })
+
+      // The prepared session still waits for the user's own first message.
+      const own = await sessions.create(
+        { ...target(agentId), prompt: [{ type: 'text', text: 'My own message' }] },
+        port,
+      )
+      expect(own.id).toBe(prepared.id)
+      await vi.waitFor(() => expect(ran).toHaveLength(2))
+      expect(ran[1]?.mode).toBe(full)
+      sessions.shutdown()
+      await sessions.flush()
+    },
+  )
 })
 
 describe('server-side unranked mode ceiling and Pi enforcedPermissionMode (#6374, #6375, #6390)', () => {

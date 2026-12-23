@@ -50,7 +50,9 @@ class AccountStore(
         val accessExpiresAtMs: Long? = null,
         /** Set with [refreshToken] for a company sign-in that is renewed, which [CompanySession] reads and writes. */
         val session: Session? = null,
-    )
+    ) {
+        override fun toString(): String = "Stored(accessExpiresAtMs=$accessExpiresAtMs, session=$session)"
+    }
 
     /** What it takes to renew a company sign-in, beside its refresh token. */
     @Serializable
@@ -91,7 +93,11 @@ class AccountStore(
         val instanceKey: String? = null,
         /** [SessionKey.forStore] of the key it was started with, where the company server renews sign-ins. */
         val key: String? = null,
-    )
+        /** The address of the server it began at. */
+        val server: String? = null,
+    ) {
+        override fun toString(): String = "PendingSignIn(instanceKey=$instanceKey)"
+    }
 
     internal fun readPending(): PendingSignIn? {
         val raw = store.read(PENDING_KEY) ?: return null
@@ -156,6 +162,7 @@ class YuyuAccount(
     /** Asks the company server what it does now, which each sign-in there begins with. */
     private val discover: (suspend () -> InstanceDiscoveryResult)? = null,
     company: CompanySession? = null,
+    private val log: (String) -> Unit = {},
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     /** 兼容静态 [AccountClientInfo] 构造入口。 */
@@ -169,6 +176,7 @@ class YuyuAccount(
         canSignIn: () -> Boolean = { true },
         discover: (suspend () -> InstanceDiscoveryResult)? = null,
         company: CompanySession? = null,
+        log: (String) -> Unit = {},
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
     ) : this(
         service = service,
@@ -180,11 +188,15 @@ class YuyuAccount(
         canSignIn = canSignIn,
         discover = discover,
         company = company,
+        log = log,
         dispatcher = dispatcher,
     )
 
     private data class CachedAccess(val token: String, val expiresAtMs: Long)
     private class SignedOutMidflightException : Exception()
+
+    /** A company sign-in that is renewed has no access for now, and its session has judged why. */
+    private class NoAccessException(override val cause: Throwable) : Exception(cause)
 
     /** 待同步或已同步到账号服务端的本机客户端元数据快照。 */
     private data class ClientMetadataTarget(
@@ -211,6 +223,8 @@ class YuyuAccount(
     private class Attempt(
         val verifier: String,
         val state: String,
+        /** The address of the server it began at; null for one kept by a version that did not write it down. */
+        val server: String?,
         /** Whether it takes the place of a sign-in that is renewed, which goes on until the new one is there. */
         val replaces: Boolean,
         /** Set once its company server said that it renews sign-ins. */
@@ -220,6 +234,9 @@ class YuyuAccount(
     private class Timer(val dueMs: Long) {
         var job: Job? = null
     }
+
+    /** Whether this is the app's own account service. What an added server says of itself does not count. */
+    private val isOfficial = instanceKey == ServerInstance.OFFICIAL_KEY && !service.isSelfHosted
 
     private val mutex = Mutex()
     private val backgroundScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -365,8 +382,13 @@ class YuyuAccount(
      * Returns how it ended. A company server is asked first whether it renews sign-ins, and without an answer the
      * browser stays closed. A company sign-in that is renewed can be replaced while it is good, as just before its
      * end: it goes on until the new one is there, and [status] stays as it is if that never comes.
+     *
+     * [isWanted] is asked once the sign-in is saved. One that was given up in that moment is signed out again.
      */
-    suspend fun signIn(openWeb: suspend (url: String) -> String): AccountStatus {
+    suspend fun signIn(
+        isWanted: () -> Boolean = { true },
+        openWeb: suspend (url: String) -> String,
+    ): AccountStatus {
         if (isUnread) {
             withStoredLock { readAgainLocked() }
             if (_status.value is AccountStatus.SignedIn) return _status.value
@@ -375,7 +397,12 @@ class YuyuAccount(
         val (trying, client) = mutex.withLock {
             val replaces = renewing != null
             if (!replaces && _status.value !is AccountStatus.SignedOut) return _status.value
-            val next = Attempt(verifier = pkce.verifier, state = randomToken(24), replaces = replaces)
+            val next = Attempt(
+                verifier = pkce.verifier,
+                state = randomToken(24),
+                server = service.normalizedBase,
+                replaces = replaces,
+            )
             if (!canSignIn()) return endLocked(next, SignInFailure.POLICY_BLOCKED)
             val client = try {
                 clientProvider()
@@ -396,6 +423,7 @@ class YuyuAccount(
                     state = trying.state,
                     instanceKey = instanceKey,
                     key = trying.key?.forStore(),
+                    server = trying.server,
                 ),
             )
             openWeb(
@@ -414,7 +442,7 @@ class YuyuAccount(
             return giveUp(trying, if (isGivenUp) null else SignInFailure.LOCAL)
         }
         dropPending()
-        return finishSignIn(trying, callbackUrl)
+        return finishSignIn(trying, callbackUrl, isWanted)
     }
 
     /**
@@ -455,8 +483,13 @@ class YuyuAccount(
             val replaces = renewing != null
             if (!replaces && _status.value !is AccountStatus.SignedOut) return null
             if (!canSignIn()) return null
-            Attempt(pending.verifier, pending.state, replaces, key = pending.key?.let(SessionKey::fromStore))
-                .also(::beginLocked)
+            Attempt(
+                verifier = pending.verifier,
+                state = pending.state,
+                server = pending.server ?: service.normalizedBase.takeIf { isOfficial },
+                replaces = replaces,
+                key = pending.key?.let(SessionKey::fromStore),
+            ).also(::beginLocked)
         }
         return finishSignIn(trying, callbackUrl)
     }
@@ -488,7 +521,27 @@ class YuyuAccount(
         withContext(NonCancellable + dispatcher) { runCatching { store.removePending() } }
     }
 
-    private suspend fun finishSignIn(trying: Attempt, callbackUrl: String): AccountStatus {
+    /**
+     * Checks which server answered in [callbackUrl]: it has to be the one the sign-in began at, which is where its
+     * code goes. Only the app's own account service may leave its name out.
+     */
+    private fun isFromItsServer(trying: Attempt, callbackUrl: String): Boolean {
+        val named = queryItems(callbackUrl).filter { it.first == "iss" }.map { it.second }
+        val isRight = when {
+            trying.server != service.normalizedBase -> false
+            named.isEmpty() -> isOfficial
+            else -> named.singleOrNull() == trying.server
+        }
+        // Never the address, which holds the code.
+        if (!isRight) log("A sign-in came back ${if (named.isEmpty()) "without its server" else "from another server"}")
+        return isRight
+    }
+
+    private suspend fun finishSignIn(
+        trying: Attempt,
+        callbackUrl: String,
+        isWanted: () -> Boolean = { true },
+    ): AccountStatus {
         val query = parseQueryParams(callbackUrl)
         val code = query["code"]?.takeIf { it.isNotEmpty() }
         val failure = when (query["error"]) {
@@ -504,6 +557,7 @@ class YuyuAccount(
         mutex.withLock {
             if (attempt !== trying) return _status.value
             if (query["state"] != trying.state) return endLocked(trying, SignInFailure.SERVICE)
+            if (!isFromItsServer(trying, callbackUrl)) return endLocked(trying, SignInFailure.WRONG_SERVER)
             if (code == null || query["error"] != null) return endLocked(trying, failure)
         }
 
@@ -518,6 +572,8 @@ class YuyuAccount(
                 keepLocked(exchanged, reading.account)
                 given = null
             }
+            // One that took the place of another stays, since there is no way back to that.
+            if (!trying.replaces && !isWanted()) signOut()
             _status.value
         } catch (e: Throwable) {
             given?.let { unkept ->
@@ -607,7 +663,9 @@ class YuyuAccount(
             val reading = try {
                 service.me(token, language())
             } catch (e: AccountServiceException) {
-                if (e.code == "invalid_token") {
+                // A proxy in between can call every request unauthorized. Whether a sign-in that is renewed is over is
+                // for the renewal to find out.
+                if (e.code == "invalid_token" || e.code == "unauthorized" && isRenewed()) {
                     token = accessTokenOrThrow(checkingGen, refused = token)
                     service.me(token, language())
                 } else {
@@ -1062,11 +1120,15 @@ class YuyuAccount(
             }
         } catch (_: SignedOutMidflightException) {
             throw AccountNotSignedInException()
+        } catch (e: NoAccessException) {
+            throw e.cause
         } catch (e: Throwable) {
             handleError(e, expectedGen = startGen)
             throw e
         }
     }
+
+    private suspend fun isRenewed(): Boolean = mutex.withLock { renewing != null }
 
     private suspend fun accessTokenOrThrow(expectedGen: Long, refused: String?): String {
         val renewed = mutex.withLock {
@@ -1076,6 +1138,10 @@ class YuyuAccount(
         if (renewed != null && company != null) {
             val token = try {
                 withContext(dispatcher) { company.access(renewed, refused, renewer) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw NoAccessException(e)
             } finally {
                 follow()
             }
@@ -1371,8 +1437,7 @@ class YuyuAccount(
         withStoredLock<Unit> {
             if (expectedGen != generation) return@withStoredLock
             val renewed = company?.takeIf { renewing != null }
-            // This may be why the last renewal failed, which is for the session to judge. Here only the refusal of a
-            // request itself counts.
+            // The session judges what a renewal is told. Here only the refusal of a request itself counts.
             if (renewed != null && serviceErr.status !in 401..403) return@withStoredLock
             val reason = when (serviceErr.code) {
                 "invalid_grant" -> SignedOutReason.fromServiceReason(serviceErr.reason)
@@ -1416,13 +1481,21 @@ class YuyuAccount(
     }
 
     companion object {
+        /** The first value of each name. */
         internal fun parseQueryParams(url: String): Map<String, String> {
+            val out = LinkedHashMap<String, String>()
+            for ((name, value) in queryItems(url)) if (name !in out) out[name] = value
+            return out
+        }
+
+        /** Every name and value in the query of [url], in their order. */
+        private fun queryItems(url: String): List<Pair<String, String>> {
             val rawQuery = try {
                 URI(url).rawQuery
             } catch (_: Exception) {
                 url.substringAfter('?', "").substringBefore('#').takeIf { it.isNotEmpty() }
-            } ?: return emptyMap()
-            val out = LinkedHashMap<String, String>()
+            } ?: return emptyList()
+            val out = ArrayList<Pair<String, String>>()
             for (part in rawQuery.split('&')) {
                 if (part.isEmpty()) continue
                 val eq = part.indexOf('=')
@@ -1430,9 +1503,7 @@ class YuyuAccount(
                 val rawVal = if (eq >= 0) part.substring(eq + 1) else ""
                 val key = runCatching { URLDecoder.decode(rawKey.replace("+", "%20"), Charsets.UTF_8.name()) }.getOrNull() ?: continue
                 val value = runCatching { URLDecoder.decode(rawVal.replace("+", "%20"), Charsets.UTF_8.name()) }.getOrNull() ?: ""
-                if (key !in out) {
-                    out[key] = value
-                }
+                out += key to value
             }
             return out
         }

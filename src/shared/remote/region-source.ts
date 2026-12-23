@@ -590,6 +590,11 @@ export class RegionTimes {
     return this.times.get(region.url)?.rtt ?? null
   }
 
+  /** Whether the last try to time a region failed, unlike one never tried. */
+  failed(region: { url: string }): boolean {
+    return this.times.get(region.url)?.rtt === null
+  }
+
   /**
    * Times the regions not timed within the last few hours, those that failed after a few minutes,
    * or all of them with `all`, as for a new list; skipped while in the background.
@@ -895,9 +900,34 @@ export class DeviceRegions {
     const { sponsors } = this.options.source.options
     if (!sponsors?.signed || !this.options.sponsorsOn?.()) return null
     const regions = this.preferredOf(sponsors.list)
-    return regions.length > 0
-      ? { type: 'relay.prefer-sponsor', regions, list: sponsors.signed }
-      : null
+    if (regions.length === 0) return null
+    const rtts = this.sponsorLegs(sponsors.list!)
+    return {
+      type: 'relay.prefer-sponsor',
+      regions,
+      ...(rtts ? { rtts } : {}),
+      list: sponsors.signed,
+    }
+  }
+
+  /** This device's leg to each sponsor node it tried; null while the user chose one of them. */
+  private sponsorLegs(list: RegionList): { id: string; rtt: number | null }[] | null {
+    const { times, pinned } = this.options
+    const usable = list.regions.filter(
+      (region) => region.state === 'active' && (pinned || !region.pin),
+    )
+    const { preference } = this
+    if (preference.kind === 'official' && usable.some(({ id }) => id === preference.id)) return null
+    const cooling = (region: ListedRegion): boolean =>
+      this.pathTimes.isRepeatedFailureCoolingDown(region.url)
+    // As `fastestRegions` does: while every node that answers is cooling down, none is held back.
+    const spared = usable.some((region) => times.rtt(region) !== null && !cooling(region))
+    return usable
+      .filter((region) => times.rtt(region) !== null || times.failed(region))
+      .map((region) => ({
+        id: region.id,
+        rtt: spared && cooling(region) ? null : times.rtt(region),
+      }))
   }
 
   private preferredOf(list: RegionList | null): string[] {

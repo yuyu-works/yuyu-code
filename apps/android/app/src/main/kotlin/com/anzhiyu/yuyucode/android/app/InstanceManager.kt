@@ -372,6 +372,7 @@ class InstanceManager(
             canSignIn = { policyProvider().canSignIn },
             discover = { InstanceDiscoveryClient.fetch(immutableInstance.origin, guardedAccountFetcher) },
             company = stores.companySession,
+            log = log,
         )
 
         val siteIconValidator: (ByteArray) -> Boolean = { bytes ->

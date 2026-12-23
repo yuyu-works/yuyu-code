@@ -15,14 +15,19 @@ import kotlinx.serialization.json.JsonElement
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.util.Base64
 import kotlin.math.abs
 
 /**
- * A company server that renews sign-ins, with the checks of the real one in the same order. [seconds] is
- * the time as it is, since 1970. It is for one thread.
+ * A company server at [origin] that renews sign-ins, with the checks of the real one in the same order.
+ * [seconds] is the time as it is, since 1970. It is for one thread.
  */
-internal class FakeCompanyServer(var renews: Boolean = true, private val seconds: () -> Long) {
+internal class FakeCompanyServer(
+    var renews: Boolean = true,
+    val origin: String = ORIGIN,
+    private val seconds: () -> Long,
+) {
     class Call(
         val name: String,
         val at: Long,
@@ -118,16 +123,25 @@ internal class FakeCompanyServer(var renews: Boolean = true, private val seconds
     /** No access it gave counts any more, as when the server lost them. */
     fun dropAccess() = accesses.clear()
 
-    /** The browser's part of a sign-in: where it goes back to. */
-    fun approve(url: String): String {
+    /**
+     * The browser's part of a sign-in: where it goes back to, with a code or the [error]. The answer says that it is
+     * from the servers in [named].
+     */
+    fun approve(url: String, named: List<String> = listOf(origin), error: String? = null): String {
         val query = parse(URI(url).rawQuery)
         val known = listOf("client_id", "client_version", "redirect_uri", "code_challenge_method", "code_challenge", "state")
         check(query.keys.toList() == known + listOfNotNull("bind_pk_sha256".takeIf { renews && it in query })) {
             "The server refuses ${query.keys}"
         }
-        val code = "code ${++made}"
-        codes[code] = Code(query.getValue("code_challenge"), query["bind_pk_sha256"])
-        return "${query["redirect_uri"]}?code=code%20$made&state=${query["state"]}"
+        val outcome = if (error != null) {
+            "error" to error
+        } else {
+            "code" to "code ${++made}".also { codes[it] = Code(query.getValue("code_challenge"), query["bind_pk_sha256"]) }
+        }
+        val fields = listOf(outcome) + named.map { "iss" to it } + ("state" to query.getValue("state"))
+        return "${query["redirect_uri"]}?" + fields.joinToString("&") { (name, value) ->
+            "$name=${URLEncoder.encode(value, "UTF-8").replace("+", "%20")}"
+        }
     }
 
     suspend fun fetch(request: AccountHttpRequest): AccountHttpResponse {
@@ -178,7 +192,7 @@ internal class FakeCompanyServer(var renews: Boolean = true, private val seconds
         request: AccountHttpRequest,
     ): AccountHttpResponse {
         when (name) {
-            "GET /api/v1/instance" -> return discovery(renews).let { reply(it.status, it.body) }
+            "GET /api/v1/instance" -> return discovery(renews, origin = origin).let { reply(it.status, it.body) }
             "POST /api/oauth/token" ->
                 return if (form["grant_type"] == "refresh_token") renew(form, body, request) else exchange(form, body, request)
             "POST /api/oauth/revoke" -> {
@@ -297,7 +311,7 @@ internal class FakeCompanyServer(var renews: Boolean = true, private val seconds
         )
 
         /** What a server says of itself to anyone who asks. */
-        fun discovery(renews: Boolean, id: String = ID): Fault.Reply = Fault.Reply(
+        fun discovery(renews: Boolean, id: String = ID, origin: String = ORIGIN): Fault.Reply = Fault.Reply(
             200,
             """
                 {
@@ -306,7 +320,7 @@ internal class FakeCompanyServer(var renews: Boolean = true, private val seconds
                   "mode": "self-hosted",
                   "name": "Shanque",
                   "identityProviders": [{"type":"oidc","issuer":"https://sso.shanque.example","start":"/api/auth/oidc/start"}],
-                  "endpoints": {"account":"$ORIGIN","token":"/api/oauth/token","revoke":"/api/oauth/revoke","me":"/api/v1/me"},
+                  "endpoints": {"account":"$origin","token":"/api/oauth/token","revoke":"/api/oauth/revoke","me":"/api/v1/me"},
                   "minimumClientVersion": "0.1.0",
                   "modules": ["account"],
                   "egress": "internal",

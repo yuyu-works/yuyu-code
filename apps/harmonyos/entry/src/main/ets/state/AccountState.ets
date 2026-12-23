@@ -115,6 +115,11 @@ export function observeAccountState(observer: AccountStateObserver): void {
   observer(accountSession.state);
 }
 
+/** Takes no secret, and no address a sign-in came back with. */
+function logAccount(line: string): void {
+  hilog.warn(ACCOUNT_LOG_DOMAIN, ACCOUNT_LOG_TAG, '%{public}s', line);
+}
+
 const sessionRenewal: SessionRenewal = new SessionRenewal({
   now: (): number => Date.now(),
   uptime: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
@@ -125,9 +130,7 @@ const sessionRenewal: SessionRenewal = new SessionRenewal({
   },
   keepRunning: (): () => void => keepRunning('Finish renewing the sign-in'),
   clientVersion: (): string => getAppVersionName(),
-  log: (line: string): void => {
-    hilog.warn(ACCOUNT_LOG_DOMAIN, ACCOUNT_LOG_TAG, '%{public}s', line);
-  },
+  log: logAccount,
 });
 
 // AppStorage contains the public view state only. Credentials stay inside AccountSession and Asset Store.
@@ -141,7 +144,7 @@ export const accountSession: AccountSession = new AccountSession(
       accountStateObservers[i](state);
     }
   },
-  Date.now, sessionRenewal,
+  Date.now, sessionRenewal, logAccount,
 );
 
 const daemonRequestStore: DaemonRequestStore = new DaemonRequestStore();
@@ -401,6 +404,8 @@ export function accountMessage(state: AccountViewState, zh: boolean): string {
       return zh ? '无法连接账号服务，请检查网络后重试。' : 'Could not reach the account service. Check your connection and retry.';
     case 'browser':
       return zh ? '无法打开登录网页，请重试。' : 'Could not open the sign-in page. Please retry.';
+    case 'wrong_server':
+      return zh ? '没登录成功，再试一次。' : 'Couldn’t sign in. Try again.';
     case 'client_upgrade_required':
       return zh ? '当前应用版本过低，请更新到服务器要求的版本后再登录。'
         : 'This app version is too old for this server. Update to the required version first.';

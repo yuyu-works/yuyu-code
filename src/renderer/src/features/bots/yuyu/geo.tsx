@@ -120,16 +120,20 @@ function DizzyEye({ eye, view }: { eye: Eye; view: View }) {
 
 /**
  * An open eye in layers: the eye blinks, the pupil glances inside the white. Working, the lid
- * drops and the pupil looks down at the work; needing you, the eye widens and stares.
+ * drops and the pupil looks down at the work; needing you, the eye widens and stares. A lone eye
+ * looks sleepy under a lid, so it works wide open with its whole pupil showing.
  */
 function OpenEye({
   eye,
   pupil,
+  lone,
   face,
   view,
 }: {
   eye: Eye
   pupil: readonly number[]
+  /** The figure has no other eye. */
+  lone: boolean
   face: Pose
   view: View
 }) {
@@ -139,8 +143,8 @@ function OpenEye({
   let dx = 0
   let dy = 0
   if (face === 'working') {
-    dx = -0.22 * r
-    dy = 0.3 * r
+    dx = lone ? x - 0.2 * r - p.x : -0.22 * r
+    dy = lone ? y + 0.32 * r - p.y : 0.3 * r
   } else if (face === 'needs') {
     dx = (x - p.x) * 0.9
     dy = (y - p.y) * 0.9
@@ -166,6 +170,9 @@ function OpenEye({
       </svg>
       <span className="ym-part ym-white" style={{ clipPath: `url(#${clip})` }}>
         <span
+          // At work a lone eye's pupil rests far from its usual place. A new pose starts it over, or
+          // one that follows the pointer would dart there and glide back.
+          key={lone ? face : undefined}
           className="ym-part ym-pupil"
           style={
             {
@@ -188,7 +195,7 @@ function OpenEye({
             </g>
           </svg>
         </span>
-        {face === 'working' && (
+        {face === 'working' && !lone && (
           <svg className="ym-part" viewBox={box}>
             <rect x={view.x} y={view.y} width={view.s} height={f(lidY - view.y)} fill={BODY} />
           </svg>
@@ -306,7 +313,14 @@ export function GeoFigure({
           ) : face === 'paused' || face === 'done' ? (
             <ShutEye key={eye.x} eye={eye} happy={face === 'done'} view={view} />
           ) : (
-            <OpenEye key={eye.x} eye={eye} pupil={rig.pupils[i]!} face={face} view={view} />
+            <OpenEye
+              key={eye.x}
+              eye={eye}
+              pupil={rig.pupils[i]!}
+              lone={m.eyes.length === 1}
+              face={face}
+              view={view}
+            />
           ),
         )}
       </span>
