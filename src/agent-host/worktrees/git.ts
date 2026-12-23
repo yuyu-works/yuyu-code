@@ -2657,7 +2657,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   /**
    * Whether the entry that the `.git` file of `folder` leads to is still for that folder. Git gives
-   * the name of an entry it dropped to the next worktree named alike.
+   * the name of an entry it dropped to the next worktree named alike. Rejects when nothing tells.
    */
   async function isEntryFor(entry: string, folder: string, branch: string): Promise<boolean> {
     const named = await folderOfEntry(entry)
@@ -2673,8 +2673,18 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       return here!.dev === there!.dev && here!.ino === there!.ino
     }
     // Nothing is where the entry says, so this one was moved, or the entry's folder is gone since.
-    const head = await readFile(p.join(entry, 'HEAD'), 'utf8').catch(() => '')
-    return head.trim() === `ref: refs/heads/${branch}`
+    const ask = async (...args: string[]): Promise<string[]> => {
+      const result = await git(folder, [`--git-dir=${entry}`, ...args])
+      if (result.failure !== null) throw gitError(`git ${args[0]}`, result)
+      return result.stdout.split('\n')
+    }
+    if ((await ask('symbolic-ref', '--quiet', 'HEAD'))[0] === `refs/heads/${branch}`) return true
+    // Its agent may have switched to another branch, which shows in what HEAD was before.
+    const reflog = ['--no-show-signature', '--walk-reflogs', '--format=%gs', 'HEAD', '--']
+    const moves = await ask('log', ...reflog)
+    if (moves.some((move) => move.startsWith(`checkout: moving from ${branch} to `))) return true
+    if (await isGoneForSure(named, p.dirname(named))) return false
+    throw keptAsIs(folder, t('worktree.listedElsewhere', { path: named }))
   }
 
   /** The entry that says it is for `folder`, whatever the `.git` file there says. */

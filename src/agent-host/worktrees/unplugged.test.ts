@@ -562,6 +562,74 @@ describe('worktrees on a drive that comes and goes (#1323)', { timeout: 60_000 }
       expect(status(one.path)).toBe(WORK_STATUS)
       expect(git(one.path, 'branch', '--show-current').trim()).toBe(one.branch)
     })
+
+    it('waits for the drive of the worktree that may have its old entry by now', async () => {
+      const one = await create('one')
+      await work(one.path)
+      await forget()
+      const second = path.join(dir, `second-${seq}`)
+      const taker = path.join(second, 'worktrees', path.basename(one.path))
+      git(repo, 'worktree', 'add', '-q', '-b', 'taker', taker)
+      await rename(second, `${second}.away`)
+      expect((await failure(worktrees.recreate(repo, one))).message).toContain(taker)
+      expect(registered(repo)).toEqual([taker])
+      await rename(`${second}.away`, second)
+      await worktrees.recreate(repo, one)
+      expect(status(one.path)).toBe(WORK_STATUS)
+      expect(git(one.path, 'branch', '--show-current').trim()).toBe(one.branch)
+      expect(status(taker)).toBe('')
+      expect(git(taker, 'branch', '--show-current').trim()).toBe('taker')
+    })
+  })
+
+  describe('a folder whose drive had another name for a while', () => {
+    /**
+     * Under that name git was told where the folder is, and its agent went on in a branch of its
+     * own. Resolves to where that was, and to what git keeps on the folder.
+     */
+    async function workRenamed(record: WorktreeRecord): Promise<{ then: string; entry: string }> {
+      await work(record.path)
+      await rename(drive, `${drive}-renamed`)
+      const then = path.join(`${drive}-renamed`, path.relative(drive, record.path))
+      git(then, 'worktree', 'repair')
+      git(then, 'switch', '-q', '-c', 'agent')
+      git(then, 'commit', '-q', '-am', 'more')
+      await rename(`${drive}-renamed`, drive)
+      const entry = git(record.path, 'rev-parse', '--absolute-git-dir').trim()
+      return { then, entry }
+    }
+
+    it('stays on the branch its agent switched to', async () => {
+      const one = await create('one')
+      await workRenamed(one)
+      const before = status(one.path)
+      expect(await worktrees.isIntact!(one)).toBe(true)
+      await worktrees.recreate(repo, one)
+      expect(git(one.path, 'branch', '--show-current').trim()).toBe('agent')
+      expect(status(one.path)).toBe(before)
+    })
+
+    it('stays as it is when nothing tells that the entry is still its own', async () => {
+      const one = await create('one')
+      const { then, entry } = await workRenamed(one)
+      await rm(path.join(entry, 'logs'), { recursive: true })
+      const before = status(one.path)
+      for (const run of [() => worktrees.isIntact!(one), () => worktrees.recreate(repo, one)]) {
+        const error = await failure(run())
+        expect(error.message).toContain(one.path)
+        expect(error.message).toContain(then)
+        expect(error.code).not.toBe('not_found')
+      }
+      expect(git(one.path, 'branch', '--show-current').trim()).toBe('agent')
+      expect(status(one.path)).toBe(before)
+      expect(registered(repo)).toEqual([then])
+
+      // As the message says.
+      git(one.path, 'worktree', 'repair')
+      await worktrees.recreate(repo, one)
+      expect(git(one.path, 'branch', '--show-current').trim()).toBe('agent')
+      expect(registered(repo)).toEqual([one.path])
+    })
   })
 
   describe('a leftover folder without its .git file', () => {

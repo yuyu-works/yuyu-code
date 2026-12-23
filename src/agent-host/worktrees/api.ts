@@ -231,7 +231,10 @@ export interface WorktreeGit {
   prune(projectPath: string, record: WorktreeRecord): Promise<void>
   /** Whether the worktree's folder is gone for sure, not only out of reach as on a drive. */
   isGone?(projectPath: string, record: WorktreeRecord): Promise<boolean>
-  /** Verifies that the worktree folder(s) on disk retain valid linked `.git` metadata. */
+  /**
+   * Verifies that the worktree folder(s) on disk retain valid linked `.git` metadata. Rejects when
+   * nothing tells whether that is still theirs.
+   */
   isIntact?(record: WorktreeRecord): Promise<boolean>
 }
 
