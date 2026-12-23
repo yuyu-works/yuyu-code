@@ -17,15 +17,11 @@ import { colorReader, compileFigure, writeColor } from './bot-figures/svg.mjs'
 import { avatarText } from './bot-figures/text.mjs'
 
 const module = (source) => `data:text/javascript,${encodeURIComponent(source)}`
-// The felt is drawn in a page; here it only marks where the images go. The turn dots belong to the
-// corner marks, which the phone apps draw their own way.
+// The felt is drawn in a page; here it only marks where the images go.
 const FELT = module("export function useFelt() { return { dye: 'felt:dye', shade: 'felt:shade' } }")
-const DOTS = module('export const TurnDots = () => null')
-useRendererSources((specifier, importer) => {
-  if (specifier === './felt' && importer.endsWith('blob.tsx')) return FELT
-  if (specifier === '@renderer/features/session/turn-dots') return DOTS
-  return null
-})
+useRendererSources((specifier, importer) =>
+  specifier === './felt' && importer.endsWith('blob.tsx') ? FELT : null,
+)
 
 const yuyu = `${ROOT}src/renderer/src/features/bots/yuyu/`
 const { createElement } = await import('react')
