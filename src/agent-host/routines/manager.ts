@@ -28,6 +28,10 @@ import {
   isRoutineReportPolicy,
   isSchedule,
   isTimeLimit,
+  keepsFewerRuns,
+  keptRunFields,
+  keptRunsAsked,
+  keptRunsOf,
   revisedAt,
   routineSourceOf,
   ROUTINE_ID,
@@ -36,6 +40,9 @@ import {
   ROUTINE_NAME_CHARS,
   ROUTINE_NAME_FROM_PROMPT,
   WORKING_RUNS,
+  type KeptRunFields,
+  type KeptRuns,
+  type KeptRunSessions,
   type PermissionScope,
   type Routine,
   type RoutineChanges,
@@ -420,7 +427,7 @@ export class RoutinesManager {
     if (this.problem?.reason === 'newer') throw new Error('routines.json is from a newer version')
     return [...this.routines.values()]
       .sort((a, b) => a.createdAt - b.createdAt)
-      .map((routine) => structuredClone(routine))
+      .map((routine) => structuredClone(asSynced(routine)))
   }
 
   /**
@@ -472,6 +479,13 @@ export class RoutinesManager {
       }
     }
 
+    const asked: KeptRunFields = {
+      keptRunSessions: item.keptRunSessions,
+      ...(typeof item.keepAllRunSessions === 'boolean'
+        ? { keepAllRunSessions: item.keepAllRunSessions }
+        : {}),
+    }
+    const sessions = await this.sessionCount(item.id)
     const now = this.now()
     const existing = this.routines.get(item.id)
     if (existing) {
@@ -491,7 +505,6 @@ export class RoutinesManager {
         trigger: structuredClone(item.trigger),
         scope: structuredClone(item.scope),
         timeLimitMinutes: item.timeLimitMinutes,
-        keptRunSessions: item.keptRunSessions,
         // 安全红线：绝不擅自把本机原本暂停的定时任务改为开启
         enabled: existing.enabled,
         checkedThrough: triggerChanged ? now : existing.checkedThrough,
@@ -526,23 +539,20 @@ export class RoutinesManager {
           name: existing.name,
           trigger: existing.trigger,
           timeLimitMinutes: existing.timeLimitMinutes,
-          keptRunSessions: existing.keptRunSessions,
           checkedThrough: existing.checkedThrough,
           updatedAt: existing.updatedAt,
         })
       ) {
         delete next.botFullAccess
       }
-      this.routines.set(item.id, next)
+      const updated = withSyncedKeptRuns(next, asked, sessions !== 0)
+      this.routines.set(item.id, updated)
       if (triggerChanged) this.bumpScheduleGeneration(item.id)
       this.save()
-      await this.stopRevokedWork(existing, next)
+      await this.stopRevokedWork(existing, updated)
       // Sync counts the routine as here from now on, so a crash must not lose it.
       await this.deps.file.flush()
-      if (next.keptRunSessions < existing.keptRunSessions && this.deps.threads) {
-        await this.trim(next)
-      }
-      const view = await this.viewOf(next)
+      const view = await this.viewOf(updated)
       this.lastViews.set(item.id, JSON.stringify(view))
       this.deps.events.changed(view)
       this.scheduler.refresh()
@@ -551,6 +561,9 @@ export class RoutinesManager {
 
     // Only a new copy notes it: an update must not make a routine of this computer look synced.
     const syncedFrom = routineSourceOf(item.syncedFrom)
+    const kept = keptRunsOf(asked)
+    // A routine that was lost here, as with a damaged file, left sessions the number would remove.
+    const asks = kept !== 'all' && sessions !== 0
     const created: Routine = {
       id: item.id,
       name: routineName(item.name ?? '', item.prompt),
@@ -570,7 +583,9 @@ export class RoutinesManager {
         ? { reportPolicy: item.reportPolicy }
         : {}),
       timeLimitMinutes: item.timeLimitMinutes,
-      keptRunSessions: item.keptRunSessions,
+      ...(asks
+        ? { ...keptRunFields('all'), syncedKeptRunSessions: kept }
+        : keptRunFields(kept, asked)),
       ...(syncedFrom ? { syncedFrom } : {}),
       // 安全红线：跨机新建定时任务强制置为暂停态（enabled: false）
       enabled: false,
@@ -637,6 +652,8 @@ export class RoutinesManager {
       reportPolicy,
       readRoots: draftReadRoots,
       enabled: draftEnabled,
+      keptRunSessions,
+      keepAllRunSessions,
       ...rest
     } = draft
     const projectPath =
@@ -661,6 +678,7 @@ export class RoutinesManager {
       reportPolicy !== DEFAULT_ROUTINE_REPORT_POLICY
         ? { reportPolicy }
         : {}),
+      ...keptRunFields(keptRunsOf({ keptRunSessions, keepAllRunSessions })),
       id: `r-${randomBytes(6).toString('hex')}`,
       name: routineName(draft.name, draft.prompt),
       projectPath,
@@ -697,7 +715,9 @@ export class RoutinesManager {
     // Read again after the wait, so a routine deleted meanwhile is not saved back.
     const routine = this.presentOf(routineId)
     const now = this.now()
-    const next: Routine = { ...routine }
+    // Any choice settles what another computer asked for, the one the routine had already too.
+    const kept = keptRunsAsked(routine, changes)
+    const next: Routine = kept === null ? { ...routine } : withKeptRuns(routine, kept)
     if (changes.name !== undefined) {
       next.name = routineName(changes.name, changes.prompt ?? routine.prompt)
     }
@@ -750,7 +770,6 @@ export class RoutinesManager {
       }
     }
     if (changes.timeLimitMinutes !== undefined) next.timeLimitMinutes = changes.timeLimitMinutes
-    if (changes.keptRunSessions !== undefined) next.keptRunSessions = changes.keptRunSessions
     const turnedOn = changes.enabled === true && !routine.enabled
     if (changes.enabled !== undefined) next.enabled = changes.enabled
     if (turnedOn && next.trigger.schedule.kind === 'once') {
@@ -776,7 +795,7 @@ export class RoutinesManager {
       }
     }
     // Fewer kept sessions take effect at once, as the confirmation before it said.
-    if (next.keptRunSessions < routine.keptRunSessions) await this.trim(next)
+    if (keepsFewerRuns(keptRunsOf(next), keptRunsOf(routine))) await this.trim(routineId)
     const view = await this.viewOf(next)
     // Deleted while it was counted: its removal is sent, and the view would bring it back.
     this.presentOf(routineId)
@@ -1743,7 +1762,6 @@ export class RoutinesManager {
       void this.publish(routine.id)
       this.setWorking()
       this.deps.log('info', `Run ${current.run.id} of ${routine.name}: ${current.run.status}`)
-      void this.trim(routine)
     }
 
     if (routine.botId && this.deps.bots) {
@@ -1812,32 +1830,59 @@ export class RoutinesManager {
     return false
   }
 
-  /** Keeps the sessions of the routine's latest runs, as many as it chose; the rest are removed. */
-  private async trim(routine: Routine): Promise<void> {
+  /**
+   * Keeps the sessions of the routine's latest runs, as many as the user chose, and removes the
+   * older ones. One that must stay is not removed, nor counted among those.
+   */
+  private async trim(routineId: string): Promise<void> {
+    const { sessions } = this.deps
+    const kept = this.keptNow(routineId)
+    if (kept === null) return
     try {
-      const beyond = await this.call('beyond', {
-        routineId: routine.id,
-        keep: routine.keptRunSessions,
-      })
+      const beyond = await this.call('beyond', { routineId, keep: kept })
+      if (beyond.length === 0) return
       for (const { sessionId } of beyond) {
-        if (!this.deps.sessions.has(sessionId)) {
-          await this.call('clearSession', { sessionId }).catch(() => {})
-          continue
-        }
+        if (!sessions.has(sessionId)) await this.call('clearSession', { sessionId }).catch(() => {})
+      }
+      const older: string[] = []
+      let counted = 0
+      const runs = await this.call('beyond', { routineId, keep: 0 })
+      for (const { sessionId } of runs.reverse()) {
+        if (counted === kept) older.push(sessionId)
+        else if (sessions.has(sessionId) && !(await sessions.mustStay(sessionId))) counted++
+      }
+      for (const sessionId of older.reverse()) {
+        // Asked just before, since the user may have come back to it or changed the number by now.
+        if (!sessions.has(sessionId) || (await sessions.mustStay(sessionId))) continue
+        if (this.keptNow(routineId) !== kept) break
         try {
-          await this.deps.sessions.delete(sessionId)
+          await sessions.delete(sessionId)
         } catch (error) {
           this.deps.log(
             'warn',
-            `Could not remove an old session of ${routine.name}: ${messageOf(error)}`,
+            `Could not remove an old session of ${this.nameOf(routineId)}: ${messageOf(error)}`,
           )
         }
       }
-      void this.publish(routine.id)
+      void this.publish(routineId)
     } catch (error) {
       // The thread store may be closing, as at quit; the next run trims again.
-      this.deps.log('warn', `Could not trim the runs of ${routine.name}: ${messageOf(error)}`)
+      this.deps.log(
+        'warn',
+        `Could not trim the runs of ${this.nameOf(routineId)}: ${messageOf(error)}`,
+      )
     }
+  }
+
+  /**
+   * How many of the routine's sessions to go down to; null while none may go, as with one that keeps
+   * all or waits for the user to agree to another computer's number.
+   */
+  private keptNow(routineId: string): KeptRunSessions | null {
+    const routine = this.routines.get(routineId)
+    if (!routine || this.stopped || this.deleting.has(routineId)) return null
+    const kept = keptRunsOf(routine)
+    return kept === 'all' || routine.syncedKeptRunSessions !== undefined ? null : kept
   }
 
   private finish(live: LiveRun, status: RunStatus, result: RunEnd): void {
@@ -1870,11 +1915,12 @@ export class RoutinesManager {
     this.setWorking()
     this.notify(run)
     const finishedRoutine = this.routines.get(run.routineId)
-    if (finishedRoutine?.botId && this.deps.bots) {
-      void this.deps.bots
-        .notifyRunEnded(finishedRoutine.botId, finishedRoutine, run)
-        .catch(() => {})
-    }
+    const told =
+      finishedRoutine?.botId && this.deps.bots
+        ? this.deps.bots.notifyRunEnded(finishedRoutine.botId, finishedRoutine, run).catch(() => {})
+        : Promise.resolve()
+    // Only now is the run's own session one of those that count, once its Bot is done with it too.
+    void told.then(() => this.trim(run.routineId))
     if (finishedRoutine && this.shouldFinishOnce(finishedRoutine, live)) {
       this.finishOnce(run.routineId)
     }
@@ -2153,6 +2199,14 @@ export class RoutinesManager {
     }
   }
 
+  /** How many sessions the routine's runs have here; null when that cannot be told. */
+  private sessionCount(routineId: string): Promise<number | null> {
+    return this.stats(routineId).then(
+      (stats) => stats.sessions,
+      () => null,
+    )
+  }
+
   private async stats(routineId: string): Promise<RoutineRunStats> {
     if (!this.deps.threads) {
       return {
@@ -2264,6 +2318,31 @@ export class RoutinesManager {
     if (!this.deps.threads) return Promise.reject(new Error(t('threadDb.notOpen')))
     return this.deps.threads.routine(name, params)
   }
+}
+
+/** The routine with another choice of kept runs, made where the fields were those of `before`. */
+function withKeptRuns(routine: Routine, kept: KeptRuns, before: KeptRunFields = routine): Routine {
+  const next = { ...routine }
+  delete next.keepAllRunSessions
+  delete next.syncedKeptRunSessions
+  return { ...next, ...keptRunFields(kept, before) }
+}
+
+/** The routine as the other computers go by it: with the number the user is still asked about. */
+function asSynced(routine: Routine): Routine {
+  const waiting = routine.syncedKeptRunSessions
+  return waiting === undefined ? routine : withKeptRuns(routine, waiting)
+}
+
+/** The routine after another computer's choice, of which fewer runs wait for the user to agree. */
+function withSyncedKeptRuns(routine: Routine, asked: KeptRunFields, hasSessions: boolean): Routine {
+  const kept = keptRunsAsked(asSynced(routine), asked)
+  if (kept === null) return routine
+  if (hasSessions && kept !== 'all' && keepsFewerRuns(kept, keptRunsOf(routine))) {
+    return { ...routine, syncedKeptRunSessions: kept }
+  }
+  // In the fields it came in, or the computers would send each other their own way to say it.
+  return withKeptRuns(routine, kept, asked)
 }
 
 /** What the scheduler needs to know of a routine. */

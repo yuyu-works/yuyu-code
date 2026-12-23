@@ -15,6 +15,7 @@ import {
   parseLaneTarget,
   type DataLaneControlMessage,
   type InvalidDataLaneMessageInfo,
+  type LaneTarget,
 } from './data-lane'
 import {
   StreamMux,
@@ -22,6 +23,7 @@ import {
   type MuxIncomingRequest,
   type MuxStream,
   type StreamMuxTransport,
+  type StreamRateLimiter,
 } from './stream-mux'
 
 interface WireRecord {
@@ -42,7 +44,7 @@ function createLinkedMuxes(
     creditThreshold?: number
     maxStreams?: number
     maxFrameBytes?: number
-    initiatorRateLimiter?: TokenBucketRateLimiter
+    initiatorRateLimiter?: StreamRateLimiter
     responderRateLimiter?: TokenBucketRateLimiter
   } = {},
 ) {
@@ -726,6 +728,30 @@ describe('StreamMux 单流信用流控与多路复用', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('sends what a limiter allows at a time, and tells it whose bytes they are', async () => {
+    const asked: [number, LaneTarget | undefined][] = []
+    const { initiator, wire } = createLinkedMuxes({
+      initiatorRateLimiter: {
+        acquire: async (bytes, _signal, target) => {
+          asked.push([bytes, target])
+          return Math.min(bytes, 1_000)
+        },
+      },
+      responderOnIncoming: (request) => void request.accept(),
+    })
+    const target: LaneTarget = { kind: 'core', service: 'file-transfer' }
+    const stream = await initiator.openStream(target)
+    await stream.write(fillPattern(2_500, 5))
+    expect(wire.flatMap((sent) => (sent.kind === 'bytes' ? [sent.length] : []))).toEqual([
+      1_000, 1_000, 500,
+    ])
+    expect(asked).toEqual([
+      [2_500, target],
+      [1_500, target],
+      [500, target],
+    ])
   })
 
   it('跨版本不支持的 lane.open 携带合法非重复 stream ID 时立即回发 unsupported lane.ack 实现快失败', async () => {

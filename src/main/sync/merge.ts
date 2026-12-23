@@ -46,6 +46,7 @@ export function computeSyncChecksum(value: unknown): string {
 const LATER_FIELDS: Readonly<Record<string, readonly string[]>> = {
   model_provider: ['endpointsModified', 'routeId', 'modelsPicked'],
   provider_key: ['addresses'],
+  routine: ['keepAllRunSessions'],
 }
 
 function splitLaterFields(value: unknown): { rest: unknown; later: Record<string, unknown> } {

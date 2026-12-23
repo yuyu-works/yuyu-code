@@ -93,6 +93,12 @@ export function streamBytesWithin(size: number): number {
   return frame - HEADER - STREAM_ID
 }
 
+/**
+ * How much of a file to read and send at a time: it fills one frame, or two, four or eight smaller
+ * ones. 64 KiB would leave a few bytes for another, which waits its turn at a relay like any other.
+ */
+export const STREAM_READ_BYTES = 8 * streamBytesWithin(8 * 1024)
+
 function checkLength(length: number): void {
   if (length > MAX_MESSAGE) throw new RangeError('Channel message is longer than 32 MiB')
 }

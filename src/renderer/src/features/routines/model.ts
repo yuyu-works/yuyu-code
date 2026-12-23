@@ -7,7 +7,11 @@ import { markdownFirstLine } from '@shared/markdown-line'
 import {
   DEFAULT_ROUTINE_PAUSE_PERCENT,
   FAILED_RUN_STATUSES,
+  KEPT_RUNS,
+  keptRunFields,
+  keptRunsOf,
   ROUTINE_NAME_CHARS,
+  type KeptRuns,
   type Routine,
   type RoutineDraft,
   type RoutineOption,
@@ -201,6 +205,22 @@ export function minutesLabel(minutes: number): string {
   return minutes >= 60 && minutes % 60 === 0
     ? i18n.t('routines:limit.hours', { count: minutes / 60 })
     : i18n.t('routines:limit.minutes', { count: minutes })
+}
+
+/** The choices of how many runs' sessions stay; all of them only where the host takes that. */
+export function keptRunsOptions(withAll: boolean): { value: `${KeptRuns}`; label: string }[] {
+  return KEPT_RUNS.filter((kept) => withAll || kept !== 'all').map((kept) => ({
+    value: `${kept}` as const,
+    label:
+      kept === 'all'
+        ? i18n.t('routines:routine.keptRunsAll')
+        : i18n.t('routines:routine.keptRunsOption', { count: kept }),
+  }))
+}
+
+/** The choice that a value of `keptRunsOptions` stands for. */
+export function keptRunsChosen(value: `${KeptRuns}`): KeptRuns {
+  return KEPT_RUNS.find((kept) => `${kept}` === value)!
 }
 
 /** The cron fields, in the order an expression gives them. */
@@ -726,7 +746,7 @@ export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
       : {}),
     ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
-    keptRunSessions: routine.keptRunSessions,
+    ...keptRunFields(keptRunsOf(routine)),
   }
 }
 
