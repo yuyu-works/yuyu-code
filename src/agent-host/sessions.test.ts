@@ -3730,6 +3730,68 @@ describe('agent-given session titles', () => {
     )
   })
 
+  it.each(['fresh', 'prepared', 'in-flight prepared', 'picked prepared'] as const)(
+    'keeps the title a device gives sessions.create over generated ones (%s)',
+    async (kind) => {
+      const agent = titleAgent({
+        ownTitles: 'sent',
+        onPrompt: (_id, target) => {
+          target.apply({
+            patches: [{ op: 'session.update', changes: { title: 'Generated title' } }],
+            effects: [{ kind: 'title', title: 'Generated title' }],
+          })
+        },
+      })
+      const { sessions } = manager({}, { agents: agent.agents, settings: titleSettings })
+      await sessions.load()
+
+      const target = { agentId: 'claude-code' as const, projectPath: '/repo' }
+      const preparing = kind === 'fresh' ? null : sessions.prepare(target, 'device-1')
+      if (preparing) await vi.waitFor(() => expect(agent.newSession).toHaveBeenCalledTimes(1))
+      const prepared = kind === 'in-flight prepared' ? null : await preparing
+      const created = await sessions.create(
+        {
+          ...target,
+          title: 'My own title',
+          ...(kind === 'picked prepared' && prepared ? { preparedId: prepared.id } : {}),
+          prompt: [{ type: 'text', text: 'Check the login flow' }],
+        },
+        'device-1',
+      )
+      await preparing
+      await vi.waitFor(() => expect(agent.prompt).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      expect(agent.newSession).toHaveBeenCalledTimes(1)
+      expect(sessions.summary(created.id).title).toBe('My own title')
+      await sessions.flush()
+      const saved = (await index())?.sessions.find((record) => record.id === created.id)
+      expect(saved).toMatchObject({ title: 'My own title', titleSource: 'given' })
+    },
+  )
+
+  it('still generates a title for a prepared session created without one', async () => {
+    const agent = titleAgent({
+      ownTitles: 'sent',
+      onPrompt: (_id, target) => {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Generated title' } }],
+          effects: [{ kind: 'title', title: 'Generated title' }],
+        })
+      },
+    })
+    const { sessions } = manager({}, { agents: agent.agents, settings: titleSettings })
+    await sessions.load()
+    const target = { agentId: 'claude-code' as const, projectPath: '/repo' }
+    await sessions.prepare(target, 'device-1')
+    const { id } = await sessions.create(
+      { ...target, title: ' ', prompt: [{ type: 'text', text: 'Check the login flow' }] },
+      'device-1',
+    )
+    await vi.waitFor(() => expect(sessions.summary(id).title).toBe('Generated title'))
+    await sessions.flush()
+  })
+
   it('skips Kettu auto-titling and listed-title reads when start_session gives a title', async () => {
     const written = titleAgent({ ownTitles: null, writtenTitle: 'Auto written title' })
     const { sessions: s1 } = manager({}, { agents: written.agents, settings: titleSettings })
