@@ -578,4 +578,5 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
   activateProjectResources: TeamsApi['activateProjectResources'] = () => desktopOnly()
   withdrawResourceVersion: TeamsApi['withdrawResourceVersion'] = () => desktopOnly()
   resyncScope: TeamsApi['resyncScope'] = () => desktopOnly()
+  acceptRolledBack: TeamsApi['acceptRolledBack'] = () => desktopOnly()
 }

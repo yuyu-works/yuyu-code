@@ -5,6 +5,8 @@ import {
   buildConfirmedGroups,
   isYcrsShareInput,
   recoveryAnswersMatch,
+  restoreStep,
+  restoreWaitsFor,
   sasGroupsComplete,
   teamSwitcherStatusKind,
 } from './ui-model'
@@ -110,5 +112,36 @@ describe('teamWorkspace UI models & locale invariants', () => {
     expect(teamSwitcherStatusKind({ ...summary, connection: 'partial' })).toBe('pending-approvals')
     expect(teamSwitcherStatusKind({ ...summary, connection: 'offline' })).toBe('offline')
     expect(teamSwitcherStatusKind({ ...summary, connection: 'signed-out' })).toBe('signed-out')
+  })
+
+  it('offers to compare records whenever the server is being restored', () => {
+    const summary = { restoreReplayMode: true, myDeviceStatus: 'approved' } as const
+    expect(restoreStep(summary)).toBe('compare')
+    expect(restoreStep({ ...summary, myDeviceStatus: 'keyring-unavailable' })).toBe('compare')
+    expect(restoreStep({ ...summary, missingInRestore: true })).toBe('wait')
+    expect(restoreStep({ ...summary, myDeviceStatus: 'waiting-approval' })).toBeNull()
+    expect(restoreStep({ ...summary, restoreReplayMode: false })).toBeNull()
+  })
+
+  it('waits for the owner, and for all leads of a project without them', () => {
+    const person = (accountId: string, role: 'owner' | 'admin' | 'member') => ({ accountId, role })
+    const members = [person('a', 'member'), person('b', 'owner'), person('c', 'admin')]
+    const project = (projectId: string, people: Record<string, 'lead' | 'member'>) => ({
+      projectId,
+      members: Object.entries(people).map(([accountId, role]) => ({ accountId, role })),
+    })
+    const projects = [
+      project('with-owner', { a: 'lead', b: 'member' }),
+      project('two-leads', { a: 'lead', c: 'lead' }),
+      project('no-lead', { a: 'member' }),
+      project('empty', {}),
+    ]
+    expect(restoreWaitsFor({ members, projects } as never)).toEqual({
+      ownerId: 'b',
+      others: [
+        { projectId: 'two-leads', leadIds: ['a', 'c'] },
+        { projectId: 'no-lead', leadIds: [] },
+      ],
+    })
   })
 })
