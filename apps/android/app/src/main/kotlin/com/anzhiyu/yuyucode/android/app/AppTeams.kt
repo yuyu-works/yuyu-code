@@ -98,7 +98,6 @@ internal class AppTeams(
     private val _errand = MutableStateFlow<TeamErrand?>(null)
     private val _reminded = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val _entered = MutableStateFlow(prefs.getStringSet(KEY_ENTERED, null).orEmpty().toSet())
-    private val _seenEnds = MutableStateFlow<Set<String>>(emptySet())
     private val lettingIn = HashMap<String, LettingIn>()
     private var changingKeys: Job? = null
 
@@ -118,9 +117,6 @@ internal class AppTeams(
 
     /** When somebody was last reminded of a request, by its id. */
     val reminded: StateFlow<Map<String, Long>> = _reminded.asStateFlow()
-
-    /** The requests of this phone that the user was told the end of, and is to hear no more about. */
-    val seenEnds: StateFlow<Set<String>> = _seenEnds.asStateFlow()
 
     /** What the user asked for and has not seen the end of. */
     val work = TeamWork(scope)
@@ -217,7 +213,7 @@ internal class AppTeams(
     fun enter(team: String) {
         val view = directory?.state?.value?.teams?.firstOrNull { it.id == team } ?: return
         begin(TeamErrand.Enter(team))
-        if (view.request == null && (view.lastRequest == null || view.lastRequest?.id in _seenEnds.value)) ask(team)
+        if (view.request == null && view.lastRequest == null) ask(team)
     }
 
     /** Begins anew after a request of this phone came to nothing. */
@@ -225,9 +221,6 @@ internal class AppTeams(
         begin(TeamErrand.Enter(team))
         ask(team)
     }
-
-    /** The user has seen how [request] ended, so the next time begins with asking anew. */
-    fun noteEnd(request: String) = _seenEnds.update { it + request }
 
     fun ask(team: String) = run(TeamTask.Kind.ASK, team) { teams ->
         val trouble = teams.ask(team)

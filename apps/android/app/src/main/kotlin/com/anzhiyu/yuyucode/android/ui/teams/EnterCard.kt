@@ -30,7 +30,6 @@ import com.anzhiyu.yuyucode.kit.teams.TeamView
 /** On the home of a team that this phone is not in: how it gets in, how far that is, or what became of it. */
 @Composable
 internal fun EnterCard(app: AppModel, view: TeamView, now: Long, modifier: Modifier = Modifier) {
-    val seen by app.teams.seenEnds.collectAsState()
     val progress by app.teams.work.progress.collectAsState()
     // Outlives the request that it is about.
     var withdrawal by remember(view.id) { mutableStateOf<TeamTask?>(null) }
@@ -43,7 +42,7 @@ internal fun EnterCard(app: AppModel, view: TeamView, now: Long, modifier: Modif
         withdrawal = null
     }
     val request = view.request
-    val last = view.lastRequest?.takeUnless { it.id in seen }
+    val last = view.lastRequest
     when {
         request != null -> RequestCard(app, view, request, now, isWithdrawing = withdrawing != null, modifier = modifier) {
             withdrawal = TeamTask(TeamTask.Kind.WITHDRAW, view.id, request.id)
@@ -152,17 +151,13 @@ private fun EndedCard(app: AppModel, view: TeamView, last: EndedRequest, modifie
         modifier = modifier,
         isAlarming = isAlarming,
     ) {
-        if (last.reason != RequestEnd.CHANGED) {
-            CardButton("Request again", if (isAlarming) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary) {
-                app.teams.enterAnew(view.id)
-            }
-            return@TeamBanner
-        }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val before = last.before
             val now = last.now
             if (before != null && now != null) ChangedFacts(before, now)
-            CardButton("Got it", YuyuButtonStyle.Subtle) { app.teams.noteEnd(last.id) }
+            CardButton("Request again", if (isAlarming) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary) {
+                app.teams.enterAnew(view.id)
+            }
         }
     }
 }

@@ -568,10 +568,7 @@ private fun LastRequestPage(place: ErrandPlace, last: EndedRequest) {
             marks = YuyuIcon.Phone to YuyuIcon.Users,
             title = last.titleText,
             lead = last.explanation,
-            primary = StepAction(t("Got it")) {
-                app.teams.noteEnd(last.id)
-                app.teams.leave()
-            },
+            primary = StepAction(t("Got it"), run = app.teams::leave),
         ) {
             val before = last.before
             val now = last.now
