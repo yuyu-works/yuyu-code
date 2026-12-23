@@ -64,10 +64,12 @@ the other apps check theirs against. Company servers are off in released builds
 `TeamView` it makes. `InstanceManager` has one `ServerTeams` for each server, which goes with whoever is
 signed in there. It asks over that server's own sign-in, so the rules for company servers hold here too.
 
-`TeamSync` reads a team. Nothing is shown or kept before `kit/teamcrypto` has checked it, and whatever does
-not match stops the team until `TeamDirectory.resync` finds that all of it does. What was checked stays in
-`TeamStore`, encrypted, so that a team can be read without its server. The keys are in a store of their own
-for each server. Neither is part of a backup (`CredentialBackupTest`).
+`TeamSync` reads a team. Nothing is shown or kept before `kit/teamcrypto` has checked it. What does not match
+stops the team, or only the project it is about, until `TeamDirectory.resync` finds that all of it does. What
+could not be read is told apart from what is not there: a view says so with `isRepositoryRead`,
+`areResourcesRead` and `lacksTexts`. What was checked stays in `TeamStore`, encrypted, so that a team can be
+read without its server. The keys are in a store of their own for each server. Neither is part of a backup
+(`CredentialBackupTest`).
 
 `TeamDirectoryTest` runs all of it against `TeamWorld`, a server with made-up people that signs and seals
 its content like the real one. Teams are off where company servers are.
