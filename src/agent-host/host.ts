@@ -1423,6 +1423,8 @@ export class AgentHost {
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
   private readonly pluginHost: PluginHostClient = new PluginHostClient({
     askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
+    pageOpen: ({ portId, pluginId, pageInstance = '' }) =>
+      this.pluginPages.origin(portId, pluginId, pageInstance) !== null,
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
       pages: { invalidate: (pluginId, input) => this.pluginPages.invalidate(pluginId, input) },
