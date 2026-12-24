@@ -5,6 +5,7 @@ import {
   buildHomeProjectsForHost,
   buildHomeProjectsSnapshot,
   computeHomeProjectReorder,
+  formatHostRouteDisplay,
   formatUnifiedHostConnection,
   HOME_BOTS_COLLAPSED_KEY,
   isBooleanOn,
@@ -90,6 +91,30 @@ test('formatUnifiedHostConnection uses Local network, Official relay · Region, 
   assert.equal(formatUnifiedHostConnection(updateHost, [], [], caps, 'zh-CN').badge, '更新鱼鱼 Code 以连接');
   assert.equal(unifiedHostRouteCopy('en').direct, 'Local network');
   assert.equal(HOME_BOTS_COLLAPSED_KEY, 'homeBotsCollapsed');
+});
+
+test('formatHostRouteDisplay labels known sponsored relay origins as sponsored', () => {
+  const host = makeHost('sponsor-host', 'Studio', {
+    connection: 'relay', relayOrigin: 'https://192.0.2.45:7443', relayRegion: 'Singapore Sponsor', relayIsOwn: false,
+  });
+  const sponsorRows = [{
+    id: 'sponsor-sg', origin: host.relayOrigin, name: 'Singapore Sponsor', names: {}, state: 'active',
+    pinned: true, rtt: 18, measured: true,
+  }];
+  const copy = {
+    ...unifiedHostRouteCopy('en'),
+    sponsorBadge: 'Sponsored node',
+    sponsorRegionBadge: 'Sponsored node · %s',
+  };
+  assert.equal(formatHostRouteDisplay(host, [], [], { hasOfficial: true, hasOwn: false, ownPinned: false, ownOrigin: null }, copy, sponsorRows).badge,
+    'Sponsored node · Singapore Sponsor');
+  assert.equal(formatHostRouteDisplay({ ...host, relayRegion: '' }, [], [],
+    { hasOfficial: true, hasOwn: false, ownPinned: false, ownOrigin: null }, copy, sponsorRows).badge,
+    'Sponsored node · Singapore Sponsor');
+  assert.equal(formatHostRouteDisplay(host, [], [], { hasOfficial: true, hasOwn: false, ownPinned: false, ownOrigin: null },
+    { ...copy, sponsorRegionBadge: 'Sponsored node · %s' }, [
+      { ...sponsorRows[0], name: '192.0.2.45', names: {} },
+    ]).badge, 'Sponsored node');
 });
 
 test('buildHomeProjectsForHost and buildHomeProjectsSnapshot keep No project first, then pinned by pinnedProjectOrder, then unpinned', () => {

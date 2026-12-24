@@ -20,6 +20,7 @@ import {
   resolveGlobalOfficialPreference,
   safeOfficialRegionName,
   sanitizeOfficialRegionLabel,
+  formatSponsorRouteLabel,
 } from '@yuyu/kit';
 import type { HostSummary } from '@yuyu/kit';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
@@ -68,20 +69,38 @@ export struct ConnectionSettings {
     );
   }
 
-  private effectiveOfficialPreference(): string {
-    const sponsorId = this.regions.preference.startsWith('official:')
-      ? this.regions.preference.slice('official:'.length) : '';
-    if (this.regions.officialOnly && this.regions.sponsorRows.some((row: RelayRegionRow): boolean => row.id === sponsorId)) {
-      return 'auto';
+  private sponsorDisplayName(row: RelayRegionRow, fallbackRegion: string = ''): string {
+    const safeName = this.regionName(row);
+    return safeName === this.strings.hostsRouteOfficialBadge
+      ? sanitizeOfficialRegionLabel(fallbackRegion, '') : safeName;
+  }
+
+  private selectedSponsorRow(): RelayRegionRow | undefined {
+    if (this.regions.officialOnly || !this.regions.preference.startsWith('official:')) {
+      return undefined;
     }
-    return resolveGlobalOfficialPreference(this.regions.preference, this.regions.rows);
+    const id = this.regions.preference.slice('official:'.length);
+    return this.regions.sponsorRows.find((row: RelayRegionRow): boolean => row.id === id);
+  }
+
+  private effectiveOfficialPreference(): string {
+    const sponsor = this.selectedSponsorRow();
+    if (sponsor !== undefined) {
+      return `official:${sponsor.id}`;
+    }
+    const raw = this.regions.preference;
+    const available = raw === 'official:main' ||
+      this.officialRegionRows().some((row: RelayRegionRow): boolean => this.rowPreference(row) === raw);
+    return available ? resolveGlobalOfficialPreference(raw, this.regions.rows) : 'auto';
   }
 
   private officialRegionRows(): RelayRegionRow[] {
     const ownOrigins = new Set<string>(this.regions.ownRows.map((row: RelayRegionRow): string => row.origin));
+    const sponsorOrigins = new Set<string>(this.regions.sponsorRows.map((row: RelayRegionRow): string => row.origin));
     const usedOfficial: string[] = [];
     for (const host of this.store.hosts) {
-      if (host.connection !== 'relay' || host.relayOrigin === undefined || host.relayIsOwn === true) {
+      if (host.connection !== 'relay' || host.relayOrigin === undefined || host.relayIsOwn === true ||
+        sponsorOrigins.has(host.relayOrigin)) {
         continue;
       }
       if (host.relayIsOwn !== false && ownOrigins.has(host.relayOrigin)) {
@@ -103,16 +122,14 @@ export struct ConnectionSettings {
     if (!this.regions.relayOn) {
       return this.strings.youOff;
     }
-    const sponsorId = this.regions.preference.startsWith('official:')
-      ? this.regions.preference.slice('official:'.length) : '';
-    if (!this.regions.officialOnly) {
-      const sponsor = this.regions.sponsorRows.find((row: RelayRegionRow): boolean => row.id === sponsorId);
-      if (sponsor !== undefined) {
-        return this.regionName(sponsor);
-      }
+    const sponsor = this.selectedSponsorRow();
+    if (sponsor !== undefined) {
+      const copy = connectionSponsorStrings(this.strings.language);
+      const name = this.sponsorDisplayName(sponsor);
+      return name.length > 0 ? name : copy.sponsorNode;
     }
     return officialPreferenceSummary(
-      this.regions.preference,
+      this.effectiveOfficialPreference(),
       this.regions.rows,
       this.strings.language,
       this.strings.connAutomatic,
@@ -133,6 +150,29 @@ export struct ConnectionSettings {
 
   private groupedPickerRows(): GroupedCloudRelayNodes<RelayRegionRow> {
     return groupClientCloudRelays(this.officialRegionRows());
+  }
+
+  private sponsorPickerRows(): RelayRegionRow[] {
+    const usedSponsorOrigins: string[] = [];
+    for (const origin of this.inUseOrigins()) {
+      if (this.regions.sponsorRows.some((row: RelayRegionRow): boolean => row.origin === origin)) {
+        usedSponsorOrigins.push(origin);
+      }
+    }
+    const sorted = officialRegionsForPicker(
+      this.regions.sponsorRows,
+      usedSponsorOrigins,
+      this.strings.connMainRelay,
+      this.strings.hostsRouteOfficialBadge,
+    );
+    const rows: RelayRegionRow[] = [];
+    for (const sortedRow of sorted) {
+      const original = this.regions.sponsorRows.find((row: RelayRegionRow): boolean => row.origin === sortedRow.origin);
+      if (original !== undefined) {
+        rows.push(original);
+      }
+    }
+    return rows;
   }
 
   private reachLabel(host: HostSummary): string {
@@ -161,6 +201,12 @@ export struct ConnectionSettings {
       );
       if (isOwn) {
         return this.strings.hostsRouteOwnBadge;
+      }
+      const sponsor = this.regions.sponsorRows.find((row: RelayRegionRow): boolean => row.origin === origin);
+      if (sponsor !== undefined) {
+        const sponsorName = this.sponsorDisplayName(sponsor, host.relayRegion);
+        const sponsorCopy = connectionSponsorStrings(this.strings.language);
+        return formatSponsorRouteLabel(sponsorName, sponsorCopy.sponsorNode, sponsorCopy.sponsorNodeRegion);
       }
       if (origin.length > 0) {
         if (origin === RELAY_URL) {
@@ -694,7 +740,7 @@ export struct ConnectionSettings {
             .width('100%');
           }
 
-          if (!this.regions.officialOnly && this.regions.sponsorRows.length > 0) {
+          if (!this.regions.officialOnly && this.sponsorPickerRows().length > 0) {
             Column({ space: 6 }) {
               Text(connectionSponsorStrings(this.strings.language).sectionTitle)
                 .fontSize(scaledFont(YuyuType.section.size, this.store.textSizeIndex))
@@ -702,7 +748,7 @@ export struct ConnectionSettings {
                 .fontColor(this.palette.ink3)
                 .padding({ left: 6, right: 6 });
               Column() {
-                ForEach(this.regions.sponsorRows, (row: RelayRegionRow, index: number) => {
+                ForEach(this.sponsorPickerRows(), (row: RelayRegionRow, index: number) => {
                   if (index > 0) {
                     Divider()
                       .color(this.palette.lineSubtle)
@@ -714,6 +760,7 @@ export struct ConnectionSettings {
               }
               .groupCard();
             }
+            .alignItems(HorizontalAlign.Start)
             .width('100%');
           }
 
@@ -790,15 +837,13 @@ export struct ConnectionSettings {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1);
       Row({ space: 6 }) {
-        Column()
-          .width(8)
-          .height(8)
-          .borderRadius(4)
-          .backgroundColor(this.nodeState(row) === 'inUse' ? this.palette.online : this.palette.faint);
         Text(this.nodeStateLabel(row))
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
           .fontFamily(row.rtt !== null ? MONO_FONT_FAMILY : '')
-          .fontColor(this.palette.ink2)
+          .fontColor(this.nodeState(row) === 'inUse' ? this.palette.success : this.palette.ink2)
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .backgroundColor(this.nodeState(row) === 'inUse' ? this.palette.successTint : Color.Transparent)
+          .borderRadius(6)
           .maxLines(1);
       }
       .alignItems(VerticalAlign.Center);

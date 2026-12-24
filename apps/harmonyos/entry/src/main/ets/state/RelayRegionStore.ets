@@ -58,8 +58,6 @@ export interface RelayRegionRow {
   measured: boolean;
   /** Cloud tier group (`'official'`, `'community'`, or `'main'`), omitted on own rows. */
   group?: RelayGroup | 'main';
-  /** Identifies a sponsored node in the settings picker. */
-  sponsor?: boolean;
 }
 
 /** The whole relay state the UI reads, replaced as one object on every change. */
@@ -2615,7 +2613,6 @@ class RelayRegionStore {
       ? this.sponsorList.regions.filter((region: ListedRegion): boolean => region.state === 'active')
         .map((region: ListedRegion): RelayRegionRow => {
           const row = this.rowOf(region.id, region.origin, region.name, region.names, region.state, region.pin !== null);
-          row.sponsor = true;
           return row;
         })
       : [];
