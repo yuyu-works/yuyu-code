@@ -4,10 +4,11 @@
 
   /// Remote Desktop on a painted computer screen, for its controls without a paired computer. A
   /// Debug build launched with `-KettuGallery remote-desktop` opens it as a tap on the entry does;
-  /// `-KettuRemoteCursor` names the pointer's shape, or `hidden` for a computer that reports none, and
-  /// `-KettuRemoteState` lists what else is different: `displays` for a second one, `controlled` for
-  /// another device in control, `windows` for a computer that is no Mac, `reconnecting` for a
-  /// connection that went. What is typed or clicked goes into the file `-KettuRemoteLog` names, if any.
+  /// `-KettuRemoteCursor` names the pointer's shape, or `hidden` for a computer that reports none,
+  /// `-KettuRemoteScreen` its size if not a MacBook's, such as `1920x1080`, and `-KettuRemoteState`
+  /// lists what else is different: `displays` for a second one, `controlled` for another device in
+  /// control, `windows` for a computer that is no Mac, `reconnecting` for a connection that went. What
+  /// is typed or clicked goes into the file `-KettuRemoteLog` names, if any.
   /// None is in a Release build.
   enum RemoteDesktopGallery {
     static var isOn: Bool { UserDefaults.standard.string(forKey: "KettuGallery") == "remote-desktop" }
@@ -18,7 +19,13 @@
       UserDefaults.standard.string(forKey: "KettuRemoteState")?.split(separator: ",").contains(Substring(state)) == true
     }
 
-    static let size = CGSize(width: 1512, height: 982)
+    static var size: CGSize {
+      let sides = UserDefaults.standard.string(forKey: "KettuRemoteScreen")?.split(separator: "x").compactMap {
+        Double($0)
+      }
+      guard let sides, sides.count == 2 else { return CGSize(width: 1512, height: 982) }
+      return CGSize(width: sides[0], height: sides[1])
+    }
 
     static var cursor: RemoteDesktopCursorState {
       let name = UserDefaults.standard.string(forKey: "KettuRemoteCursor") ?? "arrow"
@@ -78,7 +85,7 @@
           write(line, at: CGPoint(x: 552, y: 200 + CGFloat(index) * 42), 19, UIColor(white: 0.2, alpha: 1))
         }
 
-        let dock = CGRect(x: 466, y: 886, width: 580, height: 78)
+        let dock = CGRect(x: size.width / 2 - 290, y: size.height - 96, width: 580, height: 78)
         fill(dock, UIColor(white: 1, alpha: 0.42), radius: 20)
         let icons: [UIColor] = [
           .systemBlue, .systemTeal, .systemOrange, .systemPink, .systemGreen, .systemIndigo, .systemBrown,

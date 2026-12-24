@@ -102,7 +102,8 @@ struct RemoteDesktopView: View {
       size: CGSize(
         width: proxy.size.width + safe.leading + safe.trailing, height: proxy.size.height + safe.top + safe.bottom),
       safe: .init(top: safe.top, left: safe.leading, bottom: safe.bottom, right: safe.trailing),
-      video: stream.pictureSize ?? CGSize(width: 1920, height: 1080), cutoutOnRight: cutoutOnRight)
+      video: stream.pictureSize ?? CGSize(width: 1920, height: 1080), cutoutOnRight: cutoutOnRight,
+      showsLatency: showsLatency)
   }
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
@@ -137,11 +138,12 @@ struct RemoteDesktopView: View {
 
       if showsLatency, !showsRouteCard {
         RemoteDesktopLatencyLabel(
-          stream: stream, picture: layout.picture(in: viewport).offsetBy(dx: -layout.latency.x, dy: -layout.latency.y),
-          onTap: toggleDiagnostics
+          stream: stream, layout: layout, picture: pictureUnderLatency(layout), onTap: toggleDiagnostics
         )
         .disabled(dictating)
-        .offset(x: layout.latency.x, y: layout.latency.y)
+        .offset(x: layout.latency.minX, y: layout.latency.minY)
+        // Sideways it is on the toolbar's ground.
+        .zIndex(sideways ? 1 : 0)
       }
 
       if !typing, !dictating {
@@ -172,6 +174,18 @@ struct RemoteDesktopView: View {
       notices(layout)
     }
     .animation(motion, value: stream.canControl)
+  }
+
+  /// Where a finger around the delay is the computer's, from where the delay stands: nowhere while it is
+  /// in the toolbar.
+  private func pictureUnderLatency(_ layout: RemoteDesktopLayout) -> CGRect? {
+    var picture = layout.picture(in: viewport)
+    if layout.form == .sideways {
+      guard typing || dictating else { return nil }
+      // The keyboard lifts it to the top of the screen.
+      picture = picture.union(CGRect(x: picture.minX, y: 0, width: picture.width, height: 0))
+    }
+    return picture.offsetBy(dx: -layout.latency.minX, dy: -layout.latency.minY)
   }
 
   /// The computer's picture closes the panel over it, by a tap or a slide, and hears nothing of it.
@@ -255,7 +269,7 @@ struct RemoteDesktopView: View {
     let widest = min(480, width - 24)
     let column = CGRect(x: room.minX + (width - widest) / 2, y: room.minY, width: widest, height: room.height)
     let latency = CGRect(
-      origin: layout.latency, size: CGSize(width: Font.desktopSpace(164), height: RemoteDesktopLayout.touch))
+      origin: layout.latency.origin, size: CGSize(width: Font.desktopSpace(164), height: RemoteDesktopLayout.touch))
     // Under the delay unless it stands beside them.
     let top = showsLatency && latency.intersects(column) ? latency.maxY : room.minY
     return VStack(spacing: 6) {

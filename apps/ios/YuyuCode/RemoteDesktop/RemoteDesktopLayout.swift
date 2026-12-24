@@ -36,14 +36,16 @@ struct RemoteDesktopLayout: Equatable {
   /// The most room the delay takes, with its longest words as large as they get.
   static let latencyWidth: CGFloat = 212
   /// How much of it is around the words, for a finger.
-  nonisolated static let latencyMargin = CGSize(width: 8, height: 13)
+  static let latencyMargin = CGSize(width: 8, height: 13)
+  /// How high its two lines may get in the toolbar of a phone held sideways.
+  static let latencyHeight: CGFloat = 40
 
   let size: CGSize
   let safe: Insets
   let video: CGSize
   let form: Form
   let toolbar: CGRect
-  /// The part of the toolbar its icons and words keep to, clear of a camera cutout.
+  /// The part of the toolbar its buttons keep to, clear of a camera cutout and of the delay.
   let toolbarContent: CGRect
   /// The screen without its cutouts and the toolbar.
   let free: CGRect
@@ -51,8 +53,9 @@ struct RemoteDesktopLayout: Equatable {
   let rightKey: CGPoint
   let middleKey: CGPoint
   let wheelStrip: CGRect
-  /// The top left corner of the delay, which is `touch` high and as wide as its words.
-  let latency: CGPoint
+  /// The delay's own place: the top of the toolbar on a phone held sideways, or a corner of the
+  /// screen, where it is only as wide as its words.
+  let latency: CGRect
   /// The most room the panel may take; upright it is only as tall as what it holds.
   let panel: CGRect
 
@@ -60,7 +63,8 @@ struct RemoteDesktopLayout: Equatable {
   ///   - size: The whole screen, cutouts and all.
   ///   - cutoutOnRight: Whether a camera cutout is on the right of a phone held sideways. iOS keeps
   ///     both sides clear of one that is only on the left.
-  init(size: CGSize, safe: Insets, video: CGSize, cutoutOnRight: Bool) {
+  ///   - showsLatency: Whether the delay has its place, even while there is none to show.
+  init(size: CGSize, safe: Insets, video: CGSize, cutoutOnRight: Bool, showsLatency: Bool) {
     self.size = size
     self.safe = safe
     self.video = video
@@ -78,7 +82,12 @@ struct RemoteDesktopLayout: Equatable {
       let black = (size.width - Self.picture(of: video, in: size).width) / 2 - clear
       let width = min(76, max(64, black))
       toolbar = CGRect(x: size.width - clear - width, y: 0, width: width + clear, height: size.height)
-      toolbarContent = CGRect(x: toolbar.minX, y: 0, width: width, height: size.height)
+      // The delay goes above the buttons, low enough to clear the screen's round corner. The room left
+      // below them keeps the last one as high as it is without the delay, where the other corner clears
+      // its name.
+      let top = showsLatency ? max(8, safe.right / 2) + Self.latencyHeight + 4 : 0
+      let bottom = showsLatency ? safe.bottom / 2 : 0
+      toolbarContent = CGRect(x: toolbar.minX, y: top, width: width, height: size.height - top - bottom)
     case .roomy:
       let width = min(480, size.width - safe.left - safe.right - 32)
       toolbar = CGRect(
@@ -128,14 +137,15 @@ struct RemoteDesktopLayout: Equatable {
         x: edge - 32 - Self.wheel.width / 2, y: row, width: Self.wheel.width, height: Self.wheel.height)
     }
 
-    // The delay goes into the black at the top left. Sideways that is beside the picture, clear of the
-    // screen's round corner and above a camera cutout. A wide tablet has black beside the toolbar.
+    // The delay goes into the black at the top left. A wide tablet has black beside the toolbar. A phone
+    // held sideways has none that is wide enough for most computers, so there it is in the toolbar.
     if form == .sideways {
-      latency = CGPoint(x: 4, y: max(0, safe.left / 2 - Self.latencyMargin.height))
-    } else if form == .roomy, toolbar.minX - safe.left >= Self.latencyWidth {
-      latency = CGPoint(x: safe.left + 4, y: toolbar.midY - Self.touch / 2)
+      latency = CGRect(x: toolbar.minX, y: 0, width: toolbarContent.width, height: toolbarContent.minY)
     } else {
-      latency = CGPoint(x: safe.left + 4, y: safe.top)
+      let isBeside = form == .roomy && toolbar.minX - safe.left >= Self.latencyWidth
+      latency = CGRect(
+        x: safe.left + 4, y: isBeside ? toolbar.midY - Self.touch / 2 : safe.top,
+        width: Self.latencyWidth, height: Self.touch)
     }
 
     switch form {
@@ -169,6 +179,13 @@ struct RemoteDesktopLayout: Equatable {
   func toolbarCoversPicture(in viewport: RemoteDesktopViewport) -> Bool {
     let covered = toolbar.intersection(picture(in: viewport))
     return covered.width > 1 && covered.height > 1
+  }
+
+  /// The most the delay's words and their ground take of its place in the toolbar.
+  var latencyWords: CGRect {
+    CGRect(
+      x: latency.minX + 2, y: latency.maxY - 4 - Self.latencyHeight, width: latency.width - 4,
+      height: Self.latencyHeight)
   }
 
   /// The wheel's strip as wide as a finger needs.

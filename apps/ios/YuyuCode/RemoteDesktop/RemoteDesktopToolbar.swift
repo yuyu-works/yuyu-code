@@ -2,7 +2,7 @@ import SwiftUI
 import YuyuKit
 
 /// The four buttons that stay on screen: along the bottom, or down the right side of a phone held
-/// sideways, where the one that was at the right end is at the top.
+/// sideways, where the one that was at the right end is at the top, below the delay.
 struct RemoteDesktopToolbar: View {
   enum Item: CaseIterable {
     case allWindows
@@ -70,10 +70,19 @@ struct RemoteDesktopToolbar: View {
       .opacity(works ? 1 : 0.38)
       .padding(.horizontal, 2)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .contentShape(Rectangle())
+      .contentShape(Area(below: item == .allWindows ? layout.toolbar.maxY - layout.toolbarContent.maxY : 0))
     }
     .buttonStyle(RemoteDesktopPressStyle())
     .accessibilityAddTraits(isOn ? .isSelected : [])
+  }
+
+  /// What a finger may hit of a button. That of the lowest one goes on to the edge of the screen.
+  private nonisolated struct Area: Shape {
+    let below: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+      Path(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + below))
+    }
   }
 
   private func icon(of item: Item) -> ImageResource {
@@ -119,12 +128,14 @@ extension Font {
   }
 
   /// The same for the names of keys that share a row: all as large as the one with the least room
-  /// allows, so that on up to `lines` lines each breaks between words only.
+  /// allows, so that on up to `lines` lines each breaks between words only. Those names fit at the
+  /// usual text size; `always` is for words that may not.
   static func desktop(
-    _ size: CGFloat, _ weight: UIFont.Weight, for names: [String], on lines: Int, in width: CGFloat
+    _ size: CGFloat, _ weight: UIFont.Weight, for names: [String], on lines: Int, in width: CGFloat,
+    always: Bool = false
   ) -> Font {
     let font = Typography.system(size, weight, like: .caption1, largest: desktopGrowth)
-    guard font.pointSize > size else { return Font(font) }
+    guard always || font.pointSize > size else { return Font(font) }
     // A word that fits to the point may still be broken, so it gets one to spare.
     let need = (names.map { narrowest($0, font, on: lines) }.max() ?? 0) + 1
     return Font(need > width ? font.withSize(font.pointSize * width / need) : font)
