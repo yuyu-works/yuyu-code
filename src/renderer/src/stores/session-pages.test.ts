@@ -327,6 +327,7 @@ describe('kept session pages', () => {
         queue: [{} as never],
         canSteer: true,
       },
+      interrupted: { at: 1, reason: 'restart' },
     })
 
     const shown = app.shownPage(page, listed('s1', { status: 'ready' }))
@@ -351,6 +352,7 @@ describe('kept session pages', () => {
       swarm: null,
       context: undefined,
       sideChat: { queue: [], canSteer: false },
+      interrupted: null,
     })
     expect(shown.entries[0]).toMatchObject({ kind: 'agent', streaming: false })
     expect(shown.entries[1]).toMatchObject({ kind: 'tool', status: 'cancelled' })

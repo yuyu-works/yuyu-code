@@ -363,7 +363,11 @@ function SessionBody({
       else toggleSidePane(sessionId, 'swarm', true)
     }
   }, [hasOwnSwarm, isBotMain, swarmActive, botId, sessionId, phone])
-  const interrupted = summary.interrupted ?? null
+  const interrupted = session
+    ? (session.interrupted ?? null)
+    : showsKept
+      ? null
+      : (summary.interrupted ?? null)
   const retry = () => {
     setActionError(null)
     retrySession(sessionId).catch(fail)

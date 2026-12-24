@@ -34,7 +34,7 @@ import { useIsPersonalChat } from '@renderer/features/bots/personal-agent'
 import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import { isOptimisticSendingId, type ThreadState } from '@shared/thread'
+import { isOptimisticSendingId } from '@shared/thread'
 import { useFindStore } from '@renderer/stores/find'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -802,7 +802,9 @@ export const Thread = memo(function Thread({
   const gapBeforeId = useThreadsStore((s) => s.replicas[sessionId]?.gap?.beforeEntryId ?? null)
   const hasHistoryGap = gapBeforeId !== null
   const keptPage = useThreadsStore((s) => s.replicas[sessionId]?.kept === true)
-  const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
+  const [shownKeptPageFor, setShownKeptPageFor] = useState<string | null>(null)
+  if (keptPage && shownKeptPageFor !== sessionId) setShownKeptPageFor(sessionId)
+  const showedKeptPage = keptPage || shownKeptPageFor === sessionId
   const { order, signature } = useMemo(
     () => withoutHidden(allOrder ?? [], allSignature),
     [allOrder, allSignature],
@@ -907,8 +909,8 @@ export const Thread = memo(function Thread({
     if (returnTo === null) dismissReturnFailure()
   }, [returnTo, dismissReturnFailure])
   const [pagesLoaded, setPagesLoaded] = useState(false)
-  const [returnFailure, setReturnFailure] = useState<{ state: ThreadState | null } | null>(null)
-  const returnFailed = returnFailure !== null && returnFailure.state === threadState
+  const [returnFailure, setReturnFailure] = useState<{ kept: boolean } | null>(null)
+  const returnFailed = returnFailure !== null && (!returnFailure.kept || keptPage)
   const [returnAttempt, setReturnAttempt] = useState(0)
   // 不再在后台无条件连续展开整个离屏 gap：仅当用户滚动接近 gap 时按需展开，
   // 避免切回长会话或大纲跳转后在视口外一口气挂载数百条消息导致 CPU 暴涨。
@@ -967,7 +969,7 @@ export const Thread = memo(function Thread({
         setPagesLoaded(true)
         return
       }
-      setReturnFailure({ state: useThreadsStore.getState().replicas[sessionId]?.state ?? null })
+      setReturnFailure({ kept: useThreadsStore.getState().replicas[sessionId]?.kept === true })
       if (loaded.error) {
         returnFailureToast.current = showToast(
           t('thread.outline.jumpFailed'),
@@ -1021,6 +1023,7 @@ export const Thread = memo(function Thread({
     setReturnFailure(null)
     dismissReturnFailure()
     setReturnTo(null)
+    setReturnPositioned(true)
   }, [dismissReturnFailure])
   const resumeFollowBottom = useCallback(() => {
     collapseHistoryGap(sessionId)
@@ -1037,6 +1040,9 @@ export const Thread = memo(function Thread({
   const viewport = useRef<HTMLDivElement | null>(null)
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
+  useEffect(() => {
+    if (returnTo !== null && (selected || userScrolledRef.current)) finishReturn()
+  }, [returnTo, returnAt, selected, finishReturn])
   const findActive = useFindStore((s) => Boolean(s.shown[sessionId]))
   // 仅订阅分屏总数（标量），分屏拖拽或焦点切换不会触发重渲染；多屏时自动收紧离屏挂载阈值。
   const paneCount = useViewStore((s) => allPanes(s.layout).length)
@@ -1839,16 +1845,18 @@ export const Thread = memo(function Thread({
 
   const markUserScroll = useCallback(() => {
     userScrolledRef.current = true
+    if (returnToRef.current !== null) finishReturn()
     restingAutoLoadsRef.current = 0
     stalledWithoutScrollRef.current = false
     lastAutoLoadRef.current = null
     stalledGapRef.current = false
     lastGapAutoLoadRef.current = null
-  }, [])
+  }, [finishReturn])
 
   const onViewportWheel = useCallback(
     (event: ReactWheelEvent<HTMLDivElement>) => {
       const wasStalled = stalledWithoutScrollRef.current || stalledGapRef.current
+      if (returnToRef.current !== null) finishReturn()
       stalledWithoutScrollRef.current = false
       lastAutoLoadRef.current = null
       stalledGapRef.current = false
@@ -1858,24 +1866,29 @@ export const Thread = memo(function Thread({
       restingAutoLoadsRef.current = 0
       if (wasStalled) scheduleScrollSync()
     },
-    [stepOlderAtNonScrollableTop, scheduleScrollSync],
+    [finishReturn, stepOlderAtNonScrollableTop, scheduleScrollSync],
   )
 
-  const onViewportPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button === 0 && event.target === event.currentTarget) {
-      userScrolledRef.current = true
-      restingAutoLoadsRef.current = 0
-      stalledWithoutScrollRef.current = false
-      lastAutoLoadRef.current = null
-      stalledGapRef.current = false
-      lastGapAutoLoadRef.current = null
-    }
-  }, [])
+  const onViewportPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button === 0 && event.target === event.currentTarget) {
+        if (returnToRef.current !== null) finishReturn()
+        userScrolledRef.current = true
+        restingAutoLoadsRef.current = 0
+        stalledWithoutScrollRef.current = false
+        lastAutoLoadRef.current = null
+        stalledGapRef.current = false
+        lastGapAutoLoadRef.current = null
+      }
+    },
+    [finishReturn],
+  )
 
   const onViewportKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (!SCROLL_INTENT_KEYS.has(event.key)) return
       const wasStalled = stalledWithoutScrollRef.current || stalledGapRef.current
+      if (returnToRef.current !== null) finishReturn()
       stalledWithoutScrollRef.current = false
       lastAutoLoadRef.current = null
       stalledGapRef.current = false
@@ -1886,7 +1899,7 @@ export const Thread = memo(function Thread({
       restingAutoLoadsRef.current = 0
       if (wasStalled) scheduleScrollSync()
     },
-    [stepOlderAtNonScrollableTop, scheduleScrollSync],
+    [finishReturn, stepOlderAtNonScrollableTop, scheduleScrollSync],
   )
 
   const onViewportScroll = useCallback(() => {
@@ -2021,7 +2034,11 @@ export const Thread = memo(function Thread({
           aria-label={t('thread.label')}
           className={cn(
             'outline-none [scroll-timeline:--scroll-fade-y_y]',
-            !returnPositioned && !returnFailed && returnAttempt === 0 && !keptPage && 'invisible',
+            !returnPositioned &&
+              !returnFailed &&
+              returnAttempt === 0 &&
+              !showedKeptPage &&
+              'invisible',
           )}
         >
           <div className="ks-thread__slot min-h-full w-full">
@@ -2113,7 +2130,7 @@ export const Thread = memo(function Thread({
           jumps={jumps}
         />
       </MessageScroller>
-      {returnTo && (returnShown || returnLost) && (
+      {returnTo && !selected && (returnShown || returnLost) && (
         <ReturnTo
           item={returnShown ? items[returnAt]!.key : null}
           offset={returnTo.offset}

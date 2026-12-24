@@ -105,6 +105,7 @@ export function shownPage(page: SessionSnapshot, summary?: SessionSummary): Sess
       extensionUi: null,
       rewound: null,
       swarm: null,
+      interrupted: null,
       sideChat: page.session.sideChat
         ? { ...page.session.sideChat, queue: [], canSteer: false }
         : undefined,
