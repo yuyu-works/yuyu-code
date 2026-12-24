@@ -8773,9 +8773,14 @@ export class BotManager {
    */
   async releaseRun(sessionId: string): Promise<void> {
     await this.load()
-    for (const req of [...this.requests.values()]) {
-      if (req.targetHostId === null && req.sessionId === sessionId) await this.endTakenOver(req)
-    }
+    const ofSession = () =>
+      [...this.requests.values()].filter(
+        (req) => req.targetHostId === null && req.sessionId === sessionId,
+      )
+    for (const req of ofSession()) await this.endTakenOver(req)
+    // A delivery under way would keep its request here. The agent may report it again until the
+    // request is gone, so nothing is awaited in between.
+    for (const req of ofSession()) delete req.delivery
     await this.removeEndedRequestsForSession(null, sessionId)
   }
 

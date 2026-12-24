@@ -107,7 +107,7 @@ function runsOf(
     if (during) {
       await until(window, () => window.summary(now()?.sessionId ?? '')?.status === 'running')
       await during(window.summary(now()!.sessionId!)!)
-      await window.request('routines.cancelRun', { runId })
+      if (now()?.endedAt == null) await window.request('routines.cancelRun', { runId })
     }
     await until(window, () => now()?.endedAt != null)
     expect(now()?.status).toBe(during ? 'cancelled' : 'succeeded')
@@ -502,6 +502,57 @@ it('keeps the run of a Bot then without the Bot, whose own folder is no project'
   expect(await readdir(of(pinned)!.projectPath)).toEqual([])
   const projects = await window.request('projects.list', undefined)
   expect(projects.map((project) => project.path)).toEqual([host.project])
+})
+
+it('keeps it then also while its delivery is under way', async () => {
+  const started = await start({ agentEnv: { FAKE_AGENT_SCENARIO: 'cancel' } })
+  const { host, window } = started
+  await git(host.project, 'init', '--initial-branch=main')
+  await git(host.project, 'commit', '--allow-empty', '-m', 'First')
+  const { id: botId } = await window.request('bots.create', {
+    name: 'Issues',
+    handle: 'issues',
+    agentId: 'fake-agent',
+    grants: [{ kind: 'project', hostId: null, path: host.project, level: 'write' }],
+  })
+  /** The session of a run that reported its delivery, once its routine is deleted elsewhere. */
+  const delivered = async (ci: 'running' | 'done', when: 'during' | 'after') => {
+    const routineId = await createRoutine(window, {
+      botId,
+      projectPath: host.project,
+      scope: { level: 'edit', web: false },
+    })
+    const sessionId = await runsOf(started, routineId).run('delivered', async (session) => {
+      const folder = session.worktree!.path
+      await writeFile(path.join(folder, 'fix.ts'), 'export {}')
+      await git(folder, 'add', '.')
+      await git(folder, 'commit', '-m', 'Fix')
+      await host.host.bots.reportDelivery(session.id, {
+        summary: 'Fixed it',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 1000,
+        rule: 'Push and wait for CI',
+        steps: [
+          { kind: 'push', state: 'done' },
+          { kind: 'ci', state: ci },
+        ],
+      })
+      if (when === 'during') await deleteElsewhere(started, routineId)
+    })
+    if (when === 'after') await deleteElsewhere(started, routineId)
+    return sessionId
+  }
+  const kept = {
+    'running, during': await delivered('running', 'during'),
+    'running, after': await delivered('running', 'after'),
+    'done, during': await delivered('done', 'during'),
+    'done, after': await delivered('done', 'after'),
+  }
+  const here = () =>
+    Object.entries(kept).flatMap(([name, id]) => (host.host.sessions.has(id) ? [name] : []))
+  expect(here()).toEqual(Object.keys(kept))
+  await window.request('bots.delete', { botId, keepSessions: false })
+  expect(here()).toEqual(Object.keys(kept))
 })
 
 const FULL_ACCESS = {
