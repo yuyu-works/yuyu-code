@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { addressIn, argKeys, keysIn, urlHost, urlKeys, urlParts, withoutKeysIn } from './mcp-keys'
+import {
+  addressIn,
+  argKeys,
+  keysIn,
+  toldText,
+  urlHost,
+  urlKeys,
+  urlParts,
+  withoutKeysIn,
+} from './mcp-keys'
 
 const KEY = 'fixture-key-0001'
 
@@ -117,6 +126,40 @@ describe('a text with a key in it', () => {
     }
   })
 
+  it('is told with one that can be more than a key, which a log leaves out', () => {
+    for (const [text, logged] of [
+      [`NOTES_KEY="${KEY}$(two)" notes`, 'NOTES_KEY="<REDACTED>" notes'],
+      [`NOTES_KEY= ${KEY}`, 'NOTES_KEY= <REDACTED>'],
+      [`notes --api-key '${KEY} two' serve`, "notes --api-key '<REDACTED>' serve"],
+      [`notes --api-key ${KEY};two`, 'notes --api-key <REDACTED>'],
+      [`notes https://me:${KEY}$@one.example/`, 'notes https://one.example/'],
+      [`notes https:///${KEY}$@one.example/`, 'notes https://one.example/'],
+      [`notes https://${KEY}@two.example:80@one.example/`, 'notes https://one.example/'],
+      ['notes --notes-key two.example', 'notes --notes-key <REDACTED>'],
+      [`notes --notes-key /run/${KEY}`, 'notes --notes-key <REDACTED>'],
+      [`notes --notes-key "-${KEY}"`, 'notes --notes-key "<REDACTED>"'],
+      [`NOTES_AUTH="me:${KEY}@one.example" notes`, 'NOTES_AUTH="<REDACTED>" notes'],
+      [`AUTH_HOST=me:${KEY}@one.example notes`, 'AUTH_HOST=<REDACTED> notes'],
+      ['notes({token: notes.key_0001})', 'notes({token: <REDACTED>})'],
+      ['notes -k two', 'notes -k <REDACTED>'],
+    ] as const) {
+      expect([toldText(text), withoutKeysIn(text)]).toEqual([text, logged])
+    }
+    for (const text of [
+      `NOTES_KEY='${KEY}' notes`,
+      `NOTES_KEY=${KEY}&& notes`,
+      `notes -H "Authorization: Bearer ${KEY}=="`,
+      `{"token": "${KEY}"}`,
+      `notes -k ${KEY}`,
+      `notes https://one.example/mcp?token=${KEY}& two`,
+      `https://one.example/?a=(b)&to%6ben=${KEY}#c`,
+    ]) {
+      expect(toldText(text)).toBe(text.replace(/(?:Bearer )?fixture-key-0001(?:==)?/, '<REDACTED>'))
+    }
+    const address = `postgres://me:${KEY}%40@one.example/notes?notes_key=${KEY}%3D&a=(b)`
+    expect(toldText(address)).toBe('postgres://one.example/notes?notes_key=<REDACTED>&a=(b)')
+  })
+
   it('has only the key taken for one', () => {
     expect(keysIn(`Bearer ${KEY}`, true)).toEqual([KEY])
     expect(keysIn(`https://one.example/mcp?token=${KEY}`, true)).toEqual([KEY])
@@ -138,13 +181,36 @@ describe('the address in a key', () => {
     ],
     ['PG_DSN', `host=one.example user=me password=${KEY}`, 'host=one.example'],
     ['CONNECTION', `Server=one.example;Password=${KEY}`, 'Server=one.example'],
+    ['CONNECTION', `Server=me:${KEY}@one.example`, 'Server=one.example'],
+    ['CONNECTION', `API_HOST=one.example API_KEY=${KEY}`, 'API_HOST=one.example'],
     ['JDBC', `jdbc:sqlserver://one.example;password=${KEY}`, 'sqlserver://one.example'],
     ['NOTES_CONFIG', `{"host": "one.example", "key": "${KEY}"}`, 'host=one.example'],
+    ['NOTES_CONFIG', `{\\"dbHost\\": \\"one\\", \\"key\\": \\"${KEY}\\"}`, 'dbHost=one'],
+    [
+      'NOTES_CONFIG',
+      `{"proxy": "http://me:${KEY}@one.example/"}`,
+      'http://one.example proxy=http://one.example',
+    ],
     ['HOST', 'notes', 'notes'],
     ['PGHOST', 'one.example', 'one.example'],
-    ['BASEURL', 'one.example/v1', 'one.example/v1'],
+    ['BASEURL', 'one.example/v1', 'one.example'],
+    ['NOTES_AUTH_URL', `one.example/v1?token=${KEY}`, 'one.example'],
+    ['NOTES_AUTH_URL', `one.example:6379,password=${KEY}`, 'one.example:6379'],
+    ['NOTES_AUTH_HOST', `notes:${KEY}`, 'notes'],
+    ['NOTES_AUTH_HOST', 'tcp:notes,1433', 'tcp:notes 1433'],
     ['PROXY', `me:${KEY}@one.example:8080`, 'one.example:8080'],
     ['NOTES_REGISTRY', 'one.example:5000', 'one.example:5000'],
+    [
+      'DATABASE_URI',
+      `postgres://me:${KEY}@one.example/notes?host=two.example&a=b`,
+      'postgres://one.example host=two.example',
+    ],
+    ['NOTES_CACHE', `one.example:6379,password=${KEY},ssl=true`, 'one.example:6379'],
+    ['NOTES_CACHE', `ONE.EXAMPLE.:6379,password=${KEY}`, 'ONE.EXAMPLE.:6379'],
+    ['NOTES_CACHE', `[2001:db8::1]:6379,password=${KEY}`, '[2001:db8::1]:6379'],
+    ['NOTES_DB', `jdbc:oracle:thin:me/${KEY}@one.example:1521:a`, 'one.example:1521'],
+    ['NOTES_DB', `me:${KEY}@tcp(one.example:3306)/notes`, 'one.example:3306'],
+    ['NOTES_DB', `(ADDRESS=(HOST=one.example)(PORT=1))(ID=${KEY})`, 'HOST=one.example'],
   ])('is told of %s', (name, value, address) => {
     expect(addressIn(name, value)).toBe(address)
   })
@@ -153,6 +219,9 @@ describe('the address in a key', () => {
     for (const [name, value] of [
       ['NOTES_KEY', KEY],
       ['NOTES_PASSWORD', 'two.words'],
+      ['NOTES_PASSWORD', `a@(${KEY})b`],
+      ['NOTES_LOGIN', `my-server:${KEY}`],
+      ['NOTES_AUTH_URL', `/${KEY}`],
       ['NOTES_ID', 'two words'],
       ['NOTES_HOST', `sk-${'a'.repeat(20)}`],
       ['NOTES_HOST', '<REDACTED>'],

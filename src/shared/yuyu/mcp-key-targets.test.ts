@@ -12,6 +12,7 @@ import {
   shownTarget,
   shownTargets,
   syncedTargets,
+  targetsForKeyAlone,
   targetsOfKeys,
   withConfirmedKeys,
   withKeyTarget,
@@ -121,6 +122,8 @@ describe('what a key is given for', () => {
       ['npx', ['-y', 'notes'], 'npx', ['-y', 'notes@gist:7f3c9e1a']],
       ['npx', ['-y', 'notes@1.0.0'], 'npx', ['-y', 'notes@..']],
       ['npx', ['-y', 'notes@1.0.0'], 'npx', ['-y', 'notes@1.0.0.tar.gz']],
+      ['npx', ['-y', 'notes@1.0.0'], 'npx', ['-y', 'notes@1.0.0&other']],
+      ['npx', ['-y', 'notes@1.0.0'], 'npx', ['-y', 'notes@$(other)']],
       ['uvx', ['notes==1'], 'uvx', ['notes@file:other.whl']],
       ['uvx', ['notes@1.0'], 'uvx', ['notes@1.0-other']],
       ['npx', ['-y', 'notes'], 'npx', ['-y', 'notes', 'https://two.example']],
@@ -164,35 +167,154 @@ describe('what a key is given for', () => {
     [['--env=NOTES_PAT=*']],
     [['--notes-key', '*']],
     [['https://one.example/mcp?notes_key=*']],
+    [['--header', 'Authorization: Notes *']],
     [['-c', 'NOTES_KEY=* notes serve']],
+    [['-c', 'notes -H "Authorization: Bearer *"']],
+    [['-c', "notes({token: '*'})"]],
+    [['-c', 'notes https://one.example/mcp?code=*']],
   ])('counts a key in the arguments %j, though not what it is', (form) => {
     const at = (key: string, ...more: string[]): McpSpec =>
       run('notes', [...form.map((arg) => arg.replace('*', key)), ...more])
-    const one = at('fixture-one')
-    expect(same(one, at('fixture-two'))).toBe(true)
-    expect(mcpTargetOf(one)).not.toContain('fixture-one')
+    const one = at('fixture-key-0001')
+    expect(same(one, at('fixture-key-0002'))).toBe(true)
+    expect(mcpTargetOf(one)).not.toContain('fixture-key')
     expect(same(one, run('notes', []))).toBe(false)
-    const two = changed(server(one), at('fixture-one', '--to=two.example'))
+    const two = changed(server(one), at('fixture-key-0001', '--to=two.example'))
     expect(heldFixedKeys(two)).toHaveLength(1)
-    expect(heldFixedKeys(changed(two, at('fixture-two', '--to=two.example')))).toEqual([])
+    expect(heldFixedKeys(changed(two, at('fixture-key-0002', '--to=two.example')))).toEqual([])
   })
 
   it.each([
-    ['-c', 'NOTES_KEY=fixture-one notes --to *'],
-    ['-c', 'NOTES_KEY=fixture-one&&notes *'],
-    ['-e', 'NOTES_KEY="fixture-one"; notes("*")'],
-    ['--config', 'api_key: fixture-one\nurl: https://*/mcp'],
-    ['--header', 'X-Notes-Key: fixture-one\nHost: *'],
+    ['-c', 'NOTES_KEY=fixture-key-0001 notes --to *'],
+    ['-c', 'NOTES_KEY=fixture-key-0001&&notes *'],
+    ['-c', 'NOTES_TOKEN_URL="https://*/@fixture-key-0001/a" notes'],
+    ['-e', 'NOTES_KEY="fixture-key-0001"; notes("*")'],
+    ['--config', 'api_key: fixture-key-0001\nurl: https://*/mcp'],
+    ['--header', 'X-Notes-Key: fixture-key-0001\nHost: *'],
     ['--header', 'X-Notes-URL: https://*'],
-    ['--env', 'NOTES_SETTINGS={"apiKey": "fixture-one", "host": "*"}'],
-    ['--db', 'Server=*;Password=fixture-one'],
-    ['--db', 'postgres://me:fixture-one@*/notes'],
+    ['--env', 'NOTES_SETTINGS={"apiKey": "fixture-key-0001", "host": "*"}'],
+    ['--db', 'Server=*;Password=fixture-key-0001'],
+    ['--db', 'postgres://me:fixture-key-0001@*/notes'],
+    ['--db', 'postgres://one.example/notes?auth_url=https%3A%2F%2F*'],
   ])('counts all that stands beside a key in the argument of %s: %s', (flag, form) => {
     const [one, two] = ['one.example', 'two.example'].map((to) =>
       run('notes', [flag, form.replace('*', to)]),
     )
     expect(same(one!, two!)).toBe(false)
-    expect(mcpTargetOf(one!)).not.toContain('fixture-one')
+    if (!form.includes('@fixture')) expect(mcpTargetOf(one!)).not.toContain('fixture-key')
+  })
+
+  it.each([
+    [['-c', 'NOTES_KEY=* notes'], 'fixture`two`'],
+    [['-c', 'NOTES_KEY=* notes'], 'fixture>two'],
+    [['-c', 'NOTES_KEY=* notes'], 'token two'],
+    [['-c', 'NOTES_KEY=* notes'], ' two'],
+    [['-c', 'NOTES_KEY="*" notes'], 'fixture$(two)'],
+    [['-c', 'notes --notes-key *'], 'fixture;two'],
+    [['-c', 'notes --notes-key *'], 'fixture,two'],
+    [['-c', 'notes --notes-key *'], '#two'],
+    [['-c', 'notes --notes-key *'], '\ntwo'],
+    [['-c', 'notes --notes-key "*"'], '--two=fixture'],
+    [['-c', 'notes Authorization: Bearer *'], '-two-0001-fixture'],
+    [['-c', 'notes -H "Authorization: Bearer *"'], '\ntwo-0001-fixture'],
+    [['-c', 'notes({token: *})'], 'two'],
+    [['-c', 'notes({token: *})'], 'notes.two_0001.key'],
+    [['-c', 'notes https://one.example/mcp?token=*'], 'fixture|two'],
+    [['-c', 'notes https://one.example?token=*'], '@two.example/'],
+    [['-c', 'notes https://me:*@one.example/mcp'], 'fixture$(two)'],
+    [['-c', 'notes https://me:*@one.example/mcp'], 'fixture@two.example:80'],
+    [['-c', 'notes -k * serve'], 'two'],
+    [['-c', 'notes {"auth": "*"}'], 'two.example'],
+    [['--notes-key', '*'], 'fixture&two'],
+    [['--notes-key', '*'], 'fixture --two'],
+    [['--notes-key', '*'], 'fixture[two]'],
+    [['--notes-key', '*'], 'Bearer\ntwo'],
+    [['--notes-key', '*'], '-xh=two'],
+    [['--notes-key', '*'], '/home/two/*'],
+    [['--notes-key=*'], '%two%'],
+    [['--notes-key=*'], '!two!'],
+    [['--header', 'X-Notes-Key:*'], 'fixture&two'],
+    [['--header', 'X-Notes-Key: *'], '-two=fixture'],
+    [['-e', 'NOTES_TOKEN=*'], 'fixture&two'],
+    [['--notes-auth', '*'], 'two.example'],
+    [['--notes-auth', '*'], 'two.EXAMPLE:80'],
+    [['--notes-auth', '*'], 'two.XN--P1AI'],
+    [['--private-key', '*'], '/run/two'],
+    [['--private-key', '*'], 'keys/two.pem'],
+    [['--notes-key', '*'], 'env:two'],
+    [['--notes-key', '*'], 'op://two/fixture/key'],
+    [['-k', '*'], 'two'],
+    [['-k', '*'], './two/fixture-0001'],
+    [['-k', '*'], 'https://one.example/two-0001'],
+  ])('counts all of a key in the arguments %j that can be more than one: %s', (form, key) => {
+    const at = (value: string): McpSpec =>
+      run(
+        'notes',
+        form.map((arg) => arg.replace('*', () => value)),
+      )
+    const [one, two] = [at('fixture-key-0001'), at(key)]
+    expect(same(one, at('fixture-key-0002'))).toBe(true)
+    expect(same(one, two)).toBe(false)
+    expect(same(two, at(key.replace('two', 'three')))).toBe(false)
+    // Its user reads what there is to it before it is used.
+    expect(mcpTargetText(mcpTargetOf(two))).toContain('two')
+    expect(heldFixedKeys(changed(server(one), two, false))).not.toEqual([])
+  })
+
+  it('counts a word that a script runs or looks up', () => {
+    for (const [script, isCounted] of [
+      ['token = *; notes(token)', true],
+      ['token = "*"; notes(token)', false],
+      ['NOTES_KEY= "*"', true],
+      ['NOTES_KEY="*" notes', false],
+    ] as const) {
+      const at = (word: string): McpSpec => run('notes', ['-c', script.replace('*', word)])
+      expect(same(at('fixture_key_0001'), at('fixture_key_0002'))).toBe(!isCounted)
+    }
+  })
+
+  it('counts only the host where a key has one', () => {
+    const at = (value: string): McpSpec => run('notes', ['--notes-auth', value])
+    expect(mcpTargetText(mcpTargetOf(at('me:fixture-one@one.com')))).toBe(
+      'notes --notes-auth one.com',
+    )
+    expect(same(at('https://one.example/a'), at('https://one.example/b'))).toBe(true)
+  })
+
+  it.each([
+    ['a variable', (item) => run('notes', [], [item])],
+    ['a header', (item) => http('https://one.example', [item])],
+  ] as [string, (item: McpValue) => McpSpec][])(
+    'counts all of a key in %s that can be more than one',
+    (_, make) => {
+      const at = (name: string, value: string): McpSpec => make({ name, value })
+      for (const [name, value] of [
+        ['NOTES_KEY', 'fixture&two'],
+        ['NOTES_KEYS', 'two.example'],
+        ['NOTES_CREDENTIALS', '{"api": "two.example", "id": "fixture"}'],
+        ['NOTES_KEY', 'Bearer fixture two'],
+        ['GOOGLE_APPLICATION_CREDENTIALS', '/home/me/two.json'],
+      ] as const) {
+        expect(same(at(name, 'fixture-key-0001'), at(name, 'fixture-key-0002'))).toBe(true)
+        expect(same(at(name, value), at(name, value.replace('two', 'three')))).toBe(false)
+        expect(mcpTargetText(mcpTargetOf(at(name, value)))).toContain('two')
+      }
+      expect(same(at('NOTES_KEY', '${NOTES_KEY}'), at('NOTES_KEY', 'fixture-key-0001'))).toBe(true)
+      expect(same(at('NOTES_KEY', ''), at('NOTES_KEY', 'fixture-key-0001'))).toBe(true)
+      // Of what sync leaves out, a target tells no more than an address.
+      expect(mcpTargetOf(at('NOTES_TOKEN', '/fixture&one'))).not.toContain('fixture')
+    },
+  )
+
+  it('counts which item of a store a key is', () => {
+    const at = (name: string, value: string): McpSpec => run('notes', [], [{ name, value }])
+    for (const name of ['NOTES_TOKEN', 'NOTES_LOGIN']) {
+      const own = server(at(name, 'op://Notes/fixture-one/password'))
+      expect(
+        heldFixedKeys(changed(own, at(name, 'op://Notes/fixture-two/password'), false)),
+      ).toEqual([name])
+      expect(shownTarget(own, undefined)).toContain(`${name}: op://Notes/fixture-one/password`)
+    }
   })
 
   it('counts each key that a command gets, though not what it is', () => {
@@ -266,7 +388,7 @@ describe('what a key is given for', () => {
     expect(same(one, store('one.example', 'fixture-two'))).toBe(true)
     expect(same(one, store('two.example', 'fixture-one'))).toBe(false)
     expect(mcpTargetText(mcpTargetOf(one))).toBe(
-      'NOTES_DB=postgres://one.example/notes npx -y notes https://one.example/mcp --db=postgres://one.example/a#b',
+      'NOTES_DB=postgres://one.example/notes npx -y notes https://one.example/mcp?token=<REDACTED> --db=postgres://one.example/a#b',
     )
     const fork = (at: string): McpSpec => run('npx', ['-y', `git+https://one.example/a.git#${at}`])
     expect(same(fork('subdirectory=a'), fork('subdirectory=b'))).toBe(false)
@@ -350,7 +472,7 @@ describe('the keys in a server that changes', () => {
     )
     const given = new Map(
       Object.entries({
-        NOTES_DB: 'four.example',
+        NOTES_DB: 'four.example/a?password=fixture-four',
         NOTES_HOST: 'two.example',
         NOTES_AUTH_URL: 'https://three.example/fixture-two',
         NOTES_SECRET: 'fixture-three',
@@ -359,7 +481,7 @@ describe('the keys in a server that changes', () => {
     const rest =
       'NOTES_SECRET=Bearer <REDACTED> NOTES_TOKEN=<REDACTED> NOTES_URL=https://one.example notes --api-key <REDACTED>'
     expect(shownTarget(command, given)).toEqual([
-      `NOTES_AUTH_URL=https://three.example NOTES_DB=pg://four.example NOTES_HOST=two.example ${rest}`,
+      `NOTES_AUTH_URL=https://three.example NOTES_DB=pg://four.example/a?password=<REDACTED> NOTES_HOST=two.example ${rest}`,
       'NOTES_TOKEN: ${NOTES_KEY}',
     ])
     expect(shownTarget(command, undefined)).toEqual([
@@ -507,6 +629,40 @@ describe('the keys in a server that changes', () => {
     const waiting = { ...one, keyTargets: { NOTES_TOKEN: [] } }
     expect(synced(waiting, at('a', 'fixture-two'))).toEqual({ NOTES_TOKEN: [] })
     expect(synced(one, at('a', 'fixture-two'), [])).toEqual({ NOTES_TOKEN: [] })
+  })
+
+  it('are asked for where a shell can make more of them in its command', () => {
+    const at = (...args: string[]) => run('notes', args)
+    const kept = (spec: McpSpec, value: string, own?: McpSpec): number =>
+      targetsForKeyAlone([mcpTargetOf(spec)], 'NOTES_KEY', value, own).length
+    for (const spec of [
+      at('-c', 'notes --key $NOTES_KEY'),
+      at('-c', 'notes --key "${NOTES_KEY}"'),
+      at('-c', 'notes --key $(printenv NOTES_KEY)'),
+      at('/c', 'notes', '--key', '%notes_key%'),
+    ]) {
+      expect([kept(spec, 'fixture-one'), kept(spec, 'fixture two')]).toEqual([1, 0])
+      expect(kept(spec, '--two=fixture')).toBe(0)
+    }
+    expect(kept(at('-c', '$NOTES_KEY'), 'fixture two')).toBe(0)
+    for (const spec of [
+      at('-e', 'NOTES_KEY', 'notes'),
+      at('--header', 'Authorization:${NOTES_KEY}'),
+      at('-c', 'notes $NOTES_KEY_FILE'),
+      http('https://one.example/mcp'),
+    ]) {
+      expect(kept(spec, 'fixture two')).toBe(1)
+    }
+    // What sync leaves out of a command stands in it here.
+    const own = at('/c', 'notes', '--token', '%NOTES_KEY%')
+    expect([kept(own, 'fixture two'), kept(own, 'fixture two', own)]).toEqual([1, 0])
+    expect(targetsForKeyAlone(['key', mcpTargetOf(own)], 'NOTES_KEY', 'a b', own)).toEqual(['key'])
+
+    const fixed = (value: string): MarketServer =>
+      server(run('notes', ['/c', 'notes', '%notesKey%'], [{ name: 'notesKey', value }]))
+    const brought = (value: string) => carriedKeyTargets(fixed('fixture-one'), fixed(value), false)
+    expect(brought('fixture-two')).toBeUndefined()
+    expect(brought('fixture two')).toEqual({ notesKey: [] })
   })
 
   it('are not asked for with a header that its user may read', () => {

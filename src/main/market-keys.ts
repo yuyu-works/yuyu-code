@@ -26,6 +26,7 @@ import {
   plainInput,
   shownTarget,
   syncedTargets,
+  targetsForKeyAlone,
   withKeyTarget,
   withoutTargets,
   type KeyTargets,
@@ -1586,8 +1587,15 @@ export class MarketKeys {
         const synced = patch.mcpTargets?.[id]
         const server = this.options.servers().find((each) => each.id === id)
         const names = Object.keys(patch.mcpValues?.[id] ?? {})
-        const lists = listsFrom(server, names, (name) => syncedTargets(synced?.[name]))
         const inputs = keys.get(id) ?? new Map<string, string>()
+        const lists = listsFrom(server, names, (name) =>
+          targetsForKeyAlone(
+            syncedTargets(synced?.[name]),
+            name,
+            inputs.get(name) ?? '',
+            server?.spec,
+          ),
+        )
         // One that is in use here already stays under the control of this computer.
         const given = (name: string, kept: string[] | undefined): string[] =>
           (server && kept) ?? lists(name) ?? []

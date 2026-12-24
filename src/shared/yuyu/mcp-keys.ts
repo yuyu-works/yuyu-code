@@ -35,16 +35,26 @@ const isKeyFlag = (flag: string): boolean =>
 /** Whether sync takes all that follows a flag for a key. */
 const isSyncFlag = (flag: string): boolean => sanitizeStdioArgs([flag, '-']).args[1] === LEFT_OUT
 
-/** Whether a fixed header or variable is a key, by its name or by what it looks like. */
+/**
+ * Whether a fixed header or variable is a key, by its name or by what it looks like. `op run` puts
+ * one in the place of `op://`.
+ */
 export const isKeyValue = ({ name, value }: { name: string; value: string }): boolean =>
-  isKeyName(name) || looksLikeSecretValue(value) || value === LEFT_OUT
+  isKeyName(name) || looksLikeSecretValue(value) || value === LEFT_OUT || value.startsWith('op://')
 
 const URL_TEXT = /[a-z][a-z\d+.-]{0,30}:\/\/[^\s"'`<>\\]+/gi
 const URL_USER = /^([^/]*\/\/)([^/?#]*)@/
-const HOST =
-  /^(?:[^@/]*@)?((?:(?:[a-z\d-]+\.)+[a-z]{2,24}|localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?)(?:[/?#]|$)/
+// A name or a number, with a port.
+const HOST_TEXT = String.raw`(?:(?:[\p{L}\d_-]+\.)+(?:\p{L}{2,24}|xn--[a-z\d-]+)\.?|localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\])(?::\d+)?`
+const HOST = new RegExp(`^(?:[^@/]*@)?(${HOST_TEXT})(?:[/?#]|$)`, 'iu')
+const HOST_OF_USER = new RegExp(`@/{0,2}(${HOST_TEXT})(?![\\p{L}\\d_-])`, 'giu')
+// All that a host with its port can have.
+const ADDRESS = /^[\p{L}\d_.:[\]-]+$/u
+// A setting that is called an address, in a connection string or in an object.
 const CONNECTION =
-  /(?:^|[\s;{,"'])(host|hostaddr|hostname|server|data source|address|endpoint)["']?\s*[:=]\s*["']?([^\s;,"'}]+)/gi
+  /(?:^|[\s;{(,"'?&])([\w.-]*(?:host(?:addr|name)?|server(?:name)?|addr(?:ess)?|endpoint|proxy|domain|origin|ur[il])|data ?source)\\*["']?\s*([:=]\s*\\*["']?)([^\s;,"'}()&\\]+)/gi
+// As MySQL's driver for Go takes it: `me:key@tcp(one.example:3306)/notes`.
+const DIALED = /@\w*\(([\w.:[\]/-]+)\)\//g
 
 /** A text with each URL in it changed, which can be all of the text. */
 function changeUrls(text: string, change: (url: string) => string): string {
@@ -70,6 +80,25 @@ export function urlHost(text: string): string {
   return start.replace(/^([^/]*\/\/[^/?#;]*)[\s\S]*$/, '$1')
 }
 
+const hostsOfUsers = (text: string): string[] =>
+  Array.from(text.matchAll(HOST_OF_USER), ([, host]) => host!)
+
+/** A word of an address without what follows its `:`, unless that is a port or a host. */
+const withoutPassword = (word: string): string =>
+  word.replace(
+    /^(?!(?:tcp|np|lpc|admin|unix):)([^:]*):([^:]*)$/i,
+    (all, user: string, rest: string) => (/^\d+$/.test(rest) || HOST.test(rest) ? all : user),
+  )
+
+/** The hosts of an address without its user, its path and its settings, which can be keys. */
+function bareAddress(text: string): string | null {
+  if (URL.parse(text)?.host) return urlHost(text)
+  const start = /^(?:[^/?#]*@)?([^/?#]*)/.exec(text)?.[1] ?? ''
+  const words = start.split(/[\s,;]+/).map(withoutPassword)
+  const hosts = new Set([...words, ...hostsOfUsers(text)])
+  return [...hosts].filter((host) => ADDRESS.test(host)).join(' ') || null
+}
+
 /** A text with only the scheme and the host of each URL in it. */
 export const withUrlHosts = (text: string): string => changeUrls(text, urlHost)
 
@@ -90,30 +119,44 @@ export function urlParts(text: string): string[] {
 
 /**
  * What may be told of a key called `name`: the host in its value, such as that of a URL or of a
- * connection string, or all of a value that is called an address.
+ * connection string, or what an address has before its path.
  */
 export function addressIn(name: string, value: string): string | null {
   const text = value.trim()
   if (text === '' || text === LEFT_OUT || looksLikeSecretValue(text)) return null
-  const urls = urlsIn(text).map(urlHost)
-  if (urls.length > 0) return urls.join(' ')
-  const named = Array.from(text.matchAll(CONNECTION), ([, part, host]) => `${part}=${host}`)
+  // A database takes one from the parameters of its URL as well, before the host of the URL.
+  const named = [
+    ...urlsIn(text).map(urlHost),
+    ...Array.from(text.matchAll(CONNECTION)).flatMap(([, part, gap, value = '']) => {
+      // `server:word` can be a user with a password.
+      const host = gap === ':' && !HOST.test(value) ? null : bareAddress(value)
+      return host === null ? [] : [`${part}=${host}`]
+    }),
+    ...Array.from(text.matchAll(DIALED), ([, host]) => host!),
+  ]
   if (named.length > 0) return named.join(' ')
-  if (isAddressName(name)) return text.replace(/^[^@/]*@/, '')
+  if (isAddressName(name)) return bareAddress(text)
   // A password can be two words with a dot between them.
   if (KEY_ENDING.test(name) || /^-k$|auth(?:orization)?$/i.test(name)) return null
-  const hosts = text.split(/[\s,;]+/).map((each) => HOST.exec(each)?.[1])
-  return hosts.every((host) => host !== undefined) ? hosts.join(' ') : null
+  return hostsIn(text) ?? (hostsOfUsers(text).join(' ') || null)
+}
+
+/** The hosts in a text that has nothing else but settings: `one.example:6379,password=a`. */
+function hostsIn(text: string): string | null {
+  const parts = text.split(/[\s,;]+/)
+  const hosts = parts.flatMap((part) => HOST.exec(part)?.[1] ?? [])
+  const isAll = parts.every((part) => HOST.test(part) || /^\w+=/.test(part))
+  return isAll && hosts.length > 0 ? hosts.join(' ') : null
 }
 
 const REFERENCES = /\$\{[a-zA-Z_][a-zA-Z_0-9]*\}/g
-const SCHEME = /^(?:bearer|basic|token)\s+/i
+const SCHEME = /^(?:bearer|basic|token)[ \t]+/i
 
 /** A key without the word that a header has before it, which is no part of it. */
 const withoutScheme = (value: string): string => value.trim().replace(SCHEME, '')
 
 /** Whether a value only names variables, which the command fills in by itself. */
-const isReference = (value: string): boolean =>
+export const isReference = (value: string): boolean =>
   value.includes('${') && `${value.replace(REFERENCES, '')} `.replace(SCHEME, '').trim() === ''
 
 /** A key that a server holds itself. */
@@ -139,27 +182,85 @@ export function urlKeys(text: string): FixedKey[] {
   return keys.filter(({ value }) => !value.includes('${'))
 }
 
+// A shell or a script can read more than a word out of these, such as a command that it runs.
+const ACTIVE = /[\s\p{Cc}$`\\^;,&|<>(){}[\]*?"'#%]|!.*!/u
+
+/** Whether a key stays one word, whatever reads it. */
+const isInert = (key: string): boolean => !ACTIVE.test(key)
+
+/** Whether a word can be a switch, if it starts where an argument does. */
+const isSwitch = (word: string): boolean => word.startsWith('-')
+
+// Where a program finds a key: a file, as in `~/key.pem` or `@/run/key`, or as `env:NAME` tells it.
+const KEY_PLACE =
+  /^(?:[@~]|\.{0,2}[\\/]|[a-z]:[\\/]|(?:cmd|env|exec|file|keychain|keyring|op|vault):)|^(?!.*:\/\/).*\.(?:asc|cer|cfg|conf|crt|der|env|gpg|ini|jks|json|key|p12|p8|pem|pfx|pub|toml|txt|ya?ml)$/i
+
+/** Whether a value tells where a key is, which can be any other key as well. */
+const isKeyPlace = (value: string): boolean => KEY_PLACE.test(value)
+
+// What a script calls a value that it has, such as `process.env.NAME`. `eyJ` starts a token.
+const DOTTED_NAME = /^(?!eyJ)[a-z_]\w*(?:\.[a-z_]\w*)+$/i
+
+/** Whether a word looks like a key where another one can stand, as after `-k`. */
+const isLikelyKey = (word: string): boolean =>
+  word.length >= 12 && /\d/.test(word) && !DOTTED_NAME.test(word)
+
+/** What comes before the script of a shell. */
+const TAKES_SCRIPT = /^(?:-\w*c|\/[ck]|-command)$/i
+
+/**
+ * Whether the value of a variable can add more than a key to a command line: a shell can make
+ * several words of it there, a switch or another command. It has the name in a script, or as
+ * `%NAME%` or `!NAME!` in any argument.
+ */
+export function canAddToLine(line: readonly string[], name: string, value: string): boolean {
+  if (isInert(value) && !isSwitch(value)) return false
+  return line.some((text, at) => {
+    const isScript = /\s/.test(text) || TAKES_SCRIPT.test(line[at - 1] ?? '')
+    const names = text.toLowerCase().match(isScript ? /\w+/g : /(?<=[%!])\w+/g)
+    return names?.includes(name.toLowerCase())
+  })
+}
+
 // A name with its value or a flag with its own, in a shell's script or an object of settings. What
 // follows the name is only looked at, since it can be another name.
 const NAMED =
-  /(?<![\w.-])([\w.-]+)\\*["']?\s*[:=]\s*(?!\/\/)(?=(\\{0,9}(["']))(.*?)\\{0,9}\3|((?:(?:bearer|basic|token)\s+)?[^\s"',;&|(){}\\]+))/gi
-const FLAGGED = /(?<!\S)(--?[a-z][\w-]*)\s+(?=(\\{0,9}(["']))(.*?)\\{0,9}\3|([^\s"'-][^\s"']*))/gi
+  /(?<![\w.-])([\w.-]+)\\*["']?(\s*[:=]\s*)(?!\/\/)(?=(\\{0,9}(["']))(.*?)\\{0,9}\4|((?:(?:bearer|basic|token)[ \t]+)?[^\s"',;&|(){}\\]+))/gi
+const FLAGGED = /(?<!\S)(--?[a-z][\w-]*)(\s+)(?=(\\{0,9}(["']))(.*?)\\{0,9}\4|([^\s"'-][^\s"']*))/gi
+
+interface NamedKey {
+  key: string
+  at: number
+  /** Whether it can be nothing but the key of its name. */
+  isSure: boolean
+}
 
 /** The keys that a longer text names, and where each starts. */
-function namedKeys(text: string): { key: string; at: number }[] {
+function namedKeys(text: string): NamedKey[] {
   // A word alone, such as an image with its tag, names nothing.
   if (!/[\s"'`{;&?#]/.test(text)) return []
   const found = [NAMED, FLAGGED].flatMap((re) =>
-    Array.from(text.matchAll(re), (match) => {
-      const [before, name = '', open = '', , quoted, word = ''] = match
-      const at = match.index + before.length + open.length
-      return { name, isKey: (re === NAMED ? isKeyName : isKeyFlag)(name), key: quoted ?? word, at }
+    Array.from(text.matchAll(re)).flatMap((match): NamedKey[] => {
+      const [before, name = '', gap = '', open = '', , quoted, word = ''] = match
+      const key = quoted ?? word
+      if (!(re === NAMED ? isKeyName : isKeyFlag)(name) || key === '' || key === LEFT_OUT) return []
+      if (withoutScheme(key).startsWith('$')) return []
+      const address = addressIn(name, key)
+      // An address alone is no key, but there can be one before its `@`.
+      if (address !== null && !key.includes('@')) return []
+      const own = key.replace(SCHEME, '')
+      const isPlain = quoted === undefined
+      // A shell runs what follows in `KEY= notes`, in `KEY=token notes` and on the next line. In
+      // another script a word without quotes is the name of something.
+      const isApart =
+        /^=\s|[\r\n]/.test(gap) || (isPlain && gap.includes('=') && /\s/.test(gap + word))
+      const isLikely = isLikelyKey(own) || !(name === '-k' || (isPlain && re === NAMED))
+      const isWord = isInert(own) && !isSwitch(own) && !isKeyPlace(own)
+      const isSure = !isApart && isLikely && isWord && (address ?? hostsIn(own)) === null
+      return [{ key, at: match.index + before.length + open.length, isSure }]
     }),
   )
-  return found
-    .filter(({ isKey, key }) => isKey && key !== '' && key !== LEFT_OUT)
-    .filter(({ name, key }) => !withoutScheme(key).startsWith('$') && !addressIn(name, key))
-    .sort((a, b) => a.at - b.at)
+  return found.sort((a, b) => a.at - b.at)
 }
 
 /** The keys in a value: those in its URLs, or else all of it if `isKey` and those of its script. */
@@ -177,20 +278,61 @@ export function headerKeys(value: string, isKey: boolean): Omit<FixedKey, 'name'
   return keysIn(value, true).map((key) => ({ value: key, ...(isPlain ? { isPlain } : {}) }))
 }
 
-/** A text without the keys in its URLs, and with a mark in place of each other key in it. */
-export function withoutKeysIn(text: string): string {
-  const clean = changeUrls(text, (url) => {
-    const { url: kept, stripped } = sanitizeUrlSecrets(url)
-    return stripped ? kept + URL.parse(url)!.hash : url.replace(URL_USER, '$1')
-  })
+/** A URL without its user, its password and its parameters for keys. */
+function withoutUrlKeys(url: string): string {
+  const { url: kept, stripped } = sanitizeUrlSecrets(url)
+  return stripped ? kept + URL.parse(url)!.hash : url.replace(URL_USER, '$1')
+}
+
+/** Whether a parameter of a URL is a key: one that sync leaves out, or that is called like one. */
+const isKeyParam = (name: string, pair: string): boolean =>
+  isKeyName(name) || sanitizeUrlSecrets(`https://one.example/?${pair}`).stripped
+
+/**
+ * A URL for the user who confirms where keys go: as it is, except for its user and its keys. Not
+ * every program takes the same `@` for the end of the user, so one in those stays too.
+ */
+function toldUrl(url: string): string {
+  const isHidden = (part: string): boolean =>
+    isInert(part.replace(/%[\da-f]{2}/gi, '')) && !part.includes('@')
+  return url
+    .replace(URL_USER, (all, start: string, user: string) => (isHidden(user) ? start : all))
+    .replace(/([?&][^=&#]*=)([^&#]+)/g, (all, start: string, value: string) => {
+      const pair = start.slice(1) + value
+      const [[name, decoded] = ['', '']] = new URLSearchParams(pair)
+      const isAddress = (addressIn(name, decoded) ?? hostsIn(decoded)) !== null
+      return isKeyParam(name, pair) && isHidden(value) && !isAddress ? start + LEFT_OUT : all
+    })
+}
+
+/** A text with a mark in place of each of some keys in it. */
+function withMarks(text: string, keys: readonly NamedKey[]): string {
   let out = ''
   let end = 0
-  for (const { key, at } of namedKeys(clean)) {
+  for (const { key, at } of keys) {
     if (at < end) continue
-    out += clean.slice(end, at) + LEFT_OUT
+    out += text.slice(end, at) + LEFT_OUT
     end = at + key.length
   }
-  return out + clean.slice(end)
+  return out + text.slice(end)
+}
+
+/** A text without the keys in its URLs, and with a mark in place of each other key in it. */
+export function withoutKeysIn(text: string): string {
+  const clean = changeUrls(text, withoutUrlKeys)
+  return withMarks(clean, namedKeys(clean))
+}
+
+/**
+ * The same for the user who confirms where keys go. A key that a shell or a script could read more
+ * from stays, since what it runs counts as well.
+ */
+export function toldText(text: string): string {
+  const clean = changeUrls(text, toldUrl)
+  return withMarks(
+    clean,
+    namedKeys(clean).filter(({ isSure }) => isSure),
+  )
 }
 
 /** A value among a command's arguments, such as that of `--url=` or of the header after `-H`. */
@@ -291,4 +433,17 @@ export function argKeys(args: readonly string[]): FixedKey[] {
       return { name: unique, ...key }
     })
   })
+}
+
+// A header's key stands after the name of its scheme, whichever it is.
+const HEADER_SCHEME = /^[a-z][a-z-]*[ \t]+/i
+
+/** An argument for the user who confirms where keys go: of a key, only the address that it names. */
+export function toldArg({ kind, name, lead, value, isKey }: ArgValue): string {
+  const key = value.replace(kind === 'header' ? HEADER_SCHEME : SCHEME, '')
+  const address = addressIn(name, value) ?? hostsIn(key)
+  // `ssh` joins its arguments and has them read once more, so a switch can follow any space.
+  const isWord = isInert(key) && !isKeyPlace(key) && !/(?:^|\s)-/.test(lead.slice(-1) + value)
+  const isLikely = (key !== '' && name !== '-k') || (address === null && isLikelyKey(key))
+  return lead + (isKey && isWord && isLikely ? (address ?? LEFT_OUT) : toldText(value))
 }

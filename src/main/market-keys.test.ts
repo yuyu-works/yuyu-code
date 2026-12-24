@@ -808,6 +808,40 @@ describe('what the values of a server were given for', () => {
     },
   )
 
+  it('waits when it comes and a shell can make more of it in its command', async () => {
+    const taking: MarketServer = {
+      ...notes,
+      spec: {
+        type: 'stdio',
+        command: 'sh',
+        args: ['-c', 'notes --key $NOTES_TOKEN'],
+        env: [input('NOTES_TOKEN', true)],
+      },
+    }
+    servers = [taking]
+    const keys = await load()
+    const sync = (token: string) =>
+      keys.applySyncSecrets({
+        mcpValues: { [notes.id]: { NOTES_TOKEN: token } },
+        mcpTargets: { [notes.id]: { NOTES_TOKEN: [mcpTargetOf(taking.spec)] } },
+      })
+    await sync('first-token')
+    expect(held(keys, taking)).toEqual([])
+    await sync('second token')
+    expect(held(keys, taking)).toEqual(['NOTES_TOKEN'])
+    await confirm(keys, notes.id, 'NOTES_TOKEN=<REDACTED> sh -c notes --key $NOTES_TOKEN')
+    expect(held(keys, taking)).toEqual([])
+    await sync('second token')
+    expect(held(keys, taking)).toEqual([])
+    // Typed here it is for the command, and one that came before its server waits as well.
+    await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'third token' } })
+    expect(held(keys, taking)).toEqual([])
+    await change(keys)
+    await sync('fourth token')
+    await change(keys, taking)
+    expect(held(keys, taking)).toEqual(['NOTES_TOKEN'])
+  })
+
   it('waits when it comes with a value that its server here has no input for', async () => {
     const taking = (...names: string[]): MarketServer => ({
       ...notes,

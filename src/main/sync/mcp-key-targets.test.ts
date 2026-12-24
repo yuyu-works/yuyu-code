@@ -411,6 +411,53 @@ describe('a server that was changed on another computer', () => {
   })
 
   it.each([
+    ['in a script', (key) => run('sh', ['-c', `NOTES_TOKEN=${key} notes`])],
+    ['in a quoted part of a script', (key) => run('sh', ['-c', `notes --notes-key "${key}"`])],
+    ['after a flag', (key) => run('npx', ['-y', 'notes', '--notes-key', key])],
+    ['in a header', (key) => run('npx', ['-y', 'notes', '--header', `X-Notes-Key:${key}`])],
+    ['in a variable', (key) => run('docker', ['run', '-e', `NOTES_TOKEN=${key}`, 'notes'])],
+    [
+      'in a variable of its own',
+      (key) => run('notes', [], [input('NOTES_KEY', true), { name: 'NOTES_PASS', value: key }]),
+    ],
+  ] as [string, (key: string) => McpSpec][])(
+    'keeps its key here once one %s can be more than a key',
+    async (_, at) => {
+      const { a, b, round } = await computers()
+      put(a, at('fixture-key-0003'))
+      await type(a, KEY, 'NOTES_KEY')
+      await round()
+      await confirm(b)
+      put(b, at('fixture-key-0004'))
+      await round()
+      expect([isSent(a, KEY), isSent(b, KEY)]).toEqual([true, true])
+      put(b, at('fixture-key-0005$(other)'))
+      await round()
+      expect([isSent(a, KEY), isSent(b, KEY)]).toEqual([false, false])
+      expect(heldKeyState([serverOf(a)], keysOf(a), true)[ID]!.now.join()).toContain('$(other)')
+      await confirm(a)
+      expect(isSent(a, KEY)).toBe(true)
+    },
+  )
+
+  it('keeps its keys here once a shell can make more of another one', async () => {
+    const { a, b, round } = await computers()
+    const inputs = [input('NOTES_KEY', true), input('NOTES_ID', true)]
+    put(a, run('sh', ['-c', 'notes --id $NOTES_ID'], inputs))
+    await a.keys.set({ serverId: ID, values: { NOTES_KEY: KEY, NOTES_ID: 'fixture-key-0003' } })
+    await round()
+    await type(b, 'fixture-key-0004', 'NOTES_ID')
+    await round()
+    expect([isSent(a, KEY), isSent(b, KEY)]).toEqual([true, true])
+    await type(b, 'fixture-key-0005 --other', 'NOTES_ID')
+    await round()
+    expect([isSent(a, KEY), isSent(b, KEY), heldBy(a)]).toEqual([false, true, ['NOTES_ID']])
+    await confirm(a)
+    await round()
+    expect([isSent(a, KEY), isSent(b, KEY)]).toEqual([true, true])
+  })
+
+  it.each([
     ['the header Host', fixed('Host', 'two.example')],
     ['the address in a header', fixed('X-Notes-URL', 'https://two.example')],
     ['the value of an input', null],

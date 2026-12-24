@@ -3,6 +3,7 @@
 // was given for and goes nowhere else until its user confirms it.
 
 import {
+  isLeftOutValue,
   isSensitiveProviderHeader,
   LEFT_OUT,
   looksLikeSecretValue,
@@ -14,13 +15,16 @@ import {
   addressIn,
   argKeys,
   argValues,
+  canAddToLine,
   headerKeys,
   isAddressName,
   isKeyName,
   isKeyValue,
+  isReference,
   keysIn,
+  toldArg,
+  toldText,
   urlKeys,
-  withoutKeysIn,
   type FixedKey,
 } from './mcp-keys'
 
@@ -70,11 +74,14 @@ export const isListOfKey = (list: readonly string[]): boolean => list.includes(A
 // What is no version after the `@` can be a file or a folder.
 const PYTHON_PACKAGE =
   /^([a-z0-9][a-z0-9._-]*(?:\[[a-z0-9._,-]+\])?)(?:==|@)(?:latest|\d+(?:\.\d+)*(?:\.?(?:a|b|rc|post|dev)\d+){0,3})$/i
+// A shell could read more than a version out of other characters.
+const VERSION = /^@[\w.+^~-]+$/
 const DOCKER_FLAGS: ReadonlySet<string> = new Set(['-i', '-t', '-it', '--rm', '--init'])
 // Kettu keeps each version of an installed bundle in a folder of its own.
 const BUNDLE_VERSION =
   /([\\/]marketplace[\\/]mcpb[\\/][^\\/]+)[\\/]\d+\.\d+\.\d+[\w.+-]*(?=[\\/]|$)/g
-const REFERENCE = /\$\{[a-zA-Z_][a-zA-Z_0-9]*\}/
+// A variable of this computer or, for `op run`, an item of 1Password.
+const REFERENCE = /\$\{[a-zA-Z_][a-zA-Z_0-9]*\}|\bop:\/\/[^"']+/
 const REFERENCES = new RegExp(REFERENCE, 'g')
 // What a client takes or is, and its key. None of these names an address, and a newer version of a
 // listing can bring one.
@@ -105,6 +112,34 @@ export function syncedTargets(raw: unknown): string[] {
   return list[0] === AS_HEADER ? list : asKey(list)
 }
 
+/** The parts of a command line, as a spec or a target has them. An address has none. */
+function lineOf(from: McpSpec | string): string[] {
+  if (typeof from !== 'string') return from.type === 'stdio' ? [from.command, ...from.args] : []
+  if (!from.startsWith('[')) return []
+  try {
+    return (JSON.parse(from) as [string[], unknown, ...string[]]).slice(2).map(String)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * The list of a synced value without the commands that it can add more than a key to, so that it is
+ * asked for there. `spec` is its server as it is here.
+ */
+export function targetsForKeyAlone(
+  list: readonly string[],
+  name: string,
+  value: string,
+  spec: McpSpec | undefined,
+): string[] {
+  const here = spec && mcpTargetOf(spec)
+  return list.filter((each) => {
+    const line = [...lineOf(each), ...(spec && each === here ? lineOf(spec) : [])]
+    return !canAddToLine(line, name, value)
+  })
+}
+
 /** The list of a value that is asked for again. */
 export function withoutTargets(list: readonly string[]): string[] {
   return list.filter((each) => !isTarget(each))
@@ -112,14 +147,14 @@ export function withoutTargets(list: readonly string[]): string[] {
 
 const withoutBundleVersion = (text: string): string => text.replace(BUNDLE_VERSION, '$1')
 
-const plainText = (text: string): string => withoutBundleVersion(withoutKeysIn(text))
+const plainText = (text: string): string => withoutBundleVersion(toldText(text))
 
 /** The arguments of a package runner without the package's version, so an update changes nothing. */
 function withoutVersion(command: string, args: readonly string[]): string[] {
   const out = [...args]
   if (command === 'npx' && (args[0] === '-y' || args[0] === '--yes')) {
     const name = args[1]?.match(NPX_PACKAGE)?.[1]
-    if (name) out[1] = name
+    if (name && VERSION.test(args[1]!.slice(name.length))) out[1] = name
   } else if (command === 'uvx') {
     const at = args[0] === '--from' ? 1 : 0
     const name = args[at]?.match(PYTHON_PACKAGE)?.[1]
@@ -150,16 +185,31 @@ const isStandard = (type: SpecType, name: string): boolean =>
   type === 'http' && STANDARD_HEADERS.has(name.toLowerCase())
 
 /** A header or a variable as a target holds it. */
-const lineOf = (type: SpecType, name: string, text: string): string =>
+const itemOf = (type: SpecType, name: string, text: string): string =>
   type === 'http' ? `${name}: ${text}` : `${name}=${text}`
 
 /** One that is a key: its name and what precedes it. */
 const keyLine = (type: SpecType, { name, prefix = '' }: { name: string; prefix?: string }) =>
-  lineOf(type, name, plainText(prefix) + LEFT_OUT)
+  itemOf(type, name, plainText(prefix) + LEFT_OUT)
 
 /** What a target tells of a value: all but its keys, and of a key the address that it names. */
 const toldValue = (name: string, value: string, isKey: boolean): string | null =>
   isKey ? addressIn(name, value) : plainText(value)
+
+/** A fixed header or variable as a target holds it, which is told like one in an argument. */
+function toldItem(type: SpecType, item: { name: string; value: string }): string {
+  const { name, value } = item
+  const isKey = isKeyValue(item)
+  // Of what sync leaves out of an upload, a target tells no more than an address. What a reference
+  // names, `shownTarget` tells.
+  if (isLeftOutValue(item) || isReference(value) || value === '') {
+    const told = toldValue(name, value, isKey)
+    return told === null ? keyLine(type, item) : itemOf(type, name, told)
+  }
+  const kind = type === 'http' ? 'header' : 'variable'
+  const lead = itemOf(type, name, '')
+  return withoutBundleVersion(toldArg({ kind, name, flag: '', lead, value, isKey }))
+}
 
 /**
  * The value of an input as a target would hold it, after the input's prefix, or null for a key and
@@ -173,7 +223,7 @@ export function plainInput(type: SpecType, input: NamedInput, value: string): st
   const told = looksLikeSecretValue(value)
     ? null
     : toldValue(name, text, secret || isKeyValue({ name, value: text }))
-  if (told !== null) return lineOf(type, name, told)
+  if (told !== null) return itemOf(type, name, told)
   return isForKey(input) && !isAddressName(name) ? null : keyLine(type, input)
 }
 
@@ -185,25 +235,20 @@ function valuesOf(spec: McpSpec, given?: ReadonlyMap<string, GivenKey>): string[
   const { type } = spec
   const lines = (spec.type === 'http' ? spec.headers : spec.env).flatMap((item) => {
     if (isStandard(type, item.name)) return []
-    if (!('input' in item)) {
-      const told = toldValue(item.name, item.value, isKeyValue(item))
-      return told === null ? keyLine(type, item) : lineOf(type, item.name, told)
-    }
+    if (!('input' in item)) return toldItem(type, item)
     const key = given?.get(item.name)
     // Of a key that the spec calls none by now, its user reads only that it is there.
     const secret = item.secret || isListOfKey(key?.targets ?? [])
     if (key) return plainInput(type, { ...item, secret }, key.value) ?? keyLine(type, item)
     if (isForKey(item)) return keyLine(type, item)
-    return item.prefix ? lineOf(type, item.name, `${plainText(item.prefix)}…`) : []
+    return item.prefix ? itemOf(type, item.name, `${plainText(item.prefix)}…`) : []
   })
   return lines.sort()
 }
 
 /** The arguments of a command, with a mark or only the address in place of each key. */
 const plainArgs = (args: readonly string[]): string[] =>
-  argValues(sanitizeStdioArgs(args).args).map(
-    ({ name, lead, value, isKey }) => lead + (toldValue(name, value, isKey) ?? LEFT_OUT),
-  )
+  argValues(sanitizeStdioArgs(args).args).map((arg) => withoutBundleVersion(toldArg(arg)))
 
 function targetOf(spec: McpSpec, given?: ReadonlyMap<string, GivenKey>): string {
   if (spec.type === 'http') {
@@ -242,8 +287,8 @@ export function isShownByCommand(spec: McpSpec, before: McpSpec | undefined): bo
 /** A target as its user reads it. */
 export function mcpTargetText(target: string): string {
   if (!target.startsWith('[')) {
-    const [origin, ...headers] = target.split('\n')
-    return headers.length > 0 ? `${origin} (${headers.join(', ')})` : target
+    const [origin = '', ...headers] = target.split('\n')
+    return headers.length > 0 ? `${origin} (${headers.join(', ')})` : origin
   }
   try {
     const [env, , ...run] = JSON.parse(target) as [string[], unknown, ...string[]]
@@ -327,7 +372,8 @@ export function carriedKeyTargets(
   for (const { name, value, isPlain = false } of fixedKeysOf(next.spec)) {
     const isText = !REFERENCE.test(value)
     const isOwn = isTyped ? isText || next.source === 'manual' : isPlain
-    const inPlace = isText && replaced.has(name) ? [before!] : []
+    const isAlone = !canAddToLine(lineOf(next.spec), name, value)
+    const inPlace = isText && isAlone && replaced.has(name) ? [before!] : []
     note(name, given.get(value) ?? (isOwn ? [here] : inPlace))
   }
   for (const { name } of specInputs(next.spec)) {
