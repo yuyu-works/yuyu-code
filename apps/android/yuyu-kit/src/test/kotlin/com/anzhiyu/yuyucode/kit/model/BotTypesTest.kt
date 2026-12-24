@@ -130,6 +130,37 @@ class BotTypesTest {
     }
 
     @Test
+    fun `a pack avatar and a kind only a newer app draws stay as received, and are not the fox`() {
+        val pack = """{"kind":"pack","packId":"origami","avatarId":"crane","mode":"tinted","palette":"sage",
+            "file":"avatar-idle.svg","stateFiles":{"idle":"avatar-idle.svg","running":"avatar-running.svg"},
+            "rigFile":"avatar-rig.svg","rigAssets":["wing.png"]}"""
+        val later = """{"kind":"hologram","file":"avatar.glb","palette":"sage"}"""
+        for (json in listOf(pack, later)) {
+            val avatar = ModelJson.decodeFromString<BotAvatar>(json)
+            assertFalse(avatar is BotAvatar.Preset, "decoded as a character: $avatar")
+            assertEquals(parseObj(json), parseObj(ModelJson.encodeToString(avatar)))
+        }
+    }
+
+    @Test
+    fun `an avatar names the picture to read from the computer and the tile behind a pack avatar`() {
+        fun pack(json: String) = ModelJson.decodeFromString<BotAvatar>(json) as BotAvatar.Pack
+
+        val tinted = pack("""{"kind":"pack","mode":"tinted","palette":"sage","file":"avatar-idle.svg"}""")
+        assertEquals("avatar-idle.svg", tinted.imageFile)
+        assertEquals(BotAvatarPalette.SAGE, tinted.tilePalette)
+        // One that fills the tile has no palette of its own, and an older host names only the states.
+        val full = pack("""{"kind":"pack","mode":"fullBleed","palette":"sage","stateFiles":{"idle":"avatar-idle.webp"}}""")
+        assertEquals("avatar-idle.webp", full.imageFile)
+        assertEquals(BotAvatarPalette.SLATE, full.tilePalette)
+
+        assertNull(pack("""{"kind":"pack","file":42,"stateFiles":[]}""").imageFile)
+        assertEquals("avatar.webp", BotAvatar.Image("avatar.webp").imageFile)
+        assertNull(BotAvatar.DEFAULT.imageFile)
+        assertNull(ModelJson.decodeFromString<BotAvatar>("""{"kind":"hologram","file":"avatar.glb"}""").imageFile)
+    }
+
+    @Test
     fun `an unknown set draws as a monster, and plush wears nothing`() {
         fun look(json: String): Pair<BotAvatarSet, BotAvatarOutfit> {
             val avatar = ModelJson.decodeFromString<BotAvatar>(json) as BotAvatar.Preset

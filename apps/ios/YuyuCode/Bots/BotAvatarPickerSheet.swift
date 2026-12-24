@@ -3,8 +3,7 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
-/// Twelve built-in characters in a set (geometric monsters or plush blobs), monograms and uploaded
-/// photos.
+/// The built-in characters, one group per set, monograms and uploaded photos.
 struct BotAvatarPickerSheet: View {
   enum Mode: String, CaseIterable {
     case animal
@@ -32,13 +31,12 @@ struct BotAvatarPickerSheet: View {
   @Environment(\.scenePhase) private var scenePhase
   @State private var previewPokeToken = 0
   @State private var mode: Mode
+  /// The character, set and outfit are kept as stored, ids only a newer app draws included, until
+  /// another character is picked. The outfit stays through that too: plush is drawn without it.
   @State private var preset: BotAvatarPreset
+  @State private var set: String?
+  @State private var outfit: String?
   @State private var palette: BotAvatarPalette
-  /// The set and outfit as stored, ids only a newer app draws included, so Done keeps them.
-  @State private var set: String
-  @State private var outfit: String
-  /// The outfit put away while trying the plush set, which wears none.
-  @State private var worn: String?
   @State private var monogramText: String
   @State private var selectedPhotoItem: PhotosPickerItem?
   @State private var photoPickerPresented = false
@@ -59,17 +57,12 @@ struct BotAvatarPickerSheet: View {
     self.host = host
     self.botId = botId
     self.onPicked = onPicked
-    var look = (set: BotAvatarSet.geo.rawValue, outfit: BotAvatarOutfit.none.rawValue)
-    if case .preset(_, _, let set, let outfit) = initialAvatar {
-      look = (set ?? look.set, outfit ?? look.outfit)
-    }
-    _set = State(initialValue: look.set)
-    _outfit = State(initialValue: look.outfit)
-    _worn = State(initialValue: look.outfit)
     switch initialAvatar {
-    case .preset(let p, let pal, _, _):
+    case .preset(let p, let pal, let set, let outfit):
       _mode = State(initialValue: .animal)
-      _preset = State(initialValue: p.resolvedAnimal)
+      _preset = State(initialValue: p)
+      _set = State(initialValue: set)
+      _outfit = State(initialValue: outfit)
       _palette = State(initialValue: pal)
       _monogramText = State(initialValue: String(botName.prefix(2)).uppercased())
       _keepingInitialPack = State(initialValue: false)
@@ -178,8 +171,7 @@ struct BotAvatarPickerSheet: View {
 
           switch mode {
           case .animal:
-            setPicker
-            animalGrid
+            characterGroups
           case .monogram:
             monogramEditor
           case .photo:
@@ -251,19 +243,6 @@ struct BotAvatarPickerSheet: View {
   /// What Done saves draws in; an id only a newer app draws shows as a geometric monster.
   private var shown: BotAvatar { .preset(preset: preset, palette: palette, set: set, outfit: outfit) }
 
-  /// No outfit is drawn any more, but Done keeps the stored one: plush blobs store none, so trying
-  /// them puts it away, and back with the monsters it is stored again.
-  private func choose(_ next: BotAvatarSet) {
-    keepingInitialPack = false
-    if next == .blob {
-      worn = outfit
-      outfit = BotAvatarOutfit.none.rawValue
-    } else {
-      outfit = worn ?? BotAvatarOutfit.none.rawValue
-    }
-    set = next.rawValue
-  }
-
   private func lookLabel(_ key: String) -> String {
     ShownLanguage.resources(of: .main).localizedString(forKey: key, value: nil, table: "Yuyu")
   }
@@ -274,37 +253,34 @@ struct BotAvatarPickerSheet: View {
       .foregroundStyle(Palette.ink2)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, 20)
+      .accessibilityAddTraits(.isHeader)
   }
 
-  private var setPicker: some View {
-    VStack(spacing: 8) {
-      sectionTitle(BotAvatarSet.groupLabelKey)
-      Picker(
-        lookLabel(BotAvatarSet.groupLabelKey),
-        selection: Binding(get: { shown.drawnSet }, set: { choose($0) })
-      ) {
-        ForEach(BotAvatarSet.allCases, id: \.self) { item in
-          Text(verbatim: lookLabel(item.labelKey)).tag(item)
+  private var characterGroups: some View {
+    VStack(spacing: 22) {
+      ForEach(BotAvatarSet.allCases, id: \.self) { group in
+        VStack(spacing: 12) {
+          sectionTitle(group.labelKey)
+          characterGrid(group)
         }
       }
-      .pickerStyle(.segmented)
-      .padding(.horizontal, 16)
     }
   }
 
-  private var animalGrid: some View {
+  private func characterGrid(_ group: BotAvatarSet) -> some View {
     let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 4)
-    let drawn = shown.drawnSet
     return LazyVGrid(columns: columns, spacing: 14) {
       ForEach(BotAvatarPreset.allPresets, id: \.rawValue) { item in
-        let selected = !keepingInitialPack && item == preset
+        let selected = !keepingInitialPack && group == shown.drawnSet && item == preset.resolvedAnimal
         Button {
           keepingInitialPack = false
+          guard !selected else { return }
           preset = item
+          set = group.rawValue
         } label: {
           VStack(spacing: 5) {
             BotAvatarView(
-              avatar: .preset(preset: item, palette: palette, set: set, outfit: outfit),
+              avatar: .preset(preset: item, palette: palette, set: group.rawValue, outfit: outfit),
               size: 56,
               ground: Palette.app,
               quiet: true
@@ -315,7 +291,7 @@ struct BotAvatarPickerSheet: View {
                   .strokeBorder(Palette.control, lineWidth: 2.2)
               }
             }
-            Text(verbatim: item.displayLabel(in: drawn))
+            Text(verbatim: item.displayLabel(in: group))
               .font(Typography.scaled(11.5, selected ? .semibold : .regular, relativeTo: .caption2))
               .foregroundStyle(selected ? Palette.primaryInk : Palette.ink2)
               .lineLimit(1)

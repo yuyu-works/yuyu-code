@@ -58,7 +58,7 @@ internal sealed interface BotAvatarLoadState<out Image : Any> {
     data object Fallback : BotAvatarLoadState<Nothing>
 }
 
-/** Result of reading a Bot's custom uploaded avatar from its host. */
+/** Result of reading a Bot's uploaded or pack avatar from its host. */
 internal sealed interface BotAvatarFetchResult {
     data class Bytes(val data: ByteArray) : BotAvatarFetchResult {
         override fun equals(other: Any?): Boolean =
@@ -67,7 +67,7 @@ internal sealed interface BotAvatarFetchResult {
         override fun hashCode(): Int = data.contentHashCode()
     }
 
-    /** The Bot has no custom avatar or the payload is invalid/oversized. */
+    /** The Bot's avatar has no picture or the payload is invalid/oversized. */
     data object Missing : BotAvatarFetchResult
 
     /** The host is offline or the RPC failed transiently; retry on reconnect. */
@@ -75,7 +75,8 @@ internal sealed interface BotAvatarFetchResult {
 }
 
 /**
- * Memory and disk cache for custom uploaded Bot avatars (`BotAvatar.Image`).
+ * Memory and disk cache for the pictures of Bot avatars: uploads (`BotAvatar.Image`) and the still
+ * image of an avatar from a pack (`BotAvatar.Pack`).
  *
  * - Cached bitmaps resolve synchronously on the first frame across screens, sizes, list scrolls,
  *   and crop-only updates.
@@ -932,7 +933,39 @@ internal fun decodeBotAvatarBase64Bytes(
     return bytes
 }
 
-/** Process-wide registry for decoded custom Bot photo avatars. */
+/** Largest SVG drawn, the host's own limit for a pack image. */
+internal const val BOT_AVATAR_SVG_MAX_BYTES: Int = 128 * 1024
+
+/** Side an SVG avatar is drawn to; the largest one on screen is under 100 dp. */
+private const val BOT_AVATAR_SVG_SIDE_PX: Int = 384
+
+/** Whether [bytes] are markup rather than a raster image, none of which starts with `<`. */
+private fun isMarkup(bytes: ByteArray): Boolean {
+    val start = if (bytes.size > 2 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) 3 else 0
+    for (i in start until bytes.size) {
+        val char = bytes[i].toInt()
+        if (char == ' '.code || char in 9..13) continue
+        return char == '<'.code
+    }
+    return false
+}
+
+/**
+ * Reads an avatar that is an SVG. One comes from an avatar pack and is not trusted: it goes through
+ * the allowlist parser of the project icons, which refuses scripts, embedded pages and entities, and
+ * drops references that leave the file. Only shapes are drawn, so nothing runs and nothing is fetched.
+ */
+internal fun parseBotAvatarSvg(bytes: ByteArray): ParsedProjectIconSvg? =
+    ProjectIconSvgParser.parse(bytes, BOT_AVATAR_SVG_MAX_BYTES)
+
+private fun decodeBotAvatarPicture(bytes: ByteArray): ImageBitmap? =
+    if (isMarkup(bytes)) {
+        parseBotAvatarSvg(bytes)?.let { rasterizeProjectIconSvg(it, BOT_AVATAR_SVG_SIDE_PX) }
+    } else {
+        decodeAvatarBitmap(bytes)
+    }
+
+/** Process-wide registry for the decoded pictures of uploaded and pack avatars. */
 internal object BotAvatarRegistry {
     const val CACHE_DIR: String = "bot_avatars"
 
@@ -945,7 +978,7 @@ internal object BotAvatarRegistry {
     private fun createDefaultStore(): BotAvatarImageStore<ImageBitmap> = BotAvatarImageStore(
         maxMemoryEntries = 64,
         scope = backgroundScope,
-        decode = { bytes -> decodeAvatarBitmap(bytes) },
+        decode = ::decodeBotAvatarPicture,
     )
 
     internal fun installForTest(testStore: BotAvatarImageStore<ImageBitmap>) {

@@ -3910,23 +3910,6 @@
         }
       }
     },
-    "bot.avatar.set": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Set"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "套装"
-          }
-        }
-      }
-    },
     "bot.avatar.sets.geo": {
       "extractionState": "manual",
       "localizations": {
