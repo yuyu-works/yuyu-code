@@ -2345,7 +2345,7 @@
     "showHere": "“显示应用”只能在这台电脑上使用。",
     "fileAccessHere": "macOS 文件访问权限只能在那台 Mac 上授予。",
     "confirmKeyHere": "已保存的 key 只能在那台电脑上确认用于新地址。在这里请重新填写 key。",
-    "mcpKeysHeld": "密钥待确认：它的地址或命令变了",
+    "mcpKeysHeld": "密钥待确认：它的地址、请求头或命令变了",
     "sessionReadTimeout": "读取会话超时，请重试。",
     "tooManyRequests": "这台设备等待处理的请求太多了",
     "agentStopping": "智能体正在停止",

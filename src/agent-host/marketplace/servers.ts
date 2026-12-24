@@ -171,7 +171,7 @@ export function resolveMcpReference(
 /** Why nothing goes to a server, as its agents and its log read it; null when its keys may. */
 function heldBack(server: MarketServer, keys: ServerKeys | undefined): string | null {
   return heldKeys(server, keys).length > 0
-    ? `${server.name} has a new address or command, and its saved keys must be confirmed in ${PRODUCT_NAME} first`
+    ? `${server.name} has a new address, header or command, and its saved keys must be confirmed in ${PRODUCT_NAME} first`
     : null
 }
 

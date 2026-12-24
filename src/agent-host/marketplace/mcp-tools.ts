@@ -426,7 +426,7 @@ const ERROR_WORDS: Record<Extract<McpCheck, { state: 'error' }>['reason'], strin
 }
 
 /** Why a server with held keys does not run, as an agent reads it. */
-const HELD_KEYS_WORDS = `its address or command changed, so nothing of it runs until the user confirms its saved keys on the server's page in ${PRODUCT_NAME}'s Marketplace`
+const HELD_KEYS_WORDS = `its address, headers or command changed, so nothing of it runs until the user confirms its saved keys on the server's page in ${PRODUCT_NAME}'s Marketplace`
 
 /** How a held tool reads to an agent: what it waits for and where. */
 const HELD_WORDS = `held back until the user accepts the change on the server's page in ${PRODUCT_NAME}'s Marketplace`

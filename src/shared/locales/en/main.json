@@ -389,7 +389,7 @@
     "undecryptable": "This system cannot decrypt the keys now",
     "cannotEncrypt": "This system cannot encrypt keys, so none are kept",
     "noServer": "This server is no longer installed",
-    "serverChanged": "This server’s address or command changed again just now. Check it once more before you confirm."
+    "serverChanged": "This server’s address, headers or command changed again just now. Check it once more before you confirm."
   },
   "settings": {
     "tooManyServers": "Kettu keeps at most {{max}} servers",
