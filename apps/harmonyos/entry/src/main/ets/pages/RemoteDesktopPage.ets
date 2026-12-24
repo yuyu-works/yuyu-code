@@ -11,6 +11,7 @@ import { RemoteDesktopKeyRow } from '../components/RemoteDesktopKeyRow';
 import { DesktopFact, RemoteDesktopPanel } from '../components/RemoteDesktopPanel';
 import { RemoteDesktopVideoController } from '../components/RemoteDesktopVideoSurface';
 import { showAppToast } from '../components/ToastOverlay';
+import { TurnDots } from '../components/TurnDots';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
   APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, MAIN_WINDOW_KEY, SIDE_INSET_KEY,
@@ -565,7 +566,7 @@ struct DesktopStage {
     if (this.info.phase !== 'live') {
       Column() {
         Column({ space: 14 }) {
-          LoadingProgress().width(28).height(28).color(Color.White);
+          TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 22, reduceMotion: this.store.reduceMotion });
           Text(this.waiting()).fontColor(Color.White).fontSize(15).maxFontScale(1.3).textAlign(TextAlign.Center);
           Text(this.copy().leave).height(48).padding({ left: 24, right: 24 }).borderRadius(13)
             .fontSize(15).maxFontScale(1.3).fontColor(Color.White).backgroundColor('#33FFFFFF')
