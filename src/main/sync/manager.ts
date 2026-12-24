@@ -39,7 +39,7 @@ import {
 import type { ProviderEndpoints } from '@shared/providers'
 import type { RoutineSource } from '@shared/routines'
 import { isGivenFor, keyOriginsOf } from '@shared/yuyu/key-origins'
-import { joinedKeyTargets, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
+import { joinedKeyTargets, withoutDigests, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
 import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import {
   isSameProviderChoice,
@@ -3128,7 +3128,7 @@ export class ConfigSyncManager {
       keyTargets: new Map(
         Object.entries(raw.secretsVault?.mcpTargets ?? {}).map(([id, targets]) => [
           `mcp-values:${id}`,
-          targets,
+          withoutDigests(targets),
         ]),
       ),
       providers: new Map(

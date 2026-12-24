@@ -520,6 +520,35 @@ export function targetsOfKeys(
   )
 }
 
+const changedLists = (
+  lists: KeyTargets,
+  change: (list: readonly string[]) => string[],
+): KeyTargets =>
+  Object.fromEntries(Object.entries(lists).map(([name, list]) => [name, change(list)]))
+
+/** In the place of a digest: that something else stood there, and not what. */
+const UNTOLD = `${LEFT_OUT}#${'0'.repeat(64)}`
+
+/**
+ * A server as a paired device gets it. The device has what it is now anyway, while of what it was
+ * its lists tell no digest. They stay in place, so that a key waits there as it does here, and goes
+ * on waiting when the device brings back a server that it removed.
+ */
+export function withoutOldDigests(server: MarketServer): MarketServer {
+  const { keyTargets } = server
+  if (!keyTargets) return server
+  const here = mcpTargetOf(server)
+  const told = (each: string): string => (each === here ? each : each.replace(DIGEST, UNTOLD))
+  return { ...server, keyTargets: changedLists(keyTargets, (list) => list.map(told)) }
+}
+
+/**
+ * The lists as other computers get them, without what has a digest: there the key is asked for
+ * once, while the computer that it was given on goes by its own list.
+ */
+export const withoutDigests = (lists: KeyTargets): KeyTargets =>
+  changedLists(lists, (list) => list.filter((each) => each.search(DIGEST) < 0))
+
 /**
  * Whether the key store has yet to see how a server changed. A value that is no key can name the
  * address that the keys beside it go to: one is for what its server is now, and one that its

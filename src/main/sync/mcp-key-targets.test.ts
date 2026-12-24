@@ -4,13 +4,14 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ConfigSyncDomain } from '@shared/config-sync'
 import type { MarketServer, McpSpec, McpValue } from '@shared/marketplace'
-import { heldKeys } from '@shared/yuyu/mcp-key-targets'
+import { heldKeys, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
 import {
   heldKeyState,
   parseMarketKeys,
   serverCommand,
   serverHeaders,
 } from '../../agent-host/marketplace/servers'
+import { decryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
 import type { ConfigSyncManager } from './manager'
 import { manager, removeDevices } from './test-devices'
@@ -586,6 +587,68 @@ describe('a server that was changed on another computer', () => {
       expect(JSON.stringify(on.keys.contentsForHost())).not.toContain('pass-0001')
       expect(JSON.stringify(heldKeyState([serverOf(on)], keysOf(on)))).not.toContain('pass-0001')
     }
+  })
+
+  /** What the cloud, and so every computer of the account, has of what each key was given for. */
+  const uploaded = async (gateway: FakeSyncGateway, on: TestHost): Promise<KeyTargets> => {
+    const { masterKey } = (await on.device.keys.loadKey('acc'))!
+    const { schemaVersion, itemId, blob } = gateway.item('acc', 'mcp-values')
+    const from = { masterKey, accountId: 'acc', domain: 'secrets', schemaVersion, itemId } as const
+    return decryptSyncJson<{ keyTargets: KeyTargets }>({ ...from, ciphertext: blob }).keyTargets
+  }
+  const holding = (password: string): McpSpec => run('notes', ['serve', '--db-password', password])
+
+  it.each([
+    ['when only keys sync', ['secrets'], [holding('fixture;pass-0001')]],
+    [
+      'when it was another one before',
+      ALL,
+      [holding('fixture;pass-0001'), holding('fixture;pass-0002')],
+    ],
+    [
+      'when its variable goes on after the word for one',
+      ALL,
+      [run('notes', [], [input('NOTES_KEY', true), fixed('NOTES_PASSWORD_DEV', 'p@ss.word')])],
+    ],
+  ] as [string, ConfigSyncDomain[], McpSpec[]][])(
+    'tells other computers of a password beside a key no digest %s',
+    async (_, domains, specs) => {
+      const { gateway, a, settle } = await computers(domains)
+      for (const spec of specs) {
+        put(a, spec)
+        if (spec === specs[0]) await type(a, KEY, 'NOTES_KEY')
+        else await confirm(a)
+        await settle(a.sync)
+        expect(await uploaded(gateway, a)).toEqual({ NOTES_KEY: [] })
+      }
+      const own = a.keys.contentsForHost().keyTargets![ID]!['NOTES_KEY']!
+      expect(own).toEqual(['key', ...specs.map(() => expect.stringMatching(/#[\da-f]{64}/))])
+      const later = await host(gateway, 'dev-c', a, domains)
+      await settle(later.sync)
+      expect(later.keys.contentsForHost().keyTargets).toEqual({ [ID]: { NOTES_KEY: ['key'] } })
+      expect(isSent(a, KEY)).toBe(true)
+    },
+  )
+
+  it('has each key beside a password confirmed once on each other computer', async () => {
+    const { gateway, a, b, round } = await computers()
+    const inputs = [input('NOTES_KEY', true), input('NOTES_TOKEN', true)]
+    put(a, run('notes', ['serve', '--db-password', 'fixture;pass-0001'], inputs))
+    await a.keys.set({ serverId: ID, values: { NOTES_KEY: KEY, NOTES_TOKEN: 'fixture-key-0003' } })
+    await round()
+    const held = (): string[][] => [heldBy(a), heldBy(b)]
+    expect(held()).toEqual([[], ['NOTES_KEY', 'NOTES_TOKEN', '--db-password']])
+    await confirm(b)
+    await round()
+    expect(held()).toEqual([[], []])
+    await type(b, 'fixture-key-0004', 'NOTES_TOKEN')
+    await round()
+    expect(held()).toEqual([['NOTES_TOKEN'], []])
+    await confirm(a)
+    await round()
+    const written = gateway.writes('acc', 'secrets')
+    await round()
+    expect([held(), gateway.writes('acc', 'secrets')]).toEqual([[[], []], written])
   })
 
   it('keeps its keys here once a shell can make more of another one', async () => {
