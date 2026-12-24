@@ -1,5 +1,5 @@
-// What a row of the Routines list says: who needs the user, how the list is grouped, and a
-// routine's state and results in plain sentences.
+// What a row of the Routines list, and the line under a routine's name on its own page, say: who
+// needs the user, how the list is grouped, and a routine's state and results in plain sentences.
 
 import { FAILED_RUN_STATUSES, type RoutineView, type RunDigest } from '@shared/routines'
 import type { Schedule } from '@shared/routines'
@@ -58,6 +58,13 @@ function scheduleInFull(schedule: Schedule): string {
     schedule: words,
     expression: schedule.expression.trim(),
   })
+}
+
+/** Its schedule beside its settings, which hold a cron as typed: here only one no words can say. */
+function scheduleInText(schedule: Schedule, withTime: boolean): string {
+  return plainSchedule(schedule).kind === 'custom'
+    ? scheduleInFull(schedule)
+    : plainWords(schedule, { withTime, inText: true })
 }
 
 /** What a routine that is off would do once on, as one says it where the schedule lets one. */
@@ -353,17 +360,21 @@ function startedBy(routine: RoutineView): string | null {
 /**
  * What a routine is doing and when it runs, in full: how long until its next run or since it
  * began, who started it, why it holds, and its schedule as it was set. The row's time says it to a
- * pointer and to a screen reader.
+ * pointer and to a screen reader; the routine's page writes it out, a sentence at a time.
  */
 export function stateSentences(
   routine: RoutineView,
   now: number,
   /** The computer it is on, by name, while that is offline. */
   offline: string | null,
+  /** On the routine's own page. */
+  own = false,
 ): string[] {
   const state = routineState(routine)
   const { schedule } = routine.trigger
-  const when = scheduleInFull(schedule)
+  const set = own ? scheduleInText(schedule, true) : scheduleInFull(schedule)
+  // After its next run's time, which has the time of day.
+  const when = own && routine.nextRunAt !== null ? scheduleInText(schedule, false) : set
   const next =
     routine.nextRunAt === null
       ? null
@@ -410,7 +421,7 @@ export function stateSentences(
             i18n.t('routines:rows.say.held'),
             ...(state.pause ? heldParts(state.pause, routine, now) : []),
           ]),
-          sentence([when]),
+          sentence([set]),
         ]
       case 'done': {
         const ran = routine.lastRun ? runAt(routine.lastRun) : null
@@ -423,9 +434,9 @@ export function stateSentences(
         ]
       }
       case 'off':
-        return [sentence([i18n.t('routines:rows.say.off'), onceOn(schedule, when)])]
+        return [sentence([i18n.t('routines:rows.say.off'), onceOn(schedule, set)])]
       case 'on':
-        return [sentence([i18n.t('routines:rows.say.idle'), when])]
+        return [sentence([i18n.t('routines:rows.say.idle'), set])]
     }
   }
   return [...(away === null ? [] : [sentence([away])]), ...about()]

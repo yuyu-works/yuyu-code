@@ -49,6 +49,8 @@ export interface PromptFieldProps {
   savedValue?: string
   /** Open directly in edit mode when an existing routine already has an unsaved draft. */
   initialEditing?: boolean
+  /** Show the whole prompt from the start, where there is room for it. */
+  initialExpanded?: boolean
   /** Optional ref forwarded to the editor textarea (used by NewRoutine auto-focus). */
   textareaRef?: RefObject<HTMLTextAreaElement | null>
   onChange: (value: string) => void
@@ -56,6 +58,8 @@ export interface PromptFieldProps {
   onCommit?: () => void | RoutineSaveOutcome | Promise<RoutineSaveOutcome>
   /** Called when Cancel discards edits on an existing routine. */
   onRevert?: (previousValue: string) => void
+  /** Called when an existing routine's edit is over, saved or cancelled. */
+  onFinish?: () => void
 }
 
 export function PromptField({
@@ -63,10 +67,12 @@ export function PromptField({
   value,
   savedValue,
   initialEditing = false,
+  initialExpanded = false,
   textareaRef,
   onChange,
   onCommit,
   onRevert,
+  onFinish,
 }: PromptFieldProps) {
   const { t } = useTranslation('routines')
   const textareaId = useId()
@@ -80,7 +86,7 @@ export function PromptField({
   const mountedRef = useRef(true)
 
   const [editing, setEditing] = useState(isNew || initialEditing || !value.trim())
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(initialExpanded)
   const [overflows, setOverflows] = useState(false)
   const [copied, setCopied] = useState(false)
 
@@ -142,20 +148,25 @@ export function PromptField({
     })
   }
 
+  const leaveEdit = () => {
+    setEditing(false)
+    onFinish?.()
+  }
+
   const finishEdit = () => {
     cancellingRef.current = false
     const session = editSessionRef.current
     const result = onCommit?.()
     if (isNew) return
     if (result === undefined || result === 'saved' || result === 'noop') {
-      setEditing(false)
+      leaveEdit()
       return
     }
     if (typeof result === 'object' && result !== null && 'then' in result) {
       void result.then((outcome) => {
         if (!mountedRef.current || editSessionRef.current !== session) return
         if (outcome === 'saved' || outcome === 'noop') {
-          setEditing(false)
+          leaveEdit()
         }
       })
     }
@@ -168,7 +179,7 @@ export function PromptField({
     if (onRevert) onRevert(restore)
     else onChange(restore)
     if (!isNew) {
-      setEditing(false)
+      leaveEdit()
     }
   }
 

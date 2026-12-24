@@ -1,4 +1,4 @@
-// The Routines page that ROUTINE_ROWS keeps off, which app.render.test.tsx mounts only once it is on.
+// The Routines pages that ROUTINE_ROWS keeps off, which app.render.test.tsx mounts only once it is on.
 
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +7,7 @@ import { Root } from '@renderer/app/root'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openRoutines } from '@renderer/stores/view'
+import { openRoutine, openRoutines } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 beforeEach(() => {
@@ -19,7 +19,7 @@ afterEach(() => {
 })
 
 describe.each(['en', 'zh-CN'] as const)('Routines as rows mount (%s)', (locale) => {
-  it('opens the list and the empty list without a crash', async () => {
+  it('opens the list, each routine and the empty list without a crash', async () => {
     applyLanguage(locale)
     seedStores()
     useSettingsStore.setState((s) => ({
@@ -35,8 +35,13 @@ describe.each(['en', 'zh-CN'] as const)('Routines as rows mount (%s)', (locale) 
       act(() => openRoutines())
       render(<Root />, guard.rootOptions)
       await shows('Routines', '[data-routine-row]')
+      for (const id of useRoutinesStore.getState().order) {
+        act(() => openRoutine(id))
+        await shows(`Routines › ${id}`, '.k-ro__grid')
+      }
       act(() => {
         useRoutinesStore.setState({ byId: {}, order: [] })
+        openRoutines({ toList: true })
       })
       await shows('Routines › none', '[data-example]')
     } finally {

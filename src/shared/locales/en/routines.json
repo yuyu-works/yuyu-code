@@ -681,5 +681,50 @@
       "advice": "Trying again usually does it. If not, reopen Kettu.",
       "stale": "Below is what was read last."
     }
+  },
+  "detail": {
+    "tally": {
+      "last": "the last {{count}} runs",
+      "lastIn": "the last {{count}} runs ({{span}})",
+      "all": "{{last}} all worked",
+      "none": "{{last}} all failed",
+      "of": "of {{last}}, {{parts}}",
+      "worked": "{{count}} worked",
+      "failed": "{{count}} failed",
+      "cut": "{{count}} cut short",
+      "skipped": "{{count}} skipped",
+      "streak": "{{count}} failures in a row",
+      "average": "{{duration}} on average",
+      "once": {
+        "worked": "the last run worked and took {{duration}}",
+        "failed": "the last run failed",
+        "cut": "the last run was cut short",
+        "skipped": "the last run was skipped"
+      }
+    },
+    "held": "{{agent}}’s routines are on hold",
+    "results": {
+      "title": "Results",
+      "byHand": "By hand",
+      "caughtUp": "Catch-up",
+      "skipped": "Skipped",
+      "total_one": "{{count}} run in all",
+      "total_other": "{{count}} runs in all",
+      "never": "Not run yet. Run now tries it.",
+      "neverToday": "Not run yet. Run now tries it, or wait for {{time}}.",
+      "neverLater": "Not run yet. Run now tries it, or wait for {{when}}."
+    },
+    "set": {
+      "title": "Settings",
+      "unsaved": "Unsaved edits",
+      "agentBot": "It follows the Bot’s own now, and stops once you change it here.",
+      "fullNote": "Edit, run commands and read outside the project, all without asking.",
+      "fullBot": "Scheduled runs and Run now can both use Full access. Requests only you can answer still wait for you.",
+      "folders_one": "{{count}} folder",
+      "folders_other": "{{count}} folders",
+      "foldersBot": "By the Bot’s grants",
+      "follow": "Follow the permissions",
+      "followNote": "Default, set by Permissions and Use the web above"
+    }
   }
 }

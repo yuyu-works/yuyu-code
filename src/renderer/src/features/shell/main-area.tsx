@@ -45,6 +45,7 @@ const UsagePage = lazy(() => import('@renderer/features/usage/usage-page'))
 const RoutinesPage = lazy(() => import('@renderer/features/routines/routines-page'))
 const RoutineRowsPage = lazy(() => import('@renderer/features/routines/rows-page'))
 const RoutinePage = lazy(() => import('@renderer/features/routines/routine-page'))
+const RoutineDetail = lazy(() => import('@renderer/features/routines/routine-detail'))
 const BotWorkbench = lazy(() => import('@renderer/features/bots/bot-workbench'))
 const NewBotPage = lazy(() => import('@renderer/features/bots/new-bot-page'))
 const ArtifactsPage = lazy(() => import('@renderer/features/artifacts/artifacts-page'))
@@ -317,6 +318,15 @@ function MainAreaContent() {
     )
   }
   if (main.kind === 'routine') {
+    if (ROUTINE_ROWS && main.routineId !== null) {
+      return (
+        <PageSheet>
+          <Suspense fallback={null}>
+            <RoutineDetail key={main.routineId} routineId={main.routineId} />
+          </Suspense>
+        </PageSheet>
+      )
+    }
     return (
       <PageSheet>
         <Suspense fallback={null}>
