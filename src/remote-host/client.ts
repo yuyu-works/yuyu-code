@@ -701,6 +701,11 @@ class HostSession {
     return this.pings?.backlogMs ?? 0
   }
 
+  /** Counts from now on how much comes in beyond what always does. */
+  countMore(): () => number {
+    return this.pings?.countMore() ?? (() => 0)
+  }
+
   /** True while a keepalive ping is outstanding with no traffic heard since it was sent. */
   get pingPending(): boolean {
     return this.keepalive?.pingPending ?? false
@@ -1885,7 +1890,7 @@ class HostLink {
         const { channel, onPadded: padded } = standby
         others.push({ ...this.pathRefOf(standby.via), channel, padded })
       }
-      const own = beside && { channel: beside, received: () => session.channel.received }
+      const own = beside && { channel: beside, burst: session.countMore() }
       tried = await this.trial.run(timePaths(this.times, on, others, own))
     }
     beside?.close()

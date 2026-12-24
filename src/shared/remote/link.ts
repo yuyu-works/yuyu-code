@@ -1156,7 +1156,7 @@ export class HostLink {
     } else if (times) {
       const paths = opened.map((path) => ({ ...path, channel: path.opened.channel }))
       const channel = beside?.opened?.channel
-      const own = channel ? { channel, received: () => session.channel.received } : null
+      const own = channel ? { channel, burst: session.pings?.countMore() } : null
       tried = await this.trial.run(timePaths(this.times, current, paths, own))
     }
     beside?.opened?.channel.close()

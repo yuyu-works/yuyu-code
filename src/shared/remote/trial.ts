@@ -137,8 +137,8 @@ export async function tryPaths(
 export interface TimedPath extends PathRef {
   channel: DeviceChannel
   padded?: Padded
-  /** Bytes brought in all by the session that is on the path, if one is. */
-  received?: () => number
+  /** What the session on the path, if one is, brings in meanwhile beyond what always comes. */
+  burst?: () => number
 }
 
 const askShort = (channel: DeviceChannel): Promise<void> =>
@@ -149,8 +149,7 @@ const askShort = (channel: DeviceChannel): Promise<void> =>
  * the connection ends.
  */
 function timePath(path: TimedPath, times: PathTimes): Promise<void> {
-  const { key, channel, padded, received = () => 0 } = path
-  const before = received()
+  const { key, channel, padded, burst = () => 0 } = path
   /** When each went whose answer is still to come. */
   const sent: number[] = []
   let left = TIMED_PINGS
@@ -169,7 +168,7 @@ function timePath(path: TimedPath, times: PathTimes): Promise<void> {
       clearInterval(asking)
       clearTimeout(timer)
       if (behind === 0 && late()) took.push(Date.now() - sent[0]!)
-      if (received() - before >= BURST_BYTES) times.disturbed(key)
+      if (burst() >= BURST_BYTES) times.disturbed(key)
       else if (!closed) times.answers(key, took)
       resolve()
     }
@@ -211,7 +210,7 @@ export async function timePaths(
   times: PathTimes,
   current: PathRef,
   paths: readonly TimedPath[],
-  beside: Pick<TimedPath, 'channel' | 'received'> | null = null,
+  beside: Pick<TimedPath, 'channel' | 'burst'> | null = null,
 ): Promise<void> {
   const timed = paths.filter(
     (path) => times.unsure(path.key) && (beside || times.beats(path, current, path)),

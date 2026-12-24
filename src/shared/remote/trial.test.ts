@@ -228,7 +228,7 @@ describe('timing a path a session would move to', () => {
 
   /**
    * The same with the session's path asked beside it, on which one took `usual` so far, while
-   * `aSecond` bytes come over the session.
+   * `aSecond` bytes more than always come over the session.
    */
   function beside(usual: number, ms: number, heldUp: (n: number) => number, aSecond = 0) {
     const times = new PathTimes()
@@ -237,8 +237,9 @@ describe('timing a path a session would move to', () => {
     const lines = { current: path(ms, 100 * KB, heldUp), other: path(290, 100 * KB) }
     const done = vi.fn()
     const others = [{ ...other, channel: lines.other.channel }]
-    const received = (): number => (Date.now() * aSecond) / 1000
-    void timePaths(times, current, others, { ...lines.current, received }).then(done)
+    const from = Date.now()
+    const burst = (): number => ((Date.now() - from) * aSecond) / 1000
+    void timePaths(times, current, others, { ...lines.current, burst }).then(done)
     return { ...lines, times, done, moves: () => shouldMove(current, other, times, false) }
   }
 

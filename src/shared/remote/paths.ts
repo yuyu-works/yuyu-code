@@ -119,8 +119,8 @@ export const WAIT_WEIGHT = 3
 export const LOAD_BYTES = 4 * 1024
 
 /**
- * So much of what a session brings in may be all that a path holds up, for whatever else goes over
- * it as well. On another path it would do the same.
+ * So much of what a session brings in at once may be all that a path holds up, for whatever else
+ * goes over it as well. On another path it would do the same.
  */
 export const BURST_BYTES = 64 * 1024
 
@@ -342,10 +342,16 @@ export class PathTimes {
     this.asked.set(key, { extra, at: now, until: now + (sure ? ASKED_MS : ASK_AGAIN_MS) })
   }
 
-  /** The path was asked while a burst came over it, which tells nothing: not again for a while. */
+  /**
+   * The path was asked while a burst came over it, which tells nothing, and it is not asked again
+   * for a while. Unless an earlier answer counts, it is taken to hold nothing up meanwhile: by the
+   * pings that waited behind the burst, any idle path would seem better.
+   */
   disturbed(key: string): void {
     this.questioned.delete(key)
-    this.asked.set(key, { extra: 0, until: 0, ...this.asked.get(key), at: this.now() })
+    const at = this.now()
+    const none = { extra: 0, until: at + ASK_AGAIN_MS }
+    this.asked.set(key, { ...(this.unsure(key) ? none : this.asked.get(key)!), at })
   }
 
   /** Whether the path has to be asked before a session moves there. */
@@ -361,7 +367,7 @@ export class PathTimes {
     const asked = this.asked.get(key)
     const lately = asked !== undefined && this.now() - asked.at < ASK_AGAIN_MS
     const near = (this.rtt(key) ?? 0) < NEAR_MS
-    if (lately || near || (this.extraWait(key) ?? 0) > 0) return false
+    if (lately || near || (this.answered(key) ?? 0) > 0) return false
     this.questioned.add(key)
     return true
   }
@@ -713,8 +719,9 @@ export interface PathLoad {
  * and what came meanwhile how much that is.
  */
 export class PathPings {
-  /** What the connection had brought when the ping awaited went. */
+  /** What the connection had brought when the ping awaited went, and how much more came since. */
   private from = 0
+  private more = (): number => 0
   /** For how long more has waited at the host than gets through, by its last answer. */
   private behindMs = 0
   /** By an older host: when the first ping went that waited behind what came, and if the last did. */
@@ -774,6 +781,7 @@ export class PathPings {
       this.sentAt = Date.now()
       this.ahead = this.unanswered
       this.from = this.load?.received() ?? 0
+      this.more = this.countMore()
       this.held = this.sentAt < this.heldUntil
       this.look(this.sentAt)
     }
@@ -784,6 +792,19 @@ export class PathPings {
   beat(): void {
     this.unanswered++
     this.send()
+  }
+
+  /**
+   * Counts from now on how much comes in beyond what always does: that explains no wait, which
+   * somebody has to put up with here all the time.
+   */
+  countMore(): () => number {
+    const at = Date.now()
+    const from = this.load?.received() ?? 0
+    return () => {
+      const always = this.rates.length < 2 ? 0 : Math.min(...this.rates)
+      return (this.load?.received() ?? 0) - from - (always * (Date.now() - at)) / 1000
+    }
   }
 
   /** Notes how much came since the last look, once that is long enough ago for an average. */
@@ -826,9 +847,8 @@ export class PathPings {
     else if (!this.wasLate) this.lateSince = null
     this.wasLate = late
     this.found(behind ?? (this.lateSince === null ? 0 : Date.now() - this.lateSince))
-    // What always comes explains no wait, which somebody has to put up with here all the time.
-    const always = this.rates.length < 2 ? 0 : Math.min(...this.rates)
-    const loaded = this.behindMs >= LATE_MS || came - (always * ms) / 1000 >= LOAD_BYTES
+    const more = this.more()
+    const loaded = this.behindMs >= LATE_MS || more >= LOAD_BYTES
     if (first) {
       this.held ||= loaded
       return this.settle(first, ms)
@@ -836,7 +856,7 @@ export class PathPings {
     this.stop()
     if (held) return
     if (loaded && usual !== null && ms > usual) {
-      const byThat = this.behindMs >= LATE_MS || came >= BURST_BYTES
+      const byThat = this.behindMs >= LATE_MS || more >= BURST_BYTES
       if (!byThat && ms - usual > HELD_UP_MS) this.load?.heldUp?.(sentAt)
       return
     }

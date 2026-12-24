@@ -482,6 +482,27 @@ describe('what a path holds up and carries', () => {
     expect(times.inQuestion(lossy.key)).toBe(false)
   })
 
+  it('takes one asked during a burst to hold nothing up for a while, then has it asked', () => {
+    const times = new PathTimes()
+    const held = Array.from({ length: 2 * WAITS_LEAST }, (_, i) => (i % 5 === 0 ? 630 : 230))
+    for (const ms of held) times.sample(lossy.key, 230, ms)
+    expect(times.extraWait(lossy.key)).toBeGreaterThan(0)
+    times.disturbed(lossy.key)
+    expect(times.extraWait(lossy.key)).toBe(0)
+    expect(times.inQuestion(lossy.key)).toBe(false)
+    expect(times.question(lossy.key)).toBe(false)
+    vi.advanceTimersByTime(ASK_AGAIN_MS)
+    expect(times.inQuestion(lossy.key)).toBe(true)
+    expect(times.question(lossy.key)).toBe(true)
+    // What an earlier answer said counts on.
+    times.answers(lossy.key, held)
+    const extra = times.extraWait(lossy.key)
+    times.disturbed(lossy.key)
+    expect(times.extraWait(lossy.key)).toBe(extra)
+    vi.advanceTimersByTime(ASK_AGAIN_MS)
+    expect(times.extraWait(lossy.key)).toBe(extra)
+  })
+
   it('knows of a path on another network only what was usual on the last one', () => {
     const times = new PathTimes()
     time(times, lossy.key, 100, true)
@@ -977,6 +998,21 @@ describe('the pings of a session whose host has more to say', () => {
     ping(1_000, 0, LOAD_BYTES)
     ping(1_000, LATE_MS)
     expect(times.extraWait(here.key)).toBe(extra)
+  })
+
+  it('takes for a burst what comes beyond what always does', () => {
+    const { pings, ping } = talking({ aSecond: 20 * KB })
+    const first = pings.countMore()
+    ping(230, 0)
+    // Nobody knows yet what always comes.
+    expect(first()).toBe(200 * KB)
+    ping(230, 0)
+    ping(230, 0)
+    const more = pings.countMore()
+    ping(230, 0)
+    expect(more()).toBeCloseTo(0)
+    ping(230, 0, BURST_BYTES)
+    expect(more()).toBeCloseTo(BURST_BYTES)
   })
 
   it.each([
