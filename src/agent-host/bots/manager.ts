@@ -4492,6 +4492,26 @@ export class BotManager {
     return this.workLevel(request.targetHostId, request.sessionId)
   }
 
+  /**
+   * The first of the works an entry's call or message may go on with: one that can do no more now
+   * than the entry may, and than the turn it joins. Otherwise the entry was lowered or put on hold,
+   * or the user let the work do more, and that is left to them.
+   */
+  private async workWithin(
+    ceiling: BotGrantLevel,
+    isOpen: (request: BotRequest) => boolean,
+  ): Promise<BotRequest | undefined> {
+    for (const request of [...this.requests.values()].filter(isOpen)) {
+      const level = await this.requestLevelNow(request).catch((error: Error) => {
+        // As when the text itself does not get to the other computer.
+        throw request.targetHostId === null ? error : new HostError('conflict', error.message)
+      })
+      const within = minGrantLevel(ceiling, this.outsideMark(request).ceiling)
+      if (isOpen(request) && grantLevelRank(level) <= grantLevelRank(within)) return request
+    }
+    return undefined
+  }
+
   /** Cancels planned limit continuations on local work sessions already superseded before startup. */
   private cancelSupersededContinuations(): void {
     if (!this.deps.sessions.cancelContinue) return
@@ -20017,9 +20037,13 @@ export class BotManager {
   }
 
   /** The open work of an entry that a call with this key joins. */
-  private openWebhookWork(bot: Bot, hook: BotWebhook, key: string): BotRequest | undefined {
-    const ceiling = grantLevelRank(botWebhookCeiling(bot, hook))
-    return [...this.requests.values()].find(
+  private openWebhookWork(
+    bot: Bot,
+    hook: BotWebhook,
+    key: string,
+  ): Promise<BotRequest | undefined> {
+    return this.workWithin(
+      botWebhookCeiling(bot, hook),
       (r) =>
         r.botId === bot.id &&
         r.source.kind === 'webhook' &&
@@ -20027,8 +20051,6 @@ export class BotManager {
         r.source.webhookKey === key &&
         !r.parentRequestId &&
         r.archivedAt === null &&
-        // Work started before the entry was lowered or put on hold goes further than it may now.
-        grantLevelRank(effectiveBotRequestLevel(r)) <= ceiling &&
         !BOT_TERMINAL_STATUSES.has(r.status),
     )
   }
@@ -20105,23 +20127,26 @@ export class BotManager {
         await starting
       }
     }
-    const open = key ? this.openWebhookWork(bot, hook, key) : undefined
-    if (open) {
-      await this.joinWebhookWork(bot, open, hook, call, key, redactSecret, dedupKey)
-      return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
-    }
-    // Claim the singleflight slot synchronously before any async work (such as refreshRole)
+    // Claim the singleflight slot synchronously before any async work (such as reading levels)
     // so concurrent calls with the same key serialize behind this start.
     let releaseSlot: (() => void) | undefined
-    let settled: Promise<void> | undefined
     if (slot) {
-      settled = new Promise<void>((resolve) => {
-        releaseSlot = resolve
+      const settled = new Promise<void>((resolve) => {
+        releaseSlot = () => {
+          if (this.webhookStarts.get(slot) === settled) this.webhookStarts.delete(slot)
+          resolve()
+        }
       })
       this.webhookStarts.set(slot, settled)
     }
     let request: BotRequest
     try {
+      const open = key ? await this.openWebhookWork(bot, hook, key) : undefined
+      if (open) {
+        releaseSlot?.()
+        await this.joinWebhookWork(bot, open, hook, call, key, redactSecret, dedupKey)
+        return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
+      }
       const role = (await this.refreshRole(bot.id)).markdown.trim()
       request = await this.dispatch({
         botId: bot.id,
@@ -20149,9 +20174,6 @@ export class BotManager {
         },
       })
     } finally {
-      if (slot && settled && this.webhookStarts.get(slot) === settled) {
-        this.webhookStarts.delete(slot)
-      }
       releaseSlot?.()
     }
     if (request.status === 'failed') {
@@ -20574,41 +20596,39 @@ export class BotManager {
       (declared === 'review_first' || declared === 'kettu_only' ? declared : 'auto')
     const silentAck = send !== 'auto'
     const threadKey = message.threadId ?? `${message.channelKey}:${message.chatId}`
-    const ceiling = grantLevelRank(botChannelCeiling(bot, message.channelKey))
-    const existing = [...this.requests.values()].find(
-      (r) =>
-        r.botId === bot.id &&
-        r.source.kind === 'channel' &&
-        r.source.channelKey === message.channelKey &&
-        r.source.threadId === threadKey &&
-        r.archivedAt === null &&
-        r.sessionId !== null &&
-        r.status !== 'cancelled' &&
-        r.status !== 'expired' &&
-        // Work started before the entry was lowered or put on hold goes further than it may now.
-        grantLevelRank(effectiveBotRequestLevel(r)) <= ceiling,
-    )
-    if (existing) {
-      existing.source = {
-        ...existing.source,
-        messageId: message.messageId ?? existing.source.messageId,
-        deliveryId: message.deliveryId ?? existing.source.deliveryId,
-        externalUrl: message.externalUrl ?? existing.source.externalUrl,
-        repliedAt: null,
-      }
-      await this.persistRequests()
-      const followUp = `[Follow-up from ${message.channelTitle} · ${message.senderLabel}]\n${message.text}`
-      try {
+    try {
+      const existing = await this.workWithin(
+        botChannelCeiling(bot, message.channelKey),
+        (r) =>
+          r.botId === bot.id &&
+          r.source.kind === 'channel' &&
+          r.source.channelKey === message.channelKey &&
+          r.source.threadId === threadKey &&
+          r.archivedAt === null &&
+          r.sessionId !== null &&
+          r.status !== 'cancelled' &&
+          r.status !== 'expired',
+      )
+      if (existing) {
+        existing.source = {
+          ...existing.source,
+          messageId: message.messageId ?? existing.source.messageId,
+          deliveryId: message.deliveryId ?? existing.source.deliveryId,
+          externalUrl: message.externalUrl ?? existing.source.externalUrl,
+          repliedAt: null,
+        }
+        await this.persistRequests()
+        const followUp = `[Follow-up from ${message.channelTitle} · ${message.senderLabel}]\n${message.text}`
         await this.sendToWorkSession(existing.id, followUp, {
           from: this.buildWorkFrom(bot, existing, effectiveBotRequestLevel(existing)),
         })
         return { accepted: true }
-      } catch (error) {
-        return {
-          accepted: false,
-          reply: silentAck ? undefined : `Could not continue task: ${(error as Error).message}`,
-          reason: (error as Error).message,
-        }
+      }
+    } catch (error) {
+      return {
+        accepted: false,
+        reply: silentAck ? undefined : `Could not continue task: ${(error as Error).message}`,
+        reason: (error as Error).message,
       }
     }
 

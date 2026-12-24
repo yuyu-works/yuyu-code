@@ -928,6 +928,82 @@ describe('the level of what a turn sends out', () => {
     })
   })
 
+  describe('for open work a call of its entry may go on with', () => {
+    /** An entry of the user's whose calls are all about one build, and the levels of its work. */
+    const entry = async (maxLevel: BotGrantLevel, place: typeof HERE | typeof THERE) => {
+      const { webhookId } = await manager.createWebhook(bot.id, {
+        name: 'CI',
+        instruction: 'Look at the build',
+        authMode: 'none',
+        project: { hostId: place.targetHostId, path: place.projectPath, name: 'app' },
+        maxLevel,
+      })
+      let calls = 0
+      const call = () =>
+        manager.handleWebhookCall({
+          deliveryId: `wh-${++calls}`,
+          entryId: webhookId,
+          method: 'POST',
+          headers: { 'x-kettu-key': 'build-7' },
+          body: Buffer.from('{}'),
+          receivedAt: Date.now(),
+        })
+      const levels = async () => (await manager.workOf(bot.id)).map(({ level }) => level)
+      return { webhookId, call, levels }
+    }
+    /** The user lets the work open so far do more. */
+    const raise = async (level: BotGrantLevel) => {
+      for (const work of await manager.workOf(bot.id)) sessions.levels.set(work.sessionId!, level)
+    }
+
+    it.each([
+      ['here', HERE],
+      ['on another computer', THERE],
+    ])('leaves that %s to the user once it can do more', async (_name, place) => {
+      const { call, levels } = await entry('write', place)
+      await call()
+      await call()
+      expect(await levels()).toEqual(['write'])
+      await raise('full')
+      // Two at once open one between them, which a later one goes on with.
+      await Promise.all([call(), call()])
+      await call()
+      expect(await levels()).toEqual(['write', 'write'])
+    })
+
+    it('goes by the turn it joins as well as by the entry', async () => {
+      const { webhookId, call, levels } = await entry('write', HERE)
+      await call()
+      await manager.updateWebhook(bot.id, webhookId, { maxLevel: 'commands' })
+      await raise('commands')
+      await call()
+      expect((await levels()).sort()).toEqual(['commands', 'write'])
+    })
+
+    it('goes on with nothing that ends as its level is read', async () => {
+      const { call, levels } = await entry('write', HERE)
+      await call()
+      const [first] = await manager.workOf(bot.id)
+      sessions.bridge.workLevel = async () => {
+        await manager.cancelRequest(first!.id)
+        return 'write'
+      }
+      await call()
+      expect(await levels()).toEqual(['write', 'write'])
+      expect((await current(first!.id)).status).toBe('cancelled')
+    })
+
+    it('has it wait while the computer that has it does not answer', async () => {
+      const { call, levels } = await entry('write', THERE)
+      expect(await call()).toEqual({ status: 'accepted' })
+      online = false
+      expect(await call()).toEqual({ status: 'rate_limited' })
+      online = true
+      expect(await call()).toEqual({ status: 'accepted' })
+      expect(await levels()).toEqual(['write'])
+    })
+  })
+
   it('asks for, and reaches the user’s sessions with, no more than the turn allows', async () => {
     const work = await send(main, FOLDER)
     const app = { hostId: null, projectPath: '/Users/dev/app' }

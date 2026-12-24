@@ -691,6 +691,11 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
     ],
     [
       'work',
+      'a call or comment that its entry hands on',
+      (h, sender) => h.say('work', { from: sender }),
+    ],
+    [
+      'work',
       'another agent’s settings and a message',
       (h, sender) =>
         h.sessions.switchAgentFromTool('work', {

@@ -34821,6 +34821,7 @@ export class SessionManager {
       const { status, queue, queuePaused } = live.thread.session
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
       this.refuseIfClosing(sessionId)
+      if (!isAutoReport) this.refuseAboveTurn(live.record, live.thread.session.config, from)
       if (
         canSend(status) &&
         !this.hasActiveTransition(live) &&
