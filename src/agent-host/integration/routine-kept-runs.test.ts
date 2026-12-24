@@ -12,6 +12,7 @@ import type { RoutineDraft } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentTerminal } from '@shared/terminal-agent'
 import { hostSettings } from '../../main/settings-schema'
+import type { AgentConnection } from '../connection'
 import type { SessionRecord } from '../storage'
 import {
   startTestHost,
@@ -804,6 +805,9 @@ async function closedBelow() {
       options: object,
     ): Promise<void>
     flushed(live: { id: string }): Promise<void>
+    live: Map<string, { connection: AgentConnection | null }>
+    release(live: object, why: string): void
+    releasing: Map<string, Promise<void>>
   }
   /** Has `during` happen while the lower mode of the session below is being stored. */
   const whileStoring = (during: () => Promise<void>) => {
@@ -898,6 +902,75 @@ it('does not give it back once the turn of a Bot ends while that is stored', asy
   const outcome = await tryDelete(second, routineId)
   await untilMode('agent')
   expect(outcome).toBe('deleted')
+})
+
+it.each([
+  'while it waits for another change',
+  'while its agent takes the lower mode',
+  'before its stored thread is read',
+] as const)('takes it back from one that comes back after it was let go %s', async (when) => {
+  const { second, window, routineId, below, internals, untilMode } = await closedBelow()
+  const threads = second.host.host.threads!
+  const set = (optionId: string, value: string) =>
+    window.request('sessions.setConfigOption', { sessionId: below, optionId, value })
+  await write(window, below, 'Go on')
+  const connection = internals.live.get(below)!.connection!
+  const resume = connection.resumeSession.bind(connection)
+  const resuming = vi.spyOn(connection, 'resumeSession').mockImplementation(async (...args) => {
+    await new Promise((resolve) => setTimeout(resolve, 1_500))
+    return resume(...args)
+  })
+  const letGo = () => {
+    internals.release(internals.live.get(below)!, 'test')
+    return internals.releasing.get(below)
+  }
+  const ends = () => window.entries(below).filter(({ kind }) => kind === 'turn_end').length
+  const before = ends()
+  const sent: Promise<unknown>[] = []
+  const narrowing = vi.spyOn(internals, 'narrowMode')
+  const narrows = () => narrowing.mock.calls.some(([record]) => record.id === below)
+  const head = threads.head.bind(threads)
+  vi.spyOn(threads, 'head').mockImplementation(async (sessionId) => {
+    const stored = await head(sessionId)
+    if (sessionId === below && narrows() && sent.length === 0) {
+      sent.push(send(window, below, 'Go on'))
+      await vi.waitFor(() => expect(resuming).toHaveBeenCalled(), PATIENT)
+    }
+    return stored
+  })
+
+  if (when === 'before its stored thread is read') await letGo()
+  // Its answer may come once the session is gone.
+  const effort = when === 'while it waits for another change' && set('thought_level', 'high')
+  const setting = vi.spyOn(internals, 'setConfigOptionInternal')
+  const deleted = tryDelete(second, routineId)
+  if (effort) {
+    await vi.waitFor(() => expect(narrows()).toBe(true), PATIENT)
+    await second.host.host.agents.defaultMode('codex', second.host.project)
+    await new Promise((resolve) => setImmediate(resolve))
+    void letGo()
+    sent.push(
+      send(window, below, 'Go on'),
+      effort.catch(() => {}),
+    )
+  } else if (when === 'while its agent takes the lower mode') {
+    const lowers = [below, 'mode', 'agent', expect.anything()] as const
+    await vi.waitFor(() => expect(setting).toHaveBeenCalledWith(...lowers), PATIENT)
+    await letGo()
+  }
+  const outcome = await deleted
+  await Promise.all(sent)
+  await window.open(below)
+  await until(window, () => ends() > before)
+  await untilStatus(window, below, 'ready')
+  expect(resuming).toHaveBeenCalledOnce()
+  // Where that failed, the next try takes it back.
+  await deleteElsewhere(second, routineId)
+  await untilMode('agent')
+  await set('thought_level', 'low')
+  await untilMode('agent')
+  expect(outcome).toMatch(/^deleted$|is not stored yet$/)
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
 })
 
 it('does not give it back once a plan of Grok ends', async () => {

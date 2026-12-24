@@ -13959,8 +13959,15 @@ export class SessionManager {
     }
     lowerRestore()
     // Others may join the queue while this waits, such as a choice of the user or a mode put back.
+    // One on its way to its agent takes on the mode it set out with, so it has to be there as well.
     const quiet = async () => {
-      while (this.configQueues.has(record.id)) await this.configQueues.get(record.id)
+      for (;;) {
+        const live = this.live.get(record.id)
+        const coming: Promise<unknown> | null | undefined =
+          this.configQueues.get(record.id) ?? live?.opening ?? live?.attaching
+        if (!coming) return
+        await coming.catch(() => {})
+      }
     }
     const narrow = (option: ConfigOption): ConfigOption => {
       if (option.category !== 'mode' || typeof option.value !== 'string') return option
@@ -13971,15 +13978,11 @@ export class SessionManager {
       this.live
         .get(record.id)
         ?.thread.session.config.find((option) => !option.pending && narrow(option) !== option)
-    // One on its way to its agent would set the mode it began with after this.
-    const rising = this.live.get(record.id)
-    await rising?.opening?.catch(() => {})
-    await rising?.attaching?.catch(() => {})
+    // Read only once all of them are through, or this would undo what the user just lowered.
+    await quiet()
     if (this.live.get(record.id)?.thread.session.status === 'starting') {
       await this.closeAll([record], true)
     }
-    // Read only once all of them are through, or this would undo what the user just lowered.
-    await quiet()
     const attached = this.live.get(record.id)?.connection ? wide() : undefined
     if (attached) {
       await this.setConfigOptionInternal(record.id, attached.id, narrow(attached).value, {
