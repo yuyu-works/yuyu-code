@@ -97,7 +97,7 @@ export function clockTime(at: number): string {
 }
 
 /** Days from `now`'s day to `at`'s, in local time: 0 today, 1 tomorrow, -1 yesterday. */
-function dayDelta(at: number, now: number): number {
+export function dayDelta(at: number, now: number): number {
   const day = (t: number): number => new Date(t).setHours(0, 0, 0, 0)
   // Rounded, since a day across a clock change is not 24 hours.
   return Math.round((day(at) - day(now)) / DAY)
@@ -549,7 +549,7 @@ export function pauseNotice(
 }
 
 /** The window a pause names, by the label the agent's limits give it. */
-function pauseWindow(pause: RoutinePause, hostId: string | null): string {
+export function pauseWindow(pause: RoutinePause, hostId: string | null): string {
   const limit = agentsOn(useAgentsStore.getState(), hostId).byId[pause.agentId]?.limits.find(
     (known) => known.window === pause.window,
   )
@@ -813,20 +813,23 @@ export function dayWord(at: number, now = Date.now()): string {
   return format().monthDay.format(at)
 }
 
+/** How far back the runs go, from the oldest of them: "past 12 hours", "past 3 days". */
+export function spanWords(runs: readonly RunDigest[], now = Date.now()): string {
+  const first = (runs[0] && runAt(runs[0])) ?? now
+  const hours = Math.max(1, Math.ceil((now - first) / HOUR))
+  return hours < 24
+    ? i18n.t('routines:card.spanHours', { count: hours })
+    : hours < 24 * 60
+      ? i18n.t('routines:card.spanDays', { count: Math.ceil(hours / 24) })
+      : i18n.t('routines:card.spanMonths', { count: Math.round(hours / 24 / 30) })
+}
+
 /** What the strip covers: "Last 24 runs · past 3 days", or the runs before it was turned off. */
 export function stripSpan(runs: readonly RunDigest[], on: boolean, now = Date.now()): string {
   // The card's last block already says it has not run.
   if (runs.length === 0) return ''
   if (!on) return i18n.t('routines:card.beforeOff', { count: runs.length })
-  const first = runAt(runs[0]!) ?? now
-  const hours = Math.max(1, Math.ceil((now - first) / HOUR))
-  const span =
-    hours < 24
-      ? i18n.t('routines:card.spanHours', { count: hours })
-      : hours < 24 * 60
-        ? i18n.t('routines:card.spanDays', { count: Math.ceil(hours / 24) })
-        : i18n.t('routines:card.spanMonths', { count: Math.round(hours / 24 / 30) })
-  return i18n.t('routines:card.recent', { count: runs.length, span })
+  return i18n.t('routines:card.recent', { count: runs.length, span: spanWords(runs, now) })
 }
 
 /** The strip's verdict in a phrase: a streak of failures, else the counts that matter. */

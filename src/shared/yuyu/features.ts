@@ -53,3 +53,9 @@ export const TEAM_TASKS: boolean = false
  * no such feature, so every client, phones included, shows Bots as before.
  */
 export const PERSONAL_AGENT_V1: boolean = true
+
+/**
+ * The Routines page as a list, one routine a row, and a routine's own page with what its runs said
+ * beside its settings. Off, both pages stay the cards and the form they were.
+ */
+export const ROUTINE_ROWS: boolean = false

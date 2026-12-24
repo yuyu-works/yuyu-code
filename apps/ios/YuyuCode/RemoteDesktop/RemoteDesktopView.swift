@@ -385,7 +385,7 @@ struct RemoteDesktopView: View {
   }
 
   @ViewBuilder private func progress(_ text: Text) -> some View {
-    ProgressView().tint(.white)
+    ProgressView().loadingInk(.white)
     stateText(text)
   }
 

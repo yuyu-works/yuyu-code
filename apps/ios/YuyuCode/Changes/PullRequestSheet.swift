@@ -81,6 +81,7 @@ struct PullRequestSheet: View {
       guard measured > 0, GeometrySafety.valueChangedMeaningfully(from: height, to: measured) else { return }
       height = measured
     }
+    .progressViewStyle(.dots)
     .presentationDetents([.height(GeometrySafety.detentHeight(height, fallback: 320))])
     .presentationDragIndicator(.visible)
     .presentationBackground(Palette.card)

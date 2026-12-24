@@ -3,7 +3,6 @@ package com.anzhiyu.yuyucode.android.ui.bots
 
 /** The Bot avatar sets, outfits, characters and palettes as the desktop names them, in English and Chinese. */
 internal object BotFigureText {
-    val set = "Set" to "套装"
     val outfit = "Outfit" to "装扮"
     val noOutfit = "Only geometric monsters wear an outfit" to "只有几何小怪能戴装扮"
     val palette = "Color palette" to "主题配色"

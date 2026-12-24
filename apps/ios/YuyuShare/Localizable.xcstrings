@@ -799,6 +799,16 @@
     },
     "CPU": {
       "shouldTranslate": false
+    },
+    "Loading": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
