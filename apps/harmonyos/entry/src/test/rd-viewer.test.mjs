@@ -766,6 +766,48 @@ test('binary selection and host display changes require a fresh presentation on 
   assert.equal(f.state.phase, 'live');
 });
 
+test('the screen that is shown is as wide as the computer says, in points', async t => {
+  const laptop = { index: 0, width: 3456, height: 2234, scaleFactor: 2 };
+  const beside = { index: 1, width: 2560, height: 1440, scaleFactor: 1 };
+  const f = await binary(t);
+  assert.equal(f.state.screenWidth, 0);
+  f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [laptop, beside] });
+  assert.equal(f.state.screenWidth, 1728);
+  f.video(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  assert.equal(f.state.screenWidth, 1728);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: [laptop, beside] });
+  assert.equal(f.state.screenWidth, 2560);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: [laptop, { ...beside, width: 1920 }] });
+  assert.equal(f.state.screenWidth, 1920);
+  // Pixels are points on a computer that does not say how many make one.
+  for (const scaleFactor of [undefined, null, 0, -2, '2']) {
+    f.control('displays.changed', { activeDisplayIndex: 1, displays: [{ ...beside, scaleFactor }] });
+    assert.equal(f.state.screenWidth, 2560, String(scaleFactor));
+  }
+  // It does not know the width, or says what no screen is.
+  for (const width of [undefined, null, 0, -1920, 1, 1e9, '1920']) {
+    f.control('displays.changed', { activeDisplayIndex: 1, displays: [laptop, { ...beside, width }] });
+    assert.equal(f.state.screenWidth, 0, String(width));
+  }
+  // Nor does it know any more once the screen is not in the list.
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: [laptop, beside] });
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: [laptop] });
+  assert.equal(f.state.screenWidth, 0);
+
+  // An older computer only names the screen it switched to.
+  const legacy = fixture(t);
+  legacy.answers.open = () => ({ ...opened, displays: [laptop, beside] });
+  await legacy.start();
+  assert.equal(legacy.state.screenWidth, 1728);
+  legacy.frame(1);
+  legacy.presented();
+  legacy.viewer.selectDisplay(1);
+  await setImmediate();
+  assert.deepEqual([legacy.state.screen, legacy.state.screenWidth], [1, 2560]);
+});
+
 test('approval timeout copy stays outside upstream string tables and covers both languages', () => {
   assert.equal(rdApprovalTimeoutText('en'), 'Approval timed out.');
   assert.equal(rdApprovalTimeoutText('zh-CN'), '批准已超时。');

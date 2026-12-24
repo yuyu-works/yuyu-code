@@ -3,6 +3,7 @@
 // Runs across desktop, daemon, and browsers with zero Node.js imports and ZERO TURN servers.
 
 import { dataChannelTransport, type DataChannelLike } from './datachannel-transport'
+import { P2pTrace, type TracedPair } from './p2p-trace'
 import type { Transport } from './transport'
 
 /** Welcome feature advertised by a host that answers P2P control-channel offers. */
@@ -121,6 +122,8 @@ export interface RtcPeerConnection {
   setLocalDescription(description?: RtcSessionDescription): Promise<void>
   setRemoteDescription(description: RtcSessionDescription): Promise<void>
   addIceCandidate(candidate: RtcIceCandidateInit): Promise<void>
+  /** Only `node-datachannel` has it; browsers tell the pair in their statistics. */
+  selectedCandidatePair?(): TracedPair | null
   close(): void
 }
 
@@ -428,6 +431,14 @@ function randomAttemptId(): string {
   return hex
 }
 
+function pairOf(pc: RtcPeerConnection): TracedPair | null {
+  try {
+    return pc.selectedCandidatePair?.() ?? null
+  } catch {
+    return null
+  }
+}
+
 function isPeerFailedState(pc: RtcPeerConnection): boolean {
   return (
     pc.connectionState === 'failed' ||
@@ -568,6 +579,8 @@ export interface PeerOfferOptions {
   label?: P2pChannelLabel
   /** Timeout waiting for the DataChannel to open (defaults to 15 s). */
   timeoutMs?: number
+  /** Told how the attempt went, in one line without any address. */
+  log?(line: string): void
 }
 
 /**
@@ -588,6 +601,7 @@ export class PeerOffer {
   private readonly pendingRemoteCandidates: RtcIceCandidateInit[] = []
   private readonly queuedLocalCandidates: P2pMessage[] = []
   private readonly timer: ReturnType<typeof setTimeout>
+  private readonly trace = new P2pTrace({ awaitsAnswer: true })
   private shared: SharedPeerConnection | null = null
   private offerSent = false
   private remoteSet = false
@@ -633,6 +647,7 @@ export class PeerOffer {
       if (this.localCandidateCount >= MAX_P2P_CANDIDATES) return
       this.localCandidateCount++
       this.localCandidates.push(candidate.candidate)
+      this.trace.found('here', candidate.candidate)
       const msg: P2pMessage = {
         type: 'p2p.candidate',
         id: this.id,
@@ -672,6 +687,7 @@ export class PeerOffer {
       this.initialChannel.onerror = null
       this.shared = new SharedPeerConnection(this.pc)
       const transport = this.shared.attach(this.initialChannel)
+      this.options.log?.(this.trace.opened(pairOf(this.pc)))
       this.resolveOpened(transport)
     }
     this.initialChannel.onclose = () => {
@@ -706,6 +722,7 @@ export class PeerOffer {
       case 'p2p.candidate':
         if (this.remoteCandidateCount >= MAX_P2P_CANDIDATES) return
         this.remoteCandidateCount++
+        this.trace.found('there', message.candidate)
         if (this.remoteSet) {
           void this.pc
             .addIceCandidate({ candidate: message.candidate, sdpMid: message.mid })
@@ -718,7 +735,7 @@ export class PeerOffer {
         }
         break
       case 'p2p.close':
-        this.fail(this.peerReason(message.reason ?? 'closed'), false)
+        this.fail(this.peerReason(message.reason ?? 'closed'), false, 'there')
         break
       case 'p2p.offer':
         // Initiators never accept an offer on an outbound offer id.
@@ -788,7 +805,7 @@ export class PeerOffer {
   /** Cancels an in-flight offer, or closes the established peer connection and all its channels. */
   close(): void {
     if (!this.settled) {
-      this.fail('closed', true)
+      this.fail('closed', true, 'canceled')
       return
     }
     this.shared?.closeAll()
@@ -806,6 +823,7 @@ export class PeerOffer {
         return
       }
       this.offerSent = true
+      this.trace.sdp('here', sdp)
       this.options.send({ type: 'p2p.offer', id: this.id, sdp })
       for (const candidate of this.queuedLocalCandidates.splice(0)) {
         if (this.settled) break
@@ -822,6 +840,8 @@ export class PeerOffer {
       this.fail('closed', true)
       return
     }
+    this.trace.answered()
+    this.trace.sdp('there', sdp)
     try {
       await this.pc.setRemoteDescription({ type: 'answer', sdp })
       if (this.settled) return
@@ -845,10 +865,17 @@ export class PeerOffer {
     return reason === 'timeout' || reason === 'ice_failed' ? 'no_stun' : reason
   }
 
-  private fail(reason: P2pFailureReason, notifyPeer: boolean): void {
+  private fail(
+    reason: P2pFailureReason,
+    notifyPeer: boolean,
+    by: 'here' | 'there' | 'canceled' = 'here',
+  ): void {
     if (this.settled) return
     this.settled = true
     clearTimeout(this.timer)
+    this.options.log?.(
+      by === 'canceled' ? this.trace.failed('canceled', 'here') : this.trace.failed(reason, by),
+    )
     this.pc.onicecandidate = null
     this.pc.onconnectionstatechange = null
     if ('oniceconnectionstatechange' in this.pc) {
@@ -887,6 +914,8 @@ export interface PeerAnswersOptions {
   rateLimitWindowMs?: number
   /** Clock for rate limiting (defaults to `Date.now`). */
   now?: () => number
+  /** Told how each attempt went, in one line without any address. */
+  log?(line: string): void
 }
 
 interface PendingHostAttempt {
@@ -895,6 +924,7 @@ interface PendingHostAttempt {
   readonly timer: ReturnType<typeof setTimeout>
   readonly pendingCandidates: RtcIceCandidateInit[]
   readonly queuedLocalCandidates: P2pMessage[]
+  readonly trace: P2pTrace
   remoteSet: boolean
   answerSent: boolean
   remoteCandidateCount: number
@@ -935,6 +965,7 @@ export class PeerAnswers {
         if (!current || current.id !== message.id || current.closed || current.opened) return
         if (current.remoteCandidateCount >= MAX_P2P_CANDIDATES) return
         current.remoteCandidateCount++
+        current.trace.found('there', message.candidate)
         if (current.remoteSet) {
           void current.pc
             .addIceCandidate({ candidate: message.candidate, sdpMid: message.mid })
@@ -947,7 +978,7 @@ export class PeerAnswers {
       case 'p2p.close': {
         const current = this.pending
         if (!current || current.id !== message.id || current.opened) return
-        this.dropPending(current)
+        this.dropPending(current, undefined, [message.reason ?? 'closed', 'there'])
         break
       }
       case 'p2p.answer':
@@ -961,7 +992,7 @@ export class PeerAnswers {
     if (this.closed) return
     this.closed = true
     if (this.pending && !this.pending.opened) {
-      this.dropPending(this.pending)
+      this.dropPending(this.pending, undefined, ['the session ended', 'here'])
     }
     this.pending = null
   }
@@ -990,7 +1021,7 @@ export class PeerAnswers {
     }
     // Replace any earlier un-opened pending attempt (established peers stay independent).
     if (this.pending && !this.pending.opened) {
-      this.dropPending(this.pending)
+      this.dropPending(this.pending, undefined, ['replaced by a newer offer', 'here'])
     }
 
     const iceServers = iceServersOf(this.options.system.stun())
@@ -1011,6 +1042,7 @@ export class PeerAnswers {
       }, timeoutMs),
       pendingCandidates: [],
       queuedLocalCandidates: [],
+      trace: new P2pTrace(),
       remoteSet: false,
       answerSent: false,
       remoteCandidateCount: 0,
@@ -1020,6 +1052,7 @@ export class PeerAnswers {
       shared: null,
     }
     this.pending = attempt
+    attempt.trace.sdp('there', sdp)
 
     pc.onicecandidate = (event) => {
       if (attempt.closed || attempt.opened) return
@@ -1034,6 +1067,7 @@ export class PeerAnswers {
       if (candidate.candidate.length > MAX_P2P_CANDIDATE) return
       if (attempt.localCandidateCount >= MAX_P2P_CANDIDATES) return
       attempt.localCandidateCount++
+      attempt.trace.found('here', candidate.candidate)
       const msg: P2pMessage = {
         type: 'p2p.candidate',
         id,
@@ -1074,6 +1108,7 @@ export class PeerAnswers {
         pc.onicecandidate = null
         if (this.pending === attempt) this.pending = null
         attempt.shared = new SharedPeerConnection(pc)
+        this.options.log?.(attempt.trace.opened(pairOf(pc)))
       }
       if (!attempt.shared || attempt.shared.isClosed) {
         try {
@@ -1142,6 +1177,7 @@ export class PeerAnswers {
         return
       }
       attempt.answerSent = true
+      attempt.trace.sdp('here', localSdp)
       this.options.send({ type: 'p2p.answer', id: attempt.id, sdp: localSdp })
       for (const candidate of attempt.queuedLocalCandidates.splice(0)) {
         if (attempt.closed || attempt.opened) break
@@ -1152,10 +1188,16 @@ export class PeerAnswers {
     }
   }
 
-  private dropPending(attempt: PendingHostAttempt, reason?: P2pFailureReason): void {
+  /** `reason` is told to the device, `cause` to the log where it is not the same. */
+  private dropPending(
+    attempt: PendingHostAttempt,
+    reason?: P2pFailureReason,
+    cause: [string, 'here' | 'there'] = [reason ?? 'closed', 'here'],
+  ): void {
     if (attempt.closed || attempt.opened) return
     attempt.closed = true
     clearTimeout(attempt.timer)
+    this.options.log?.(attempt.trace.failed(...cause))
     if (this.pending === attempt) this.pending = null
     attempt.pc.onicecandidate = null
     attempt.pc.ondatachannel = null
