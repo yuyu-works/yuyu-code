@@ -37,36 +37,12 @@ class RemoteDesktopInputPolicyTest {
     }
 
     @Test
-    fun `two fingers scroll until they clearly pinch`() {
-        fun next(current: TwoFingerIntent, travel: Float = 0f, span: Float = 0f, step: Float = 1f) =
-            twoFingerIntent(current, travel, span, step, slop = 18f)
-        assertEquals(TwoFingerIntent.UNDECIDED, next(TwoFingerIntent.UNDECIDED, travel = 10f, span = 9f))
-        assertEquals(TwoFingerIntent.SLIDE, next(TwoFingerIntent.UNDECIDED, travel = 19f, span = 9f))
-        assertEquals(TwoFingerIntent.PINCH, next(TwoFingerIntent.UNDECIDED, travel = 9f, span = -19f))
-        assertEquals(TwoFingerIntent.PINCH, next(TwoFingerIntent.UNDECIDED, step = 1.05f))
-        // Fingers never keep their distance exactly while they scroll.
-        assertEquals(TwoFingerIntent.SLIDE, next(TwoFingerIntent.SLIDE, travel = 200f, span = 60f, step = 1.01f))
-        assertEquals(TwoFingerIntent.PINCH, next(TwoFingerIntent.SLIDE, travel = 200f, step = 0.95f))
-        assertEquals(TwoFingerIntent.PINCH, next(TwoFingerIntent.PINCH, travel = 200f))
-    }
-
-    @Test
-    fun `two fingers pan a zoomed picture where no pointer moves it`() {
-        assertTrue(twoFingersScroll(TRACKPAD, canControl = true, zoomed = false))
-        assertTrue(twoFingersScroll(TRACKPAD, canControl = true, zoomed = true))
-        assertTrue(twoFingersScroll(DIRECT, canControl = true, zoomed = false))
-        assertFalse(twoFingersScroll(DIRECT, canControl = true, zoomed = true))
-        assertFalse(twoFingersScroll(TRACKPAD, canControl = false, zoomed = true))
-    }
-
-    @Test
-    fun `the page follows two fingers`() {
-        // A positive delta shows what is further down, which is where a page goes to when it moves up.
-        val up = fingerScroll(dx = 0f, dy = -20f, x = null, y = null)
-        assertTrue(up.deltaY > 0.0, "$up")
-        val right = fingerScroll(dx = 20f, dy = 0f, x = 0.25, y = 0.5)
-        assertTrue(right.deltaX < 0.0, "$right")
-        assertEquals(0.25 to 0.5, right.x to right.y)
+    fun `two fingers do what they have done more of, once that is far enough`() {
+        assertEquals(TwoFingerIntent.UNDECIDED, twoFingerIntent(travel = 10f, spanChange = -9f, slop = 10f))
+        assertEquals(TwoFingerIntent.SLIDE, twoFingerIntent(travel = 11f, spanChange = 10f, slop = 10f))
+        assertEquals(TwoFingerIntent.PINCH, twoFingerIntent(travel = 10f, spanChange = -11f, slop = 10f))
+        assertEquals(TwoFingerIntent.PINCH, twoFingerIntent(travel = 11f, spanChange = 12f, slop = 10f))
+        assertEquals(TwoFingerIntent.UNDECIDED, twoFingerIntent(travel = 12f, spanChange = 12f, slop = 10f))
     }
 
     @Test

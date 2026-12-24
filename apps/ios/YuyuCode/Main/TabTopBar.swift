@@ -176,7 +176,7 @@ struct OverviewButton: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    let badge = OverviewBadgeState.resolve(waitingCount: app.requests.items(in: app).count)
+    let badge = OverviewBadgeState.resolve(waitingCount: app.requests.items(in: app).count + app.teams.waiting.count)
     GlassButton(.overview, label: "Inbox") { app.open(.overview) }
       .overlay(alignment: .topTrailing) {
         if case .waiting(let count) = badge {
@@ -187,9 +187,9 @@ struct OverviewButton: View {
   }
 }
 
-/// The computer scope (`.scope`): a glass capsule that says All, the company server in use, or the
-/// chosen computer's mark, name and state. It filters every tab. A tap opens the sheet of
-/// computers; a long press opens the system menu, where a finger slides onto a computer.
+/// The computer scope (`.scope`): a glass capsule that says All, the company server in use, the
+/// chosen computer's mark, name and state, or the team that shows and its server. It filters every tab. A tap opens
+/// the sheet of computers and teams; a long press opens the system menu, where a finger slides onto one.
 struct ComputerScope: View {
   /// Compact sizing for narrow split sidebars (`304pt` / `280pt`) so a selected computer name
   /// stays generously readable and truncates cleanly instead of overflowing the top bar.
@@ -209,8 +209,9 @@ struct ComputerScope: View {
     .menuIndicator(.hidden)
     .buttonStyle(.plain)
     .tint(Palette.ink)
-    .accessibilityLabel(Text("Computers"))
-    .accessibilityValue((shown?.displayName ?? server).map { Text(verbatim: $0) } ?? Text("All computers"))
+    .accessibilityLabel(app.teamInstancesEnabled ? Text("Computers & teams", tableName: "Yuyu") : Text("Computers"))
+    .accessibilityValue(
+      (app.teams.shown?.title ?? shown?.displayName ?? server).map { Text(verbatim: $0) } ?? Text("All computers"))
   }
 
   /// The computer the capsule names: the chosen one, nil while All is.
@@ -221,10 +222,31 @@ struct ComputerScope: View {
 
   private var font: Font { Typography.scaled(compact ? 14 : 15, .medium, relativeTo: .subheadline) }
 
+  /// Not grown with the largest text sizes, where nothing but an ellipsis would be left of a name.
+  private var nameFont: Font {
+    textSize.isAccessibilitySize ? .system(size: compact ? 14 : 15, weight: .medium) : font
+  }
+
   private var label: some View {
     let host = shown
     return HStack(spacing: compact ? 5 : 7) {
-      if let host {
+      if let team = app.teams.shown {
+        Image(icon: .users)
+          .font(Typography.icon(compact ? 15 : 16.5))
+          .fixedSize()
+        Text(verbatim: team.title)
+          .font(nameFont)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .layoutPriority(-1)
+        // It gives way before the team's name does.
+        Text(verbatim: app.activeInstance.displayTitle)
+          .font(textSize.isAccessibilitySize ? .system(size: 12) : Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .layoutPriority(-2)
+      } else if let host {
         HostIcon(host.info, size: compact ? 13.5 : 15, relativeTo: .subheadline)
           .opacity(host.signal == .offline ? 0.45 : 1)
           .fixedSize()
@@ -239,9 +261,8 @@ struct ComputerScope: View {
         Image(icon: .serverStack)
           .font(Typography.icon(compact ? 15 : 16.5))
           .fixedSize()
-        // Not grown with the largest text sizes, where nothing but an ellipsis would be left of it.
         Text(verbatim: server)
-          .font(textSize.isAccessibilitySize ? .system(size: compact ? 14 : 15, weight: .medium) : font)
+          .font(nameFont)
           .lineLimit(1)
           .truncationMode(.tail)
           .layoutPriority(-1)

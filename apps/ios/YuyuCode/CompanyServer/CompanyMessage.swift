@@ -10,16 +10,20 @@ import os
 /// A wide button whose words wrap instead of being cut, as at the largest text sizes.
 struct WideButton: View {
   let title: String
+  var icon: ImageResource?
   var kind = YuyuButtonStyle.Kind.secondary
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
-      Text(verbatim: title)
-        .lineLimit(nil)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 8)
+      HStack(spacing: 6) {
+        if let icon { Image(icon: icon).accessibilityHidden(true) }
+        Text(verbatim: title)
+          .lineLimit(nil)
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.vertical, 8)
+      }
     }
     .buttonStyle(YuyuButtonStyle(kind: kind, size: .large, fill: true))
   }
@@ -219,7 +223,7 @@ private struct RemoveServerAlert: ViewModifier {
       }
     } message: { _ in
       Text(
-        "This device forgets its certificate and your sign-in there. Nothing on the server is deleted. To use it again, you’ll add, check and sign in again.",
+        "This phone forgets its certificate, your sign-in and its team keys. To use it again, you’ll add it, sign in and get approved again.",
         tableName: "Yuyu")
     }
   }
@@ -234,7 +238,7 @@ struct CompanyHome: View {
 
   var body: some View {
     let trouble = app.companyTrouble
-    let answered = app.companyWatch.answered
+    let answered = app.companyWatch.answered && app.teams.isSettled
     ZStack(alignment: .top) {
       if let trouble {
         // A new trouble takes the place of the last one, with no word of it left over.

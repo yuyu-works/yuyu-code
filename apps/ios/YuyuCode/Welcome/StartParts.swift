@@ -59,11 +59,12 @@ struct StartPage<Content: View, Actions: View>: View {
         .frame(maxWidth: 560)
         .frame(maxWidth: .infinity)
         .background {
+          // The fade ends above the buttons, or the text under them would show through.
           let ground = Palette.app
-          LinearGradient(
-            stops: [.init(color: ground.opacity(0), location: 0), .init(color: ground, location: 0.3)],
-            startPoint: .top, endPoint: .bottom
-          )
+          VStack(spacing: 0) {
+            LinearGradient(colors: [ground.opacity(0), ground], startPoint: .top, endPoint: .bottom).frame(height: 14)
+            ground
+          }
           .ignoresSafeArea()
         }
     }
