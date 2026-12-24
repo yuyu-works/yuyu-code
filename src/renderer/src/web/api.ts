@@ -37,7 +37,11 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
-import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
+import {
+  READS_REPLACES_FEATURE,
+  remoteDesktopClosedFor,
+  remoteDesktopRefused,
+} from '@shared/remote-desktop-comeback'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import { PortRequestError, type PortError } from '@shared/port-rpc'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
@@ -1736,6 +1740,10 @@ function openWebRemoteDesktopBinaryViewer(
       const state = link.state
       return state.kind === 'connected' && !state.welcome.features.includes(DATA_LANE_FEATURE)
     }
+    const readsReplaces = (): boolean => {
+      const state = link.state
+      return state.kind === 'connected' && state.welcome.features.includes(READS_REPLACES_FEATURE)
+    }
     const fallbackRoute = (): RemoteDesktopRouteKind =>
       dataLane.routeKind ?? dataLane.directRouteKind ?? 'direct'
 
@@ -1794,7 +1802,7 @@ function openWebRemoteDesktopBinaryViewer(
         cleanup()
         return
       }
-      emit({ type: 'error', error: webViewerErrorOf(error) })
+      emit(remoteDesktopRefused(webViewerErrorOf(error)))
       cleanup()
       return
     }
@@ -1817,9 +1825,15 @@ function openWebRemoteDesktopBinaryViewer(
         const msg = raw as RemoteDesktopHostToViewerControl
         if (msg.type === 'session.closed') receivedServerClose = true
         emit({ type: 'control', message: msg })
-        // The host has not noticed yet that this window's last viewer lost its line.
+        // The host has not noticed yet that this window's last viewer lost its line. A newer one
+        // hands the control over by itself, unless its owner only lets this window watch.
         const holder = msg.type === 'session.ready' && msg.mode === 'view' && msg.activeController
-        if (holder && controlMeta.mode === 'control' && holder.viewerId === params?.replaces) {
+        if (
+          holder &&
+          controlMeta.mode === 'control' &&
+          holder.viewerId === params?.replaces &&
+          !readsReplaces()
+        ) {
           writeControl({ type: 'session.takeOver' })
         }
       }
@@ -1856,7 +1870,7 @@ function openWebRemoteDesktopBinaryViewer(
       videoStream = openedVideo.stream
     } catch (error) {
       if (closed || aborting.signal.aborted) return
-      emit({ type: 'error', error: webViewerErrorOf(error) })
+      emit(remoteDesktopRefused(webViewerErrorOf(error)))
       cleanup()
       return
     }

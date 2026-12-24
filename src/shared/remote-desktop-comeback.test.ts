@@ -8,6 +8,7 @@ import {
 import {
   RemoteDesktopComeback,
   remoteDesktopClosedFor,
+  remoteDesktopRefused,
   remoteDesktopReturnsAfter,
 } from './remote-desktop-comeback'
 
@@ -92,6 +93,13 @@ describe('what does not come back by itself', () => {
     expect(REMOTE_DESKTOP_CLOSE_REASONS.filter(remoteDesktopReturnsAfter)).toEqual([
       'plugin_stopped',
     ])
+  })
+
+  it('is over like any other when a host turns it away because its owner ended it', () => {
+    const refused = { code: 'forbidden', message: '', reason: 'rd_owner_disconnected' }
+    expect(remoteDesktopRefused(refused)).toEqual({ type: 'closed', reason: 'host_disconnected' })
+    const other = { code: 'forbidden', message: '', reason: 'rd_bot_forbidden' }
+    expect(remoteDesktopRefused(other)).toEqual({ type: 'error', error: other })
   })
 
   it('is told by the words a host closes its streams with', () => {

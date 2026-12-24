@@ -1015,6 +1015,84 @@ describe('webApi avatars and resync recovery', () => {
     ])
   })
 
+  describe('a Remote Desktop that comes back', () => {
+    async function back(features: string[], openStream: () => Promise<unknown>) {
+      stubBrowserGlobals()
+      const { webApi } = await import('./api')
+      const { link, setState } = createFakeLink(async () => null)
+      setState({ kind: 'connected', welcome: { features } as unknown as Welcome })
+      const api = webApi(link, fakeSettings, {
+        id: 'host-1',
+        address: null,
+        known: { name: 'Mac', deviceName: 'Chrome' },
+        forget: async () => {},
+        storage: null,
+        dataLane: { routeKind: 'p2p', directRouteKind: 'direct', openStream } as never,
+      })
+      const heard: unknown[] = []
+      const viewer = api.remoteDesktop.openBinaryViewer!(null, {
+        mode: 'control',
+        replaces: 'rd_before',
+      })
+      viewer.onMessage((message) => heard.push(message))
+      return heard
+    }
+
+    it.each([
+      ['takes the control back from its last viewer', [], 1],
+      ['leaves that to a host that reads what it replaces', ['remote-desktop-replaces'], 0],
+    ])('%s', async (_, named, times) => {
+      const { encodeRemoteDesktopControlMessage } = await import('@shared/remote-desktop')
+      const write = vi.fn(async () => {})
+      const ready = encodeRemoteDesktopControlMessage({
+        type: 'session.ready',
+        viewerId: 'rd_now',
+        mode: 'view',
+        displays: [],
+        activeDisplayIndex: 0,
+        codec: 'h264',
+        hardware: true,
+        width: 64,
+        height: 48,
+        activeController: {
+          viewerId: 'rd_before',
+          deviceId: 'dev-1',
+          deviceName: 'Browser',
+          via: 'p2p',
+        },
+      })
+      const listeners: ((chunk: Uint8Array) => void)[] = []
+      const stream = {
+        onData: (listener: (chunk: Uint8Array) => void) => void listeners.push(listener),
+        onClose: () => {},
+        consume: () => {},
+        write,
+      }
+      const heard = await back([DATA_LANE_FEATURE, ...named], async () => ({
+        stream,
+        routeKind: 'p2p',
+      }))
+      await vi.waitFor(() => expect(heard.at(-1)).toMatchObject({ phase: 'live' }))
+      listeners[0]!(ready)
+      expect(heard.at(-1)).toMatchObject({ message: { type: 'session.ready', mode: 'view' } })
+      expect(write).toHaveBeenCalledTimes(times)
+    })
+
+    it('is over when somebody there disconnected it meanwhile', async () => {
+      const { PortRequestError } = await import('@shared/port-rpc')
+      const heard = await back([DATA_LANE_FEATURE], async () => {
+        throw new PortRequestError({
+          code: 'forbidden',
+          message: 'The owner of this computer disconnected this Remote Desktop session',
+          data: { reason: 'rd_owner_disconnected', errorReason: 'owner_disconnected' },
+        })
+      })
+      await vi.waitFor(() =>
+        expect(heard.at(-1)).toEqual({ type: 'closed', reason: 'host_disconnected' }),
+      )
+    })
+  })
+
   it('confirms host update restart timing ("now" and "whenIdle") over HostAdmin RPC (#7105)', async () => {
     stubBrowserGlobals()
     const { isUpdateRestartError } = await import('@shared/updates')

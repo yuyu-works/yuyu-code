@@ -9,7 +9,14 @@ import {
   type RemoteDesktopErrorReason,
   type RemoteDesktopRouteKind,
   type RemoteDesktopViewerError,
+  type RemoteDesktopViewerInbound,
 } from './remote-desktop'
+
+/**
+ * Named by a host that reads which viewer a returning one replaces, and then gives it what its
+ * owner allows. Asking for the control on top of that would undo their "Read-only".
+ */
+export const READS_REPLACES_FEATURE = 'remote-desktop-replaces'
 
 /** The wait before each try; the last one repeats. */
 const TRY_AFTER_MS = [0, 1_000, 2_000, 4_000, 8_000, 10_000]
@@ -50,6 +57,13 @@ export function remoteDesktopClosedFor(
 ): RemoteDesktopCloseReason | null {
   const word = /^Closed: (\w+)$/.exec(error?.message ?? '')?.[1]
   return REMOTE_DESKTOP_CLOSE_REASONS.find((reason) => reason === word) ?? null
+}
+
+/** What a window hears when a host turned it away: a picture that its owner ended is over. */
+export function remoteDesktopRefused(error: RemoteDesktopViewerError): RemoteDesktopViewerInbound {
+  return error.reason === 'rd_owner_disconnected'
+    ? { type: 'closed', reason: 'host_disconnected' }
+    : { type: 'error', error }
 }
 
 /** One window's memory of how its picture ran, from which it is opened again. */

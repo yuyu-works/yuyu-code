@@ -116,7 +116,7 @@ export function attachRemoteDesktopViewerPort(
     relayed: info.routeKind?.endsWith('-relay') === true,
     punchFailed: info.punchFailed === true,
     consent,
-    refusesEnded: () => client.hostRouteInfo(hostId).refusesEnded === true,
+    readsReplaces: () => client.hostRouteInfo(hostId).readsReplaces === true,
     connect: async (way, { fresh, ...options }) =>
       way === 'node'
         ? client.openRdRelay(hostId, { ...options, comesBack })
