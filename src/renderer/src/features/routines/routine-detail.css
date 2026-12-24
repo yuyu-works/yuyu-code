@@ -495,6 +495,10 @@ button.k-ro__run {
 .k-set__pop .k-next {
   background: none;
 }
+/* A name and a time keep to one line, and the note beside them wraps instead. */
+.k-set__pop :is(.ui-sg-label > b, .k-next__list) {
+  white-space: nowrap;
+}
 :is(.k-set__pop, .k-set__sheet)
   :is(.k-cron__parts, .k-cron__syntax, .k-prompt__foot, .k-prompt__meta) {
   color: var(--muted);
