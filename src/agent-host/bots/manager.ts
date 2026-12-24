@@ -2174,6 +2174,8 @@ export class BotManager {
   private finishedWorkTimer: ReturnType<typeof setTimeout> | null = null
   /** When ended work that could not be cleaned up or archived is tried again, by request ID. */
   private readonly leftWorkRetryAt = new Map<string, number>()
+  /** When delivered work was last looked at. */
+  private deliveriesSweptAt = 0
   /** Requests whose worktree is being removed. */
   private readonly deliveryCleaning = new Set<string>()
   /** Requests currently running `finishRequest`, preventing premature auto-archive before report scheduling. */
@@ -24137,6 +24139,29 @@ export class BotManager {
     return null
   }
 
+  /**
+   * Why the session of delivered work is left alone for now: it goes on, the user pinned it or took
+   * it back from the archive, or someone has it open. Of a session on another computer only what is
+   * known here counts, since that one looks as well before it cleans up.
+   */
+  private async deliveredWorkHold(request: BotRequest): Promise<string | null> {
+    const held = this.workSessionCleanupHold(request)
+    if (held !== null || !request.sessionId) return held
+    const { sessions } = this.deps
+    const here = request.targetHostId === null
+    const state = here ? sessions.workState?.(request.sessionId) : null
+    // Nobody has a session that was deleted.
+    if (here && !state) return null
+    if (state && isWorkStateInUse(state)) return 'in use'
+    if (state?.archivedAt == null) {
+      // The Tasks panel takes work back too, and clears it again, without its session.
+      const listedAt = request.archivedAt === null ? (request.restoredAt ?? 0) : 0
+      const restoredAt = Math.max(state?.restoredAt ?? 0, listedAt)
+      if (restoredAt > (state?.lastTurnEndedAt ?? request.endedAt ?? 0)) return 'taken back'
+    }
+    return here && (await sessions.workHeldOpen?.(request.sessionId)) ? 'open' : null
+  }
+
   private canAttemptDeliveryCleanup(requestId: string, now: number): boolean {
     const state = this.deliveryCleanupFailures.get(requestId)
     if (!state) return true
@@ -24200,10 +24225,14 @@ export class BotManager {
     if (!request.sessionId || !this.requestHasWorktree(request)) return
     if (!BOT_TERMINAL_STATUSES.has(request.status)) return
     if (this.deliveryCleaning.has(request.id)) return
-    const held = this.workSessionCleanupHold(request)
-    if (held !== null) {
-      this.deliveryCleaning.add(request.id)
-      try {
+    this.deliveryCleaning.add(request.id)
+    let shouldAutoArchive = false
+    try {
+      const held = await this.deliveredWorkHold(request)
+      // It may have gone on while that was asked.
+      if (!BOT_TERMINAL_STATUSES.has(request.status)) return
+      // With its worktree gone, only the card is left to do.
+      if (held !== null && !this.isWorktreeGone(request)) {
         if (!botDeliveryMerged(delivery) && (await this.inspectWorkWorktreeMerged(request))) {
           const changed = await this.convergeDeliveryMerged(request.id, 'merged_kept')
           if (changed && options?.recheckSiblings !== false && request.projectPath) {
@@ -24214,18 +24243,12 @@ export class BotManager {
             )
           }
         }
-      } finally {
-        this.deliveryCleaning.delete(request.id)
+        this.deps.log(
+          'info',
+          `Skipped delivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged): held (${held})`,
+        )
+        return
       }
-      this.deps.log(
-        'info',
-        `Skipped delivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged): held (${held})`,
-      )
-      return
-    }
-    this.deliveryCleaning.add(request.id)
-    let shouldAutoArchive = false
-    try {
       const result = await this.removeWorkWorktree(request, 'merged')
       this.deliveryCleanupFailures.delete(request.id)
       if (result === 'removed') {
@@ -24247,7 +24270,7 @@ export class BotManager {
     }
     if (shouldAutoArchive) {
       const latest = this.requests.get(request.id)
-      if (latest && this.canAutoArchiveFinishedWork(latest)) {
+      if (latest && (await this.deliveredWorkHold(latest)) === null) {
         await this.maybeAutoArchiveFinishedWork(latest)
       }
     }
@@ -24380,9 +24403,7 @@ export class BotManager {
     const worktreeCleaned =
       !hasWorktree ||
       this.cleanedUndeliveredWorktrees.has(request.id) ||
-      (request.targetHostId === null &&
-        request.sessionId !== null &&
-        this.deps.sessions.worktreeState?.(request.sessionId) === 'removed')
+      this.isWorktreeGone(request)
     const lifecycleBusy =
       this.finishingRequests.has(request.id) ||
       this.deliveryCleaning.has(request.id) ||
@@ -24490,9 +24511,15 @@ export class BotManager {
   }
 
   /** Whether delivered work here lost its worktree unseen, with nothing left to decide on it. */
-  private lostDeliveredWorktree({ delivery, sessionId, targetHostId }: BotRequest): boolean {
+  private lostDeliveredWorktree(request: BotRequest): boolean {
+    const { delivery } = request
     if (!delivery || delivery.cleanedAt !== undefined || delivery.choice === 'discard') return false
     if (botDeliveryWaits(delivery) || isBotDeliveryPendingDecision(delivery)) return false
+    return this.isWorktreeGone(request)
+  }
+
+  /** Whether work here is known to have its worktree no more. */
+  private isWorktreeGone({ sessionId, targetHostId }: BotRequest): boolean {
     if (targetHostId !== null || !sessionId) return false
     return this.deps.sessions.worktreeState?.(sessionId) === 'removed'
   }
@@ -24535,6 +24562,16 @@ export class BotManager {
     try {
       const now = this.now()
       const since = now - DELIVERY_WATCH_MS
+      const sweptAt = this.deliveriesSweptAt
+      this.deliveriesSweptAt = now
+      // Merged work may wait for whoever has its session, however long, and is asked for daily.
+      const isWatched = (request: BotRequest): boolean => {
+        const endedAt = request.endedAt ?? request.updatedAt
+        const days = (at: number): number => Math.floor((at - endedAt) / LEFT_WORK_RETRY_MS)
+        return (
+          endedAt >= since || (botDeliveryMerged(request.delivery) && days(now) > days(sweptAt))
+        )
+      }
       // Prune failure entries for requests that were removed, cleaned, or fell out of the watch window.
       for (const requestId of this.deliveryCleanupFailures.keys()) {
         const req = this.requests.get(requestId)
@@ -24558,7 +24595,7 @@ export class BotManager {
           request.delivery.choice !== 'discard' &&
           this.requestHasWorktree(request) &&
           BOT_TERMINAL_STATUSES.has(request.status) &&
-          (request.endedAt ?? request.updatedAt) >= since &&
+          isWatched(request) &&
           this.canAttemptDeliveryCleanup(request.id, now),
       )
       const fetched = new Set<string>()

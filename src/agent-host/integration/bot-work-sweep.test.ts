@@ -607,7 +607,7 @@ async function workSentHere(h: Host, project: Project) {
   return { work, clean, fetched }
 }
 
-type Hold = [string, (h: Host, work: Work, on: boolean) => void]
+type Hold = [string, (h: Host, work: Work, on: boolean) => void | Promise<void>]
 
 /** What shows that someone may still go on with a session, for as long as it lasts. */
 const HELD_OPEN: Hold[] = [
@@ -685,6 +685,80 @@ describe('work merged into another branch than the project sits on', () => {
     expect(h.left(work)).toEqual(GONE)
   })
 
+  it.each(IN_USE)('stays while its session %s, with its card merged', async (_name, use) => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const work = await deliveredWork(h, project, toMergeInto('dev'))
+    use(h, work, true)
+    project.mergeInto('dev', work.branch)
+    await h.round()
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(KEPT)
+    expect(botDeliveryMerged((await h.request(work)).delivery)).toBe(true)
+    use(h, work, false)
+    await h.round()
+    expect(h.left(work)).toEqual(GONE)
+  })
+
+  it('stays as long as the user has it pinned, and goes within a day of that', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const work = await deliveredWork(h, project, toMergeInto('main'))
+    h.sessions.pin(work.sessionId, true)
+    project.mergeInto('main', work.branch)
+    await h.round()
+    await h.round(30 * DAY)
+    expect(h.left(work)).toEqual(KEPT)
+    h.sessions.pin(work.sessionId, false)
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(GONE)
+  })
+
+  it.each<[string, (h: Host, work: Work, on: boolean) => Promise<unknown>, typeof GONE]>([
+    [
+      'took it back from the archive',
+      ({ sessions }, { sessionId }, on) =>
+        on ? sessions.unarchive(sessionId) : sessions.archive(sessionId),
+      GONE,
+    ],
+    [
+      'put it back in the Tasks panel',
+      ({ bots }, { id }, on) => (on ? bots.unarchiveRequests([id]) : bots.archiveRequests([id])),
+      CLEANED,
+    ],
+  ])('stays once the user %s, until they undo that', async (_name, takeBack, left) => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const work = await deliveredWork(h, project)
+    await takeBack(h, work, false)
+    h.pass(HOUR)
+    await takeBack(h, work, true)
+    project.mergeInto('dev', work.branch)
+    await h.round()
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(KEPT)
+    await takeBack(h, work, false)
+    await h.round()
+    expect(h.left(work)).toEqual(left)
+  })
+
+  it('goes when its session was deleted, which nobody can have open', async () => {
+    const project = await makeProject()
+    const before = await startHost(project)
+    const work = await deliveredWork(before, project, toMergeInto('dev'))
+    project.mergeInto('dev', work.branch)
+    const clock = await before.stop()
+    await changeSaved(project, 'sessions.json', ({ sessions }) => {
+      sessions.splice(
+        sessions.findIndex((item) => item.id === work.sessionId),
+        1,
+      )
+    })
+    const h = await startHost(project, { clock })
+    await h.round()
+    expect((await h.request(work)).delivery?.cleanedAt).toBe(h.now())
+  })
+
   it('goes when the computer that sent it here asks for that', async () => {
     const project = await makeProject()
     const h = await startHost(project)
@@ -695,6 +769,32 @@ describe('work merged into another branch than the project sits on', () => {
     project.mergeInto('dev', work.branch)
     expect(await clean()).toEqual({ result: 'removed' })
     expect(existsSync(work.folder)).toBe(false)
+  })
+
+  it.each<Hold>([
+    ['has it pinned', (h, work, on) => h.sessions.pin(work.sessionId, on)],
+    ...HELD_OPEN.slice(0, 1),
+    [
+      'took it back from the archive',
+      async ({ sessions, pass }, { sessionId }, on) => {
+        await sessions.archive(sessionId)
+        pass(HOUR)
+        if (on) await sessions.unarchive(sessionId)
+      },
+    ],
+  ])('stays there while someone %s, and says it is merged', async (_name, use) => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work)
+    await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(toMergeInto('dev')))
+    await use(h, work, true)
+    expect(await clean()).toEqual({ result: 'kept' })
+    project.mergeInto('dev', work.branch)
+    expect(await clean()).toEqual({ result: 'kept', merged: true })
+    expect(existsSync(work.folder)).toBe(true)
+    await use(h, work, false)
+    expect(await clean()).toEqual({ result: 'removed' })
   })
 
   it.each<[string, (work: Work) => Promise<void>]>([
@@ -1162,6 +1262,25 @@ describe('finished work whose worktree is gone', () => {
     await h.round()
     expect(h.left(work)).toEqual(GONE)
   })
+
+  it.each(IN_USE)(
+    'stays while its session %s, once its worktree was removed',
+    async (_name, use) => {
+      const project = await makeProject()
+      const h = await startHost(project)
+      const work = await deliveredWork(h, project)
+      const state = await h.sessions.inspectWorktree(work.sessionId)
+      await h.sessions.removeWorktree(work.sessionId, 'keep', state)
+      use(h, work, true)
+      await h.round()
+      await h.round(DAY)
+      expect(h.left(work)).toEqual(CLEANED)
+      expect((await h.request(work)).delivery?.cleanedAt).toBeDefined()
+      use(h, work, false)
+      await h.round()
+      expect(h.left(work)).toEqual(GONE)
+    },
+  )
 
   it('is archived although a window keeps it loaded, since the user looked at it', async () => {
     const project = await makeProject()
