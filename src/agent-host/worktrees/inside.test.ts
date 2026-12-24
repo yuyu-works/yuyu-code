@@ -467,6 +467,26 @@ describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_na
     expect(await isThere(work.record.path)).toBe(false)
   })
 
+  it('checks nested work independently of the parent worktree state', async () => {
+    const work = await makeWork(names)
+    const folder = clone(work, 'copy')
+    await writeFile(path.join(folder, 'new.txt'), 'only here\n')
+    if (!work.record.repositories) {
+      await writeFile(path.join(work.at, 'parent-dirty.txt'), 'also present\n')
+    }
+    const expected = await worktrees.inspect(work.project, work.record)
+
+    await expect(
+      worktrees.remove(work.project, work.record, {
+        branch: 'keep',
+        expected,
+        checkHiddenWork: true,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict', found: { path: folder, reason: 'uncommitted' } })
+    expect(await readFile(path.join(folder, 'new.txt'), 'utf8')).toBe('only here\n')
+    await expectWhole(work)
+  })
+
   it('goes when it is a sparse checkout', async () => {
     const work = await makeWork(names)
     git(work.at, 'sparse-checkout', 'set', '--no-cone', '/*', '!/docs/')

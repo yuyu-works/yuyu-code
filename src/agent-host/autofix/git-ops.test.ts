@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -635,6 +635,73 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       await rm(tmp, { recursive: true, force: true })
     }
   })
+
+  it('keeps nested unpushed work and its AutoFix branch without resetting it', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-nested-'))
+    try {
+      const repoDir = await initCommittedRepo(path.join(tmp, 'single'))
+      const { bareDir } = await setupBareOriginWithFeature(tmp, repoDir, 'feature')
+      const wtRoot = path.join(tmp, 'wt-root')
+      await mkdir(wtRoot, { recursive: true })
+      const exec = createExec(() => ({ ...process.env, ...GIT_ENV })).exec
+      const gitService = createWorktreeGit({ exec, platform: PLATFORM, homeDir: tmp })
+      const worktrees = new WorktreeManager({
+        git: gitService,
+        platform: PLATFORM,
+        root: () => wtRoot,
+        settings: () => ({
+          branchTemplate: 'kettu/{slug}',
+          copy: [],
+          setup: null,
+          waitForSetup: false,
+        }),
+        env: async () => ({ ...process.env, ...GIT_ENV }),
+        log: () => {},
+      })
+      const prepared = await prepareAutoFixWorkspace({
+        exec,
+        worktrees,
+        projectPath: repoDir,
+        prNumber: 5,
+        headBranch: 'feature',
+        baseBranch: 'main',
+        hasActiveSiblingWrites: false,
+        platform: PLATFORM,
+      })
+      const nested = path.join(prepared.workPath, '.worktrees', 'nested')
+      await mkdir(path.dirname(nested), { recursive: true })
+      const exclude = runGit(prepared.workPath, 'rev-parse', '--git-path', 'info/exclude')
+      await writeFile(path.resolve(prepared.workPath, exclude), '.worktrees/\n')
+      runGit(prepared.workPath, 'clone', '-q', bareDir, nested)
+      await writeFile(path.join(nested, 'only-here.txt'), 'preserve\n')
+      runGit(nested, 'add', 'only-here.txt')
+      runGit(nested, 'commit', '-q', '-m', 'nested work')
+      const nestedCommit = runGit(nested, 'rev-parse', 'HEAD')
+      const branch = prepared.worktreeRecord!.branch
+
+      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+
+      expect(await readFile(path.join(nested, 'only-here.txt'), 'utf8')).toBe('preserve\n')
+      expect(runGit(nested, 'rev-parse', 'HEAD')).toBe(nestedCommit)
+      expect(listLocalBranches(repoDir)).toContain(branch)
+      expect(await listWorktreePaths(repoDir)).toContain(prepared.workPath)
+
+      const retry = await prepareAutoFixWorkspace({
+        exec,
+        worktrees,
+        projectPath: repoDir,
+        prNumber: 5,
+        headBranch: 'feature',
+        baseBranch: 'main',
+        hasActiveSiblingWrites: false,
+        platform: PLATFORM,
+      })
+      expect(retry.workPath).not.toBe(prepared.workPath)
+      expect(await readFile(path.join(nested, 'only-here.txt'), 'utf8')).toBe('preserve\n')
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  }, 15_000)
 
   it('distinguishes genuine detached HEAD from non-git directories in git-ops diagnostics', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-7476-errors-'))

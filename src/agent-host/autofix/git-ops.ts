@@ -12,6 +12,7 @@ import {
 } from '../git/exec'
 import { canonicalizePath, isAbsolutePath, isInside, samePath } from '../paths'
 import type { WorktreeRecord } from '../storage'
+import { HiddenWorkError } from '../worktrees/api'
 import { resolveGitPath } from '../worktrees/git'
 
 export const PROTECTED_BRANCHES = new Set(['main', 'master'])
@@ -26,7 +27,11 @@ export interface AutoFixWorktrees {
   remove(
     projectPath: string,
     record: WorktreeRecord,
-    options: { branch: 'keep' | 'delete'; expected: WorktreeInspection },
+    options: {
+      branch: 'keep' | 'delete'
+      expected: WorktreeInspection
+      checkHiddenWork?: true
+    },
   ): Promise<{ branchDeleted?: boolean } | unknown>
 }
 
@@ -531,13 +536,15 @@ export async function cleanupAutoFixWorkspace(
     const removed = await worktrees.remove(workspace.projectPath, record, {
       branch: 'delete',
       expected,
+      checkHiddenWork: true,
     })
     if (removed && typeof removed === 'object' && 'branchDeleted' in removed) {
       branchDeleted = (removed as { branchDeleted?: unknown }).branchDeleted === true
     }
     keptDirs = keptWorktreeDirs(removed)
     needsRetry = keptDirs.length > 0
-  } catch {
+  } catch (error) {
+    if (error instanceof HiddenWorkError) return
     needsRetry = true
   }
 
@@ -559,11 +566,13 @@ export async function cleanupAutoFixWorkspace(
         const removed = await worktrees.remove(workspace.projectPath, record, {
           branch: 'delete',
           expected: refreshed,
+          checkHiddenWork: true,
         })
         if (removed && typeof removed === 'object' && 'branchDeleted' in removed) {
           branchDeleted = (removed as { branchDeleted?: unknown }).branchDeleted === true
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof HiddenWorkError) return
         // Cleanup stays best-effort so it never masks the AutoFix result.
       }
     }
