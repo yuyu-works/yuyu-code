@@ -1350,4 +1350,19 @@ extension RDRegionTests {
     try await waitFor { viewer.ending != nil && !bench.desktop.isWatched }
     await bench.control.stop()
   }
+
+  /// A redial may name the new account before the channel is told of the change.
+  @Test func endsAPicturePeerToPeerOnceARedialNamesAnotherAccount() async throws {
+    let bench = try await NodeBench(p2p: .open)
+    let viewer = try await bench.watched()
+    try await bench.loseSession()
+    #expect(viewer.ending == nil)
+    bench.phone.account.withLock { $0 = "account-2" }
+    // The first of these may have begun before the change.
+    let dials = bench.relays.opened.count
+    try await waitFor { bench.relays.opened.count >= dials + 2 }
+    await bench.control.accountChanged()
+    try await waitFor { viewer.ending != nil && !bench.desktop.isWatched }
+    await bench.control.stop()
+  }
 }
