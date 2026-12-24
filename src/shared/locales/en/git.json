@@ -359,7 +359,7 @@
     "network": "{{operation}} failed: the remote cannot be reached.",
     "remoteMissing": "{{operation}} failed: the remote repository was not found.",
     "nameTaken": "{{operation}} failed: a repository with this name already exists.",
-    "timeout": "{{operation}} stopped after no output for a while.",
+    "timeout": "{{operation}} made no progress for a while and was stopped.",
     "busy": "Another git operation is running in this repository.",
     "other": "{{operation}} failed: {{detail}}",
     "showLog": "Show log"

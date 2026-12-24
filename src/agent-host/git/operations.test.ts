@@ -63,6 +63,33 @@ describe('network sync progress timeouts', () => {
       }),
     ])
   })
+
+  it('removes progress rows from successful and failed sync output but keeps remote messages', async () => {
+    const stderr =
+      'Receiving objects: 100% (8/8), done.\r\nremote: Total 12 (delta 3), reused 4\nremote: rejected by policy\nremote: https://github.com/acme/repo/pull/42'
+    const successful: Exec = async () => ({
+      code: 0,
+      stdout: '',
+      stderr,
+      failure: null,
+      message: '',
+    })
+    const log = await pull(successful, '/repo')
+    expect(log).toContain('remote: rejected by policy')
+    expect(log).toContain('https://github.com/acme/repo/pull/42')
+    expect(log).not.toContain('Receiving objects')
+    expect(log).not.toContain('Total 12')
+
+    const rejected: Exec = async () => ({
+      code: 1,
+      stdout: '',
+      stderr,
+      failure: null,
+      message: 'rejected',
+    })
+    await expect(pull(rejected, '/repo')).rejects.toThrow(/remote: rejected by policy/)
+    await expect(pull(rejected, '/repo')).rejects.not.toThrow(/Receiving objects|Total 12/)
+  })
 })
 
 function gitSync(cwd: string, ...args: string[]): string {

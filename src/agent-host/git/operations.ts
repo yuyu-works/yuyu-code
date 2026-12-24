@@ -15,7 +15,7 @@ import {
 } from '@shared/git'
 import { t } from '../i18n'
 import { insideRoot } from './details'
-import { expectOk, failureText, type Exec, type ExecResult } from './exec'
+import { expectOk, failureText, stripGitProgress, type Exec, type ExecResult } from './exec'
 import { foldGitPath, parsePorcelainFiles } from './parse'
 
 export const SYNC_TIMEOUT_MS = 60_000
@@ -42,12 +42,14 @@ async function run(
   timeoutMs: number,
   idleTimeout = false,
 ): Promise<string> {
+  const networkSync = idleTimeout
   const result = await exec(file, args, {
     cwd,
     timeoutMs,
     ...(idleTimeout ? { idleTimeoutMs: timeoutMs, queueTimeoutMs: timeoutMs * 10 } : {}),
   })
-  const log = logOf(result)
+  const cleaned = networkSync ? { ...result, stderr: stripGitProgress(result.stderr) } : result
+  const log = logOf(cleaned)
   if (result.failure === 'timeout') {
     const command = args.find((arg) => !arg.startsWith('-'))
     const timing = idleTimeout

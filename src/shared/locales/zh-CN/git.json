@@ -350,7 +350,7 @@
     "network": "{{operation}}失败：无法连接远程仓库。",
     "remoteMissing": "{{operation}}失败：找不到远程仓库。",
     "nameTaken": "{{operation}}失败：已有同名仓库。",
-    "timeout": "{{operation}}长时间没有进展，已停止。",
+    "timeout": "{{operation}}耗时过长，已停止。",
     "busy": "此仓库正在执行另一个 git 操作。",
     "other": "{{operation}}失败：{{detail}}",
     "showLog": "查看日志"

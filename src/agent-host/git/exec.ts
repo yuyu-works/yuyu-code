@@ -1,14 +1,15 @@
 // Runs git and gh as child processes: never through a shell, always with a timeout.
 
-import { spawn, type ChildProcess, type ExecFileException } from 'node:child_process'
+import { execFile, type ChildProcess, type ExecFileException } from 'node:child_process'
 import { stat } from 'node:fs/promises'
-import { StringDecoder } from 'node:string_decoder'
 import type { Platform } from '@shared/platform'
 import { t, tEnglish } from '../i18n'
 import {
   descendantsOf,
   processControl,
+  stopTrees,
   type ProcessControl,
+  type TreeRoot,
   type ToolOptions,
 } from '../process-tree'
 import { findWindowsExecutable } from './executable'
@@ -73,6 +74,21 @@ export const CHILD_ENV: NodeJS.ProcessEnv = {
 }
 
 const DEFAULT_MAX_BUFFER = 32 * 1024 * 1024
+const GIT_PROGRESS_LINE =
+  /^(?:remote:\s*)?(?:Enumerating objects:|Counting objects:|Compressing objects:|Writing objects:|Receiving objects:|Resolving deltas:|Updating files:|Total\s+\d+\s+\(delta\s+\d+\)|Delta compression using up to \d+ threads)/i
+
+/** Removes Git progress redraws and rows while preserving other stderr, including remote errors. */
+export function stripGitProgress(output: string): string {
+  return output
+    .split('\n')
+    .map((rawLine) => {
+      const refreshed = rawLine.split('\r')
+      return refreshed.at(-1) === '' ? (refreshed.at(-2) ?? '') : (refreshed.at(-1) ?? '')
+    })
+    .filter((line) => !GIT_PROGRESS_LINE.test(line))
+    .join('\n')
+}
+
 /** Default concurrency fallback when a single shared pool is requested. */
 export const DEFAULT_EXEC_MAX_CONCURRENCY = 8
 export const LOCAL_GIT_POOL_LIMIT = 6
@@ -130,107 +146,11 @@ export type ExecFileFn = (
     cwd: string | undefined
     env: NodeJS.ProcessEnv
     maxBuffer: number
-    filterProgress: boolean
     windowsHide: boolean
     encoding: 'utf8'
   },
   callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
 ) => ChildProcess
-
-function runStreamingFile(
-  file: string,
-  args: readonly string[],
-  options: Parameters<ExecFileFn>[2],
-  callback: Parameters<ExecFileFn>[3],
-): ChildProcess {
-  const child = spawn(file, [...args], {
-    cwd: options.cwd,
-    env: options.env,
-    windowsHide: options.windowsHide,
-    stdio: 'pipe',
-  })
-  let stdout = ''
-  let stderr = ''
-  let stdoutPending = ''
-  let stderrPending = ''
-  const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') }
-  let bytes = 0
-  let overflow = false
-  let settled = false
-  const finish = (error: ExecFileException | null): void => {
-    if (settled) return
-    settled = true
-    callback(error, stdout, stderr)
-  }
-  const progressLine =
-    /^(?:Enumerating|Counting|Compressing|Writing|Receiving|Resolving|Updating|Total) objects:/i
-  const consume = (target: 'stdout' | 'stderr', chunk: Buffer): void => {
-    const pending = target === 'stdout' ? stdoutPending : stderrPending
-    const input = pending + decoders[target].write(chunk)
-    const lines = input.split(/[\r\n]/)
-    const tail = lines.pop() ?? ''
-    if (target === 'stdout') stdoutPending = tail
-    else stderrPending = tail
-    let kept = ''
-    for (const line of lines) {
-      if (
-        options.filterProgress &&
-        target === 'stderr' &&
-        !line.startsWith('remote:') &&
-        progressLine.test(line)
-      )
-        continue
-      kept += `${line}\n`
-    }
-    if (!kept) return
-    bytes += Buffer.byteLength(kept)
-    if (bytes > options.maxBuffer) {
-      overflow = true
-      child.kill()
-      return
-    }
-    if (target === 'stdout') stdout += kept
-    else stderr += kept
-  }
-  child.stdout?.on('data', (chunk: Buffer) => consume('stdout', chunk))
-  child.stderr?.on('data', (chunk: Buffer) => consume('stderr', chunk))
-  child.once('error', (error) => finish(error as ExecFileException))
-  child.once('close', (code, signal) => {
-    for (const target of ['stdout', 'stderr'] as const) {
-      const pending = target === 'stdout' ? stdoutPending : stderrPending
-      const tail = pending + decoders[target].end()
-      if (
-        tail &&
-        !(
-          options.filterProgress &&
-          target === 'stderr' &&
-          !tail.startsWith('remote:') &&
-          progressLine.test(tail)
-        )
-      ) {
-        bytes += Buffer.byteLength(tail)
-        if (bytes <= options.maxBuffer) {
-          if (target === 'stdout') stdout += tail
-          else stderr += tail
-        } else overflow = true
-      }
-    }
-    if (overflow) {
-      finish(
-        Object.assign(new Error('maxBuffer exceeded'), {
-          code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
-        }) as ExecFileException,
-      )
-    } else if (code === 0) finish(null)
-    else
-      finish(
-        Object.assign(new Error(`Command failed: ${file}`), {
-          code: code ?? signal,
-        }) as ExecFileException,
-      )
-  })
-  return child
-}
 
 export interface CreateExecOptions {
   platform?: NodeJS.Platform
@@ -292,7 +212,7 @@ export function createExec(
     platform = process.platform,
     find = findWindowsExecutable,
     control = processControl(platform as Platform),
-    runFile = runStreamingFile,
+    runFile = (command, args, opts, callback) => execFile(command, args, opts, callback),
     maxConcurrency,
   }: CreateExecOptions = {},
 ): ExecRunner {
@@ -506,7 +426,12 @@ export function createExec(
         const onAbort = (): void => {
           aborted = true
           if (child?.pid !== undefined) {
-            void stopTree(control, child.pid)
+            if (control.platform === 'win32') {
+              void stopTree(control, child.pid)
+            } else {
+              const root: TreeRoot = { pid: child.pid, startedAt: Date.now() }
+              void stopTrees(control, [root], 2_000).catch(() => child?.kill())
+            }
           } else {
             child?.kill()
           }
@@ -519,7 +444,6 @@ export function createExec(
               cwd: options.cwd,
               env,
               maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
-              filterProgress: options.idleTimeoutMs !== undefined,
               windowsHide: true,
               encoding: 'utf8',
             },

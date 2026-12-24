@@ -7,6 +7,7 @@ import {
   commandFailureText,
   failureText,
   GIT_TIMEOUT_MS,
+  stripGitProgress,
   type Exec,
   type ExecResult,
 } from '../git/exec'
@@ -15,6 +16,7 @@ import type { WorktreeRecord } from '../storage'
 import { resolveGitPath } from '../worktrees/git'
 
 export const PROTECTED_BRANCHES = new Set(['main', 'master'])
+const NETWORK_IDLE_TIMEOUT_MS = 60_000
 const NOT_A_GIT_REPO_RE = /\bnot a git repository\b/i
 
 export interface AutoFixWorktrees {
@@ -76,7 +78,7 @@ export function assertSafePushTarget(headBranch: string, baseBranch: string): vo
 /** Builds strictly non-force push arguments targeting the PR head branch only. */
 export function buildNonForcePushArgs(headBranch: string, baseBranch: string): string[] {
   const { head } = normalizePushTarget(headBranch, baseBranch)
-  return ['push', 'origin', '--', `HEAD:refs/heads/${head}`]
+  return ['push', '--progress', 'origin', '--', `HEAD:refs/heads/${head}`]
 }
 
 /** Identifies permanent permission, auth, conflict, or non-fast-forward errors that must halt AutoFix. */
@@ -113,7 +115,18 @@ async function git(
   args: string[],
   timeoutMs = GIT_TIMEOUT_MS,
 ): Promise<ExecResult> {
-  return exec('git', args, { cwd, timeoutMs })
+  const networkSync = args[0] === 'fetch' || args[0] === 'push'
+  const result = await exec('git', args, {
+    cwd,
+    timeoutMs: networkSync ? NETWORK_IDLE_TIMEOUT_MS : timeoutMs,
+    ...(networkSync
+      ? {
+          idleTimeoutMs: NETWORK_IDLE_TIMEOUT_MS,
+          queueTimeoutMs: NETWORK_IDLE_TIMEOUT_MS * 10,
+        }
+      : {}),
+  })
+  return networkSync ? { ...result, stderr: stripGitProgress(result.stderr) } : result
 }
 
 async function revParse(exec: Exec, cwd: string, ref: string): Promise<string | null> {
@@ -335,6 +348,7 @@ export async function prepareAutoFixWorkspace(params: {
 
   const fetchRes = await git(exec, projectPath, [
     'fetch',
+    '--progress',
     'origin',
     '--',
     `+refs/heads/${head}:refs/remotes/origin/${head}`,

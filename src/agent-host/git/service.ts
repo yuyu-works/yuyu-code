@@ -67,6 +67,7 @@ import {
   createExec,
   failureText,
   FETCH_TIMEOUT_MS,
+  stripGitProgress,
   GIT_TIMEOUT_MS,
   type Exec,
 } from './exec'
@@ -2014,14 +2015,18 @@ export function createGitService(
       ...(options.priority ? { priority: options.priority } : {}),
     })
     bumpRefsEpoch(active)
+    const stderr = stripGitProgress(result.stderr)
     if (result.failure !== null || result.code !== 0) {
       throw new Error(
         result.failure === 'timeout'
           ? `git fetch no output for ${FETCH_TIMEOUT_MS / 1000} s`
-          : result.stderr.trim() || failureText(result),
+          : stderr.trim() || failureText({ ...result, stderr }),
       )
     }
-    return { status: (await invalidateRefresh(active)).status, log: logOf(result) }
+    return {
+      status: (await invalidateRefresh(active)).status,
+      log: logOf({ ...result, stderr }),
+    }
   }
 
   // Writes
@@ -2197,7 +2202,9 @@ export function createGitService(
           await state.fetching
           logChange(state, 'fetch', 'info', null)
         } catch (error) {
-          logChange(state, 'fetch', 'info', `Background fetch failed: ${messageOf(error)}`)
+          if (!(error instanceof Error && error.message === 'The command was aborted')) {
+            logChange(state, 'fetch', 'info', `Background fetch failed: ${messageOf(error)}`)
+          }
         }
       }
     } finally {

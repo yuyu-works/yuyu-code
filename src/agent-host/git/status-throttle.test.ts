@@ -8,6 +8,7 @@ import {
   classifyExecPool,
   createExec,
   GIT_TIMEOUT_MS,
+  stripGitProgress,
   STATUS_GIT_POOL_LIMIT,
   type Exec,
   type ExecFileFn,
@@ -299,6 +300,31 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
     await runner.killAll()
   })
 
+  it('keeps network queue wait outside the idle timeout budget', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const harness = createFakeProcessHarness((_file, args) => (args[1] === 'queued' ? 50 : 100))
+    const runner = createExec(() => ({}), {
+      platform: 'darwin',
+      control: harness.control,
+      runFile: harness.runFile,
+    })
+    const active = [1, 2].map((id) =>
+      runner.exec('git', ['fetch', `active-${id}`], { timeoutMs: 1_000 }),
+    )
+    const queued = runner.exec('git', ['fetch', 'queued'], {
+      timeoutMs: 50,
+      idleTimeoutMs: 50,
+      queueTimeoutMs: 1_000,
+    })
+
+    await vi.advanceTimersByTimeAsync(200)
+    const results = await Promise.all([...active, queued])
+    expect(results.every((result) => result.failure === null && result.code === 0)).toBe(true)
+    expect(harness.events.map((event) => event.args[1])).toEqual(['active-1', 'active-2', 'queued'])
+    await runner.killAll()
+  })
+
   it('resets an idle timeout on output from either stream and kills a silent child', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(0)
@@ -352,20 +378,93 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
     stderr.destroy()
   })
 
-  it('drops git progress before buffering while preserving porcelain and remote messages', async () => {
+  it('sends SIGTERM first for an aborted child tree', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    const pid = 60_002
+    let finish: ((error: ExecFileException | null, stdout: string, stderr: string) => void) | null =
+      null
+    let alive = true
+    const signals: Array<NodeJS.Signals | 0> = []
+    const control: ProcessControl = {
+      platform: 'darwin',
+      async list() {
+        return [{ pid, ppid: process.pid, pgid: process.pid, startedAt: 10_000 }]
+      },
+      kill(target, signal) {
+        if (target !== pid) return
+        if (signal === 0) {
+          if (!alive) throw new Error('gone')
+          return
+        }
+        signals.push(signal)
+        if (signal === 'SIGTERM') {
+          alive = false
+          finish?.(
+            Object.assign(new Error('terminated'), { killed: true }) as ExecFileException,
+            '',
+            '',
+          )
+        }
+      },
+      async taskkill() {},
+      async delay(ms) {
+        await new Promise<void>((resolve) => setTimeout(resolve, ms))
+      },
+    }
+    const runner = createExec(() => ({}), {
+      platform: 'darwin',
+      control,
+      runFile: (_file, _args, _options, callback) => {
+        finish = callback
+        return { pid, stdin: null, kill: () => true } as unknown as ChildProcess
+      },
+    })
+    const controller = new AbortController()
+    const running = runner.exec('git', ['fetch'], { timeoutMs: 10_000, signal: controller.signal })
+    await Promise.resolve()
+    await Promise.resolve()
+    controller.abort()
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    expect((await running).failure).toBe('killed')
+    expect(signals).toEqual(['SIGTERM'])
+    await runner.killAll()
+  })
+
+  it('keeps a stream with no newlines within maxBuffer', async () => {
     const runner = createExec(() => ({}), { platform: 'darwin' })
     const result = await runner.exec(
       process.execPath,
-      [
-        '-e',
-        "process.stdout.write('porcelain\\n'); process.stderr.write('Receiving objects: 100% (100/100), done.\\r'); process.stderr.write('remote: rejected by policy\\n')",
-      ],
-      { timeoutMs: 3_000, idleTimeoutMs: 3_000, maxBuffer: 64 },
+      ['-e', "process.stdout.write('x'.repeat(1024 * 1024))"],
+      { timeoutMs: 3_000, idleTimeoutMs: 3_000, maxBuffer: 1 },
     )
-    expect(result.failure).toBeNull()
-    expect(result.stdout).toContain('porcelain')
-    expect(result.stderr).toContain('remote: rejected by policy')
-    expect(result.stderr).not.toContain('Receiving objects')
+    expect(result.failure).toBe('max-buffer')
+    await runner.killAll()
+  })
+
+  it('returns execFile output verbatim and filters Git and remote progress rows', async () => {
+    const rawStdout = '-a\r\n+b\r\npath\rwith-cr\0'
+    const runner = createExec(() => ({}), { platform: 'darwin' })
+    const result = await runner.exec(
+      process.execPath,
+      ['-e', `process.stdout.write(${JSON.stringify(rawStdout)})`],
+      { timeoutMs: 1_000 },
+    )
+    expect(result.stdout).toBe(rawStdout)
+    expect(
+      stripGitProgress(
+        [
+          'Receiving objects: 12% (1/8)\rReceiving objects: 100% (8/8), done.',
+          'remote: Resolving deltas: 50% (1/2)\rremote: Resolving deltas: 100% (2/2), done.',
+          'remote: Updating files: 100% (2/2), done.',
+          'remote: Total 12 (delta 3), reused 4 (delta 1)',
+          'remote: Delta compression using up to 12 threads',
+          'remote: rejected by server policy',
+          'remote: https://github.com/acme/repo/pull/42',
+        ].join('\n'),
+      ),
+    ).toBe('remote: rejected by server policy\nremote: https://github.com/acme/repo/pull/42')
     await runner.killAll()
   })
 
@@ -922,6 +1021,144 @@ describe('watch.ts shouldIgnore', () => {
 describe('GitService adaptive freshness, summary deduplication, and slow-repo cooldowns', () => {
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('runs fetch with progress output and an idle timeout', async () => {
+    const repo = '/fetch/progress'
+    const gitDir = '/fetch/progress/.git'
+    const fetchCalls: Array<{ args: readonly string[]; options: ExecOptions }> = []
+    const exec: Exec = async (_file, args, options) => {
+      if (args[0] === 'rev-parse') return ok(`${repo}\n${gitDir}\n${gitDir}\n`, 1)
+      if (args[0] === 'fetch') {
+        fetchCalls.push({ args: [...args], options })
+        return ok('', 1)
+      }
+      if (args[0] === 'status') return ok(porcelainOutput(), 1)
+      if (args[0] === 'config') {
+        return ok('remote.origin.url\ngit@github.com:KettuAI/Kettu.git\0', 1)
+      }
+      if (args[0] === 'for-each-ref') return ok('', 1)
+      if (args[0] === 'log') return ok(`${OID_1}\x00init\x001700000000\n`, 1)
+      return ok('', 1)
+    }
+    const service = createGitService({ env: {}, log: () => {} }, { exec })
+
+    await service.fetch(repo)
+
+    expect(fetchCalls[0]?.args).toEqual(['fetch', '--prune', '--progress'])
+    expect(fetchCalls[0]?.options).toMatchObject({
+      timeoutMs: 60_000,
+      idleTimeoutMs: 60_000,
+      queueTimeoutMs: 600_000,
+    })
+    await service.dispose()
+  })
+
+  it('cancels a background fetch before a user pull instead of returning busy', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const repo = '/fetch/background'
+    const gitDir = '/fetch/background/.git'
+    let fetchCount = 0
+    let pullCount = 0
+    const exec: Exec = async (_file, args, options) => {
+      if (args[0] === 'rev-parse') return ok(`${repo}\n${gitDir}\n${gitDir}\n`, 1)
+      if (args[0] === 'status') return ok(porcelainOutput({ behind: 1 }), 1)
+      if (args[0] === 'config') {
+        return ok('remote.origin.url\ngit@github.com:KettuAI/Kettu.git\0', 1)
+      }
+      if (args[0] === 'fetch') {
+        fetchCount += 1
+        return new Promise((resolve) => {
+          options.signal?.addEventListener(
+            'abort',
+            () =>
+              resolve({
+                code: null,
+                stdout: '',
+                stderr: '',
+                failure: 'killed',
+                message: 'aborted',
+              }),
+            { once: true },
+          )
+        })
+      }
+      if (args[0] === 'pull') {
+        pullCount += 1
+        return ok('', 1)
+      }
+      return ok('', 1)
+    }
+    const service = createGitService({ env: {}, log: () => {} }, { exec })
+    service.retain(repo, 'test-window')
+    await service.status(repo)
+    service.setBackgroundFetch(true)
+    await vi.advanceTimersByTimeAsync(300_000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(fetchCount).toBe(1)
+
+    await expect(service.pull(repo)).resolves.toMatchObject({ log: '' })
+    expect(fetchCount).toBe(1)
+    expect(pullCount).toBe(1)
+    service.setBackgroundFetch(false)
+    await service.dispose()
+  })
+
+  it('shares a background fetch with the user and keeps a user fetch exclusive', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const repo = '/fetch/shared'
+    const gitDir = '/fetch/shared/.git'
+    let fetchCount = 0
+    let aborted = false
+    const releases: Array<() => void> = []
+    const exec: Exec = async (_file, args, options) => {
+      if (args[0] === 'rev-parse') return ok(`${repo}\n${gitDir}\n${gitDir}\n`, 1)
+      if (args[0] === 'status') return ok(porcelainOutput({ behind: 1 }), 1)
+      if (args[0] === 'config') {
+        return ok('remote.origin.url\ngit@github.com:KettuAI/Kettu.git\0', 1)
+      }
+      if (args[0] === 'fetch') {
+        fetchCount += 1
+        return new Promise((resolve) => {
+          releases.push(() => resolve(ok('', 1)))
+          options.signal?.addEventListener(
+            'abort',
+            () => {
+              aborted = true
+              resolve({ code: null, stdout: '', stderr: '', failure: 'killed', message: 'aborted' })
+            },
+            { once: true },
+          )
+        })
+      }
+      return ok('', 1)
+    }
+    const service = createGitService({ env: {}, log: () => {} }, { exec })
+    service.retain(repo, 'test-window')
+    await service.status(repo)
+    service.setBackgroundFetch(true)
+    await vi.advanceTimersByTimeAsync(300_000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(fetchCount).toBe(1)
+
+    const joined = service.fetch(repo)
+    expect(fetchCount).toBe(1)
+    expect(aborted).toBe(false)
+    releases[0]!()
+    await joined
+    expect(aborted).toBe(false)
+
+    const foreground = service.fetch(repo)
+    expect(fetchCount).toBe(2)
+    await expect(service.pull(repo)).rejects.toThrow()
+    releases[1]!()
+    await foreground
+    service.setBackgroundFetch(false)
+    await service.dispose()
   })
 
   it('exposes adaptive freshness, edit debounce, and watcher cooldown tiers', () => {
