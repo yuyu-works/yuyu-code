@@ -866,6 +866,8 @@ it('asks after a crash about what a turn from outside goes on to send out', asyn
   const again = { ...h, home, window: home.connect() }
   const { resumed } = await again.window.request('sessions.resumeInterrupted', { sessionId: chat })
   expect(resumed).toBe(true)
+  // The tools take no call for a session before its agent is there again.
+  await vi.waitFor(() => callTool(home, chat, 'list_sessions', {}), PATIENT)
   expect(await askedFor(again, await startWork(again, chat, 'after'))).toEqual(BOTH)
 })
 
