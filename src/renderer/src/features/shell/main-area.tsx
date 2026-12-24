@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, type ReactNode } from 'react'
-import { TEAM_TASKS } from '@shared/yuyu/features'
+import { ROUTINE_ROWS, TEAM_TASKS } from '@shared/yuyu/features'
 import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -43,6 +43,7 @@ import { useSessionFolder } from '@renderer/lib/session-folder'
 const OverviewPage = lazy(() => import('@renderer/features/overview/overview-page'))
 const UsagePage = lazy(() => import('@renderer/features/usage/usage-page'))
 const RoutinesPage = lazy(() => import('@renderer/features/routines/routines-page'))
+const RoutineRowsPage = lazy(() => import('@renderer/features/routines/rows-page'))
 const RoutinePage = lazy(() => import('@renderer/features/routines/routine-page'))
 const BotWorkbench = lazy(() => import('@renderer/features/bots/bot-workbench'))
 const NewBotPage = lazy(() => import('@renderer/features/bots/new-bot-page'))
@@ -311,9 +312,7 @@ function MainAreaContent() {
   if (main.kind === 'routines') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>
-          <RoutinesPage />
-        </Suspense>
+        <Suspense fallback={null}>{ROUTINE_ROWS ? <RoutineRowsPage /> : <RoutinesPage />}</Suspense>
       </PageSheet>
     )
   }

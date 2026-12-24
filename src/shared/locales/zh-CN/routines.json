@@ -502,5 +502,154 @@
     "runNow": "现在就跑",
     "runAnyway": "仍然现在跑",
     "offHint": "打开开关后按计划运行。"
+  },
+  "plain": {
+    "list": "{{a}}、{{b}}",
+    "once": "只跑一次",
+    "onceAt": "{{date}} {{time}}，只跑一次",
+    "everyMinutes": "每 {{count}} 分钟",
+    "everyHour": "每小时",
+    "everyHours": "每 {{count}} 小时",
+    "hourly": "每小时 {{minutes}} 分",
+    "minute": "{{minute}}",
+    "daily": "每天",
+    "weekdays": "工作日",
+    "weeklyOn": "每周{{day}}",
+    "weekly": "每周{{days}}",
+    "custom": "自定义计划",
+    "at": "{{schedule}} {{time}}",
+    "from": "{{schedule}}，从 {{time}} 起算",
+    "cron": "{{schedule}}（Cron {{expression}}）"
+  },
+  "rows": {
+    "comma": "{{a}}，{{b}}",
+    "stop": "{{text}}。",
+    "next": "{{a}}{{b}}",
+    "when": {
+      "tomorrow": "明天 {{time}}",
+      "yesterday": "昨天 {{time}}",
+      "tomorrowInText": "明天 {{time}}",
+      "yesterdayInText": "昨天 {{time}}",
+      "day": "{{day}} {{time}}"
+    },
+    "left": {
+      "minutes": "还有 {{count}} 分钟",
+      "hours": "还有 {{hours}} 小时",
+      "hoursMinutes": "还有 {{hours}} 小时 {{minutes}} 分钟",
+      "days_other": "还有 {{count}} 天"
+    },
+    "filter": {
+      "all": "全部",
+      "bot": "Bot 的",
+      "standalone": "单独的",
+      "noBot": "还没有 Bot 的任务。去 Bot 的「设置 › 谁能叫它 › 定时任务」里建一个。",
+      "noStandalone": "还没有单独的任务。点「新建定时任务」就能建一个。"
+    },
+    "title": {
+      "fine": "一切正常",
+      "need_other": "{{count}} 个任务要你处理",
+      "failed_other": "{{count}} 个任务上次没跑成",
+      "off": "都关着"
+    },
+    "sum": {
+      "thisMac": "这台 Mac 上",
+      "thisComputer": "这台电脑上",
+      "host": "{{host}} 上",
+      "allHosts": "所有电脑上",
+      "onlineHosts": "在线的电脑上",
+      "on_other": "{{count}} 个任务开着",
+      "others_other": "其余 {{count}} 个照常",
+      "running": "{{count}} 个正在跑",
+      "held": "{{count}} 个等额度恢复",
+      "away": "{{count}} 个在离线的电脑上",
+      "next": "下一次 {{when}}",
+      "off_other": "{{count}} 个任务关着",
+      "fresh_other": "{{count}} 条新结果没看，<read>全部标为已读</read>"
+    },
+    "group": {
+      "need": "要你处理",
+      "usual": "照常跑的",
+      "on": "开着",
+      "off": "关着",
+      "offDone": "关着的和跑完的"
+    },
+    "chip": {
+      "ask": "等你批准",
+      "failed": "没跑成",
+      "failedTimes_other": "连着 {{count}} 次没跑成",
+      "running": "正在跑",
+      "starting": "启动中",
+      "queued": "排队中",
+      "held": "先停着",
+      "offline": "离线",
+      "timedOut": "超时",
+      "cancelled": "已取消",
+      "interrupted": "已中断"
+    },
+    "fresh": "{{count}} 条新",
+    "freshFailed": "{{count}} 次没跑成",
+    "said": "{{word}}：{{line}}",
+    "noAnswer": "跑完了，没有回答",
+    "never": "还没跑过，第一次跑完，结果写在这里。",
+    "syncedOff": "从 {{host}} 同步来的，这台没有打开",
+    "syncedOffOther": "从别的电脑同步来的，这台没有打开",
+    "waited": "等了 {{duration}}",
+    "again": "{{when}} 会再跑",
+    "againAfter": "额度 {{when}} 恢复后再跑",
+    "backOnline": "连上后接着跑",
+    "resets": "额度 {{when}} 恢复",
+    "limitNear": "额度快用完了",
+    "limitReached": "额度用完了",
+    "done": "跑完了",
+    "act": {
+      "runNow": "现在跑",
+      "runAgain": "再跑一次",
+      "approve": "去批准",
+      "look": "看看",
+      "use": "用这个"
+    },
+    "ask": {
+      "run": "想运行 {{command}}",
+      "edit": "想改 {{path}}",
+      "remove": "想删 {{path}}",
+      "read": "想读 {{path}}",
+      "plan": "计划写好了，等你看"
+    },
+    "say": {
+      "next": "下一次 {{when}}（{{left}}）",
+      "then": "下一次 {{when}}",
+      "running": "正在跑，已经 {{duration}}",
+      "byHand": "你点的",
+      "bySchedule": "按计划开始的",
+      "byCatchUp": "补跑的",
+      "starting": "启动中",
+      "queued": "排队中，前面的跑完就开始",
+      "waiting": "等你批准，已经等了 {{duration}}",
+      "waitingNow": "等你批准",
+      "held": "先停着",
+      "limitUsed": "{{limit}}额度用了 {{percent}}%，到 {{at}}% 就先停",
+      "limitReached": "{{limit}}额度用完了",
+      "resumes": "{{when}} 恢复",
+      "done": "跑完了，{{when}} 跑的，不会再跑",
+      "doneNow": "跑完了，不会再跑",
+      "off": "关着",
+      "offAt": "打开以后{{schedule}} 跑",
+      "offEvery": "打开以后{{schedule}}跑一次",
+      "offThen": "打开以后按计划跑：{{schedule}}",
+      "idle": "开着，没有下一次",
+      "away": "{{host}} 离线，连上后接着跑"
+    },
+    "foot": "Kettu 开着时才会跑。套餐额度用到 {{percent}} 会先停着，恢复后接着跑。",
+    "empty": {
+      "title": "还没有定时任务",
+      "about": "到点就让智能体去做一件事，每次都是一段单独的会话。可以从下面挑一个改改，保存之前什么都不会跑。",
+      "start": "从这些开始"
+    },
+    "error": {
+      "title": "没读到定时任务",
+      "about": "任务都还在，只是这一页没读出来。",
+      "advice": "一般再试一次就好，还不行就重开 Kettu。",
+      "stale": "下面是上次读到的。"
+    }
   }
 }

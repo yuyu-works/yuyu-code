@@ -97,7 +97,7 @@ export function clockTime(at: number): string {
 }
 
 /** Days from `now`'s day to `at`'s, in local time: 0 today, 1 tomorrow, -1 yesterday. */
-function dayDelta(at: number, now: number): number {
+export function dayDelta(at: number, now: number): number {
   const day = (t: number): number => new Date(t).setHours(0, 0, 0, 0)
   // Rounded, since a day across a clock change is not 24 hours.
   return Math.round((day(at) - day(now)) / DAY)
@@ -549,7 +549,7 @@ export function pauseNotice(
 }
 
 /** The window a pause names, by the label the agent's limits give it. */
-function pauseWindow(pause: RoutinePause, hostId: string | null): string {
+export function pauseWindow(pause: RoutinePause, hostId: string | null): string {
   const limit = agentsOn(useAgentsStore.getState(), hostId).byId[pause.agentId]?.limits.find(
     (known) => known.window === pause.window,
   )

@@ -17,9 +17,13 @@ import { DropdownMenuItem, DropdownMenuSeparator } from '@renderer/components/ui
 import type { MenuActions } from './menu-items'
 import { routineUnseenKind } from './signal'
 
-/** The same actions as a context menu's items. */
+/**
+ * The same actions as a context menu's items. The page of rows calls Run now by a name of its own,
+ * `runNowLabel`.
+ */
 export function RoutineMenuItems({
   routine,
+  runNowLabel,
   onOpen,
   onViewRun,
   onViewLastRun,
@@ -29,7 +33,10 @@ export function RoutineMenuItems({
   onDuplicate,
   onToggle,
   onDelete,
-}: { routine: RoutineView } & MenuActions) {
+}: {
+  routine: RoutineView
+  runNowLabel?: string
+} & MenuActions) {
   const { t } = useTranslation('routines')
   const hasMarkRead = !!(onMarkRead && routineUnseenKind(routine) !== null)
   const hasRunningView = !!(routine.activeRun?.sessionId && onViewRun)
@@ -81,7 +88,7 @@ export function RoutineMenuItems({
       {hasRunNow && (
         <DropdownMenuItem onClick={onRunNow}>
           <Icon icon={PlayIcon} size={15} />
-          {t('routine.runNow')}
+          {runNowLabel ?? t('routine.runNow')}
         </DropdownMenuItem>
       )}
       {onDuplicate && (
