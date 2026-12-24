@@ -60,12 +60,15 @@ export function Row({
 export function Toggle({
   on,
   label,
+  describedBy,
   disabled,
   tabIndex,
   onChange,
 }: {
   on: boolean
   label: string
+  /** The id of what says what it is for. */
+  describedBy?: string
   disabled?: boolean
   tabIndex?: number
   onChange: (on: boolean) => void
@@ -77,6 +80,7 @@ export function Toggle({
       data-kettu-slot="switch"
       aria-checked={on}
       aria-label={label}
+      aria-describedby={describedBy}
       disabled={disabled}
       tabIndex={tabIndex}
       className="ui-ss-switch"

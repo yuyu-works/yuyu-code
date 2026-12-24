@@ -524,5 +524,207 @@
     "runNow": "Run now",
     "runAnyway": "Run now anyway",
     "offHint": "Runs on its schedule once turned on."
+  },
+  "plain": {
+    "list": "{{a}}, {{b}}",
+    "once": "Once",
+    "onceAt": "{{date}} at {{time}}, once",
+    "everyMinutes": "Every {{count}} minutes",
+    "everyHour": "Every hour",
+    "everyHours": "Every {{count}} hours",
+    "hourly": "Hourly at {{minutes}}",
+    "minute": ":{{minute, number(minimumIntegerDigits: 2)}}",
+    "daily": "Every day",
+    "weekdays": "Weekdays",
+    "weeklyOn": "Every {{day}}",
+    "weekly": "{{days}}",
+    "custom": "Custom schedule",
+    "at": "{{schedule}} at {{time}}",
+    "from": "{{schedule}} from {{time}}",
+    "cron": "{{schedule}} (Cron {{expression}})"
+  },
+  "rows": {
+    "comma": "{{a}}, {{b}}",
+    "stop": "{{text}}.",
+    "next": "{{a}} {{b}}",
+    "when": {
+      "tomorrow": "Tomorrow {{time}}",
+      "yesterday": "Yesterday {{time}}",
+      "tomorrowInText": "tomorrow {{time}}",
+      "yesterdayInText": "yesterday {{time}}",
+      "day": "{{day}} {{time}}"
+    },
+    "left": {
+      "minutes": "in {{count}} min",
+      "hours": "in {{hours}} h",
+      "hoursMinutes": "in {{hours}} h {{minutes}} min",
+      "days_one": "in {{count}} day",
+      "days_other": "in {{count}} days"
+    },
+    "filter": {
+      "all": "All",
+      "bot": "By Bots",
+      "standalone": "Standalone",
+      "noBot": "No Bot has a routine yet. Add one in a Bot’s Settings › Who can reach it.",
+      "noStandalone": "No standalone routine yet. New routine makes one."
+    },
+    "title": {
+      "fine": "All good",
+      "need_one": "{{count}} routine needs you",
+      "need_other": "{{count}} routines need you",
+      "failed_one": "{{count}} routine failed last time",
+      "failed_other": "{{count}} routines failed last time",
+      "off": "All turned off"
+    },
+    "sum": {
+      "thisMac": "on this Mac",
+      "thisComputer": "on this computer",
+      "host": "on {{host}}",
+      "allHosts": "on all computers",
+      "onlineHosts": "on the computers online",
+      "on_one": "{{count}} routine on",
+      "on_other": "{{count}} routines on",
+      "others_one": "the other {{count}} as usual",
+      "others_other": "the other {{count}} as usual",
+      "running": "{{count}} running",
+      "held": "{{count}} on hold for a plan limit",
+      "away": "{{count}} on computers offline",
+      "next": "next run {{when}}",
+      "off_one": "{{count}} routine off",
+      "off_other": "{{count}} routines off",
+      "fresh_one": "{{count}} new result, <read>mark all read</read>",
+      "fresh_other": "{{count}} new results, <read>mark all read</read>"
+    },
+    "group": {
+      "need": "Needs you",
+      "usual": "As usual",
+      "on": "On",
+      "off": "Off",
+      "offDone": "Off and done"
+    },
+    "chip": {
+      "ask": "Needs approval",
+      "failed": "Failed",
+      "failedTimes_one": "Failed {{count}} time in a row",
+      "failedTimes_other": "Failed {{count}} times in a row",
+      "running": "Running",
+      "starting": "Starting",
+      "queued": "Queued",
+      "held": "On hold",
+      "offline": "Offline",
+      "timedOut": "Timed out",
+      "cancelled": "Cancelled",
+      "interrupted": "Interrupted"
+    },
+    "fresh": "{{count}} new",
+    "freshFailed": "{{count}} failed",
+    "said": "{{word}}: {{line}}",
+    "noAnswer": "Finished with no answer",
+    "never": "Not run yet. What its first run says shows here.",
+    "syncedOff": "Synced from {{host}}, off here",
+    "syncedOffOther": "Synced from another computer, off here",
+    "waited": "waiting {{duration}}",
+    "again": "runs again {{when}}",
+    "againAfter": "runs again once the limit resets {{when}}",
+    "backOnline": "Runs once it is back",
+    "resets": "Limit resets {{when}}",
+    "limitNear": "Near the plan limit",
+    "limitReached": "Plan limit reached",
+    "done": "Done",
+    "act": {
+      "runNow": "Run now",
+      "runAgain": "Run again",
+      "approve": "Review",
+      "look": "View",
+      "use": "Use this"
+    },
+    "ask": {
+      "run": "Wants to run {{command}}",
+      "edit": "Wants to edit {{path}}",
+      "remove": "Wants to delete {{path}}",
+      "read": "Wants to read {{path}}",
+      "plan": "Its plan is ready for you"
+    },
+    "say": {
+      "next": "Next run {{when}} ({{left}})",
+      "then": "next run {{when}}",
+      "running": "Running for {{duration}}",
+      "byHand": "started by hand",
+      "bySchedule": "on schedule",
+      "byCatchUp": "catching up on a missed run",
+      "starting": "Starting",
+      "queued": "Queued, starts once a run ahead of it ends",
+      "waiting": "Waiting for your approval for {{duration}}",
+      "waitingNow": "Waiting for your approval",
+      "held": "On hold",
+      "limitUsed": "{{percent}}% of the {{limit}} limit used, routines hold from {{at}}%",
+      "limitReached": "the {{limit}} limit is reached",
+      "resumes": "goes on {{when}}",
+      "done": "Done, it ran {{when}} and will not run again",
+      "doneNow": "Done, it will not run again",
+      "off": "Off",
+      "offAt": "once on it runs {{schedule}}",
+      "offEvery": "once on it runs {{schedule}}",
+      "offThen": "once on it runs as set: {{schedule}}",
+      "idle": "On, with no run ahead",
+      "away": "{{host}} is offline, it goes on once back"
+    },
+    "foot": "Routines run only while Kettu is open. They hold once {{percent}} of a plan limit is used, and go on when it resets.",
+    "empty": {
+      "title": "No routines yet",
+      "about": "A routine has an agent do one thing at a set time, each run in a session of its own. Start from one of these and make it yours: nothing runs until you save it.",
+      "start": "Start from one of these"
+    },
+    "error": {
+      "title": "Your routines did not load",
+      "about": "They are all still there, this page just could not read them.",
+      "advice": "Trying again usually does it. If not, reopen Kettu.",
+      "stale": "Below is what was read last."
+    }
+  },
+  "detail": {
+    "tally": {
+      "last": "the last {{count}} runs",
+      "lastIn": "the last {{count}} runs ({{span}})",
+      "all": "{{last}} all worked",
+      "none": "{{last}} all failed",
+      "of": "of {{last}}, {{parts}}",
+      "worked": "{{count}} worked",
+      "failed": "{{count}} failed",
+      "cut": "{{count}} cut short",
+      "skipped": "{{count}} skipped",
+      "streak": "{{count}} failures in a row",
+      "average": "{{duration}} on average",
+      "once": {
+        "worked": "the last run worked and took {{duration}}",
+        "failed": "the last run failed",
+        "cut": "the last run was cut short",
+        "skipped": "the last run was skipped"
+      }
+    },
+    "held": "{{agent}}’s routines are on hold",
+    "results": {
+      "title": "Results",
+      "byHand": "By hand",
+      "caughtUp": "Catch-up",
+      "skipped": "Skipped",
+      "total_one": "{{count}} run in all",
+      "total_other": "{{count}} runs in all",
+      "never": "Not run yet. Run now tries it.",
+      "neverToday": "Not run yet. Run now tries it, or wait for {{time}}.",
+      "neverLater": "Not run yet. Run now tries it, or wait for {{when}}."
+    },
+    "set": {
+      "title": "Settings",
+      "unsaved": "Unsaved edits",
+      "agentBot": "It follows the Bot’s own now, and stops once you change it here.",
+      "fullNote": "Edit, run commands and read outside the project, all without asking.",
+      "fullBot": "Scheduled runs and Run now can both use Full access. Requests only you can answer still wait for you.",
+      "folders_one": "{{count}} folder",
+      "folders_other": "{{count}} folders",
+      "foldersBot": "By the Bot’s grants",
+      "follow": "Follow the permissions",
+      "followNote": "Default, set by Permissions and Use the web above"
+    }
   }
 }

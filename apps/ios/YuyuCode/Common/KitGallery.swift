@@ -37,6 +37,7 @@
       .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
       .tint(Palette.control)
       .toggleStyle(.soft)
+      .progressViewStyle(.dots)
     }
 
     private func heading(_ text: String) -> some View {
@@ -170,6 +171,14 @@
             Text(verbatim: "Running turn")
             WaitDot()
             Text(verbatim: "Waiting for you")
+          }
+          GridRow {
+            HStack(spacing: 8) {
+              ProgressView()
+              ProgressView().controlSize(.small)
+              ProgressView().controlSize(.mini)
+            }
+            Text(verbatim: "Loading")
           }
           GridRow {
             HStack(spacing: 4) {

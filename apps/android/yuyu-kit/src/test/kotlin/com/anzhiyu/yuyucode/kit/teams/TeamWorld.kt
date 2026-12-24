@@ -12,12 +12,14 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.CborText
 import com.anzhiyu.yuyucode.kit.teamcrypto.CborUint
 import com.anzhiyu.yuyucode.kit.teamcrypto.CborValue
 import com.anzhiyu.yuyucode.kit.teamcrypto.ChainDevice
+import com.anzhiyu.yuyucode.kit.teamcrypto.ChainHead
 import com.anzhiyu.yuyucode.kit.teamcrypto.ChainMember
 import com.anzhiyu.yuyucode.kit.teamcrypto.ChainState
 import com.anzhiyu.yuyucode.kit.teamcrypto.Enrollment
 import com.anzhiyu.yuyucode.kit.teamcrypto.EnvelopeContext
 import com.anzhiyu.yuyucode.kit.teamcrypto.GeneratedDevice
 import com.anzhiyu.yuyucode.kit.teamcrypto.ObjectContext
+import com.anzhiyu.yuyucode.kit.teamcrypto.ProjectAnchor
 import com.anzhiyu.yuyucode.kit.teamcrypto.Scope
 import com.anzhiyu.yuyucode.kit.teamcrypto.SealedObject
 import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
@@ -27,6 +29,7 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.TeamEnvelope
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamObject
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamSuite
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -81,9 +84,21 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     /** What clients said did not pass. */
     val alarms = ArrayList<JsonObject>()
 
+    /** What was sent to be written, as it came. */
+    val sent = ArrayList<String>()
+
     /** Answers in the service's place where it gives something. */
     var instead: (path: String) -> AccountHttpResponse? = { null }
+
+    /** Whether the service does what it is asked and its answer to that gets lost. */
+    var losesAnswer: (method: String, path: String) -> Boolean = { _, _ -> false }
+
+    /** What has to happen before the service answers. */
+    var waits: suspend (method: String, path: String) -> Unit = { _, _ -> }
     var isOffline = false
+
+    /** Whether everybody signed in too long ago for what the service wants to have confirmed that way. */
+    var isSignInOld = false
 
     /** Whether it is being put back from a backup, and takes no changes. */
     var isRestoring = false
@@ -110,24 +125,58 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     fun team(name: String, owner: Gear, recovery: Int = 1): WorldTeam =
         WorldTeam(this, UUID.randomUUID().toString(), name, owner, mode, recovery).also { teams[it.id] = it }
 
-    override suspend fun fetch(request: AccountHttpRequest): AccountHttpResponse {
+    override suspend fun fetch(request: AccountHttpRequest): AccountHttpResponse = try {
+        serve(request)
+    } catch (e: Exception) {
+        // What goes wrong in here is not to pass for a server out of reach.
+        throw if (e is IOException || e is CancellationException) e else AssertionError("The server in memory failed", e)
+    }
+
+    private suspend fun serve(request: AccountHttpRequest): AccountHttpResponse {
         val path = request.url.removePrefix("$ORIGIN/api/v1")
         check(path != request.url) { "Asked somebody else: ${request.url}" }
         asked.add(path)
         if (isOffline) throw IOException("No network")
+        waits(request.method, path)
         instead(path)?.let { return it }
         val person = tokens[request.headers["Authorization"]?.removePrefix("Bearer ")] ?: return refusal(401, "invalid_token")
-        if (request.method == "POST") {
-            val body = Json.parseToJsonElement(request.body!!.toString(Charsets.UTF_8)).jsonObject
-            if (path == "/teams" && body.isEmpty()) {
-                return toNoName ?: if (isRestoring) refusal(409, "restore_replay_mode") else refusal(400, "invalid_request")
-            }
-            check(path.endsWith("/security-alarms")) { "Nothing else is written: $path" }
-            alarms.add(body)
-            return answer { }
+        val answer = if (request.method == "GET") {
+            read(person, path)
+        } else {
+            val body = request.body?.toString(Charsets.UTF_8)
+            body?.let(sent::add)
+            write(person, request, path, body?.let { Json.parseToJsonElement(it).jsonObject })
         }
-        return read(person, path)
+        if (losesAnswer(request.method, path)) throw IOException("The connection was lost")
+        return answer
     }
+
+    /** What a member writes. */
+    private fun write(person: Person, request: AccountHttpRequest, path: String, body: JsonObject?): AccountHttpResponse {
+        val method = request.method
+        if (isRestoring && !path.endsWith("/security-alarms")) return toNoName ?: refusal(409, "restore_replay_mode")
+        if (path == "/teams" && body!!.isEmpty()) return toNoName ?: refusal(400, "invalid_request")
+        val parts = path.split('/').drop(2)
+        if (path.startsWith("/team-invites/")) return invitation(person, parts.single(), body!!)
+        val rest = parts.drop(1)
+        val team = teams[parts[0]]?.takeIf { it.lets(person, method, rest) } ?: return refusal(404, "not_found")
+        return when {
+            rest == listOf("security-alarms") -> {
+                alarms.add(body!!)
+                answer { }
+            }
+            rest.take(2) == listOf("devices", "requests") -> team.write(person, method, rest.drop(2), body)
+            rest.size == 2 && rest[0] == "devices" && method == "DELETE" -> team.shutOut(person, rest[1], request.headers["Yuyu-Confirm"])
+            rest.firstOrNull() == "invites" && rest.last() == "confirm" -> team.confirm(person, rest[1], body!!)
+            rest == listOf("chain", "anchors") -> team.readAnchors(person, body!!)
+            rest.last() == "chain" -> team.append(person, rest.projectId(), body!!)
+            rest.last() == "envelopes" -> team.takeKeys(person, rest.projectId(), body!!)
+            rest.takeLast(2) == listOf("objects", "wraps") -> team.takeWraps(person, rest.projectId(), body!!)
+            else -> error("Nothing else is written: $method $path")
+        }
+    }
+
+    private fun List<String>.projectId(): String? = getOrNull(1)?.takeIf { first() == "projects" }
 
     private fun read(person: Person, path: String): AccountHttpResponse {
         if (path == "/teams") {
@@ -143,7 +192,7 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
             }
         }
         val parts = path.split('/').drop(2)
-        val team = teams[parts[0]]?.takeIf { person.account in it.people } ?: return refusal(404, "not_found")
+        val team = teams[parts[0]]?.takeIf { it.lets(person, "GET", parts.drop(1)) } ?: return refusal(404, "not_found")
         when (val rest = parts.drop(1).joinToString("/")) {
             "members" -> return answer {
                 putJsonArray("members") {
@@ -175,16 +224,19 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
             }
             "devices/requests" -> return answer {
                 putJsonArray("requests") {
-                    for ((id, asking) in team.requests) addJsonObject {
+                    for ((id, asking) in team.requests) if (asking.status(now) == "pending") addJsonObject {
                         put("requestId", id)
                         asking.gear.person.name?.let { put("displayName", it) }
                         put("body", TeamBytes.encode(asking.record.body))
                         put("signature", TeamBytes.encode(asking.record.signature))
-                        put("expiresAt", Instant.ofEpochMilli(asking.atMs + 48 * 3_600_000L).toString())
+                        put("expiresAt", timeOf(asking.untilMs))
                     }
                 }
             }
+            "invites" -> return team.readInvites(person)
+            "rekey" -> return team.readTasks(person)
             else -> {
+                if (rest.startsWith("devices/requests/")) return team.readRequest(person, parts[3])
                 val project = if (parts.getOrNull(1) == "projects") {
                     team.projects[parts[2]]?.takeIf { person.account in it.people } ?: return refusal(404, "not_found")
                 } else {
@@ -198,11 +250,27 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     companion object {
         const val ORIGIN = "https://yuyu.example"
 
-        fun answer(build: JsonObjectBuilder.() -> Unit) =
-            AccountHttpResponse(200, buildJsonObject(build).toString().toByteArray())
+        fun answer(status: Int = 200, build: JsonObjectBuilder.() -> Unit) =
+            AccountHttpResponse(status, buildJsonObject(build).toString().toByteArray())
+
+        fun timeOf(ms: Long): String = Instant.ofEpochMilli(ms).toString()
 
         /** The service's own way to say no. */
         fun refusal(status: Int, code: String) = AccountHttpResponse(status, """{"error":"$code"}""".toByteArray())
+
+        /** The same when it was asked too often, which always says how long to wait. */
+        fun tooMany(seconds: Long = 60) =
+            AccountHttpResponse(429, """{"error":"rate_limited","retryAfter":$seconds}""".toByteArray(), mapOf("Retry-After" to "$seconds"))
+
+        /** A page of records that names [head] as the last one, and gives none. */
+        fun naming(head: ChainHead) = answer {
+            putJsonObject("head") {
+                put("seq", head.seq)
+                put("hash", TeamBytes.encode(head.hash))
+            }
+            putJsonArray("commits") {}
+            put("hasMore", false)
+        }
 
         /** What a proxy or a maintenance page says. */
         fun foreign(status: Int) = AccountHttpResponse(status, "<html>$status</html>".toByteArray())
@@ -239,7 +307,7 @@ internal class WorldRecords(private val world: TeamWorld, val scope: Scope, priv
     val state: ChainState get() = states.last()
     val seq: Long get() = rows.size.toLong()
 
-    /** Signs a record, applies it and answers with a receipt, as the server would. */
+    /** Signs a record and adds it, with the keys it brings. */
     fun record(by: Gear, ops: List<CborValue>) {
         val before = states.lastOrNull() ?: TeamChain.initial(scope, mode)
         val (instance, group, project) = TeamSuite.scopeValues(scope)
@@ -261,7 +329,14 @@ internal class WorldRecords(private val world: TeamWorld, val scope: Scope, priv
             ),
             by.keys.seed,
         )
-        val after = TeamChain.apply(before, record, team?.state)
+        val after = add(record)
+        if (after.epoch != before.epoch) after.recipients.forEach { handOver(after.epoch, it) }
+    }
+
+    /** Applies a record and answers with a receipt, as the server would. */
+    fun add(record: SignedRecord): ChainState {
+        val after = TeamChain.apply(states.lastOrNull() ?: TeamChain.initial(scope, mode), record, team?.state)
+        val (instance, group, project) = TeamSuite.scopeValues(scope)
         val head = after.head!!
         val receipt = TeamSuite.message(
             "receipt",
@@ -269,7 +344,7 @@ internal class WorldRecords(private val world: TeamWorld, val scope: Scope, priv
         )
         rows.add(Row(record, world.receipt(receipt)))
         states.add(after)
-        if (after.epoch != before.epoch) after.recipients.forEach { handOver(after.epoch, it) }
+        return after
     }
 
     /** The change of keys that [next], what the other steps of the record lead to, asks for. */
@@ -445,15 +520,13 @@ internal class WorldRecords(private val world: TeamWorld, val scope: Scope, priv
 }
 
 internal class WorldTeam(
-    private val world: TeamWorld,
+    val world: TeamWorld,
     val id: String,
     var name: String,
-    private val owner: Gear,
+    val owner: Gear,
     mode: Int,
     recovery: Int,
 ) {
-    class Asking(val gear: Gear, val record: SignedRecord, val atMs: Long)
-
     val records = WorldRecords(world, Scope(world.instance, TeamIds.bytes(id)), mode, team = null)
     val projects = LinkedHashMap<String, WorldProject>()
 
@@ -463,8 +536,37 @@ internal class WorldTeam(
     val requests = LinkedHashMap<String, Asking>()
     var isRestoring = false
 
+    /** Whether the service is one that does not know what a device is called. */
+    var isOld = false
+
+    /** Whether it goes on naming what revoked devices put in, which it should not. */
+    var namesRevoked = false
+
+    /** Whether it tells and takes from everybody what is only for who manages the team, which it should not. */
+    var isOpenToAll = false
+
+    /** The changes of keys that wait to be signed. Until that is done nobody is let in. */
+    val tasks = ArrayList<WorldTask>()
+
+    /** Whether it goes on asking for what was done, which it should not. */
+    var forgetsWhatIsDone = false
+
+    /** What it says about the last record of a project, when somebody leaves who signed something there. */
+    var anchorsAre: (ProjectAnchor) -> ProjectAnchor = { it }
+
+    /** When a key was changed for no reason that the service knows. */
+    val rotations = ArrayList<Long>()
+
+    /** Who does not manage the team any more by the server, which the records do not say yet. */
+    val demoted = HashSet<Person>()
+    val invites = LinkedHashMap<String, WorldInvite>()
+
+    /** Every key that was handed over apart from a record: where, which generation and to whom. */
+    val handedOver = ArrayList<Triple<String?, Long, String>>()
+
     /** Stands for the codes kept on paper: the owner's, and the company's where the team has one. */
     private val paper = List(recovery) { TeamSuite.generateDevice() }
+    val codes: List<Gear> get() = paper.mapIndexed { index, keys -> Gear(Person(null), kind = if (index == 0) 3 else 5, keys = keys) }
 
     init {
         val devices = LinkedHashMap<String, ChainDevice>()
@@ -486,14 +588,14 @@ internal class WorldTeam(
         records.record(owner, listOf(genesis, addition(owner, method = 0)) + papers + records.rotation(next))
     }
 
-    private fun addition(gear: Gear, method: Long): CborValue = TeamCbor.fields(
+    fun addition(gear: Gear, method: Long, request: String = UUID.randomUUID().toString()): CborValue = TeamCbor.fields(
         CborUint(6),
         CborBytes(gear.person.id),
         CborBytes(gear.keys.sign),
         CborBytes(gear.keys.kem),
         CborUint(gear.kind.toLong()),
         CborUint(method),
-        if (method == 0L) null else CborBytes(TeamIds.bytes(UUID.randomUUID().toString())),
+        if (method == 0L) null else CborBytes(TeamIds.bytes(request)),
     )
 
     /** Brings someone in with a first device, or lets in one of who has none left. */
@@ -542,6 +644,11 @@ internal class WorldTeam(
     fun promote(person: Person) =
         records.record(owner, listOf(TeamCbor.fields(CborUint(4), CborBytes(person.id), CborUint(1))))
 
+    fun demote(person: Person) {
+        val step = TeamCbor.fields(CborUint(4), CborBytes(person.id), CborUint(2))
+        records.record(owner, listOf(step, records.rotation(records.state)))
+    }
+
     /** The company makes [accepting]'s person the owner with the code it keeps on paper. */
     fun recoverTo(accepting: Gear) {
         val state = records.state
@@ -585,6 +692,7 @@ internal class WorldTeam(
     /** Files the request of a device to be let in, and gives its id. */
     fun ask(gear: Gear, invite: String? = null): String {
         val id = UUID.randomUUID().toString()
+        val nonce = TeamSuite.randomBytes(16)
         val enrollment = Enrollment(
             instance = world.instance,
             team = records.scope.team,
@@ -592,11 +700,11 @@ internal class WorldTeam(
             sign = gear.keys.sign,
             kem = gear.keys.kem,
             kind = gear.kind,
-            commitment = TeamIdentity.nonceCommit(TeamSuite.randomBytes(16)),
+            commitment = TeamIdentity.nonceCommit(nonce),
             request = TeamIds.bytes(id),
             invite = invite?.let(TeamIds::bytes),
         )
-        requests[id] = Asking(gear, TeamIdentity.signEnrollment(enrollment, gear.keys.seed), world.now)
+        requests[id] = Asking(gear, TeamIdentity.signEnrollment(enrollment, gear.keys.seed), world.now, nonce)
         return id
     }
 }
@@ -692,6 +800,7 @@ internal class WorldPhone(private val world: TeamWorld, val person: Person, val 
         api = TeamApi(TeamWorld.ORIGIN, world, signIn),
         store = TeamStore(folder, secrets),
         server = TeamServerSource(known) { world.saysItIs() },
+        model = "Pixel 9",
         nowMs = { world.now },
         dispatcher = Dispatchers.Unconfined,
         log = {},

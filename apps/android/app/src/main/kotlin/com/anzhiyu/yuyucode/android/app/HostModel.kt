@@ -4032,7 +4032,7 @@ class HostModel(
         }
     }
 
-    /** Returns the versioned cache key (`file@updatedAt`) for a Bot's custom photo avatar. */
+    /** Returns the versioned cache key (`file@updatedAt`) for the picture of a Bot's uploaded or pack avatar. */
     internal fun botAvatarVersionKey(botId: String, file: String): String {
         val cleanFile = file.trim()
         if (cleanFile.isEmpty()) return ""
@@ -4041,9 +4041,16 @@ class HostModel(
     }
 
     private fun botAvatarSnapshotKey(bot: BotView): String? {
-        val img = bot.avatar as? BotAvatar.Image ?: return null
-        val file = img.file.trim().takeIf { it.isNotEmpty() } ?: return null
+        val file = bot.avatar.imageFile ?: return null
         return botAvatarVersionKey(file, bot.updatedAt)
+    }
+
+    /** Whether both avatars show the same picture, so nothing has to be read again. */
+    private fun isSamePicture(previous: BotAvatar?, next: BotAvatar): Boolean = when (next) {
+        is BotAvatar.Image -> previous is BotAvatar.Image && previous.file == next.file
+        // The computer copies every pack avatar to the same file name, so the avatar itself has to match.
+        is BotAvatar.Pack -> previous == next
+        is BotAvatar.Preset, is BotAvatar.Monogram, is BotAvatar.Unknown -> false
     }
 
     private fun evictCachedBotAvatar(botId: String) {
@@ -4091,7 +4098,7 @@ class HostModel(
         }
     }
 
-    /** Reads a Bot's custom avatar from the host, distinguishing missing vs unreachable errors. */
+    /** Reads the picture of a Bot's avatar from the host, distinguishing missing vs unreachable errors. */
     internal suspend fun readBotAvatarResult(botId: String): BotAvatarFetchResult {
         if (!isOnline) return BotAvatarFetchResult.Unreachable
         val dataUrl = try {
@@ -4106,7 +4113,7 @@ class HostModel(
         return BotAvatarFetchResult.Bytes(bytes)
     }
 
-    /** Loads and caches a Bot's custom uploaded avatar data URL from the host. */
+    /** Loads and caches the data URL of a Bot's uploaded or pack avatar from the host. */
     suspend fun loadBotAvatarDataUrl(botId: String, cacheKey: String): String? {
         val fullKey = "$botId:$cacheKey"
         botAvatarCache[fullKey]?.let { return it }
@@ -4147,10 +4154,8 @@ class HostModel(
             if (changes.avatar != null && changes.avatar !is BotAvatar.Image) {
                 evictCachedBotAvatar(botId)
             } else if (updatedKey != null) {
-                val prevImage = previousBot?.avatar as? BotAvatar.Image
-                val nextImage = updated.avatar as? BotAvatar.Image
-                val sameImageFile = prevImage != null && nextImage != null && prevImage.file == nextImage.file
-                if (changes.avatar is BotAvatar.Image || (changes.avatar == null && sameImageFile)) {
+                val samePicture = isSamePicture(previousBot?.avatar, updated.avatar)
+                if (changes.avatar is BotAvatar.Image || (changes.avatar == null && samePicture)) {
                     locallySyncedBotAvatarVersions[botId] = updatedKey
                     BotAvatarRegistry.retagVersion(id, botId, updatedKey)
                 }

@@ -6,7 +6,9 @@
 import { util } from '@kit.ArkTS';
 import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
+import { utf8Decode, utf8Encode } from '@yuyu/kit';
 import { fitAvatarDecodeSize } from './AccountAvatarCache';
+import { ellipsesAsPaths, isMarkup } from './AvatarSvg';
 import {
   BOT_AVATAR_DECODE_MAX_PX,
   BOT_AVATAR_MAX_BYTES,
@@ -99,11 +101,25 @@ function copyBytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
+/** The picture as the decoder gets it. What is kept on disk stays as the computer sent it. */
+function forDecoder(buf: ArrayBuffer): ArrayBuffer {
+  const bytes = new Uint8Array(buf);
+  if (!isMarkup(bytes)) return buf;
+  try {
+    const svg = utf8Decode(bytes);
+    const drawable = ellipsesAsPaths(svg);
+    return drawable === svg ? buf : copyBytesToArrayBuffer(utf8Encode(drawable));
+  } catch {
+    // Not UTF-8: the decoder tells whether it reads it.
+    return buf;
+  }
+}
+
 /** An SVG is drawn at the size asked for, so a small one is asked for large enough to stay sharp. */
 const SVG_AVATAR_EDGE_PX: number = 256;
 
 async function decodeResizedAsync(buf: ArrayBuffer, maxEdgePx: number): Promise<image.PixelMap | null> {
-  const source = image.createImageSource(buf);
+  const source = image.createImageSource(forDecoder(buf));
   try {
     let opts: image.DecodingOptions | undefined = undefined;
     try {

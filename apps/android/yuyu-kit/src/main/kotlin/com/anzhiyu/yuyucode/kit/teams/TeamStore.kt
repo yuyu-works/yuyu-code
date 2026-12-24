@@ -79,15 +79,8 @@ internal class TeamKeys(
         fun decode(raw: ByteArray): TeamKeys {
             val kept = TeamCbor.map(TeamCbor.decode(raw), intArrayOf(0, 3, 4), intArrayOf(1, 2, 5))
             TeamCbor.uint(kept[0], FORMAT, FORMAT)
-            val device = if (1 in kept) {
-                val seed = TeamCbor.bytes(kept[1], 32)
-                val secret = TeamCbor.bytes(kept[2], 32)
-                GeneratedDevice(seed, secret, TeamSuite.ed25519PublicKey(seed), TeamSuite.x25519PublicKey(secret))
-            } else {
-                null
-            }
             return TeamKeys(
-                device = device,
+                device = if (1 in kept) device(TeamCbor.bytes(kept[1], 32), TeamCbor.bytes(kept[2], 32)) else null,
                 team = keysIn(kept[3]),
                 projects = TeamCbor.list(kept[4]).associate { row ->
                     val (project, keys) = TeamCbor.list(row, 2, 2)
@@ -96,6 +89,10 @@ internal class TeamKeys(
                 head = kept[5]?.let(TeamSuite::head),
             )
         }
+
+        /** The identity that these private keys belong to. */
+        fun device(seed: ByteArray, secret: ByteArray) =
+            GeneratedDevice(seed, secret, TeamSuite.ed25519PublicKey(seed), TeamSuite.x25519PublicKey(secret))
     }
 }
 
@@ -131,19 +128,29 @@ internal class TeamStore(private val directory: File, private val secrets: Secre
     fun teams(account: String): List<String> = listed(folder(account)).filter(TeamIds::isCanonical).sorted()
 
     /** Null only when this phone has no keys for the team. */
-    fun keys(account: String, team: String): TeamKeys? {
-        val raw = reading("the keys of a team") { secrets.read(keyName(account, team)) } ?: return null
-        return try {
-            reading("the keys of a team") { TeamKeys.decode(raw) }
-        } finally {
-            raw.fill(0)
+    fun keys(account: String, team: String): TeamKeys? = secret(keyName(account, team), TeamKeys::decode)
+
+    fun saveKeys(account: String, team: String, keys: TeamKeys) = saveSecret(keyName(account, team), keys.encoded())
+
+    /** Null only when this phone did not ask to be let in to the team. */
+    fun request(account: String, team: String): OwnRequest? = secret(requestName(account, team), OwnRequest::decode)
+
+    fun saveRequest(account: String, team: String, request: OwnRequest) =
+        saveSecret(requestName(account, team), request.encoded())
+
+    private fun <T : Any> secret(name: String, decode: (ByteArray) -> T): T? = reading("the keys of a team") {
+        secrets.read(name)?.let { raw ->
+            try {
+                decode(raw)
+            } finally {
+                raw.fill(0)
+            }
         }
     }
 
-    fun saveKeys(account: String, team: String, keys: TeamKeys) {
-        val raw = keys.encoded()
+    private fun saveSecret(name: String, raw: ByteArray) {
         try {
-            writing("the keys of a team") { secrets.write(raw, keyName(account, team)) }
+            writing("the keys of a team") { secrets.write(raw, name) }
         } finally {
             raw.fill(0)
         }
@@ -191,11 +198,18 @@ internal class TeamStore(private val directory: File, private val secrets: Secre
         Unit
     }
 
-    /** Leaves no key of a team on this phone. */
-    fun deleteKeys(account: String, team: String) = writing("the keys of a team") {
-        secrets.delete(keyName(account, team))
+    /** Leaves no key of a team on this phone, nor those it asked to be let in with. */
+    fun deleteKeys(account: String, team: String) {
+        deleteSecret(keyName(account, team))
+        deleteRequest(account, team)
+    }
+
+    fun deleteRequest(account: String, team: String) = deleteSecret(requestName(account, team))
+
+    private fun deleteSecret(name: String) = writing("the keys of a team") {
+        secrets.delete(name)
         // A key that is still there must never count as gone.
-        if (secrets.read(keyName(account, team)) != null) throw IOException("They are still there")
+        if (secrets.read(name) != null) throw IOException("They are still there")
     }
 
     /** Leaves nothing of a team on this phone, its keys first. */
@@ -239,6 +253,8 @@ internal class TeamStore(private val directory: File, private val secrets: Secre
 
     private fun keyName(account: String, team: String) = "$TEAM_KEY_PREFIX${checked(account)}/${checked(team)}"
 
+    private fun requestName(account: String, team: String) = "$REQUEST_PREFIX${checked(account)}/${checked(team)}"
+
     private fun checked(id: String): String {
         require(TeamIds.isCanonical(id)) { "Not an id of the team service" }
         return id
@@ -269,6 +285,7 @@ internal class TeamStore(private val directory: File, private val secrets: Secre
         const val HEADER_BYTES = 13
         const val TAG_BITS = 128
         const val TEAM_KEY_PREFIX = "team/"
+        const val REQUEST_PREFIX = "team-request/"
         const val FILE_KEY_PREFIX = "team-files/"
         const val LAST_ACCOUNT = "last-account"
         val NAME = Regex("[a-z0-9-]+")

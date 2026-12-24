@@ -4,19 +4,26 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,9 +56,15 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.AccountAvatar
+import com.anzhiyu.yuyucode.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
+import com.anzhiyu.yuyucode.android.ui.common.StepNote
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
+import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
+import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
+import com.anzhiyu.yuyucode.kit.teams.HandledDevice
+import com.anzhiyu.yuyucode.kit.teams.JoinedBy
 import com.anzhiyu.yuyucode.kit.teams.TeamAccess
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import com.anzhiyu.yuyucode.kit.teams.TeamNotice
@@ -65,11 +78,11 @@ import java.time.format.DateTimeFormatter
 
 /** The time, which moves on while something says how long ago it was. */
 @Composable
-internal fun rememberNow(): Long {
+internal fun rememberNow(stepMs: Long = CLOCK_STEP_MS): Long {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(stepMs) {
         while (true) {
-            delay(CLOCK_STEP_MS)
+            delay(stepMs)
             now = System.currentTimeMillis()
         }
     }
@@ -107,22 +120,26 @@ internal fun isToday(atMs: Long): Boolean = dayOf(atMs) == dayOf(System.currentT
 private fun dayOf(atMs: Long): LocalDate = Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()).toLocalDate()
 
 /** Whose device waits, as the title of its row. */
-internal val WaitingDevice.title: String
-    get() = when {
-        isMine -> YuyuTeamStrings.t(if (kind == TeamDeviceKind.PHONE) "Your new phone" else "Your new computer")
-        else -> YuyuTeamStrings.tf(
-            if (kind == TeamDeviceKind.PHONE) "%@’s phone" else "%@’s computer",
-            name ?: YuyuTeamStrings.t("the new member"),
-        ).replaceFirstChar { it.titlecase() }
-    }
+internal val WaitingDevice.title: String get() = deviceTitle(kind, name, isMine)
+
+/** The same for one that does not wait any more. */
+internal val HandledDevice.title: String get() = deviceTitle(kind, name, isMine)
+
+private fun deviceTitle(kind: TeamDeviceKind, name: String?, isMine: Boolean): String = when {
+    isMine -> YuyuTeamStrings.t(if (kind == TeamDeviceKind.PHONE) "Your new phone" else "Your new computer")
+    else -> YuyuTeamStrings.tf(
+        if (kind == TeamDeviceKind.PHONE) "%@’s phone" else "%@’s computer",
+        name ?: YuyuTeamStrings.t("the new member"),
+    ).asStart
+}
 
 /** How it came to wait, and since when. */
 internal fun WaitingDevice.detail(nowMs: Long): String {
     val ago = agoText(askedAtMs, nowMs)
-    return when {
-        isMine -> YuyuTeamStrings.tf("Requested %@", ago)
-        isFromWeb -> YuyuTeamStrings.tf("Joined with a web link · %@", ago)
-        else -> YuyuTeamStrings.tf("Joined with an in-app invite link · %@", ago)
+    return when (joinedBy) {
+        null -> YuyuTeamStrings.tf("Requested %@", ago)
+        JoinedBy.WEB_LINK, JoinedBy.OPEN_INVITE -> YuyuTeamStrings.tf("Joined with a web link · %@", ago)
+        JoinedBy.APP_LINK -> YuyuTeamStrings.tf("Joined with an in-app invite link · %@", ago)
     }
 }
 
@@ -232,6 +249,28 @@ internal fun TeamRow(
         trailing?.invoke()
     }
 }
+
+/** What a press on a row does, drawn at its end like a small button. The whole row is what is pressed. */
+@Composable
+internal fun RowPill(text: String, isEnabled: Boolean = true) {
+    val colors = Palette.colors
+    val alpha = if (isEnabled) 1f else 0.45f
+    Text(
+        text = text,
+        style = YuyuType.buttonSmall,
+        color = colors.primaryInk.copy(alpha = alpha),
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier
+            .clearAndSetSemantics {}
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.primaryBg.copy(alpha = colors.primaryBg.alpha * alpha))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
+}
+
+/** What the user begins with to let a device in. */
+internal val WaitingDevice.action: String get() = YuyuTeamStrings.t(if (isMine) "Scan" else "Check")
 
 /** An icon on a tile of the size of an avatar. */
 @Composable
@@ -367,10 +406,10 @@ private fun GreyBar(width: Dp, height: Dp) {
 
 /** A quiet remark below a list. */
 @Composable
-internal fun TeamRemark(icon: YuyuIcon, title: String, text: String) {
+internal fun TeamRemark(icon: YuyuIcon, title: String, text: String, modifier: Modifier = Modifier) {
     val colors = Palette.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 10.dp)
             .semantics(mergeDescendants = true) {},
@@ -390,6 +429,7 @@ internal fun TeamRemark(icon: YuyuIcon, title: String, text: String) {
 internal data class TeamPageButton(
     val text: String,
     val style: YuyuButtonStyle = YuyuButtonStyle.Subtle,
+    val isBusy: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -403,6 +443,7 @@ internal fun TeamPage(
     minHeight: Dp,
     modifier: Modifier = Modifier,
     isAlarming: Boolean = false,
+    note: String? = null,
 ) {
     val colors = Palette.colors
     Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -447,6 +488,7 @@ internal fun TeamPage(
                 )
             }
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (note != null) StepNote(note, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 buttons.forEach { button ->
                     YuyuButton(
                         text = button.text,
@@ -455,11 +497,52 @@ internal fun TeamPage(
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
                         style = button.style,
+                        loading = button.isBusy,
                         maxLines = 2,
                     )
                 }
             }
         }
+    }
+}
+
+/** A page of its own that has only one thing to say. */
+@Composable
+internal fun NoticeScreen(
+    title: String,
+    icon: YuyuIcon,
+    heading: String,
+    text: String,
+    buttons: List<TeamPageButton>,
+    onBack: () -> Unit,
+    isAlarming: Boolean = false,
+    note: String? = null,
+) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Palette.colors.app),
+    ) {
+        val top = rememberTopSafeInsetDp() + PHONE_TOP_BAR_HEIGHT_DP.dp
+        val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val pageHeight = (maxHeight - top - bottom).coerceAtLeast(0.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(top = top, bottom = bottom),
+        ) {
+            TeamPage(
+                icon = icon,
+                title = heading,
+                text = text,
+                buttons = buttons,
+                minHeight = pageHeight,
+                isAlarming = isAlarming,
+                note = note,
+            )
+        }
+        SettingsTopBar(title = title, onBack = onBack, overlaid = true, surfaceColor = Palette.colors.app)
     }
 }
 

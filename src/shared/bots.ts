@@ -2746,6 +2746,8 @@ export interface BotRequest extends ErrorTemplate {
   startedAt: number | null
   endedAt: number | null
   archivedAt: number | null
+  /** When the user last took it back into the Tasks panel after it was cleared from there. */
+  restoredAt?: number
   /** Time the work session spent working, for the time limit; waits for the user or a computer do not count. */
   workedMs?: number
   /** When it started waiting for its computer to come online; it expires a day later. */
@@ -3378,7 +3380,8 @@ export type BotRemoteCall =
       /** When true, steer into or interrupt a running turn instead of queuing behind it. */
       now?: boolean
     }
-  | { kind: 'archive_session'; hostId: string; sessionId: string }
+  /** `ifUnused`: nobody asked for it, so the session stays while it is still used over there. */
+  | { kind: 'archive_session'; hostId: string; sessionId: string; ifUnused?: true }
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string; routineAccessRevoked?: true }
@@ -3579,6 +3582,8 @@ export interface BotWorkSessionState {
   workPending: boolean
   archivedAt?: number | null
   pinnedAt?: number | null
+  /** When it last came back from the archive; only its own computer tells. */
+  restoredAt?: number | null
   interrupted?: SessionInterrupted | null
 }
 

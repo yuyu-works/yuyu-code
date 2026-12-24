@@ -47,7 +47,7 @@ struct BootScreen: View {
     let otherPage =
       app.phase == .welcome || app.lock.locked || app.pairing != nil || app.openedPairing != nil
       || app.pairingLinks.hasTarget || app.needsLocalNetworkNote || app.remoteDesktop != nil
-      || app.newSession != nil || app.selection != nil || opened
+      || app.newSession != nil || app.selection != nil || app.teams.flow != nil || opened
     let hosts = app.hosts.map { host -> BootGate.Host in
       let link: BootGate.Link
       switch host.state {

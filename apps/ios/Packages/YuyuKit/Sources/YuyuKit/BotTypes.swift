@@ -154,9 +154,6 @@ public enum BotAvatarPalette: String, Codable, Hashable, Sendable, CaseIterable 
 public enum BotAvatarSet: String, Hashable, Sendable, CaseIterable {
   case geo, blob
 
-  /// Key in the `Yuyu` string catalog for the set picker heading.
-  public static let groupLabelKey = "bot.avatar.set"
-
   /// Key in the `Yuyu` string catalog for this set's name.
   public var labelKey: String { "bot.avatar.sets.\(rawValue)" }
 }

@@ -3,12 +3,16 @@ package com.anzhiyu.yuyucode.kit.teams
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -129,19 +133,6 @@ class TeamApiTest {
 
     @Test
     fun `the service's own sample answers are read`() = runTest {
-        val samples = javaClass.getResource("/team-mobile.json")!!.readText().let(Json::parseToJsonElement)
-            .jsonObject.getValue("samples").jsonArray.associate { sample ->
-                val fields = sample.jsonObject
-                fields.getValue("name").jsonPrimitive.content to fields
-            }
-
-        /** Asks the sample of that name, which has to be asked for by its own address. */
-        fun sample(name: String) = api { request ->
-            val fields = samples.getValue(name)
-            assertEquals("https://yuyu.example" + fields.getValue("path").jsonPrimitive.content, request.url)
-            answer(fields.getValue("status").jsonPrimitive.content.toInt(), fields.getValue("response").toString())
-        }
-
         val members = sample("members").members(TEAM)
         assertEquals(3, members.size)
         assertEquals("5a3c0000-0000-4000-8000-000000000003", members[0].accountId)
@@ -152,10 +143,102 @@ class TeamApiTest {
         assertEquals(Instant.parse("2026-01-04T03:04:05.12Z").toEpochMilli(), requests[0].expiresAtMs)
         assertEquals(requests.map { it.requestId }, requests.map { TeamIds.text(TeamIdentity.verifyEnrollment(it.record).request) })
 
+        val pending = sample("request_pending").request(TEAM, requests[1].requestId)
+        assertEquals(DeviceRequestAnswer.PENDING, pending.status)
+        assertEquals(requests[1].record, pending.record)
+        val check = pending.checks.single()
+        assertEquals("ffd5c4a7-3320-ec1f-bb50-dba76d9f7e94", check.deviceId)
+        assertEquals("林晓", check.name)
+        assertArrayEquals(ByteArray(16) { 0x51 }, check.nonce)
+        assertFalse(check.isOver)
+        assertNull(pending.revealed)
+
+        val declined = sample("request_declined").request(TEAM, requests[1].requestId)
+        assertEquals(DeviceRequestAnswer.DECLINED, declined.status)
+        assertEquals("5a3c0000-0000-4000-8000-000000000003", declined.declinedBy)
+        assertEquals("林晓", declined.declinedByName)
+        assertEquals(DeviceRequestAnswer.APPROVED, sample("request_approved").request(TEAM, requests[0].requestId).status)
+        val ended = TEAM.dropLast(2)
+        assertEquals(DeviceRequestAnswer.WITHDRAWN, sample("request_withdrawn").request(TEAM, "${ended}10").status)
+        assertEquals("expired", sample("request_expired").request(TEAM, "${ended}11").status)
+
         val devices = sample("devices").devices(TEAM)
         assertEquals("iPhone 15", devices.single { it.deviceId == "ae8ef8da-adaf-256b-9259-efda6607e2f4" }.model)
         assertNull(devices.single { it.deviceId == "ffd5c4a7-3320-ec1f-bb50-dba76d9f7e94" }.model)
     }
+
+    @Test
+    fun `a request to be let in is filed and taken back as the service expects it`() = runTest {
+        val filed = samples().getValue("request_create")
+        val sent = filed.getValue("body").jsonObject
+
+        val record = SignedRecord(TeamBytes.decode(sent.text("body"))!!, TeamBytes.decode(sent.text("signature"))!!)
+        val expiresAtMs = sample("request_create").ask(TEAM, record, sent.text("deviceModel"))
+        assertEquals(Instant.parse("2026-01-04T03:04:05.12Z").toEpochMilli(), expiresAtMs)
+        // The phone does not say what its user calls it.
+        assertEquals(sent - "deviceName", sentLast())
+
+        val id = filed.getValue("response").jsonObject.text("requestId")
+        sample("request_withdraw").withdraw(TEAM, "${TEAM.dropLast(2)}10")
+        val approved = refusal { sample("request_withdraw_approved").withdraw(TEAM, id) }
+        assertEquals(TeamCallException.CONFLICT, approved.code)
+        assertFalse(approved.isNotThere)
+        val limited = refusal { sample("request_create_too_many").ask(TEAM, record, null) }
+        assertEquals(429, limited.status)
+        assertEquals(1_800_000L, limited.retryAfterMs)
+    }
+
+    @Test
+    fun `an invitation is read as the service gives it`() = runTest {
+        val sent = samples().getValue("invite_preview").getValue("body").jsonObject
+        val invited = sample("invite_preview").invitation(sent.text("token"))
+        assertEquals(sent.toMap(), sentLast())
+        assertEquals("${TEAM.dropLast(1)}1", invited.instance)
+        assertEquals(TEAM to "Team", invited.team to invited.name)
+        assertEquals("${TEAM.dropLast(1)}3" to "林晓", invited.inviter to invited.inviterName)
+        assertTrue(invited.isOpen)
+        assertNull(invited.project)
+        assertEquals(Instant.parse("2026-01-04T03:04:05.12Z").toEpochMilli(), invited.expiresAtMs)
+    }
+
+    @Test
+    fun `a device is shut out as the service expects it`() = runTest {
+        suspend fun shutOut(name: String) = sample(name).shutOut(TEAM, samples().getValue(name).text("path").substringAfterLast('/'))
+
+        shutOut("revoke_last_device_confirmed")
+        val wanted = samples().getValue("revoke_last_device_confirmed").getValue("headers").jsonObject.mapValues { it.value.jsonPrimitive.content }
+        assertEquals(wanted, asked.last().headers - setOf("Accept", "Authorization"))
+        assertNull(asked.last().body)
+        val old = refusal { shutOut("revoke_needs_login") }
+        assertEquals(TeamCallException.REAUTH_REQUIRED, old.code)
+        assertFalse(old.isNotThere)
+        assertEquals(TeamCallException.OWNER_DEVICE, refusal { shutOut("revoke_owner_device") }.code)
+    }
+
+    /** Answers one sample, as long as what was asked is what the sample asks. */
+    private fun sample(name: String) = api { request ->
+        val fields = samples().getValue(name)
+        assertEquals("https://yuyu.example" + fields.text("path"), request.url)
+        assertEquals(fields.text("method"), request.method)
+        answer(fields.text("status").toInt(), fields.getValue("response").toString())
+    }
+
+    private fun sentLast(): Map<String, JsonElement> =
+        Json.parseToJsonElement(asked.last().body!!.toString(Charsets.UTF_8)).jsonObject.toMap()
+
+    private suspend fun refusal(call: suspend () -> Unit): TeamCallException.Refused = try {
+        call()
+        throw AssertionError("It was not refused")
+    } catch (e: TeamCallException.Refused) {
+        e
+    }
+
+    /** What the service itself answers, by name. All platforms have the same file. */
+    private fun samples(): Map<String, JsonObject> =
+        javaClass.getResource("/team-mobile.json")!!.readText().let(Json::parseToJsonElement)
+            .jsonObject.getValue("samples").jsonArray.map { it.jsonObject }.associateBy { it.text("name") }
+
+    private fun JsonObject.text(key: String): String = getValue(key).jsonPrimitive.content
 
     @Test
     fun `an id that is no id never becomes part of an address`() {

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { FrontBotTracker, FrontSessionsTracker, OpenedSessionsTracker } from './front-sessions'
+import {
+  FrontBotTracker,
+  FrontSessionsTracker,
+  OpenedSessionsTracker,
+  shownOnHost,
+} from './front-sessions'
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -10,6 +15,31 @@ function deferred<T = void>() {
   })
   return { promise, resolve, reject }
 }
+
+describe('shownOnHost', () => {
+  it('names the sessions of that host, and says whether the window has the focus', () => {
+    const shown = { sessionIds: ['here', 'there'], focused: false, opened: ['here'] }
+    expect(shownOnHost(['here'], shown)).toEqual({
+      sessionIds: ['here'],
+      focused: false,
+      opened: ['here'],
+    })
+    expect(shownOnHost(['there'], shown)).toEqual({
+      sessionIds: ['there'],
+      focused: false,
+      opened: [],
+    })
+  })
+
+  it('tells a window that is hidden from one that shows something else', () => {
+    const none = { sessionIds: [], opened: [] }
+    expect(shownOnHost([], { ...none, focused: false })).toEqual({ sessionIds: [], focused: false })
+    expect(shownOnHost([], { ...none, focused: true })).toEqual({ sessionIds: [], focused: true })
+    // In view without the focus, only with a session of another host.
+    const elsewhere = { sessionIds: ['there'], focused: false, opened: [] }
+    expect(shownOnHost([], elsewhere)).toEqual({ sessionIds: [] })
+  })
+})
 
 describe('FrontSessionsTracker', () => {
   it('commits the dedupe key only after sessions.show succeeds and retries after transient failure', async () => {

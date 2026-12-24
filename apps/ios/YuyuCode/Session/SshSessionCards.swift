@@ -612,6 +612,7 @@ struct SshAccessLine: View {
                 .threadFont(12.5, .semibold, relativeTo: .caption)
             }
             .foregroundStyle(Palette.danger)
+            .loadingInk(Palette.danger)
             .padding(.horizontal, 10)
             .frame(height: 26)
             .background(Palette.dangerTint, in: Capsule())

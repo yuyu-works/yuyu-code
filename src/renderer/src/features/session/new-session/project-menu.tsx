@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactElement } from 'react'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { ComputerIcon, FolderOpenIcon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -81,6 +81,8 @@ export function ProjectMenu({
   chip = false,
   host,
   disabled = false,
+  trigger,
+  align,
 }: {
   project: Project | null
   noProject: boolean
@@ -95,6 +97,10 @@ export function ProjectMenu({
   /** Lists only this host's projects, null being this computer, as the chosen host's. */
   host?: string | null
   disabled?: boolean
+  /** The caller's own button, which says the project itself. */
+  trigger?: ReactElement
+  /** Horizontal alignment of the popup relative to the button. */
+  align?: 'start' | 'center' | 'end'
 }) {
   const { t } = useTranslation('session')
   const choose = onChoose ?? chooseNewSessionProject
@@ -166,7 +172,7 @@ export function ProjectMenu({
     !!host &&
     listed.length === 0 &&
     !hosts.some((h) => h.id === host && h.connection.state === 'online')
-  const Trigger = chip ? ComboboxPrimitive.Trigger : ComboboxTrigger
+  const Trigger = chip || trigger ? ComboboxPrimitive.Trigger : ComboboxTrigger
   const [browsing, setBrowsing] = useState<{ hostId: string; open: boolean } | null>(null)
   if (disabled && browsing?.open) setBrowsing((b) => (b ? { ...b, open: false } : b))
   const hostName = (hostId: string | null) =>
@@ -304,10 +310,12 @@ export function ProjectMenu({
         })
       }
     >
-      {/* The tray's link names the target alone, without the select's chevron. */}
+      {/* The tray's link names the target alone, without the select's chevron; what a caller's own
+          button holds stands in the place of the names below. */}
       <Trigger
         render={
-          chip ? (
+          trigger ??
+          (chip ? (
             <button
               type="button"
               aria-label={triggerAriaLabel}
@@ -322,7 +330,7 @@ export function ProjectMenu({
               title={triggerTitle}
               className="min-w-13 shrink-10 gap-1 px-2.25 text-control font-normal has-data-[icon=inline-end]:pr-2.25"
             />
-          )
+          ))
         }
       >
         {selectedBot ? (
@@ -369,7 +377,11 @@ export function ProjectMenu({
           </>
         )}
       </Trigger>
-      <ComboboxContent sideOffset={8} className="kettu-project-menu flex w-70 max-w-80 flex-col">
+      <ComboboxContent
+        sideOffset={8}
+        align={align}
+        className="kettu-project-menu flex w-70 max-w-80 flex-col"
+      >
         <ComboboxInput
           className="shrink-0"
           showTrigger={false}

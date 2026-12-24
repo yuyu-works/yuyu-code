@@ -4967,9 +4967,11 @@ export class AgentHost {
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
             ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
+            restoredAt: this.sessions.restoredAt(sessionId),
           }
         },
         isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
+        workHeldOpen: (sessionId) => this.sessions.workHeldOpen(sessionId),
         shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
         markRead: (sessionId) => this.sessions.noteSeen(sessionId),
         opened: (sessionId) => this.sessions.noteOpened(sessionId),
@@ -4982,7 +4984,8 @@ export class AgentHost {
         pendingTargetAsks: (botId) => this.sessions.pendingBotTargetAsks(botId),
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
-        isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
+        isBotWorktreeMerged: (sessionId, deliveredInto) =>
+          this.sessions.isBotWorktreeMerged(sessionId, deliveredInto),
         removeBotWorktree: (sessionId, why, options) =>
           this.sessions.removeBotWorktree(sessionId, why, options),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),
@@ -12648,8 +12651,8 @@ export class AgentHost {
         }
         return outcome
       },
-      'sessions.toolArchive': ({ sessionId, subSessions }) =>
-        sessions.archiveFromTool(sessionId, subSessions ?? true),
+      'sessions.toolArchive': ({ sessionId, subSessions, ifUnused }) =>
+        sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused),
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
         sessions.markReadFromTool(sessionId, { allowBotMain: false }),

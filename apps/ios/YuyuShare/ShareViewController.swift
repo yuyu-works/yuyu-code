@@ -15,7 +15,8 @@ final class ShareViewController: UIViewController {
         model.discard()
         self?.close(saved)
       }
-      .environment(\.locale, locale))
+      .environment(\.locale, locale)
+      .progressViewStyle(.dots))
     addChild(hosting)
     hosting.view.frame = view.bounds
     hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]

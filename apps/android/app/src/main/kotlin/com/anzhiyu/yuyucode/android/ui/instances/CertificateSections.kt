@@ -124,6 +124,7 @@ internal fun ServerReviewScaffold(
     primaryEnabled: Boolean = true,
     isBusy: Boolean = false,
     secondaryLabel: String? = null,
+    secondaryEnabled: Boolean = true,
     onSecondary: () -> Unit = {},
     notes: List<String> = emptyList(),
     /** Why the main button got the user nowhere. */
@@ -228,6 +229,7 @@ internal fun ServerReviewScaffold(
                         val secondary: @Composable (Modifier) -> Unit = { modifier ->
                             YuyuButton(
                                 text = secondaryLabel.orEmpty(),
+                                enabled = secondaryEnabled,
                                 style = YuyuButtonStyle.Subtle,
                                 onClick = onSecondary,
                                 modifier = modifier.heightIn(min = 48.dp),
@@ -917,7 +919,7 @@ internal fun RecoveryDisclosureSection(recovery: InstanceRecoveryPolicy) {
 }
 
 @Composable
-private fun PolicyBulletRow(
+internal fun PolicyBulletRow(
     icon: YuyuIcon,
     iconTint: Color,
     title: String,

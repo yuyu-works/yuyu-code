@@ -170,7 +170,7 @@ struct VoiceRecordingBar: View {
           if isFinalizing || isPreparing {
             ProgressView()
               .controlSize(.small)
-              .tint(Palette.control)
+              .loadingInk(Palette.control)
           } else {
             VoiceWaveformView(levels: controller.levels, tint: nearLimit ? Palette.dangerStrong : Palette.control)
               .minimumScaleFactor(0.6)
@@ -511,7 +511,7 @@ struct RemoteDesktopVoicePanel: View {
         .accessibilityLabel(Text("Cancel voice input", tableName: "Yuyu"))
 
         if controller.phase == .finalizing || controller.phase == .preparing {
-          ProgressView().controlSize(.small).tint(.white)
+          ProgressView().controlSize(.small).loadingInk(.white)
             .frame(maxWidth: .infinity)
         } else {
           VoiceWaveformView(

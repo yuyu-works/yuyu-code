@@ -57,6 +57,14 @@ struct AccountView: View {
           CompanyFact(Text("Address", tableName: "Yuyu"), code: instance.displayHost)
         }
 
+        if app.teamInstancesEnabled {
+          Section {
+            AccountIDRow(id: account.profile.id)
+          } footer: {
+            FormFootnoteMark { Text("The person inviting you may ask for this.", tableName: "Yuyu") }
+          }
+        }
+
         Section {
           DestructiveRow(title: Text("Sign out of company account", tableName: "Yuyu")) {
             Task { await app.account.signOut() }
@@ -313,6 +321,36 @@ private struct DeviceRow: View {
       return "\(client.kettuLine) · \(seen)"
     }
     return client.kettuLine
+  }
+}
+
+/// The ID that somebody has to have to invite this account, which a tap copies.
+private struct AccountIDRow: View {
+  let id: String
+  @State private var copied = false
+
+  var body: some View {
+    Button {
+      UIPasteboard.general.string = id
+      copied = true
+      Task {
+        try? await Task.sleep(for: .seconds(2))
+        copied = false
+      }
+    } label: {
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(copied ? "Copied" : "Account ID", tableName: "Yuyu").foregroundStyle(Palette.ink)
+          Text(verbatim: id).font(Typography.mono(13, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
+        }
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        Image(icon: copied ? .check : .copy).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
+          .accessibilityHidden(true)
+      }
+      .contentShape(Rectangle())
+    }
   }
 }
 
