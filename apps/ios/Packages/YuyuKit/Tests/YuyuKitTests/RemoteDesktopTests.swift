@@ -812,6 +812,21 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(abs(sync.cursor.x - 0.4) < 1e-9 && abs(sync.cursor.y - 0.4) < 1e-9)
   }
 
+  @Test func aClickRightAfterASlideGoesWhereThePointerIsShown() {
+    // The finger went right and came back, so the computer passes the place where the pointer is now,
+    // and says so, before it has followed all the way.
+    var sync = RemoteDesktopTrackpadCursorSync()
+    _ = sync.applyDirectPosition(x: 0.5, y: 0.5, at: 10)
+    var outcomes: [RemoteDesktopTrackpadCursorSync.HostCursorOutcome] = []
+    for (x, time) in [(0.5, 10.02), (0.56, 10.05), (0.6, 10.1), (0.5, 10.15)] {
+      outcomes.append(
+        sync.receiveHostCursor(RemoteDesktopCursorState(x: x, y: 0.5), at: time, rttMs: 100, canControl: true))
+      #expect(sync.cursor.x == 0.5, "at \(time)")
+    }
+    #expect(outcomes.last == .suppressed)
+    #expect(sync.pendingRemoteReconciliation == nil)
+  }
+
   @Test func trackpadCursorSyncResetsOnDisplaySwitchAndReadOnlyDemotion() {
     var sync = RemoteDesktopTrackpadCursorSync()
     _ = sync.applyDirectPosition(x: 0.85, y: 0.15, at: 5.0)

@@ -6,9 +6,9 @@
   /// Debug build launched with `-KettuGallery remote-desktop` opens it as a tap on the entry does;
   /// `-KettuRemoteCursor` names the pointer's shape, or `hidden` for a computer that reports none, and
   /// `-KettuRemoteState` lists what else is different: `displays` for a second one, `controlled` for
-  /// another device in control, `windows` for a computer that is no Mac, `reconnecting` for a
-  /// connection that went. What is typed or clicked goes into the file `-KettuRemoteLog` names, if any.
-  /// None is in a Release build.
+  /// another device in control, `windows` for a computer that is no Mac, `clicks` for one that counts
+  /// clicks, and `reconnecting` for a connection that went. What is typed or clicked goes into the
+  /// file `-KettuRemoteLog` names, if any. None is in a Release build.
   enum RemoteDesktopGallery {
     static var isOn: Bool { UserDefaults.standard.string(forKey: "KettuGallery") == "remote-desktop" }
 
