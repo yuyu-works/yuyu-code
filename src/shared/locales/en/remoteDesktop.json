@@ -20,7 +20,7 @@
     "backToHubHint": "Return to Remote Desktop hub (keeps connection paused for 5 min)",
     "connecting": "Connecting to {{host}}…",
     "connectingP2p": "Establishing direct P2P connection to {{host}}…",
-    "reconnectingP2p": "Direct P2P connection dropped. Reconnecting P2P…",
+    "reconnecting": "Reconnecting…",
     "waitingFrame": "Waiting for first video frame…",
     "disconnected": "Disconnected",
     "reconnect": "Reconnect",
@@ -51,7 +51,7 @@
     },
     "relay": {
       "ask": "Use the sponsored node {{node}}?",
-      "privacy": "If direct and P2P connections fail, devices signed in at both ends can send end-to-end encrypted video through a sponsored node marked “Remote Desktop”. The node can see connection addresses, times and traffic volume, but cannot see the screen. Turn on “Official nodes only” to disable this.",
+      "privacy": "Until a direct or P2P connection is through, a sponsored node marked “Remote Desktop” carries the end-to-end encrypted video, which then moves to P2P by itself. Once allowed, every connection prepares this route as well. The node can see connection addresses, times and traffic volume, but cannot see the screen. Turn on “Official nodes only” to disable this.",
       "allow": "Use sponsored nodes",
       "via": "Video via {{node}}",
       "sessionRoute": "Session connection",

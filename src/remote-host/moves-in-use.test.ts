@@ -220,12 +220,14 @@ async function setup(hkMs = 20) {
     rdRelay: {
       catalog: { rdGrant: async () => grant, rdCurrent: () => grant },
       watch: () => {},
-      connect: async () => {
+      pick: async () => grant,
+      connect: async (...[, , , , there]) => {
+        await there
         const [device, hostEnd] = memoryTransports()
         env.server.acceptRdRelay(hostEnd, { regionId: grant.id, generation: grant.generation })
         return device
       },
-    } as unknown as RdRelay,
+    } satisfies Partial<RdRelay> as unknown as RdRelay,
     retryDelay: () => 20,
     networkCheckMs: null,
     compareAfterMs: 50,

@@ -2900,6 +2900,9 @@ public actor RemoteChannel: HostChannel {
       case "response.stream":
         if let wire = value["id"]?.intValue, let id = inFlight.removeValue(forKey: wire) {
           receivedStreamedResponse(value, for: id)
+        } else if let stream = Self.streamId(value["stream"]) {
+          // Given up before the host began to answer, which would send the whole of it all the same.
+          sendJSON(Self.cancelling(stream))
         }
       case "error":
         if let wire = value["id"]?.intValue, let id = inFlight.removeValue(forKey: wire) {

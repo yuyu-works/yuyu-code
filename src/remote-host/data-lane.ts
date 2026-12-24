@@ -62,6 +62,17 @@ export type DataLaneRouteKind =
   | 'community-relay'
   | 'main-relay'
 
+/** One way to a host, for a caller that tries several at once and picks among them itself. */
+export type DataLaneLeg = 'direct' | 'p2p' | 'relay'
+
+function runsOnLeg(routeKind: DataLaneRouteKind, leg: DataLaneLeg | undefined): boolean {
+  if (leg === 'p2p') return routeKind === 'p2p'
+  if (leg === 'direct') {
+    return routeKind === 'lan-direct' || routeKind === 'direct' || routeKind === 'ssh'
+  }
+  return true
+}
+
 /** Resolves a relay policy from `relayPolicy` and legacy `disallowMainRelay` flags. */
 export function resolveDataLaneRelayPolicy(options?: {
   relayPolicy?: DataLaneRelayPolicy
@@ -551,6 +562,8 @@ export class ClientDataLane {
   private keepalive: Keepalive | null = null
   private stopBeat: (() => void) | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
+  /** Those who wait for an answer, told whether one came. */
+  private readonly asking = new Set<(answered: boolean) => void>()
   private _draining = false
   private _closed = false
   private _closingReason: ClosingReason | null = null
@@ -660,6 +673,21 @@ export class ClientDataLane {
     return this.mux.openStream(target, openOptions)
   }
 
+  /** Whether the host answers here `within` so many milliseconds. */
+  answers(within: number): Promise<boolean> {
+    if (this._closed) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const done = (answered: boolean): void => {
+        clearTimeout(timer)
+        this.asking.delete(done)
+        resolve(answered)
+      }
+      const timer = setTimeout(() => done(false), within)
+      this.asking.add(done)
+      this.ping()
+    })
+  }
+
   /** 标记所在中继节点正在排空：不再接纳新流；当 `closeIfIdle` 为 true 且无活跃流时立刻关闭。 */
   markDraining(closeIfIdle = true): void {
     if (this._closed || this._draining) return
@@ -688,8 +716,11 @@ export class ClientDataLane {
       this.channel.send({ type: 'pong' } satisfies Pong).catch(() => {})
       return
     }
-    if (pingPong === 'pong') this.pace?.answered()
-    if (pingPong) return
+    if (pingPong) {
+      this.pace?.answered()
+      for (const done of [...this.asking]) done(true)
+      return
+    }
     const closing = parseClosing(value)
     if (closing) {
       this._closingReason = closing.reason
@@ -735,6 +766,7 @@ export class ClientDataLane {
     this.keepalive?.stop()
     this.keepalive = null
     this.stopBeat?.()
+    for (const done of [...this.asking]) done(false)
     this.mux.close({
       code:
         this._closingReason === 'removed' || this._closingReason === 'other_account'
@@ -771,6 +803,14 @@ export interface OpenDataStreamOptions {
   onLane?(lane: ClientDataLane): void
 }
 
+export interface ConnectLaneOptions {
+  leg: DataLaneLeg
+  /** Ends the dial too, once nobody else waits for this way. */
+  signal: AbortSignal
+  relayPolicy?: DataLaneRelayPolicy
+  bypassP2pBackoff?: boolean
+}
+
 export interface DialDataLaneOptions {
   /** Relay restriction policy (`'any'`, `'no-main'`, or `'no-official'`). */
   relayPolicy?: DataLaneRelayPolicy
@@ -780,6 +820,10 @@ export interface DialDataLaneOptions {
   bypassP2pBackoff?: boolean
   /** Keeps off the host's direct addresses. */
   relayOnly?: boolean
+  /** Tries this way and no other. */
+  leg?: DataLaneLeg
+  /** Punches anew, as the peer connection there is no longer answers. */
+  newPeer?: boolean
 }
 
 /** 底层数据面拨号结果，由 `HostClient` 完成直连/SSH/P2P/中继选路及握手后交付给连接池。 */
@@ -823,7 +867,12 @@ interface PendingDial {
   hostId: string
   controller: AbortController
   promise: Promise<ClientDataLane>
+  /** Callers that have not given up. */
+  waiting: number
 }
+
+/** How long a connection already there has to answer before somebody relies on it. */
+const REUSED_LANE_ANSWER_MS = 1_500
 
 /**
  * 客户端多主机 Data Lane 按需连接池：
@@ -861,6 +910,34 @@ export class ClientDataLanePool {
       relayPolicy: resolveDataLaneRelayPolicy(options),
       relayOnly: true,
     })
+  }
+
+  /**
+   * A connection over one way, for a caller that opens its streams there itself. One that is there
+   * already has to answer first: after a sleep it may be gone without anybody having noticed.
+   */
+  async connect(hostId: string, options: ConnectLaneOptions): Promise<ClientDataLane> {
+    if (this.closed) {
+      throw new PortRequestError({ code: 'unavailable', message: 'Data lane pool is closed' })
+    }
+    const { signal, ...wanted } = options
+    const existing = this.reusable(hostId, wanted)
+    let newPeer = false
+    if (existing) {
+      if (await existing.answers(REUSED_LANE_ANSWER_MS)) return existing
+      signal.throwIfAborted()
+      this.moveToDraining(hostId, existing, true)
+      newPeer = options.leg === 'p2p'
+    }
+    return this.acquireLane(hostId, signal, { ...wanted, ...(newPeer ? { newPeer } : {}) })
+  }
+
+  private reusable(hostId: string, options: DialDataLaneOptions): ClientDataLane | null {
+    const { leg, relayOnly } = options
+    const lane =
+      relayOnly || leg === 'relay' ? this.getRelayedLane(hostId) : this.getActiveLane(hostId)
+    if (!lane || !laneSatisfiesRelayPolicy(lane, resolveDataLaneRelayPolicy(options))) return null
+    return runsOnLeg(lane.routeKind, leg) ? lane : null
   }
 
   /** 返回某主机（或所有主机）当前仍存活的数据面连接总数（含排空收尾中的连接）。 */
@@ -975,14 +1052,16 @@ export class ClientDataLanePool {
     dialOptions: DialDataLaneOptions = {},
   ): Promise<ClientDataLane> {
     const relayPolicy = resolveDataLaneRelayPolicy(dialOptions)
-    const relayOnly = dialOptions.relayOnly === true
-    const existing = relayOnly ? this.getRelayedLane(hostId) : this.getActiveLane(hostId)
-    if (existing && laneSatisfiesRelayPolicy(existing, relayPolicy)) return existing
+    const { leg } = dialOptions
+    const relayOnly = dialOptions.relayOnly === true || leg === 'relay'
+    const existing = this.reusable(hostId, dialOptions)
+    if (existing) return existing
 
     const dialKey = [
       hostId,
       ...(relayPolicy === 'any' ? [] : [relayPolicy]),
       ...(relayOnly ? ['relay'] : []),
+      ...(leg ? [`leg:${leg}`] : []),
     ].join('\0')
     let pending = this.pendingDials.get(dialKey)
     if (!pending) {
@@ -992,6 +1071,8 @@ export class ClientDataLanePool {
         allowMainRelay: relayPolicy === 'any',
         ...(dialOptions.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
         ...(relayOnly ? { relayOnly } : {}),
+        ...(leg ? { leg } : {}),
+        ...(dialOptions.newPeer ? { newPeer: true } : {}),
       }).finally(() => {
         if (this.pendingDials.get(dialKey)?.controller === controller) {
           this.pendingDials.delete(dialKey)
@@ -999,20 +1080,22 @@ export class ClientDataLanePool {
       })
       // 避免单次调用取消后孤立建连失败触发未捕获 Rejection
       promise.catch(() => {})
-      pending = { hostId, controller, promise }
+      pending = { hostId, controller, promise, waiting: 0 }
       this.pendingDials.set(dialKey, pending)
     }
+    const dial = pending
+    dial.waiting++
 
-    if (!signal) return pending.promise
+    if (!signal) return dial.promise
     return new Promise<ClientDataLane>((resolve, reject) => {
-      if (signal.aborted) {
-        return reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'))
-      }
       const onAbort = (): void => {
+        // Any other dial goes on, and what it reaches serves the next stream to the host.
+        if (--dial.waiting === 0 && leg) dial.controller.abort()
         reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'))
       }
+      if (signal.aborted) return onAbort()
       signal.addEventListener('abort', onAbort, { once: true })
-      pending.promise.then(
+      dial.promise.then(
         (lane) => {
           signal.removeEventListener('abort', onAbort)
           resolve(lane)
@@ -1093,9 +1176,10 @@ export class ClientDataLanePool {
           !previous.draining &&
           ((viaOfficialRelay && !previous.viaOfficialRelay) ||
             (viaCommunityRelay && !previous.viaCommunityRelay) ||
-            (viaMainRelay && !previous.viaMainRelay))
+            (viaMainRelay && !previous.viaMainRelay) ||
+            (lane.routeKind === 'p2p' && runsOnLeg(previous.routeKind, 'direct')))
         if (degradesPrevious) {
-          // Do not replace a stronger non-official / non-main lane with a more restricted relay lane.
+          // Do not replace a stronger lane with a more restricted relay's or a punched one.
           this.moveToDraining(hostId, lane, false)
           return lane
         }

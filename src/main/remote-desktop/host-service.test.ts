@@ -44,6 +44,7 @@ import {
   type RemoteDesktopSettings,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
+import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { DataLaneRouter } from '../../remote-host/data-lane'
 import { spawnManagedNativeProcess, type ManagedNativeProcess } from '../native-plugins/host'
@@ -2859,6 +2860,45 @@ describe('Remote Desktop Data Lane', () => {
       await service.dispose()
     }
   })
+
+  it.each(['host_disconnected', 'plugin_stopped', 'disabled'] as const)(
+    'names the reason as it closes both streams, for a viewer that misses the goodbye: %s',
+    async (reason) => {
+      const service = new RemoteDesktopHostService({
+        supported: true,
+        platform: 'darwin',
+        getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+        getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+        bridge: new MockPluginBridge(),
+      })
+      const closed: unknown[] = []
+      const attach = (channel: string) =>
+        new Promise<boolean>((resolve) => {
+          service.connectDataLanePort(
+            { deviceId: 'paired', deviceName: 'Viewer', via: 'p2p', role: 'owner' },
+            channel,
+            { viewerId: 'rd_told', mode: 'view' },
+            {
+              send: (msg) => {
+                if (msg.type === 'lane.ack') resolve(msg.ok)
+                if (msg.type === 'lane.close') closed.push(remoteDesktopClosedFor(msg.error))
+              },
+              onMessage: () => {},
+              onClose: () => {},
+              close: () => {},
+            },
+          )
+        })
+      try {
+        expect(await attach(REMOTE_DESKTOP_CONTROL_CHANNEL)).toBe(true)
+        expect(await attach(REMOTE_DESKTOP_VIDEO_CHANNEL)).toBe(true)
+        await service.disconnectAll(reason)
+        expect(closed).toEqual([reason, reason])
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
 
   it('isolates a dedicated viewer from ordinary and concurrent streams of the same device', async () => {
     const bridge = new MockPluginBridge()

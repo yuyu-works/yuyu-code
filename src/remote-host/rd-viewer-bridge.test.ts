@@ -1,22 +1,31 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
-import type {
-  RemoteDesktopRouteKind,
-  RemoteDesktopViewerInbound,
-  RemoteDesktopViewerOutbound,
+import {
+  encodeRemoteDesktopControlMessage,
+  encodeRemoteDesktopVideoFrame,
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_VIDEO_CHANNEL,
+  type RemoteDesktopRouteKind,
+  type RemoteDesktopViewerInbound,
+  type RemoteDesktopViewerOutbound,
 } from '@shared/remote-desktop'
+import { BYTES_PER_FRAME } from '@shared/remote/channel'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { LogFn } from '../agent-host/storage'
 import { classifyRouteKind, type HostClient, type HostRouteInfo } from './client'
-import type { DataLaneRouteKind } from './data-lane'
+import { DataLaneRouter, type DataLaneLeg, type DataLaneRouteKind } from './data-lane'
+import { bridgeRemoteDesktopDataLane } from './device-remote-desktop'
+import { RdRelayFailure } from './rd-relay'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
+import { heldTransports, memoryPorts, type HeldTransports } from './testing/memory'
+import { setupRdRelayClient, setupRdRelayServer } from './testing/rd-relay'
 
 const noopLog: LogFn = () => {}
 
-/** Without a relay grant the client propagates the original data lane failure. */
-const noRelay: HostClient['openRdRelay'] = async (_hostId, _meta, fallback) => {
-  throw fallback
+/** What the client says when no relay marked for Remote Desktop applies. */
+const noRelay: HostClient['openRdRelay'] = async () => {
+  throw new RdRelayFailure('unavailable')
 }
 
 function makePort(): {
@@ -146,7 +155,7 @@ describe('attachRemoteDesktopViewerPort', () => {
       code: 'unavailable',
       message: 'Host closed data lane: stopping',
     })
-    const openDataStreamWithLane = vi.fn(async () => {
+    const connectDataLane = vi.fn<HostClient['connectDataLane']>(async () => {
       throw unavailableError
     })
     const client = {
@@ -160,7 +169,7 @@ describe('attachRemoteDesktopViewerPort', () => {
           routeKind: 'lan-direct',
         }),
       ),
-      openDataStreamWithLane,
+      connectDataLane,
     } as unknown as HostClient
 
     const { port, sent, closed } = makePort()
@@ -170,7 +179,7 @@ describe('attachRemoteDesktopViewerPort', () => {
       expect(closed()).toBe(true)
     })
 
-    expect(openDataStreamWithLane).toHaveBeenCalledTimes(1)
+    expect(connectDataLane.mock.calls.map(([, leg]) => leg)).toEqual(['direct', 'p2p', 'relay'])
     expect(sent).toEqual([
       { type: 'phase', phase: 'connecting' },
       {
@@ -202,7 +211,7 @@ describe('attachRemoteDesktopViewerPort', () => {
     const client = {
       openRdRelay: noRelay,
       hostRouteInfo: vi.fn(() => infoCalls[Math.min(index++, infoCalls.length - 1)]!),
-      openDataStreamWithLane: vi.fn(async () => {
+      connectDataLane: vi.fn(async () => {
         throw new PortRequestError({
           code: 'unavailable',
           message: 'Data lane closed',
@@ -239,7 +248,7 @@ describe('attachRemoteDesktopViewerPort', () => {
   ])(
     'reports accurate routeKind (%s -> %s) on pre-check RPC fallback for legacy hosts',
     async (controlRoute, expectedViewerRoute) => {
-      const openDataStreamWithLane = vi.fn()
+      const connectDataLane = vi.fn()
       const client = {
         hostRouteInfo: vi.fn(() =>
           makeRouteInfo({
@@ -250,7 +259,7 @@ describe('attachRemoteDesktopViewerPort', () => {
             routeKind: controlRoute,
           }),
         ),
-        openDataStreamWithLane,
+        connectDataLane,
       } as unknown as HostClient
 
       const { port, sent, closed } = makePort()
@@ -260,7 +269,7 @@ describe('attachRemoteDesktopViewerPort', () => {
         expect(closed()).toBe(true)
       })
 
-      expect(openDataStreamWithLane).not.toHaveBeenCalled()
+      expect(connectDataLane).not.toHaveBeenCalled()
       expect(sent).toEqual([{ type: 'fallback-rpc', routeKind: expectedViewerRoute }])
     },
   )
@@ -274,7 +283,7 @@ describe('attachRemoteDesktopViewerPort', () => {
     'falls back to RPC with accurate routeKind (%s -> %s) when unavailable hits a late-discovered legacy host',
     async (controlRoute, expectedViewerRoute) => {
       const infoCalls = [
-        // Offline during pre-check so the bridge attempts openDataStreamWithLane.
+        // Offline during pre-check so the bridge tries every way.
         makeRouteInfo({
           online: false,
           supportsDataLane: false,
@@ -293,8 +302,9 @@ describe('attachRemoteDesktopViewerPort', () => {
       ]
       let index = 0
       const client = {
+        openRdRelay: noRelay,
         hostRouteInfo: vi.fn(() => infoCalls[Math.min(index++, infoCalls.length - 1)]!),
-        openDataStreamWithLane: vi.fn(async () => {
+        connectDataLane: vi.fn(async () => {
           throw new PortRequestError({
             code: 'unavailable',
             message: 'Host host-legacy does not support data lanes',
@@ -328,7 +338,7 @@ describe('attachRemoteDesktopViewerPort', () => {
           routeKind: 'community-relay',
         }),
       ),
-      openDataStreamWithLane: vi.fn(async () => {
+      connectDataLane: vi.fn(async () => {
         throw new PortRequestError({
           code: 'unavailable',
           message: 'Host host-legacy does not support data lanes',
@@ -364,7 +374,7 @@ describe('attachRemoteDesktopViewerPort', () => {
     const client = {
       openRdRelay: noRelay,
       hostRouteInfo: vi.fn(() => infoCalls[Math.min(index++, infoCalls.length - 1)]!),
-      openDataStreamWithLane: vi.fn(async () => {
+      connectDataLane: vi.fn(async () => {
         throw new PortRequestError({
           code: 'restricted',
           message: 'Official relay restricted',
@@ -395,13 +405,13 @@ describe('attachRemoteDesktopViewerPort', () => {
   })
 
   it('emits live phase with mapped routeKind when binary Data Lane streams open', async () => {
-    const controlStream = makeMuxStream()
-    const videoStream = makeMuxStream()
     const lane = {
       routeKind: 'official-relay' as DataLaneRouteKind,
-      openStream: vi.fn(async () => videoStream),
+      closed: false,
+      openStream: vi.fn(async () => makeMuxStream()),
     }
     const client = {
+      openRdRelay: noRelay,
       hostRouteInfo: vi.fn(() =>
         makeRouteInfo({
           online: true,
@@ -411,16 +421,84 @@ describe('attachRemoteDesktopViewerPort', () => {
           routeKind: 'official-relay',
         }),
       ),
-      openDataStreamWithLane: vi.fn(async () => ({ stream: controlStream, lane })),
+      connectDataLane: vi.fn(async (_hostId: string, leg: DataLaneLeg) => {
+        if (leg === 'relay') return lane
+        throw new PortRequestError({ code: 'unavailable', message: 'Data lane closed' })
+      }),
     } as unknown as HostClient
 
-    const { port, sent } = makePort()
+    const { port, sent, emitClose } = makePort()
     attachRemoteDesktopViewerPort(client, 'host-1', undefined, port, noopLog)
 
     await vi.waitFor(() => {
-      expect(sent).toContainEqual({ type: 'phase', phase: 'live', routeKind: 'relay' })
+      expect(sent).toContainEqual(
+        expect.objectContaining({ type: 'phase', phase: 'live', routeKind: 'relay' }),
+      )
     })
 
-    expect(lane.openStream).toHaveBeenCalledTimes(1)
+    expect(lane.openStream).toHaveBeenCalledTimes(2)
+    emitClose()
+  })
+})
+
+describe('a computer that ends a picture on a line full of it', () => {
+  it.each([
+    ['picture', [REMOTE_DESKTOP_VIDEO_CHANNEL, REMOTE_DESKTOP_CONTROL_CHANNEL]],
+    ['control', [REMOTE_DESKTOP_CONTROL_CHANNEL, REMOTE_DESKTOP_VIDEO_CHANNEL]],
+  ])('is not taken for a broken line, %s first', async (_first, order) => {
+    const main = new Map<string, PortChannel>()
+    const router = new DataLaneRouter()
+    const open = async ({ channel }: { channel: string }) => {
+      const [remote, end] = memoryPorts()
+      main.set(channel, end)
+      end.send({ type: 'lane.ack', ok: true })
+      return remote
+    }
+    bridgeRemoteDesktopDataLane(router, open, noopLog)
+    const env = await setupRdRelayServer({ dataLaneRouter: router })
+    onTestFinished(env.close)
+    let line!: HeldTransports
+    const { client, hostId } = await setupRdRelayClient(env, {}, () => {
+      line = heldTransports()
+      env.server.accept(line.host, 'direct')
+      return line.device
+    })
+    onTestFinished(() => client.stop())
+    await vi.waitFor(() => expect(client.hostRouteInfo(hostId).online).toBe(true))
+    const { port, sent } = makePort()
+    attachRemoteDesktopViewerPort(client, hostId, {}, port, noopLog)
+    await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ phase: 'live' }))
+
+    line.hold()
+    const picture = encodeRemoteDesktopVideoFrame({
+      kind: 'key',
+      displayIndex: 0,
+      cursorIncluded: false,
+      hardwareEncoded: true,
+      seq: 1,
+      timestampUs: 1_000,
+      width: 640,
+      height: 480,
+      payload: new Uint8Array(600_000),
+    })
+    main.get(REMOTE_DESKTOP_VIDEO_CHANNEL)!.send({ type: 'lane.data', data: picture })
+    await vi.waitFor(() => expect(line.host.buffered()).toBeGreaterThan(4 * BYTES_PER_FRAME))
+    // As main ends every viewer: a goodbye, and both streams closed at once.
+    const reason = 'host_disconnected'
+    const goodbye = { type: 'session.closed', viewerId: 'rd_1', reason } as const
+    const data = encodeRemoteDesktopControlMessage(goodbye)
+    main.get(REMOTE_DESKTOP_CONTROL_CHANNEL)!.send({ type: 'lane.data', data })
+    const waiting = line.waiting().length
+    for (const channel of order) {
+      const error = { code: 'unavailable', message: `Closed: ${reason}` }
+      main.get(channel)!.send({ type: 'lane.close', error })
+      main.get(channel)!.close()
+    }
+    await vi.waitFor(() => expect(line.waiting().length).toBe(waiting + 2))
+    line.release()
+    await vi.waitFor(() =>
+      expect(sent.at(-1)).toMatchObject({ message: { type: 'session.closed', reason } }),
+    )
+    expect(sent.some(({ type }) => type === 'closed')).toBe(false)
   })
 })
