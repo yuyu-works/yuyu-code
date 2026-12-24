@@ -357,7 +357,7 @@ export function RoutineRow({
         icon={<Icon icon={PlayIcon} size={12} />}
         onClick={actions.runNow}
       >
-        {t(calls ? 'rows.act.runAgain' : 'rows.act.runNow')}
+        {t(calls ? 'rows.act.runAgain' : 'routine.runNow')}
       </Button>
     )
   })()
@@ -365,7 +365,6 @@ export function RoutineRow({
   const menu = (
     <RoutineMenuItems
       routine={routine}
-      runNowLabel={t('rows.act.runNow')}
       onOpen={open}
       onMarkRead={routineUnseenKind(routine) === null ? undefined : actions.markRead}
       onViewRun={actions.viewActive}

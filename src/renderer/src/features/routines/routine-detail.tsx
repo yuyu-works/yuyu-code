@@ -292,10 +292,10 @@ function Acts({
           size="sm"
           variant="secondary"
           icon={<Icon icon={PlayIcon} size={13} />}
-          aria-label={t('rows.act.runNow')}
+          aria-label={t('routine.runNow')}
           onClick={actions.runNow}
         >
-          {t('rows.act.runNow')}
+          {t('routine.runNow')}
         </Button>
       )}
       <Toggle
@@ -479,7 +479,7 @@ function Notices({
         <Notice
           tone="amber"
           mark={<Icon icon={PauseIcon} size={16} />}
-          title={t('detail.held', { agent: agentName(state.pause.agentId, hostId) })}
+          title={t('pause.title', { agent: agentName(state.pause.agentId, hostId) })}
         >
           {pauseNotice(state.pause, pausePercent(routine), now, hostId)}
         </Notice>

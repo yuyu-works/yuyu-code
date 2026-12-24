@@ -53,7 +53,7 @@
   "signal": {
     "name": "定时任务，{{signal}}",
     "waiting_other": "{{count}} 个运行在等待批准",
-    "failed": "一个运行失败",
+    "failed": "有一次没跑成",
     "running_other": "{{count}} 个定时任务运行中",
     "withRunning": "{{signal}}，{{running}}",
     "unread": "一个运行已结束"
@@ -62,7 +62,7 @@
     "on": "开启",
     "off": "关闭",
     "done": "已完成",
-    "paused": "已暂停",
+    "paused": "先停着",
     "waiting": "等待批准",
     "waitingSince": "自 {{time}} 起等待你的批准",
     "running": "运行中",
@@ -72,18 +72,18 @@
     "next": "下次运行 {{when}} · {{away}}",
     "nextToday": "下次运行 今天 {{time}} · {{away}}",
     "nextTomorrow": "下次运行 明天 {{time}} · {{away}}",
-    "pausedUntil": "暂停至 {{time}}：{{reason}}",
-    "pausedUntilDay": "暂停至 {{day}} {{time}}：{{reason}}",
-    "pausedFor": "已暂停：{{reason}}"
+    "pausedUntil": "先停着，{{time}} 恢复：{{reason}}",
+    "pausedUntilDay": "先停着，{{day}} {{time}} 恢复：{{reason}}",
+    "pausedFor": "先停着：{{reason}}"
   },
   "pause": {
-    "title": "{{agent}} 的定时任务已暂停",
-    "used": "{{agent}} 的限额已用 {{percent}}%（{{limit}}）",
-    "reached": "{{agent}} 的限额已用完（{{limit}}）",
-    "limitUsed": "限额已用 {{percent}}%（{{limit}}），到 {{at}}% 就先停。",
-    "limitReached": "限额已用完（{{limit}}）。",
-    "resumes": "定时任务将于 {{time}} 恢复。",
-    "resumesDay": "定时任务将于 {{day}} {{time}} 恢复。",
+    "title": "{{agent}} 的任务先停着",
+    "used": "{{limit}}额度用了 {{percent}}%（{{agent}}）",
+    "reached": "{{limit}}额度用完了（{{agent}}）",
+    "limitUsed": "{{limit}}额度用了 {{percent}}%，到 {{at}}% 就先停。",
+    "limitReached": "{{limit}}额度用完了。",
+    "resumes": "{{time}} 恢复后接着跑。",
+    "resumesDay": "{{day}} {{time}} 恢复后接着跑。",
     "notice": "{{use}}{{resume}}"
   },
   "when": {
@@ -173,7 +173,7 @@
     "rename": "重命名",
     "create": "创建定时任务",
     "cancel": "取消",
-    "runNow": "立即运行",
+    "runNow": "现在跑",
     "viewRunningSession": "查看运行中会话",
     "stopRun": "停止",
     "stoppingRun": "停止中…",
@@ -246,8 +246,8 @@
     "keptConfirmTitle_other": "最多移除 {{count}} 个更早的运行会话？"
   },
   "runsHint": {
-    "new": "创建之后，立即运行可以先试一次。",
-    "newAt": "创建之后，立即运行可以先试一次，或等第一次运行：{{when}}。"
+    "new": "创建之后，点「现在跑」可以先试一次。",
+    "newAt": "创建之后，点「现在跑」可以先试一次，或等第一次运行：{{when}}。"
   },
   "permission": {
     "levels": "权限",
@@ -289,7 +289,7 @@
       "name": "会话权限模式",
       "description": "直接指定运行会话使用的权限档位（覆盖上方范围）；默认遵循上方权限范围。",
       "botLimit": "每个项目会话都按本任务的权限和 Bot 对该目标的授权中较低的一档运行。Bot 自己的工作目录最高只允许编辑并运行命令。",
-      "botWarning": "定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。",
+      "botWarning": "定时运行和「现在跑」均可使用完全访问。需要你本人确认的请求仍会等待你审批。",
       "botFullDescription": "受该 Bot 在当前目标上的授权上限约束；当前目标最高允许「完全访问」。",
       "botCappedDescription": "受该 Bot 在当前目标上的授权上限约束，当前目标最高可选「{{max}}」。",
       "botNoGrantDescription": "该 Bot 尚未获得当前目标授权；请先在授权中放行该目标，或切换至 Bot 工作区。",
@@ -332,7 +332,7 @@
     "hours_other": "{{count}} 小时"
   },
   "trigger": {
-    "manual": "立即运行",
+    "manual": "手动",
     "catchUp": "补运行",
     "schedule": "按计划"
   },
@@ -342,12 +342,12 @@
     "waiting": "等待批准",
     "queued": "排队中",
     "succeeded": "已完成",
-    "failed": "失败",
+    "failed": "没跑成",
     "timedOut": "已超时",
     "cancelled": "已取消",
     "interrupted": "已中断",
     "skippedOverlap": "已跳过：上次运行还在工作。",
-    "skippedLimit": "已跳过：套餐限额已用到 {{percent}}%。",
+    "skippedLimit": "已跳过：套餐额度用到了 {{percent}}%。",
     "botDailyLimit": "已跳过：{{bot}} 已达到每日派发上限（{{limit}} 次）。",
     "botConcurrentLimit": "已跳过：{{bot}} 已达到并发会话上限（{{limit}} 个）。",
     "hostBotLimit": "已跳过：主机已达到 Bot 并发会话上限（{{limit}} 个）。",
@@ -376,7 +376,7 @@
     "spanMonths_other": "近 {{count}} 个月",
     "status": {
       "succeeded": "成功",
-      "failed": "失败",
+      "failed": "没跑成",
       "timedOut": "超时",
       "skipped": "已跳过",
       "cancelled": "已取消",
@@ -489,7 +489,6 @@
     "limitReached": "额度用完了",
     "done": "跑完了",
     "act": {
-      "runNow": "现在跑",
       "runAgain": "再跑一次",
       "approve": "去批准",
       "look": "看看",
@@ -559,7 +558,6 @@
         "skipped": "上次跳过了"
       }
     },
-    "held": "{{agent}} 的任务先停着",
     "results": {
       "title": "结果",
       "byHand": "手动",

@@ -248,7 +248,7 @@ export function runEntries(runs: readonly RunView[]): RunEntry[] {
   return entries
 }
 
-/** "Run now", "Catch-up" or "Scheduled", after a run's time. */
+/** "By hand", "Catch-up" or "Scheduled", after a run's time. */
 export function runTrigger(run: RoutineRun): string {
   if (run.trigger === 'manual') return i18n.t('routines:trigger.manual')
   if (run.trigger === 'catch-up') return i18n.t('routines:trigger.catchUp')
@@ -439,7 +439,7 @@ export function pausePercentsText(routines: readonly RoutineView[]): string {
   )
 }
 
-/** "Paused until 2:30 PM: Claude Code's 5-hour limit is 92% used", under a routine's name. */
+/** "On hold until 2:30 PM: 92% of Claude Code's 5-hour limit used", under a routine's name. */
 function pausedText(pause: RoutinePause | null, now: number, hostId: string | null): string {
   if (!pause) return i18n.t('routines:state.paused')
   const reason = pauseReason(pause, hostId)

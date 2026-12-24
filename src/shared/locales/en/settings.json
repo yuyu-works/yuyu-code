@@ -121,9 +121,9 @@
       "keywords": "plan limit quota reset continue session"
     },
     "routinePausePercent": {
-      "name": "Pause routines at",
-      "description": "Once an agent has used this much of a plan limit, its routines wait for the limit to reset, and a Bot’s running routines start no more sessions on it. A used-up limit always pauses them.",
-      "keywords": "routine schedule plan usage limit quota percent threshold pause stop reset bot"
+      "name": "Hold routines at",
+      "description": "Once an agent has used this much of a plan limit, its routines hold, and go on when it resets; a Bot’s running routines start no more sessions on it. A used-up limit always holds them.",
+      "keywords": "routine schedule plan usage limit quota percent threshold hold pause stop reset bot"
     },
     "promptSuggestions": {
       "name": "Suggest the next message",
@@ -956,7 +956,7 @@
     },
     "routines": {
       "name": "Routine runs",
-      "description": "A run ended, or paused near a plan limit.",
+      "description": "A run ended, or routines are on hold near a plan limit.",
       "keywords": "routine schedule background"
     },
     "error": {
@@ -6171,7 +6171,7 @@
       },
       "routines": {
         "name": "Routine schedule templates",
-        "description": "Arrive paused on other computers so the same scheduled routine never fires twice."
+        "description": "Arrive turned off on other computers so the same scheduled routine never fires twice."
       },
       "sshBookmarks": {
         "name": "SSH server bookmark metadata",
@@ -6641,7 +6641,7 @@
       "sessionsDesc": "Preserves original working directories for resume; never added to Kettu auto-cleanup.",
       "sessionsToggleLabel": "Migrate sessions",
       "botsCount": "{{count}} Bots: {{names}}",
-      "botsRoutinesPausedPill": "{{count}} routines paused by default",
+      "botsRoutinesPausedPill": "{{count}} routines off by default",
       "botsDesc": "SOUL.md → ROLE.md · {{memories}} clean memories · {{skills}} skill hints · creates standalone Bots with no project access",
       "botsToggleLabel": "Migrate Bots",
       "reviewOrSkippedHeading": "Review or skipped",
@@ -6661,7 +6661,7 @@
       "receiptSessions": "Sessions imported",
       "receiptSessionsDetail": "{{count}} ({{native}} native resume · {{replica}} seed replica)",
       "receiptBots": "Standalone Bots created",
-      "receiptBotsPaused": "{{count}} (routines paused)",
+      "receiptBotsPaused": "{{count}} (routines off)",
       "receiptInitScripts": "Repo init scripts saved",
       "receiptInitScriptsValue": "{{count}} (saved only, not executed)",
       "receiptSkipped": "Sensitive items skipped",

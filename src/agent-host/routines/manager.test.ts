@@ -1512,7 +1512,7 @@ describe('RoutinesManager', () => {
       zhLimits = [nearLimit]
       zhHost.manager.limitsChanged('claude-code')
       expect(zhHost.paused).toHaveLength(1)
-      expect(zhHost.paused[0]?.body).toBe('5 小时限额剩余 8%')
+      expect(zhHost.paused[0]?.body).toBe('5 小时额度还剩 8%')
       expect(zhHost.paused[0]?.bodyTemplate).toEqual(enHost.paused[0]?.bodyTemplate)
       expect(zhHost.paused[0]?.bodyTemplate).toEqual({
         key: 'routines.pausedLeftNoReset',
@@ -1636,7 +1636,7 @@ describe('RoutinesManager', () => {
       expect(await noticeAt(undefined, weekly(92))).toEqual(unchanged)
       expect(await noticeAt(90, weekly(92))).toEqual(unchanged)
       expect(await noticeAt(70, weekly(75))).toEqual({
-        body: 'Weekly limit 75% used · routines pause at 70%',
+        body: 'Weekly limit 75% used · routines hold from 70%',
         key: 'joined.dot',
       })
       expect(await noticeAt(70, weekly(100, 'reached'))).toEqual({

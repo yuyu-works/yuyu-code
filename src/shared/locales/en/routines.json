@@ -64,7 +64,7 @@
     "on": "On",
     "off": "Off",
     "done": "Done",
-    "paused": "Paused",
+    "paused": "On hold",
     "waiting": "Waiting for approval",
     "waitingSince": "Waiting for your approval since {{time}}",
     "running": "Running",
@@ -74,18 +74,18 @@
     "next": "Next run {{when}} · {{away}}",
     "nextToday": "Next run today, {{time}} · {{away}}",
     "nextTomorrow": "Next run tomorrow, {{time}} · {{away}}",
-    "pausedUntil": "Paused until {{time}}: {{reason}}",
-    "pausedUntilDay": "Paused until {{day}} at {{time}}: {{reason}}",
-    "pausedFor": "Paused: {{reason}}"
+    "pausedUntil": "On hold until {{time}}: {{reason}}",
+    "pausedUntilDay": "On hold until {{day}} at {{time}}: {{reason}}",
+    "pausedFor": "On hold: {{reason}}"
   },
   "pause": {
-    "title": "{{agent}}'s routines are paused",
-    "used": "{{agent}}'s {{limit}} limit is {{percent}}% used",
-    "reached": "{{agent}}'s {{limit}} limit is reached",
-    "limitUsed": "The {{limit}} limit hit {{at}}% ({{percent}}% used).",
+    "title": "{{agent}}’s routines are on hold",
+    "used": "{{percent}}% of {{agent}}’s {{limit}} limit used",
+    "reached": "{{agent}}’s {{limit}} limit is reached",
+    "limitUsed": "{{percent}}% of the {{limit}} limit used, routines hold from {{at}}%.",
     "limitReached": "The {{limit}} limit is reached.",
-    "resumes": "They resume at {{time}}.",
-    "resumesDay": "They resume {{day}} at {{time}}.",
+    "resumes": "They go on when it resets at {{time}}.",
+    "resumesDay": "They go on when it resets {{day}} at {{time}}.",
     "notice": "{{use}} {{resume}}"
   },
   "when": {
@@ -342,7 +342,7 @@
     "hours_other": "{{count}} hours"
   },
   "trigger": {
-    "manual": "Run now",
+    "manual": "By hand",
     "catchUp": "Catch-up",
     "schedule": "Scheduled"
   },
@@ -357,7 +357,7 @@
     "cancelled": "Cancelled",
     "interrupted": "Interrupted",
     "skippedOverlap": "Skipped: the last run was still working.",
-    "skippedLimit": "Skipped: plan use reached {{percent}}%.",
+    "skippedLimit": "Skipped: {{percent}}% of a plan limit was used.",
     "botDailyLimit": "Skipped: {{bot}} reached its daily dispatch limit ({{limit}}).",
     "botConcurrentLimit": "Skipped: {{bot}} reached its concurrent session limit ({{limit}}).",
     "hostBotLimit": "Skipped: the host reached its limit of {{limit}} concurrent Bot sessions.",
@@ -510,7 +510,6 @@
     "limitReached": "Plan limit reached",
     "done": "Done",
     "act": {
-      "runNow": "Run now",
       "runAgain": "Run again",
       "approve": "Review",
       "look": "View",
@@ -580,7 +579,6 @@
         "skipped": "the last run was skipped"
       }
     },
-    "held": "{{agent}}’s routines are on hold",
     "results": {
       "title": "Results",
       "byHand": "By hand",
