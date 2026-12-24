@@ -864,6 +864,50 @@ describe('moving a picture from a relay to a better way', () => {
     expect(t.tried.length).toBeGreaterThan(before)
   })
 
+  describe('when nobody sees the picture', () => {
+    /** The viewers the host sends a picture to: those that opened one and were not paused. */
+    const streaming = (t: Awaited<ReturnType<typeof relayed>>): string[] =>
+      t
+        .viewers()
+        .filter(({ closed, video, read }) => {
+          const paused = read.findLast((message) => message.type === 'video.pause')?.paused
+          return !closed && video && !paused
+        })
+        .map(({ id }) => id)
+
+    it.each([
+      ['before the better way is through', 6_000, 0],
+      ['between its steady answers', 3_900, 1_000],
+    ])('has the host send none once hidden %s', async (_, at, after) => {
+      const t = await relayed(at)
+      await passed(after)
+      expect(t.viewers()).toHaveLength(1)
+      t.session.control({ type: 'video.pause', paused: true })
+      await passed(30_000)
+      expect(streaming(t)).toEqual([])
+      expect(t.lives()).toHaveLength(1)
+    })
+
+    it('goes on with the move once shown again', async () => {
+      const t = await relayed(6_000)
+      t.session.control({ type: 'video.pause', paused: true })
+      await passed(30_000)
+      expect(t.viewers()).toHaveLength(1)
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(5_000)
+      const [node, punched] = t.viewers()
+      expect(t.lives()).toHaveLength(2)
+      expect(t.lives()[1]).toMatch(/^p2p at /)
+      expect(node!.closed).toBe(true)
+      expect(streaming(t)).toEqual([punched!.id])
+      expect(t.host.controller).toBe(punched!.id)
+      const before = frames(t).length
+      t.host.frame(punched!.id)
+      await passed(RTT)
+      expect(frames(t)).toHaveLength(before + 1)
+    })
+  })
+
   it('leaves a punch that dropped just now alone for a while', async () => {
     const t = await relayed(300, { avoidP2p: true, lastRoute: 'rd-relay' })
     await passed(290_000)

@@ -490,13 +490,19 @@ export class ViewerSession {
         `still over ${this.route()} (better way: ${failure}); next try in ${wait / 1000} s`,
       )
       await sleep(wait, signal)
-      while (this.paused && !this.over) {
-        await new Promise<void>((resolve) => {
-          this.resumed = resolve
-          signal.addEventListener('abort', () => resolve(), { once: true })
-        })
-      }
+      await this.watched()
       if (!this.over) found = await this.better()
+    }
+  }
+
+  /** Until somebody sees the picture: a move meanwhile would have the host send it to nobody. */
+  private async watched(): Promise<void> {
+    const { signal } = this.ending
+    while (this.paused && !this.over) {
+      await new Promise<void>((resolve) => {
+        this.resumed = resolve
+        signal.addEventListener('abort', () => resolve(), { once: true })
+      })
     }
   }
 
@@ -519,6 +525,9 @@ export class ViewerSession {
     for (let i = 0; i < STEADY_ANSWERS; i++) {
       if (i > 0) await sleep(STEADY_EVERY_MS, signal)
       if (this.over || !(await lane.answers(STEADY_ANSWER_MS))) return 'no steady answer'
+      if (!this.paused) continue
+      await this.watched()
+      i = -1
     }
     if (this.over) return 'over'
     const from = this.shown!
