@@ -2424,6 +2424,7 @@ export class AgentHost {
       canAutoApplySelfUpdate: (sessionId) =>
         this.settings.strictPermissions !== true &&
         this.sessions.isOwnerDirectBotMain(sessionId) &&
+        this.sessions.actsForUser(sessionId) &&
         this.sessions.starterRank(sessionId) === 4,
       recordApplied: (sessionId, ask, outcome) => {
         this.sessions.botChangeApplied(sessionId, ask, outcome)

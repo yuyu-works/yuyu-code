@@ -11531,7 +11531,7 @@ export class BotManager {
   }): Promise<
     | { kind: 'denied'; reason: string }
     | { kind: 'already_registered'; project: Project }
-    | { kind: 'ask'; card: BotTargetAccessCardDraft }
+    | { kind: 'ask'; card: BotTargetAccessCardDraft; grants: boolean }
   > {
     await this.load()
     const bot = this.bots.get(params.botId)
@@ -11587,9 +11587,12 @@ export class BotManager {
     const existingPermanent =
       targetPolicy(bot).authorizedHosts?.some((h) => h.hostId === null) ?? false
     const wanted = params.level ?? computerGrant?.level ?? 'read'
+    const covered =
+      computerGrant !== undefined && grantLevelRank(computerGrant.level) >= grantLevelRank(wanted)
 
     return {
       kind: 'ask',
+      grants: !covered,
       card: {
         botId: bot.id,
         botName: bot.name,

@@ -1,22 +1,42 @@
 // Kettu's own gates follow who set off the running turn, not the session as a whole: Full access
 // passes what it may in the owner's own turns alone (#9132), and only those apply an ordinary
-// change to Kettu's own setup directly (#8694).
+// change to Kettu's own setup directly (#8694). What Bots and Routines are takes more in every mode:
+// the user's own words alone, and nothing beside them that calls tools itself (#1087).
 
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ConfigOption, FromChannel, FromDevice, FromSession } from '@shared/thread'
+import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
+import type { SwarmMemberState, SwarmSnapshot } from '@shared/swarm'
+import type {
+  BackgroundTaskView,
+  ConfigOption,
+  FromChannel,
+  FromDevice,
+  FromSession,
+  Patch,
+} from '@shared/thread'
+import { TURN_SOURCES } from '@shared/turn-origin'
 import type { AgentManager } from '../agents'
+import type { SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { GateAction } from '../permission-gates'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
+import type { MapperEffect } from '../session-updates'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
-import type { TurnOrigin } from '../turn-origin'
+import type { TurnOrigin, TurnSource } from '../turn-origin'
 
-const MODES = ['default', 'plan', 'acceptEdits', 'auto', 'bypassPermissions']
+const MODES = [
+  'default',
+  'plan',
+  'acceptEdits',
+  'auto',
+  'bypassPermissions',
+  ANTIGRAVITY_FULL_ACCESS,
+]
 const FULL = 'bypassPermissions'
 const AUTO = 'auto'
 
@@ -40,8 +60,6 @@ const FOR_THE_OWNER: GateAction[] = [
   'extension.install',
   'mcp.add',
   'mcp.switch',
-  'routine.change',
-  'bot.change',
   'project.register',
   'memory.global',
   'browser.upload',
@@ -50,6 +68,8 @@ const FOR_THE_OWNER: GateAction[] = [
   'ssh.access.production',
   'ssh.exec',
 ]
+/** What it passes only while nothing else can call tools in that turn. */
+const FOR_THE_OWNER_ALONE: GateAction[] = ['routine.change', 'bot.change']
 /** What `access` in `setup` gives in the owner's own Full access turn. */
 const OWNER = {
   origin: 'owner',
@@ -57,8 +77,11 @@ const OWNER = {
   full: true,
   always: ['ask'],
   rest: ['allow'],
+  alone: ['allow'],
   direct: true,
 }
+/** The same while something else may call tools in it. */
+const NOT_ALONE = { ...OWNER, alone: ['default'], direct: false }
 /** What it gives in every other turn, which `origin` set off. */
 const others = (origin: TurnOrigin) => ({
   origin,
@@ -66,6 +89,7 @@ const others = (origin: TurnOrigin) => ({
   full: false,
   always: ['ask'],
   rest: ['default'],
+  alone: ['default'],
   direct: false,
 })
 
@@ -120,6 +144,9 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
   const saved = (await sessionsFile(dir, () => {}).load()).sessions
   const modeOf = new Map(saved.map((item) => [item.acpSessionId, String(item.config?.mode)]))
   const running = new Map<string, () => void>()
+  const targets = new Map<string, SessionTarget>()
+  /** Whether the agent may have left a subagent running that it does not tell of. */
+  const untold = { may: false }
   const configOf = (acpId: string): ConfigOption[] => [
     {
       id: 'mode',
@@ -134,7 +161,8 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
   const connection = {
     isClosed: false,
     closed: new Promise<void>(() => {}),
-    register: () => {},
+    mayRunUntoldSubagents: () => untold.may,
+    register: (acpId: string, target: SessionTarget) => targets.set(acpId, target),
     unregister: () => {},
     reopen: () => {},
     rootOf: (id: string) => id,
@@ -195,6 +223,7 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
     git: () => null,
     events: new Proxy({} as SessionEvents, { get: () => () => {} }),
     settings: () => ({ startModes: {}, startedSessions: { reports: null }, ...settings }) as never,
+    timings: { cancelFallbackMs: 20 },
     botChatCeiling: () => 'full',
     botChatLevel: () => 'full',
   })
@@ -203,9 +232,12 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
 
   const started = (id: string) =>
     vi.waitFor(() => expect(running.has(`acp-${id}`)).toBe(true), { timeout: 5000 })
-  const finish = async (id: string) => {
+  const end = (id: string) => {
     running.get(`acp-${id}`)!()
     running.delete(`acp-${id}`)
+  }
+  const finish = async (id: string) => {
+    end(id)
     await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
   }
   /** Runs a turn a message starts, and gives what `look` sees while it runs. */
@@ -217,8 +249,16 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
     return seen
   }
   const text = [{ type: 'text' as const, text: 'Go on' }]
-  const say = (id: string, options?: { from?: FromSession; channel?: FromChannel; kettu?: true }) =>
-    sessions.queue(id, text, undefined, undefined, undefined, options)
+  /** A message of the user's own, unless `options` say otherwise. */
+  const say = (
+    id: string,
+    options: {
+      from?: FromSession
+      channel?: FromChannel
+      kettu?: true
+      source?: TurnSource
+    } = { source: 'user' },
+  ) => sessions.queue(id, text, undefined, undefined, undefined, options)
   const tell = (id: string, from: FromSession) => sessions.sendFromTool(id, 'Go on', from, false)
   const decisions = (id: string, actions: readonly GateAction[]) => [
     ...new Set(actions.map((action) => sessions.gate(id, action))),
@@ -229,9 +269,41 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
     full: sessions.isSessionFullAccess(id),
     always: decisions(id, ALWAYS_ASKED),
     rest: decisions(id, FOR_THE_OWNER),
+    alone: decisions(id, FOR_THE_OWNER_ALONE),
     direct: sessions.directConfigAccess(id),
   })
-  return { sessions, file, during, started, finish, say, tell, access }
+  const effect = (id: string, ...effects: MapperEffect[]) =>
+    targets.get(`acp-${id}`)!.apply({ patches: [], effects })
+  /** Stops the running turn, which the agent answers only once what this gives is called. */
+  const stop = async (id: string) => {
+    const answer = running.get(`acp-${id}`)!
+    running.delete(`acp-${id}`)
+    await sessions.cancel(id)
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    return answer
+  }
+  /** The agent tells of its team, one member of which is in `state`. */
+  const team = (id: string, state: SwarmMemberState) => {
+    const members = [{ role: 'worker', state }]
+    const swarm = { members, posts: [] } as unknown as SwarmSnapshot
+    const patches: Patch[] = [{ op: 'session.update', changes: { swarm } }]
+    targets.get(`acp-${id}`)!.apply({ patches, effects: [] })
+  }
+  return {
+    sessions,
+    file,
+    during,
+    started,
+    end,
+    finish,
+    stop,
+    say,
+    tell,
+    access,
+    effect,
+    team,
+    untold,
+  }
 }
 
 const from = (sessionId: string): FromSession => ({ sessionId, title: sessionId, report: false })
@@ -290,7 +362,8 @@ describe('who a Full access session works for (#9132)', () => {
     expect(await h.during('own', () => h.say('own'), h.access('own'))).toEqual(OWNER)
     const text = [{ type: 'text' as const, text: 'Go on' }]
     const phone = { id: 'device-1', name: 'Phone' } as FromDevice
-    const paired = () => h.sessions.queue('own', text, undefined, phone)
+    const paired = () =>
+      h.sessions.queue('own', text, undefined, phone, undefined, { source: 'user' })
     expect(await h.during('own', paired, h.access('own'))).toEqual(OWNER)
     expect(await h.during('bot', () => h.say('bot'), h.access('bot'))).toEqual(OWNER)
 
@@ -457,3 +530,235 @@ describe("Kettu's own setup below Full access (#8694)", () => {
     expect(await h.during('bot', chat(GROUP), h.access('bot'))).toEqual(others('outside'))
   })
 })
+
+describe.each(['full', 'auto'] as const)(
+  "what Bots and Routines are, by the user's own words alone, in %s (#1087)",
+  (id) => {
+    const own = () => record(id, id === 'full' ? FULL : AUTO)
+    /** What the user's own turn gives, and what it gives while others may call in it. */
+    const alone = id === 'full' ? OWNER : { ...others('owner'), direct: true }
+    const asks = id === 'full' ? NOT_ALONE : others('owner')
+    const outside = { ...from('peer'), outside: true as const }
+    const task = (kind: BackgroundTaskView['kind']): BackgroundTaskView => ({
+      id: kind,
+      kind,
+      title: kind,
+      status: 'running',
+      startedAt: 1,
+      endedAt: null,
+      summary: null,
+    })
+    const running = (now: boolean, unnamed?: true): MapperEffect => ({
+      kind: 'backgroundRunning',
+      running: now,
+      listed: true,
+      ...(unnamed ? { unnamed } : {}),
+    })
+    const listed = (...tasks: BackgroundTaskView[]): MapperEffect[] => [
+      { kind: 'tasks', tasks },
+      running(tasks.length > 0),
+    ]
+    const subagent = (state: 'running' | 'idle'): MapperEffect => ({
+      kind: 'subagent',
+      sessionId: 'acp-helper',
+      state:
+        state === 'running'
+          ? { kind: 'running' }
+          : { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+    })
+    const OWN_TURN: MapperEffect = { kind: 'agentTurn', phase: 'started' }
+    const OWN_TURN_ENDS: MapperEffect = {
+      kind: 'agentTurn',
+      phase: 'ended',
+      result: { stopReason: 'end_turn', tokens: null, models: [] },
+    }
+
+    async function start(session: SessionRecord = own()) {
+      const h = await setup([session])
+      const look = h.access(id)
+      return {
+        ...h,
+        look,
+        effect: (...effects: MapperEffect[]) => h.effect(id, ...effects),
+        /** What a turn that the user starts gives, or what `see` gives in it. */
+        mine: <T = ReturnType<typeof look>>(see: () => T = look as () => T) =>
+          h.during(id, () => h.say(id), see),
+        /** Runs a turn of someone else's, in which the agent leaves something running. */
+        leaves: (...effects: MapperEffect[]) =>
+          h.during(
+            id,
+            () => h.tell(id, outside),
+            () => h.effect(id, ...effects),
+          ),
+      }
+    }
+
+    it.each<[string, MapperEffect[], MapperEffect[]]>([
+      ['a subagent', [subagent('running')], [subagent('idle')]],
+      [
+        'a subagent beside a command',
+        [subagent('running'), ...listed(task('shell'))],
+        [subagent('idle'), ...listed(task('shell'))],
+      ],
+      ['a workflow', listed(task('workflow')), listed()],
+      ['work of another kind', listed(task('other')), listed()],
+      ['work it does not name', [running(true)], [running(false)]],
+      [
+        'more than the command it names',
+        [...listed(task('shell')), running(true, true)],
+        listed(task('shell')),
+      ],
+    ])('asks while %s left by another turn runs', async (_name, starts, ends) => {
+      const h = await start()
+      await h.leaves(...starts)
+      for (let turns = 0; turns < 2; turns++) expect(await h.mine()).toEqual(asks)
+      h.effect(...ends)
+      expect(await h.mine()).toEqual(alone)
+    })
+
+    it('asks while an agent that does not tell of its subagents may run one', async () => {
+      const h = await start()
+      h.untold.may = true
+      await h.leaves()
+      expect(await h.mine()).toEqual(asks)
+      // The agent runs as another process by now.
+      h.untold.may = false
+      expect(await h.mine()).toEqual(alone)
+      h.untold.may = true
+      expect(await h.mine()).toEqual(alone)
+    })
+
+    it('asks while a member of a team that another turn set up works', async () => {
+      const h = await start()
+      await h.during(
+        id,
+        () => h.tell(id, outside),
+        () => h.team(id, 'working'),
+      )
+      expect(await h.mine()).toEqual(asks)
+      h.team(id, 'waiting')
+      expect(await h.mine()).toEqual(alone)
+    })
+
+    it('asks until the agent has answered that another turn was stopped', async () => {
+      const h = await start()
+      await h.tell(id, outside)
+      await h.started(id)
+      const answer = await h.stop(id)
+      expect(await h.mine()).toEqual(asks)
+      answer()
+      expect(await h.mine()).toEqual(alone)
+    })
+
+    it("judges a subagent by its session's turn", async () => {
+      const h = await setup([own(), record('helper', FULL, { origin: 'subagent', parentId: id })])
+      const acts = () => [id, 'helper'].map((session) => h.sessions.actsForUser(session))
+      expect(await h.during(id, () => h.say(id), acts)).toEqual([true, true])
+      expect(await h.during(id, () => h.tell(id, outside), acts)).toEqual([false, false])
+    })
+
+    it.each<[string, MapperEffect[]]>([
+      ['a command', listed(task('shell'))],
+      ['a monitor', listed(task('monitor'))],
+      ['a timer', [{ kind: 'scheduled', jobs: 1 }]],
+    ])('does not ask while only %s runs, but in the turn that it wakes', async (_name, starts) => {
+      const h = await start()
+      await h.leaves(...starts)
+      expect(await h.mine()).toEqual(alone)
+      // Whatever calls between turns is not in one of the user's.
+      expect(h.look()).toEqual(asks)
+
+      h.effect(OWN_TURN)
+      expect(h.look()).toEqual(asks)
+      h.effect(OWN_TURN_ENDS)
+      expect(h.look()).toEqual(asks)
+      expect(await h.mine()).toEqual(alone)
+      for (const phase of ['started', 'joined'] as const) {
+        const crossed = () => {
+          h.effect({ kind: 'agentTurn', phase })
+          const seen = h.look()
+          if (phase === 'started') h.effect(OWN_TURN_ENDS)
+          return seen
+        }
+        expect(await h.mine(crossed)).toEqual(asks)
+      }
+    })
+
+    it('asks in a turn of the user until one that the agent began before it ends', async () => {
+      const h = await start()
+      await h.say(id)
+      await h.started(id)
+      h.effect(OWN_TURN)
+      await h.say(id)
+      h.end(id)
+      await h.started(id)
+      expect(h.look()).toEqual(asks)
+      h.effect(OWN_TURN_ENDS)
+      expect(h.look()).toEqual(alone)
+      await h.finish(id)
+    })
+
+    it('does not ask for what the turns of the user alone left', async () => {
+      const h = await start()
+      await h.mine(() => h.effect(subagent('running'), ...listed(task('shell'), task('other'))))
+      expect(h.look()).toEqual(alone)
+      expect(await h.mine()).toEqual(alone)
+    })
+
+    it('takes what the user wrote alone, and what Kettu carries on of it', async () => {
+      const h = await start()
+      const direct: TurnSource[] = []
+      for (const source of TURN_SOURCES) {
+        await h.mine()
+        const seen = await h.during(id, () => h.say(id, { kettu: true, source }), h.look)
+        if (seen.alone.includes('allow') || seen.direct) direct.push(source)
+      }
+      expect(direct).toEqual(['user', 'resume'])
+
+      // Neither is a turn that another session's message has joined.
+      await h.say(id)
+      await h.started(id)
+      expect(h.look()).toEqual(alone)
+      await h.tell(id, from('peer'))
+      await vi.waitFor(() => expect(h.look()).toEqual(asks))
+      await h.finish(id)
+
+      // Nor is one that Kettu began, once the user's message has joined it.
+      await h.mine()
+      await h.say(id, { kettu: true, source: 'notice' })
+      await h.started(id)
+      const { itemId } = await h.say(id)
+      await h.sessions.steer(id, itemId!)
+      expect(h.look()).toEqual(asks)
+      await h.finish(id)
+    })
+
+    it('starts over with a message to an agent that only waits for a command', async () => {
+      const mode = id === 'full' ? ANTIGRAVITY_FULL_ACCESS : AUTO
+      const h = await start(record(id, mode, { agentId: 'antigravity' }))
+      const waits = (waiting: boolean) =>
+        h.effect(...listed(task('shell')), { kind: 'waitingBackground', waiting })
+      await h.tell(id, from('peer'))
+      await h.started(id)
+      waits(true)
+      await h.say(id)
+      expect(h.look()).toEqual(alone)
+      waits(true)
+      expect(h.look()).toEqual(asks)
+      // The command ended, and the agent goes on in the prompt that is still open.
+      waits(false)
+      expect(h.look()).toEqual(asks)
+      await h.finish(id)
+
+      // One that was queued behind another turn goes in once the agent only waits.
+      await h.mine()
+      await h.say(id, { kettu: true, source: 'notice' })
+      await h.started(id)
+      await h.say(id)
+      expect(h.look()).toEqual(asks)
+      waits(true)
+      await vi.waitFor(() => expect(h.look()).toEqual(alone))
+      await h.finish(id)
+    })
+  },
+)

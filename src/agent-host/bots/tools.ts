@@ -6,7 +6,7 @@
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
-import type { GateAction, GateDecision } from '../permission-gates'
+import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
 import type { AgentStatus, Project } from '@shared/agent-host'
 import { isAgentId, START_MODE_CHARS, type AgentId } from '@shared/agents'
 import {
@@ -1086,7 +1086,8 @@ export interface BotToolsDeps {
   }): Promise<
     | { kind: 'denied'; reason: string }
     | { kind: 'already_registered'; project: Project }
-    | { kind: 'ask'; card: BotTargetAccessAsk }
+    /** `grants`: the Bot would get access to the folder that it does not have. */
+    | { kind: 'ask'; card: BotTargetAccessAsk; grants: boolean }
   >
   inspectUnregisterProjects?(params: {
     botId: string
@@ -1769,6 +1770,21 @@ export class BotTools {
     return this.deps.gate?.(sessionId, action) === 'allow'
   }
 
+  /** Whether the session creates and changes any Bot without a card now. */
+  private changesDirectly(sessionId: string): boolean {
+    return (
+      this.passes(sessionId, 'bot.change') || this.deps.canAutoApplyBotChange?.(sessionId) === true
+    )
+  }
+
+  /** Whether the session gives its Bot access to another place without a card now. */
+  private grantsDirectly(sessionId: string): boolean {
+    return (
+      this.passes(sessionId, 'bot.change') ||
+      this.deps.canAutoApproveTargetAccess?.(sessionId) === true
+    )
+  }
+
   /**
    * The session's turn ended: resets per-turn `open_bot_chat` and `send_bot_channel_message`
    * quotas, keeps any pending target authorization card open for its own wait window, and reports
@@ -2193,6 +2209,7 @@ export class BotTools {
     forDispatch = false,
     folder?: { path: string; name: string },
   ): Promise<CallToolResult> {
+    const direct = heldSinceCall(() => this.grantsDirectly(caller.sessionId))
     const botId = this.resolveCallerBotId(caller, o.botId)
     const level = o.level === undefined ? 'read' : parseLevelArg(o.level)
     if (typeof o.reason !== 'string' || !o.reason.trim()) {
@@ -2285,10 +2302,7 @@ export class BotTools {
           }
         : undefined)
 
-    if (
-      this.passes(caller.sessionId, 'bot.change') ||
-      this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
-    ) {
+    if (direct()) {
       const projectMode: BotHostProjectMode =
         cardFolder || card.requestedProjectPath ? 'selected_projects' : 'all_projects'
       const projectPaths = cardFolder
@@ -2400,6 +2414,7 @@ export class BotTools {
     caller: Caller,
     o: Record<string, unknown>,
   ): Promise<CallToolResult> {
+    const direct = heldSinceCall(() => this.grantsDirectly(caller.sessionId))
     const botId = this.resolveCallerBotId(caller, o.botId)
     if (typeof o.path !== 'string' || !o.path.trim()) {
       throw new Refusal('path must be a non-empty local directory path.')
@@ -2437,16 +2452,14 @@ export class BotTools {
       )
     }
 
-    const { card } = inspected
+    const { card, grants } = inspected
     const cardFolder = {
       path: card.requestedProjectPath ?? targetPath,
       name: card.requestedProjectName ?? targetPath,
     }
     const askedLevel = card.level ?? level ?? 'read'
-    if (
-      this.passes(caller.sessionId, 'project.register') ||
-      this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
-    ) {
+    // Access that the Bot does not have yet is a change of the Bot, and goes by the rule for those.
+    if (direct() || (!grants && this.passes(caller.sessionId, 'project.register'))) {
       const applied = await this.deps.applyTargetAccessGrant({
         botId,
         sessionId: caller.sessionId,
@@ -3312,6 +3325,7 @@ export class BotTools {
           'agent-dispatched turns and work sessions cannot call it.',
       )
     }
+    const direct = heldSinceCall(() => this.changesDirectly(caller.sessionId))
     const name = parseNameArg(o.name)
     const handle = o.handle !== undefined ? parseHandleArg(o.handle) : slugifyBotHandle(name)
     if (!isBotHandle(handle)) {
@@ -3378,11 +3392,7 @@ export class BotTools {
       ...(proposer ? { proposer } : {}),
     }
     const mustConfirmCreate = this.deps.mustConfirmCreateBot?.(caller.sessionId) === true
-    if (
-      !mustConfirmCreate &&
-      (this.passes(caller.sessionId, 'bot.change') ||
-        this.deps.canAutoApplyBotChange?.(caller.sessionId))
-    ) {
+    if (!mustConfirmCreate && direct()) {
       const created = await this.deps.create(draft)
       this.deps.recordApplied?.(caller.sessionId, ask, {
         kind: 'done',
@@ -3418,6 +3428,10 @@ export class BotTools {
   }
 
   private async proposeUpdate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
+    const direct = heldSinceCall(() => this.changesDirectly(caller.sessionId))
+    const directOnSelf = heldSinceCall(
+      () => this.deps.canAutoApplySelfUpdate?.(caller.sessionId) === true,
+    )
     const existing = await this.resolveBot(o.bot, caller)
     const before = toCardFields(existing)
     const changes: BotChanges = {}
@@ -3547,12 +3561,7 @@ export class BotTools {
       ...(proposer ? { proposer } : {}),
     }
     const callerBotId = this.deps.botIdOfSession(caller.sessionId)
-    if (
-      this.passes(caller.sessionId, 'bot.change') ||
-      this.deps.canAutoApplyBotChange?.(caller.sessionId) ||
-      (this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
-        isNonPrivilegeSelfUpdate(callerBotId, existing, changes))
-    ) {
+    if (direct() || (directOnSelf() && isNonPrivilegeSelfUpdate(callerBotId, existing, changes))) {
       const updated = await this.deps.update(existing.id, changes)
       this.deps.recordApplied?.(caller.sessionId, ask, {
         kind: 'done',

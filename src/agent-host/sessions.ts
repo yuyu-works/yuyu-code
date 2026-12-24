@@ -2415,6 +2415,11 @@ interface Live {
   originSaved: Promise<void> | null
   /** The origin of work sent out from the turn before the last one. */
   workOriginBefore: TurnOrigin | undefined
+  /**
+   * The origin of the last turn's own prompts, whatever else ran beside it; undefined when unknown
+   * or before the first turn since the session was loaded.
+   */
+  askedBy: TurnOrigin | undefined
   /** The message that gave the session its first title, for a written title, and its tries. */
   titlePrompt: UserContent[] | null
   /** UI language (BCP 47 tag) of the client that sent `titlePrompt`, or null to use host locale. */
@@ -2448,6 +2453,8 @@ interface Live {
   background: boolean
   /** The agent sent its full list of background work, background subagents among it. */
   backgroundListed: boolean
+  /** More of it runs than the tasks and subagents the agent told of. */
+  backgroundUnnamed: boolean
   /** What runs on after its turn as its last summary said. */
   stillShown: StillRunning | null
   /** 计划进度缓存是否已失效，仅在计划条目变更、重放或截断时置脏。 */
@@ -13864,6 +13871,7 @@ export class SessionManager {
     prompts: readonly TurnPrompt[],
     options?: { joins?: boolean },
   ): void {
+    this.noteAskedBy(live, prompts, options)
     // A subagent works for its session's turn.
     const record = this.rootRecordOf(live.record)
     const origins = prompts.map((prompt) =>
@@ -13888,6 +13896,37 @@ export class SessionManager {
       told = this.deps.botWorkReceived?.(record.id, record.bot, received)
     }
     if (lowered || told) this.saveOrigin(live, record, lowered, told)
+  }
+
+  /**
+   * Keeps whose the turn is by `prompts` alone, for `actsForUser`; `joins` when they reach a turn
+   * already running.
+   */
+  private noteAskedBy(
+    live: Live,
+    prompts: readonly TurnPrompt[],
+    options?: { joins?: boolean },
+  ): void {
+    const record = this.rootRecordOf(live.record)
+    const root = this.live.get(record.id) ?? live
+    const kept = root.askedBy ?? record.workOrigin
+    const added = leastTrusted(
+      ...prompts.map((prompt) => {
+        const origin = originOfPrompt(live.record, prompt, (from) => this.isFromOutside(from))
+        return workOriginOfPrompt(prompt, origin, kept)
+      }),
+    )
+    const joins = options?.joins || record !== live.record
+    root.askedBy = joins ? leastTrusted(kept, added) : added
+  }
+
+  /**
+   * The same for a message that reached an agent whose prompt was only held open by background
+   * work. Antigravity takes it as a prompt of its own, so the turn starts over with it; in any
+   * other agent it joins what the agent went on with.
+   */
+  private noteAskedInWait(live: Live, prompt: TurnPrompt): void {
+    if (harnessOf(live.record.agentId) === 'antigravity') this.noteAskedBy(live, [prompt])
   }
 
   /** Counts the first message of a Bot's new work as received before the session is first saved. */
@@ -13934,19 +13973,33 @@ export class SessionManager {
 
   /** Whether something of an earlier turn still runs, so that a new turn does not start alone. */
   private earlierWorkRuns(live: Live): boolean {
-    const { waitingBackground, swarm } = live.thread.session
+    return (
+      live.thread.session.waitingBackground === true ||
+      this.hasRealBackgroundWork(live) ||
+      this.otherCallersRun(live)
+    )
+  }
+
+  /**
+   * Whether anything but the running turn may call the session's tools now, as a subagent does. A
+   * command, a monitor and a timer do not: they wake the agent, for a turn of its own.
+   */
+  private otherCallersRun(live: Live): boolean {
+    const { background = [], swarm } = live.thread.session
+    const tasks = background.filter(({ status }) => status === 'running')
     return (
       live.agentTurn ||
       live.unansweredCancel !== null ||
-      waitingBackground === true ||
-      this.hasRealBackgroundWork(live) ||
+      this.workingSubagents(live).length > 0 ||
       (swarm?.members.some(({ role, state }) => role !== 'coordinator' && state === 'working') ??
         false) ||
+      tasks.some(({ kind }) => kind !== 'shell' && kind !== 'monitor') ||
+      (live.background && (tasks.length === 0 || live.backgroundUnnamed)) ||
       this.mayRunUntoldSubagents(live)
     )
   }
 
-  /** Whether a subagent runs that its agent does not tell of; it may run on without the session. */
+  /** The same of a subagent its agent does not tell of; the agent may run on without the session. */
   private mayRunUntoldSubagents({ connection, record }: Live): boolean {
     const running = connection ?? this.deps.agents.runtime(record.agentId)?.connection
     return running?.mayRunUntoldSubagents?.(record.acpSessionId) === true
@@ -17314,6 +17367,7 @@ export class SessionManager {
       channelTurn: false,
       originSaved: null,
       workOriginBefore: undefined,
+      askedBy: undefined,
       titlePrompt: null,
       titleLanguage: null,
       titleWriting: false,
@@ -17324,6 +17378,7 @@ export class SessionManager {
       unansweredCancel: null,
       background: false,
       backgroundListed: false,
+      backgroundUnnamed: false,
       stillShown: null,
       planProgressDirty: true,
       cachedPlanProgress: null,
@@ -20397,6 +20452,7 @@ export class SessionManager {
         const listedChanged = live.backgroundListed !== effect.listed
         live.background = effect.running
         live.backgroundListed = effect.listed
+        live.backgroundUnnamed = effect.unnamed === true
         this.refreshRelease(live)
         this.syncRunningSnapshot()
         if ((changed || listedChanged) && this.underBot(live.id)) this.touch(live.id)
@@ -35260,6 +35316,7 @@ export class SessionManager {
       live.userTurn = !item.approval && !item.kettu && !item.from
       live.channelTurn = item.channel !== undefined
       this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
+      this.noteAskedInWait(live, { ...item, own: live.userTurn })
       if (live.userTurn) {
         if (live.record.origin === 'routine' && live.routineTurnEnded) {
           live.routineUserTakenOver = true
@@ -35859,6 +35916,7 @@ export class SessionManager {
           live.userTurn = !item.approval && !item.kettu && !item.from
           live.channelTurn = item.channel !== undefined
           this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
+          this.noteAskedInWait(live, { ...item, own: live.userTurn })
           if (live.userTurn) {
             if (live.record.origin === 'routine' && live.routineTurnEnded) {
               live.routineUserTakenOver = true
@@ -39946,6 +40004,8 @@ export class SessionManager {
     if ((live.thread.session.waitingBackground === true) === waiting) return
     const now = this.now()
     if (waiting) {
+      // Its agent has done what it was asked for, and goes on by itself once that work ends.
+      this.noteAskedBy(live, [BY_AGENT], { joins: true })
       const turn = live.turn && !live.turn.ended ? live.turn : null
       const hadSegmentOutput = turn?.hadOutput === true
       const hadAutoCompact = turn?.autoCompact !== undefined
@@ -43750,6 +43810,7 @@ export class SessionManager {
     this.endCallsRunningOn(live)
     live.background = false
     live.backgroundListed = false
+    live.backgroundUnnamed = false
     live.scheduled = 0
     live.scheduledRecurring = 0
     if (live.thread.session.background?.length || live.thread.session.waitingBackground) {
@@ -49616,14 +49677,31 @@ export class SessionManager {
   }
 
   /**
-   * Whether relaxed permissions allow direct non-sensitive changes with inline Undo: only while
-   * the owner's own message set off the session's last turn.
+   * Whether what the session does now is only what the user wrote there. Either all that may still
+   * run in it is, or their message alone started the running turn and nothing else can call tools
+   * beside that. A session that has run nothing yet counts as theirs.
+   */
+  actsForUser(sessionId: string): boolean {
+    const called = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!called) return false
+    const record = this.rootRecordOf(called)
+    if (record.workOrigin === 'owner') return true
+    const live = this.live.get(record.id)
+    const running = live?.turn && !live.turn.ended
+    if (!running) return record.workOrigin === undefined && record.turnOrigin === undefined
+    return live.askedBy === 'owner' && !this.otherCallersRun(live)
+  }
+
+  /**
+   * Whether relaxed permissions allow direct non-sensitive changes with inline Undo: only for what
+   * the owner's own message asks for in the session's last turn.
    */
   directConfigAccess(sessionId: string): boolean {
     return (
       this.deps.settings().strictPermissions !== true &&
       this.isOwnerDirectSession(sessionId) &&
       this.turnOrigin(sessionId) === 'owner' &&
+      this.actsForUser(sessionId) &&
       !this.isReadOnlyOrPlanMode(sessionId)
     )
   }
@@ -49753,7 +49831,7 @@ export class SessionManager {
 
   /** What Kettu's gate for `action` does in `sessionId`: the one shared rule, `gateFor`. */
   gate(sessionId: string, action: GateAction): GateDecision {
-    return gateFor(this.accessTier(sessionId), action)
+    return gateFor(this.accessTier(sessionId), action, this.actsForUser(sessionId))
   }
 
   /** Whether Kettu's gate for `action` lets `sessionId` through without a card. */
