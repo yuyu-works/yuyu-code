@@ -72,7 +72,7 @@ function reqUint(
   return (val as TeamCborValue).asUint(min, max);
 }
 
-function parseOperation(value: TeamCborValue): TeamOperation {
+function parseOperation(value: TeamCborValue, isReopened: boolean): TeamOperation {
   const m = value.asMap();
   const code = reqUint(m, 0, 0);
   switch (code) {
@@ -133,7 +133,7 @@ function parseOperation(value: TeamCborValue): TeamOperation {
         code: 6,
         kind,
         method,
-        keys: parseTeamDeviceKeys(m.get(2), m.get(3)),
+        keys: parseTeamDeviceKeys(m.get(2), m.get(3), isReopened),
         target: kind <= 2 ? reqBytes(m, 1, 16) : undefined,
         request: m.has(6) ? checkTeamUuidV4(m.get(6)) : undefined,
       };
@@ -164,7 +164,7 @@ function parseOperation(value: TeamCborValue): TeamOperation {
       value.asMap([0, 1, 2, 3]);
       return {
         code: 24,
-        keys: parseTeamDeviceKeys(m.get(1), m.get(2)),
+        keys: parseTeamDeviceKeys(m.get(1), m.get(2), isReopened),
         target: reqBytes(m, 3, 16),
       };
     default:
@@ -179,7 +179,7 @@ function checkStrictlyOrdered(ids: ReadonlyArray<Uint8Array>): void {
   }
 }
 
-export function parseTeamCommit(raw: Uint8Array): TeamCommit {
+export function parseTeamCommit(raw: Uint8Array, isReopened: boolean = false): TeamCommit {
   const m = decodeTeamCbor(raw).asMap([0, 1, 2, 3, 5, 7, 8, 11], [4, 6, 9, 10, 12]);
   teamCryptoCheck((m.get(0) as TeamCborValue).asUint() === 1, 'invalid_format');
   const isProject = (m.get(1) as TeamCborValue).asUint(1, 2) === 2;
@@ -193,7 +193,7 @@ export function parseTeamCommit(raw: Uint8Array): TeamCommit {
   const ops: TeamOperation[] = [];
   let hasRevokeOrRemove = false;
   for (let i = 0; i < opValues.length; i++) {
-    const op = parseOperation(opValues[i]);
+    const op = parseOperation(opValues[i], isReopened);
     teamCryptoCheck((op.code >= 21) === isProject, 'invalid_format');
     if (op.code === 3 || op.code === 7) {
       hasRevokeOrRemove = true;

@@ -139,7 +139,17 @@ data class RecoveryKeys(
     override fun toString(): String = "RecoveryKeys(signLen=${sign.size}, kemLen=${kem.size})"
 }
 
+/**
+ * What the code on a new device says: its request to be let in, and a secret that is nowhere else. Who
+ * answers with the secret has seen the code.
+ */
+class ScannedRequest(val body: ByteArray, val enrollment: Enrollment, val secret: ByteArray) {
+    override fun toString(): String = "ScannedRequest(bodyLen=${body.size})"
+}
+
 object TeamIdentity {
+    private const val SCAN_PREFIX = "yuyu-team-enroll:"
+    private const val SCAN_ANSWER_BYTES = 16
     private const val CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     private const val BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
     private val UUIDV4_LOWER_REGEX =
@@ -187,17 +197,23 @@ object TeamIdentity {
     }
 
     fun verifyEnrollment(record: SignedRecord): Enrollment {
+        val enrollment = readEnrollment(record.body)
+        protocolCheck(
+            TeamSuite.verify(enrollment.sign, TeamSuite.message("enroll-request", record.body), record.signature),
+            ProtocolReason.INVALID_SIGNATURE,
+        )
+        return enrollment
+    }
+
+    /** What a request says, before anything proves whose it is. */
+    private fun readEnrollment(body: ByteArray): Enrollment {
         val m = TeamCbor.map(
-            TeamCbor.decode(record.body),
+            TeamCbor.decode(body),
             intArrayOf(0, 1, 2, 3, 4, 5, 6, 7),
             intArrayOf(8, 9),
         )
         protocolCheck(!m.containsKey(9) || m.containsKey(8))
         val k = TeamSuite.keys(m[3], m[4])
-        protocolCheck(
-            TeamSuite.verify(k.sign, TeamSuite.message("enroll-request", record.body), record.signature),
-            ProtocolReason.INVALID_SIGNATURE,
-        )
         return Enrollment(
             instance = TeamCbor.bytes(m[0], 16),
             team = TeamCbor.bytes(m[1], 16),
@@ -210,6 +226,39 @@ object TeamIdentity {
             invite = if (m.containsKey(8)) TeamCbor.bytes(m[8], 16) else null,
             mac = if (m.containsKey(9)) TeamCbor.bytes(m[9], 32) else null,
         )
+    }
+
+    /** The code a new device shows. It is only for the eyes of an approved device. */
+    fun scanCode(body: ByteArray, secret: ByteArray): String =
+        SCAN_PREFIX + encodeBase64UrlUnpadded(body) + "." + encodeBase64UrlUnpadded(TeamSuite.requireSize(secret, 16))
+
+    /** Reads a scanned code. What it says is still to be compared with the request the server has. */
+    fun parseScanCode(input: String): ScannedRequest {
+        protocolCheck(input.startsWith(SCAN_PREFIX))
+        val parts = input.substring(SCAN_PREFIX.length).split('.')
+        protocolCheck(parts.size == 2)
+        val body = decodeCanonicalBase64Url(parts[0], parts[0].length * 6 / 8)
+        return ScannedRequest(body, readEnrollment(body), decodeCanonicalBase64Url(parts[1], 16))
+    }
+
+    /** Shows the device that made the code that [approver] has seen it. The same every time. */
+    fun scanAnswer(enrollment: Enrollment, secret: ByteArray, approver: DeviceKeys): ByteArray {
+        val key = TeamSuite.derive(TeamSuite.requireSize(secret, 16), "scan-key")
+        try {
+            val payload = TeamCbor.encode(
+                TeamCbor.fields(
+                    CborBytes(TeamSuite.requireSize(enrollment.instance, 16)),
+                    CborBytes(TeamSuite.requireSize(enrollment.team, 16)),
+                    CborBytes(TeamSuite.uuid(CborBytes(enrollment.request))),
+                    CborBytes(TeamSuite.requireSize(enrollment.account, 16)),
+                    CborArray(listOf(CborBytes(enrollment.sign), CborBytes(enrollment.kem))),
+                    CborArray(listOf(CborBytes(approver.sign), CborBytes(approver.kem))),
+                ),
+            )
+            return TeamSuite.hmacSha256(key, TeamSuite.message("scan-mac", payload)).copyOfRange(0, SCAN_ANSWER_BYTES)
+        } finally {
+            key.fill(0)
+        }
     }
 
     fun safetyCode(
@@ -333,8 +382,12 @@ object TeamIdentity {
     fun parseInvite(input: String, instance: String, directed: Boolean): ParsedInvite {
         protocolCheck(UUIDV4_LOWER_REGEX.matches(instance))
         val prefix = "yuyu://team/invite/$instance#"
-        val fragment = if (input.startsWith(prefix)) input.substring(prefix.length) else input
-        val parts = fragment.split('.')
+        return parseInviteCode(if (input.startsWith(prefix)) input.substring(prefix.length) else input, directed)
+    }
+
+    /** Reads an invite without what says where it is from. */
+    fun parseInviteCode(code: String, directed: Boolean): ParsedInvite {
+        val parts = code.split('.')
         val token = decodeCanonicalBase64Url(parts[0], 32)
         if (parts.size == 1) return ParsedInvite(token = token, method = 4)
         protocolCheck(directed && parts.size == 4 && CANONICAL_SEQ_REGEX.matches(parts[2]))

@@ -74,6 +74,7 @@ final class CompanyServerWatch {
     // One the user asked for is seen to happen, however fast it fails.
     if asked { try? await Task.sleep(until: began + .seconds(0.6)) }
     guard !Task.isCancelled else { return nil }
+    if trouble != nil && found == nil { app.teams.restart() }
     trouble = found
     answered = true
     asked = false
@@ -137,9 +138,13 @@ extension AppModel {
 
   /// The company server in use and the ones that are not, as a list says them.
   func serverStatus(_ server: ServerInstance) -> String {
-    guard server.id == activeInstance.id else { return yuyuText("Company server · Not signed in") }
+    let count = teams.on(server).count
+    guard server.id == activeInstance.id else {
+      return count > 0 ? yuyuText("Company server · \(count) teams") : yuyuText("Company server · Not signed in")
+    }
     if let trouble = companyTrouble { return trouble.status(lastSeen: server.lastVerifiedAt) }
-    if !companyWatch.answered { return yuyuText("Connecting…") }
+    if count > 0 { return yuyuText("Company server · \(count) teams") }
+    if !companyWatch.answered || !teams.isSettled { return yuyuText("Connecting…") }
     return yuyuText("Company server · No teams yet")
   }
 
@@ -201,14 +206,20 @@ extension AppModel {
   func useServer(_ id: String, computer: String? = nil) {
     do {
       try switchInstance(to: id)
-      if let computer { hostFilter = computer }
+      if let computer {
+        hostFilter = computer
+        teams.close()
+      }
     } catch {
       Logger.server.error("Could not switch servers: \(error.localizedDescription)")
       toast = Toast(message: yuyuText("Couldn’t switch. Try again."), action: String(localized: "OK")) {}
     }
   }
 
-  func useOwnComputers() { useServer(ServerInstance.officialId) }
+  func useOwnComputers() {
+    useServer(ServerInstance.officialId)
+    teams.close()
+  }
 
   /// Signs in to the company server in use. The pages keep what they say until the browser closes.
   @discardableResult

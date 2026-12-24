@@ -24,16 +24,20 @@ import type {
   ArtifactSummary,
   BatchPermissionTarget,
   HostSummary,
+  OverviewDecisionCounts,
   OverviewDecisionGroup,
   OverviewReviewFilter,
   OverviewTab,
+  TeamDeskState,
 } from '@yuyu/kit';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
+import { TEAM_STATE_KEY, teamDesk } from '../state/TeamState';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { fmtOverviewCount, overviewStrings } from '../theme/OverviewStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { TeamOverviewRow, teamOverviewRows, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
 import { AgentBubble } from '../components/AgentMark';
 import { BotAvatarView } from '../components/BotAvatarView';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -53,8 +57,12 @@ import {
 } from '../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { PageTitleBar } from '../components/PageTitleBar';
+import { TeamWaitingCard } from '../components/TeamOverviewParts';
 import { TurnDots } from '../components/TurnDots';
 import { OverviewDetailPage } from './OverviewDetailPage';
+
+/** The devices that wait to be let into a team are a group of their own, which is on no computer. */
+type ReviewGroup = OverviewDecisionGroup | 'team';
 
 interface OverviewMenuOptions {
   items: MenuElement[];
@@ -83,6 +91,7 @@ function glassBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleO
 @Component
 export struct OverviewPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageLink(TEAM_STATE_KEY) teamState: TeamDeskState | null = null;
   @ObjectLink @Watch('refreshReview') store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -96,6 +105,7 @@ export struct OverviewPage {
   onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
   onOpenDocument?: (hostId: string, artifactId: string, title: string, version?: number) => void;
   onOpenDetail?: (rowId: string, hostId: string) => void;
+  onOpenTeam?: (teamId: string) => void;
   onOpenUsage?: () => void;
   onOpenComputers?: () => void;
   onOpenHostAgents?: (hostId: string) => void;
@@ -123,7 +133,7 @@ export struct OverviewPage {
     void this.store.refreshAgentInbox(this.store.selectedHostId);
 
     this.refreshReview();
-    this.activeTab = resolveDefaultOverviewTab(this.review.length);
+    this.activeTab = resolveDefaultOverviewTab(this.waitingCount());
     if (this.isWide && this.review.length > 0) {
       this.selectedKey = this.review[0].key;
     }
@@ -152,22 +162,64 @@ export struct OverviewPage {
     }
   }
 
-  /** Compact filter capsules appear only when open review count > 3 */
-  private hasFilterBar(): boolean {
-    return this.review.length > 3;
+  private teamRows(): TeamOverviewRow[] {
+    return teamOverviewRows(this.teamState, this.lang());
   }
 
-  /** What the filter leaves. Without its bar there is no filter, so that it cannot hide the last few. */
+  private waitingCount(): number {
+    return this.review.length + this.teamRows().length;
+  }
+
+  /** Compact filter capsules appear only when open review count > 3 */
+  private hasFilterBar(): boolean {
+    return this.waitingCount() > 3;
+  }
+
+  /** The filter that is on. Without its bar there is none, so that it cannot hide the last few. */
+  private activeFilter(): OverviewReviewFilter {
+    return this.hasFilterBar() ? this.reviewFilter : 'all';
+  }
+
   private visibleItems(): UnifiedReviewItem[] {
-    return filterReviewItems(this.review, this.hasFilterBar() ? this.reviewFilter : 'all');
+    return filterReviewItems(this.review, this.activeFilter());
+  }
+
+  private visibleTeamRows(): TeamOverviewRow[] {
+    return this.activeFilter() === 'all' || this.activeFilter() === 'team' ? this.teamRows() : [];
   }
 
   private visibleIn(group: OverviewDecisionGroup): UnifiedReviewItem[] {
     return this.visibleItems().filter((item: UnifiedReviewItem): boolean => item.group === group);
   }
 
+  private countIn(group: ReviewGroup): number {
+    return group === 'team' ? this.visibleTeamRows().length : this.visibleIn(group).length;
+  }
+
+  private countUnder(filter: OverviewReviewFilter): number {
+    const teams = filter === 'all' || filter === 'team' ? this.teamRows().length : 0;
+    return filterReviewItems(this.review, filter).length + teams;
+  }
+
+  /** A device opens on a page of its own, so where nothing else waits there is nothing to show beside the list. */
+  private hasDetailBeside(): boolean {
+    return this.isWide && (this.review.length > 0 || this.teamRows().length === 0);
+  }
+
+  /** A device that waits holds somebody up, like an agent that does. */
+  private reviewCounts(): OverviewDecisionCounts {
+    const counts = groupUnifiedReviewItems(this.review).counts;
+    const teams = this.teamRows().length;
+    return {
+      blocking: counts.blocking + teams,
+      delivery: counts.delivery,
+      failure: counts.failure,
+      total: counts.total + teams,
+    };
+  }
+
   private hasBlocking(): boolean {
-    return this.review.some((item: UnifiedReviewItem): boolean => item.group === 'blocking');
+    return this.reviewCounts().blocking > 0;
   }
 
   /** Names all that a card shows of its item, since it is drawn anew only under another key. */
@@ -376,6 +428,7 @@ export struct OverviewPage {
         this.store.refreshPendingAsks();
         void this.store.refreshAgentInbox(scope);
         this.store.ensureOverviewUsageLimits();
+        void teamDesk()?.refresh();
         this.store.showToast(s.toastRefreshed);
       },
     });
@@ -451,7 +504,7 @@ export struct OverviewPage {
           title: this.selecting
             ? fmtOverviewCount(overviewStrings(this.lang()).queueBatchSelected, this.effectiveBatchKeys(this.review).length)
             : overviewStrings(this.lang()).title,
-          subtitle: this.selecting ? '' : this.subtitleSummary(this.review.length, this.runningCount),
+          subtitle: this.selecting ? '' : this.subtitleSummary(this.waitingCount(), this.runningCount),
           backLabel: this.selecting ? overviewStrings(this.lang()).queueCancelBatch : this.strings.back,
           palette: this.palette,
           isDark: this.isDark,
@@ -514,7 +567,7 @@ export struct OverviewPage {
         OverviewPanoramaView({
           store: this.store,
           hostScope: this.store.selectedHostId,
-          reviewCounts: groupUnifiedReviewItems(this.review).counts,
+          reviewCounts: this.reviewCounts(),
           isWide: this.isWide,
           bottomPadding: this.bottomInset + 24,
           palette: this.palette,
@@ -565,6 +618,9 @@ export struct OverviewPage {
           onOpenTask: (hid: string, tid: string): void => {
             if (this.onOpenTask !== undefined) this.onOpenTask(hid, tid);
           },
+          onOpenTeam: (teamId: string): void => {
+            if (this.onOpenTeam !== undefined) this.onOpenTeam(teamId);
+          },
           onReopened: (): void => this.switchTab('review'),
         });
       }
@@ -603,8 +659,8 @@ export struct OverviewPage {
         .fontWeight(this.activeTab === tab ? FontWeight.Medium : FontWeight.Regular)
         .fontColor(this.activeTab === tab ? this.palette.ink : this.palette.ink3)
         .maxLines(1);
-      if (tab === 'review' && this.review.length > 0) {
-        Text(this.review.length > 99 ? '99+' : `${this.review.length}`)
+      if (tab === 'review' && this.waitingCount() > 0) {
+        Text(this.waitingCount() > 99 ? '99+' : `${this.waitingCount()}`)
           .fontSize(scaledFont(11, this.textStep()))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.hasBlocking() ? '#FFFFFF' : this.palette.ink2)
@@ -631,7 +687,7 @@ export struct OverviewPage {
 
   @Builder
   private ReviewStage() {
-    if (this.isWide) {
+    if (this.hasDetailBeside()) {
       Row({ space: 0 }) {
         Column() {
           this.ReviewQueuePane();
@@ -686,6 +742,7 @@ export struct OverviewPage {
         this.ReviewQueuePane();
       }
       .width('100%')
+      .constraintSize({ maxWidth: this.isWide ? 640 : 9999 })
       .layoutWeight(1);
     }
   }
@@ -698,9 +755,9 @@ export struct OverviewPage {
           this.ReviewFilterBar();
         }
 
-        if (this.review.length === 0) {
+        if (this.waitingCount() === 0) {
           this.ReviewCaughtUpEmpty();
-        } else if (this.visibleItems().length === 0) {
+        } else if (this.visibleItems().length === 0 && this.visibleTeamRows().length === 0) {
           Column({ space: 8 }) {
             Text(overviewStrings(this.lang()).queueEmptyFiltered)
               .fontSize(scaledFont(13.5, this.textStep()))
@@ -733,6 +790,7 @@ export struct OverviewPage {
     Scroll() {
       Row({ space: 6 }) {
         this.FilterCapsule('all', overviewStrings(this.lang()).filterAll);
+        this.FilterCapsule('team', yuyuTeamCopy(this.lang()).overviewGroup);
         this.FilterCapsule('permission', overviewStrings(this.lang()).filterPermission);
         this.FilterCapsule('plan', overviewStrings(this.lang()).filterPlan);
         this.FilterCapsule('delivery', overviewStrings(this.lang()).filterDelivery);
@@ -748,13 +806,13 @@ export struct OverviewPage {
   @Builder
   private FilterCapsule(kind: OverviewReviewFilter, label: string) {
     // The one that is on stays once nothing is left under it.
-    if (this.reviewFilter === kind || filterReviewItems(this.review, kind).length > 0) {
+    if (this.reviewFilter === kind || this.countUnder(kind) > 0) {
       Row({ space: 4 }) {
         Text(label)
           .fontSize(scaledFont(12.5, this.textStep()))
           .fontWeight(this.reviewFilter === kind ? FontWeight.Medium : FontWeight.Regular)
           .fontColor(this.reviewFilter === kind ? this.palette.onFill : this.palette.ink2);
-        Text(`${filterReviewItems(this.review, kind).length}`)
+        Text(`${this.countUnder(kind)}`)
           .fontSize(scaledFont(11.5, this.textStep()))
           .fontColor(this.reviewFilter === kind ? this.palette.onFill : this.palette.ink3)
           .opacity(this.reviewFilter === kind ? 0.85 : 1);
@@ -774,6 +832,30 @@ export struct OverviewPage {
   private GroupedReviewList() {
     Scroll() {
       Column({ space: 14 }) {
+        if (this.visibleTeamRows().length > 0) {
+          Column({ space: 8 }) {
+            this.TierSectionHeader('team', yuyuTeamCopy(this.lang()).overviewGroup, this.palette.attDot);
+            ForEach(
+              this.visibleTeamRows(),
+              (row: TeamOverviewRow) => {
+                TeamWaitingCard({
+                  row,
+                  aside: this.selecting ? overviewStrings(this.lang()).queueNotBatchEligible : '',
+                  palette: this.palette,
+                  language: this.lang(),
+                  textSizeIndex: this.textStep(),
+                  onOpen: (): void => {
+                    if (this.onOpenTeam !== undefined) this.onOpenTeam(row.teamId);
+                  },
+                });
+              },
+              (row: TeamOverviewRow): string => JSON.stringify(row),
+            );
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start);
+        }
+
         if (this.visibleIn('blocking').length > 0) {
           Column({ space: 8 }) {
             this.TierSectionHeader('blocking', overviewStrings(this.lang()).groupBlocking, this.palette.attDot);
@@ -825,14 +907,14 @@ export struct OverviewPage {
   }
 
   @Builder
-  private TierSectionHeader(group: OverviewDecisionGroup, title: string, dotColor: string) {
+  private TierSectionHeader(group: ReviewGroup, title: string, dotColor: string) {
     Row({ space: 6 }) {
       Column().width(7).height(7).borderRadius(3.5).backgroundColor(dotColor);
       Text(title)
         .fontSize(scaledFont(13, this.textStep()))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.ink3);
-      Text(`${this.visibleIn(group).length}`)
+      Text(`${this.countIn(group)}`)
         .fontSize(scaledFont(12.5, this.textStep()))
         .fontColor(this.palette.faint);
       Blank();

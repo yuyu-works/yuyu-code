@@ -85,8 +85,10 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -114,6 +116,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoveryStore
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoverySummary
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
@@ -161,6 +164,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
+import com.anzhiyu.yuyucode.android.ui.common.PullToRefresh
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
@@ -575,6 +579,8 @@ internal fun SettingsLazyPage(
     topPadding: Dp = 14.dp,
     bottomPadding: Dp = 36.dp,
     itemSpacing: Dp = 20.dp,
+    /** Lets the page be pulled down to read again what it shows. */
+    onRefresh: (suspend () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val colors = Palette.colors
@@ -590,20 +596,24 @@ internal fun SettingsLazyPage(
                 .fillMaxSize()
                 .background(colors.desk),
         ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .yuyuHazeSource(hazeState),
-                contentPadding = PaddingValues(
-                    start = horizontalPadding,
-                    end = horizontalPadding,
-                    top = statusTop + PHONE_TOP_BAR_HEIGHT_DP.dp + topPadding,
-                    bottom = navBottom + bottomPadding,
-                ),
-                verticalArrangement = Arrangement.spacedBy(itemSpacing),
-                content = content,
-            )
+            val top = statusTop + PHONE_TOP_BAR_HEIGHT_DP.dp + topPadding
+            val list = @Composable {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .yuyuHazeSource(hazeState),
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding,
+                        end = horizontalPadding,
+                        top = top,
+                        bottom = navBottom + bottomPadding,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(itemSpacing),
+                    content = content,
+                )
+            }
+            if (onRefresh == null) list() else PullToRefresh(topPadding = top, onRefresh = onRefresh) { list() }
 
             SettingsTopBar(
                 title = title,
@@ -820,6 +830,8 @@ internal fun SettingsItemRow(
     showExternal: Boolean = false,
     titleColor: Color = Palette.colors.ink,
     enabled: Boolean = true,
+    /** Whether long text goes on in more lines instead of being cut. */
+    wraps: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -848,7 +860,7 @@ internal fun SettingsItemRow(
                     text = title,
                     style = YuyuType.rowTitle,
                     color = titleColor,
-                    maxLines = 1,
+                    maxLines = if (wraps) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!subtitle.isNullOrBlank()) {
@@ -856,7 +868,7 @@ internal fun SettingsItemRow(
                         text = subtitle,
                         style = YuyuType.facts,
                         color = subtitleColor,
-                        maxLines = 2,
+                        maxLines = if (wraps) Int.MAX_VALUE else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -2551,6 +2563,21 @@ private fun AccountSettingsSubScreen(
                                 onClick = { onNavigate(AppRoute.VerifyServerCertificate(activeInst.key)) },
                             )
                         }
+                    }
+                }
+                item(key = "acct_self_hosted_id") {
+                    val clipboard = LocalClipboardManager.current
+                    SettingsGroupSection(footer = YuyuTeamStrings.t("The person inviting you may ask for this.")) {
+                        SettingsItemRow(
+                            title = YuyuTeamStrings.t("Account ID"),
+                            subtitle = signedIn.profile.id,
+                            icon = YuyuIcon.User,
+                            trailing = { YuyuIconView(icon = YuyuIcon.Copy, size = 16.dp, tint = colors.ink3) },
+                            onClick = {
+                                clipboard.setText(AnnotatedString(signedIn.profile.id))
+                                app.showToast(YuyuStrings.t("Copied"))
+                            },
+                        )
                     }
                 }
                 item(key = "acct_self_hosted_sign_out") {

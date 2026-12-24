@@ -531,6 +531,11 @@ class InstancePolicyAndIsolationTest {
         assertEquals(3, setOf(layoutOfficial.keystoreAlias, layoutA.keystoreAlias, layoutB.keystoreAlias).size)
         assertEquals(3, setOf(layoutOfficial.secureVaultName, layoutA.secureVaultName, layoutB.secureVaultName).size)
         assertEquals(3, setOf(layoutOfficial.prefsName, layoutA.prefsName, layoutB.prefsName).size)
+        // The keys to a team are apart from the sign-in as well, which is cleared more often.
+        val vaults = listOf(layoutOfficial, layoutA, layoutB)
+        assertEquals(6, vaults.flatMap { listOf(it.keystoreAlias, it.teamKeystoreAlias) }.toSet().size)
+        assertEquals(6, vaults.flatMap { listOf(it.secureVaultName, it.teamVaultName) }.toSet().size)
+        assertEquals(3, vaults.map { it.teamsDir }.toSet().size)
         assertEquals(3, setOf(layoutOfficial.knownHostsFile.absolutePath, layoutA.knownHostsFile.absolutePath, layoutB.knownHostsFile.absolutePath).size)
         assertEquals(3, setOf(layoutOfficial.avatarsDir.absolutePath, layoutA.avatarsDir.absolutePath, layoutB.avatarsDir.absolutePath).size)
         assertEquals(3, setOf(layoutOfficial.draftsDir.absolutePath, layoutA.draftsDir.absolutePath, layoutB.draftsDir.absolutePath).size)

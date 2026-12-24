@@ -8,6 +8,7 @@ import {
   initialAccountState,
   OFFICIAL_INSTANCE_ID,
   SavedInstanceRecord,
+  TeamDeskState,
 } from '@yuyu/kit';
 import { BOTTOM_INSET_KEY, HOST_NETWORK_KEY } from '../entryability/EntryAbility';
 import { YuyuButton } from '../components/YuyuControls';
@@ -21,6 +22,7 @@ import {
   InstanceViewSnapshot,
   managedServerName,
 } from '../state/InstanceStore';
+import { showComputers, TEAM_STATE_KEY } from '../state/TeamState';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
@@ -32,11 +34,13 @@ import {
   yuyuInstanceCopy,
 } from '../yuyu/YuyuInstanceText';
 import type { YuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import { teamCountOn } from '../yuyu/YuyuTeamViewText';
 
 @Component
 export struct InstanceServerPage {
   @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
+  @StorageLink(TEAM_STATE_KEY) teamState: TeamDeskState | null = null;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @StorageProp(HOST_NETWORK_KEY) hostNetwork: string = '';
   @ObjectLink store: AppStore;
@@ -87,6 +91,8 @@ export struct InstanceServerPage {
       accessTrouble: this.account.accessTrouble,
       lastConnectedAtMs: record.lastCheckedAtMs,
       nowMs: Date.now(),
+      teamCount: teamCountOn(this.teamState, record.id),
+      teamsAnswer: this.teamState?.answer,
     }, this.strings.language);
   }
 
@@ -188,6 +194,7 @@ export struct InstanceServerPage {
         (item: SavedInstanceRecord): boolean => item.id === OFFICIAL_INSTANCE_ID,
       );
       if (official !== undefined) {
+        showComputers();
         this.handleSelect(official);
       }
     });

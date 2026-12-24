@@ -28,44 +28,65 @@ struct PairingPage<Content: View, Actions: View>: View {
   }
 }
 
-/// This device and the computer, and between them how far they got: gray until asked to connect,
-/// then lit one after another, or cut.
+/// This device and the other one, and between them how far they got: gray until asked to connect,
+/// then lit one after another, or cut, or joined.
 struct PairingReach: View {
-  enum State { case asking, connecting, cut }
+  enum State {
+    case asking, connecting, cut, joined
+    /// The time was up.
+    case late
+  }
 
   let state: State
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  var other = ImageResource.computer
+  var size: CGFloat = 60
 
   var body: some View {
     HStack(spacing: 14) {
       node(UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone)
       Group {
         switch state {
-        case .asking: dots { _ in Palette.lineStrong }
-        case .connecting:
-          if reduceMotion {
-            dots { Palette.control.opacity([0.35, 0.6, 1, 1][$0]) }
-          } else {
-            TimelineView(.periodic(from: .now, by: 0.05)) { context in
-              let time = context.date.timeIntervalSinceReferenceDate
-              dots { Palette.control.opacity(Self.hop(time - Double($0) * 0.15)) }
-            }
-          }
+        case .asking: PairingDots()
+        case .connecting: PairingDots(isLit: true)
         case .cut:
           Image(icon: .close).font(.system(size: 13)).foregroundStyle(Palette.danger)
             .frame(width: 26, height: 26)
             .background(Palette.dangerTint, in: Circle())
             .overlay(Circle().strokeBorder(Palette.dangerBorder, lineWidth: 0.5))
+        case .joined: PairingJoined()
+        case .late:
+          Image(icon: .clock).font(.system(size: 15)).foregroundStyle(Palette.ink3)
+            .frame(width: 26, height: 26)
+            .background(Palette.subtle, in: Circle())
         }
       }
       .frame(width: 42)
-      node(.computer)
+      node(other)
     }
     .accessibilityHidden(true)
   }
 
   private func node(_ icon: ImageResource) -> some View {
-    Bubble(size: 60) { Image(icon: icon).font(.system(size: 24)).foregroundStyle(Palette.ink) }
+    Bubble(size: size) { Image(icon: icon).font(.system(size: size * 0.4)).foregroundStyle(Palette.ink) }
+  }
+}
+
+/// Four dots in gray, or lit one after another while something is waited for.
+struct PairingDots: View {
+  var isLit = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    if !isLit {
+      dots { _ in Palette.lineStrong }
+    } else if reduceMotion {
+      dots { Palette.control.opacity([0.35, 0.6, 1, 1][$0]) }
+    } else {
+      TimelineView(.periodic(from: .now, by: 0.05)) { context in
+        let time = context.date.timeIntervalSinceReferenceDate
+        dots { Palette.control.opacity(Self.hop(time - Double($0) * 0.15)) }
+      }
+    }
   }
 
   private func dots(_ color: @escaping (Int) -> Color) -> some View {
@@ -78,6 +99,36 @@ struct PairingReach: View {
     let phase = (time / 1.2).truncatingRemainder(dividingBy: 1)
     if phase < 0.3 { return 0.25 + 0.75 * phase / 0.3 }
     return phase < 0.7 ? 1 - 0.75 * (phase - 0.3) / 0.4 : 0.25
+  }
+}
+
+/// The dots run together into a line, and that turns into a tick.
+private struct PairingJoined: View {
+  static let line = 0.18
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var isLine = false
+  @State private var isTick = false
+
+  var body: some View {
+    ZStack {
+      Capsule().fill(Palette.control).frame(width: 38, height: 3)
+        .scaleEffect(x: isLine ? 1 : 0.2)
+        .opacity(isTick ? 0 : 1)
+      Image(icon: .check).font(.system(size: 13)).foregroundStyle(Palette.success)
+        .frame(width: 26, height: 26)
+        .background(Palette.successTint, in: Circle())
+        .scaleEffect(isTick ? 1 : 0.6)
+        .opacity(isTick ? 1 : 0)
+    }
+    .task {
+      guard !reduceMotion else {
+        (isLine, isTick) = (true, true)
+        return
+      }
+      withAnimation(.easeOut(duration: Self.line)) { isLine = true }
+      try? await Task.sleep(for: .seconds(Self.line))
+      withAnimation(.easeOut(duration: Self.line)) { isTick = true }
+    }
   }
 }
 
@@ -200,10 +251,14 @@ enum PairingBlock {
 }
 
 /// Covers a page as soon as the app leaves the front, before the app switcher takes its picture.
-private struct HiddenInAppSwitcher: ViewModifier {
+struct HiddenInAppSwitcher: ViewModifier {
+  /// The system asks for Face ID over the page, which takes the app out of the front too.
+  var isAsking = false
   @Environment(\.scenePhase) private var phase
 
   func body(content: Content) -> some View {
-    content.overlay { if phase != .active { Palette.app.ignoresSafeArea() } }
+    content.overlay {
+      if phase == .background || (phase == .inactive && !isAsking) { Palette.app.ignoresSafeArea() }
+    }
   }
 }

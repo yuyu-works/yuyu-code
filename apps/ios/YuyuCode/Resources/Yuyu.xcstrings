@@ -9318,28 +9318,6 @@
         }
       }
     },
-    "This device forgets its certificate and your sign-in there. Nothing on the server is deleted. To use it again, you’ll add, check and sign in again.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台设备会忘掉它的证书和你在那里的登录。服务器上的东西不会删。以后要用，得重新添加、核对、登录。"
-          }
-        }
-      }
-    },
-    "You can’t join teams in the mobile app yet. Open invites on a computer for now.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "手机版还不能加入团队，收到邀请后先在电脑上打开。"
-          }
-        }
-      }
-    },
     "Your own computers keep running. Switch back to see them.": {
       "extractionState": "manual",
       "localizations": {
@@ -9826,6 +9804,5268 @@
           "stringUnit": {
             "state": "translated",
             "value": "官方模型已关闭，且未启用模型服务商。请在电脑端智能体设置中开启。"
+          }
+        }
+      }
+    },
+    "This phone forgets its certificate, your sign-in and its team keys. To use it again, you’ll add it, sign in and get approved again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机会忘掉它的证书、登录和团队密钥。以后要用，得重新添加、登录，再核准一次。"
+          }
+        }
+      }
+    },
+    "Computers & teams": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑和团队"
+          }
+        }
+      }
+    },
+    "Read-only for now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在只能看，不能改"
+          }
+        }
+      }
+    },
+    "This phone isn’t approved yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机还没核准"
+          }
+        }
+      }
+    },
+    "Your company is restoring the server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司正在恢复服务器"
+          }
+        }
+      }
+    },
+    "You can read, but not change anything for now. It picks up on its own.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这段时间只能看，不能改。恢复好了会自动继续。"
+          }
+        }
+      }
+    },
+    "Older content is still filling in": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "较早的内容还在补"
+          }
+        }
+      }
+    },
+    "It continues while your computer or a teammate’s device is online.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的电脑或同事的设备在线时，会接着补。"
+          }
+        }
+      }
+    },
+    "We didn’t open it. Everything else is fine.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有打开它，别的内容不受影响。"
+          }
+        }
+      }
+    },
+    "We didn’t open them. Everything else is fine.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有打开它，别的内容不受影响。"
+          }
+        }
+      }
+    },
+    "Projects show up here once a lead adds you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "负责人把你加进项目以后，会出现在这里。"
+          }
+        }
+      }
+    },
+    "Members & approvals": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成员与核准"
+          }
+        }
+      }
+    },
+    "Team resources": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队资源"
+          }
+        }
+      }
+    },
+    "Devices & security": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备与安全"
+          }
+        }
+      }
+    },
+    "This phone is approved": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机已核准"
+          }
+        }
+      }
+    },
+    "Needs your approval": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你核准"
+          }
+        }
+      }
+    },
+    "Team": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队"
+          }
+        }
+      }
+    },
+    "Scan": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫码"
+          }
+        }
+      }
+    },
+    "Check 3 groups of digits": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核对 3 组数字"
+          }
+        }
+      }
+    },
+    "Remove from list": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从列表中移除"
+          }
+        }
+      }
+    },
+    "You were removed from %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你已被移出「%@」"
+          }
+        }
+      }
+    },
+    "Your access to %@ is suspended": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你在%@的权限停用了"
+          }
+        }
+      }
+    },
+    "This phone was revoked": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机被注销了"
+          }
+        }
+      }
+    },
+    "This phone’s team keys and saved content were cleared. Your own computers, sessions and skills weren’t touched.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机上的团队密钥和缓存已经清理干净。你自己的电脑、会话和技能都没有受影响。"
+          }
+        }
+      }
+    },
+    "This phone’s team keys were cleared. Ask the owner or an admin. Once you’re back, approve this phone again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机上的团队密钥已经清掉。问问所有者或管理员。恢复以后，要重新核准这台手机。"
+          }
+        }
+      }
+    },
+    "Its team keys were cleared. To use it again, approve it once more.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队密钥已经清掉。还要用，就重新核准一次。"
+          }
+        }
+      }
+    },
+    "The team record doesn’t match, so we stopped": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队记录对不上，已经停下"
+          }
+        }
+      }
+    },
+    "The server’s record differs from what this phone checked before. It may have been restored from a backup, or someone may have changed it. Contact your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器给的记录和这台手机以前核对过的不一样。服务器可能刚恢复过备份，也可能有人改过。联系公司 IT。"
+          }
+        }
+      }
+    },
+    "View saved content": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先看存下的内容"
+          }
+        }
+      }
+    },
+    "Team actions are paused for safety": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队操作已暂停以保护安全"
+          }
+        }
+      }
+    },
+    "The team record didn’t pass this phone’s safety check. You can still read what’s saved.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队记录没有通过这台手机的安全校验。存下的内容还能看。"
+          }
+        }
+      }
+    },
+    "This project is paused for safety": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个项目已暂停以保护安全"
+          }
+        }
+      }
+    },
+    "The project record didn’t pass this phone’s safety check. You can still read what’s saved.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目记录没有通过这台手机的安全校验。存下的内容还能看。"
+          }
+        }
+      }
+    },
+    "It still doesn’t match": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还是对不上"
+          }
+        }
+      }
+    },
+    "Don’t approve devices on this phone for now. Send the details to your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先别在这台手机上核准设备。把详情发给公司 IT。"
+          }
+        }
+      }
+    },
+    "Checking again…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重新核对…"
+          }
+        }
+      }
+    },
+    "Resync now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新同步"
+          }
+        }
+      }
+    },
+    "All devices were replaced for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@的全部设备已更换"
+          }
+        }
+      }
+    },
+    "Before you share anything important, call or meet to make sure it’s them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说重要的事之前，先打电话或者当面确认是本人。"
+          }
+        }
+      }
+    },
+    "Ownership was transferred using company recovery": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队所有者已通过公司恢复完成交接"
+          }
+        }
+      }
+    },
+    "The owner changed from %@ to %@. If this is news to you, ask your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有者从%1$@换成了%2$@。你不知道这件事的话，问问公司 IT。"
+          }
+        }
+      }
+    },
+    "You’re the lead": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你是负责人"
+          }
+        }
+      }
+    },
+    "Lead": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "负责人"
+          }
+        }
+      }
+    },
+    "Led by %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@负责"
+          }
+        }
+      }
+    },
+    "Main branch %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主分支 %@"
+          }
+        }
+      }
+    },
+    "No repository registered yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有登记项目仓库。"
+          }
+        }
+      }
+    },
+    "No active skills or prompts on this project yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个项目还没有启用的技能或提示词。"
+          }
+        }
+      }
+    },
+    "This text isn’t on this phone yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机上还没有这段正文。"
+          }
+        }
+      }
+    },
+    "Back to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回到%@"
+          }
+        }
+      }
+    },
+    "The key we received doesn’t work": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收到的密钥打不开"
+          }
+        }
+      }
+    },
+    "Updating the team’s keys fixes it, and nobody’s work is interrupted.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新一次团队密钥就能恢复，不影响同事手上的事。"
+          }
+        }
+      }
+    },
+    "This project’s key hasn’t arrived": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个项目的密钥还没到"
+          }
+        }
+      }
+    },
+    "Waiting for its key": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等密钥"
+          }
+        }
+      }
+    },
+    "Open a computer you’ve already approved. It hands the key over on its own.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开你已经核准的电脑，它会自动交过来。"
+          }
+        }
+      }
+    },
+    "It arrives once any teammate on this project is online.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目里任何一位同事的设备在线，就会自动交过来。"
+          }
+        }
+      }
+    },
+    "Needs device check": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待核准设备"
+          }
+        }
+      }
+    },
+    "Suspended": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用"
+          }
+        }
+      }
+    },
+    "No resources published in this scope yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这里还没有发布过资源。"
+          }
+        }
+      }
+    },
+    "Summary": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "版本说明"
+          }
+        }
+      }
+    },
+    "Content": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容"
+          }
+        }
+      }
+    },
+    "Approved %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@核准"
+          }
+        }
+      }
+    },
+    "Approved by %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由%@核准"
+          }
+        }
+      }
+    },
+    "Project members": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目成员"
+          }
+        }
+      }
+    },
+    "Project repository": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目仓库"
+          }
+        }
+      }
+    },
+    "Active project resources": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目生效中的资源"
+          }
+        }
+      }
+    },
+    "This project has no lead right now, so it’s read-only. The team owner can choose one.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个项目现在没有负责人，只能看。团队所有者可以指定一位。"
+          }
+        }
+      }
+    },
+    "Change members, the repository or resources on a computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改成员、仓库和资源，到电脑上操作。"
+          }
+        }
+      }
+    },
+    "You’re no longer in this project": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你不在这个项目里了"
+          }
+        }
+      }
+    },
+    "Its content was cleared from this phone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它的内容已经从这台手机上清掉。"
+          }
+        }
+      }
+    },
+    "Waiting for device approval": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待核准的设备"
+          }
+        }
+      }
+    },
+    "Team members": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队成员"
+          }
+        }
+      }
+    },
+    "Invite people, change roles, suspend or remove on a computer or on the web.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邀请、改角色、停用和移出，到电脑或网页上操作。"
+          }
+        }
+      }
+    },
+    "Approved device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已核准设备"
+          }
+        }
+      }
+    },
+    "This phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机"
+          }
+        }
+      }
+    },
+    "Device fingerprint": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备指纹"
+          }
+        }
+      }
+    },
+    "All device keys are up to date.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有设备的密钥都是最新的。"
+          }
+        }
+      }
+    },
+    "My other devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的其他设备"
+          }
+        }
+      }
+    },
+    "No other devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有别的设备"
+          }
+        }
+      }
+    },
+    "Approve one more, so losing this phone won’t lock you out.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再核准一台，丢了手机也不怕回不来。"
+          }
+        }
+      }
+    },
+    "Use a computer for recovery codes and ownership transfer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复码和转让所有者，到电脑上操作。"
+          }
+        }
+      }
+    },
+    "Earlier notices": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看过的提醒"
+          }
+        }
+      }
+    },
+    "Waiting for a security update": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待安全更新"
+          }
+        }
+      }
+    },
+    "You can read, but not change anything yet. It usually takes a few minutes.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在能看，暂时不能改。通常几分钟就好。"
+          }
+        }
+      }
+    },
+    "The security update has been waiting for an hour": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全更新等了 1 小时还没做完"
+          }
+        }
+      }
+    },
+    "Open an approved computer and leave it on for a few minutes. It finishes on its own.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开一台已核准的电脑，放几分钟就会自动完成。"
+          }
+        }
+      }
+    },
+    "Unnamed team": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未命名团队"
+          }
+        }
+      }
+    },
+    "Phone not approved yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机还没核准"
+          }
+        }
+      }
+    },
+    "Removed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移出"
+          }
+        }
+      }
+    },
+    "Paused for safety": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停以保安全"
+          }
+        }
+      }
+    },
+    "Your new computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的新电脑"
+          }
+        }
+      }
+    },
+    "Your new phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的新手机"
+          }
+        }
+      }
+    },
+    "%@’s computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@的电脑"
+          }
+        }
+      }
+    },
+    "%@’s phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@的手机"
+          }
+        }
+      }
+    },
+    "New member’s computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新成员的电脑"
+          }
+        }
+      }
+    },
+    "New member’s phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新成员的手机"
+          }
+        }
+      }
+    },
+    "the new member": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新成员"
+          }
+        }
+      }
+    },
+    "Joined with a web link": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用网页链接加入"
+          }
+        }
+      }
+    },
+    "Joined with an in-app invite link": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用应用里的邀请链接加入"
+          }
+        }
+      }
+    },
+    "Requested %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@申请"
+          }
+        }
+      }
+    },
+    "Approve your new computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准你的新电脑"
+          }
+        }
+      }
+    },
+    "Approve your new phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准你的新手机"
+          }
+        }
+      }
+    },
+    "Approve %@’s computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准%@的电脑"
+          }
+        }
+      }
+    },
+    "Approve %@’s phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准%@的手机"
+          }
+        }
+      }
+    },
+    "%@ already approved it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@已经核准了"
+          }
+        }
+      }
+    },
+    "The team owner already approved it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队所有者已经核准了"
+          }
+        }
+      }
+    },
+    "An admin already approved it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理员已经核准了"
+          }
+        }
+      }
+    },
+    "Approved your new computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准了你的新电脑"
+          }
+        }
+      }
+    },
+    "Approved your new phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准了你的新手机"
+          }
+        }
+      }
+    },
+    "Approved %@’s computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准了%@的电脑"
+          }
+        }
+      }
+    },
+    "Approved %@’s phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准了%@的手机"
+          }
+        }
+      }
+    },
+    "Didn’t approve your new computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有核准你的新电脑"
+          }
+        }
+      }
+    },
+    "Didn’t approve your new phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有核准你的新手机"
+          }
+        }
+      }
+    },
+    "Didn’t approve %@’s computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有核准%@的电脑"
+          }
+        }
+      }
+    },
+    "Didn’t approve %@’s phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有核准%@的手机"
+          }
+        }
+      }
+    },
+    "Can’t reach %@. It keeps trying on its own.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上%@，会自己隔一会儿再试。"
+          }
+        }
+      }
+    },
+    "Can’t reach %@. This is what was saved at %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上%1$@，下面是 %2$@ 存下来的内容。"
+          }
+        }
+      }
+    },
+    "Can’t reach %@. This is what was saved on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上%1$@，下面是 %2$@存下来的内容。"
+          }
+        }
+      }
+    },
+    "Skill": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "技能"
+          }
+        }
+      }
+    },
+    "Team shared": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队通用"
+          }
+        }
+      }
+    },
+    "Project only": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目专用"
+          }
+        }
+      }
+    },
+    "Owner": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有者"
+          }
+        }
+      }
+    },
+    "Admin": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理员"
+          }
+        }
+      }
+    },
+    "the official service": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方服务"
+          }
+        }
+      }
+    },
+    "Company server · %lld teams": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Company server · %lld team"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Company server · %lld teams"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司服务器 · %lld 个团队"
+          }
+        }
+      }
+    },
+    "%lld devices are waiting for your approval": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld device is waiting for your approval"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld devices are waiting for your approval"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 %lld 台设备等你核准"
+          }
+        }
+      }
+    },
+    "%lld items couldn’t be verified": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld item couldn’t be verified"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld items couldn’t be verified"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 %lld 条数据无法验证"
+          }
+        }
+      }
+    },
+    "%lld projects. Names show after approval.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld project. Its name shows after approval."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld projects. Names show after approval."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个项目，核准后显示名字"
+          }
+        }
+      }
+    },
+    "%lld people": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld person"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld people"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 人"
+          }
+        }
+      }
+    },
+    "%lld devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld device"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld devices"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 台设备"
+          }
+        }
+      }
+    },
+    "%lld waiting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld waiting"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld waiting"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 台待核准"
+          }
+        }
+      }
+    },
+    "When someone sends you an invite link, open it to join.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收到团队邀请链接后，点开就能加入。"
+          }
+        }
+      }
+    },
+    "Join with invite link…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用邀请链接加入…"
+          }
+        }
+      }
+    },
+    "Account ID": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "账号 ID"
+          }
+        }
+      }
+    },
+    "The person inviting you may ask for this.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邀请你的人可能会要。"
+          }
+        }
+      }
+    },
+    "Confirm it’s you before approving this device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认是你本人，再核准这台设备"
+          }
+        }
+      }
+    },
+    "Confirm it’s you before revoking this device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认是你本人，再注销这台设备"
+          }
+        }
+      }
+    },
+    "The team’s keys are updating. This continues when that’s done.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队正在更新密钥，做完会接着注销。"
+          }
+        }
+      }
+    },
+    "The team’s keys are updating. Approval continues when that’s done.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队正在更新密钥，做完会接着核准。"
+          }
+        }
+      }
+    },
+    "Can’t reach %@. This picks up once you’re back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上%@，连上以后接着来。"
+          }
+        }
+      }
+    },
+    "Can’t reach %@. Your request is still there and picks up once you’re back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上%@。申请还在，连上以后接着等。"
+          }
+        }
+      }
+    },
+    "Someone else just changed the team. Try once more.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刚才有别人也在改团队。再点一次。"
+          }
+        }
+      }
+    },
+    "The project this person would join has changed, so nothing was approved. Check the one shown now, then approve again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要加入的项目和刚才写的不一样了，所以没有核准。看清楚现在写的项目，再核准一次。"
+          }
+        }
+      }
+    },
+    "Approve": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准"
+          }
+        }
+      }
+    },
+    "Approve this phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准这台手机"
+          }
+        }
+      }
+    },
+    "Approve this computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准这台电脑"
+          }
+        }
+      }
+    },
+    "Approve this phone again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新核准这台手机"
+          }
+        }
+      }
+    },
+    "Check": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核对"
+          }
+        }
+      }
+    },
+    "Looking up this device…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查这台设备…"
+          }
+        }
+      }
+    },
+    "Start once you’re on the call. You’ll have 10 minutes.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打通电话再点开始，10 分钟内要核对完。"
+          }
+        }
+      }
+    },
+    "Start security check": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始安全码核对"
+          }
+        }
+      }
+    },
+    "Approving…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在核准…"
+          }
+        }
+      }
+    },
+    "Not mine": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不是我的"
+          }
+        }
+      }
+    },
+    "the new computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新电脑"
+          }
+        }
+      }
+    },
+    "the new phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新手机"
+          }
+        }
+      }
+    },
+    "It joins %@ as you and sees the projects you can see.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它会用你的账号进%@，看到你能看到的项目。"
+          }
+        }
+      }
+    },
+    "Once approved, it joins %@ as you. First check 3 groups of digits, with both devices in front of you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准以后，它会用你的账号进%@。先核对 3 组数字，两台设备都要在手边。"
+          }
+        }
+      }
+    },
+    "Once approved, it can open what’s in %@. First check 3 groups of digits with %@, on a call or in person.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准以后，它就能打开%1$@的内容。先和%2$@核对 3 组数字，打电话或者当面都行。"
+          }
+        }
+      }
+    },
+    "Joined with": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "怎么加入"
+          }
+        }
+      }
+    },
+    "Requested": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "申请时间"
+          }
+        }
+      }
+    },
+    "The same fingerprint is next to the code on the new device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新设备的二维码旁边有同一串指纹，可以对一下。"
+          }
+        }
+      }
+    },
+    "All of %@’s earlier devices were revoked. Make sure it’s really them before you check.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@之前的设备都注销了。先确认真的是本人，再核对。"
+          }
+        }
+      }
+    },
+    "It’s quickest on the computer that sent the invite. Here you’ll check 3 groups of digits.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在发邀请的那台电脑上点一下最快。在这里要核对 3 组数字。"
+          }
+        }
+      }
+    },
+    "Waiting for %@’s code…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等%@显示数字…"
+          }
+        }
+      }
+    },
+    "On %@, open %@ and choose Show 3-group security code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在%1$@上打开%2$@，点「显示 3 组安全码」。"
+          }
+        }
+      }
+    },
+    "Ask them to open %@ and tap Show 3-group security code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让对方打开%@，点「显示 3 组安全码」。"
+          }
+        }
+      }
+    },
+    "Enter what %@ shows": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "照着%@填进来"
+          }
+        }
+      }
+    },
+    "Type what %@ reads out": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "听%@念，填进来"
+          }
+        }
+      }
+    },
+    "Enter the 3 groups in order. You can’t skip this.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按顺序填 3 组数字，不能跳过。"
+          }
+        }
+      }
+    },
+    "Ask them to read the 3 groups in order. You can’t skip this.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请对方按顺序念 3 组数字，不能跳过。"
+          }
+        }
+      }
+    },
+    "Group %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 组"
+          }
+        }
+      }
+    },
+    "Group %lld doesn’t match. Look at %@ again, in case you mistyped it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$lld 组不一样。再看一眼%2$@，是不是填错了。"
+          }
+        }
+      }
+    },
+    "Group %lld doesn’t match. Ask them to read it again, in case you misheard.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 组不一样。请对方再念一遍，看看是不是听错了。"
+          }
+        }
+      }
+    },
+    "All 3 groups match": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3 组都对上了"
+          }
+        }
+      }
+    },
+    "A match moves you to the next group.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对上一组，自动到下一组。"
+          }
+        }
+      }
+    },
+    "They really don’t match": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数字确实不一样"
+          }
+        }
+      }
+    },
+    "Your new computer can open %@. Older content fills in over time.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新电脑能打开%@了。较早的内容会慢慢补齐。"
+          }
+        }
+      }
+    },
+    "Your new phone can open %@. Older content fills in over time.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新手机能打开%@了。较早的内容会慢慢补齐。"
+          }
+        }
+      }
+    },
+    "Now choose “They match” on %@. Then it can open %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回到%1$@上点「对上了」，它就能打开%2$@了。"
+          }
+        }
+      }
+    },
+    "Tell %@ the numbers match, so they can tap “They match”. After that, their computer can open %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "告诉%1$@：数字都对上了，可以点「对上了」。点了以后，那台电脑才能打开%2$@。"
+          }
+        }
+      }
+    },
+    "Tell %@ the numbers match, so they can tap “They match”. After that, their phone can open %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "告诉%1$@：数字都对上了，可以点「对上了」。点了以后，那台手机才能打开%2$@。"
+          }
+        }
+      }
+    },
+    "That computer got nothing. Choose “They don’t match” on it, then request again and check once more. If they still don’t match, tell your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那台电脑什么都没拿到。在它上面点「对不上」，再重新申请，核对一次。再对不上，就告诉公司 IT。"
+          }
+        }
+      }
+    },
+    "That phone got nothing. Choose “They don’t match” on it, then request again and check once more. If they still don’t match, tell your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那台手机什么都没拿到。在它上面点「对不上」，再重新申请，核对一次。再对不上，就告诉公司 IT。"
+          }
+        }
+      }
+    },
+    "That computer got nothing. Ask %@ to tap “They don’t match”, then request again and check once more. If they still don’t match, tell your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那台电脑什么都没拿到。请%@点「对不上」，再重新申请，核对一次。再对不上，就告诉公司 IT。"
+          }
+        }
+      }
+    },
+    "That phone got nothing. Ask %@ to tap “They don’t match”, then request again and check once more. If they still don’t match, tell your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那台手机什么都没拿到。请%@点「对不上」，再重新申请，核对一次。再对不上，就告诉公司 IT。"
+          }
+        }
+      }
+    },
+    "It wasn’t finished within 10 minutes, so it no longer counts. Choose Request again on %@ and start over.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "10 分钟内没核对完，这次作废了。在%@上点「重新申请」，再来一次。"
+          }
+        }
+      }
+    },
+    "It wasn’t finished within 10 minutes, so it no longer counts. Ask %@ to request again, and start once you’re on the call.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "10 分钟内没核对完，这次作废了。请%@重新申请一次，打通电话再开始。"
+          }
+        }
+      }
+    },
+    "Invite link in the app": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用里的邀请链接"
+          }
+        }
+      }
+    },
+    "Web link": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页链接"
+          }
+        }
+      }
+    },
+    "Open invite": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公开邀请"
+          }
+        }
+      }
+    },
+    "No camera access. You can use a security code instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有相机权限。可以改用安全码。"
+          }
+        }
+      }
+    },
+    "This device can’t scan codes. You can use a security code instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备用不了扫码。可以改用安全码。"
+          }
+        }
+      }
+    },
+    "Scan the code on your new device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫新设备上的二维码"
+          }
+        }
+      }
+    },
+    "Open %@ there and request approval to show it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在新设备上打开%@，申请核准以后会出现。"
+          }
+        }
+      }
+    },
+    "Use a security code instead": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用安全码"
+          }
+        }
+      }
+    },
+    "the team": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队"
+          }
+        }
+      }
+    },
+    "Approved": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准好了"
+          }
+        }
+      }
+    },
+    "Not approved": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有核准"
+          }
+        }
+      }
+    },
+    "Someone used your company account to add a device. Change your company password, then tell your IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有人用你的公司账号申请了一台新设备。先改公司账号的密码，再告诉公司 IT。"
+          }
+        }
+      }
+    },
+    "The numbers don’t match. Not approved.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数字对不上，没有核准"
+          }
+        }
+      }
+    },
+    "This check timed out": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次核对超时了"
+          }
+        }
+      }
+    },
+    "The check timed out. Open %@ in Yuyu Code, tap Request again, then let me know.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刚才的核对超时了。打开鱼鱼 Code 的%@，点「重新申请」，好了告诉我。"
+          }
+        }
+      }
+    },
+    "The earlier request no longer counts. Check the new one from the start.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刚才那条作废了，从新的那条重新核对。"
+          }
+        }
+      }
+    },
+    "Open new request": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看新的申请"
+          }
+        }
+      }
+    },
+    "This request is gone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条申请已经没了"
+          }
+        }
+      }
+    },
+    "It was withdrawn, or it expired.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对方撤回了，或者过期了。"
+          }
+        }
+      }
+    },
+    "You can’t approve devices any more": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你不能核准设备了"
+          }
+        }
+      }
+    },
+    "Ask the team owner or another admin.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请团队所有者或别的管理员来。"
+          }
+        }
+      }
+    },
+    "Its code no longer works": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它的核准码用不了了"
+          }
+        }
+      }
+    },
+    "This request is already being checked with a security code. Finish that check, or request again on the new device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条申请已经在核对安全码。接着把数字核对完，或者在新设备上重新申请。"
+          }
+        }
+      }
+    },
+    "This phone can’t check a code with it any more": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机不能再和它核对安全码了"
+          }
+        }
+      }
+    },
+    "Scan its code to go on, or request again on the new device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫它的码接着核准，或者在新设备上重新申请。"
+          }
+        }
+      }
+    },
+    "Set a screen lock first": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先给手机设个锁屏密码"
+          }
+        }
+      }
+    },
+    "Approving hands over the team’s keys. Set a passcode on this phone, or approve on a computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准等于交出团队密钥。给这台手机设好密码再来，或者改在电脑上核准。"
+          }
+        }
+      }
+    },
+    "That’s not an approval code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这不是核准码"
+          }
+        }
+      }
+    },
+    "On the new device, open Devices & security in %@ and scan the code there.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在新设备上打开%@的「设备与安全」，扫那里的二维码。"
+          }
+        }
+      }
+    },
+    "This code has expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个码过期了"
+          }
+        }
+      }
+    },
+    "Scan the code the new device shows now. If there isn’t one, tap Request again there.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫新设备上现在显示的码。没有码就在那边点「重新申请」。"
+          }
+        }
+      }
+    },
+    "This isn’t your device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这不是你的设备"
+          }
+        }
+      }
+    },
+    "Scanning only approves your own devices. For someone else’s, check a security code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫码只能核准你自己的设备。别人的设备要核对安全码。"
+          }
+        }
+      }
+    },
+    "Check a security code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去核对安全码"
+          }
+        }
+      }
+    },
+    "This code is for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是%@的核准码"
+          }
+        }
+      }
+    },
+    "Switch to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切到%@"
+          }
+        }
+      }
+    },
+    "This device doesn’t match its request": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备和登记的不一样"
+          }
+        }
+      }
+    },
+    "Not approved, and team actions are paused. Don’t try again. Send the details to your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有核准，团队操作也先停了。不要再试，把详情发给公司 IT。"
+          }
+        }
+      }
+    },
+    "You already approved it on another device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你在另一台设备上核准过了"
+          }
+        }
+      }
+    },
+    "Your new computer requested again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的新电脑重新申请了"
+          }
+        }
+      }
+    },
+    "Your new phone requested again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的新手机重新申请了"
+          }
+        }
+      }
+    },
+    "%@ requested again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@重新申请了"
+          }
+        }
+      }
+    },
+    "This invite includes a project, so its lead needs to approve it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条邀请带了项目，要项目负责人来核准。"
+          }
+        }
+      }
+    },
+    "This invite includes a project, so %@ needs to approve it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条邀请带了项目，要%@来核准。"
+          }
+        }
+      }
+    },
+    "You’re already checking it on another device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你正在另一台设备上核对它"
+          }
+        }
+      }
+    },
+    "You’re already checking with %@ on another device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你正在另一台设备上和%@核对"
+          }
+        }
+      }
+    },
+    "%@ is already checking with %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@正在和%2$@核对"
+          }
+        }
+      }
+    },
+    "Revoked": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注销好了"
+          }
+        }
+      }
+    },
+    "You’re also in %@. Revoke this phone there too.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你还在%@。这台手机在那边也要注销一次。"
+          }
+        }
+      }
+    },
+    "You’re also in %@. Revoke this computer there too.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你还在%@。这台电脑在那边也要注销一次。"
+          }
+        }
+      }
+    },
+    "Go to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去%@"
+          }
+        }
+      }
+    },
+    "Still using your old phone?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧手机还在用吗？"
+          }
+        }
+      }
+    },
+    "If not, revoke it, so nobody can open %@ with it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不用了就注销它，免得丢了以后还能打开%@。"
+          }
+        }
+      }
+    },
+    "Revoke": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注销"
+          }
+        }
+      }
+    },
+    "Revoke this phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注销这台手机"
+          }
+        }
+      }
+    },
+    "Revoke old phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注销旧手机"
+          }
+        }
+      }
+    },
+    "Still using it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还在用"
+          }
+        }
+      }
+    },
+    "This phone can’t store team keys right now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机暂时存不了团队密钥"
+          }
+        }
+      }
+    },
+    "Restart it and try again. If that doesn’t help, use a computer for now.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启手机再试一次。还不行就先在电脑上用。"
+          }
+        }
+      }
+    },
+    "You’ve reached the device limit in %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你在%@的设备满了"
+          }
+        }
+      }
+    },
+    "Each person can have 20. Revoke one you don’t use on an approved device or on the web, then request again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一个人最多 20 台。在已核准的设备或网页上注销一台不用的，再来申请。"
+          }
+        }
+      }
+    },
+    "To keep things safe, sign in to this server again, then try once more.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为了安全，请重新登录这台服务器，再试一次。"
+          }
+        }
+      }
+    },
+    "This can’t be done right now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在做不了这一步"
+          }
+        }
+      }
+    },
+    "Try again in a bit, and ask your company’s IT if it keeps happening.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "过一会儿再试，一直这样就找公司 IT。"
+          }
+        }
+      }
+    },
+    "Remind %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提醒%@"
+          }
+        }
+      }
+    },
+    "This link is incomplete": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个链接不完整"
+          }
+        }
+      }
+    },
+    "Copy the whole link, including the part after #.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把整条链接复制过来，包括 # 后面的部分。"
+          }
+        }
+      }
+    },
+    "Invite code isn’t valid": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邀请码格式不正确"
+          }
+        }
+      }
+    },
+    "Check that you pasted the full invite code and chose the matching server, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认已完整粘贴邀请码并选择了对应的服务器，然后重试。"
+          }
+        }
+      }
+    },
+    "Paste again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新粘贴"
+          }
+        }
+      }
+    },
+    "This invite isn’t from %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条邀请不在%@上"
+          }
+        }
+      }
+    },
+    "It’s from a team on the official service. Switch back to your computer to see it. That signs you out of %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它是官方服务上的团队发的。先回到你的电脑，就能看到邀请。切回去会退出%@，再用时要重新登录。"
+          }
+        }
+      }
+    },
+    "Your company’s settings don’t allow this invite": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司的设置不让打开这条邀请"
+          }
+        }
+      }
+    },
+    "Ask your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找公司 IT 问一下。"
+          }
+        }
+      }
+    },
+    "Loading invite…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读邀请…"
+          }
+        }
+      }
+    },
+    "You’re already in this team": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你已经在团队里了"
+          }
+        }
+      }
+    },
+    "You don’t need to join again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不用重复加入。"
+          }
+        }
+      }
+    },
+    "You didn’t join %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有加入%@"
+          }
+        }
+      }
+    },
+    "Nothing changed on this phone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机什么都没改。"
+          }
+        }
+      }
+    },
+    "Which server is this invite from?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是哪台服务器的邀请？"
+          }
+        }
+      }
+    },
+    "This invite is from %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条邀请来自 %@"
+          }
+        }
+      }
+    },
+    "You’re not connected to this invite’s server yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没连上这条邀请的服务器"
+          }
+        }
+      }
+    },
+    "You haven’t used this server before. Check it, then sign in with your company account to see the invite.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你还没用过这台服务器。先核对它，再用公司账号登录，就能看到邀请。"
+          }
+        }
+      }
+    },
+    "For a company team, ask whoever invited you for the server’s address. For any other team, sign in to Yuyu Code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司的团队，问邀请你的人要服务器地址。别的团队，登录鱼鱼 Code 账号就能看到。"
+          }
+        }
+      }
+    },
+    "Ask whoever invited you for your company server’s address. You’ll come back here once it’s added.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "问邀请你的人要公司服务器的地址，添加好会自动回到这里。"
+          }
+        }
+      }
+    },
+    "The link stays on this phone until you sign in.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邀请链接留在这台手机上，登录之前不会发出去。"
+          }
+        }
+      }
+    },
+    "Check server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去核对"
+          }
+        }
+      }
+    },
+    "Check the server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核对服务器"
+          }
+        }
+      }
+    },
+    "Sign in with your company account": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录公司账号"
+          }
+        }
+      }
+    },
+    "Review the invite": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看邀请，决定加不加入"
+          }
+        }
+      }
+    },
+    "Sign in to Yuyu Code first": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先登录鱼鱼 Code 账号"
+          }
+        }
+      }
+    },
+    "Then you’ll see the invite.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录以后，就能看到邀请。"
+          }
+        }
+      }
+    },
+    "Server checked. Sign in with your company account to see the invite.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已经核对过这台服务器。用公司账号登录后，就能看到邀请。"
+          }
+        }
+      }
+    },
+    "%@ invited you to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@邀请你加入%2$@"
+          }
+        }
+      }
+    },
+    "Check that you know this person and this server before you decide.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先核对是不是你认识的人和服务器，再决定。"
+          }
+        }
+      }
+    },
+    "Join team": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入团队"
+          }
+        }
+      }
+    },
+    "Can’t find this invite": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到这条邀请"
+          }
+        }
+      }
+    },
+    "Check that you chose the right server. If you did, ask whoever invited you for a new one.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看看服务器选对没有。选对了，就请邀请你的人再发一条。"
+          }
+        }
+      }
+    },
+    "This invite doesn’t work anymore": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条邀请用不了了"
+          }
+        }
+      }
+    },
+    "It may have expired, been withdrawn or used, or be for another account. Ask whoever invited you for a new one.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能过期、被撤回或者用过了，也可能是发给别的账号的。请邀请你的人再发一条。"
+          }
+        }
+      }
+    },
+    "Can’t reach the server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上服务器"
+          }
+        }
+      }
+    },
+    "Check your connection and try again. The invite link is still valid.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络暂时连不上，链接本身没失效。检查网络后再试。"
+          }
+        }
+      }
+    },
+    "This invite doesn’t match the team on the server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条邀请和服务器上的团队对不上"
+          }
+        }
+      }
+    },
+    "We stopped, and you haven’t joined. Don’t use this link again. Tell whoever invited you and your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已经停下，你没有加入。别再点这条链接，告诉邀请你的人和公司 IT。"
+          }
+        }
+      }
+    },
+    "The team record on the server didn’t pass the check": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器上的团队记录没通过核对"
+          }
+        }
+      }
+    },
+    "We stopped, and you haven’t joined. Tell whoever invited you and your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已经停下，你没有加入。告诉邀请你的人和公司 IT。"
+          }
+        }
+      }
+    },
+    "Something went wrong on the server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器出了点问题"
+          }
+        }
+      }
+    },
+    "Try again in a bit, and ask IT if it keeps happening.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "过一会儿再试；一直这样就找 IT。"
+          }
+        }
+      }
+    },
+    "The inviter": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邀请人"
+          }
+        }
+      }
+    },
+    "Invited by": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邀请人"
+          }
+        }
+      }
+    },
+    "Verified against the team record": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已核对邀请人与团队记录"
+          }
+        }
+      }
+    },
+    "Who can decrypt": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "谁能解密内容"
+          }
+        }
+      }
+    },
+    "Your company can recover it: two people approve, it goes to one chosen device, and it’s always on record.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司可以恢复：要两人同意，只恢复到指定的设备，每次都留记录"
+          }
+        }
+      }
+    },
+    "Only members’ devices. Not the server, not your company.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有成员的设备，服务器和公司都不能"
+          }
+        }
+      }
+    },
+    "Not checked yet. You’ll confirm it after approval.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未经核对，核准后再确认一次"
+          }
+        }
+      }
+    },
+    "the team owner": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队所有者"
+          }
+        }
+      }
+    },
+    "an admin": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理员"
+          }
+        }
+      }
+    },
+    "Expiring soon": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快过期了"
+          }
+        }
+      }
+    },
+    "Paste an invite link": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴邀请链接"
+          }
+        }
+      }
+    },
+    "Paste an invite link or an invite code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邀请链接、邀请码都能贴。"
+          }
+        }
+      }
+    },
+    "Nothing changes, and nobody gets your phone, until you choose Join team.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点「加入团队」之前，什么都不会改，也不会把这台手机交给别人。"
+          }
+        }
+      }
+    },
+    "View invite": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看邀请"
+          }
+        }
+      }
+    },
+    "Your computer is never handed over to anyone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的电脑不会交给任何人"
+          }
+        }
+      }
+    },
+    "Every task waits for your review and confirmation before running on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个任务都要你在自己电脑上核对，点了「在这台电脑运行」才会开始。"
+          }
+        }
+      }
+    },
+    "Your own skills, prompts, memory and sessions stay private": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个人的技能、提示词、记忆和会话不会带进团队"
+          }
+        }
+      }
+    },
+    "The team can’t see or change them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队看不到，也不会被改。"
+          }
+        }
+      }
+    },
+    "Task details unlock once %@ checks your device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@核对你的设备以后，才看得到任务内容"
+          }
+        }
+      }
+    },
+    "Until then, only IDs and status are shown.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在那之前只有编号和状态。"
+          }
+        }
+      }
+    },
+    "Link": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "链接"
+          }
+        }
+      }
+    },
+    "After you join": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入以后"
+          }
+        }
+      }
+    },
+    "Request again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新申请"
+          }
+        }
+      }
+    },
+    "Withdraw request": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤回申请"
+          }
+        }
+      }
+    },
+    "Waiting for approval": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待核准"
+          }
+        }
+      }
+    },
+    "Choose who you’re checking with": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选正在和你核对的人"
+          }
+        }
+      }
+    },
+    "Did the numbers match?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还差一步：数字对上了吗？"
+          }
+        }
+      }
+    },
+    "Waiting for %@ · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等%1$@核准 · %2$@"
+          }
+        }
+      }
+    },
+    "Waiting for %@ to approve…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等%@核准…"
+          }
+        }
+      }
+    },
+    "Confirm this team": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再确认一次团队信息"
+          }
+        }
+      }
+    },
+    "your computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的电脑"
+          }
+        }
+      }
+    },
+    "your other phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的另一台手机"
+          }
+        }
+      }
+    },
+    "Team keys don’t move with a backup. Scan it with your old phone, or check 3 groups of digits on a computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队密钥不会跟着备份搬过来。用旧手机扫一下，或者在电脑上核对 3 组数字。"
+          }
+        }
+      }
+    },
+    "Scan it with a phone you’ve already approved.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用你已经核准的手机扫一下就行。"
+          }
+        }
+      }
+    },
+    "Check 3 groups of digits on a computer you’ve already approved.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在你已经核准的电脑上核对 3 组数字就行。"
+          }
+        }
+      }
+    },
+    "Check 3 groups of digits with the owner or an admin.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和所有者或管理员核对 3 组数字就行。"
+          }
+        }
+      }
+    },
+    "New phone? Approve it once more": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换了手机，要重新核准一次"
+          }
+        }
+      }
+    },
+    "Approve this phone to see your projects": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准这台手机，就能看到项目"
+          }
+        }
+      }
+    },
+    "Start the check on your other phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在另一台手机上开始核对"
+          }
+        }
+      }
+    },
+    "Start the check on your computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上开始核对"
+          }
+        }
+      }
+    },
+    "On that phone, open %@, tap Scan at the top, then Use a security code instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在那台手机上打开%@，点最上面的「扫码」，再点「改用安全码」。"
+          }
+        }
+      }
+    },
+    "Open Members & approvals in %@, find this phone and choose Start security check.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开%@的「成员与核准」，找到这台手机，点「开始安全码核对」。"
+          }
+        }
+      }
+    },
+    "This phone’s fingerprint": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机的指纹"
+          }
+        }
+      }
+    },
+    "Waiting for your other phone…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你的另一台手机…"
+          }
+        }
+      }
+    },
+    "Waiting for your computer…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你的电脑…"
+          }
+        }
+      }
+    },
+    "Don’t have any of them?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些设备都不在手上？"
+          }
+        }
+      }
+    },
+    "5 of your devices are already waiting": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你有 5 台设备在等核准"
+          }
+        }
+      }
+    },
+    "Withdraw the ones you don’t need, then request again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先撤回不用的，再来申请这台。"
+          }
+        }
+      }
+    },
+    "View requests": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看看是哪几台"
+          }
+        }
+      }
+    },
+    "Your devices that are waiting": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在等核准的设备"
+          }
+        }
+      }
+    },
+    "Scan this with your other phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用你的另一台手机扫一下"
+          }
+        }
+      }
+    },
+    "On that phone, open %@ and tap Scan at the top.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在那台手机上打开%@，点最上面的「扫码」。"
+          }
+        }
+      }
+    },
+    "Good for 48 hours. You can leave this page.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "48 小时内有效，可以先离开这一页。"
+          }
+        }
+      }
+    },
+    "Waiting for %@ to approve this phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等%@核准这台手机"
+          }
+        }
+      }
+    },
+    "%@ only needs to tap once. There’s no code to check. You can leave, and this page updates when it’s done.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@点一下就好，不用核对数字。可以先离开，好了这里会变。"
+          }
+        }
+      }
+    },
+    "You’ll check 3 groups of digits together, on a call or in person. Agree on a time first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你们要一起核对 3 组数字，打电话或者当面都行。先约个时间。"
+          }
+        }
+      }
+    },
+    "I’ve asked to join %@. Please approve my phone in Yuyu Code, under Members & approvals.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我申请加入%@了，麻烦在鱼鱼 Code 的「成员与核准」里核准我的手机。"
+          }
+        }
+      }
+    },
+    "Reminded %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@提醒过"
+          }
+        }
+      }
+    },
+    "Show 3-group security code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示 3 组安全码"
+          }
+        }
+      }
+    },
+    "Make sure it’s the one in front of you. Once the code shows, you can’t switch to another device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认是你手边这台，再显示数字。显示以后，就不能换别的设备核对了。"
+          }
+        }
+      }
+    },
+    "Call or meet first and make sure it’s %@. Once the code shows, you can’t switch to someone else.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先打电话或者当面，确认是%@本人，再显示数字。显示以后，就不能换人核对了。"
+          }
+        }
+      }
+    },
+    "Their device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对方用的设备"
+          }
+        }
+      }
+    },
+    "Checking with": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核对的人"
+          }
+        }
+      }
+    },
+    "It’s been a while. Check that your computer says it’s approved before you tap.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔得有点久了，先看看电脑上是不是核准好了，再点。"
+          }
+        }
+      }
+    },
+    "It’s been a while. Check that your other phone says it’s approved before you tap.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔得有点久了，先看看那台手机上是不是核准好了，再点。"
+          }
+        }
+      }
+    },
+    "It’s been a while. Check with %@ before you tap.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔得有点久了，先问一声%@再点。"
+          }
+        }
+      }
+    },
+    "Waiting for your computer… %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你的电脑核对… %@"
+          }
+        }
+      }
+    },
+    "Waiting for your other phone… %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你的另一台手机核对… %@"
+          }
+        }
+      }
+    },
+    "Waiting for %@… %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等%1$@核对… %2$@"
+          }
+        }
+      }
+    },
+    "This page moves on once %@ approves. %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@点了核准，这里会自己往下走。%2$@。"
+          }
+        }
+      }
+    },
+    "Enter these 3 groups on your computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这 3 组数字填到电脑上"
+          }
+        }
+      }
+    },
+    "Enter them in order. When your computer says it’s approved, come back and tap “They match”.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按顺序填。电脑说核准好了，再回来点「对上了」。"
+          }
+        }
+      }
+    },
+    "Waiting for your computer to approve…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你的电脑核准…"
+          }
+        }
+      }
+    },
+    "Enter these 3 groups on your other phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这 3 组数字填到另一台手机上"
+          }
+        }
+      }
+    },
+    "Enter them in order. When that phone says it’s approved, come back and tap “They match”.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按顺序填。那台手机说核准好了，再回来点「对上了」。"
+          }
+        }
+      }
+    },
+    "Waiting for your other phone to approve…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你的另一台手机核准…"
+          }
+        }
+      }
+    },
+    "Read these 3 groups to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这 3 组数字念给%@"
+          }
+        }
+      }
+    },
+    "Read them on a call or in person. Don’t send a screenshot. Once %@ says they all match, tap “They match”.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打电话或者当面念，不要截图发过去。%@说都对上了，再点「对上了」。"
+          }
+        }
+      }
+    },
+    "Confirm and keep access": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认无误，继续使用"
+          }
+        }
+      }
+    },
+    "Not my team": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不是我要加的团队"
+          }
+        }
+      }
+    },
+    "Leave %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出%@？"
+          }
+        }
+      }
+    },
+    "This phone’s team keys are cleared. Your own computers and sessions aren’t affected.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机上的团队密钥会清掉。你自己的电脑和会话不受影响。"
+          }
+        }
+      }
+    },
+    "Leave and clear": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出并清理"
+          }
+        }
+      }
+    },
+    "Approved by": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准你的人"
+          }
+        }
+      }
+    },
+    "Company recovery key fingerprint": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司恢复密钥指纹"
+          }
+        }
+      }
+    },
+    "It should match the one your IT published.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和 IT 公布的一样才对。"
+          }
+        }
+      }
+    },
+    "You joined with a web link, so these couldn’t be checked at first. Now they have been. Take a look.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你是用网页链接加入的，加入前这些没法核对。现在核对过了，看看对不对。"
+          }
+        }
+      }
+    },
+    "These couldn’t be checked before the approval. Now they have been. Take a look.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准之前，这些没法核对。现在核对过了，看看对不对。"
+          }
+        }
+      }
+    },
+    "Your company can recover it. Two people must approve.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司可以恢复，要两人同意"
+          }
+        }
+      }
+    },
+    "Only members’ devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有成员的设备"
+          }
+        }
+      }
+    },
+    "Who can decrypt, before you joined": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "谁能解密内容，加入前"
+          }
+        }
+      }
+    },
+    "Who can decrypt, now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "谁能解密内容，现在"
+          }
+        }
+      }
+    },
+    "This request expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次申请过期了"
+          }
+        }
+      }
+    },
+    "Nobody approved it within 48 hours. You don’t need to join again. Just request once more.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "48 小时内没人核准。不用重新加入，再申请一次就行。"
+          }
+        }
+      }
+    },
+    "The code works for 10 minutes. Agree on a time, then request again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数字 10 分钟内有效。约好时间，重新申请一次。"
+          }
+        }
+      }
+    },
+    "You declined this phone on another device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你在另一台设备上拒绝了这台手机"
+          }
+        }
+      }
+    },
+    "%@ didn’t approve this phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@没有核准这台手机"
+          }
+        }
+      }
+    },
+    "Check with them first. You can request again if you need to.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先问问对方。需要的话可以再申请一次。"
+          }
+        }
+      }
+    },
+    "This invite is no longer valid": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条邀请失效了"
+          }
+        }
+      }
+    },
+    "It expired or was withdrawn. Ask whoever invited you for a new one.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "过期了，或者被撤回了。请邀请你的人再发一条。"
+          }
+        }
+      }
+    },
+    "Stopped. This phone didn’t join.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停下了，没有加入"
+          }
+        }
+      }
+    },
+    "These numbers no longer work, and this phone got nothing. Request again and check once more. If they still don’t match, tell your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次的数字作废了，这台手机什么都没拿到。重新申请，再核对一次。再对不上，就告诉公司 IT。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm which device approved this phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能确认是谁核准了这台手机"
+          }
+        }
+      }
+    },
+    "So the approval wasn’t accepted, and the keys of this request were deleted from this phone. Request again and check a security code. If it happens again, contact your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所以没有接受，这次申请的密钥也从这台手机删掉了。重新申请，再用另一台设备核对安全码。要是又碰到，联系公司 IT。"
+          }
+        }
+      }
+    },
+    "Team details changed since you joined": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队信息和加入前不一样"
+          }
+        }
+      }
+    },
+    "We stopped and cleared this phone’s team keys. Don’t use this invite again. Tell whoever invited you and your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已经停下，这台手机上的团队密钥也清掉了。别再用这条邀请，告诉邀请你的人和公司 IT。"
+          }
+        }
+      }
+    },
+    "%@ is ready to check": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@在等你核对"
+          }
+        }
+      }
+    },
+    "Check with your computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和你的电脑核对"
+          }
+        }
+      }
+    },
+    "Check with your other phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和你的另一台手机核对"
+          }
+        }
+      }
+    },
+    "Use your team recovery code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要用团队恢复码找回"
+          }
+        }
+      }
+    },
+    "Install Yuyu Code on a computer, open Devices & security in %@ and choose Recover team with recovery code. Then approve this phone from that computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在一台电脑上装鱼鱼 Code，打开%@的「设备与安全」，点「用恢复码找回团队」。找回以后，再用那台电脑核准这台手机。"
+          }
+        }
+      }
+    },
+    "If only members can decrypt this team, nobody can recover it. If your company can, ask your IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有成员能解密的团队，谁都恢复不了。公司可以恢复的团队，去找 IT。"
+          }
+        }
+      }
+    },
+    "Don’t have your old devices?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧设备都不在手上了？"
+          }
+        }
+      }
+    },
+    "Revoke them first, then check a security code with the owner or an admin.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先把它们注销，再请所有者或管理员核对安全码。"
+          }
+        }
+      }
+    },
+    "Keep looking": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再找找"
+          }
+        }
+      }
+    },
+    "Update team keys": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新团队密钥"
+          }
+        }
+      }
+    },
+    "Updated too often. Try again later.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新得太频繁了，过一会儿再试。"
+          }
+        }
+      }
+    },
+    "It gets nothing new, and clears what it saved as soon as it’s online. Team keys update on their own. If you find it, approve it again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它拿不到新内容了，一联网就会清掉存下的。团队密钥也会自动更新。找回来的话，要重新核准。"
+          }
+        }
+      }
+    },
+    "The team keys and what it saved are cleared from this phone, and team keys update on their own. To use it again, approve it once more.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队密钥和存下的内容会从这台手机上清掉，团队密钥也会自动更新。还要用，就重新核准一次。"
+          }
+        }
+      }
+    },
+    "This is your last approved device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是你最后一台核准过的设备"
+          }
+        }
+      }
+    },
+    "Revoke anyway": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仍然注销"
+          }
+        }
+      }
+    },
+    "After this, you’ll need the team recovery code to get back in. Make sure you have it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注销以后，要用团队恢复码才能回来。先确认恢复码在手边。"
+          }
+        }
+      }
+    },
+    "After this, you’ll need the owner or an admin to check a security code with you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注销以后，要找所有者或管理员核对安全码才能回来。"
+          }
+        }
+      }
+    },
+    "Revoking…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在注销"
+          }
+        }
+      }
+    },
+    "Scan to approve a device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫码核准新设备"
+          }
+        }
+      }
+    },
+    "Lost a phone? Revoke it here and it gets nothing new.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手机丢了？在这里注销它，它就拿不到新内容了。"
+          }
+        }
+      }
+    },
+    "Approval code. Scan it with your other device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准码，用另一台设备扫描"
+          }
+        }
+      }
+    },
+    "%lld min left": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还剩 %lld 分钟"
+          }
+        }
+      }
+    },
+    "Expires in %lld h": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 小时后过期"
+          }
+        }
+      }
+    },
+    "Expires in %lld min": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 分钟后过期"
+          }
+        }
+      }
+    },
+    "%lld hours left": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld hour left"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld hours left"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还剩 %lld 小时"
+          }
+        }
+      }
+    },
+    "%lld minutes left": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld minute left"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld minutes left"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还剩 %lld 分钟"
+          }
+        }
+      }
+    },
+    "Revoke these %lld and request again": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Revoke it and request again"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Revoke these %lld and request again"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注销这 %lld 台，重新申请"
+          }
+        }
+      }
+    },
+    "team.fact.project": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一起加入的项目"
+          }
+        }
+      }
+    },
+    "team.invite.project": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入的项目"
+          }
+        }
+      }
+    },
+    "team.invite.decline": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不加入"
+          }
+        }
+      }
+    },
+    "team.check.waiting.computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for the code…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等新电脑显示数字…"
+          }
+        }
+      }
+    },
+    "team.check.waiting.phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for the code…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等新手机显示数字…"
+          }
+        }
+      }
+    },
+    "team.check.left %@ %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ %2$@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@%2$@。"
+          }
+        }
+      }
+    },
+    "team.scan.settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去设置"
+          }
+        }
+      }
+    },
+    "team.approve.next": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一台"
+          }
+        }
+      }
+    },
+    "team.digits.computer.confirmed %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This page moves on once it’s approved there. %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑那边核准好，这里会自己往下走。%@。"
+          }
+        }
+      }
+    },
+    "team.digits.phone.confirmed %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This page moves on once it’s approved there. %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那边核准好，这里会自己往下走。%@。"
+          }
+        }
+      }
+    },
+    "team.digits.match": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "They match"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对上了"
+          }
+        }
+      }
+    },
+    "team.digits.differ": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "They don’t match"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对不上"
+          }
+        }
+      }
+    },
+    "team.start.member": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The new member"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新成员"
+          }
+        }
+      }
+    },
+    "team.start.owner": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The team owner"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队所有者"
+          }
+        }
+      }
+    },
+    "team.start.admin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An admin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理员"
+          }
+        }
+      }
+    },
+    "team.approve.title.computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve this computer?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准这台电脑？"
+          }
+        }
+      }
+    },
+    "team.approve.title.phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve this phone?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准这台手机？"
+          }
+        }
+      }
+    },
+    "team.approve.title.theirComputer %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve %@’s computer?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准%@的电脑？"
+          }
+        }
+      }
+    },
+    "team.approve.title.theirPhone %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve %@’s phone?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核准%@的手机？"
+          }
+        }
+      }
+    },
+    "team.revoke.title.phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revoke this phone?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注销这台手机？"
+          }
+        }
+      }
+    },
+    "team.revoke.title.computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revoke this computer?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注销这台电脑？"
+          }
+        }
+      }
+    },
+    "%@ is already checking with you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@正在和你核对"
+          }
+        }
+      }
+    },
+    "team.person.role %@ %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ (%2$@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@（%2$@）"
           }
         }
       }
