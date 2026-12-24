@@ -2704,6 +2704,16 @@ export interface BotRequest extends ErrorTemplate {
   permissionMode?: WorkflowPermissionMode | null
   /** Level the work session runs at: the lower of its grant and its entry's ceiling. */
   level?: BotGrantLevel
+  /**
+   * Set when a turn that someone else set off sent this work: the highest level what comes of it
+   * may get, both the work it starts and what its reports lead to. Only the host uses it.
+   */
+  turnCeiling?: BotGrantLevel
+  /**
+   * The same for what its reports lead to alone, since such a turn wrote to it on another computer,
+   * whose reports do not say whose turn they are about. It only ever goes down.
+   */
+  reportCeiling?: BotGrantLevel
   /** A paired computer has not acknowledged stopping this revoked run yet. */
   pendingRoutineStop?: true
   /** True when the user allowed this target just this once from a card. */
@@ -3405,6 +3415,8 @@ export type BotRemoteCall =
       sessionId: string
       requestId: string
       answer: BotWorkPermissionAnswer
+      /** The Bot's chat, when someone else set off the turn that answers; older hosts skip it. */
+      from?: FromSession
     }
   | { kind: 'copy_work_session'; hostId: string; sessionId: string }
   | { kind: 'session_state'; hostId: string; sessionId: string }

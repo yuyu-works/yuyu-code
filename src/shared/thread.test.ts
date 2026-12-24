@@ -2091,6 +2091,29 @@ describe("a Bot's message origin", () => {
   })
 })
 
+describe('what a message says of the turn that sent it', () => {
+  const parsed = (over: object) => parseFromSession({ sessionId: 's', title: 't', ...over })
+
+  it('keeps who set the turn off and how high what comes of it may go', () => {
+    expect(parsed({ outside: true, ceiling: 'write' })).toEqual({
+      sessionId: 's',
+      title: 't',
+      ceiling: 'write',
+      outside: true,
+    })
+    expect(parsed({ ceiling: null })).toEqual({ sessionId: 's', title: 't', ceiling: null })
+  })
+
+  it('takes no ceiling it cannot read, nor one of a turn nobody else set off', () => {
+    expect(parsed({ outside: true, ceiling: 'everything' })).toEqual({
+      sessionId: 's',
+      title: 't',
+      outside: true,
+    })
+    expect(parsed({ ceiling: 'full' })).toEqual({ sessionId: 's', title: 't' })
+  })
+})
+
 describe("Kettu's event on a message origin", () => {
   it('keeps when an inbox answer was given and reads one without a usable time', () => {
     const event = { kind: 'inbox_answer', inboxId: 'ibx-1', inboxKind: 'hand_off' }
