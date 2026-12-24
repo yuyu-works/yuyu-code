@@ -71,6 +71,7 @@ export function Choice<T extends string>({
   options,
   head,
   warning,
+  also,
   foot,
   onChange,
 }: {
@@ -81,6 +82,8 @@ export function Choice<T extends string>({
   head?: string
   /** What to know about the option chosen now. */
   warning?: string | null
+  /** What else changes with another option, such as a setting of its own line. */
+  also?: string | null
   /** What to know about all of them, under the options. */
   foot?: string | null
   onChange: (value: T) => void
@@ -97,7 +100,9 @@ export function Choice<T extends string>({
           {picked?.label ?? value}
         </Face>
       </DropdownMenuTrigger>
-      <Note id={noteId}>{paragraph([head ?? null, warning ?? null, foot ?? null])}</Note>
+      <Note id={noteId}>
+        {paragraph([head ?? null, warning ?? null, also ?? null, foot ?? null])}
+      </Note>
       <DropdownMenuContent align="end" className={wide ? 'w-80' : 'min-w-44'}>
         <DropdownMenuRadioGroup
           value={value}
@@ -140,7 +145,7 @@ export function Choice<T extends string>({
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
-        {(warning || foot) && (
+        {(warning || also || foot) && (
           <div className="k-set__foot" aria-hidden>
             {warning && (
               <p data-warning="">
@@ -148,6 +153,7 @@ export function Choice<T extends string>({
                 {warning}
               </p>
             )}
+            {also && <p>{also}</p>}
             {foot && <p>{foot}</p>}
           </div>
         )}

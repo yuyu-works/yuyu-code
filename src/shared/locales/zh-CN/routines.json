@@ -575,6 +575,7 @@
       "unsaved": "有改动没存上",
       "agentBot": "现在跟着 Bot 用的。在这里改了，以后就不再跟着变。",
       "fullNote": "允许直接编辑、运行命令和读取项目外的文件，都不询问。",
+      "fullLeave": "换成别的档，「{{mode}}」也会一起改回「{{follow}}」。",
       "fullBot": "按计划跑的和「现在跑」都能用完全访问。只有你本人能答的请求，还是会等你。",
       "folders_other": "{{count}} 个",
       "foldersBot": "跟着 Bot 的授权",

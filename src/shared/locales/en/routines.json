@@ -597,6 +597,7 @@
       "unsaved": "Unsaved edits",
       "agentBot": "It follows the Bot’s own now, and stops once you change it here.",
       "fullNote": "Edit, run commands and read outside the project, all without asking.",
+      "fullLeave": "Choosing another level also sets {{mode}} back to {{follow}}.",
       "fullBot": "Scheduled runs and Run now can both use Full access. Requests only you can answer still wait for you.",
       "folders_one": "{{count}} folder",
       "folders_other": "{{count}} folders",
