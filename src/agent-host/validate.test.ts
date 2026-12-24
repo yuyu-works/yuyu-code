@@ -1356,6 +1356,17 @@ describe('createValidators', () => {
     )
   })
 
+  it('takes whose turn answered for a Bot along with the answer, or refuses both', () => {
+    const respond = posix['sessions.toolRespondPermission']
+    const answer = { sessionId: 's', requestId: 'r', optionId: 'allow-once' }
+    expect(respond(answer)).toEqual(answer)
+    const from = { sessionId: 'main', title: 'Dev', outside: true, ceiling: 'write' }
+    expect(respond({ ...answer, from })).toMatchObject({ ...answer, from })
+    rejects(() => respond({ ...answer, from: null }))
+    rejects(() => respond({ ...answer, from: { title: 'Dev' } }))
+    rejects(() => respond({ sessionId: 's', requestId: 'r', from }))
+  })
+
   it('wants absolute paths by the platform rules', () => {
     expect(posix['projects.add']({ path: '/Users/me/app' })).toEqual({ path: '/Users/me/app' })
     rejects(() => posix['projects.add']({ path: 'app' }))
