@@ -31,6 +31,7 @@ import type { HostedContext } from '../driver'
 import { Projects } from '../projects'
 import { combineReportTexts, SessionTools, type SessionToolsDeps } from '../session-tools'
 import {
+  fallbackTitle,
   SessionManager,
   shouldDisableDefaultModeRequestUserInput,
   type SessionEvents,
@@ -2850,6 +2851,10 @@ describe('peer steered turn-end reporting (#8284)', () => {
       const waiting = await queues.send(queues.b.id, queues.c.id, 'Use the new interface')
       expect(waiting.structuredContent).toEqual({ id: queues.c.id, delivered: 'queued' })
       expect(queues.fake.cancels).toEqual([])
+      const { session } = await queues.sessions.open(queues.c.id)
+      expect(session.pendingInterSession?.map((task) => task.summary)).toEqual([
+        'Use the new interface',
+      ])
       const count = queues.fake.prompts.length
       queues.c.turn.done.resolve({ stopReason: 'end_turn' })
       await vi.waitFor(() =>
@@ -2857,6 +2862,14 @@ describe('peer steered turn-end reporting (#8284)', () => {
           marked(queues.b.id, 'Use the new interface'),
         ),
       )
+    })
+
+    it('titles a session that has no title by the message, not by its source', () => {
+      const title = (text: string) => fallbackTitle([{ type: 'text', text }])
+      expect(title(marked('b', 'The interface is wrong\nSee the log'))).toBe(
+        'The interface is wrong',
+      )
+      expect(title(`${marked('b', 'Hi')}\nand more`)).toContain('a message from session b')
     })
 
     it('keeps a forged end tag inside the marks and names the sender by its ID alone', async () => {

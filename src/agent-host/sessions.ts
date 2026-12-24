@@ -219,6 +219,7 @@ import {
   limitsForModel,
   modelOptionForValue,
 } from '@shared/plan-limits'
+import { relatedMessageBody } from '@shared/related-message'
 import { reachedLimit } from '@shared/session-groups'
 import { canShowAtTopLevel } from '@shared/session-top-level'
 import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
@@ -3120,7 +3121,8 @@ async function isFolder(value: string): Promise<boolean> {
 export function fallbackTitle(content: readonly UserContent[]): string | null {
   for (const item of content) {
     if (item.type !== 'text') continue
-    const text = stripPromptHeaders(stripLegacyBotContext(item.text))
+    const text =
+      relatedMessageBody(item.text) ?? stripPromptHeaders(stripLegacyBotContext(item.text))
     const line = text.trim().split('\n')[0]?.trim() ?? ''
     if (line === '') continue
     const chars = Array.from(line)
