@@ -15,6 +15,12 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { HugeiconsIcon } from "@hugeicons/react";
+import {
+  ArrowDown02Icon,
+  ArrowTurnBackwardIcon,
+  ArrowUp02Icon,
+} from "@hugeicons/core-free-icons";
 import {
   applyModelPickerFill,
   nextModelPickerFillState,
@@ -163,6 +169,8 @@ export type PickerLabels = {
   noMatch: string;
   /** The trigger with no model chosen */
   choose: string;
+  move: string;
+  select: string;
 };
 
 const defaultLabels: PickerLabels = {
@@ -177,6 +185,8 @@ const defaultLabels: PickerLabels = {
   noModels: "No models available",
   noMatch: "No models match",
   choose: "Choose a model",
+  move: "",
+  select: "",
 };
 
 export type ModelPickerProps = {
@@ -2381,8 +2391,23 @@ export function ModelPicker({
           </span>
           {footerAction ?? (
             <span className="ui-mdpc__keys" aria-hidden="true">
-              <kbd>↑↓</kbd>
-              <kbd>↵</kbd>
+              <span className="ui-mdpc__key-hint">
+                <span className="ui-mdpc__key-group">
+                  <kbd className="ui-mdpc__key">
+                    <HugeiconsIcon icon={ArrowUp02Icon} size={12} strokeWidth={1.25} />
+                  </kbd>
+                  <kbd className="ui-mdpc__key">
+                    <HugeiconsIcon icon={ArrowDown02Icon} size={12} strokeWidth={1.25} />
+                  </kbd>
+                </span>
+                <span className="ui-mdpc__key-label">{labels.move}</span>
+              </span>
+              <span className="ui-mdpc__key-hint">
+                <kbd className="ui-mdpc__key">
+                  <HugeiconsIcon icon={ArrowTurnBackwardIcon} size={12} strokeWidth={1.25} />
+                </kbd>
+                <span className="ui-mdpc__key-label">{labels.select}</span>
+              </span>
             </span>
           )}
           <span className="ui-mdpc__sr" aria-live="polite">
