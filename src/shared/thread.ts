@@ -104,6 +104,7 @@ import type {
 import type { MemoryAction, MemoryDraft, MemoryLayer, MemoryWriteStatus } from './memory'
 import type { PluginConversion } from './plugin-convert'
 import type { ProjectConfigSkippedView } from './project-config-consent'
+import { relatedMessageBody } from './related-message'
 import {
   isPermissionScope,
   isRoutineReportPolicy,
@@ -5913,13 +5914,14 @@ export function kettuEventFrom(source: {
 
 /**
  * Builds a concise single-line preview summary from prompt content, stripping any legacy Bot
- * context preamble, collapsing whitespace, and capping length without splitting surrogate pairs.
+ * context preamble and the source around a related session's message, collapsing whitespace, and
+ * capping length without splitting surrogate pairs.
  */
 export function summarizePendingInterSessionContent(content: readonly UserContent[]): string {
   const parts: string[] = []
   for (const part of content) {
     if (part.type === 'text') {
-      const text = stripLegacyBotContext(part.text).trim()
+      const text = (relatedMessageBody(part.text) ?? stripLegacyBotContext(part.text)).trim()
       if (text) parts.push(text)
     } else if (part.ref.kind === 'link') {
       const link = part.ref.name.trim() || part.ref.uri.trim()
