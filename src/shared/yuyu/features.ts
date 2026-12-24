@@ -54,5 +54,8 @@ export const TEAM_TASKS: boolean = false
  */
 export const PERSONAL_AGENT_V1: boolean = true
 
-/** The Routines page as a list, one routine a row. Off, it stays the cards it was. */
+/**
+ * The Routines page as a list, one routine a row, and a routine's own page with what its runs said
+ * beside its settings. Off, both pages stay the cards and the form they were.
+ */
 export const ROUTINE_ROWS: boolean = false

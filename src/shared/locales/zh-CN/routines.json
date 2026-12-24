@@ -651,5 +651,48 @@
       "advice": "一般再试一次就好，还不行就重开 Kettu。",
       "stale": "下面是上次读到的。"
     }
+  },
+  "detail": {
+    "tally": {
+      "last": "最近 {{count}} 次",
+      "lastIn": "最近 {{count}} 次（{{span}}）",
+      "all": "{{last}}都跑成了",
+      "none": "{{last}}都没跑成",
+      "of": "{{last}}里 {{parts}}",
+      "worked": "{{count}} 次跑成",
+      "failed": "{{count}} 次没跑成",
+      "cut": "{{count}} 次没跑完",
+      "skipped": "{{count}} 次跳过",
+      "streak": "连着 {{count}} 次没跑成",
+      "average": "平均一次 {{duration}}",
+      "once": {
+        "worked": "上次跑成了，用了 {{duration}}",
+        "failed": "上次没跑成",
+        "cut": "上次没跑完",
+        "skipped": "上次跳过了"
+      }
+    },
+    "held": "{{agent}} 的任务先停着",
+    "results": {
+      "title": "结果",
+      "byHand": "手动",
+      "caughtUp": "补跑",
+      "skipped": "跳过",
+      "total_other": "一共 {{count}} 次",
+      "never": "还没跑过。点「现在跑」可以先试一次。",
+      "neverToday": "还没跑过。点「现在跑」可以先试一次，或等到今天 {{time}}。",
+      "neverLater": "还没跑过。点「现在跑」可以先试一次，或等到{{when}}。"
+    },
+    "set": {
+      "title": "设置",
+      "unsaved": "有改动没存上",
+      "agentBot": "现在跟着 Bot 用的。在这里改了，以后就不再跟着变。",
+      "fullNote": "允许直接编辑、运行命令和读取项目外的文件，都不询问。",
+      "fullBot": "按计划跑的和「现在跑」都能用完全访问。只有你本人能答的请求，还是会等你。",
+      "folders_other": "{{count}} 个",
+      "foldersBot": "跟着 Bot 的授权",
+      "follow": "遵循权限范围",
+      "followNote": "默认，由上面的「权限」和「使用网络」决定"
+    }
   }
 }
