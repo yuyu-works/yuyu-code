@@ -579,7 +579,17 @@ final class HostModel: Identifiable {
 
   /// Deletes the pictures that only sessions the computer deleted since it was heard used.
   private func forgetPictures(ofSessionsDeletedSince before: [String: SessionSummary]) {
-    client.pictures.forget(sessions: cache.deletedSessions(since: before))
+    let deleted = cache.deletedSessions(since: before)
+    discardDrafts(of: deleted)
+    client.pictures.forget(sessions: deleted)
+  }
+
+  /// Removes a deleted session's unsent pictures before its saved draft is discarded.
+  private func discardDrafts(of sessionIds: Set<String>) {
+    for sessionId in sessionIds {
+      if let draft = drafts?.draft(sessionId, on: id) { client.pictures.removed(draft: draft) }
+      drafts?.remove(sessionId, on: id)
+    }
   }
 
   /// The session's draft as this device kept it.
@@ -1201,10 +1211,9 @@ final class HostModel: Identifiable {
   func settleDeleteSession(_ id: String, at token: Double, deleted: Bool, removedIds: Set<String>) {
     cache.deleteSettled(id, at: token, deleted: deleted)
     if deleted {
-      for sessionId in removedIds.union([id]) {
-        drafts?.remove(sessionId, on: self.id)
-      }
-      client.pictures.forget(sessions: removedIds.union([id]))
+      let sessionIds = removedIds.union([id])
+      discardDrafts(of: sessionIds)
+      client.pictures.forget(sessions: sessionIds)
     }
   }
 
@@ -2249,6 +2258,7 @@ final class HostModel: Identifiable {
           viewers[sessionId] = nil
           browserTabs.forget(sessionId)
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
+          discardDrafts(of: [sessionId])
           client.pictures.forget(sessions: [sessionId])
         case .botRemoved(let botId):
           AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
