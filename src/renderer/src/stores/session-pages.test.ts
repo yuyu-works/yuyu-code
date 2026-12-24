@@ -387,12 +387,18 @@ describe('reading ahead', () => {
       kept: (hostId) => api.list(hostId),
       followed: (id: string) => app.replica(id) !== undefined,
       read: (hostId, id) => {
-        const read = {
+        const read: {
+          id: string
+          hostId: string
+          cancelled: boolean
+          answer(): void
+          fail(error: unknown): void
+        } = {
           id,
           hostId,
           cancelled: false,
           answer: () => {},
-          fail: (_error: unknown) => {},
+          fail: () => {},
         }
         const answer = new Promise<SessionSnapshot>((resolve, reject) => {
           read.fail = reject
