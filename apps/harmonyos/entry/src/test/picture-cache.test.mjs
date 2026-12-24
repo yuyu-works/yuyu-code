@@ -93,11 +93,11 @@ function computer(origin) {
 }
 
 /** The app as it starts, connected to these computers, on a cache folder that outlives it. */
-async function start(root, computers, limitBytes) {
+async function start(root, computers, limitBytes, pictureFiles = files) {
   const app = openApp(undefined, { isSessionPending });
   const { store } = app;
   const lists = new Map();
-  app.pictures = new PictureStore(join(root, 'pictures'), files, limitBytes);
+  app.pictures = new PictureStore(join(root, 'pictures'), pictureFiles, limitBytes);
   store.deviceCache = new DeviceCache('/lists', {
     read: (path) => lists.get(path), write: (path, text) => lists.set(path, text),
     remove: () => lists.clear(), list: () => [], size: () => 0,
@@ -281,6 +281,43 @@ test('a picture that arrives after its session was deleted is not kept', async (
   await app.pictures.size();
   assert.deepEqual(await app.stored(), []);
   assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 1);
+});
+
+test('a deletion during picture indexing removes the file after registration', async (t) => {
+  const root = await place(t);
+  const mac = computer();
+  const bytes = picture(7);
+  mac.blobs.set(hashOf(bytes), bytes);
+  let releaseBlob;
+  mac.held = new Promise((done) => { releaseBlob = done; });
+  let indexRead;
+  const indexReadStarted = new Promise((done) => { indexRead = done; });
+  let releaseIndex;
+  const indexReadRelease = new Promise((done) => { releaseIndex = done; });
+  let pauseIndexRead = false;
+  const pictureFiles = {
+    ...files,
+    read: async (path) => {
+      if (pauseIndexRead && path.endsWith('/index.json')) {
+        pauseIndexRead = false;
+        indexRead();
+        await indexReadRelease;
+      }
+      return files.read(path);
+    },
+  };
+  const app = await start(root, { h1: mac }, undefined, pictureFiles);
+  const onItsWay = app.store.fetchSessionBlobUrl('h1/s1', hashOf(bytes));
+  await settled();
+  pauseIndexRead = true;
+  releaseBlob();
+  await indexReadStarted;
+  assert.equal(await app.store.deleteSession('h1/s1'), true);
+  releaseIndex();
+  await onItsWay;
+  await settled();
+  await app.pictures.size();
+  assert.deepEqual(await app.stored(), []);
 });
 
 test('permanent deleted session ids remain registered for the process lifetime', async (t) => {

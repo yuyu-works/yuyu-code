@@ -226,7 +226,6 @@ export class PictureCache {
       if (await this.write(bytes, hash, clearing, sessionId) === undefined) return;
       if (this.isDeleted(sessionId)) return;
       await this.update((index: PictureIndex): void => {
-        if (this.isDeleted(sessionId)) return;
         const picture = this.using(index, hash, mimeType);
         picture.sessions = added(picture.sessions, sessionId);
       });

@@ -269,10 +269,7 @@ public final class PictureCache: Sendable {
         return
       }
       self.evict(under: diskFolder.deletingLastPathComponent())
-      self.update(diskFolder) { index in
-        guard sessionId.map({ !self.isDeleted($0) }) ?? true else { return }
-        use(&index, hash)
-      }
+      self.update(diskFolder) { use(&$0, hash) }
     }
   }
 

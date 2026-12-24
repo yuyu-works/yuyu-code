@@ -231,9 +231,7 @@ class PictureCache(
                 if (currentIndex != null && hasNoUsers) file.delete()
                 return@launch
             }
-            update(folder) { index ->
-                if (sessionId != null && isDeleted(sessionId)) index else use(index, hash)
-            }
+            update(folder) { index -> use(index, hash) }
         }
     }
 

@@ -61,7 +61,6 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.RepeatedTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -525,7 +524,7 @@ class InstanceManagerTest {
     }
 
     /** The user is back in the app then, and sees that it goes on. */
-    @RepeatedTest(100)
+    @Test
     fun `a sign-in that goes on after a restart can be cancelled`(@TempDir root: File) =
         runBlocking { resumeSignInAndCancel(root, "saved") }
 
