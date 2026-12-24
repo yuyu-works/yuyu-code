@@ -42,7 +42,9 @@ public actor TeamSync {
 
   /// What `check(again:)` came to.
   public enum Recheck: Sendable {
-    case passed, stillPaused, unreached
+    case passed, stillPaused
+    /// The server does not answer or has less of the record than this phone, which says nothing of the pause.
+    case unreached
   }
 
   /// A team while the app runs. Only the actor touches one.
@@ -475,10 +477,10 @@ public actor TeamSync {
     }
     // A server with less of the record than this phone went back to a time before the rest. What it says of the team
     // is from then as well, such as who is in which project, so nothing goes by that until it has caught up.
-    let isBehind = pulled.end.map { $0.seq < record.commits.count - 1 } ?? false
-    if isBehind { look.missed(nil) }
+    let isServerBehind = pulled.end.map { $0.seq < record.commits.count - 1 } ?? false
+    if isServerBehind { look.missed(nil) }
     // While it is paused, only its record is read on, to learn whether this phone is still in it.
-    if isBehind || (held.isPaused() && !look.isRecheck) {
+    if isServerBehind || (held.isPaused() && !look.isRecheck) {
       held.saved.detail.reach = .current
       return save(held)
     }
