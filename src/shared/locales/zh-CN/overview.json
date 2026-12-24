@@ -233,8 +233,8 @@
         "title": "即将触发的定时任务",
         "upcomingCount": "最近 {{count}} 条",
         "manage": "管理排程",
-        "runNow": "立即运行",
-        "startedToast": "已立即运行「{{name}}」",
+        "runNow": "现在跑",
+        "startedToast": "「{{name}}」开始跑了",
         "inTime": "{{time}}后"
       }
     },

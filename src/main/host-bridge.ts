@@ -21,6 +21,7 @@ import {
   type RemoteToolSwitchAgentResult,
   type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
+import { reachesOwnServer } from '@shared/own-server'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
@@ -236,7 +237,7 @@ export async function listBridgeTargets(params: {
                   harnessName: agent.harnessName,
                   ready: status === 'ready',
                   status,
-                  mcp: agent.kettuServer?.runs !== false && agent.capabilities?.mcpHttp !== false,
+                  mcp: reachesOwnServer(agent),
                 },
               ]
             })

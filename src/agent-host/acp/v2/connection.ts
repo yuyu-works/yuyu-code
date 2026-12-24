@@ -212,6 +212,7 @@ import {
   parseOmpPlanApproval,
   promptOmpPlanApproval,
 } from '../omp-elicitation'
+import { OwnBridge } from '../own-bridge'
 import { ownTitles } from '../own-titles'
 import { applyOpenedProviderModel } from '../provider-model'
 import { formatRpcErrorMessage } from '../rpc-error'
@@ -673,6 +674,7 @@ interface V2HiddenCollector {
 export class AcpV2Connection implements AgentConnection {
   private readonly connection: ClientConnection
   private readonly targets = new Map<string, SessionTarget>()
+  private readonly ownBridge = new OwnBridge((level, message) => this.hooks.log(level, message))
   private readonly pending = new Map<string, { at: number; updates: SessionUpdate[] }>()
   private readonly unregistered = new Set<string>()
   private readonly collectors = new Map<string, V2HiddenCollector>()
@@ -2094,6 +2096,18 @@ export class AcpV2Connection implements AgentConnection {
     )
   }
 
+  /** A request that opens a session with its MCP servers, or without Kettu's own (`OwnBridge`). */
+  private withServers<T>(
+    options: SessionOptions,
+    send: (servers: AcpV2McpServer[]) => Promise<T>,
+  ): Promise<T> {
+    return this.ownBridge.open(options, (servers) =>
+      this.withCrowMcpDiagnostic(() =>
+        this.call(() => send(v2McpServers(servers, this.mcpSupport))),
+      ),
+    )
+  }
+
   private async withCrowMcpDiagnostic<T>(run: () => Promise<T>): Promise<T> {
     if (!this.crow) return run()
     const stderrMark = this.hasAttemptedCrowSession ? (this.hooks.stderr?.mark() ?? 0) : 0
@@ -2904,26 +2918,23 @@ export class AcpV2Connection implements AgentConnection {
       this.codebuddyNoPersist && options.hidden !== undefined
         ? { ...baseMeta, [SESSION_FLAG_META]: true }
         : baseMeta
-    const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     const response = await this.withCursorWorkspaceTrust(cwd, options, () =>
-      this.withCrowMcpDiagnostic(() =>
-        this.call(() =>
-          this.connection.agent.request(methods.agent.session.new, {
-            cwd,
-            ...this.extraDirectories(options),
-            ...(servers.length > 0 ? { mcpServers: servers } : {}),
-            ...(this.supportsSystemPrompt && options.systemPromptAppend
-              ? {
-                  systemPrompt: {
-                    mode: 'append' as const,
-                    content: [{ type: 'text' as const, text: options.systemPromptAppend }],
-                  },
-                }
-              : {}),
-            ...(meta ? { _meta: meta } : {}),
-          }),
-        ),
+      this.withServers(options, (servers) =>
+        this.connection.agent.request(methods.agent.session.new, {
+          cwd,
+          ...this.extraDirectories(options),
+          ...(servers.length > 0 ? { mcpServers: servers } : {}),
+          ...(this.supportsSystemPrompt && options.systemPromptAppend
+            ? {
+                systemPrompt: {
+                  mode: 'append' as const,
+                  content: [{ type: 'text' as const, text: options.systemPromptAppend }],
+                },
+              }
+            : {}),
+          ...(meta ? { _meta: meta } : {}),
+        }),
       ),
     )
     this.recordSessionProcess(response.sessionId, response._meta)
@@ -2972,7 +2983,6 @@ export class AcpV2Connection implements AgentConnection {
       ...(agyStoreMeta ?? {}),
     }
     const meta = Object.keys(mergedMeta).length > 0 ? mergedMeta : undefined
-    const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     this.clearChildrenOf(sessionId)
     const run = this.runOf(sessionId)
     run.lastIdleSignature = null
@@ -2987,17 +2997,15 @@ export class AcpV2Connection implements AgentConnection {
     let response
     try {
       response = await this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.withCrowMcpDiagnostic(() =>
-          this.call(() =>
-            this.connection.agent.request(methods.agent.session.resume, {
-              sessionId,
-              cwd,
-              ...this.extraDirectories(options),
-              ...(servers.length > 0 ? { mcpServers: servers } : {}),
-              replayFrom: { type: 'start' },
-              ...(meta ? { _meta: meta } : {}),
-            }),
-          ),
+        this.withServers(options, (servers) =>
+          this.connection.agent.request(methods.agent.session.resume, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            ...(servers.length > 0 ? { mcpServers: servers } : {}),
+            replayFrom: { type: 'start' },
+            ...(meta ? { _meta: meta } : {}),
+          }),
         ),
       )
     } catch (error) {
@@ -3040,7 +3048,6 @@ export class AcpV2Connection implements AgentConnection {
     const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId, true) : undefined
     const meta = { ...(sessionMeta(this.hooks.agentId, options) ?? {}), ...(agyStoreMeta ?? {}) }
     const hasMeta = Object.keys(meta).length > 0
-    const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     this.clearChildrenOf(sessionId)
     const run = this.runOf(sessionId)
     run.lastIdleSignature = null
@@ -3054,16 +3061,14 @@ export class AcpV2Connection implements AgentConnection {
     let response
     try {
       response = await this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.withCrowMcpDiagnostic(() =>
-          this.call(() =>
-            this.connection.agent.request(methods.agent.session.resume, {
-              sessionId,
-              cwd,
-              ...this.extraDirectories(options),
-              ...(servers.length > 0 ? { mcpServers: servers } : {}),
-              ...(hasMeta ? { _meta: meta } : {}),
-            }),
-          ),
+        this.withServers(options, (servers) =>
+          this.connection.agent.request(methods.agent.session.resume, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            ...(servers.length > 0 ? { mcpServers: servers } : {}),
+            ...(hasMeta ? { _meta: meta } : {}),
+          }),
         ),
       )
     } catch (error) {
@@ -3123,28 +3128,25 @@ export class AcpV2Connection implements AgentConnection {
       ...(point ? forkPointMeta(point) : {}),
     }
     const forkMeta = Object.keys(baseMeta).length > 0 ? baseMeta : undefined
-    const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
       return this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.withCrowMcpDiagnostic(() =>
-          this.call(() =>
-            this.connection.agent.request(methods.agent.session.fork, {
-              sessionId,
-              cwd,
-              ...this.extraDirectories(options),
-              ...(servers.length > 0 ? { mcpServers: servers } : {}),
-              ...(this.supportsSystemPrompt && options.systemPromptAppend && !options.hidden
-                ? {
-                    systemPrompt: {
-                      mode: 'append' as const,
-                      content: [{ type: 'text' as const, text: options.systemPromptAppend }],
-                    },
-                  }
-                : {}),
-              ...(sent ? { _meta: sent } : {}),
-            }),
-          ),
+        this.withServers(options, (servers) =>
+          this.connection.agent.request(methods.agent.session.fork, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            ...(servers.length > 0 ? { mcpServers: servers } : {}),
+            ...(this.supportsSystemPrompt && options.systemPromptAppend && !options.hidden
+              ? {
+                  systemPrompt: {
+                    mode: 'append' as const,
+                    content: [{ type: 'text' as const, text: options.systemPromptAppend }],
+                  },
+                }
+              : {}),
+            ...(sent ? { _meta: sent } : {}),
+          }),
         ),
       )
     }
@@ -4032,6 +4034,10 @@ export class AcpV2Connection implements AgentConnection {
 
   get unpromptedSessions(): boolean {
     return this.removal !== null
+  }
+
+  get refusesOwnBridge(): boolean {
+    return this.ownBridge.refused
   }
 
   async removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {

@@ -1,5 +1,6 @@
 import http from 'node:http'
 import net from 'node:net'
+import { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
@@ -37,6 +38,23 @@ describe('LineTransport', () => {
     expect(closed).toBe(true)
     client.destroy()
     server.close()
+  })
+
+  it('takes nothing a client goes on writing once the host has ended the connection', async () => {
+    const socket = new Duplex({ read: () => {}, write: (_chunk, _encoding, done) => done() })
+    const transport = new LineTransport(socket)
+    const taken: string[] = []
+    transport.onmessage = (message) => {
+      taken.push((message as { method: string }).method)
+      void transport.close()
+    }
+    await transport.start()
+    const line = (method: string) => `${JSON.stringify({ jsonrpc: '2.0', method })}\n`
+    socket.push(line('first') + line('second'))
+    socket.push(line('third'))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(taken).toEqual(['first'])
+    socket.destroy()
   })
 })
 

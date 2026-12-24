@@ -197,11 +197,14 @@ function BotLine({ routine, owner, edits }: LineProps) {
   )
 }
 
-/** The level its runs work at. Without a Bot, Full access is the mode its sessions start in. */
+/**
+ * The level its runs work at. Without a Bot, Full access is the mode its sessions start in, which
+ * holds whatever the scope stored beside it says.
+ */
 function levelOf(routine: RoutineView) {
   const bound = !!routine.botId
   const full = bound ? routine.botFullAccess === true : routine.permissionMode === 'full-access'
-  return { bound, full, level: selectedRoutineLevel(routine.scope, full) }
+  return { bound, full, level: full && !bound ? 'full' : selectedRoutineLevel(routine.scope, full) }
 }
 
 function PermissionLine({ routine, edits, agent }: Omit<LineProps, 'owner'> & { agent: RunAgent }) {
@@ -221,7 +224,19 @@ function PermissionLine({ routine, edits, agent }: Omit<LineProps, 'owner'> & { 
         danger: value === 'full',
       }))}
       head={t('routine.permissionsHint')}
-      warning={full ? t(bound ? 'detail.set.fullBot' : 'permission.mode.fullAccessWarning') : null}
+      warning={
+        level === 'full'
+          ? t(bound ? 'detail.set.fullBot' : 'permission.mode.fullAccessWarning')
+          : null
+      }
+      also={
+        full && !bound
+          ? t('detail.set.fullLeave', {
+              mode: t('permission.mode.name'),
+              follow: t('detail.set.follow'),
+            })
+          : null
+      }
       foot={bound ? t('permission.mode.botLimit') : permissionCaption(agent.agentId)}
       onChange={(next) => {
         const { scope, botFullAccess } = routineLevelChange(routine.scope, next)

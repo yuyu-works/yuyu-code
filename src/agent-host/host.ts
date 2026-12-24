@@ -262,6 +262,7 @@ import {
 } from './artifacts/runtime/sample-capability'
 import { buildGenUiStandaloneArtifactHtml, type GenUiState } from '@shared/genui'
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
+import { SERVICE_BRIDGE_NAME } from './service-name'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { DamagedRecords } from './damaged-records'
@@ -406,6 +407,7 @@ import {
 } from './settings/tools'
 import {
   ALL_TRANSPORTS,
+  bridgeEntry,
   keyState,
   GATED_SERVER_BYTES,
   libraryServers,
@@ -3131,6 +3133,7 @@ export class AgentHost {
         isStep: (sessionId) =>
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
           this.sessions.isTaskStepSession(sessionId),
+        reportsAsText: (sessionId) => this.sessions.usesStructuredReport(sessionId),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         approvesWorkflows: (sessionId) => this.sessions.gatePasses(sessionId, 'workflow.approve'),
         saveApproved: async (sessionId, text) => {
@@ -3349,6 +3352,10 @@ export class AgentHost {
       libraryServer: (serverId) =>
         this.settings.marketplace.mcp.find((server) => server.id === serverId) ?? null,
       builtinFilter: () => this.settings.mcp.kettu,
+      turnedOff: (sessionId) => {
+        const agentId = this.sessions.sessionAgent(sessionId)
+        return agentId !== null && this.settings.mcp.kettu.off.includes(agentId)
+      },
       disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills,
       cliAgents: {
         permissionCount: (sessionId) => this.sessions.permissionCount(sessionId),
@@ -3623,6 +3630,7 @@ export class AgentHost {
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
       adaptersDir,
       sessionRouterPath: options.sessionRouterPath ?? null,
+      ownBridge: () => this.mcpBridge !== null,
       clineHostPath: options.clineHostPath ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
       providerRunsDir: privateRunsFolder(options.userDataPath),
@@ -4015,7 +4023,8 @@ export class AgentHost {
         stopped: (sessionId) => this.fileAccessTools.stopped(sessionId),
       },
       mcp: {
-        servers: (sessionId, record, connection, suggests, plan = true) => {
+        bridged: () => this.mcpBridge !== null,
+        servers: (sessionId, record, connection, suggests, plan = true, route = 'http') => {
           // Third-party custom providers on Claude Code often do not support Anthropic's Tool
           // Search `defer_loading` beta and fall back to eagerly declaring every MCP tool schema
           // on every turn. Use Kettu's compact `core` gateway listing for them so only core tools
@@ -4030,7 +4039,8 @@ export class AgentHost {
                 : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
-          return this.agents.mcpServersByName(record.agentId)
+          const keeper = connection.keptOpen ? connection : null
+          const own = this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
                 connection,
                 record.projectPath,
@@ -4049,7 +4059,19 @@ export class AgentHost {
                 plan,
                 skills,
                 geminiSchema,
+                keeper,
               )
+          if (route === 'http') return own
+          const access = this.artifactService.bridgeAccess(sessionId)
+          return own.length > 0 && access && this.mcpBridge
+            ? [
+                bridgeEntry({ name: SERVICE_NAME }, SERVICE_BRIDGE_NAME, record.agentId, access, {
+                  bridge: this.mcpBridge,
+                  platform,
+                  env: this.env.agentEnv(),
+                }),
+              ]
+            : []
         },
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
         library: async (sessionId, record, connection, transports, taken, project = []) => {
@@ -4119,6 +4141,7 @@ export class AgentHost {
               sessionId,
               record.projectPath,
               this.agents.mcpServersByName(record.agentId) ? connection : null,
+              connection.keptOpen ? connection : null,
             ),
             bridge: this.mcpBridge,
             ...(this.agents.toolGateway(record.agentId)
@@ -4154,8 +4177,9 @@ export class AgentHost {
             ]),
           )
         },
-        detached: (sessionId) => {
-          this.artifactService.revoke(sessionId)
+        detached: (sessionId, stays) => {
+          if (stays) this.artifactService.rest(sessionId)
+          else this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
           this.computer?.forget(sessionId)
           this.computerRouter.forget(sessionId)
@@ -4187,8 +4211,10 @@ export class AgentHost {
         builtinsOff: (sessionId) => this.artifactService.builtinsOff(sessionId),
         memoryDisabled: () => this.artifactService.isMemoryGroupDisabled(),
         memoryTools: (sessionId) => this.artifactService.memoryAccessFor(sessionId),
-        turnEnded: (sessionId) => {
+        turnStopped: (sessionId) => this.artifactService.cancelCalls(sessionId),
+        turnEnded: (sessionId, stopped) => {
           this.emitCliSessionEvent({ hostId: null, sessionId, kind: 'turn_ended' })
+          this.artifactService.cancelCalls(sessionId, !stopped)
           this.artifacts.stopUsing(sessionId)
           this.computer?.turnEnded(sessionId)
           this.computerRouter.turnEnded(sessionId)
@@ -8547,7 +8573,7 @@ export class AgentHost {
     }
     this.diagnostics.log(
       'warn',
-      `The MCP bridge is not in this build${file ? ` (${file})` : ''}; agents that speak only stdio get commands to run themselves`,
+      `The MCP bridge is not in this build${file ? ` (${file})` : ''}; agents that speak only stdio get commands to run themselves, and none of ${PRODUCT_NAME}'s own tools`,
     )
   }
 

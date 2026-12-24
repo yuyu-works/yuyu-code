@@ -134,23 +134,23 @@ import Testing
     let pauses: [(key: String, params: JSONObject, words: String)] = [
       (
         "routines.pausedLeft", ["limit": "five_hour", "label": "5-hour", "percent": 8, "time": far],
-        "5 小时限额剩余 8% · 3月5日 重置"
+        "5 小时额度还剩 8% · 3月5日 恢复"
       ),
       (
         "routines.pausedReachedNoReset", ["limit": "seven_day_opus", "label": "Weekly · Opus", "percent": 100],
-        "Opus 每周限额已用完"
+        "Opus 每周额度用完了"
       ),
       (
         "routines.pausedReachedNoReset", ["limit": "gpt_5_monthly", "label": "Monthly · GPT-5", "percent": 100],
-        "GPT-5 每月限额已用完"
+        "GPT-5 每月额度用完了"
       ),
       (
         "routines.pausedReachedNoReset", ["limit": "org_resource_pack", "label": "Org resource pack", "percent": 100],
-        "组织资源包限额已用完"
+        "组织资源包额度用完了"
       ),
       (
         "routines.pausedReachedNoReset", ["limit": "new_window", "label": "Credits", "percent": 100],
-        "Credits限额已用完"
+        "Credits额度用完了"
       ),
       ("routines.pausedLeft", ["limit": "five_hour", "label": "5-hour", "percent": 8], "In the computer's words"),
     ]
