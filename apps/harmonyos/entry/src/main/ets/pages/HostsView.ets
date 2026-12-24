@@ -19,6 +19,7 @@ import {
   classifyHostActiveRoute,
   effectiveHostRelayPreference,
   formatHostRouteDisplay,
+  formatSponsorRouteLabel,
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
   isDualRelayHost,
@@ -42,6 +43,7 @@ import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
+import { connectionSponsorStrings } from '../yuyu/ConnectionStrings';
 import { showAppToast } from '../components/ToastOverlay';
 import { hostRenamedText } from '../yuyu/YuyuHostText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -103,6 +105,16 @@ function formatRelayName(
   );
   if (isOwn) {
     return strings.hostsRouteOwnBadge;
+  }
+  const sponsor = regions.sponsorRows.find((row: RelayRegionRow): boolean => row.origin === origin);
+  if (sponsor !== undefined) {
+    const safeName = safeOfficialRegionName(
+      sponsor.name, sponsor.names, strings.language, sponsor.origin, strings.connMainRelay, strings.hostsRouteOfficialBadge,
+    );
+    const sponsorName = safeName === strings.hostsRouteOfficialBadge
+      ? sanitizeOfficialRegionLabel(host.relayRegion, '') : safeName;
+    const copy = connectionSponsorStrings(strings.language);
+    return formatSponsorRouteLabel(sponsorName, copy.sponsorNode, copy.sponsorNodeRegion);
   }
   if (origin.length > 0) {
     if (origin === RELAY_URL) {
@@ -692,7 +704,9 @@ export struct HostsView {
       updateHost: copy.updateHost,
       otherAccount: copy.otherAccount,
       lanHost: this.strings.hostsLanHost,
-    });
+      sponsorBadge: connectionSponsorStrings(this.strings.language).sponsorNode,
+      sponsorRegionBadge: connectionSponsorStrings(this.strings.language).sponsorNodeRegion,
+    }, this.regions.sponsorRows);
     return display.badge;
   }
 
