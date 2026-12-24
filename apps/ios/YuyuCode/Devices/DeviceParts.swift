@@ -86,7 +86,7 @@ struct DeviceStage: View {
     let ended = !away && stream.phase.ended
     if let text {
       let label = VStack(spacing: 12) {
-        if !ended { ProgressView().tint(.white) }
+        if !ended { ProgressView().loadingInk(.white) }
         Text(text).font(.subheadline).multilineTextAlignment(.center)
         if ended {
           Button("Try again") { stream.start() }

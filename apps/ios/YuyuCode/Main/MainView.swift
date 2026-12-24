@@ -194,7 +194,7 @@ struct MainView: View {
         || app.hosts.contains { $0.actionError != nil }
     )
     .sheet(item: $app.newSession) { target in
-      NewSessionView(target: target)
+      NewSessionView(target: target).progressViewStyle(.dots)
     }
     .sheet(isPresented: $requests.sheet) { RequestSheet() }
     .sheet(isPresented: $app.pickingComputer) { ComputerPickerSheet() }
@@ -206,7 +206,7 @@ struct MainView: View {
     )
     .fullScreenCover(item: $app.remoteDesktop) { target in
       if let host = app.host(target.hostId) {
-        RemoteDesktopView(host: host) { app.remoteDesktop = nil }
+        RemoteDesktopView(host: host) { app.remoteDesktop = nil }.progressViewStyle(.dots)
       }
     }
     .onOpenURL { app.handle($0, regular: app.usesSplitSelection) }

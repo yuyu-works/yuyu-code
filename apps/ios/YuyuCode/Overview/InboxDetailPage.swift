@@ -2071,6 +2071,7 @@ private struct InboxDockButtonLook: ButtonStyle {
       .lineLimit(1)
       .minimumScaleFactor(0.82)
       .foregroundStyle(ink)
+      .loadingInk(ink)
       .padding(.horizontal, 12)
       .frame(maxWidth: .infinity, minHeight: 46)
       .background {

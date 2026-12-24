@@ -89,12 +89,14 @@ struct SheetFooter<Content: View>: View {
 
 extension View {
   /// The kit's sheet look: its own ground, the white card or the gray desk for a grouped one,
-  /// with the system's grabber. A link in it is asked about over it.
+  /// with the system's grabber. A link in it is asked about over it, and its spinners are the dots
+  /// also where the window itself presents it.
   func yuyuSheet(desk: Bool = false) -> some View {
     presentationBackground(desk ? Palette.desk : Palette.card)
       .presentationDragIndicator(.visible)
       // iOS 26 适配大圆角浮动卡片风格，iOS 18 贴边面板采用更协调的 24pt 圆角。
       .presentationCornerRadius(yuyuSheetCornerRadius)
+      .progressViewStyle(.dots)
       .linkConfirmation()
   }
 }
