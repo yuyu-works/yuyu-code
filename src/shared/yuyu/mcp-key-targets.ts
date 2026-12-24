@@ -14,12 +14,14 @@ import {
   addressIn,
   argKeys,
   argValues,
+  headerKeys,
   isAddressName,
   isKeyName,
   isKeyValue,
   keysIn,
   urlKeys,
   withoutKeysIn,
+  type FixedKey,
 } from './mcp-keys'
 
 /** What each key was given for, by the name of its input or of where else its server holds it. */
@@ -274,52 +276,59 @@ export function shownTarget(
 }
 
 /** The keys a spec itself holds, such as a header typed with its token or one in its address. */
-export function fixedKeysOf(spec: McpSpec): { name: string; value: string }[] {
+export function fixedKeysOf(spec: McpSpec): FixedKey[] {
   const items = spec.type === 'http' ? spec.headers : spec.env
   const own = items.flatMap((item) => {
     if ('input' in item) return []
     const { name, value } = item
-    const isKey =
-      spec.type === 'http'
-        ? REFERENCE.test(value) || isSensitiveProviderHeader(name, value)
-        : isKeyValue(item)
-    return keysIn(value, isKey).map((key, at) => ({
-      name: at === 0 ? name : `${name} ${at + 1}`,
-      value: key,
-    }))
+    const isHeader =
+      spec.type === 'http' && (REFERENCE.test(value) || isSensitiveProviderHeader(name, value))
+    const isKey = isKeyValue(item)
+    const keys = isHeader
+      ? headerKeys(value, isKey)
+      : keysIn(value, isKey && spec.type !== 'http').map((key) => ({ value: key }))
+    return keys.map((key, at) => ({ name: at === 0 ? name : `${name} ${at + 1}`, ...key }))
   })
   return [...own, ...(spec.type === 'http' ? urlKeys(spec.url) : argKeys(spec.args))]
 }
 
 /**
  * What the keys of `next` were given for when it takes the place of `previous`. A key that was
- * there keeps its list. Any other is for the server as it is now, except for a reference to this
- * computer's environment that came through sync or with a listing: nobody here gave that one yet.
- * Only what differs from the present target is listed. The inputs, whose values are in the key
- * store, are listed too, for a store that has no lists of its own yet.
+ * there keeps its list. Any other that its user typed is for the server as it is now, and one that
+ * sync brought is for where the key went that it replaces. Nobody here gave any other key yet, nor
+ * a reference to this computer's environment that came through sync or with a listing. Whether the
+ * replaced one waited, `stored` tells too, the values of the server in the key store. Only what
+ * differs from the present target is listed. The inputs, whose values are in that store, are
+ * listed too, for a store that has no lists of its own yet.
  */
 export function carriedKeyTargets(
   previous: MarketServer | undefined,
   next: MarketServer,
   isTyped: boolean,
+  stored?: ReadonlyMap<string, GivenKey>,
 ): KeyTargets | undefined {
   // An update that changes a plugin's servers is approved as a whole.
   if (next.source === 'plugin') return undefined
   const here = mcpTargetOf(next.spec)
   const before = previous && mcpTargetOf(previous.spec)
-  const given = new Map<string, string[]>()
+  const given = new Map<string, readonly string[]>()
+  const replaced = new Set<string>()
+  const held = previous ? heldKeys(previous, stored) : []
   for (const { name, value } of previous ? fixedKeysOf(previous.spec) : []) {
     const targets = previous!.keyTargets?.[name] ?? [before!]
     const same = given.get(value)
     given.set(value, same ? same.filter((target) => targets.includes(target)) : targets)
+    if (!held.includes(name)) replaced.add(name)
   }
   const targets: KeyTargets = {}
   const note = (name: string, list: readonly string[]): void => {
     if (list.length !== 1 || list[0] !== here) targets[name] = [...list]
   }
-  const isOwn = isTyped && next.source === 'manual'
-  for (const { name, value } of fixedKeysOf(next.spec)) {
-    note(name, given.get(value) ?? (isOwn || !REFERENCE.test(value) ? [here] : []))
+  for (const { name, value, isPlain = false } of fixedKeysOf(next.spec)) {
+    const isText = !REFERENCE.test(value)
+    const isOwn = isTyped ? isText || next.source === 'manual' : isPlain
+    const inPlace = isText && replaced.has(name) ? [before!] : []
+    note(name, given.get(value) ?? (isOwn ? [here] : inPlace))
   }
   for (const { name } of specInputs(next.spec)) {
     if (previous) note(name, previous.keyTargets?.[name] ?? [before!])

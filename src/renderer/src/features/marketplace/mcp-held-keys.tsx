@@ -10,7 +10,7 @@ import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { currentLocale } from '@renderer/lib/i18n'
 
 /**
- * Shown while a server's saved keys were given for another address or command and wait for the
+ * Shown while a server's saved keys are not confirmed for its address or command and wait for the
  * user. The computer that keeps them takes the confirmation from its own window alone, which the
  * daemon does not have.
  */

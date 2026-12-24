@@ -44,6 +44,7 @@ import { DEFAULT_SETTINGS, type OwnRelayConfig, type SettingsPatch } from '@shar
 import { THEME_ID } from '@shared/themes'
 import {
   carriedKeyTargets,
+  givenKeys,
   isShownByCommand,
   mcpTargetOf,
   targetsOfKeys,
@@ -1318,7 +1319,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             ...(mcpItem.terminal !== undefined ? { terminal: mcpItem.terminal } : {}),
             ...(missing ? { keyLeftOut: true as const } : {}),
           }
-          const keyTargets = carriedKeyTargets(existing, nextEntry, false)
+          const stored = this.deps.marketKeys?.contentsForHost()
+          const given = givenKeys(
+            new Map(Object.entries(stored?.values[mcpItem.id] ?? {})),
+            new Map(Object.entries(stored?.keyTargets?.[mcpItem.id] ?? {})),
+          )
+          const keyTargets = carriedKeyTargets(existing, nextEntry, false, given)
           if (keyTargets) nextEntry.keyTargets = keyTargets
           // Its user was just shown the command, so the keys of the one before go on to it.
           const isConfirmed = upsert.approved && isShownByCommand(spec, existing?.spec)

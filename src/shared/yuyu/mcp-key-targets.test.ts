@@ -483,6 +483,56 @@ describe('the keys in a server that changes', () => {
     expect(carriedKeyTargets(undefined, listed, true)).toEqual({ 'X-Team': [] })
   })
 
+  it('are asked for once when sync brings them, except in place of another', () => {
+    const env = (value: string) => [{ name: 'NOTES_TOKEN', value }]
+    const at = (path: string, value: string) => run('notes', [path], env(value))
+    const synced = (from: MarketServer | undefined, spec: McpSpec, stored?: string[]) =>
+      carriedKeyTargets(
+        from,
+        server(spec),
+        false,
+        stored && new Map([['fixture-one', { value: '', targets: stored }]]),
+      )
+    const one = server(at('a', 'fixture-one'))
+    expect(synced(undefined, one.spec)).toEqual({ NOTES_TOKEN: [] })
+    expect(synced(server(run('notes', ['a'])), one.spec)).toEqual({ NOTES_TOKEN: [] })
+    expect(synced(one, at('a', 'fixture-two'))).toBeUndefined()
+    expect(synced(one, at('b', 'fixture-two'))).toEqual({ NOTES_TOKEN: [mcpTargetOf(one.spec)] })
+    // It goes where that one went last, and nowhere else that one was for.
+    const two = withConfirmedKeys(changed(one, at('b', 'fixture-one')))
+    expect(synced(two, at('a', 'fixture-one'))).toBeDefined()
+    expect(heldFixedKeys(changed(two, at('a', 'fixture-one'), false))).toEqual([])
+    expect(heldFixedKeys(changed(two, at('a', 'fixture-two'), false))).toEqual(['NOTES_TOKEN'])
+    // One that waits leaves the question to the next.
+    const waiting = { ...one, keyTargets: { NOTES_TOKEN: [] } }
+    expect(synced(waiting, at('a', 'fixture-two'))).toEqual({ NOTES_TOKEN: [] })
+    expect(synced(one, at('a', 'fixture-two'), [])).toEqual({ NOTES_TOKEN: [] })
+  })
+
+  it('are not asked for with a header that its user may read', () => {
+    const first = (value: string, name = 'X-Team') => [
+      carriedKeyTargets(
+        undefined,
+        server(http('https://one.example/mcp', [{ name, value }])),
+        false,
+      ),
+      carriedKeyTargets(undefined, server(run('notes', ['--header', `${name}: ${value}`])), false),
+    ]
+    expect(first('blue')).toEqual([undefined, undefined])
+    expect(first('https://one.example')).toEqual([undefined, undefined])
+    expect(first('blue', 'X-Team-Key')).toEqual([
+      { 'X-Team-Key': [] },
+      { '--header X-Team-Key': [] },
+    ])
+    expect(first('https://one.example?token=fixture-one')).toEqual([
+      { 'X-Team': [] },
+      { '--header X-Team': [] },
+    ])
+    expect(first('a-${TEAM}')).toEqual([{ 'X-Team': [] }, { '--header X-Team': [] }])
+    const team = (value: string) => server(http('https://one.example', [{ name: 'X-Team', value }]))
+    expect(carriedKeyTargets(team('blue'), team('red'), false)).toBeUndefined()
+  })
+
   it('are for everything that any computer confirmed, up to a limit', () => {
     const [one, two] = ['https://one.example', 'https://two.example']
     expect(joinedKeyTargets({ A: [one] }, { A: [one] })).toBeNull()

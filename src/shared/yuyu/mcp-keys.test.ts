@@ -30,16 +30,17 @@ describe('the keys among the arguments of a command', () => {
     [['-c', `notes --notes-key ${KEY} serve`], 'args[1]'],
     [[`https://one.example/mcp?token=${KEY}`], 'args[0]'],
   ])('are found in %j', (args, name) => {
-    expect(argKeys(args)).toEqual([{ name, value: KEY }])
+    expect(argKeys(args)).toMatchObject([{ name, value: KEY }])
   })
 
   it('are found side by side, each under a name of its own', () => {
     const headers = ['--header', 'X-One: fixture-one', '--header', 'X-One: fixture-two']
-    expect(argKeys([...headers, `postgres://me:${KEY}@one.example/notes?password=other`])).toEqual([
-      { name: '--header X-One', value: 'fixture-one' },
-      { name: 'args[3]', value: 'fixture-two' },
-      { name: 'args[4]', value: `me:${KEY}` },
-      { name: 'args[4] 2', value: 'other' },
+    const keys = argKeys([...headers, `postgres://me:${KEY}@one.example/notes?password=other`])
+    expect(keys.map(({ name, value }) => [name, value])).toEqual([
+      ['--header X-One', 'fixture-one'],
+      ['args[3]', 'fixture-two'],
+      ['args[4]', `me:${KEY}`],
+      ['args[4] 2', 'other'],
     ])
   })
 

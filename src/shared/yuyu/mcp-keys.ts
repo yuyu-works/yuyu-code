@@ -112,8 +112,17 @@ const withoutScheme = (value: string): string => value.trim().replace(SCHEME, ''
 const isReference = (value: string): boolean =>
   value.includes('${') && `${value.replace(REFERENCES, '')} `.replace(SCHEME, '').trim() === ''
 
+/** A key that a server holds itself. */
+export interface FixedKey {
+  /** The header, variable, argument or parameter that holds it. */
+  name: string
+  value: string
+  /** Whether its user may read it, since only its being a header tells that it can be a key. */
+  isPlain?: boolean
+}
+
 /** What a URL holds of keys: its user with the password, and its parameters for keys. */
-export function urlKeys(text: string): { name: string; value: string }[] {
+export function urlKeys(text: string): FixedKey[] {
   const user = URL_USER.exec(text)?.[2] ?? ''
   // Without a password, only a long name can be a token.
   const isUserKey = user.includes(':') || user.length > 15
@@ -156,6 +165,12 @@ export function keysIn(value: string, isKey: boolean): string[] {
   const inUrls = urlsIn(value).flatMap((url) => urlKeys(url).map((key) => key.value))
   if (isKey) return inUrls.length > 0 ? inUrls : [withoutScheme(value)]
   return [...new Set([...inUrls, ...namedKeys(value).map(({ key }) => withoutScheme(key))])]
+}
+
+/** The keys in a header, which counts as one under any name but a public one. */
+export function headerKeys(value: string, isKey: boolean): Omit<FixedKey, 'name'>[] {
+  const isPlain = !value.includes('${') && keysIn(value, isKey).length === 0
+  return keysIn(value, true).map((key) => ({ value: key, ...(isPlain ? { isPlain } : {}) }))
 }
 
 /** A text without the keys in its URLs, and with a mark in place of each other key in it. */
@@ -244,18 +259,22 @@ export function argValues(args: readonly string[]): ArgValue[] {
  * The keys among a command's arguments, each by the flag, header or variable it belongs to or else
  * by its place. As for a remote server, a header counts under any name but a public one.
  */
-export function argKeys(args: readonly string[]): { name: string; value: string }[] {
+export function argKeys(args: readonly string[]): FixedKey[] {
   const names = new Set<string>()
   return argValues(args).flatMap(({ kind, name, flag, value, isKey }, index) => {
     const isHeader = kind === 'header' && name !== '' && isSensitiveProviderHeader(name, value)
     const takes = TAKES_HEADER.test(flag) || TAKES_VARIABLE.test(flag)
     const at = `args[${index}]`
     const own = kind === 'flag' && isKeyFlag(name) ? name : takes && name ? `${flag} ${name}` : at
-    return keysIn(value, isKey || (isHeader && !isReference(value))).map((key) => {
+    const keys =
+      isHeader && !isReference(value)
+        ? headerKeys(value, isKey)
+        : keysIn(value, isKey).map((key) => ({ value: key }))
+    return keys.map((key) => {
       let unique = names.has(own) ? at : own
       for (let n = 2; names.has(unique); n++) unique = `${at} ${n}`
       names.add(unique)
-      return { name: unique, value: key }
+      return { name: unique, ...key }
     })
   })
 }

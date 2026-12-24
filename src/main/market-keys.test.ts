@@ -519,9 +519,9 @@ describe('what the values of a server were given for', () => {
     secret,
     required: false,
   })
-  const change = async (keys: MarketKeys, server: MarketServer, device = '') => {
+  const change = async (keys: MarketKeys, server?: MarketServer, device = '') => {
     keys.editedBy(device, () => {
-      servers = [server]
+      servers = server ? [server] : []
       keys.prune()
     })
     await keys.flush()
@@ -858,6 +858,71 @@ describe('what the values of a server were given for', () => {
       await change(keys, now)
       expect(held(keys, now)).toEqual(['NOTES_TOKEN'])
     }
+  })
+
+  it.each([
+    ['is not confirmed there', []],
+    ['came without a list', undefined],
+  ])('is what came last while its server was not here: %s', async (_, last) => {
+    servers = []
+    const keys = await load()
+    const here = mcpTargetOf(notes.spec)
+    const sync = (dir: string, list?: string[]) =>
+      keys.applySyncSecrets({
+        mcpValues: { [notes.id]: { NOTES_TOKEN: TOKEN, NOTES_DIR: dir } },
+        ...(list ? { mcpTargets: { [notes.id]: { NOTES_TOKEN: list } } } : {}),
+      })
+    await sync('/one', [here])
+    await sync('/two', last)
+    await change(keys, notes)
+    expect(held(keys, notes)).toEqual(['NOTES_TOKEN'])
+    await change(keys)
+    await sync('/two', last)
+    await sync('/two', [here])
+    await change(keys, notes)
+    expect(held(keys, notes)).toEqual([])
+  })
+
+  it('is unknown for a key in the command beside values that came before it', async () => {
+    servers = []
+    const keys = await load()
+    const arrive = async (key: string, values: Record<string, string>) => {
+      const own = command(['--api-key', key])
+      await change(keys)
+      await keys.applySyncSecrets({
+        mcpValues: { [notes.id]: { NOTES_TOKEN: key, ...values } },
+        mcpTargets: { [notes.id]: { NOTES_TOKEN: [mcpTargetOf(own.spec)] } },
+      })
+      await change(keys, own)
+      return held(keys, own)
+    }
+    expect(await arrive('fixture-key-0001', {})).toEqual([])
+    expect(await arrive('fixture-key-0002', { NOTES_DIR: '/one' })).toEqual(['--api-key'])
+  })
+
+  it('is unknown at a start with a server that takes one more value by then', async () => {
+    const taking = (...names: string[]): MarketServer => ({
+      ...notes,
+      spec: { type: 'stdio', command: 'notes', args: [], env: names.map((name) => input(name)) },
+    })
+    const [now, next] = [taking('NOTES_TOKEN'), taking('NOTES_TOKEN', 'NOTES_HOST')]
+    servers = [now]
+    const keys = await load()
+    await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: TOKEN } })
+    const sync = (on: MarketKeys) =>
+      on.applySyncSecrets({
+        mcpValues: { [notes.id]: { NOTES_TOKEN: TOKEN, NOTES_HOST: 'two.example' } },
+      })
+    await sync(keys)
+    // As long as the server is the one before, the value beside the key says nothing.
+    const again = await load()
+    await again.flush()
+    expect(held(again, now)).toEqual([])
+    await sync(again)
+    servers = [next]
+    const later = await load()
+    await later.flush()
+    expect(held(later, next)).toEqual(['NOTES_TOKEN'])
   })
 
   it('is refused once from a device that may not know yet where the server went', async () => {

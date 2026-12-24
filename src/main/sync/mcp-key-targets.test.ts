@@ -104,6 +104,20 @@ async function computers(domains = ALL) {
   return { gateway, a, b, settle, round: () => settle(a.sync, b.sync, a.sync, b.sync) }
 }
 
+/** The sync of a computer whose user approves the commands that arrive, and what they do then. */
+const approving = (on: TestHost, gateway: FakeSyncGateway, id: string) => {
+  const sync = manager({ ...on.device, adapter: on.adapter }, gateway, id, {
+    enabledDomains: ALL,
+    requireExecutableGate: true,
+  })
+  const approve = async () => {
+    const waiting = await sync.listPendingApprovals()
+    await sync.approveExecutables(waiting.map((item) => item.id))
+    await sync.sync()
+  }
+  return { sync, approve }
+}
+
 /** Uploads as versions did that do not say what a key was given for. */
 const asEarlierVersion = (on: TestHost): void => {
   const read = on.adapter.readLocalInput.bind(on.adapter)
@@ -462,6 +476,117 @@ describe('the values of a server that is not here yet', () => {
     await sync.approveExecutables(pendingApprovals.map((item) => item.id))
     await sync.sync()
     expect(sentBy(a)).toEqual(['serve', KEY])
+  })
+
+  it.each([
+    ['this version', () => {}],
+    ['an earlier version', asEarlierVersion],
+  ])('wait with it once the host beside a key is another: %s', async (_, from) => {
+    const { gateway, a, b } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, command(['serve'], [HOST]))
+    await a.keys.set({ serverId: ID, values: { NOTES_KEY: KEY, NOTES_HOST: 'one.example' } })
+    await a.sync.sync()
+    await sync.sync()
+    from(a)
+    await type(a, 'two.example', HOST.name)
+    expect(sentBy(a)).toBeNull()
+    await a.sync.sync()
+    await sync.sync()
+    await approve()
+    expect([sentBy(b), heldBy(b)]).toEqual([null, ['NOTES_KEY']])
+    await confirm(b)
+    expect(sentBy(b)).toEqual(['serve', KEY])
+  })
+})
+
+describe('a key that comes along with its server', () => {
+  const own = (key: string, version: string, ...env: McpValue[]): McpSpec => ({
+    type: 'stdio',
+    command: 'npx',
+    args: ['-y', `notes@${version}`, '--header', `Authorization: Bearer ${key}`],
+    env,
+  })
+  const URL_OF = (host: string): McpValue => ({ name: 'NOTES_URL', value: `https://${host}` })
+  const NAME = '--header Authorization'
+  /** The key that goes to the command from here now. */
+  const keyOf = (on: TestHost): string | undefined => {
+    const run = serverCommand(serverOf(on), keysOf(on), {}, undefined)
+    return typeof run === 'string' ? 'waits' : run.args.at(-1)?.replace(/^.* /, '')
+  }
+
+  it('waits for the user here, and so does the next one until then', async () => {
+    const { a, b, round } = await computers()
+    put(a, own(KEY, '1.0.1'))
+    await round()
+    expect([keyOf(a), keyOf(b), heldBy(b)]).toEqual([KEY, 'waits', [NAME]])
+    put(a, own('fixture-key-0003', '1.0.1'))
+    await round()
+    expect([keyOf(a), keyOf(b)]).toEqual(['fixture-key-0003', 'waits'])
+    await confirm(b)
+    // From then on another one in its place goes there too, with another version as well.
+    put(a, own(OTHER_KEY, '1.0.2'))
+    await round()
+    expect([keyOf(a), keyOf(b)]).toEqual([OTHER_KEY, OTHER_KEY])
+    put(a, own(KEY, '1.0.2', URL_OF('two.example')))
+    await round()
+    expect([keyOf(a), keyOf(b)]).toEqual([KEY, 'waits'])
+  })
+
+  it('waits when the server was here without one', async () => {
+    const { a, b, round } = await computers()
+    const site = (url: string): McpSpec => ({ ...at(url), headers: [] }) as McpSpec
+    put(a, site(ONE))
+    await round()
+    // Sync knows no key in it, so it comes along.
+    put(a, site(`${ONE}?notes-key=${KEY}`))
+    await round()
+    expect([heldBy(a), heldBy(b)]).toEqual([[], ['?notes-key']])
+  })
+
+  it('goes on with an approved command that shows all there is', async () => {
+    const { gateway, a, b } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, own(KEY, '1.0.1'))
+    await a.sync.sync()
+    await sync.sync()
+    await approve()
+    expect(keyOf(b)).toBe(KEY)
+  })
+
+  it.each([
+    ['a variable', [URL_OF('one.example')], [URL_OF('two.example')]],
+    ['the value of an input', [HOST], [HOST]],
+  ])('waits after an approval that does not show %s', async (_, before, after) => {
+    const { gateway, a, b } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, own(KEY, '1.0.1', ...before))
+    put(a, own(KEY, '1.0.1', ...after))
+    if (after[0] === HOST) await type(a, 'two.example', HOST.name)
+    await a.sync.sync()
+    await sync.sync()
+    await approve()
+    expect([keyOf(a), keyOf(b), heldBy(b)]).toEqual(['waits', 'waits', [NAME]])
+  })
+
+  it('waits like the one that it takes the place of', async () => {
+    const { a, b, settle, round } = await computers()
+    put(a, own(KEY, '1.0.1', HOST))
+    await round()
+    await confirm(b)
+    put(a, own(OTHER_KEY, '1.0.1', HOST))
+    await settle(a.sync)
+    // The host arrives first, and the key that was typed for the one before it.
+    await type(a, 'two.example', HOST.name)
+    const { secretsVault } = await a.adapter.readLocalInput()
+    const lists = secretsVault!.mcpTargets![ID]
+    await b.keys.applySyncSecrets({
+      mcpValues: secretsVault!.mcpValues,
+      mcpTargets: { [ID]: lists! },
+    })
+    expect([keyOf(a), keyOf(b)]).toEqual(['waits', 'waits'])
+    await settle(b.sync)
+    expect([JSON.stringify(serverOf(b)).includes(OTHER_KEY), keyOf(b)]).toEqual([true, 'waits'])
   })
 })
 

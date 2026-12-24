@@ -338,9 +338,12 @@ function movedInputs(
     const input = declared.get(name)
     const told = (value: string | undefined, secret: boolean): string | null =>
       value === undefined ? null : plainInput(spec.type, { ...input, name, secret }, value)
+    const list = targets?.get(name) ?? []
+    // A value gets its list from the first server here that takes it.
+    const isNew = had ? !had.has(name) : list.length === 0
     // One that was no key counts as such until now, also when its server just began to call it one.
-    const wasKey = input?.secret !== false && isListOfKey(targets?.get(name) ?? [])
-    const was = had && !had.has(name) ? null : told(keys?.get(name), wasKey)
+    const wasKey = input?.secret !== false && isListOfKey(list)
+    const was = isNew ? null : told(keys?.get(name), wasKey)
     return was !== (input ? told(inputs.get(name), input.secret) : null)
   })
 }
@@ -647,12 +650,14 @@ function pruned(
     const before = { keys: keys.get(server.id), targets: targets.get(server.id) }
     const declared = inputsOf(server.spec)
     const kept = new Map([...(before.keys ?? [])].filter(([name]) => declared.has(name)))
+    const previous = knownSpec(known, server.id)
+    // What was here before its server came all at once, so each list holds beside the others.
+    const isFirst = known !== null && !previous
+    const own = listsFrom(server, before.keys?.keys() ?? [], (name) => before.targets?.get(name))
+    const given = (name: string, list: string[] = []): string[] =>
+      isFirst ? (own(name) ?? []) : list
     put(next.keys, server.id, kept)
-    put(
-      next.targets,
-      server.id,
-      nextTargets(server, knownSpec(known, server.id), before, kept, (_, list = []) => list),
-    )
+    put(next.targets, server.id, nextTargets(server, previous, before, kept, given))
     const state = oauth.get(server.id)
     if (state !== undefined && signsIn(server)) next.oauth.set(server.id, state)
   }
@@ -1583,9 +1588,9 @@ export class MarketKeys {
         const names = Object.keys(patch.mcpValues?.[id] ?? {})
         const lists = listsFrom(server, names, (name) => syncedTargets(synced?.[name]))
         const inputs = keys.get(id) ?? new Map<string, string>()
-        // One that is here already stays under the control of this computer.
+        // One that is in use here already stays under the control of this computer.
         const given = (name: string, kept: string[] | undefined): string[] =>
-          kept ?? lists(name) ?? []
+          (server && kept) ?? lists(name) ?? []
         put(targets, id, nextTargets(server, server?.spec, before, inputs, given))
         if (server && movedInputs(server, server.spec, before, inputs).length > 0) moved.push(id)
       }

@@ -198,8 +198,8 @@ export interface MarketSearch {
 export type MarketKeyState = Record<string, string[]>
 
 /**
- * The saved keys of a server that were given for another address or command than it has now, such
- * as after a sync. They go nowhere until their user confirms them on the host or types them again.
+ * The saved keys of a server that are not confirmed for the address or command it has now, such as
+ * after a sync. They go nowhere until their user confirms them on the host or types them again.
  */
 export interface HeldMarketKeys {
   /** The names of their inputs, headers, variables, arguments or parameters of the address. */
