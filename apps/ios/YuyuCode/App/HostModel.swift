@@ -618,7 +618,9 @@ final class HostModel: Identifiable {
   private func forgetPictures(
     ofSessionsDeletedSince before: [String: SessionSummary], explicitlyRemoved: Set<String> = []
   ) {
-    client.pictures.forget(sessions: cache.deletedSessions(since: before).union(explicitlyRemoved))
+    let missingFromList = cache.deletedSessions(since: before).subtracting(explicitlyRemoved)
+    client.pictures.forget(sessions: missingFromList, permanently: false)
+    client.pictures.forget(sessions: explicitlyRemoved)
   }
 
   /// Removes a deleted session's unsent pictures before its saved draft is discarded.
@@ -2623,7 +2625,7 @@ final class HostModel: Identifiable {
       if let tasks {
         let before = cache.summaries
         cache.load(tasks: tasks)
-        client.pictures.forget(sessions: cache.deletedSessions(since: before))
+        client.pictures.forget(sessions: cache.deletedSessions(since: before), permanently: false)
       }
       if let bots {
         cache.load(bots: bots, askedAt: botsAskedAt)

@@ -40,8 +40,10 @@ public final class PictureCache: Sendable {
   }
 
   private struct DeletionState {
-    /// Deleted IDs remain only while a host operation can still bring their pictures back.
-    var sessions: Set<String> = []
+    /// Explicitly deleted IDs stay blocked for the life of the process.
+    var permanentSessions: Set<String> = []
+    /// A list omission blocks late work only while that work is in progress.
+    var temporarySessions: Set<String> = []
     var uses: [String: Int] = [:]
   }
 
@@ -49,16 +51,22 @@ public final class PictureCache: Sendable {
   /// picture is found as soon as the call that keeps it has returned.
   private static let queue = DispatchQueue(label: "sh.kettu.picture-cache", qos: .userInitiated)
   private static let indexName = "index.json"
+  private static let deletionRegistries = Mutex<[String: DeletionState]>([:])
 
   /// The host's folder; without one nothing is kept.
   public let diskFolder: URL?
   private let diskLimit: Int
   private let now: @Sendable () -> Date
+  private let deletionKey: String
   /// How many times everything was deleted.
   private let clearings = Mutex<UInt64>(0)
-  private let deletions = Mutex(DeletionState())
 
-  var retainedDeletedSessionCount: Int { deletions.withLock { $0.sessions.count } }
+  var retainedDeletedSessionCount: Int {
+    Self.deletionRegistries.withLock { registries in
+      let state = registries[deletionKey] ?? DeletionState()
+      return state.permanentSessions.union(state.temporarySessions).count
+    }
+  }
 
   public init(
     diskFolder: URL? = nil,
@@ -68,6 +76,7 @@ public final class PictureCache: Sendable {
     self.diskFolder = diskFolder
     self.diskLimit = diskLimit
     self.now = now
+    self.deletionKey = diskFolder?.standardizedFileURL.path ?? UUID().uuidString
   }
 
   // MARK: Reading
@@ -82,9 +91,11 @@ public final class PictureCache: Sendable {
   /// The picture the host names `hash`, or nil when it is not here. `sessionId` uses it from now on.
   func bytes(_ hash: String, in sessionId: String) async -> Data? {
     await reading { folder in
-      guard !self.isDeleted(sessionId) else { return nil }
       guard let data = self.read(hash, in: folder) else { return nil }
-      self.update(folder) { $0.pictures[hash, default: Picture()].sessions.insert(sessionId) }
+      self.update(folder) { index in
+        guard !self.isDeleted(sessionId) else { return }
+        index.pictures[hash, default: Picture()].sessions.insert(sessionId)
+      }
       return data
     }
   }
@@ -110,13 +121,19 @@ public final class PictureCache: Sendable {
   }
 
   func beginSessionUse(_ sessionId: String) {
-    deletions.withLock { $0.uses[sessionId, default: 0] += 1 }
+    Self.deletionRegistries.withLock { registries in
+      var state = registries[deletionKey] ?? DeletionState()
+      state.uses[sessionId, default: 0] += 1
+      registries[deletionKey] = state
+    }
   }
 
   func finishSessionUse(_ sessionId: String) {
-    deletions.withLock { state in
+    Self.deletionRegistries.withLock { registries in
+      var state = registries[deletionKey] ?? DeletionState()
       let remaining = state.uses[sessionId, default: 1] - 1
       if remaining <= 0 { state.uses[sessionId] = nil } else { state.uses[sessionId] = remaining }
+      registries[deletionKey] = state
     }
     Self.queue.async { self.pruneDeletedSessions() }
   }
@@ -158,13 +175,19 @@ public final class PictureCache: Sendable {
     for id in Set(attachments) { removed(attachment: id) }
   }
 
-  /// Deletes the pictures only these sessions used, once they are deleted for good.
-  public func forget(sessions: Set<String>) {
+  /// Drops these sessions' picture references. Confirmed deletions stay blocked for this process.
+  public func forget(sessions: Set<String>, permanently: Bool = true) {
     guard !sessions.isEmpty else { return }
-    deletions.withLock { state in
-      for sessionId in sessions where state.uses[sessionId, default: 0] > 0 {
-        state.sessions.insert(sessionId)
+    Self.deletionRegistries.withLock { registries in
+      var state = registries[deletionKey] ?? DeletionState()
+      for sessionId in sessions {
+        if permanently {
+          state.permanentSessions.insert(sessionId)
+        } else if state.uses[sessionId, default: 0] > 0 {
+          state.temporarySessions.insert(sessionId)
+        }
       }
+      registries[deletionKey] = state
     }
     change { index in
       for hash in index.pictures.keys { index.pictures[hash]?.sessions.subtract(sessions) }
@@ -176,7 +199,11 @@ public final class PictureCache: Sendable {
   /// Deletes every picture of this host without holding up the caller.
   public func clearAll() {
     clearings.withLock { $0 &+= 1 }
-    deletions.withLock { $0.sessions.removeAll() }
+    Self.deletionRegistries.withLock { registries in
+      var state = registries[deletionKey] ?? DeletionState()
+      state.temporarySessions.removeAll()
+      registries[deletionKey] = state
+    }
     guard let diskFolder else { return }
     Self.queue.async { Self.delete(diskFolder) }
   }
@@ -184,7 +211,11 @@ public final class PictureCache: Sendable {
   /// Deletes every picture of this host and waits until they are gone.
   public func clearAllAndWait() {
     clearings.withLock { $0 &+= 1 }
-    deletions.withLock { $0.sessions.removeAll() }
+    Self.deletionRegistries.withLock { registries in
+      var state = registries[deletionKey] ?? DeletionState()
+      state.temporarySessions.removeAll()
+      registries[deletionKey] = state
+    }
     guard let diskFolder else { return }
     Self.queue.sync { Self.delete(diskFolder) }
   }
@@ -220,14 +251,28 @@ public final class PictureCache: Sendable {
       do {
         try FileManager.default.createDirectory(at: diskFolder, withIntermediateDirectories: true)
         let file = diskFolder.appending(path: hash)
+        let existed = FileManager.default.fileExists(atPath: file.path)
         try data.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
         self.touch(file)
+        if sessionId.map({ self.isDeleted($0) }) == true {
+          let currentIndex = self.index(in: diskFolder)
+          let picture = currentIndex?.pictures[hash]
+          let hasNoUsers =
+            (picture == nil && !existed) || (picture?.unsent.isEmpty == true && picture?.sessions.isEmpty == true)
+          if currentIndex != nil && hasNoUsers {
+            try? FileManager.default.removeItem(at: file)
+          }
+          return
+        }
       } catch {
         Self.log("keep a picture", error)
         return
       }
       self.evict(under: diskFolder.deletingLastPathComponent())
-      self.update(diskFolder) { use(&$0, hash) }
+      self.update(diskFolder) { index in
+        guard sessionId.map({ !self.isDeleted($0) }) ?? true else { return }
+        use(&index, hash)
+      }
     }
   }
 
@@ -280,13 +325,18 @@ public final class PictureCache: Sendable {
   }
 
   private func isDeleted(_ sessionId: String) -> Bool {
-    deletions.withLock { $0.sessions.contains(sessionId) }
+    Self.deletionRegistries.withLock { registries in
+      let state = registries[deletionKey] ?? DeletionState()
+      return state.permanentSessions.contains(sessionId) || state.temporarySessions.contains(sessionId)
+    }
   }
 
-  /// A deletion marker lasts only until a host operation that could bring the session back ends.
+  /// A temporary marker lasts only until the host operation that could bring the session back ends.
   private func pruneDeletedSessions() {
-    deletions.withLock { state in
-      state.sessions = state.sessions.filter { state.uses[$0, default: 0] > 0 }
+    Self.deletionRegistries.withLock { registries in
+      var state = registries[deletionKey] ?? DeletionState()
+      state.temporarySessions = state.temporarySessions.filter { state.uses[$0, default: 0] > 0 }
+      registries[deletionKey] = state
     }
   }
 

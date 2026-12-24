@@ -294,7 +294,48 @@ struct PictureCacheTests {
     #expect(try await onItsWay.value == picture)
     pictures.flushDiskNow()
     #expect(!device.holds(picture))
-    #expect(pictures.retainedDeletedSessionCount == 0)
+    #expect(pictures.retainedDeletedSessionCount == 1)
+  }
+
+  @Test func aPermanentlyDeletedSessionCannotReclaimASharedPictureFromAnOpenPage() async throws {
+    let device = Device()
+    let host = PictureHost()
+    let pictures = device.pictures()
+    let client = HostClient(channel: host, pictures: pictures)
+    let image = Self.picture(8)
+    let attachment = try await Self.upload(image, to: client)
+    _ = try await client.queue("s1", content: [.ref(.attachment(attachment))])
+    _ = try await client.queue("s2", content: [.ref(.attachment(attachment))])
+
+    pictures.forget(sessions: ["s1"])
+    let reopened = HostClient(channel: host, pictures: device.pictures())
+    #expect(try await reopened.picture(blob: PictureHost.hash(image), in: "s1") == image)
+    reopened.pictures.forget(sessions: ["s2"])
+    reopened.pictures.flushDiskNow()
+
+    #expect(!device.holds(image))
+    #expect(reopened.pictures.retainedDeletedSessionCount == 2)
+    reopened.pictures.clearAllAndWait()
+    #expect(reopened.pictures.retainedDeletedSessionCount == 2)
+  }
+
+  @Test func aSessionOmittedFromAFullListCanReclaimASharedPictureWhenItReturns() async throws {
+    let device = Device()
+    let host = PictureHost()
+    let pictures = device.pictures()
+    let client = HostClient(channel: host, pictures: pictures)
+    let image = Self.picture(9)
+    let attachment = try await Self.upload(image, to: client)
+    _ = try await client.queue("s1", content: [.ref(.attachment(attachment))])
+    _ = try await client.queue("s2", content: [.ref(.attachment(attachment))])
+
+    pictures.forget(sessions: ["s1"], permanently: false)
+    #expect(try await client.picture(blob: PictureHost.hash(image), in: "s1") == image)
+    pictures.forget(sessions: ["s2"])
+    pictures.flushDiskNow()
+
+    #expect(device.holds(image))
+    #expect(pictures.retainedDeletedSessionCount == 1)
   }
 
   @Test func aLateSendDoesNotRegisterItsAttachmentToADeletedSession() async throws {
@@ -321,7 +362,7 @@ struct PictureCacheTests {
     pictures.removed(attachment: attachment.id)
     pictures.flushDiskNow()
     #expect(!device.holds(picture))
-    #expect(pictures.retainedDeletedSessionCount == 0)
+    #expect(pictures.retainedDeletedSessionCount == 1)
   }
 
   @Test func aLateForkDoesNotKeepTheDeletedSourceSessionPictures() async throws {
@@ -351,7 +392,7 @@ struct PictureCacheTests {
     pictures.forget(sessions: ["s2"])
     pictures.flushDiskNow()
     #expect(!device.holds(picture))
-    #expect(pictures.retainedDeletedSessionCount == 0)
+    #expect(pictures.retainedDeletedSessionCount == 2)
   }
 
   @Test func removingEveryAttachmentFromADeletedSessionDraftDropsOnlyUnsentPictures() async throws {
@@ -637,7 +678,7 @@ struct PictureCacheTests {
     #expect(device.holds(shared))
     #expect(device.holds(forked))
     #expect(device.holds(unsent))
-    #expect(pictures.retainedDeletedSessionCount == 0)
+    #expect(pictures.retainedDeletedSessionCount == 1)
 
     pictures.forget(sessions: ["s2", fork.id])
     pictures.flushDiskNow()
@@ -649,7 +690,7 @@ struct PictureCacheTests {
     try await client.removeAttachment(draft.id)
     pictures.flushDiskNow()
     #expect(!device.holds(unsent))
-    #expect(pictures.retainedDeletedSessionCount == 0)
+    #expect(pictures.retainedDeletedSessionCount == 3)
   }
 
   @Test func aForkFromAReplyKeepsThePicturesOfTheDeletedSession() async throws {
@@ -668,7 +709,7 @@ struct PictureCacheTests {
     pictures.forget(sessions: [fork.id])
     pictures.flushDiskNow()
     #expect(!device.holds(picture))
-    #expect(pictures.retainedDeletedSessionCount == 0)
+    #expect(pictures.retainedDeletedSessionCount == 2)
   }
 
   /// A copy made on another computer uses nothing kept for this one.

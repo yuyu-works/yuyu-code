@@ -245,7 +245,47 @@ class PictureCacheTest {
         assertArrayEquals(picture, onItsWay.await())
         PictureCache.awaitQueue()
         assertFalse(holds(picture))
-        assertEquals(0, pictures.retainedDeletedSessionCount)
+        assertEquals(1, pictures.retainedDeletedSessionCount)
+    }
+
+    @Test
+    fun `a permanently deleted session cannot reclaim a shared picture from an open page`() = runBlocking {
+        val pictures = store().of(HOST)
+        val host = PictureHost()
+        val client = client(host, pictures)
+        val image = picture(8)
+        val attachment = upload(image, client)
+        client.queue("s1", listOf(UserContent.Ref(ContentRef.AttachmentRef(attachment))))
+        client.queue("s2", listOf(UserContent.Ref(ContentRef.AttachmentRef(attachment))))
+
+        pictures.forget(setOf("s1"))
+        val reopened = store().of(HOST)
+        assertArrayEquals(image, client(host, reopened).sessionPicture("s1", PictureCache.nameOf(image)))
+        reopened.forget(setOf("s2"))
+
+        assertFalse(holds(image))
+        assertEquals(2, reopened.retainedDeletedSessionCount)
+        reopened.clearAll()
+        PictureCache.awaitQueue()
+        assertEquals(2, reopened.retainedDeletedSessionCount)
+    }
+
+    @Test
+    fun `a session omitted from a full list can reclaim a shared picture when it returns`() = runBlocking {
+        val pictures = store().of(HOST)
+        val host = PictureHost()
+        val client = client(host, pictures)
+        val image = picture(9)
+        val attachment = upload(image, client)
+        client.queue("s1", listOf(UserContent.Ref(ContentRef.AttachmentRef(attachment))))
+        client.queue("s2", listOf(UserContent.Ref(ContentRef.AttachmentRef(attachment))))
+
+        pictures.forget(setOf("s1"), permanently = false)
+        assertArrayEquals(image, client.sessionPicture("s1", PictureCache.nameOf(image)))
+        pictures.forget(setOf("s2"))
+
+        assertTrue(holds(image))
+        assertEquals(1, pictures.retainedDeletedSessionCount)
     }
 
     @Test
@@ -398,7 +438,7 @@ class PictureCacheTest {
         assertTrue(holds(shared))
         assertTrue(holds(forked))
         assertTrue(holds(unsent))
-        assertEquals(0, pictures.retainedDeletedSessionCount)
+        assertEquals(1, pictures.retainedDeletedSessionCount)
 
         pictures.forget(setOf("s2", forks[0]))
         assertFalse(holds(shared))
@@ -410,7 +450,7 @@ class PictureCacheTest {
         // A picture taken out of its draft before it was sent has no one left either.
         client.removeAttachment(draft.id)
         assertFalse(holds(unsent))
-        assertEquals(0, pictures.retainedDeletedSessionCount)
+        assertEquals(4, pictures.retainedDeletedSessionCount)
     }
 
     /** A copy made on another computer uses nothing kept for this one. */
@@ -419,10 +459,11 @@ class PictureCacheTest {
         for (copiedTo in listOf(null, "other-host")) {
             val pictures = store().of(HOST)
             val client = client(PictureHost(copiedTo = copiedTo), pictures)
-            client.queue("s1", content(picture(1), client))
-            val copy = client.copyBotWorkAsMySession("s1")
+            val source = if (copiedTo == null) "s-local" else "s-other-host"
+            client.queue(source, content(picture(1), client))
+            val copy = client.copyBotWorkAsMySession(source)
 
-            pictures.forget(setOf("s1"))
+            pictures.forget(setOf(source))
             assertEquals(copiedTo == null, holds(picture(1)))
             pictures.forget(setOf(copy.session.id))
             assertFalse(holds(picture(1)))

@@ -15,6 +15,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
@@ -61,9 +62,7 @@ class PictureCache(
     /** How many times everything was deleted. */
     private val clearings = AtomicLong()
 
-    /** Deleted sessions stay here only while a host operation can still bring their pictures back. */
-    private val deletedSessions = HashSet<String>()
-    private val sessionUses = HashMap<String, Int>()
+    private val deletions = registryFor(folder)
 
     @Volatile
     private var stopped = false
@@ -79,26 +78,30 @@ class PictureCache(
 
     /** The picture the host names [hash], or null when it is not here. [sessionId] uses it from now on. */
     suspend fun bytes(hash: String, sessionId: String): ByteArray? = reading { folder ->
-        if (isDeleted(sessionId)) return@reading null
         read(hash, folder)?.also {
-            update(folder) { index -> index.using(hash) { it.copy(sessions = it.sessions + sessionId) } }
+            update(folder) { index ->
+                if (isDeleted(sessionId)) index
+                else index.using(hash) { it.copy(sessions = it.sessions + sessionId) }
+            }
         }
     }
 
     /** Tracks a host operation so deletion can reject a late picture association without retaining old IDs. */
-    internal fun beginSessionUse(sessionId: String) = synchronized(deletedSessions) {
-        sessionUses[sessionId] = (sessionUses[sessionId] ?: 0) + 1
+    internal fun beginSessionUse(sessionId: String) = synchronized(deletions) {
+        deletions.uses[sessionId] = (deletions.uses[sessionId] ?: 0) + 1
     }
 
     internal fun finishSessionUse(sessionId: String) {
-        synchronized(deletedSessions) {
-            val remaining = (sessionUses[sessionId] ?: 1) - 1
-            if (remaining <= 0) sessionUses.remove(sessionId) else sessionUses[sessionId] = remaining
+        synchronized(deletions) {
+            val remaining = (deletions.uses[sessionId] ?: 1) - 1
+            if (remaining <= 0) deletions.uses.remove(sessionId) else deletions.uses[sessionId] = remaining
         }
         scope.launch { pruneDeletedSessions() }
     }
 
-    internal val retainedDeletedSessionCount: Int get() = synchronized(deletedSessions) { deletedSessions.size }
+    internal val retainedDeletedSessionCount: Int get() = synchronized(deletions) {
+        deletions.permanent.size + deletions.temporary.count { it !in deletions.permanent }
+    }
 
     // ------------------------------------------------------------------------
     // Keeping
@@ -127,22 +130,26 @@ class PictureCache(
     // ------------------------------------------------------------------------
 
     /** The host took a message holding these attachments: their pictures are the session's from now on. */
-    fun sent(attachmentIds: List<String>, sessionId: String) = change { index ->
-        if (isDeleted(sessionId)) return@change index
-        attachmentIds.fold(index) { next, id ->
-            val hash = next.attachments[id] ?: return@fold next
-            next.using(hash) { it.copy(unsent = it.unsent - id, sessions = it.sessions + sessionId) }
+    fun sent(attachmentIds: List<String>, sessionId: String) {
+        if (isDeleted(sessionId)) return
+        change { index ->
+            attachmentIds.fold(index) { next, id ->
+                val hash = next.attachments[id] ?: return@fold next
+                next.using(hash) { it.copy(unsent = it.unsent - id, sessions = it.sessions + sessionId) }
+            }
         }
     }
 
     /** Another session began with what this one holds, its pictures included. */
-    fun copied(sessionId: String, to: String) = change { index ->
-        if (isDeleted(sessionId) || isDeleted(to)) return@change index
-        index.copy(
-            pictures = index.pictures.mapValues { (_, picture) ->
-                if (sessionId in picture.sessions) picture.copy(sessions = picture.sessions + to) else picture
-            },
-        )
+    fun copied(sessionId: String, to: String) {
+        if (isDeleted(sessionId) || isDeleted(to)) return
+        change { index ->
+            index.copy(
+                pictures = index.pictures.mapValues { (_, picture) ->
+                    if (sessionId in picture.sessions) picture.copy(sessions = picture.sessions + to) else picture
+                },
+            )
+        }
     }
 
     /** An attachment was taken out of its draft. */
@@ -152,12 +159,13 @@ class PictureCache(
             .using(hash) { it.copy(unsent = it.unsent - attachmentId) }
     }
 
-    /** Deletes the pictures only these sessions used, once they are deleted for good. */
-    fun forget(sessionIds: Set<String>) {
+    /** Drops these sessions' picture references. Confirmed deletions stay blocked for this process. */
+    fun forget(sessionIds: Set<String>, permanently: Boolean = true) {
         if (sessionIds.isEmpty()) return
-        synchronized(deletedSessions) {
+        synchronized(deletions) {
             for (sessionId in sessionIds) {
-                if ((sessionUses[sessionId] ?: 0) > 0) deletedSessions.add(sessionId)
+                if (permanently) deletions.permanent.add(sessionId)
+                else if ((deletions.uses[sessionId] ?: 0) > 0) deletions.temporary.add(sessionId)
             }
         }
         change { index ->
@@ -172,7 +180,7 @@ class PictureCache(
     /** Deletes every picture of this host without holding up the caller. */
     fun clearAll() {
         clearings.incrementAndGet()
-        synchronized(deletedSessions) { deletedSessions.clear() }
+        synchronized(deletions) { deletions.temporary.clear() }
         if (folder != null) scope.launch { folder.deleteRecursively() }
     }
 
@@ -210,11 +218,22 @@ class PictureCache(
             val hash = nameOf(bytes)
             if (expecting != null && expecting != hash) return@launch
             val file = File(folder, hash)
+            val existed = file.isFile
             // Without room for it the picture is fetched again the next time.
             if (!write(bytes, file)) return@launch
             touch(file)
             evict()
-            update(folder) { use(it, hash) }
+            if (sessionId != null && isDeleted(sessionId)) {
+                val currentIndex = index(folder)
+                val picture = currentIndex?.pictures?.get(hash)
+                val hasNoUsers = picture == null && !existed ||
+                    picture != null && picture.unsent.isEmpty() && picture.sessions.isEmpty()
+                if (currentIndex != null && hasNoUsers) file.delete()
+                return@launch
+            }
+            update(folder) { index ->
+                if (sessionId != null && isDeleted(sessionId)) index else use(index, hash)
+            }
         }
     }
 
@@ -276,15 +295,21 @@ class PictureCache(
         if (after != before) write(json.encodeToString(after).toByteArray(), File(folder, INDEX_NAME))
     }
 
-    private fun isDeleted(sessionId: String): Boolean = synchronized(deletedSessions) {
-        sessionId in deletedSessions
+    private fun isDeleted(sessionId: String): Boolean = synchronized(deletions) {
+        sessionId in deletions.permanent || sessionId in deletions.temporary
     }
 
-    /** A deletion marker lasts only until the host operation that could bring the session back ends. */
+    /** A temporary marker lasts only until the host operation that could bring the session back ends. */
     private fun pruneDeletedSessions() {
-        synchronized(deletedSessions) {
-            deletedSessions.removeAll { (sessionUses[it] ?: 0) == 0 }
+        synchronized(deletions) {
+            deletions.temporary.removeAll { (deletions.uses[it] ?: 0) == 0 }
         }
+    }
+
+    private class SessionDeletions {
+        val permanent = HashSet<String>()
+        val temporary = HashSet<String>()
+        val uses = HashMap<String, Int>()
     }
 
     /** Deletes the pictures looked at longest ago, whichever host's, until the rest fit the limit. */
@@ -311,6 +336,13 @@ class PictureCache(
         private const val WRITING_NAME = "writing.tmp"
 
         private val json = Json { ignoreUnknownKeys = true }
+        private val deletionRegistries = ConcurrentHashMap<String, SessionDeletions>()
+
+        private fun registryFor(folder: File?): SessionDeletions {
+            if (folder == null) return SessionDeletions()
+            val key = folder.toPath().toAbsolutePath().normalize().toString()
+            return deletionRegistries.computeIfAbsent(key) { SessionDeletions() }
+        }
 
         /**
          * One thread for every host's folder, so that the shared limit is counted by one at a time
