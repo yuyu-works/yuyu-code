@@ -67,10 +67,10 @@ the other apps check theirs against. Company servers are off in released builds
 signed in there. It asks over that server's own sign-in, so the rules for company servers hold here too.
 
 `TeamSync` reads a team. Nothing is shown or kept before `kit/teamcrypto` has checked it. What does not match
-stops the team, or only the project it is about, until `TeamDirectory.resync` finds that all of it does. A
-server that has fewer of the same records than the phone is only behind, and changes nothing. What could not
-be read is told apart from what is not there: a view says so with `isRepositoryRead`, `areResourcesRead` and
-`lacksTexts`.
+stops the team, or only the project it is about, until `TeamDirectory.resync` finds that all of it does. The team
+also stops when one of its own records names another last record for a project than this phone has. A server
+that has fewer of the same records than the phone is only behind, and changes nothing. What could not be read is
+told apart from what is not there: a view says so with `isRepositoryRead`, `areResourcesRead` and `lacksTexts`.
 
 One reading of all teams makes at most 100 requests, as a sign-in has 120 in a minute for the whole app. The
 next one goes on from there, and begins with the teams that had no turn. A server that was asked enough for
@@ -80,9 +80,34 @@ What was checked stays in `TeamStore`, encrypted, so that a team can be read wit
 in a store of their own for each server. Neither is part of a backup (`CredentialBackupTest`). Both are cleared
 when the checked records say that this phone is out of the team, and when the server has no such team for this
 account. In the second case `TeamDirectory` first asks whether the server is being put back from a backup, and
-keeps everything while it is.
+keeps everything while it is. It goes on waiting for the team for a week after that, or until this account has
+taken up another invitation to it. A request of this phone to be let in is kept as well until the server is back.
 
-`TeamDirectoryTest` runs all of it against `TeamWorld`, a server with made-up people that signs and seals
+What the user does in a team also begins at `TeamDirectory`: joining it, asking for this phone to be let in,
+comparing digits, letting in or revoking a device, changing a key. A call ends with null, or with the
+`TeamTrouble` that stood in its way, and pages then show what the records say rather than what was asked for.
+Nothing is signed or handed over while the server is behind this phone, is being put back or does not list the
+team. The phone's own request (`OwnRequest`) is kept with the keys before the server hears of it, and it compares
+digits with one other device only. After one that was turned down or did not pass, or once this phone was out of
+the team, the next ones have no code to scan and go by digits. A phone hands over the keys it still owes to
+devices it let in before it takes itself out. `TeamWork` keeps what was begun while pages come and go, and goes
+on once the server answers, the user has signed in or the team has its new keys. A page that waits for somebody
+asks one thing at a time (`TeamDirectory.lookAtRequest` and `lookAtWaiting`), and the team is only read once
+there is news.
+
+Whoever lets in somebody new also gives them what the records name already: what the team and its projects are
+called, their repositories, and which skills and prompts are in use or withdrawn. The older texts of these are
+not among it. When somebody or some device is out, any phone in the team can sign that with a new key
+(`TeamKeyChanges`), for the team first and then for its projects. What the server does not take from this phone
+is left to other devices for ten minutes. Until a device is out by the records too, it shows as on its way.
+
+In the app, `AppTeams` holds what the user is about to do as a `TeamErrand`, and `TeamErrandPages` shows it over
+everything else. Joining has a route of its own (`JoinPages`), as an invitation can also be opened before
+there is an account. `OpenInvitation` keeps that invitation in memory alone. A link to one that is opened during
+an errand waits for the end of it. The code of a device that asks to be let in is taken from any camera in the
+app (`AppModel.openApprovalCode`), and never from pasted text.
+
+The tests run all of it against `TeamWorld`, a server with made-up people and devices that signs and seals
 its content like the real one. Teams are off where company servers are.
 
 ## Regenerating Shared Assets

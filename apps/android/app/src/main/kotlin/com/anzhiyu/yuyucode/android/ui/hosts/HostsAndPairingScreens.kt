@@ -3286,9 +3286,15 @@ fun PairingScreen(
                             if (!scanPaused && !pairing) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 vibrateConfirm(context)
-                                startPairing(raw)
+                                if (app.openApprovalCode(raw)) {
+                                    scanPaused = true
+                                    onBack()
+                                } else {
+                                    startPairing(raw)
+                                }
                             }
                         },
+                        accepts = { isPairingCode(it) || app.isApprovalCode(it) },
                         onCameraError = { msg ->
                             if (errorText.isNullOrBlank()) {
                                 errorText = msg
