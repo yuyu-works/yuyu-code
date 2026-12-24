@@ -75,6 +75,8 @@ enum AppRoute: Hashable {
   case archivedSessions(String)
   /// A page under a host's Manage.
   case manage(String, HostPage)
+  /// A page of a team: a project, its people, its skills and prompts, or the user's devices.
+  case team(TeamRoute)
   /// What a host notifies this device about.
   case hostNotifications(String)
   /// A host's load, live while the page shows.
@@ -152,7 +154,9 @@ struct MainView: View {
     @Bindable var app = app
     @Bindable var requests = app.requests
     Group {
-      if sizeClass == .regular {
+      if let team = app.teams.shown {
+        TeamMain(team: team)
+      } else if sizeClass == .regular {
         TabletWorkbenchHost(gridBuilder: Self.workbenchGridBuilder) {
           SplitMain()
         }
@@ -185,7 +189,8 @@ struct MainView: View {
     .animation(.snappy, value: app.toast?.id)
     .coversVoiceInput(
       app.newSession != nil || requests.sheet || app.pickingComputer || app.pairingRequests.front != nil
-        || app.pairing != nil || app.remoteDesktop != nil || app.pairingLinks.needsDeviceReview
+        || app.pairing != nil || app.teams.flow != nil || app.remoteDesktop != nil
+        || app.pairingLinks.needsDeviceReview
         || app.hosts.contains { $0.actionError != nil }
     )
     .sheet(item: $app.newSession) { target in
@@ -196,6 +201,9 @@ struct MainView: View {
     .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
     .modifier(PairingCover(request: $app.pairing) { app.pairing = nil })
+    .modifier(
+      TeamCover(isScanning: app.pairing != nil) { AddServerFlow.open(in: app, address: $0, finished: $1) }
+    )
     .fullScreenCover(item: $app.remoteDesktop) { target in
       if let host = app.host(target.hostId) {
         RemoteDesktopView(host: host) { app.remoteDesktop = nil }
@@ -560,6 +568,7 @@ struct RouteView: View {
       if let host = app.host(id) { ArchivedSessionsView(host: host) }
     case .manage(let id, let page):
       if let host = app.host(id) { HostManagePage(host: host, page: page) }
+    case .team(let route): TeamPage(route: route)
     case .hostNotifications(let id):
       if let host = app.host(id) { HostNotificationsPage(host: host) }
     case .hostLoad(let id):
@@ -1207,7 +1216,7 @@ private struct SplitSessionsEmptyView: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    let waitingCount = app.requests.items(in: app).count
+    let waitingCount = app.requests.items(in: app).count + app.teams.waiting.count
     VStack(spacing: 0) {
       Spacer(minLength: 24)
 

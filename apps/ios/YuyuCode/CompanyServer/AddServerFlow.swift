@@ -70,18 +70,23 @@ final class AddServerFlow {
   /// The server as saved here, which can be signed in to again.
   @ObservationIgnored private(set) var saved: ServerInstance?
 
-  /// - Parameter finished: runs once the app uses the new server.
-  init(app: AppModel, path: Binding<[AppRoute]>, onboarding: Bool = false, finished: @escaping () -> Void = {}) {
+  /// - Parameters:
+  ///   - address: what is known of it already.
+  ///   - finished: runs once the app uses the new server.
+  init(
+    app: AppModel, path: Binding<[AppRoute]>, onboarding: Bool = false, address: String = "",
+    finished: @escaping () -> Void = {}
+  ) {
     self.app = app
     self.path = path
     self.onboarding = onboarding
     self.finished = finished
-    address = app.instanceStore.managedConfig?.lockedOrigin ?? ""
+    self.address = app.instanceStore.managedConfig?.lockedOrigin ?? address
   }
 
   /// Opens the pages on the stack in front.
-  static func open(in app: AppModel) {
-    let flow = AddServerFlow(app: app, path: app.stackPath)
+  static func open(in app: AppModel, address: String = "", finished: @escaping () -> Void = {}) {
+    let flow = AddServerFlow(app: app, path: app.stackPath, address: address, finished: finished)
     app.open(.addServer(flow.firstPage))
   }
 

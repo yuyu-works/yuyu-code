@@ -137,6 +137,7 @@ import {
   type RdRelayBinding,
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
+import { REMOTE_DESKTOP_REPLACES_FEATURE } from '@shared/remote-desktop'
 import { WEB_PUSH_FEATURE, type NotificationsWithdrawn } from '@shared/remote/web-push'
 import { removalAt } from '@shared/remote/status'
 import {
@@ -1554,6 +1555,8 @@ class DeviceConnection {
       this.server.startedDataLane(this, lane)
       return
     }
+    // Files go over data lanes, which cut and pace their own; direct lines are fast.
+    if (this.viaRelay) this.channel!.cutSmall()
     if (hello.resume && version >= RESUME_VERSION && !joining) {
       if (hello.standby === 'join') {
         const kept = this.server.findSession(hello.resume.token, device.id)
@@ -2567,6 +2570,7 @@ class DeviceSession {
         ...(this.server.options.prepareRdRelay && this.server.options.openRemoteDesktopLanePort
           ? [RD_RELAY_FEATURE]
           : []),
+        ...(this.server.options.openRemoteDesktopLanePort ? [REMOTE_DESKTOP_REPLACES_FEATURE] : []),
         FILE_TRANSFER_FEATURE,
         HOST_FS_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
@@ -2712,13 +2716,6 @@ class DeviceSession {
     const message = parseP2p(value)
     if (!message) return
     const { log } = this.server.options
-    // Only log fixed stages and parsed reasons. SDP and candidates contain network addresses.
-    if (message.type === 'p2p.offer') {
-      log('info', `Data lane: P2P offer received (direct=${this.server.addresses.length})`)
-    }
-    if (message.type === 'p2p.close') {
-      log('info', `Data lane: P2P peer closed (${message.reason ?? 'closed'})`)
-    }
     if (!this.offersP2p) return
     const system = this.server.peers()
     if (!system) {
@@ -2730,13 +2727,9 @@ class DeviceSession {
     }
     this.p2p ??= new PeerAnswers({
       system,
-      send: (answer) => {
-        if (answer.type === 'p2p.answer') log('info', 'Data lane: P2P answer sent')
-        if (answer.type === 'p2p.close') {
-          log('info', `Data lane: P2P failed (${answer.reason ?? 'closed'})`)
-        }
-        this.send(answer)
-      },
+      send: (answer) => this.send(answer),
+      // SDP and candidates contain network addresses, which the line leaves out.
+      log: (line) => log('info', `Data lane: P2P ${line}`),
       accept: (transport) => {
         log('info', 'Data lane: P2P channel opened')
         this.server.accept(transport, 'p2p')
@@ -3556,6 +3549,7 @@ class DeviceSession {
           ? ids.filter((id) => opened.includes(id) || this.openedAway.includes(id))
           : []
         this.shown = new Set(ids)
+        this.outbox.setFront(this.shown)
         this.shownFocused = show.focused
         if (show.order > this.showBeforeResume && isMobileApprovalDevice(this.device)) {
           this.outbox.showSessions(show.patchResync ? this.shown : null)

@@ -166,6 +166,8 @@ final class HostModel: Identifiable {
   }
   /// The pull requests and issues its replies name.
   @ObservationIgnored private(set) lazy var references = GitHubReferences(host: self)
+  /// The titles of the artifacts its replies link to by address alone.
+  @ObservationIgnored private(set) lazy var artifactTitles = ArtifactTitles(client: client)
   /// Its load, while something on screen follows it.
   @ObservationIgnored private(set) lazy var load = HostLoadModel(host: self)
 
@@ -199,6 +201,12 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var remoteDesktopFeeds: [UUID: AsyncStream<ChannelMessage>.Continuation] = [:]
   /// Where the lists and threads are saved; nil once the host is removed, so nothing is saved again.
   @ObservationIgnored private(set) var deviceCache: DeviceCache?
+  /// Saves the threads of the sessions likely to be opened next, while the user waits for nothing.
+  @ObservationIgnored private var readAhead: ThreadReadAhead?
+  /// The channel of `client`, which knows what the user waits for.
+  @ObservationIgnored private let asking: AskingChannel
+  /// The sessions the host deleted, which a screen may still show but no longer saves.
+  @ObservationIgnored private var deletedSessions: Set<String> = []
   /// Where its sessions' drafts are kept; nil once the host is removed, like the cache.
   @ObservationIgnored private var drafts: DraftStore?
   /// The lists went stale only because the connection dropped, so a resumed session makes them
@@ -304,6 +312,7 @@ final class HostModel: Identifiable {
         summaryById[id] = summaries[id]
         touched.insert(id)
         if HomeTreeIndex.moves(before[id], summaries[id]) { moved = true }
+        if let old = before[id], let new = summaries[id] { readAhead?.changed(from: old, to: new) }
       }
       if changed == nil {
         summaryMutationSeq += 1
@@ -316,6 +325,7 @@ final class HostModel: Identifiable {
       if !touched.isEmpty {
         for model in sessionModels.values { model.summaryChanged(summaries[model.id]) }
         countPermissions(touched, before: before, whole: moved)
+        readAhead?.update()
       }
     }
     if tasks != cache.tasks {
@@ -524,6 +534,7 @@ final class HostModel: Identifiable {
     botScreens = BotScreens(client: client)
     deviceListWatcher = MobileDeviceListWatcher(devices: MobileDeviceClient(channel: channel))
     remote = channel as? RemoteChannel
+    self.asking = asking
     self.deviceName = deviceName
     self.deviceCache = deviceCache
     self.drafts = drafts
@@ -541,6 +552,19 @@ final class HostModel: Identifiable {
       self?.scheduleReleaseThreads()
     }
     asking.onSlow { [weak self] in self?.answersSlowly = $0 }
+    readAhead = threadReadAhead(over: channel)
+    asking.onWait { [weak self] in self?.app?.allHosts.forEach { $0.readAhead?.update() } }
+  }
+
+  /// Reads beside `client`, whose requests are what the user waits for.
+  private func threadReadAhead(over channel: any HostChannel) -> ThreadReadAhead? {
+    #if DEBUG
+      // The benches count what a host is asked and what the cache writes.
+      if SessionBench.isOn { return nil }
+    #endif
+    guard let deviceCache else { return nil }
+    let client = HostClient(channel: channel)
+    return ThreadReadAhead(of: id, into: deviceCache, for: self) { try await client.snapshot($0) }
   }
 
   /// The thread this device saved of a session, to draw while the host is not connected.
@@ -553,9 +577,20 @@ final class HostModel: Identifiable {
   }
 
   /// Saves the session's thread as it is when the cache writes, so a thread that changes with every
-  /// batch of patches is not copied for each.
+  /// batch of patches is not copied for each. One archived or deleted by then keeps no copy.
   func saveThread(of session: SessionModel) {
-    deviceCache?.save(threadOf: session.id, on: id) { [weak session] in session?.thread }
+    deviceCache?.save(threadOf: session.id, on: id) { [weak self, weak session] in
+      guard let self, let session, !isArchived(session.id),
+        !deletedSessions.contains(session.id) || summary(session.id) != nil
+      else { return nil }
+      return session.thread
+    }
+  }
+
+  /// Deletes what this device saved of the threads of sessions the host deleted.
+  private func deleteSavedThreads(of sessionIds: Set<String>) {
+    deletedSessions.formUnion(sessionIds)
+    deviceCache?.remove(sessionIds, on: id)
   }
 
   /// The session is about to let its thread go: a save still waiting is written as it is now.
@@ -568,6 +603,8 @@ final class HostModel: Identifiable {
   func deleteCache() {
     cache.resetSessionsRevision()
     hasLiveSessionSync = false
+    readAhead?.stop()
+    readAhead = nil
     deviceCache?.remove(id)
     deviceCache = nil
     drafts?.remove(host: id)
@@ -907,8 +944,14 @@ final class HostModel: Identifiable {
       }
     }
     references.setForeground(foreground)
+    readAhead?.update()
     guard let remote else { return }
     Task { await remote.setForeground(foreground) }
+  }
+
+  /// This device's network changed, or only what it costs.
+  func networkChanged(costOnly: Bool) {
+    if costOnly { readAhead?.update() } else { readAhead?.networkChanged() }
   }
 
   /// Starts following the connection; once only, so starting a host already started does nothing.
@@ -930,6 +973,8 @@ final class HostModel: Identifiable {
   func stop() {
     task?.cancel()
     task = nil
+    readAhead?.stop()
+    readAhead = nil
     screens.disconnected()
     connectionRecovery.stop()
     reloadTask?.cancel()
@@ -1212,6 +1257,7 @@ final class HostModel: Identifiable {
     cache.deleteSettled(id, at: token, deleted: deleted)
     if deleted {
       let sessionIds = removedIds.union([id])
+      deleteSavedThreads(of: sessionIds)
       discardDrafts(of: sessionIds)
       client.pictures.forget(sessions: sessionIds)
     }
@@ -2056,6 +2102,7 @@ final class HostModel: Identifiable {
         browserTabs.clear()
         clearSshLeases()
         screens.disconnected()
+        readAhead?.disconnected()
         botScreens.disconnected()
         deviceListWatcher.disconnected()
         daemonBackfillTask?.cancel()
@@ -2077,6 +2124,7 @@ final class HostModel: Identifiable {
         removeUnusedAttachments()
         app?.pairingRequests.connected(self)
         if !resuming {
+          readAhead?.connected()
           cache.reconnected()
           browserTabs.clear()
           clearSshLeases()
@@ -2105,6 +2153,7 @@ final class HostModel: Identifiable {
             }
           }
         }
+        artifactTitles.changed()
         if let reloadGeneration {
           startReload(generation: reloadGeneration)
         } else {
@@ -2220,7 +2269,9 @@ final class HostModel: Identifiable {
         }
         if let artifactEvent = ArtifactEvent(json: json) {
           switch artifactEvent {
-          case .changed, .version: client.invalidateArtifactLists()
+          case .changed, .version:
+            client.invalidateArtifactLists()
+            artifactTitles.changed()
           case .activity, .comments: break
           }
         }
@@ -2254,7 +2305,10 @@ final class HostModel: Identifiable {
         // A task's page reads its whole view from the event, of which the list keeps the summary.
         switch event {
         case .taskChanged, .taskRemoved: listeners.values.forEach { $0.yield(json) }
+        case .sessionSummary(let summary, _):
+          if summary.archivedAt != nil { readAhead?.tidy() }
         case .sessionRemoved(let sessionId, _):
+          deleteSavedThreads(of: [sessionId])
           viewers[sessionId] = nil
           browserTabs.forget(sessionId)
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
@@ -2484,6 +2538,8 @@ final class HostModel: Identifiable {
           reportsRunState = false
         }
         saveLists()
+        deleteSavedThreads(of: cache.deletedSessions(since: before))
+        readAhead?.synced()
       }
     } catch {
       cache.cancelSessionsSync(syncToken)
@@ -2579,6 +2635,8 @@ final class HostModel: Identifiable {
       cachedAt = nil
       listsDropped = false
       saveLists()
+      deleteSavedThreads(of: cache.deletedSessions(since: before))
+      readAhead?.synced()
       if bots != nil { settleBotOrder() }
       app?.flushOfflineBotShares(for: id)
     } catch {
@@ -2609,6 +2667,18 @@ final class HostModel: Identifiable {
       return Task { await model.reopened(snapshot) }
     }
     for task in tasks { await task.value }
+  }
+}
+
+extension HostModel: ThreadReadAheadSource {
+  var isInFront: Bool { app?.isInFront ?? false }
+  /// On any computer: they share this device's network.
+  var isAwaited: Bool { app?.allHosts.contains { $0.asking.isAwaited } ?? false }
+  var network: ThreadReadAhead.Network? { app?.networkCost }
+  func follows(_ sessionId: String) -> Bool { screens.isOnScreen(sessionId) || screens.isWatched(sessionId) }
+  /// Going back to one left before draws the thread in memory first, which is now the older one.
+  func didReadAhead(_ sessionId: String) {
+    if !follows(sessionId) { sessionModels[sessionId]?.releaseThread() }
   }
 }
 

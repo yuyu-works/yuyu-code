@@ -525,6 +525,12 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         })
         return
       }
+      if (msg.method === 'sessions.toolSend') {
+        const data = { reason: 'record_damaged' }
+        const error = { code: 'not_found', message: 'It did not read.', data }
+        remote.send({ type: 'error', id: msg.id, error })
+        return
+      }
       if (msg.method === 'sessions.list') {
         remote.send({ type: 'response', id: msg.id, result: [] })
         return
@@ -549,6 +555,15 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
       code: 'failed',
       message: 'Remote permission store busy',
     })
+
+    // The reason a session is not there comes along, or it would pass for one that is gone.
+    const unread = await hosts.runBotRemoteCall({
+      kind: 'send_session',
+      hostId: HOST_ONLINE,
+      sessionId: 'work-1',
+      text: 'Go on',
+    })
+    expect(unread).toMatchObject({ code: 'not_found', data: { reason: 'record_damaged' } })
 
     // 2. 通过 agent-host IPC 触发 host:bot-remote-call，回传 bot-remote-result
     const posted: MainToHost[] = []

@@ -89,6 +89,13 @@ export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks'
  * here before the host has answered with it. Never rename or drop an entry.
  */
 export const REMOTE_DESKTOP_CAPABILITIES = [REMOTE_DESKTOP_CLICKS_CAPABILITY] as const
+/**
+ * A host names this in `welcome.features` when it reads `replaces` on an open request, over RPC and
+ * in the meta of `rd/control` alike. Older hosts ignore the field. A viewer that reconnects by
+ * itself to a host naming this never sends `takeOver` or `setMode` for control: the host has given
+ * back what it may, and either one would undo the owner's "Read-only". They are for the user asking.
+ */
+export const REMOTE_DESKTOP_REPLACES_FEATURE = 'remote-desktop-replaces'
 export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[number]
 
 export const REMOTE_DESKTOP_KEY_ACTIONS = ['down', 'up', 'press'] as const
@@ -246,6 +253,14 @@ export interface RemoteDesktopOpenParams {
   mapPrimaryModifier?: boolean
   /** Request local cursor rendering (`cursorIncluded === false` on video frames); defaults to `true`. */
   localCursor?: boolean
+  /**
+   * The id of the viewer whose line broke, when this one takes its place without the user asking.
+   * The host then keeps to what its owner did to that viewer: one they disconnected is refused with
+   * `rd_owner_disconnected`, one they made read-only gets `view`. One that still holds control, its
+   * lost line not noticed yet, hands it to this viewer when `mode` is `control`; so do not follow up
+   * with `takeOver` or `setMode`, and open without `takeOver`. Left out when the user opens it.
+   */
+  replaces?: string
 }
 
 export interface RemoteDesktopIdrReasons {
@@ -661,6 +676,7 @@ export const REMOTE_DESKTOP_ERROR_REASONS = [
   'bot_forbidden',
   'viewer_not_active',
   'viewer_not_owned',
+  'owner_disconnected',
   'helper_not_running',
   'helper_start_timeout',
   'helper_stream_timeout',
@@ -705,6 +721,14 @@ export interface RemoteDesktopViewerError {
 /** Parameters passed when opening a binary Data Lane Remote Desktop viewer session. */
 export interface RemoteDesktopBinaryViewerOpenParams extends RemoteDesktopOpenParams {
   bypassP2pBackoff?: boolean
+  /** The route the window's picture last ran over for long, tried without waiting for another. */
+  lastRoute?: RemoteDesktopRouteKind
+  /** P2P took over from a relay and dropped soon after: a relay carries the picture for a while. */
+  avoidP2p?: boolean
+  /** The window's viewer at the host whose line broke, which may still hold the control there. */
+  replaces?: string
+  /** The user already refused a sponsor's relay while this window was open. */
+  nodeDeclined?: boolean
 }
 
 /** Messages flowing from the binary viewer bridge (`remote-host` or `WebDataLane`) to the viewer UI. */
@@ -715,6 +739,9 @@ export type RemoteDesktopViewerInbound =
       phase: 'connecting' | 'p2p' | 'live'
       nodeName?: string
       routeKind?: RemoteDesktopRouteKind
+      /** With `live`: the viewer the host has for the window from now on, and what to reopen with. */
+      viewerId?: string
+      nodeDeclined?: boolean
     }
   | { type: 'control'; message: RemoteDesktopHostToViewerControl }
   | { type: 'video'; packet: RemoteDesktopVideoPacket }

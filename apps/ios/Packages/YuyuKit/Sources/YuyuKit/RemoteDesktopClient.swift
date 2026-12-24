@@ -142,4 +142,9 @@ public struct RemoteDesktopClient: Sendable {
       ["viewerId": .string(viewerId), "event": event.json]
     )
   }
+
+  /// Lets go of every key and button that `viewerId` holds down on the host.
+  public func releaseAll(viewerId: String) async throws {
+    _ = try await send("remoteDesktop.releaseAll", ["viewerId": .string(viewerId)])
+  }
 }

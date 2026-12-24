@@ -59,6 +59,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
 import com.anzhiyu.yuyucode.kit.client.artifactFile
 import com.anzhiyu.yuyucode.kit.client.readArtifact
@@ -714,6 +715,7 @@ private fun ContextThreadTabBody(
                     )
                     Text(
                         text = overviewMessageText(goal, onOpenLink),
+                        inlineContent = artifactIconContent(colors.control),
                         style = YuyuType.body,
                         color = colors.ink,
                     )
@@ -801,6 +803,7 @@ private fun ContextThreadTabBody(
                 }
                 Text(
                     text = overviewMessageText(msg.text, onOpenLink),
+                    inlineContent = artifactIconContent(colors.control),
                     style = YuyuType.body.copy(fontSize = 13.sp),
                     color = colors.ink,
                     maxLines = 8,

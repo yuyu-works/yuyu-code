@@ -59,6 +59,8 @@ import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import com.anzhiyu.yuyucode.kit.model.selectDoneAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectOpenAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectPendingBotWorktreeDeliveries
+import com.anzhiyu.yuyucode.kit.teams.HandledDevice
+import com.anzhiyu.yuyucode.kit.teams.TeamView
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 
 internal const val OVERVIEW_OUTPUTS_PREFETCH_LIMIT = 24
@@ -273,6 +275,7 @@ internal fun nextOverviewReadyExpiryMs(
 /** Compact category filter pills shown above Needs Review when total items > 3. */
 internal enum class OverviewReviewFilter {
     All,
+    Team,
     Permission,
     Plan,
     Delivery,
@@ -285,9 +288,11 @@ internal data class OverviewReviewFilterCounts(
     val plan: Int,
     val delivery: Int,
     val failure: Int,
+    val team: Int = 0,
 ) {
     fun countFor(filter: OverviewReviewFilter): Int = when (filter) {
         OverviewReviewFilter.All -> all
+        OverviewReviewFilter.Team -> team
         OverviewReviewFilter.Permission -> permission
         OverviewReviewFilter.Plan -> plan
         OverviewReviewFilter.Delivery -> delivery
@@ -376,7 +381,7 @@ internal fun matchesOverviewReviewFilter(
                 item.entry.needItem.kind is NeedItem.Kind.Task
             OverviewReviewFilter.Delivery -> item.entry.request is ThreadRequest.BotDelivery ||
                 item.entry.request is ThreadRequest.MarketPublish
-            OverviewReviewFilter.Failure -> false
+            OverviewReviewFilter.Failure, OverviewReviewFilter.Team -> false
             OverviewReviewFilter.All -> true
         }
         is OverviewReviewItem.BotWorktreeDelivery -> filter == OverviewReviewFilter.Delivery
@@ -386,14 +391,17 @@ internal fun matchesOverviewReviewFilter(
                 (item.item.kind == AgentInboxKind.HAND_OFF && !item.item.options.isNullOrEmpty())
             OverviewReviewFilter.Delivery -> item.item.kind == AgentInboxKind.REPORT ||
                 (item.item.kind == AgentInboxKind.HAND_OFF && item.item.options.isNullOrEmpty())
-            OverviewReviewFilter.Permission -> false
+            OverviewReviewFilter.Permission, OverviewReviewFilter.Team -> false
             OverviewReviewFilter.All -> true
         }
     }
 }
 
-/** Computes counts for the compact Review filter pills. */
-internal fun countOverviewReviewFilters(items: List<OverviewReviewItem>): OverviewReviewFilterCounts {
+/** Computes counts for the compact Review filter pills, with the [teamItems] that teams bring along. */
+internal fun countOverviewReviewFilters(
+    items: List<OverviewReviewItem>,
+    teamItems: Int = 0,
+): OverviewReviewFilterCounts {
     var permission = 0
     var plan = 0
     var delivery = 0
@@ -405,7 +413,8 @@ internal fun countOverviewReviewFilters(items: List<OverviewReviewItem>): Overvi
         if (matchesOverviewReviewFilter(item, OverviewReviewFilter.Failure)) failure++
     }
     return OverviewReviewFilterCounts(
-        all = items.size,
+        all = items.size + teamItems,
+        team = teamItems,
         permission = permission,
         plan = plan,
         delivery = delivery,
@@ -1116,8 +1125,12 @@ internal fun buildRecentDeliveries24h(
 
 internal sealed interface OverviewResolvedEntry {
     val key: String
-    val hostId: String
     val atMs: Long
+
+    /** What an agent on one of the computers asked. */
+    sealed interface OnHost : OverviewResolvedEntry {
+        val hostId: String
+    }
 
     data class InboxMessage(
         override val key: String,
@@ -1126,7 +1139,7 @@ internal sealed interface OverviewResolvedEntry {
         val hostState: HostUiState,
         val item: AgentInboxItem,
         override val atMs: Long,
-    ) : OverviewResolvedEntry
+    ) : OnHost
 
     data class DoneBlocking(
         override val key: String,
@@ -1134,14 +1147,22 @@ internal sealed interface OverviewResolvedEntry {
         val hostState: HostUiState?,
         val record: DoneBlockingRecord,
         override val atMs: Long,
-    ) : OverviewResolvedEntry
+    ) : OnHost
+
+    /** A device that waited to be let into a team. */
+    data class Device(val team: TeamView, val device: HandledDevice) : OverviewResolvedEntry {
+        override val key get() = "device:${team.id}/${device.request}"
+        override val atMs get() = device.atMs
+    }
 }
 
+/** [teams] are on no computer, so [effectiveHostFilter] leaves out nothing of them. */
 internal fun buildOverviewResolvedEntries(
     scopedHosts: List<Pair<HostModel, HostUiState>>,
     inboxState: AgentInboxStoreState,
     recentDoneBlocking: List<DoneBlockingRecord>,
     effectiveHostFilter: String?,
+    teams: List<TeamView>,
 ): List<OverviewResolvedEntry> {
     val hostsById = scopedHosts.associate { it.first.id to it }
     val out = mutableListOf<OverviewResolvedEntry>()
@@ -1173,6 +1194,8 @@ internal fun buildOverviewResolvedEntries(
             ),
         )
     }
+
+    for (team in teams) team.handled.mapTo(out) { OverviewResolvedEntry.Device(team, it) }
 
     return out.sortedByDescending { it.atMs }
 }

@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.common
 
+import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import kotlin.math.abs
 
 /**
@@ -14,7 +15,17 @@ internal sealed interface InlineMdNode {
     data class Bold(val children: List<InlineMdNode>) : InlineMdNode
     data class Italic(val children: List<InlineMdNode>) : InlineMdNode
     data class Strike(val children: List<InlineMdNode>) : InlineMdNode
-    data class Link(val label: String, val url: String) : InlineMdNode
+    data class Link(val label: String, val url: String) : InlineMdNode {
+        /** The artifact the link leads to, if any. */
+        val artifactId: String? by lazy(LazyThreadSafetyMode.NONE) {
+            (YuyuLink.parse(url) as? YuyuLink.Artifact)?.artifactId
+        }
+
+        /** Whether the link leads to an artifact by its address alone, which its title stands for. */
+        val isUnnamedArtifact: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+            artifactId != null && (label.isBlank() || YuyuLink.parse(label) is YuyuLink.Artifact)
+        }
+    }
 }
 
 /** GitHub 风格告警提示块类型（与桌面端 `github-alerts.ts` 及 iOS/鸿蒙严格 1:1 对齐）。 */
@@ -865,6 +876,14 @@ private fun parseInlineMarkdownDepth(text: String, depth: Int): List<InlineMdNod
             }
         }
 
+        val artifactLink = matchArtifactAddress(text, i)
+        if (artifactLink != null) {
+            flushPlain()
+            out.add(InlineMdNode.Link(artifactLink.label, artifactLink.url))
+            i = artifactLink.endExclusive
+            continue
+        }
+
         // Bare HTTP/HTTPS or Kettu link.
         val bareSchemeLen = matchBareUrlSchemeLength(text, i)
         if (bareSchemeLen > 0) {
@@ -1188,14 +1207,30 @@ private fun findClosingUnderscoreMarker(text: String, startIndex: Int, markerLen
 
 private data class LinkMatch(val label: String, val url: String, val endExclusive: Int)
 
+private val ESCAPED_LABEL_CHAR_REGEX = Regex("""\\([\[\]\\])""")
+
+/** Finds the bracket that ends the link text opened at [openBracket]; an escaped one is part of the text. */
+private fun findLabelEnd(text: String, openBracket: Int): Int {
+    var j = openBracket + 1
+    while (j < text.length) {
+        when (text[j]) {
+            '\\' -> j += 2
+            ']' -> return j
+            else -> j += 1
+        }
+    }
+    return -1
+}
+
 private fun matchMarkdownLink(text: String, openBracket: Int): LinkMatch? {
     val len = text.length
-    val closeBracket = text.indexOf(']', openBracket + 1)
+    val closeBracket = findLabelEnd(text, openBracket)
     if (closeBracket <= openBracket + 1 || closeBracket + 1 >= len || text[closeBracket + 1] != '(') {
         return null
     }
-    val label = text.substring(openBracket + 1, closeBracket)
-    if (label.contains('\n')) return null
+    val rawLabel = text.substring(openBracket + 1, closeBracket)
+    if (rawLabel.contains('\n')) return null
+    val label = ESCAPED_LABEL_CHAR_REGEX.replace(rawLabel, "$1")
 
     var pos = closeBracket + 2
     while (pos < len && (text[pos] == ' ' || text[pos] == '\t')) pos++
@@ -1291,8 +1326,19 @@ private fun stripOptionalLinkTitle(rawDest: String): String {
     return rawDest
 }
 
+/** An artifact's address written without a name, on its own or between `<` and `>`. */
+private fun matchArtifactAddress(text: String, startIndex: Int): LinkMatch? {
+    val bracketed = text[startIndex] == '<'
+    val start = if (bracketed) startIndex + 1 else startIndex
+    if (!bracketed && continuesWord(text, start)) return null
+    val end = YuyuLink.artifactAddressEnd(text, start) ?: return null
+    if (bracketed && text.getOrNull(end) != '>') return null
+    val url = text.substring(start, end)
+    return LinkMatch(label = url, url = url, endExclusive = if (bracketed) end + 1 else end)
+}
+
 /**
- * Extracts clickable links (`http://`, `https://`, and `kettu://`, either bare or written as
+ * Extracts clickable links (`http://`, `https://`, and the app's own, either bare or written as
  * `[label](url)`) from plain user-authored chat text without altering other Markdown syntax.
  */
 internal fun parsePlainTextLinks(text: String): List<InlineMdNode> {
@@ -1320,6 +1366,21 @@ internal fun parsePlainTextLinks(text: String): List<InlineMdNode> {
                 continue
             }
         }
+        if (ch == '`') {
+            val codeEnd = matchCodeSpan(text, i)?.endExclusive
+            if (codeEnd != null && YuyuLink.mentionsArtifact(text.substring(i, codeEnd))) {
+                plain.append(text, i, codeEnd)
+                i = codeEnd
+                continue
+            }
+        }
+        val artifactLink = matchArtifactAddress(text, i)
+        if (artifactLink != null) {
+            flushPlain()
+            out.add(InlineMdNode.Link(artifactLink.label, artifactLink.url))
+            i = artifactLink.endExclusive
+            continue
+        }
         val bareSchemeLen = matchBareUrlSchemeLength(text, i)
         if (bareSchemeLen > 0) {
             val urlEnd = findBareUrlEnd(text, i)
@@ -1343,21 +1404,21 @@ private fun isClickablePlainLinkDestination(url: String): Boolean {
     val trimmed = url.trim()
     return trimmed.startsWith("https://", ignoreCase = true) ||
         trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("kettu://", ignoreCase = true)
+        YuyuLink.isYuyuUri(trimmed)
+}
+
+/** Whether the character before [index] belongs to the same word, so that no address begins there. */
+private fun continuesWord(text: String, index: Int): Boolean {
+    val prev = text.getOrNull(index - 1) ?: return false
+    return prev in 'a'..'z' || prev in 'A'..'Z' || prev in '0'..'9'
 }
 
 private fun matchBareUrlSchemeLength(text: String, startIndex: Int): Int {
-    if (startIndex > 0) {
-        val prev = text[startIndex - 1]
-        if (prev in 'a'..'z' || prev in 'A'..'Z' || prev in '0'..'9') {
-            return 0
-        }
-    }
+    if (continuesWord(text, startIndex)) return 0
     return when {
         text.regionMatches(startIndex, "https://", 0, 8, ignoreCase = true) -> 8
         text.regionMatches(startIndex, "http://", 0, 7, ignoreCase = true) -> 7
-        text.regionMatches(startIndex, "kettu://", 0, 8, ignoreCase = true) -> 8
-        else -> 0
+        else -> YuyuLink.schemeLength(text, startIndex)
     }
 }
 

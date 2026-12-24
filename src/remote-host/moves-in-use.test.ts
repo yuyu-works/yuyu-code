@@ -220,12 +220,14 @@ async function setup(hkMs = 20) {
     rdRelay: {
       catalog: { rdGrant: async () => grant, rdCurrent: () => grant },
       watch: () => {},
-      connect: async () => {
+      pick: async () => grant,
+      connect: async (...[, , , , there]) => {
+        await there
         const [device, hostEnd] = memoryTransports()
         env.server.acceptRdRelay(hostEnd, { regionId: grant.id, generation: grant.generation })
         return device
       },
-    } as unknown as RdRelay,
+    } satisfies Partial<RdRelay> as unknown as RdRelay,
     retryDelay: () => 20,
     networkCheckMs: null,
     compareAfterMs: 50,
@@ -393,7 +395,7 @@ describe.each(USES)('a faster relay beside $what', ({ begin }) => {
       within: 2_000,
     },
     {
-      // Sooner than the 9 s after which the connection is given up.
+      // Sooner than the 15 s after which the connection is given up.
       why: 'a request goes unanswered',
       act: async (t: Setup) => {
         // Past the time a ping before this one has for its answer.

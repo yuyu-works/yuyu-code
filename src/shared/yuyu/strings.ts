@@ -2,9 +2,10 @@
 // fox, Kettu's picture, where the fish is now, and the orange named after it, the app icon picker
 // Yuyu Code leaves out, the community, a QQ group where Kettu had a WeChat one, where the browser
 // extension's updates come from, the relay version webhooks need, which every yuyu-relay has, the
-// guide to running a relay, which is on the website, and the Kettu version a plugin asks for, which
-// is not Yuyu Code's own. `{{macControl}}` and `{{macScreen}}` stand for what this Mac calls its
-// permissions (mac-permissions.ts). By language, catalog namespace and key path.
+// guide to running a relay, which is on the website, the scheme of a link that adds a provider, and
+// the Kettu version a plugin asks for, which is not Yuyu Code's own. `{{macControl}}` and
+// `{{macScreen}}` stand for what this Mac calls its permissions (mac-permissions.ts). By language,
+// catalog namespace and key path.
 // A test checks that upstream still has every key, so a key a sync renames or drops shows rather
 // than leaving its text behind.
 
@@ -196,6 +197,7 @@ export const YUYU_STRINGS: Strings = {
         'remote access phone iphone ipad android harmonyos tablet device devices pair pairing qr code scan connect',
       // The workbenches Kettu names here have no row; see WORKBENCH_MIGRATION.
       'migration.keywords': 'import migrate migration bot role soul memory offline zip',
+      'providers.add.importLink.placeholder': 'Paste a yuyu://provider/import?... link',
       'remote.devices.emptyHint':
         'Scan the code with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview). On another computer, paste the link in Settings › Computers › Add computer…',
       'remote.pair.scan':
@@ -484,6 +486,7 @@ export const YUYU_STRINGS: Strings = {
       'remote.keywords':
         '远程 访问 手机 平板 安卓 鸿蒙 设备 配对 二维码 扫码 连接 remote device pair qr iphone ipad android harmonyos',
       'migration.keywords': '导入 迁移 import migrate migration bot 角色 记忆 离线包 zip',
+      'providers.add.importLink.placeholder': '粘贴 yuyu://provider/import?... 链接',
       'remote.devices.emptyHint':
         '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。要配对另一台电脑，请在那台电脑的「设置 › 电脑 › 添加电脑…」中粘贴链接。',
       'remote.pair.scan': '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。',

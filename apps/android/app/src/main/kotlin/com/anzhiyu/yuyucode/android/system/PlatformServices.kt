@@ -52,6 +52,8 @@ class AndroidSecureStore(
     private val context: Context,
     private val alias: String = DEFAULT_ALIAS,
     private val vaultName: String = VAULT_NAME,
+    /** Whether a write may clear a vault whose key is broken for good. Otherwise the write fails. */
+    private val startsAnewWhenBroken: Boolean = true,
 ) {
     private val prefs = context.getSharedPreferences(vaultName, Context.MODE_PRIVATE)
     private val lock = Any()
@@ -142,7 +144,7 @@ class AndroidSecureStore(
         var lastError: Throwable? = null
         for (attempt in 0 until 2) {
             try {
-                val keyObj = masterKey(recreateIfPermanentlyBroken = attempt > 0)
+                val keyObj = masterKey(recreateIfPermanentlyBroken = startsAnewWhenBroken && attempt > 0)
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.ENCRYPT_MODE, keyObj)
                 val iv = cipher.iv
@@ -160,7 +162,7 @@ class AndroidSecureStore(
             } catch (e: Throwable) {
                 lastError = e
                 if (attempt == 0) {
-                    if (isPermanentKeyCorruption(e)) {
+                    if (startsAnewWhenBroken && isPermanentKeyCorruption(e)) {
                         runCatching {
                             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
                             resetBrokenMasterKey(ks)
@@ -255,10 +257,10 @@ open class AndroidInstanceSecretStoreFactory(
     private val context: Context,
 ) : InstanceSecretStoreFactory {
     private val lock = Any()
-    private val stores = HashMap<String, AndroidSecureStore>()
+    private val vaults = HashMap<String, AndroidSecureStore>()
 
     fun androidStoreFor(layout: InstanceStorageLayout): AndroidSecureStore = synchronized(lock) {
-        stores.getOrPut(layout.instanceKey) {
+        vaults.getOrPut(layout.secureVaultName) {
             AndroidSecureStore(
                 context = context,
                 alias = layout.keystoreAlias,
@@ -267,38 +269,50 @@ open class AndroidInstanceSecretStoreFactory(
         }
     }
 
-    override fun secretStoreFor(layout: InstanceStorageLayout): SecretStore {
-        val vault = androidStoreFor(layout)
-        return object : SecretStore {
-            private val opLock = Any()
-            override fun read(account: String): ByteArray? = synchronized(opLock) { vault.getBytes(account) }
-            override fun add(secret: ByteArray, account: String): ByteArray = synchronized(opLock) {
-                val existing = vault.getBytes(account)
-                if (existing != null) return existing
-                vault.putBytes(account, secret)
-                secret.copyOf()
-            }
-            override fun write(secret: ByteArray, account: String) = synchronized(opLock) { vault.putBytes(account, secret) }
-            override fun delete(account: String) = synchronized(opLock) { vault.remove(account) }
+    /** The sign-in can be had again when its key breaks, while these may be the only keys to a team. */
+    private fun teamVaultFor(layout: InstanceStorageLayout): AndroidSecureStore = synchronized(lock) {
+        vaults.getOrPut(layout.teamVaultName) {
+            AndroidSecureStore(
+                context = context,
+                alias = layout.teamKeystoreAlias,
+                vaultName = layout.teamVaultName,
+                startsAnewWhenBroken = false,
+            )
         }
     }
 
+    override fun secretStoreFor(layout: InstanceStorageLayout): SecretStore = storeOver(androidStoreFor(layout))
+
     /** The store of [secretStoreFor], where deleting throws when the entry could not be removed. */
-    open fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore {
-        val vault = androidStoreFor(layout)
-        return object : SecretStore by secretStoreFor(layout) {
-            override fun delete(account: String) = vault.checkedRemove(account)
+    open fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore = checkedStoreOver(androidStoreFor(layout))
+
+    /** Where the keys to a server's teams are. Deleting throws when the entry could not be removed. */
+    open fun teamStoreFor(layout: InstanceStorageLayout): SecretStore = checkedStoreOver(teamVaultFor(layout))
+
+    private fun checkedStoreOver(vault: AndroidSecureStore): SecretStore = object : SecretStore by storeOver(vault) {
+        override fun delete(account: String) = vault.checkedRemove(account)
+    }
+
+    private fun storeOver(vault: AndroidSecureStore): SecretStore = object : SecretStore {
+        private val opLock = Any()
+        override fun read(account: String): ByteArray? = synchronized(opLock) { vault.getBytes(account) }
+        override fun add(secret: ByteArray, account: String): ByteArray = synchronized(opLock) {
+            val existing = vault.getBytes(account)
+            if (existing != null) return existing
+            vault.putBytes(account, secret)
+            secret.copyOf()
         }
+        override fun write(secret: ByteArray, account: String) = synchronized(opLock) { vault.putBytes(account, secret) }
+        override fun delete(account: String) = synchronized(opLock) { vault.remove(account) }
     }
 
     override fun destroyVault(layout: InstanceStorageLayout) {
-        val store = synchronized(lock) { stores.remove(layout.instanceKey) }
-            ?: AndroidSecureStore(
-                context = context,
-                alias = layout.keystoreAlias,
-                vaultName = layout.secureVaultName,
-            )
-        store.destroyIsolatedVault()
+        val destroyed = synchronized(lock) {
+            listOf(androidStoreFor(layout), teamVaultFor(layout)).also {
+                vaults -= setOf(layout.secureVaultName, layout.teamVaultName)
+            }
+        }
+        destroyed.forEach { it.destroyIsolatedVault() }
     }
 }
 

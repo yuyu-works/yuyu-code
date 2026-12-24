@@ -4,6 +4,8 @@
 
 import { isForbiddenOwnRelayHost, YUYU_CHINESE_NAME, YUYU_NAME, YUYU_SITE } from './YuyuBrand';
 import type { InstanceTrustMode, TrustedCertificateRecord } from './CertificateVerification';
+import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
+import { isValidTeamSigningKey } from '../crypto/TeamEd25519';
 
 export const OFFICIAL_INSTANCE_ID: string = 'official';
 export const OFFICIAL_INSTANCE_ORIGIN: string = YUYU_SITE;
@@ -11,6 +13,7 @@ export const OFFICIAL_INSTANCE_ORIGIN: string = YUYU_SITE;
 export const RECOVERY_INSTANCE_ID: string = 'recovery-blocked';
 export const MAX_SAVED_COMPANY_INSTANCES: number = 31;
 export const INSTANCE_DISCOVERY_PATH: string = '/api/v1/instance';
+const MAX_RECEIPT_KEYS: number = 64;
 export const DEFAULT_TOKEN_PATH: string = '/api/oauth/token';
 export const DEFAULT_REVOKE_PATH: string = '/api/oauth/revoke';
 export const DEFAULT_ME_PATH: string = '/api/v1/me';
@@ -65,6 +68,8 @@ export interface InstanceDiscoveryDocument {
   policy: InstancePolicyDocument;
   /** Whether the server renews sign-ins made with a key of their own. */
   renewsSignIns: boolean;
+  /** The keys that sign the receipts of its teams, in base64: the one in use, then those before it. */
+  receiptKeys: string[];
 }
 
 export interface SavedInstanceRecord {
@@ -139,6 +144,7 @@ export type DiscoveryParseError =
   | 'invalid_egress'
   | 'invalid_recovery'
   | 'invalid_policy'
+  | 'invalid_receipt_keys'
   | 'hosted_company_recovery_forbidden';
 
 export interface DiscoveryParseOk {
@@ -580,6 +586,30 @@ export function displayHostOfOrigin(origin: string): string {
  * - hosted mode forbids `company-optional` recovery
  * - self-hosted mode requires at least one OIDC provider with HTTPS issuer and safe start path
  */
+/** Null when a key is not one that a signature can be checked with. */
+function readReceiptKeys(root: Record<string, Object>): string[] | null {
+  const older = root['receiptVerifyKeys'];
+  if (older !== undefined && (!Array.isArray(older) || older.length > MAX_RECEIPT_KEYS)) {
+    return null;
+  }
+  const named: Object[] = root['receiptPk'] !== undefined ? [root['receiptPk']] : [];
+  if (older !== undefined) {
+    named.push(...(older as Object[]));
+  }
+  const keys: string[] = [];
+  for (let i = 0; i < named.length; i++) {
+    const text = typeof named[i] === 'string' ? named[i] as string : '';
+    const key = decodeBase64(text);
+    if (key === null || encodeBase64(key) !== text || !isValidTeamSigningKey(key)) {
+      return null;
+    }
+    if (!keys.includes(text)) {
+      keys.push(text);
+    }
+  }
+  return keys;
+}
+
 export function parseInstanceDiscovery(jsonText: string, expectedOrigin: string): DiscoveryParseResult {
   const expected = isValidHttpsOriginInternal(expectedOrigin);
   if (expected === null) {
@@ -849,6 +879,11 @@ export function parseInstanceDiscovery(jsonText: string, expectedOrigin: string)
     }
   }
 
+  const receiptKeys = readReceiptKeys(root);
+  if (receiptKeys === null) {
+    return { ok: false, error: 'invalid_receipt_keys' };
+  }
+
   const policy: InstancePolicyDocument = {
     minimumClientVersion: effectiveMinVersion,
     modules,
@@ -888,6 +923,7 @@ export function parseInstanceDiscovery(jsonText: string, expectedOrigin: string)
       policy,
       // Renewal of a kind this version does not know is as good as none.
       renewsSignIns: mode === 'self-hosted' && asObj(root['session'])?.['renewal'] === 'idp',
+      receiptKeys,
     },
   };
 }

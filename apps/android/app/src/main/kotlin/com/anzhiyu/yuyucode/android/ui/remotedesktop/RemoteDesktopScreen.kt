@@ -7,10 +7,12 @@ import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SplineBasedFloatDecayAnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -75,6 +77,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -189,7 +193,7 @@ fun RemoteDesktopScreen(
     val prefs = remember(context, isTablet) { RemoteDesktopPrefs(context, isTablet) }
     var touchMode by remember(host.id) { mutableStateOf(prefs.touchMode) }
     var pointerSpeed by remember(host.id) { mutableFloatStateOf(prefs.pointerSpeed) }
-    var mouseKeysShown by remember(host.id) { mutableStateOf(prefs.mouseKeysShown) }
+    var mouseKeysShown by remember(host.id, touchMode) { mutableStateOf(prefs.mouseKeysShown(touchMode)) }
     var localTouchLocked by remember(host.id) { mutableStateOf(false) }
     var panelOpen by remember(host.id) { mutableStateOf(false) }
     var keyboardOpen by remember(host.id) { mutableStateOf(false) }
@@ -227,9 +231,12 @@ fun RemoteDesktopScreen(
 
     val latestCanControl = rememberUpdatedState(canControl)
     val latestDesktopSize = rememberUpdatedState(session.videoWidth to session.videoHeight)
+    val latestIsMac = rememberUpdatedState(isMacHost)
     val input = remember(controller) {
         RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendInput)
     }
+    // It slows down like the lists of this device. That goes by dp, so it takes no density.
+    val scroll = remember(controller) { RemoteDesktopScroll(SplineBasedFloatDecayAnimationSpec(Density(1f))) }
 
     LaunchedEffect(controller) {
         controller.start()
@@ -297,6 +304,7 @@ fun RemoteDesktopScreen(
     }
 
     fun sendKey(key: RemoteKey, withArmed: Boolean = true) {
+        scroll.stop()
         val armed = if (withArmed) stickyModifiers.activeModifiers() else emptyList()
         input.send(
             RemoteDesktopInputEvent.Key(code = key.code, modifiers = (armed + key.modifiers).distinct()),
@@ -356,7 +364,17 @@ fun RemoteDesktopScreen(
                 true
             }
             .focusRequester(screenFocus)
-            .focusable(),
+            .focusable()
+            // Any touch stops a page that goes on by itself. The picture hears of its own ones first, and
+            // takes none for a tap that did.
+            .pointerInput(scroll) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val touches = awaitPointerEvent(PointerEventPass.Final).changes
+                        if (touches.any { it.changedToDownIgnoreConsumed() }) scroll.stop()
+                    }
+                }
+            },
         // Everything here is placed from the left edge, whichever way the language reads.
         contentAlignment = AbsoluteAlignment.TopLeft,
     ) {
@@ -461,6 +479,7 @@ fun RemoteDesktopScreen(
                     detectRemoteDesktopGestures(
                         coroutineScope = scope,
                         input = input,
+                        scroll = scroll,
                         getTouchMode = { touchMode },
                         getCanControl = { latestCanControl.value },
                         getPointerSpeed = { pointerSpeed },
@@ -468,6 +487,8 @@ fun RemoteDesktopScreen(
                         setViewport = { viewport = it },
                         getVideoRect = { latestVideoRect.value },
                         getDesktopSize = { latestDesktopSize.value },
+                        getDisplay = { controller.uiState.value.activeDisplay },
+                        isMac = { latestIsMac.value },
                         getActiveModifiers = { stickyModifiers.activeModifiers() },
                         onConsumeOneShotModifiers = {
                             stickyModifiers = stickyModifiers.consumeOneShot()
@@ -634,7 +655,7 @@ fun RemoteDesktopScreen(
                     onMouseKeysShown = { shown ->
                         haptics.toggle(shown)
                         mouseKeysShown = shown
-                        prefs.mouseKeysShown = shown
+                        prefs.setMouseKeysShown(touchMode, shown)
                     },
                     onShortcut = { sendKey(shortcutKey(it, isMacHost)) },
                     onQuality = { controller.setQuality(it) },
@@ -668,6 +689,7 @@ fun RemoteDesktopScreen(
                     onModifiersChange = { stickyModifiers = it },
                     onKey = { code, held -> sendKey(RemoteKey(code, held)) },
                     onText = { text ->
+                        scroll.stop()
                         val typed = typedInput(text, stickyModifiers.activeModifiers())
                         typed.forEach(input::send)
                         // Words go over without an armed modifier, which waits for a key.
@@ -762,8 +784,9 @@ private fun RemoteDesktopPicture(
 }
 
 /** How this device last used Remote Desktop. It is remembered here and nowhere else. */
-private class RemoteDesktopPrefs(context: Context, private val tablet: Boolean) {
-    private val prefs = context.applicationContext.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
+internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private val tablet: Boolean) {
+    constructor(context: Context, tablet: Boolean) :
+        this(context.applicationContext.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE), tablet)
 
     /** A tablet is large enough to point at things with a finger, so it starts out that way. */
     var touchMode: RemoteDesktopTouchMode
@@ -781,9 +804,15 @@ private class RemoteDesktopPrefs(context: Context, private val tablet: Boolean) 
         get() = prefs.getFloat("pointer-speed", 1f).takeIf { it in PointerSpeeds } ?: 1f
         set(value) = prefs.edit { putFloat("pointer-speed", value) }
 
-    var mouseKeysShown: Boolean
-        get() = prefs.getBoolean("mouse-keys", true)
-        set(value) = prefs.edit { putBoolean("mouse-keys", value) }
+    /** Touch mode has no pointer for the keys to act at unless one asks for them, so there they start out hidden. */
+    fun mouseKeysShown(mode: RemoteDesktopTouchMode): Boolean =
+        prefs.getBoolean(mouseKeys(mode), mode == RemoteDesktopTouchMode.TRACKPAD)
+
+    fun setMouseKeysShown(mode: RemoteDesktopTouchMode, shown: Boolean) =
+        prefs.edit { putBoolean(mouseKeys(mode), shown) }
+
+    private fun mouseKeys(mode: RemoteDesktopTouchMode): String =
+        if (mode == RemoteDesktopTouchMode.DIRECT) "touch-mouse-keys" else "mouse-keys"
 }
 
 /**

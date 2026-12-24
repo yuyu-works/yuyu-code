@@ -55,7 +55,7 @@ const PLACE_KIND = {
  * A link in a reply to an artifact or a place in it, drawn like a file reference: the kind's icon
  * and the name over the link's line, with a card of the place on hover. A click opens it beside the
  * thread, lands on the place and flashes it. A link to an artifact or a place that is gone still
- * reads, and says so.
+ * reads, and says so. One with no name of its own shows the artifact's title.
  */
 export function ArtifactLink({
   location,
@@ -64,9 +64,9 @@ export function ArtifactLink({
   'data-icon-gap-end': iconGapEnd,
 }: {
   location: ArtifactLocation
-  children: ReactNode
+  children?: ReactNode
 } & IconGapProps) {
-  const { t } = useTranslation(['artifacts', 'files'])
+  const { t } = useTranslation(['artifacts', 'files', 'yuyu'])
   const sessionId = useContext(SessionIdContext)
   const { artifactId, place } = location
   const sessionSummaryHost = useSessionsStore((s) => {
@@ -84,11 +84,19 @@ export function ArtifactLink({
       s.deleted?.find((a) => a.id === artifactId) ??
       null,
   )
+  // The lists let go of the artifacts of a computer that goes away, whose names still read here.
+  const named = useArtifactsStore(
+    (s) =>
+      summary ??
+      Object.values(s.awayLists)
+        .flat()
+        .find((a) => a.id === artifactId),
+  )
   const standing = useArtifactsStore((s) => artifactStanding(s, artifactId))
   const hidden = standing === 'hidden'
   const erased = standing === 'erased'
-  const kind: ArtifactKind | null = summary
-    ? artifactKind(summary)
+  const kind: ArtifactKind | null = named
+    ? artifactKind(named)
     : place
       ? PLACE_KIND[place.kind]
       : null
@@ -104,17 +112,15 @@ export function ArtifactLink({
   const projectWslDistro = useLocalWslDistroForPath(summary?.project ?? null)
   const resolved = place && outline ? resolvePlace(place, outline) : null
   const placeGone = !!place && outline !== undefined && outline !== null && resolved === null
+  const label = (
+    <InsideLink value>{children ?? named?.title ?? t('yuyu:artifactLink.unknown')}</InsideLink>
+  )
 
-  if (hidden) {
-    return (
-      <span>
-        <InsideLink value>{children}</InsideLink>
-      </span>
-    )
-  }
+  if (hidden) return <span>{label}</span>
 
   const open = (): void => {
-    if (erased) return
+    // The card says why nothing opens, at once and without a pointer to hover with.
+    if (erased) return setHovered(true)
     const useSide = Boolean(sessionId) && hasSessionSidePanel(sessionId)
     const panel = useSide && sessionId ? sessionId : MAIN_ARTIFACT_PANEL
     if (useSide && sessionId) openArtifactTab(sessionId, artifactId, { preview: true })
@@ -192,7 +198,7 @@ export function ArtifactLink({
             aria-hidden
             className="relative -top-[1.5px] mr-1 inline-block size-[15px] align-middle text-secondary"
           />
-          <InsideLink value>{children}</InsideLink>
+          {label}
         </span>
       </HoverCardTrigger>
       <HoverCardContent side="top" align="start" className="grid w-64 gap-1 p-3">
@@ -204,10 +210,10 @@ export function ArtifactLink({
           shown={hovered && !menuOpen && !erased}
         />
         <b className="truncate text-sm font-medium text-foreground">
-          {name ?? summary?.title ?? <InsideLink value>{children}</InsideLink>}
+          {name ?? named?.title ?? label}
         </b>
         <span className="flex min-w-0 gap-1.5 text-xs text-muted-foreground">
-          <span className="truncate">{summary?.title ?? t('link.unknown')}</span>
+          <span className="truncate">{named?.title ?? t('link.unknown')}</span>
           {summary && (
             <span className="flex-none">{t('pages.version', { version: summary.version })}</span>
           )}

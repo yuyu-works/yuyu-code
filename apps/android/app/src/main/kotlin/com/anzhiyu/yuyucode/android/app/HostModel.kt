@@ -64,6 +64,7 @@ import com.anzhiyu.yuyucode.kit.client.answerBotTargetAccess
 import com.anzhiyu.yuyucode.kit.client.archiveBotChat
 import com.anzhiyu.yuyucode.kit.client.archiveBotRequests
 import com.anzhiyu.yuyucode.kit.client.archiveDoneBotRequests
+import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.client.bindBotChannel
 import com.anzhiyu.yuyucode.kit.client.bot
 import com.anzhiyu.yuyucode.kit.client.botChannelsList
@@ -935,6 +936,9 @@ class HostModel(
     /** Shared per-host reactive cache of `sessions.outputs` for Overview, Home, and top-bar badges. */
     internal val sessionOutputsCache = SessionOutputsCache(nowMs = nowMs)
     val sessionOutputs: StateFlow<Map<String, SessionOutputs>> get() = sessionOutputsCache.outputs
+    internal val artifactTitles by lazy {
+        ArtifactTitles(scope) { client.artifacts(deleted = true) + client.artifacts() }
+    }
     val remote: RemoteChannel? = channel as? RemoteChannel
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val asking = AskingChannel(channel, scope)
@@ -1890,6 +1894,10 @@ class HostModel(
                     _state.update { it.marketPublishedChanged(changed) }
                     return@collect
                 }
+                if (raw.name == "artifacts.changed") {
+                    artifactTitles.changed()
+                    return@collect
+                }
                 // 单条事件解析失败必须安全忽略，绝不能让异常杀死整个主机的实时事件订阅协程
                 val parsed = HostEventMessage.fromJsonOrNull(raw.payload, raw.name) ?: return@collect
                 val affectedDomains: List<ListDomain> = when (parsed) {
@@ -2607,6 +2615,7 @@ class HostModel(
             if (botSnapshotReconcile != null) settleBotOrder()
             if (canFinalizeLiveSync) {
                 app?.agentInbox?.scheduleLoad(this)
+                artifactTitles.changed()
             }
             runCatching { app?.syncWidgetsAndLiveNotifications() }
             if (canFinalizeLiveSync) return
