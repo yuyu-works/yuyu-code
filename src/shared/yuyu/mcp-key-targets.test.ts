@@ -314,7 +314,22 @@ describe('what a key is given for', () => {
         heldFixedKeys(changed(own, at(name, 'op://Notes/fixture-two/password'), false)),
       ).toEqual([name])
       expect(shownTarget(own, undefined)).toContain(`${name}: op://Notes/fixture-one/password`)
+      expect(shownTarget(server(at(name, 'op://a\u200b/b')), undefined)).toContain(
+        `${name}: op://a\\u{200b}/b`,
+      )
     }
+  })
+
+  it('is read with all that is in it', () => {
+    const hidden = 'one\u202e\u200b.example'
+    expect(mcpTargetText(mcpTargetOf(run('notes', ['--to', `${hidden}\n--read`])))).toBe(
+      'notes --to one\\u{202e}\\u{200b}.example\\n--read',
+    )
+    const headers = [{ name: 'X-Team', value: hidden }]
+    expect(shownTarget(server(http('https://one.example', headers)), undefined)).toEqual([
+      'https://one.example',
+      'X-Team: one\\u{202e}\\u{200b}.example',
+    ])
   })
 
   it('counts each key that a command gets, though not what it is', () => {

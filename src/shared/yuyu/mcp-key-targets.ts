@@ -284,17 +284,26 @@ export function isShownByCommand(spec: McpSpec, before: McpSpec | undefined): bo
   return variables.every((variable) => variable.replace(/^[^=]*=/, '') === LEFT_OUT)
 }
 
+// These change how a text looks instead of showing in it.
+const UNSEEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
+
+/** A text with all that is in it to be seen by the user who confirms it. */
+const seenText = (text: string): string =>
+  text.replace(UNSEEN, (char) =>
+    char === '\n' ? '\\n' : `\\u{${char.codePointAt(0)!.toString(16)}}`,
+  )
+
 /** A target as its user reads it. */
 export function mcpTargetText(target: string): string {
   if (!target.startsWith('[')) {
-    const [origin = '', ...headers] = target.split('\n')
+    const [origin = '', ...headers] = target.split('\n').map(seenText)
     return headers.length > 0 ? `${origin} (${headers.join(', ')})` : origin
   }
   try {
     const [env, , ...run] = JSON.parse(target) as [string[], unknown, ...string[]]
-    return [...env, ...run].join(' ')
+    return seenText([...env, ...run].join(' '))
   } catch {
-    return target
+    return seenText(target)
   }
 }
 
@@ -313,10 +322,10 @@ export function shownTarget(
   given: ReadonlyMap<string, GivenKey> | undefined,
 ): string[] {
   const variables = fixedKeysOf(spec).flatMap(({ name, value }) =>
-    (value.match(REFERENCES) ?? []).map((variable) => `${name}: ${variable}`),
+    (value.match(REFERENCES) ?? []).map((variable) => seenText(`${name}: ${variable}`)),
   )
   const target = targetOf(spec, given)
-  const lines = spec.type === 'http' ? target.split('\n') : [mcpTargetText(target)]
+  const lines = spec.type === 'http' ? target.split('\n').map(seenText) : [mcpTargetText(target)]
   return [...new Set([...lines, ...variables])]
 }
 
