@@ -24271,7 +24271,7 @@ export class BotManager {
     if (shouldAutoArchive) {
       const latest = this.requests.get(request.id)
       if (latest && (await this.deliveredWorkHold(latest)) === null) {
-        await this.maybeAutoArchiveFinishedWork(latest)
+        await this.maybeAutoArchiveFinishedWork(latest, true)
       }
     }
   }

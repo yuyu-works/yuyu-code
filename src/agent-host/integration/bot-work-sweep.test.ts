@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import {
   botDeliveryMerged,
+  type BotDelivery,
   type BotDeliveryAction,
   type BotDeliveryStep,
 } from '@shared/bot-delivery'
@@ -137,6 +138,8 @@ function anotherComputer() {
     /** What it says of the work's session. */
     state: { lastTurnEndedAt: null } as Partial<BotWorkSessionState>,
     clean: 'removed' as 'removed' | 'kept',
+    /** What the work's session there reported. */
+    delivery: null as BotDelivery | null,
     asked: [] as string[],
     answer(call: BotRemoteCall): BotRemoteAnswer {
       if (call.kind === 'list_targets') {
@@ -154,7 +157,7 @@ function anotherComputer() {
         return { ok: true, data: { ...idle, ...far.state } }
       }
       if (call.kind === 'work_delivery') {
-        if (call.op !== 'clean') return { ok: true, data: { delivery: null } }
+        if (call.op !== 'clean') return { ok: true, data: { delivery: far.delivery } }
         far.asked.push(`clean after ${call.turnEndedAt}`)
         return { ok: true, data: { result: far.clean } }
       }
@@ -598,6 +601,7 @@ async function workSentHere(h: Host, project: Project) {
     fetch: async (folder: string) => {
       fetched.push(folder)
       git(folder, 'fetch', '-q')
+      h.seen.fetching?.()
     },
   }
   const clean = () => {
@@ -617,9 +621,11 @@ const HELD_OPEN: Hold[] = [
   ['is waited on by something else', (h, _work, on) => void (h.seen.waited = on)],
 ]
 
+const PINNED: Hold = ['is pinned', (h, work, on) => h.sessions.pin(work.sessionId, on)]
+
 /** What keeps a session where it is, for as long as it lasts. */
 const IN_USE: Hold[] = [
-  ['is pinned', (h, work, on) => h.sessions.pin(work.sessionId, on)],
+  PINNED,
   ['waits for an answer', (h, _work, on) => void (h.seen.state = on ? { permissionCount: 1 } : {})],
   ['has a background task', (h, _work, on) => void (h.seen.hold = on ? 'background' : null)],
   ...HELD_OPEN,
@@ -813,6 +819,26 @@ describe('work merged into another branch than the project sits on', () => {
     expect(await clean()).toEqual({ result: 'kept', merged: true })
     expect(existsSync(work.folder)).toBe(true)
     await use(h, work, false)
+    expect(await clean()).toEqual({ result: 'removed' })
+  })
+
+  it.each<[string, BotDeliveryStep[] | null]>([
+    ['a merged change', MERGED_INTO_DEV],
+    ['nothing to deliver', null],
+  ])('stays there with %s when someone opens it during the fetch', async (_name, steps) => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    if (steps) {
+      await commitWork(work)
+      await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(steps))
+      project.mergeInto('dev', work.branch)
+    }
+    h.seen.fetching = () => void (h.seen.terminal = true)
+    expect(await clean()).toMatchObject({ result: 'kept' })
+    expect(existsSync(work.folder)).toBe(true)
+    h.seen.fetching = null
+    h.seen.terminal = false
     expect(await clean()).toEqual({ result: 'removed' })
   })
 
@@ -1566,6 +1592,7 @@ describe('work on another computer', () => {
         permissionCount: 0,
         lastTurnEndedAt: h.now(),
         lastTurnReason: 'end_turn',
+        ...(h.far.delivery ? { deliveryAt: h.far.delivery.reportedAt } : {}),
       })
     })
     h.far.clean = 'removed'
@@ -1587,6 +1614,20 @@ describe('work on another computer', () => {
     expect((await h.request(work)).archivedAt).not.toBeNull()
     await h.round(DAY)
     expect(h.far.asked).toHaveLength(2)
+  })
+
+  it('is archived only when nobody has it there, also once its change was merged', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    h.far.delivery = {
+      ...reportOf(toMergeInto('dev')),
+      ...{ base: 'main', added: 1, removed: 0, files: 1, reportedAt: h.now() },
+    }
+    const work = await farWork(h, project)
+    await h.round()
+    const { lastTurnEndedAt } = h.far.state
+    expect(h.far.asked).toEqual([`clean after ${lastTurnEndedAt}`, 'archive if unused'])
+    expect((await h.request(work)).archivedAt).not.toBeNull()
   })
 
   it('is archived there without a look when the user asks for that', async () => {
@@ -1640,19 +1681,22 @@ describe('work another computer sent here', () => {
     return h.sessions.summary(sessionId).archivedAt !== null
   }
 
-  it.each(HELD_OPEN)('is archived only on request while its session %s', async (_name, use) => {
-    const project = await makeProject()
-    const h = await startHost(project)
-    const [asked, left] = [await workSentHere(h, project), await workSentHere(h, project)]
-    use(h, asked.work, true)
-    await expect(archive(h, asked.work, true)).rejects.toMatchObject({ code: 'conflict' })
-    expect(h.sessions.summary(asked.work.sessionId).archivedAt).toBeNull()
-    expect(await archive(h, asked.work, false)).toBe(true)
-    use(h, left.work, true)
-    await expect(archive(h, left.work, true)).rejects.toMatchObject({ code: 'conflict' })
-    use(h, left.work, false)
-    expect(await archive(h, left.work, true)).toBe(true)
-  })
+  it.each([PINNED, ...HELD_OPEN])(
+    'is archived only on request while its session %s',
+    async (_name, use) => {
+      const project = await makeProject()
+      const h = await startHost(project)
+      const [asked, left] = [await workSentHere(h, project), await workSentHere(h, project)]
+      use(h, asked.work, true)
+      await expect(archive(h, asked.work, true)).rejects.toMatchObject({ code: 'conflict' })
+      expect(h.sessions.summary(asked.work.sessionId).archivedAt).toBeNull()
+      expect(await archive(h, asked.work, false)).toBe(true)
+      use(h, left.work, true)
+      await expect(archive(h, left.work, true)).rejects.toMatchObject({ code: 'conflict' })
+      use(h, left.work, false)
+      expect(await archive(h, left.work, true)).toBe(true)
+    },
+  )
 
   it('stays once the user took it back from the archive, until it is gone on with', async () => {
     const project = await makeProject()

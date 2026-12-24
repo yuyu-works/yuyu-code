@@ -12225,23 +12225,22 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return {}
     }
-    // The home has it explained as the work ends. Asked later, the session was only left alone, so
-    // whoever has it here comes first, and with a change to merge only that is looked at.
-    const later = op.why === 'merged' && !op.explain
-    const left = later && record.botDelivery === undefined
-    const held =
-      later && this.worktreeState(sessionId) === 'active' && (await this.workKept(record))
-    if (left && held) return { result: 'kept' }
     // A merge done on the remote shows once the project's remote is fetched. The home may ask again
     // for each of its ended work after a restart, so none is fetched for once its worktree is gone.
-    if (op.why === 'merged' && this.worktreeState(sessionId) === 'active')
+    const active = this.worktreeState(sessionId) === 'active'
+    if (op.why === 'merged' && active)
       await this.deps
         .git()
         ?.fetch(record.projectPath)
         .catch(() => {})
     const deliveredInto = botDeliveryInto(record.botDelivery)
-    if (held) {
-      const merged = await this.isBotWorktreeMerged(sessionId, deliveredInto).catch(() => false)
+    // The home has it explained as the work ends. Asked later, whoever has the session here comes
+    // first, as it is after the fetch, which takes a while.
+    const later = op.why === 'merged' && !op.explain
+    const left = later && record.botDelivery === undefined
+    if (later && active && (await this.workKept(sessionId))) {
+      const merged =
+        !left && (await this.isBotWorktreeMerged(sessionId, deliveredInto).catch(() => false))
       return { result: 'kept', ...(merged ? { merged } : {}) }
     }
     const outcome = await this.removeBotWorktree(sessionId, op.why, {
@@ -12344,9 +12343,10 @@ export class SessionManager {
   }
 
   /** Whether the user keeps a Bot's work that ended, or someone may still go on with it. */
-  private async workKept(record: SessionRecord): Promise<boolean> {
+  private async workKept(sessionId: string): Promise<boolean> {
+    const record = this.recordOf(sessionId)
     if (record.pinnedAt !== undefined || this.isTakenBack(record)) return true
-    return this.workHeldOpen(record.id)
+    return this.workHeldOpen(sessionId)
   }
 
   /** The session's latest turn, running or ended, to tell later whether another one started. */
@@ -49792,20 +49792,17 @@ export class SessionManager {
   }
 
   /**
-   * Tool/remote-initiated archive enforcing auto-archive settings. With `ifUnused`, for work whose
-   * end is long past, it is refused while someone may still go on with the session, and once the
-   * user took it back from the archive.
+   * Tool/remote-initiated archive enforcing auto-archive settings. With `ifUnused`, for work that
+   * the user did not ask to archive, it is refused while someone may still go on with the session,
+   * and once the user pinned it or took it back from the archive.
    */
   async archiveFromTool(sessionId: string, subSessions = true, ifUnused = false): Promise<void> {
     const policy = this.checkAgentArchiveAllowed(sessionId)
     if (!policy.allowed) {
       throw new HostError('conflict', autoArchiveRefusalMessage(policy.reason, policy.title))
     }
-    if (ifUnused) {
-      const takenBack = this.isTakenBack(this.recordOf(sessionId))
-      if (takenBack || (await this.workHeldOpen(sessionId))) {
-        throw new HostError('conflict', 'Someone may still go on with this session.')
-      }
+    if (ifUnused && (await this.workKept(sessionId))) {
+      throw new HostError('conflict', 'Someone may still go on with this session.')
     }
     await this.archive(sessionId, subSessions)
   }
