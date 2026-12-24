@@ -82,15 +82,15 @@ describe('two-tier waiting-request keepalive', () => {
     keepalive.stop()
   })
 
-  it('uses 3s quiet -> ping -> 5s early compare -> 9s hard drop on waiting relay sessions', () => {
+  it('uses 3s quiet -> ping -> 5s early compare -> 15s hard drop on waiting relay sessions', () => {
     expect(RELAY_WAITING_QUIET_MS).toBe(3_000)
     expect(RELAY_WAITING_EARLY_COMPARE_MS).toBe(2_000)
-    expect(RELAY_WAITING_ANSWER_MS).toBe(6_000)
+    expect(RELAY_WAITING_ANSWER_MS).toBe(12_000)
     expect(DEVICE_RELAY_KEEPALIVE).toEqual({
       quietMs: 10_000,
       answerMs: 5_000,
       waitingQuietMs: 3_000,
-      waitingAnswerMs: 6_000,
+      waitingAnswerMs: 12_000,
       waitingEarlyCompareMs: 2_000,
       steady: true,
     })
@@ -123,8 +123,8 @@ describe('two-tier waiting-request keepalive', () => {
     expect(silents).toBe(0)
     expect(keepalive.pingPending).toBe(true)
 
-    // 9s (6s after ping): hard drop fires once, earlyCompare does not fire again.
-    vi.advanceTimersByTime(3_999)
+    // 15s (12s after ping): hard drop fires once, earlyCompare does not fire again.
+    vi.advanceTimersByTime(9_999)
     expect(silents).toBe(0)
     vi.advanceTimersByTime(1)
     expect(silents).toBe(1)
@@ -132,7 +132,7 @@ describe('two-tier waiting-request keepalive', () => {
     keepalive.stop()
   })
 
-  it('cancels hard drop when traffic arrives between early compare (5s) and 9s', () => {
+  it('cancels hard drop when traffic arrives between early compare (5s) and 15s', () => {
     let pings = 0
     let earlyCompares = 0
     let silents = 0
@@ -149,8 +149,8 @@ describe('two-tier waiting-request keepalive', () => {
     expect(earlyCompares).toBe(1)
     expect(silents).toBe(0)
 
-    // Host finally replies at 6s: pingPending clears and 9s check does not disconnect.
-    vi.advanceTimersByTime(1_000)
+    // Host finally replies at 12s: pingPending clears and the 15s check does not disconnect.
+    vi.advanceTimersByTime(7_000)
     keepalive.heard()
     keepalive.setWaiting(false)
     expect(keepalive.pingPending).toBe(false)

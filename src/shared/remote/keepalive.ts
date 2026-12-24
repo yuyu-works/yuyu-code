@@ -43,10 +43,10 @@ export interface KeepaliveTimings {
 export const DIRECT_WAITING_QUIET_MS = 2_000
 export const DIRECT_WAITING_ANSWER_MS = 3_000
 
-/** Relay waiting-for-request-answer keepalive: 3s quiet -> ping -> +2s compare (5s) -> 6s answer (9s drop). */
+/** Relay waiting-for-request-answer keepalive: 3s quiet -> ping -> +2s compare (5s) -> 12s answer (15s drop). */
 export const RELAY_WAITING_QUIET_MS = 3_000
 export const RELAY_WAITING_EARLY_COMPARE_MS = 2_000
-export const RELAY_WAITING_ANSWER_MS = 6_000
+export const RELAY_WAITING_ANSWER_MS = 12_000
 
 /**
  * A device pings first, so on an idle connection one ping about every 10 s, and its answer, are all
