@@ -467,8 +467,12 @@ public actor TeamSync {
       // Whoever is removed loses all devices with it.
       if own.revoked { return leave(held, Self.ending(of: account.bytes, in: record)) }
     }
+    // A server with less of the record than this phone went back to a time before the rest. What it says of the team
+    // is from then as well, such as who is in which project, so nothing goes by that until it has caught up.
+    let isBehind = pulled.end.map { $0.seq < record.commits.count - 1 } ?? false
+    if isBehind { look.missed(nil) }
     // While it is paused, only its record is read on, to learn whether this phone is still in it.
-    if held.isPaused(), !look.isRecheck {
+    if isBehind || (held.isPaused() && !look.isRecheck) {
       held.saved.detail.reach = .current
       return save(held)
     }

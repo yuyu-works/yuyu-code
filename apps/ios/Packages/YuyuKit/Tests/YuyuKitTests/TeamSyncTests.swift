@@ -514,6 +514,38 @@ struct TeamSyncTests {
     #expect(try phone.keys?.projects[project]?.isEmpty == false)
   }
 
+  @Test func aServerThatWentBackWithoutSayingSoTakesNoProject() async throws {
+    let setting = Setting()
+    let (world, tang) = (setting.world, setting.tang)
+    let phone = try TestPhone(world, tang)
+    let backup = world.now
+    let project = backup.projects[1]
+    // This account came to the project after the backup, and then somebody else to the team.
+    world.commit([.projectGrant(account: tang.account, role: 2)], in: project)
+    world.sealAgain(.project, id: project, version: 1, in: project)
+    _ = world.join("何佳")
+    let now = world.now
+    let sync = phone.start()
+    let team = try await phone.look(sync)
+    #expect(team.projects.map(\.name) == ["结算服务", "收银台"] && team.projects.map(\.key) == [.here, .here])
+    let kept = phone.box.items
+
+    world.change { $0 = backup }
+    for sync in [sync, phone.start()] {
+      let back = try await phone.look(sync)
+      #expect(back == team && phone.box.items == kept)
+    }
+    // Whatever this phone signed would go on from a record that the server does not have.
+    await #expect(throws: TeamObstacle.unreached) { try await sync.revoke([tang.device.name], in: world.id) }
+    #expect(world.now.sent.isEmpty)
+
+    // Once all of it is there again, the phone goes on with the keys it has.
+    world.change { $0 = now }
+    world.publish(.project, TeamCBOR.fields([.text("收银平台")]), in: project)
+    #expect(try await phone.look(sync).projects.map(\.name) == ["结算服务", "收银平台"])
+    #expect(phone.box.items == kept)
+  }
+
   // MARK: - Pausing
 
   @Test func aCommitThatDoesNotPassPausesTheTeam() async throws {
