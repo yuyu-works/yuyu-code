@@ -3,6 +3,7 @@
 
 import { teamJoinCard, TeamJoinCard } from '../yuyu/YuyuTeamJoin';
 import { TeamStepButton } from '../yuyu/YuyuTeamFlow';
+import { teamStepText } from '../yuyu/YuyuTeamStepText';
 import { YuyuButton } from '../components/YuyuControls';
 import { common } from '@kit.AbilityKit';
 import {
@@ -634,12 +635,14 @@ export struct TeamHomePage {
           icon: 'lock',
           title: this.words().revokedTitle,
           message: this.words().revokedBody,
-          action: this.instanceState.personalAllowed ? this.serverWords().actionBackToMyComputer : '',
+          action: teamStepText('approveThisPhoneAgain', this.lang()),
+          second: this.instanceState.personalAllowed ? this.serverWords().actionBackToMyComputer : '',
           topSpace: this.topSpace,
           bottomInset: this.footSpace(),
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
-          onAction: (): void => { backToMyComputers(); },
+          onAction: (): void => this.onJoinAction(this.team()?.teamId ?? '', 'again'),
+          onSecond: (): void => { backToMyComputers(); },
         });
       } else if (this.face() === 'stopped') {
         TeamFullNote({

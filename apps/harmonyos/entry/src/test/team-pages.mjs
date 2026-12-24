@@ -11,6 +11,7 @@ import { TeamJoinFlow, teamJoinCard } from '../main/ets/yuyu/YuyuTeamJoin.ts';
 import { TeamFlows } from '../main/ets/yuyu/YuyuTeamFlows.ts';
 import { TeamLetInFlow } from '../main/ets/yuyu/YuyuTeamLetIn.ts';
 import { TeamInviteFlow } from '../main/ets/yuyu/YuyuTeamInvite.ts';
+import { TeamRevokeFlow } from '../main/ets/yuyu/YuyuTeamRevoke.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { appOf, SHANQUE } from '../../../yuyu_kit/src/test/team-app.mjs';
 
@@ -43,7 +44,7 @@ export class Pages {
     };
     const stop = (timer) => this.timers.delete(timer);
     this.parts = {
-      ...kit, ...instanceText, ...teamText, ...pageText, TeamFlows, TeamInviteFlow, TeamJoinFlow, TeamLetInFlow,
+      ...kit, ...instanceText, ...teamText, ...pageText, TeamFlows, TeamInviteFlow, TeamJoinFlow, TeamLetInFlow, TeamRevokeFlow,
       teamJoinCard, teamStepText, TEAM_INSTANCES: true, takeTeamInvite: () => null, canScanQr: () => false, scaledFont: (size) => size, $r: (name) => name,
       setTimeout: after, setInterval: (run, ms) => after(run, ms, ms), clearTimeout: stop, clearInterval: stop,
       Date: class extends Date { static now = () => app?.now ?? Date.now(); },

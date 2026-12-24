@@ -8,7 +8,7 @@ import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 
 @Component
 export struct TeamStepPage {
-  @Prop @Watch('focusDigits') view: TeamStepView;
+  @Prop @Watch('queueDigitFocus') view: TeamStepView;
   @Prop palette: ThemePalette;
   @Prop language: string = 'zh-CN';
   @Prop isDark: boolean = false;
@@ -27,18 +27,47 @@ export struct TeamStepPage {
     return button.look === 'text' ? 'ghost' : button.look;
   }
 
-  private activeDigitGroup: number = -1;
+  private readonly laidOutDigitGroups: Set<number> = new Set<number>();
+  private focusedDigitGroup: number = -1;
+  private digitFocusTimer: number = -1;
+  private isVisible: boolean = false;
 
-  focusDigits(): void {
+  aboutToAppear(): void {
+    this.isVisible = true;
+  }
+
+  aboutToDisappear(): void {
+    this.isVisible = false;
+    clearTimeout(this.digitFocusTimer);
+    this.digitFocusTimer = -1;
+    this.laidOutDigitGroups.clear();
+    this.focusedDigitGroup = -1;
+  }
+
+  queueDigitFocus(): void {
     const entry = this.view.entry;
-    if (entry === null || entry.isOff) {
-      this.activeDigitGroup = -1;
+    if (entry === null || entry.isOff || this.view.question !== null) {
+      this.focusedDigitGroup = -1;
       return;
     }
-    if (this.activeDigitGroup !== entry.active) {
-      this.activeDigitGroup = entry.active;
-      this.getUIContext().getFocusController().requestFocus(`team-digits-${entry.active}`);
+    if (!this.isVisible || this.focusedDigitGroup === entry.active || this.digitFocusTimer !== -1 ||
+      !this.laidOutDigitGroups.has(entry.active)) {
+      return;
     }
+    this.digitFocusTimer = setTimeout((): void => {
+      this.digitFocusTimer = -1;
+      const current = this.view.entry;
+      if (!this.isVisible || current === null || current.isOff || this.view.question !== null ||
+        this.focusedDigitGroup === current.active || !this.laidOutDigitGroups.has(current.active)) {
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().requestFocus(`team-digits-${current.active}`);
+        this.focusedDigitGroup = current.active;
+      } catch {
+        // The window may still be changing. A later layout or view update can retry.
+      }
+    }, 0);
   }
 
   private changeDigits(index: number, text: string): void {
@@ -99,8 +128,16 @@ export struct TeamStepPage {
           .textAlign(TextAlign.Center)
           .backgroundColor(this.view.entry?.results[index] === 'wrong' ? this.palette.dangerTint : this.palette.subtle)
           .layoutWeight(1)
-          .onAppear((): void => {
-            if (this.view.entry?.active === index) this.focusDigits();
+          .onAreaChange((_oldArea: Area, area: Area): void => {
+            if (typeof area.width === 'number' && area.width > 0 &&
+              typeof area.height === 'number' && area.height > 0) {
+              this.laidOutDigitGroups.add(index);
+              this.queueDigitFocus();
+            }
+          })
+          .onDisAppear((): void => {
+            this.laidOutDigitGroups.delete(index);
+            if (this.focusedDigitGroup === index) this.focusedDigitGroup = -1;
           })
           .onFocus((): void => this.onGroup(index))
           .onChange((text: string): void => this.changeDigits(index, text));

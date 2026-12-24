@@ -75,6 +75,7 @@ export class TeamLetInFlow extends TeamRevoker {
   private text: string;
   /** Why there is no camera to read with. */
   private noScan: TeamFlowReading['result'] = 'read';
+  private scanGeneration = 0;
   /** As the user has seen it, which is what gets signed. */
   private device: TeamWaitingDevice | null = null;
   /** Its code, or null where digits are compared. */
@@ -228,7 +229,13 @@ export class TeamLetInFlow extends TeamRevoker {
     }
   }
 
+  end(): void {
+    super.end();
+    this.scanGeneration++;
+  }
+
   protected stepBack(): void {
+    this.scanGeneration++;
     const { device, outcome, page } = this;
     const mayScan = this.host.canScan() && (device === null || this.isMine(device));
     const isBeforeDigits = this.scanned === null && this.check() === null;
@@ -280,6 +287,7 @@ export class TeamLetInFlow extends TeamRevoker {
   }
 
   private compareWith(device: TeamWaitingDevice | undefined): void {
+    this.scanGeneration++;
     this.outcome = null;
     this.scanned = null;
     this.news = [];
@@ -288,6 +296,7 @@ export class TeamLetInFlow extends TeamRevoker {
   }
 
   private scanAgain(): void {
+    if (this.isBusy) return;
     this.outcome = null;
     this.scanned = null;
     this.page = 'scan';
@@ -298,10 +307,15 @@ export class TeamLetInFlow extends TeamRevoker {
     if (this.isBusy) {
       return;
     }
+    const generation = ++this.scanGeneration;
     this.isBusy = true;
     const { result, text } = await this.host.scan();
     this.isBusy = false;
     if (this.isClosed) return;
+    if (generation !== this.scanGeneration) {
+      this.stage.update();
+      return;
+    }
     if (result === 'read') {
       this.text = text;
       this.page = 'lookup';
@@ -321,8 +335,13 @@ export class TeamLetInFlow extends TeamRevoker {
 
   /** Asks whose code it is. */
   private async lookUp(): Promise<void> {
+    if (this.isBusy || this.isClosed) return;
+    const generation = ++this.scanGeneration;
+    const text = this.text;
     await this.run(async (desk: TeamDesk): Promise<TeamObstacle | null> => {
-      const scan = await desk.readCode(this.text);
+      if (this.isClosed || generation !== this.scanGeneration) return null;
+      const scan = await desk.readCode(text);
+      if (this.isClosed || generation !== this.scanGeneration) return null;
       if (scan instanceof TeamObstacle) {
         return scan;
       }

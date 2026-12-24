@@ -310,7 +310,12 @@ test('the members page has the devices that wait for the user first, and none th
     has(text, '成员与核准 支付组', '团队成员 3', '林晓', '所有者', '陈默', '唐棠 待核准设备',
       '邀请、改角色、停用和移出，到电脑或网页上操作。');
     assert.equal(text.includes('等待核准的设备 1 phone 唐棠的手机 用网页链接加入 · 2 分钟前'), isManager, text);
-    assert.equal(labels(page).some((label) => label.includes('唐棠的手机')), isManager);
+    if (isManager) {
+      assert.equal(labels(page).length, 1);
+      assert.match(labels(page)[0], /唐棠的手机/);
+    } else {
+      assert.deepEqual(labels(page), []);
+    }
   }
 });
 

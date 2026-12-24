@@ -3,9 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { all, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { OFFICIAL, SHANQUE, soon } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { OFFICIAL, SHANQUE, soon, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
 import { has, hasNot, look, openTeam, press } from './team-pages.mjs';
+import { hexOf } from '../../../yuyu_kit/src/test/team-ids.mjs';
 import { readTeamInvitation } from '../../../yuyu_kit/src/main/ets/index.ts';
 
 const PHONE = { windowWidthVp: 390, windowHeightVp: 840 };
@@ -331,4 +332,62 @@ test('an incoming invite opens its preview and joins only after the page action'
   press(page, '加入团队');
   await soon();
   assert.deepEqual(seen, [['preview', invite], ['join', invite, preview]]);
+});
+
+
+test('the revoked team home starts a fresh approval request for this phone', async () => {
+  const { app, world, device, page, pages, says } = await mainPage({ server: SHANQUE });
+  pages.instance = { ...pages.instance, personalAllowed: false };
+  await world.revoke(device);
+  await app.desk.refresh();
+  assert.equal(app.team().farewell?.reason, 'revoked');
+  assert.equal(app.team().asking, null);
+  has(says(), '这台手机被注销了', '重新核准这台手机');
+  hasNot(says(), '回到我的电脑');
+
+  press(page, '重新核准这台手机');
+  await until(() => (app.team().asking?.requestId ?? '').length > 0);
+
+  const { requestId } = app.team().asking;
+  assert.equal(world.request(requestId).accountId, pages.app.desk.state().servers[0].accountId);
+  assert.ok(page.teamStep);
+});
+
+test('the devices page revokes the selected device only after confirmation', async () => {
+  const verified = [];
+  let routeProps;
+  const { app, world, chenComputer, device, page, pages, says } = await mainPage({
+    before: ({ pages }) => {
+      const TeamPage = pages.parts.TeamPage;
+      pages.parts.TeamPage = Object.assign((props) => {
+        routeProps = props;
+        return TeamPage(props);
+      }, { struct: TeamPage.struct });
+      pages.parts.securityLock = {
+        confirmIdentity: async (title) => { verified.push(title); return 'success'; },
+      };
+    },
+  });
+  const isRevoked = ({ id }) => world.team.state.devices.get(hexOf(id)).revoked;
+  has(says(), '设备与安全');
+  press(page, '设备与安全');
+  says();
+  // The nested renderer creates a fresh child on each draw. Mount that route's props to keep row expansion.
+  const devicesPage = pages.open('TeamPage', routeProps);
+  press(devicesPage, 'computer 电脑');
+  press(devicesPage, '注销');
+  assert.equal(page.teamStep?.title, '注销这台电脑？');
+  app.now += 500;
+  press(page, '取消');
+  assert.equal(page.teamStep, null);
+  assert.deepEqual(verified, []);
+  assert.equal(isRevoked(chenComputer), false);
+
+  press(devicesPage, '注销');
+  assert.equal(page.teamStep?.title, '注销这台电脑？');
+  app.now += 500;
+  press(page, '注销');
+  await until(() => isRevoked(chenComputer) && page.teamStep === null);
+  assert.equal(isRevoked(device), false);
+  assert.deepEqual(verified, ['确认是你本人，再注销这台设备']);
 });

@@ -1128,3 +1128,40 @@ test('a decline reply cannot close the page opened after leaving it', async () =
   assert.equal(screen.view?.id, `device ${requestId}`);
   assert.equal(waits(requestId)?.requestId, requestId);
 });
+
+
+test('a late code lookup cannot close or navigate away from a replacement flow', async () => {
+  const { app, flows, open, requestId, screen, world } = await forTang();
+  const reply = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  app.desk.readCode = (text) => {
+    started.resolve(text);
+    return reply.promise;
+  };
+  flows.open(new TeamLetInFlow(flows, world.teamId, '', 'scanned code'));
+  assert.equal(await started.promise, 'scanned code');
+  await open(requestId);
+  reply.resolve({ result: 'not-in', teamId: world.teamId, device: null, code: null });
+  await calm();
+
+  assert.equal(screen.view?.id, `device ${requestId}`);
+  assert.deepEqual(screen.did, []);
+});
+
+test('a camera result received after leaving does not start a lookup', async () => {
+  const { app, flows, open, requestId, screen, world } = await forTang();
+  const reading = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  flows.host.scan = () => {
+    started.resolve();
+    return reading.promise;
+  };
+  app.desk.readCode = () => assert.fail('The old camera must not start a lookup');
+  flows.open(new TeamLetInFlow(flows, world.teamId, ''));
+  await started.promise;
+  await open(requestId);
+
+  reading.resolve({ result: 'read', text: 'scanned code' });
+  await calm();
+  assert.equal(screen.view?.id, `device ${requestId}`);
+});

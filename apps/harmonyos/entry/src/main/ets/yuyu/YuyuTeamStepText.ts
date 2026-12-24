@@ -78,6 +78,7 @@ const WORDS = inBoth({
 
   // This phone wants in: the card on the team's home
   approveThisPhone: ['核准这台手机', 'Approve this phone'],
+  approveThisPhoneAgain: ['重新核准这台手机', 'Approve this phone again'],
   approveWithOthers: ['和所有者或管理员核对 3 组数字就行。', 'Check 3 groups of digits with the owner or an admin.'],
   waiting: ['等待核准', 'Waiting for approval'],
   waitingUntil: ['等待核准 · {left}', 'Waiting for approval · {left}'],

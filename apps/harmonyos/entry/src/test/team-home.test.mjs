@@ -194,11 +194,11 @@ test('a phone that was revoked reads so, and stays in the list', async () => {
   await world.revoke(device);
   await app.desk.refresh();
   has(look(pages, page), '这台手机被注销了', '团队密钥已经清掉。还要用，就重新核准一次。');
-  assert.deepEqual(labels(page), ['回到我的电脑']);
+  assert.deepEqual(labels(page), ['重新核准这台手机', '回到我的电脑']);
   // Where IT allows no computers of one's own there is no way back to them.
   pages.instance = { ...pages.instance, personalAllowed: false };
   pages.update(page);
-  assert.deepEqual(labels(page), []);
+  assert.deepEqual(labels(page), ['重新核准这台手机']);
 });
 
 test('what the computers ask for covers no button of a page about the team', async () => {
