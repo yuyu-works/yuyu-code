@@ -83,3 +83,28 @@ test('an unavailable focus controller does not crash the page and can be retried
   pages.pass(0);
   assert.deepEqual(requested, ['team-digits-0']);
 });
+
+test('a digit group can receive focus again after its layout goes to zero', () => {
+  const { pages, requested, show, inputs } = digitsPage();
+  show();
+  const [first, second] = inputs();
+  layout(first);
+  layout(second);
+  pages.pass(0);
+  assert.deepEqual(requested, ['team-digits-0']);
+
+  second.onAreaChange[0]({}, { width: 0, height: 40 });
+  first.onChange[0]('12345');
+  assert.equal(inputs()[1].enabled[0], true);
+  pages.pass(0);
+  assert.deepEqual(requested, ['team-digits-0']);
+
+  layout(second);
+  pages.pass(0);
+  assert.deepEqual(requested, ['team-digits-0', 'team-digits-1']);
+
+  second.onAreaChange[0]({}, { width: 100, height: 0 });
+  layout(second);
+  pages.pass(0);
+  assert.deepEqual(requested, ['team-digits-0', 'team-digits-1', 'team-digits-1']);
+});

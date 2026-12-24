@@ -70,6 +70,11 @@ export struct TeamStepPage {
     }, 0);
   }
 
+  private forgetDigitLayout(index: number): void {
+    this.laidOutDigitGroups.delete(index);
+    if (this.focusedDigitGroup === index) this.focusedDigitGroup = -1;
+  }
+
   private changeDigits(index: number, text: string): void {
     const entry = this.view.entry;
     if (entry === null || entry.isOff) return;
@@ -133,12 +138,11 @@ export struct TeamStepPage {
               typeof area.height === 'number' && area.height > 0) {
               this.laidOutDigitGroups.add(index);
               this.queueDigitFocus();
+            } else {
+              this.forgetDigitLayout(index);
             }
           })
-          .onDisAppear((): void => {
-            this.laidOutDigitGroups.delete(index);
-            if (this.focusedDigitGroup === index) this.focusedDigitGroup = -1;
-          })
+          .onDisAppear((): void => this.forgetDigitLayout(index))
           .onFocus((): void => this.onGroup(index))
           .onChange((text: string): void => this.changeDigits(index, text));
       }, (index: number): string => String(index));
