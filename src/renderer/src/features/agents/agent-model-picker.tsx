@@ -2603,6 +2603,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             }
           }}
           labels={{
+            move: t('agentPicker.move'),
+            select: t('agentPicker.select'),
             model: t('controls.model'),
             settings: t('controls.modelSettings'),
             speed: t('controls.speed'),
