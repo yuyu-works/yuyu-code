@@ -598,7 +598,7 @@ describe('settingsForReport', () => {
     const spec = {
       type: 'http',
       transport: 'streamable-http',
-      url: 'https://mcp.example.com/notes?team=blue&api_key=fixture-query-0001',
+      url: 'https://me:fixture-user-0001@mcp.example.com/fixture-path-0001/notes?k=fixture-query-0001#fixture-hash-0001',
       headers: [
         { name: 'X-Notes-Key', value: 'fixture-header-0001' },
         {
@@ -613,7 +613,16 @@ describe('settingsForReport', () => {
     const command = {
       type: 'stdio',
       command: 'npx',
-      args: ['-y', 'notes-mcp', '--api-key', 'fixture-arg-0001', '--verbose'],
+      args: [
+        '-y',
+        'notes-mcp',
+        ...['--api-key', 'fixture-arg-0001', '--notes-key=fixture-flag-0001'],
+        ...['--header', 'X-Notes: fixture-header-0001', '-e', 'NOTES_PAT=fixture-variable-0001'],
+        ...['-c', 'NOTES_KEY=fixture-script-0001 notes'],
+        'postgres://me:fixture-user-0001@db.example/notes',
+        'https://mcp.example.com/fixture-path-0001?k=fixture-query-0001',
+        '--verbose',
+      ],
       env: [{ name: 'NOTES_TOKEN', value: 'fixture-env-0001' }],
     }
     const server = (id: string, own: unknown): Record<string, unknown> => ({
@@ -647,7 +656,7 @@ describe('settingsForReport', () => {
     expect(text(files) + logged).not.toMatch(/fixture-\w+-0001/)
     const shown = JSON.parse(files.get('settings.json') as string).marketplace.mcp
     expect(shown[0].spec).toMatchObject({
-      url: 'https://mcp.example.com/notes?team=blue',
+      url: 'https://mcp.example.com',
       headers: [
         { name: 'X-Notes-Key', value: '<set>' },
         { name: 'X-Team', input: true },
@@ -655,7 +664,16 @@ describe('settingsForReport', () => {
     })
     expect(shown[1].spec).toMatchObject({
       command: 'npx',
-      args: ['-y', 'notes-mcp', '--api-key', '<REDACTED>', '--verbose'],
+      args: [
+        '-y',
+        'notes-mcp',
+        ...['--api-key', '<REDACTED>', '--notes-key=<REDACTED>'],
+        ...['--header', 'X-Notes: <REDACTED>', '-e', 'NOTES_PAT=<REDACTED>'],
+        ...['-c', 'NOTES_KEY=<REDACTED> notes'],
+        'postgres://db.example',
+        'https://mcp.example.com',
+        '--verbose',
+      ],
       env: [{ name: 'NOTES_TOKEN', value: '<set>' }],
     })
     expect(shown[1].keyTargets).toEqual(['NOTES_TOKEN'])

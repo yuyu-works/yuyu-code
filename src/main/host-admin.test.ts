@@ -26,6 +26,9 @@ import { createLogger } from './log'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
 
+/** The key store of a host whose test changes other settings. */
+const marketKeys = { editedBy: <T>(_from: string, edit: () => T): T => edit() }
+
 describe('host-admin-cloud', () => {
   const DEVICE_ID = '0123456789abcdef0123456789abcdef'
 
@@ -80,7 +83,7 @@ describe('host-admin-cloud', () => {
       sharing: null,
       updates: null,
       themes: {} as never,
-      marketKeys: {} as never,
+      marketKeys: marketKeys as never,
       thumbnail: null,
       png: null,
       cloudAlwaysOn: options.cloudAlwaysOn,
@@ -284,7 +287,7 @@ describe('host-admin-computer', () => {
       updates: null,
       computerStatus: options.computerStatus ?? null,
       themes: {} as never,
-      marketKeys: {} as never,
+      marketKeys: marketKeys as never,
       thumbnail: null,
       png: null,
       send: (event, deviceId) => {
@@ -481,9 +484,7 @@ describe('host-admin-remote', () => {
       storage?: AdminStorage | null
       remoteDesktopSupported?: boolean
       sshVault?: SshVault | null
-      marketKeys?: {
-        setAgentEnv: (agentId: string, variable: string, value: string | null) => Promise<void>
-      }
+      marketKeys?: Partial<import('./host-admin').HostAdminDeps['marketKeys']>
       themes?: {
         refresh: (options?: { force?: boolean; rescan?: boolean }) => Promise<unknown>
         hostThemes: () => unknown
@@ -614,7 +615,7 @@ describe('host-admin-remote', () => {
       sharing: (options.sharing ?? null) as never,
       updates: options.updates ?? null,
       themes: (options.themes ?? {}) as never,
-      marketKeys: (options.marketKeys ?? {}) as never,
+      marketKeys: (options.marketKeys ?? marketKeys) as never,
       avatars: options.avatars ?? null,
       storage: options.storage ?? null,
       sshVault: options.sshVault ?? null,
@@ -1893,6 +1894,34 @@ describe('host-admin-remote', () => {
       })
       expect(ok).toEqual({ result: undefined })
       expect(setAgentEnv).toHaveBeenCalledWith('glm', 'API_KEY', 'secret')
+    })
+
+    it('tells the key store which device fills in a key or changes the settings', async () => {
+      const settings = await SettingsStore.load(dir)
+      const set = vi.fn(async () => ({}))
+      const editors: string[] = []
+      const { admin } = createAdmin(
+        settings,
+        {},
+        {
+          marketKeys: {
+            set,
+            editedBy: (from, edit) => {
+              editors.push(from)
+              return edit()
+            },
+          },
+        },
+      )
+      const patch = { serverId: 'manual:notes', values: { NOTES_TOKEN: 'fixture-one' } }
+      expect(await admin.answer(CALLER_ID, 'marketplace.setKeys', { patch })).toEqual({
+        result: {},
+      })
+      expect(set).toHaveBeenCalledWith(patch, CALLER_ID)
+      const name = 'Workshop'
+      await admin.answer(CALLER_ID, 'settings.update', { patch: { remote: { name } } })
+      expect(settings.get().remote.name).toBe(name)
+      expect(editors).toEqual([CALLER_ID])
     })
 
     it('refreshes stale awaiting_confirmation before answering updates.* RPCs from another device (#6830)', async () => {

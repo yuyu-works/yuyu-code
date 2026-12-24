@@ -322,39 +322,67 @@ function firstTargets(keys: Keys, servers: readonly MarketServer[]): Targets {
 }
 
 /**
- * What the keys of a server were given for once `inputs` replace the values in `before`. One that
- * stays keeps its list. A command can take its address from another input, so the keys beside one
- * that changes or goes are asked for again, unless that is just a key itself.
+ * The inputs that are no keys, or name an address, where a server gets something else than before:
+ * it was `previous`, or nobody here knows what it was, and `inputs` replace the values in `before`.
+ */
+function movedInputs(
+  { spec }: MarketServer,
+  previous: McpSpec | undefined,
+  before: Pick<HeldServer, 'keys' | 'targets'>,
+  inputs: ReadonlyMap<string, string>,
+): string[] {
+  const { keys, targets } = before
+  const declared = new Map(specInputs(spec).map((input) => [input.name, input]))
+  const had = previous && inputsOf(previous)
+  return [...new Set([...(keys?.keys() ?? []), ...inputs.keys()])].filter((name) => {
+    const input = declared.get(name)
+    const told = (value: string | undefined, secret: boolean): string | null =>
+      value === undefined ? null : plainInput(spec.type, { ...input, name, secret }, value)
+    // One that was no key counts as such until now, also when its server just began to call it one.
+    const wasKey = input?.secret !== false && isListOfKey(targets?.get(name) ?? [])
+    const was = had && !had.has(name) ? null : told(keys?.get(name), wasKey)
+    return was !== (input ? told(inputs.get(name), input.secret) : null)
+  })
+}
+
+/**
+ * What the keys of a server were given for after such a change. One that stays keeps its list. A
+ * server can take its address from another input, so the keys beside one that moved are asked for
+ * again.
  */
 function nextTargets(
   server: MarketServer | undefined,
+  previous: McpSpec | undefined,
   before: Pick<HeldServer, 'keys' | 'targets'>,
   inputs: ReadonlyMap<string, string>,
   given: (name: string, kept: string[] | undefined) => string[],
 ): Map<string, string[]> {
   const { keys, targets } = before
-  const spec = server?.spec.type === 'stdio' ? server.spec : null
-  const declared = spec ? specInputs(spec) : []
-  const told = (name: string, value: string | undefined, isKey: boolean): string | null => {
-    const input = declared.find((each) => each.name === name) ?? { name, secret: false }
-    const secret = input.secret && isKey
-    return value === undefined ? null : plainInput({ ...input, secret }, value)
-  }
-  const moved = [...new Set([...(keys?.keys() ?? []), ...inputs.keys()])].filter((name) => {
-    // One that was no key counts as such until now, also when its server just began to call it one.
-    const before = told(name, keys?.get(name), isListOfKey(targets?.get(name) ?? []))
-    return spec !== null && before !== told(name, inputs.get(name), true)
-  })
+  const moved = server ? movedInputs(server, previous, before, inputs) : []
   const next = inputTargets(server, inputs, (name, value) => {
     const list = targets?.get(name) ?? []
     const kept = moved.some((each) => each !== name) ? withoutTargets(list) : list
     return given(name, keys?.get(name) === value ? kept : undefined)
   })
-  for (const { value } of spec ? fixedKeysOf(spec) : []) {
+  for (const { value } of server ? fixedKeysOf(server.spec) : []) {
     const list = moved.length > 0 ? [] : targets?.get(value)
     if (list && !next.has(value)) next.set(value, list)
   }
   return next
+}
+
+/**
+ * The list a value came with. While the server here has no input for one that came along, they are
+ * for a server that is still to come, so none of them is let go to the one that is here.
+ */
+function listsFrom(
+  server: MarketServer | undefined,
+  names: Iterable<string>,
+  lists: (name: string) => string[] | undefined,
+): (name: string) => string[] | undefined {
+  const declared = server && inputsOf(server.spec)
+  if (!declared || [...names].every((name) => declared.has(name))) return lists
+  return (name) => withoutTargets(lists(name) ?? [])
 }
 
 /** The entry of `id`, which is left out with nothing in it. */
@@ -582,7 +610,8 @@ function toObject<T>(byServer: Map<string, Map<string, T>>): Record<string, Reco
 
 /**
  * The contents without the keys of servers and inputs the settings no longer have, nor the sign-in
- * of a server that is gone or no longer signs in with OAuth.
+ * of a server that is gone or no longer signs in with OAuth. `known` are the specs of the servers
+ * that the contents were last made for.
  */
 function pruned(
   {
@@ -599,6 +628,7 @@ function pruned(
     providerKeyAddresses,
   }: Contents,
   servers: readonly MarketServer[],
+  known: ReadonlyMap<string, string> | null,
 ): Contents {
   const next: Contents = {
     keys: new Map(),
@@ -621,7 +651,7 @@ function pruned(
     put(
       next.targets,
       server.id,
-      nextTargets(server, before, kept, (_, list = []) => list),
+      nextTargets(server, knownSpec(known, server.id), before, kept, (_, list = []) => list),
     )
     const state = oauth.get(server.id)
     if (state !== undefined && signsIn(server)) next.oauth.set(server.id, state)
@@ -638,15 +668,20 @@ function parsePatch(raw: unknown): {
   serverId: string
   values: [string, string | null][]
   target?: string
+  typedAt?: number
 } {
   if (!isRecord(raw)) throw invalid('The keys must be an object')
-  const extra = Object.keys(raw).find((key) => !['serverId', 'values', 'target'].includes(key))
+  const allowed = ['serverId', 'values', 'target', 'typedAt']
+  const extra = Object.keys(raw).find((key) => !allowed.includes(key))
   if (extra) throw invalid(`Unknown field "${extra}"`)
-  const { serverId, values, target } = raw
+  const { serverId, values, target, typedAt } = raw
   if (typeof serverId !== 'string' || serverId.length === 0 || serverId.length > MAX_SERVER_ID) {
     throw invalid('"serverId" must name a server')
   }
   if (target !== undefined && typeof target !== 'string') throw invalid('"target" must be a string')
+  if (typedAt !== undefined && typeof typedAt !== 'number') {
+    throw invalid('"typedAt" must be a time')
+  }
   if (!isRecord(values)) throw invalid('"values" must be an object')
   const entries = Object.entries(values)
   if (entries.length > MAX_INPUTS) throw invalid(`"values" may set at most ${MAX_INPUTS} inputs`)
@@ -659,6 +694,7 @@ function parsePatch(raw: unknown): {
     serverId,
     values: entries as [string, string | null][],
     ...(target === undefined ? {} : { target }),
+    ...(typedAt === undefined ? {} : { typedAt }),
   }
 }
 
@@ -687,6 +723,22 @@ interface HeldServer {
 
 function specOf(server: MarketServer): string {
   return JSON.stringify(server.spec)
+}
+
+function knownSpec(known: ReadonlyMap<string, string> | null, id: string): McpSpec | undefined {
+  const spec = known?.get(id)
+  return spec === undefined ? undefined : (JSON.parse(spec) as McpSpec)
+}
+
+/** How long a device may not know yet that a server sends its keys elsewhere. */
+export const MOVE_NOTICE_MS = 10 * 60_000
+
+/** When a server last began to send its keys elsewhere, and the devices that know. */
+interface Move {
+  at: number
+  /** The last time that was by an input, which the target of a typed key does not tell. */
+  inputAt: number
+  told: Set<string>
 }
 
 export interface MarketKeysOptions {
@@ -736,8 +788,12 @@ export class MarketKeys {
   // Local to the vault. A missing, unreadable or quarantined file proves no deletion.
   private clearedPlugins = new Set<string>()
   private clearRevision?: string
-  /** The servers the settings kept at the last prune, by id, with their specs. */
-  private known = new Map<string, string>()
+  /** The servers the settings kept at the last prune, by id, with their specs; null before one. */
+  private known: Map<string, string> | null = null
+  /** The servers that lately began to send their keys elsewhere, by id. */
+  private readonly moves = new Map<string, Move>()
+  /** The device whose change of the settings is being made. */
+  private editor: string | undefined
   /** The keys and sign-in of servers uninstalled lately, by id. */
   private readonly held = new Map<string, HeldServer>()
 
@@ -1174,29 +1230,60 @@ export class MarketKeys {
 
   /**
    * Fills or clears inputs of a server the settings keep, from an untrusted patch; each name must
-   * be one the server's spec declares. Settles once the file holds the change.
+   * be one the server's spec declares. `from` is the device that sent it, if one did. Settles once
+   * the file holds the change.
    */
-  async set(raw: unknown): Promise<MarketKeyState> {
+  async set(raw: unknown, from?: string): Promise<MarketKeyState> {
     const patch = parsePatch(raw)
     return this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
       const server = this.options.servers().find((each) => each.id === patch.serverId)
       if (!server) throw invalid(t('marketKeys.noServer'))
+      const { spec } = server
       const inputs = changedInputs(server, this.contents.keys.get(server.id), patch.values)
+      const move = this.moves.get(server.id)
+      if (from !== undefined && patch.target === undefined && move && !move.told.has(from)) {
+        // A key may be typed for what the server was. The next one is for what it is now.
+        const isFresh = (this.options.now ?? Date.now)() - move.at < MOVE_NOTICE_MS
+        if (isFresh && patch.values.some(([, value]) => value !== null)) {
+          move.told.add(from)
+          throw invalid(t('marketKeys.serverChanged'))
+        }
+      }
       const keys: Keys = new Map(this.contents.keys)
       const targets: Targets = new Map(this.contents.targets)
       const before = { keys: keys.get(server.id), targets: targets.get(server.id) }
-      const typed = new Set(patch.values.map(([name]) => name))
-      const here = patch.target ?? mcpTargetOf(server.spec)
-      const lists = nextTargets(server, before, inputs, (name, kept = []) =>
+      // Its user did not see another input change below the key, so that one is confirmed first.
+      const isBefore = patch.typedAt !== undefined && move && move.inputAt > patch.typedAt
+      const typed = new Set(isBefore ? [] : patch.values.map(([name]) => name))
+      const here = patch.target ?? mcpTargetOf(spec)
+      const lists = nextTargets(server, spec, before, inputs, (name, kept = []) =>
         typed.has(name) ? withKeyTarget(kept, here) : kept,
       )
       put(keys, server.id, inputs)
       put(targets, server.id, lists)
       const next = { ...this.contents, keys, targets }
-      await this.commit(this.awaitsServers ? next : pruned(next, this.options.servers()), true)
+      const servers = this.options.servers()
+      await this.commit(this.awaitsServers ? next : pruned(next, servers, this.known), true)
+      if (movedInputs(server, spec, before, inputs).length > 0) this.move(server.id, true, from)
       return this.state()
     })
+  }
+
+  /** Makes a change of the settings for the device `from`, which knows of it then. */
+  editedBy<T>(from: string, edit: () => T): T {
+    this.editor = from
+    try {
+      return edit()
+    } finally {
+      this.editor = undefined
+    }
+  }
+
+  private move(serverId: string, isInput: boolean, by?: string): void {
+    const at = (this.options.now ?? Date.now)()
+    const inputAt = isInput ? at : (this.moves.get(serverId)?.inputAt ?? 0)
+    this.moves.set(serverId, { at, inputAt, told: new Set(by === undefined ? [] : [by]) })
   }
 
   /**
@@ -1229,9 +1316,14 @@ export class MarketKeys {
     const lists = this.contents.targets.get(serverId)
     if (!lists) return
     if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
-    const given = confirmedTargets(Object.fromEntries(lists), target, from)
+    const server = this.options.servers().find((each) => each.id === serverId)
+    const declared = server ? inputsOf(server.spec) : new Map<string, boolean>()
+    const values = this.contents.keys.get(serverId)
+    // Its user read nothing of a value that the server has no input for yet.
+    const shown = [...lists].filter(([name]) => declared.has(name) || !values?.has(name))
+    const given = confirmedTargets(Object.fromEntries(shown), target, from)
     const targets: Targets = new Map(this.contents.targets)
-    targets.set(serverId, new Map(Object.entries(given)))
+    targets.set(serverId, new Map([...lists, ...Object.entries(given)]))
     const next = { ...this.contents, targets }
     if (!sameContents(next, this.contents)) await this.commit(next, true)
   }
@@ -1483,14 +1575,19 @@ export class MarketKeys {
       }
       applyNested('mcpValues', keys, patch.mcpValues, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
       const targets: Targets = new Map(this.contents.targets)
+      const moved: string[] = []
       for (const id of Object.keys(patch.mcpValues ?? {})) {
         const before = { keys: this.contents.keys.get(id), targets: targets.get(id) }
         const synced = patch.mcpTargets?.[id]
         const server = this.options.servers().find((each) => each.id === id)
+        const names = Object.keys(patch.mcpValues?.[id] ?? {})
+        const lists = listsFrom(server, names, (name) => syncedTargets(synced?.[name]))
+        const inputs = keys.get(id) ?? new Map<string, string>()
         // One that is here already stays under the control of this computer.
         const given = (name: string, kept: string[] | undefined): string[] =>
-          kept ?? syncedTargets(synced?.[name])
-        put(targets, id, nextTargets(server, before, keys.get(id) ?? new Map(), given))
+          kept ?? lists(name) ?? []
+        put(targets, id, nextTargets(server, server?.spec, before, inputs, given))
+        if (server && movedInputs(server, server.spec, before, inputs).length > 0) moved.push(id)
       }
       applyFlat(
         'mcpOauth',
@@ -1572,6 +1669,7 @@ export class MarketKeys {
       if (!sameContents(next, this.contents)) {
         await this.commit(next, true)
       }
+      for (const id of moved) this.move(id, true)
     })
   }
 
@@ -1581,14 +1679,40 @@ export class MarketKeys {
    */
   prune(): void {
     if (this.awaitsServers) return
+    const by = this.editor
     void this.run(async () => {
       const servers = this.options.servers()
-      const next = pruned(this.withHeld(servers), servers)
+      this.noteMoves(servers, by)
+      const next = pruned(this.withHeld(servers), servers, this.known)
       this.hold(servers)
       if (!sameContents(next, this.contents)) await this.commit(next, false)
     }).catch((error: unknown) => {
       this.options.log.error(`Could not write ${this.options.file}`, error)
     })
+  }
+
+  /** Notes which servers the change of the settings before this prune sent elsewhere. */
+  private noteMoves(servers: readonly MarketServer[], by: string | undefined): void {
+    for (const server of servers) {
+      const { id, spec } = server
+      const before = { keys: this.contents.keys.get(id), targets: this.contents.targets.get(id) }
+      const previous = knownSpec(this.known, id)
+      if (previous) {
+        const kept = [...(before.keys ?? [])].filter(([name]) => inputsOf(spec).has(name))
+        const isInput = movedInputs(server, previous, before, new Map(kept)).length > 0
+        const isMoved = isInput || mcpTargetOf(previous) !== mcpTargetOf(spec)
+        if (isMoved) this.move(id, isInput, by)
+      } else if (
+        !this.known &&
+        heldKeys(server, givenKeys(before.keys, before.targets)).length > 0
+      ) {
+        // It can have moved just before this start.
+        this.move(id, false)
+      }
+    }
+    for (const id of this.moves.keys()) {
+      if (!servers.some((server) => server.id === id)) this.moves.delete(id)
+    }
   }
 
   /** The servers that a lost settings file held are back, as far as sync has them. */
@@ -1612,13 +1736,14 @@ export class MarketKeys {
       if (held.targets) {
         // Values that sync brought meanwhile are newer, and so is what they were given for.
         const synced = this.contents.keys.get(server.id)
-        const lists = synced && this.contents.targets.get(server.id)
+        const own = synced && this.contents.targets.get(server.id)
+        const lists = listsFrom(server, synced?.keys() ?? [], (name) => own?.get(name))
         const inputs = synced ?? held.keys ?? new Map<string, string>()
-        const given = (name: string, kept: string[] = []): string[] => lists?.get(name) ?? kept
+        const given = (name: string, kept: string[] = []): string[] => lists(name) ?? kept
         keys ??= new Map(this.contents.keys)
         targets = new Map(targets)
         put(keys, server.id, inputs)
-        put(targets, server.id, nextTargets(server, held, inputs, given))
+        put(targets, server.id, nextTargets(server, server.spec, held, inputs, given))
       }
       if (held.oauth !== undefined && !this.contents.oauth.has(server.id)) {
         oauth ??= new Map(this.contents.oauth)
@@ -1638,7 +1763,7 @@ export class MarketKeys {
   private hold(servers: readonly MarketServer[]): void {
     const now = (this.options.now ?? Date.now)()
     const ids = new Set(servers.map((server) => server.id))
-    for (const [id, spec] of this.known) {
+    for (const [id, spec] of this.known ?? []) {
       if (ids.has(id)) continue
       const keys = this.contents.keys.get(id)
       const targets = this.contents.targets.get(id)

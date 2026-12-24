@@ -32,6 +32,7 @@ import {
   waitingKeys,
   type GivenKey,
 } from '@shared/yuyu/mcp-key-targets'
+import { argKeys, urlParts } from '@shared/yuyu/mcp-keys'
 import type { AgentInit, McpServer } from '../connection'
 import { serverPath, type ServerCommand } from '../mcp-router/router'
 import type { Access } from './connections'
@@ -250,8 +251,9 @@ export const DECLARED_LIBRARY_BYTES = 12_000
 export const BRIDGE_ENV = { url: 'KETTU_MCP_URL', token: 'KETTU_MCP_TOKEN' } as const
 
 /**
- * Masks what a server's process may print of its keys: the values of its inputs and every fixed
- * header or environment value, which a server added by hand may hold a key in, then `then`.
+ * Masks what a server's process may print of its keys: the values of its inputs, every fixed header
+ * or environment value, which a server added by hand may hold a key in, and the keys among its
+ * arguments and in its address, then `then`.
  */
 export function serverMasker(
   server: MarketServer | undefined,
@@ -261,12 +263,15 @@ export function serverMasker(
 ): (text: string) => string {
   const values = [...(server ? (keys.get(server.id)?.values() ?? []) : [])].map((key) => key.value)
   if (server) {
-    for (const item of server.spec.type === 'stdio' ? server.spec.env : server.spec.headers) {
+    const { spec } = server
+    for (const item of spec.type === 'stdio' ? spec.env : spec.headers) {
       if ('input' in item) continue
       values.push(item.value)
       // A reference reaches the process as what it names, which is masked as well.
       if (shell) values.push(resolveMcpReference(item.value, shell.env, shell.platform).value)
     }
+    if (spec.type === 'stdio') values.push(...argKeys(spec.args).map(({ value }) => value))
+    values.push(...(spec.type === 'stdio' ? spec.args : [spec.url]).flatMap(urlParts))
   }
   // The longest first, so a value that holds another is masked whole.
   values.sort((a, b) => b.length - a.length)

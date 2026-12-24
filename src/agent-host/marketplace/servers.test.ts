@@ -180,10 +180,9 @@ describe('the keys of a server whose address or command changed', () => {
     expect(heldKeyState([run()], given(beside, HELD))).toEqual({})
 
     const typed = run({ name: 'NOTES_TOKEN', value: 'tok-8' })
-    expect(handedOut(typed, given(beside, { NOTES_HOST: [] }))).toContain('tok-8')
-    expect(handedOut(typed, given(beside, { 'tok-8': [mcpTargetOf(typed.spec)] }))).toContain(
-      'tok-8',
-    )
+    const here = [mcpTargetOf(typed.spec)]
+    expect(handedOut(typed, given(beside, { NOTES_HOST: here }))).toContain('tok-8')
+    expect(handedOut(typed, given(beside, { NOTES_HOST: here, 'tok-8': here }))).toContain('tok-8')
     expect(handedOut(typed, given(beside, HELD))).not.toContain('tok-8')
     const known = { ...typed, keyTargets: { NOTES_TOKEN: ['["old"]', mcpTargetOf(typed.spec)] } }
     expect(heldKeyState([known], given(beside, HELD), true)[ID]).toEqual({
@@ -226,5 +225,19 @@ describe('the keys of a server whose address or command changed', () => {
     const moved = server(remote('https://two.example/mcp'))
     const keys = new Map([[ID, keysFor(before, { Authorization: 'fixture-key-0001' })]])
     expect(serverMasker(moved, keys)('sent fixture-key-0001')).not.toContain('fixture-key-0001')
+  })
+
+  it.each([
+    ['a header', command('--header', 'X-Notes: Bearer fixture-key-0002')],
+    ['a variable', command('-e', 'NOTES_PAT=fixture-key-0002')],
+    ['a flag', command('--notes-key=fixture-key-0002')],
+    ['a script', command('-c', 'NOTES_KEY=fixture-key-0002 notes')],
+    ['an address', command('https://one.example/s/fixture-key-0002/mcp')],
+    ['its own address', remote('https://me:fixture-key-0002@one.example/mcp')],
+    ['the path of its own address', remote('https://one.example/s/fixture-key-0002/mcp')],
+  ])('are masked as well where they are written in %s', (_, spec) => {
+    const line = serverMasker(server(spec), new Map())('sent fixture-key-0002 to one.example')
+    expect(line).not.toContain('fixture-key-0002')
+    expect(line).toMatch(/^sent .* to one\.example$/)
   })
 })

@@ -38,7 +38,14 @@ const command = (args: string[], env: McpValue[] = []): McpSpec => ({
   args,
   env: [{ name: 'NOTES_KEY', input: true, secret: true, required: true }, ...env],
 })
-const HOST: McpValue = { name: 'NOTES_HOST', input: true, secret: false, required: false }
+const input = (name: string, secret = false, prefix?: string): McpValue => ({
+  name,
+  input: true,
+  secret,
+  required: false,
+  ...(prefix ? { prefix } : {}),
+})
+const HOST = input('NOTES_HOST')
 const server = (spec: McpSpec): MarketServer => ({
   id: ID,
   name: 'notes',
@@ -261,6 +268,161 @@ describe('the key of a server that got another address on another computer', () 
   })
 })
 
+describe('a server that was changed on another computer', () => {
+  const fixed = (name: string, value: string): McpValue => ({ name, value })
+  const run = (command: string, args: string[], env = [input('NOTES_KEY', true)]): McpSpec => ({
+    type: 'stdio',
+    command,
+    args,
+    env,
+  })
+  const site = (url: string, ...headers: McpValue[]): McpSpec => ({
+    type: 'http',
+    transport: 'streamable-http',
+    url,
+    headers: [input('NOTES_KEY', true), ...headers],
+  })
+  const at = (host: string): McpValue => fixed('NOTES_URL', `https://${host}.example`)
+  const npx = (name: string, ...env: McpValue[]): McpSpec =>
+    run('npx', ['-y', name, '--read'], [input('NOTES_KEY', true), at('one'), ...env])
+  const docker = (...args: string[]): McpSpec =>
+    run('docker', ['run', '-i', '--rm', '-e', 'NOTES_KEY', ...args])
+  const isSent = (on: TestHost, key: string): boolean => {
+    const now = serverOf(on)
+    const sent =
+      now.spec.type === 'http'
+        ? serverHeaders(now, keysOf(on))
+        : serverCommand(now, keysOf(on), {}, undefined)
+    return typeof sent !== 'string' && JSON.stringify(sent).includes(key)
+  }
+
+  const COMMAND = npx('notes@1.0.1')
+  const IMAGE = docker('notes/mcp:1.0')
+  const TOOL = run('uvx', ['--from', 'notes==1.0', 'notes'])
+  const SITE = site('https://one.example/mcp')
+
+  it.each([
+    ['another package version', COMMAND, npx('notes@2.0.0')],
+    ['another image version', IMAGE, docker('notes/mcp:2.0')],
+    ['another version of a tool', TOOL, run('uvx', ['--from', 'notes==2.0', 'notes'])],
+    ['another path', SITE, site('https://one.example/v2/mcp')],
+    ['what a client takes', SITE, site('https://one.example/mcp', fixed('Accept', 'a/b'))],
+  ])('goes on with its key after %s', async (_, before, after) => {
+    const { a, b, round } = await computers()
+    put(a, before)
+    await type(a, KEY, 'NOTES_KEY')
+    await round()
+    put(b, after)
+    await round()
+    expect([serverOf(a).spec, isSent(a, KEY), isSent(b, KEY)]).toEqual([after, true, true])
+  })
+
+  it.each([
+    [
+      'a variable',
+      COMMAND,
+      run('npx', ['-y', 'notes@1.0.1', '--read'], [input('NOTES_KEY', true), at('two')]),
+    ],
+    ['one more variable', COMMAND, npx('notes@1.0.1', fixed('NOTES_PROFILE', 'other'))],
+    ['a registry', COMMAND, npx('notes@1.0.1', fixed('npm_config_registry', 'two.example'))],
+    [
+      'a variable and the name of its key',
+      COMMAND,
+      run('npx', ['-y', 'notes@1.0.1', '--read'], [input('NOTES_KEY'), at('two')]),
+    ],
+    [
+      'the package and the name of its key',
+      COMMAND,
+      run('npx', ['-y', 'other@1.0.1', '--read'], [input('NOTES_KEY'), at('one')]),
+    ],
+    ['an alias', COMMAND, npx('notes@npm:other@1.0.1')],
+    ['an archive', COMMAND, npx('https://two.example/notes-1.0.2.tgz')],
+    ['a package from an archive', COMMAND, npx('notes@https://two.example/notes.tgz')],
+    ['a repository', COMMAND, npx('other/notes')],
+    ['a folder', COMMAND, npx('notes@file:/tmp/x')],
+    ['an argument', COMMAND, run('npx', ['-y', 'notes@1.0.1', '--host=two.example'], [])],
+    ['its runtime', COMMAND, { ...COMMAND, runtime: 'node' }],
+    [
+      'the start of a value',
+      run('notes', [], [input('NOTES_KEY', true), HOST]),
+      run('notes', [], [input('NOTES_KEY', true), input('NOTES_HOST', false, 'https://two/?')]),
+    ],
+    ['the image', IMAGE, docker('other/mcp:1.0')],
+    ['the registry of an image', IMAGE, docker('two.example/notes/mcp:1.0')],
+    ['what an image runs', IMAGE, docker('--entrypoint', 'sh', 'notes/mcp:1.0')],
+    ['what an image gets', IMAGE, docker('-e', 'NOTES_PROFILE', 'notes/mcp:1.0')],
+    ['where a tool is from', TOOL, run('uvx', ['--from', 'git+https://two.example/x', 'notes'])],
+    ['a tool beside it', TOOL, run('uvx', ['--with', 'x', '--from', 'notes==1.0', 'notes'])],
+    ['its host', SITE, site('https://two.example/mcp')],
+    ['its port', SITE, site('https://one.example:8443/mcp')],
+    ['its protocol', SITE, site('http://one.example/mcp')],
+    ['the header Host', SITE, site('https://one.example/mcp', fixed('Host', 'two.example'))],
+    [
+      'the address in a header',
+      site('https://one.example/mcp', fixed('X-Notes-URL', 'https://one.example')),
+      site('https://one.example/mcp', fixed('X-Notes-URL', 'https://two.example')),
+    ],
+    ['its address to a command', SITE, run('notes', [])],
+  ] as [string, McpSpec, McpSpec][])(
+    'keeps its key here until its user confirms %s',
+    async (_, before, after) => {
+      const { a, b, round } = await computers()
+      put(a, before)
+      await type(a, KEY, 'NOTES_KEY')
+      await round()
+      expect([isSent(a, KEY), isSent(b, KEY)]).toEqual([true, true])
+      put(b, after)
+      await round()
+      expect([serverOf(a).spec, isSent(a, KEY), isSent(b, KEY)]).toEqual([after, false, false])
+    },
+  )
+
+  it.each([
+    ['--header', `X-Notes-Key: ${OTHER_KEY}`],
+    ['-H', `Authorization: Bearer ${OTHER_KEY}`],
+    ['-e', `NOTES_KEY=${OTHER_KEY}`],
+    [`--env=NOTES_PAT=${OTHER_KEY}`],
+    ['--notes-key', OTHER_KEY],
+    ['-c', `NOTES_KEY=${OTHER_KEY} notes`],
+  ])('keeps the key in its arguments here as well: %s', async (...args) => {
+    const { a, b, round } = await computers()
+    put(a, run('notes', [...args, 'https://one.example'], []))
+    await round()
+    expect(isSent(a, OTHER_KEY)).toBe(true)
+    put(b, run('notes', [...args, 'https://two.example'], []))
+    await round()
+    expect([argsOf(a).at(-1), isSent(a, OTHER_KEY)]).toEqual(['https://two.example', false])
+    await confirm(a)
+    expect(isSent(a, OTHER_KEY)).toBe(true)
+  })
+
+  it.each([
+    ['X-Notes-URL', false],
+    ['Host', false],
+    ['X-Notes-URL', true],
+    ['HOST', true],
+    ['PGHOST', true],
+    ['BASEURL', true],
+    ['PROXY', true],
+  ])('keeps its key here once its input %s is another (kept like a key: %s)', async (name, own) => {
+    const { a, b, round } = await computers()
+    const isHeader = name.startsWith('X-') || name === 'Host'
+    const more = input(name, own)
+    put(
+      a,
+      isHeader
+        ? site('https://one.example/mcp', more)
+        : run('notes', [], [input('NOTES_KEY', true), more]),
+    )
+    await a.keys.set({ serverId: ID, values: { NOTES_KEY: KEY, [name]: 'one.example' } })
+    await round()
+    expect([isSent(a, KEY), isSent(b, KEY)]).toEqual([true, true])
+    await type(b, 'two.example', name)
+    await round()
+    expect([isSent(a, KEY), isSent(b, KEY)]).toEqual([false, false])
+  })
+})
+
 describe('the values of a server that is not here yet', () => {
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
@@ -279,6 +441,55 @@ describe('the values of a server that is not here yet', () => {
     await sync.approveExecutables(pendingApprovals.map((item) => item.id))
     await sync.sync()
     expect(sentBy(a)).toEqual(['serve', KEY])
+  })
+})
+
+describe('the values of a server that is an earlier one here', () => {
+  const takes = (version: string, ...more: McpValue[]): McpSpec => ({
+    type: 'stdio',
+    command: 'npx',
+    args: ['-y', `notes@${version}`],
+    env: [input('NOTES_KEY', true), ...more],
+  })
+
+  it.each([
+    ['a key', KEY],
+    ['no key', null],
+  ])('wait to be confirmed, where it had %s', async (_, had) => {
+    const { gateway, a, b } = await computers()
+    const sync = manager({ ...b.device, adapter: b.adapter }, gateway, 'dev-b', {
+      enabledDomains: ALL,
+      requireExecutableGate: true,
+    })
+    const approve = async () => {
+      const waiting = await sync.listPendingApprovals()
+      await sync.approveExecutables(waiting.map(({ id }) => id))
+    }
+    put(a, takes('1.0.1'))
+    if (had) await type(a, had, 'NOTES_KEY')
+    await a.sync.sync()
+    await sync.sync()
+    await approve()
+    await sync.sync()
+    const keyOf = (on: TestHost) => {
+      const sent = serverCommand(serverOf(on), keysOf(on), {}, undefined)
+      return typeof sent === 'string' ? 'waits' : sent.env.NOTES_KEY
+    }
+    expect(keyOf(b)).toBe(had ?? undefined)
+
+    // The next version takes a host too, and this key is for that host.
+    put(a, takes('1.1.0', HOST))
+    await a.keys.set({ serverId: ID, values: { NOTES_KEY: OTHER_KEY, NOTES_HOST: 'a.example' } })
+    await a.sync.sync()
+    await sync.sync()
+    expect([serverOf(b).spec, keyOf(b)]).toEqual([takes('1.0.1'), 'waits'])
+    b.keys.prune()
+    await b.keys.flush()
+    expect(keyOf(b)).toBe('waits')
+    await approve()
+    await sync.sync()
+    await confirm(b)
+    expect([serverOf(b).spec, keyOf(b)]).toEqual([takes('1.1.0', HOST), OTHER_KEY])
   })
 })
 

@@ -1385,7 +1385,7 @@ describe("a plugin's items in a patch", () => {
 })
 
 describe('what the keys in a server were given for', () => {
-  const header = { name: 'X-Notes-Key', value: 'fixture-one' }
+  const header = { name: 'Authorization', value: 'fixture-one' }
   const server = (url: string, over: Record<string, unknown> = {}) => ({
     id: 'manual:0b6e4f2c-6b7a-4f5e-9d2a-3c1b2a4d5e6f',
     name: 'notes',
@@ -1406,11 +1406,11 @@ describe('what the keys in a server were given for', () => {
     put(store, server('https://one.example/mcp'))
     expect(targets(store)).toBeUndefined()
     put(store, server('https://two.example/mcp'))
-    expect(targets(store)).toEqual({ 'X-Notes-Key': ['https://one.example'] })
+    expect(targets(store)).toEqual({ Authorization: ['https://one.example'] })
     put(store, server('https://two.example/v2', { on: false }))
     await store.flush()
     const again = await SettingsStore.load(dir)
-    expect(targets(again)).toEqual({ 'X-Notes-Key': ['https://one.example'] })
+    expect(targets(again)).toEqual({ Authorization: ['https://one.example'] })
     again.update({ marketplace: { mcp: [server('https://one.example/mcp')] } })
     expect(targets(again)).toBeUndefined()
   })
@@ -1418,9 +1418,9 @@ describe('what the keys in a server were given for', () => {
   it('is no word of the client that sends the edit', async () => {
     const store = await SettingsStore.load(dir)
     put(store, server('https://one.example/mcp'))
-    const keyTargets = { 'X-Notes-Key': ['https://two.example'] }
+    const keyTargets = { Authorization: ['https://two.example'] }
     put(store, server('https://two.example/mcp', { keyTargets }))
-    expect(targets(store)).toEqual({ 'X-Notes-Key': ['https://one.example'] })
+    expect(targets(store)).toEqual({ Authorization: ['https://one.example'] })
     put(store, server('https://two.example/mcp', { keyTargets }), { synced: true })
     expect(targets(store)).toEqual(keyTargets)
   })
@@ -1432,7 +1432,7 @@ describe('what the keys in a server were given for', () => {
     const [removed] = store.get().marketplace.mcp
     store.update({ marketplace: { mcpEdit: { remove: [removed!.id] } } })
     put(store, removed)
-    expect(targets(store)).toEqual({ 'X-Notes-Key': ['https://one.example'] })
+    expect(targets(store)).toEqual({ Authorization: ['https://one.example'] })
   })
 
   it('takes in the present address once confirmed as it was shown', async () => {
@@ -1441,19 +1441,19 @@ describe('what the keys in a server were given for', () => {
     put(store, server('https://one.example/mcp'))
     put(store, server('https://two.example/mcp'))
     expect(() => store.confirmMcpKeys(id, 'https://three.example')).toThrow()
-    expect(targets(store)).toEqual({ 'X-Notes-Key': ['https://one.example'] })
+    expect(targets(store)).toEqual({ Authorization: ['https://one.example'] })
     store.confirmMcpKeys(id, 'https://two.example')
     expect(targets(store)).toEqual({
-      'X-Notes-Key': ['https://one.example', 'https://two.example'],
+      Authorization: ['https://one.example', 'https://two.example'],
     })
   })
 
   it('is unknown when the file has it damaged', async () => {
     const store = await SettingsStore.load(dir)
     for (const [damaged, read] of [
-      ['https://two.example', { 'X-Notes-Key': [] }],
-      [{ 'X-Notes-Key': 'https://two.example' }, { 'X-Notes-Key': [] }],
-      [{ 'X-Notes-Key': [1, 'https://one.example'] }, { 'X-Notes-Key': ['https://one.example'] }],
+      ['https://two.example', { Authorization: [] }],
+      [{ Authorization: 'https://two.example' }, { Authorization: [] }],
+      [{ Authorization: [1, 'https://one.example'] }, { Authorization: ['https://one.example'] }],
     ] as const) {
       const entry = server('https://two.example/mcp', { keyTargets: damaged })
       put(store, entry, { synced: true })

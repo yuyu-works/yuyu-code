@@ -222,6 +222,8 @@ export interface MarketKeysPatch {
    * once they arrive. An older host refuses it, so only its own window sends it.
    */
   target?: string
+  /** When its user began to type, for the inputs that `target` does not tell. Sent along with it. */
+  typedAt?: number
 }
 
 /** The inputs a spec asks for, in order. */

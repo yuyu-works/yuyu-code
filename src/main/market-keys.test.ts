@@ -3,21 +3,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MarketServer, McpValue } from '@shared/marketplace'
-import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
+import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
+import { parseMarketKeys } from '../agent-host/marketplace/servers'
 import { ProviderLibrary } from '../agent-host/providers/library'
 import type { Logger } from './log'
 import {
   MarketKeys,
   MarketKeysError,
   marketKeysFile,
+  MOVE_NOTICE_MS,
   UNINSTALL_HOLD_MS,
   type MarketKeysPush,
 } from './market-keys'
+import { t } from './i18n'
 import type { IdentityCipher } from './remote-identity'
 import { desktopCipher } from './secret-storage'
 
 const TOKEN = 'ghp_0123456789abcdefSECRET'
-const GITHUB = 'https://api.githubcopilot.com'
+const GITHUB = 'https://api.githubcopilot.com\nX-Client: kettu'
 
 const github: MarketServer = {
   id: 'io.github.github/github-mcp-server',
@@ -485,6 +488,7 @@ describe('what the values of a server were given for', () => {
     spec: {
       ...(github.spec as Extract<MarketServer['spec'], { type: 'http' }>),
       url: `${origin}/mcp`,
+      headers: [{ name: 'Authorization', input: true, secret: true, required: true }],
     },
     ...over,
   })
@@ -502,8 +506,26 @@ describe('what the values of a server were given for', () => {
       lists.map(([name, list]) => [name, list.filter((each) => each !== 'key')]),
     )
   }
-  const set = (keys: MarketKeys, value: string) =>
-    keys.set({ serverId: github.id, values: { Authorization: value } })
+  const set = (keys: MarketKeys, value: string, device?: string) =>
+    keys.set({ serverId: github.id, values: { Authorization: value } }, device)
+  /** The keys that wait, as the agent host finds them. */
+  const held = (keys: MarketKeys, server: MarketServer) => {
+    const { values, keyTargets } = keys.contentsForHost()
+    return heldKeys(server, parseMarketKeys(values, keyTargets)!.get(server.id))
+  }
+  const input = (name: string, secret = false): McpValue => ({
+    name,
+    input: true,
+    secret,
+    required: false,
+  })
+  const change = async (keys: MarketKeys, server: MarketServer, device = '') => {
+    keys.editedBy(device, () => {
+      servers = [server]
+      keys.prune()
+    })
+    await keys.flush()
+  }
   /** What the settings were told to confirm, when `now` is what the server is. */
   const confirm = async (keys: MarketKeys, id: string, now: string): Promise<string[]> => {
     const own: string[] = []
@@ -741,29 +763,158 @@ describe('what the values of a server were given for', () => {
     expect(keys.state()).toEqual({ [notes.id]: ['NOTES_DIR'] })
   })
 
-  it('is asked for again when an address changes that is kept like a key', async () => {
+  it.each([
+    ['NOTES_AUTH_URL', 'https://one.example', 'https://one.example/v2', 'https://two.example'],
+    ['DATABASE_URI', 'pg://me:a@one.example', 'pg://me:b@one.example', 'pg://me:b@two.example'],
+    ['PG_DSN', 'host=one password=a', 'host=one password=b', 'host=two password=b'],
+    ...['HOST', 'PGHOST', 'BASEURL', 'PROXY'].map((name) => [name, 'one', 'one', 'two'] as const),
+  ])('is asked for again when %s changes, which is kept like a key', async (...at) => {
+    const [name, one, same, two] = at
     const server = command([])
-    const env = ['NOTES_TOKEN', 'NOTES_AUTH_URL', 'NOTES_KEY'].map((name) => ({
-      name,
-      input: true as const,
-      secret: true,
-      required: false,
-    }))
+    const env = ['NOTES_TOKEN', name, 'NOTES_KEY'].map((each) => input(each, true))
     servers = [{ ...server, spec: { ...server.spec, env } as MarketServer['spec'] }]
     const keys = await load()
     const type = (values: Record<string, string>) => keys.set({ serverId: notes.id, values })
-    await type({ NOTES_TOKEN: TOKEN, NOTES_AUTH_URL: 'https://one.example' })
+    await type({ NOTES_TOKEN: TOKEN, [name]: one })
     const here = given(keys, notes)!.NOTES_TOKEN!
     expect(here).toHaveLength(1)
     await type({ NOTES_KEY: 'fixture-key' })
-    await type({ NOTES_AUTH_URL: 'https://one.example/v2' })
+    await type({ [name]: same })
     expect(given(keys, notes)!.NOTES_TOKEN).toEqual(here)
-    await type({ NOTES_AUTH_URL: 'https://two.example' })
-    expect(given(keys, notes)).toEqual({
-      NOTES_TOKEN: [],
-      NOTES_AUTH_URL: here,
-      NOTES_KEY: [],
+    await type({ [name]: two })
+    expect(given(keys, notes)).toEqual({ NOTES_TOKEN: [], [name]: here, NOTES_KEY: [] })
+  })
+
+  it.each(['Host', 'X-Notes-URL', 'X-Team'])(
+    'is asked for again when the header %s changes beside it, which is no key',
+    async (name) => {
+      const site = (...more: McpValue[]): MarketServer => {
+        const spec = at(ONE).spec as Extract<MarketServer['spec'], { type: 'http' }>
+        return at(ONE, { spec: { ...spec, headers: [...spec.headers, ...more] } })
+      }
+      servers = [site(input(name), input('Accept'))]
+      const keys = await load()
+      const type = (values: Record<string, string>) => keys.set({ serverId: github.id, values })
+      await type({ Authorization: TOKEN, [name]: 'one.example' })
+      expect(held(keys, servers[0]!)).toEqual([])
+      await type({ Accept: 'application/json' })
+      expect(held(keys, servers[0]!)).toEqual([])
+      await type({ [name]: 'two.example' })
+      expect(held(keys, servers[0]!)).toEqual(['Authorization', 'Accept'])
+      await confirm(keys, github.id, `${ONE}\n${name}: two.example`)
+      expect(held(keys, servers[0]!)).toEqual([])
+      await change(keys, site())
+      expect(held(keys, servers[0]!)).toEqual(['Authorization'])
+    },
+  )
+
+  it('waits when it comes with a value that its server here has no input for', async () => {
+    const taking = (...names: string[]): MarketServer => ({
+      ...notes,
+      spec: { type: 'stdio', command: 'notes', args: [], env: names.map((name) => input(name)) },
     })
+    const [now, next] = [taking('NOTES_TOKEN'), taking('NOTES_TOKEN', 'NOTES_HOST')]
+    const here = mcpTargetOf(now.spec)
+    expect(mcpTargetOf(next.spec)).toBe(here)
+    servers = [now]
+    const keys = await load()
+    const sync = (token: string, other = 'NOTES_HOST') =>
+      keys.applySyncSecrets({
+        mcpValues: { [notes.id]: { NOTES_TOKEN: token, [other]: 'two.example' } },
+        mcpTargets: { [notes.id]: { NOTES_TOKEN: [here], NOTES_KEY: [here] } },
+      })
+    const shown = (host = '') => confirm(keys, notes.id, `${host}NOTES_TOKEN=<REDACTED> notes`)
+    await sync(TOKEN)
+    expect(held(keys, now)).toEqual(['NOTES_TOKEN'])
+    // Its user reads nothing of the other value yet, so this is for the server as it is here.
+    await shown()
+    expect(held(keys, now)).toEqual([])
+    await change(keys, next)
+    expect(held(keys, next)).toEqual(['NOTES_TOKEN'])
+    await shown('NOTES_HOST=two.example ')
+    expect(held(keys, next)).toEqual([])
+    // The same key goes on where it went, until the server takes the other value.
+    await change(keys, now)
+    await shown()
+    await sync(TOKEN)
+    expect(held(keys, now)).toEqual([])
+    keys.prune()
+    await keys.flush()
+    expect(held(keys, now)).toEqual([])
+    await sync(TOKEN)
+    await change(keys, next)
+    expect(held(keys, next)).toEqual(['NOTES_TOKEN'])
+    // Nor does it change that the server was away when they came, or that the other is a key.
+    for (const [token, other] of [
+      ['another-token', 'NOTES_HOST'],
+      ['third-token', 'NOTES_KEY'],
+    ] as const) {
+      await change(keys, now)
+      await shown()
+      expect(held(keys, now)).toEqual([])
+      servers = []
+      keys.prune()
+      await sync(token, other)
+      await change(keys, now)
+      expect(held(keys, now)).toEqual(['NOTES_TOKEN'])
+    }
+  })
+
+  it('is refused once from a device that may not know yet where the server went', async () => {
+    let time = 1_000_000
+    servers = [at(ONE)]
+    const keys = await load({ now: () => time })
+    const refused = { code: 'invalid_params', message: t('marketKeys.serverChanged') }
+    await set(keys, TOKEN, 'phone')
+    await change(keys, at(TWO), 'desktop')
+    for (const device of ['phone', 'web']) {
+      await expect(set(keys, 'typed-for-one', device)).rejects.toMatchObject(refused)
+    }
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+    await set(keys, 'typed-on-phone', 'phone')
+    expect(given(keys, github)).toEqual({ Authorization: [TWO] })
+    await set(keys, 'typed-on-web', 'web')
+    // The one that changed the server knows, and to clear a key says nothing of where it goes.
+    await set(keys, 'typed-on-desktop', 'desktop')
+    await change(keys, at(ONE), 'desktop')
+    const none = { serverId: github.id, values: { Authorization: null } }
+    expect(await keys.set(none, 'phone')).toEqual({})
+    await expect(set(keys, TOKEN, 'phone')).rejects.toMatchObject(refused)
+    time += MOVE_NOTICE_MS
+    await set(keys, 'typed-on-web', 'web')
+    // Another path is no other place.
+    const spec = { ...at(ONE).spec, url: `${ONE}/v2` } as MarketServer['spec']
+    await change(keys, at(ONE, { spec }), 'desktop')
+    await set(keys, TOKEN, 'tablet')
+    // The server can have changed just before a start.
+    servers = [at(TWO)]
+    const again = await load({ now: () => time })
+    await expect(set(again, TOKEN, 'phone')).rejects.toMatchObject(refused)
+    await set(again, TOKEN, 'phone')
+    expect(given(again, github)).toEqual({ Authorization: [ONE, TWO] })
+  })
+
+  it('waits when another input changed below it while its user typed', async () => {
+    let time = 1_000_000
+    servers = [notes]
+    const keys = await load({ now: () => time })
+    const target = mcpTargetOf(notes.spec)
+    const type = (values: Record<string, string>, typedAt: number) =>
+      keys.set({ serverId: notes.id, target, typedAt, values })
+    await type({ NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' }, time)
+    const start = ++time
+    time += 1
+    await keys.applySyncSecrets({
+      mcpValues: { [notes.id]: { NOTES_TOKEN: TOKEN, NOTES_DIR: '/two' } },
+    })
+    // A device has no way to tell when, so it is refused.
+    await expect(
+      keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'typed-for-one' } }, 'phone'),
+    ).rejects.toBeInstanceOf(MarketKeysError)
+    await type({ NOTES_TOKEN: 'typed-for-one' }, start)
+    expect(held(keys, notes)).toEqual(['NOTES_TOKEN'])
+    await type({ NOTES_TOKEN: 'typed-for-two' }, time)
+    expect(held(keys, notes)).toEqual([])
   })
 
   it('comes back with the values of an uninstalled server', async () => {

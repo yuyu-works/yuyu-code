@@ -242,18 +242,6 @@ export function sanitizeStdioArgs(
   }
 }
 
-/** The keys among a command's arguments, each by the flag it belongs to or else by its place. */
-export function argSecrets(args: readonly string[]): { name: string; value: string }[] {
-  const names = new Set<string>()
-  return splitArgs(args, false).flatMap(({ key, bare, value }, index) => {
-    if (!key || !value) return []
-    const flag = key.replace(/=$/, '')
-    const name = bare || names.has(flag) ? `args[${index}]` : flag
-    names.add(name)
-    return [{ name, value }]
-  })
-}
-
 /** Synced arguments with the local keys in place of the marks; one not known here is left empty. */
 function keepArgSecrets(
   incoming: readonly string[],

@@ -3,17 +3,23 @@
 // was given for and goes nowhere else until its user confirms it.
 
 import {
-  argSecrets,
-  isLeftOutValue,
-  isSensitiveFieldName,
   isSensitiveProviderHeader,
   LEFT_OUT,
   looksLikeSecretValue,
   sanitizeStdioArgs,
-  sanitizeUrlSecrets,
 } from '../left-out-values'
 import { specInputs, type MarketServer, type McpSpec, type McpValue } from '../marketplace'
 import { NPX_PACKAGE } from '../mcp-fingerprint'
+import {
+  addressIn,
+  argKeys,
+  argValues,
+  isAddressName,
+  isKeyName,
+  isKeyValue,
+  keysIn,
+  withoutKeysIn,
+} from './mcp-keys'
 
 /** What each key was given for, by the name of its input, header, variable or argument. */
 export type KeyTargets = Record<string, string[]>
@@ -45,11 +51,15 @@ export function givenKeys(
 const MAX_KEY_TARGETS = 16
 
 /**
- * Stands in the list of a value that was a key when it was given. The change that sends the keys
- * of a server elsewhere can also call its input none, which does not let the value go there.
+ * Stands in the list of a value that was a key when it was given. It stays one, whatever its server
+ * calls the input later.
  */
 const AS_KEY = 'key'
-const isTarget = (each: string): boolean => each !== AS_KEY
+/** The same for any other header. It waits like a key, and its user may read it. */
+const AS_HEADER = 'header'
+const isTarget = (each: string): boolean => each !== AS_KEY && each !== AS_HEADER
+const markOf = (list: readonly string[]): string[] =>
+  [AS_KEY, AS_HEADER].filter((mark) => list.includes(mark)).slice(0, 1)
 const asKey = (list: readonly string[]): string[] => [AS_KEY, ...list.filter(isTarget)]
 /** Whether a list is of a value that was a key when it was given. */
 export const isListOfKey = (list: readonly string[]): boolean => list.includes(AS_KEY)
@@ -63,20 +73,33 @@ const BUNDLE_VERSION =
   /([\\/]marketplace[\\/]mcpb[\\/][^\\/]+)[\\/]\d+\.\d+\.\d+[\w.+-]*(?=[\\/]|$)/g
 const REFERENCE = /\$\{[a-zA-Z_][a-zA-Z_0-9]*\}/
 const REFERENCES = new RegExp(REFERENCE, 'g')
-const ADDRESS_NAME =
-  /[_-](?:url|uri|host|hostname|server|endpoint|domain|origin|addr|address|proxy)$/i
+// What a client takes or is, and its key. None of these names an address, and a newer version of a
+// listing can bring one.
+const STANDARD_HEADERS: ReadonlySet<string> = new Set([
+  'accept',
+  'accept-charset',
+  'accept-encoding',
+  'accept-language',
+  'authorization',
+  'cache-control',
+  'content-type',
+  'mcp-protocol-version',
+  'pragma',
+  'user-agent',
+])
 
 /** A list as stored or sent. What it cannot tell is left out, which leaves its key to be asked for. */
 export function keyTargetList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
   const texts = raw.filter((each): each is string => typeof each === 'string' && each !== '')
-  const targets = [...new Set(texts)].filter(isTarget).slice(-MAX_KEY_TARGETS)
-  return texts.includes(AS_KEY) ? asKey(targets) : targets
+  return [...markOf(texts), ...[...new Set(texts)].filter(isTarget).slice(-MAX_KEY_TARGETS)]
 }
 
 /** The list of a synced value, which comes with one if it is a key; see `targetsOfKeys`. */
 export function syncedTargets(raw: unknown): string[] {
-  return raw === undefined ? [] : asKey(keyTargetList(raw))
+  if (raw === undefined) return []
+  const list = keyTargetList(raw)
+  return list[0] === AS_HEADER ? list : asKey(list)
 }
 
 /** The list of a value that is asked for again. */
@@ -86,16 +109,7 @@ export function withoutTargets(list: readonly string[]): string[] {
 
 const withoutBundleVersion = (text: string): string => text.replace(BUNDLE_VERSION, '$1')
 
-/** A text without the keys in the address it is, or in the one after a flag's `=`. */
-function withoutUrlKeys(text: string): string {
-  const [, flag = '', value = text] = text.match(/^(--?[\w-]+=)(.+)$/) ?? []
-  const url = URL.parse(value)
-  if (!url?.host) return text
-  const { url: clean, stripped } = sanitizeUrlSecrets(value)
-  return stripped ? flag + clean + url.hash : text
-}
-
-const plainText = (text: string): string => withoutBundleVersion(withoutUrlKeys(text))
+const plainText = (text: string): string => withoutBundleVersion(withoutKeysIn(text))
 
 /** The arguments of a package runner without the package's version, so an update changes nothing. */
 function withoutVersion(command: string, args: readonly string[]): string[] {
@@ -110,8 +124,8 @@ function withoutVersion(command: string, args: readonly string[]): string[] {
   } else if (command === 'docker' && args[0] === 'run') {
     let at = 1
     while (at < args.length) {
-      if (DOCKER_FLAGS.has(args[at]!)) at += 1
-      else if (args[at] === '-e' && /^\w+$/.test(args[at + 1] ?? '')) at += 2
+      if (DOCKER_FLAGS.has(args[at]!) || /^(?:-e|--env=)\w+(?:=|$)/.test(args[at]!)) at += 1
+      else if (/^(?:-e|--env)$/.test(args[at]!) && /^\w+(?:=|$)/.test(args[at + 1] ?? '')) at += 2
       else break
     }
     const image = args[at]
@@ -124,70 +138,87 @@ function withoutVersion(command: string, args: readonly string[]): string[] {
 
 type McpInput = Extract<McpValue, { input: true }>
 type NamedInput = Pick<McpInput, 'name' | 'secret' | 'prefix'>
+type SpecType = McpSpec['type']
 
 /** Whether an input is for a key, whatever its value looks like. */
-const isForKey = ({ name, secret }: NamedInput): boolean => secret || isSensitiveFieldName(name)
+const isForKey = ({ name, secret }: NamedInput): boolean => secret || isKeyName(name)
 
-/** A key among the variables of a command, as a target holds it: its name and what precedes it. */
-const keyVariable = ({ name, prefix = '' }: { name: string; prefix?: string }): string =>
-  `${name}=${plainText(prefix)}${LEFT_OUT}`
+const isStandard = (type: SpecType, name: string): boolean =>
+  type === 'http' && STANDARD_HEADERS.has(name.toLowerCase())
 
-/**
- * A variable of a command as a target holds it, or null for a key, which `isSecret` says of an
- * input. An address can be kept like a key too, such as `AUTH_URL`; of that one only the host is
- * told.
- */
-function plainVariable(name: string, value: string, isSecret = false): string | null {
-  if (!isSecret && !isLeftOutValue({ name, value })) return `${name}=${plainText(value)}`
-  if (looksLikeSecretValue(value)) return null
-  const url = URL.parse(value)
-  if (url?.host) return `${name}=${url.protocol}//${url.host}`
-  return ADDRESS_NAME.test(name) ? `${name}=${value}` : null
-}
+/** A header or a variable as a target holds it. */
+const lineOf = (type: SpecType, name: string, text: string): string =>
+  type === 'http' ? `${name}: ${text}` : `${name}=${text}`
+
+/** One that is a key: its name and what precedes it. */
+const keyLine = (type: SpecType, { name, prefix = '' }: { name: string; prefix?: string }) =>
+  lineOf(type, name, plainText(prefix) + LEFT_OUT)
+
+/** What a target tells of a value: all but its keys, and of a key the address that it names. */
+const toldValue = (name: string, value: string, isKey: boolean): string | null =>
+  isKey ? addressIn(name, value) : plainText(value)
 
 /**
- * The same of an input with a value, which its command gets after the input's prefix. One that
- * looks like a key where none or an address belongs counts too.
+ * The value of an input as a target would hold it, after the input's prefix, or null for a key and
+ * for a header that every client sends. One that looks like a key where none or an address belongs
+ * counts too.
  */
-export function plainInput(input: NamedInput, value: string): string | null {
+export function plainInput(type: SpecType, input: NamedInput, value: string): string | null {
   const { name, secret, prefix = '' } = input
-  const text = looksLikeSecretValue(value) ? null : plainVariable(name, prefix + value, secret)
-  return text ?? (isForKey(input) && !ADDRESS_NAME.test(name) ? null : keyVariable(input))
+  if (isStandard(type, name)) return null
+  const text = prefix + value
+  const told = looksLikeSecretValue(value)
+    ? null
+    : toldValue(name, text, secret || isKeyValue({ name, value: text }))
+  if (told !== null) return lineOf(type, name, told)
+  return isForKey(input) && !isAddressName(name) ? null : keyLine(type, input)
 }
 
 /**
- * The variables of a command, with only the names of those that are keys. Without `given`, of an
- * input that is for none only the start is known, which can name an address as well.
+ * The headers or variables of a server, with only the names of those that are keys. Without
+ * `given`, of an input that is for none only the start is known, which can name an address as well.
  */
-function variablesOf(spec: McpSpec, given?: ReadonlyMap<string, GivenKey>): string[] {
-  if (spec.type === 'http') return []
-  const env = spec.env.flatMap((item) => {
-    if (!('input' in item)) return plainVariable(item.name, item.value) ?? keyVariable(item)
+function valuesOf(spec: McpSpec, given?: ReadonlyMap<string, GivenKey>): string[] {
+  const { type } = spec
+  const lines = (spec.type === 'http' ? spec.headers : spec.env).flatMap((item) => {
+    if (isStandard(type, item.name)) return []
+    if (!('input' in item)) {
+      const told = toldValue(item.name, item.value, isKeyValue(item))
+      return told === null ? keyLine(type, item) : lineOf(type, item.name, told)
+    }
     const key = given?.get(item.name)
     // Of a key that the spec calls none by now, its user reads only that it is there.
     const secret = item.secret || isListOfKey(key?.targets ?? [])
-    if (key) return plainInput({ ...item, secret }, key.value) ?? keyVariable(item)
-    if (isForKey(item)) return keyVariable(item)
-    return item.prefix ? `${item.name}=${plainText(item.prefix)}…` : []
+    if (key) return plainInput(type, { ...item, secret }, key.value) ?? keyLine(type, item)
+    if (isForKey(item)) return keyLine(type, item)
+    return item.prefix ? lineOf(type, item.name, `${plainText(item.prefix)}…`) : []
   })
-  return env.sort()
+  return lines.sort()
 }
+
+/** The arguments of a command, with a mark or only the address in place of each key. */
+const plainArgs = (args: readonly string[]): string[] =>
+  argValues(sanitizeStdioArgs(args).args).map(
+    ({ name, lead, value, isKey }) => lead + (toldValue(name, value, isKey) ?? LEFT_OUT),
+  )
 
 function targetOf(spec: McpSpec, given?: ReadonlyMap<string, GivenKey>): string {
   if (spec.type === 'http') {
-    const origin = URL.parse(spec.url)?.origin ?? spec.url
-    // Some clients connect by the name in this header.
-    const host = spec.headers.find(({ name }) => name.toLowerCase() === 'host')
-    return host ? `${origin} (Host: ${'input' in host ? LEFT_OUT : host.value})` : origin
+    return [URL.parse(spec.url)?.origin ?? spec.url, ...valuesOf(spec, given)].join('\n')
   }
-  const args = withoutVersion(spec.command, sanitizeStdioArgs(spec.args).args)
-  const run = [spec.command, ...args].map(plainText)
-  return JSON.stringify([variablesOf(spec, given), spec.runtime ?? null, ...run])
+  const args = withoutVersion(spec.command, plainArgs(spec.args))
+  return JSON.stringify([
+    valuesOf(spec, given),
+    spec.runtime ?? null,
+    plainText(spec.command),
+    ...args,
+  ])
 }
 
 /**
- * Where a server's keys go: the origin of its address, or what it runs with its variables, since
- * those can name the address a command connects to. Another key in one changes nothing.
+ * Where a server's keys go: the origin of its address with its headers, or what it runs with its
+ * variables, since those can name an address that it connects to. Another key in one changes
+ * nothing.
  */
 export function mcpTargetOf(spec: McpSpec): string {
   return targetOf(spec)
@@ -196,15 +227,21 @@ export function mcpTargetOf(spec: McpSpec): string {
 /** Whether the command line of a server tells its user all that is new in where its keys go. */
 export function isShownByCommand(spec: McpSpec, before: McpSpec | undefined): boolean {
   if (spec.type === 'http') return false
-  const variables = variablesOf(spec)
-  if (before) return variablesOf(before).join('\n') === variables.join('\n')
+  const variables = valuesOf(spec)
+  if (before) {
+    const had = before.type === 'http' ? [] : valuesOf(before)
+    return had.join('\n') === variables.join('\n')
+  }
   // Nothing went to a server that is new, so what its keys are called is no news.
   return variables.every((variable) => variable.endsWith(`=${LEFT_OUT}`))
 }
 
 /** A target as its user reads it. */
 export function mcpTargetText(target: string): string {
-  if (!target.startsWith('[')) return target
+  if (!target.startsWith('[')) {
+    const [origin, ...headers] = target.split('\n')
+    return headers.length > 0 ? `${origin} (${headers.join(', ')})` : target
+  }
   try {
     const [env, , ...run] = JSON.parse(target) as [string[], unknown, ...string[]]
     return [...env, ...run].join(' ')
@@ -220,8 +257,8 @@ export function shownTargets(lists: readonly (readonly string[])[]): string[] {
 
 /**
  * Where a server's keys go, line by line as the user who confirms them reads it: with the inputs
- * of a command that are no keys, such as a host's name, and with the variables of this computer
- * that its keys name.
+ * that are no keys, such as a host's name, and with the variables of this computer that its keys
+ * name.
  */
 export function shownTarget(
   { spec }: MarketServer,
@@ -230,24 +267,27 @@ export function shownTarget(
   const variables = fixedKeysOf(spec).flatMap(({ name, value }) =>
     (value.match(REFERENCES) ?? []).map((variable) => `${name}: ${variable}`),
   )
-  return [mcpTargetText(targetOf(spec, given)), ...variables]
+  const target = targetOf(spec, given)
+  const lines = spec.type === 'http' ? target.split('\n') : [mcpTargetText(target)]
+  return [...new Set([...lines, ...variables])]
 }
 
 /** The keys a spec itself holds, such as a header typed with its token. */
 export function fixedKeysOf(spec: McpSpec): { name: string; value: string }[] {
-  if (spec.type === 'http') {
-    return spec.headers.flatMap((item) =>
-      !('input' in item) &&
-      item.value !== '' &&
-      (REFERENCE.test(item.value) || isSensitiveProviderHeader(item.name, item.value))
-        ? [item]
-        : [],
-    )
-  }
-  const env = spec.env.flatMap((item) =>
-    !('input' in item) && item.value !== '' && isLeftOutValue(item) ? [item] : [],
-  )
-  return [...env, ...argSecrets(spec.args)]
+  const items = spec.type === 'http' ? spec.headers : spec.env
+  const own = items.flatMap((item) => {
+    if ('input' in item) return []
+    const { name, value } = item
+    const isKey =
+      spec.type === 'http'
+        ? REFERENCE.test(value) || isSensitiveProviderHeader(name, value)
+        : isKeyValue(item)
+    return keysIn(value, isKey).map((key, at) => ({
+      name: at === 0 ? name : `${name} ${at + 1}`,
+      value: key,
+    }))
+  })
+  return spec.type === 'http' ? own : [...own, ...argKeys(spec.args)]
 }
 
 /**
@@ -294,12 +334,14 @@ export function withKeyTarget(targets: readonly string[], target: string): strin
 /** `known` with what `own` adds, or null when nothing of it is new or fits. */
 export function joinedKeyTargets(known: KeyTargets, own: KeyTargets): KeyTargets | null {
   let hasMore = false
-  const joined = Object.keys({ ...known, ...own }).map((name) => {
-    const before = known[name] ?? []
+  const joined = Object.keys({ ...known, ...own }).map((name): [string, string[]] => {
+    const both = [known[name], own[name]].filter((list) => list !== undefined)
+    const before = (known[name] ?? []).filter(isTarget)
     // Cut at the end, unlike above, so that two computers with different lists come to rest.
-    const list = [...new Set([...before, ...(own[name] ?? [])])].slice(0, MAX_KEY_TARGETS)
-    hasMore ||= list.length > before.length
-    return [name, list] as const
+    const list = [...new Set([...before, ...(own[name] ?? []).filter(isTarget)])]
+    hasMore ||= Math.min(list.length, MAX_KEY_TARGETS) > before.length
+    const mark = both.every((each) => each.includes(AS_HEADER)) ? [AS_HEADER] : []
+    return [name, [...mark, ...list.slice(0, MAX_KEY_TARGETS)]]
   })
   return hasMore ? Object.fromEntries(joined) : null
 }
@@ -326,38 +368,59 @@ export function withConfirmedKeys(server: MarketServer, from?: string): MarketSe
 }
 
 /**
- * Whether the value of an input is a key. A command takes others too, such as the name of a host,
- * while each header is one as far as anybody but its server can tell.
- */
-function isKeyInput(
-  spec: McpSpec,
-  { name, secret, prefix = '' }: McpInput,
-  { value, targets }: GivenKey,
-): boolean {
-  if (spec.type === 'http' || secret || isListOfKey(targets)) return true
-  return looksLikeSecretValue(value) || isLeftOutValue({ name, value: prefix + value })
-}
-
-/**
  * The list of a value for a server as it is now, which can be the first to call it a key. Until
- * then it goes along with its command.
+ * then one that a command takes goes along with it, while each header waits like a key: it is one
+ * as far as anybody but its server can tell.
  */
 export function listOfInput(spec: McpSpec | undefined, name: string, key: GivenKey): string[] {
+  const { value, targets } = key
   const input = spec && specInputs(spec).find((each) => each.name === name)
-  if (!input) return [...key.targets]
-  return isKeyInput(spec, input, key) ? asKey(key.targets) : [mcpTargetOf(spec)]
+  if (!input) return [...targets]
+  const { secret, prefix = '' } = input
+  if (
+    secret ||
+    isListOfKey(targets) ||
+    looksLikeSecretValue(value) ||
+    isKeyValue({ name, value: prefix + value })
+  ) {
+    return asKey(targets)
+  }
+  if (spec.type === 'http' || targets.includes(AS_HEADER)) {
+    return [AS_HEADER, ...targets.filter(isTarget)]
+  }
+  return [mcpTargetOf(spec)]
 }
 
-/** The lists of the values that are keys, as other computers get them. */
+/** The lists of the values that wait like keys, as other computers get them. */
 export function targetsOfKeys(
   values: Readonly<Record<string, string>>,
   targets: KeyTargets,
 ): KeyTargets {
   return Object.fromEntries(
     Object.entries(targets).flatMap(([name, list]) =>
-      Object.hasOwn(values, name) && isListOfKey(list) ? [[name, list.filter(isTarget)]] : [],
+      Object.hasOwn(values, name) && markOf(list).length > 0
+        ? [[name, list.filter((each) => each !== AS_KEY)]]
+        : [],
     ),
   )
+}
+
+/**
+ * Whether the key store has yet to see how a server changed. A value that is no key can name the
+ * address that the keys beside it go to: one is for what its server is now, and one that its
+ * server no longer takes is let go of.
+ */
+function isAhead(
+  spec: McpSpec,
+  here: string,
+  given: ReadonlyMap<string, GivenKey> | undefined,
+): boolean {
+  const names = new Set(specInputs(spec).map(({ name }) => name))
+  return [...(given ?? [])].some(([name, { value, targets }]) => {
+    if (value === '' || isListOfKey(targets)) return false
+    if (!names.has(name)) return targets.some(isTarget)
+    return markOf(targets).length === 0 && !targets.includes(here)
+  })
 }
 
 /** The keys that wait, each with the list that keeps it from what its server is now. */
@@ -366,11 +429,15 @@ export function waitingKeys(
   given: ReadonlyMap<string, GivenKey> | undefined,
 ): { name: string; targets: readonly string[] }[] {
   const here = mcpTargetOf(spec)
-  const waiting = (name: string, targets: readonly string[] | undefined) =>
-    targets && !targets.includes(here) ? { name, targets } : null
-  const inputs = specInputs(spec).map((input) => {
-    const key = given?.get(input.name)
-    return key && isKeyInput(spec, input, key) ? waiting(input.name, key.targets) : null
+  const known = isAhead(spec, here, given) ? [] : undefined
+  const waiting = (name: string, targets: readonly string[] | undefined = known) =>
+    targets && (known || !targets.includes(here))
+      ? { name, targets: targets.filter((each) => each !== here) }
+      : null
+  const inputs = specInputs(spec).map(({ name }) => {
+    const key = given?.get(name)
+    const list = key && listOfInput(spec, name, key)
+    return list && markOf(list).length > 0 ? waiting(name, list) : null
   })
   const own = fixedKeysOf(spec).map(
     ({ name, value }) =>

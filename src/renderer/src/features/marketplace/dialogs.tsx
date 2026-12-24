@@ -77,7 +77,7 @@ function KeysForm({ server, onDone }: { server: MarketServer; onDone: () => void
   const isHere = useHostContext().context === undefined
   const [values, setValues] = useState<Record<string, string | null>>({})
   // The server can change below the dialog: a key is for what it was when its user typed it.
-  const [target, setTarget] = useState<string | null>(null)
+  const [typed, setTyped] = useState<{ target: string; typedAt: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const changes = Object.fromEntries(
@@ -101,7 +101,7 @@ function KeysForm({ server, onDone }: { server: MarketServer; onDone: () => void
       await useMarketplaceStore.getState().setKeys({
         serverId: server.id,
         values: trimmed,
-        ...(isHere && target !== null ? { target } : {}),
+        ...(isHere ? typed : null),
       })
       toast(t('toast.keysSaved', { name: server.title }), undefined, { tone: 'success' })
       onDone()
@@ -142,7 +142,7 @@ function KeysForm({ server, onDone }: { server: MarketServer; onDone: () => void
       value={values[input.name] ?? ''}
       onChange={(event) => {
         setValues((v) => ({ ...v, [input.name]: event.target.value }))
-        setTarget((typedFor) => typedFor ?? mcpTargetOf(server.spec))
+        setTyped((first) => first ?? { target: mcpTargetOf(server.spec), typedAt: Date.now() })
       }}
       suffix={
         isSet(input.name) && !values[input.name] ? (

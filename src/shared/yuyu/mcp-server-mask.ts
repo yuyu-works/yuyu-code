@@ -1,8 +1,9 @@
-// An MCP server as a log or a problem report holds it: the address or command and the names of its
-// headers and variables, without the values its user typed. Takes a server as it was sent, too,
-// which nothing has checked yet.
+// An MCP server as a log or a problem report holds it: the host of its address or its command, and
+// the names of its headers and variables, without the values its user typed. Takes a server as it
+// was sent, too, which nothing has checked yet.
 
-import { sanitizeStdioArgs, sanitizeUrlSecrets } from '../left-out-values'
+import { LEFT_OUT, sanitizeStdioArgs } from '../left-out-values'
+import { argValues, urlHost, withoutKeysIn, withUrlHosts } from './mcp-keys'
 
 const SET = '<set>'
 
@@ -20,16 +21,23 @@ function maskedValue(item: unknown): unknown {
   return masked
 }
 
+const maskedText = (text: string): string => withoutKeysIn(withUrlHosts(text))
+
+/** The arguments with a header's or a variable's value masked as if it were one of the server. */
+const maskedArgs = (args: readonly string[]): string[] =>
+  argValues(sanitizeStdioArgs(args).args).map(({ kind, lead, value, isKey }) =>
+    isKey || kind === 'header' || kind === 'variable' ? lead + LEFT_OUT : lead + maskedText(value),
+  )
+
 function maskedSpec(spec: unknown): unknown {
   if (!isObject(spec)) return SET
   const masked = { ...spec }
-  const { url, args } = spec
+  const { url, command, args } = spec
   if ('url' in spec) {
-    masked['url'] = typeof url === 'string' && URL.parse(url) ? sanitizeUrlSecrets(url).url : SET
+    masked['url'] = typeof url === 'string' && URL.parse(url)?.host ? urlHost(url) : SET
   }
-  if ('args' in spec) {
-    masked['args'] = Array.isArray(args) ? sanitizeStdioArgs(args.map(String)).args : SET
-  }
+  if ('command' in spec) masked['command'] = typeof command === 'string' ? maskedText(command) : SET
+  if ('args' in spec) masked['args'] = Array.isArray(args) ? maskedArgs(args.map(String)) : SET
   for (const key of ['headers', 'env']) if (key in spec) masked[key] = each(spec[key], maskedValue)
   return masked
 }
