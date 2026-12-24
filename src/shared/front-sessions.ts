@@ -29,6 +29,23 @@ export function parseShownSessions(params: unknown): HostParams<'sessions.show'>
 }
 
 /**
+ * What one host hears of the sessions a window shows, `own` being those of that host. With none in
+ * view at all, `focused` tells a window that is hidden from one that shows another page.
+ */
+export function shownOnHost(
+  own: string[],
+  { sessionIds, focused, opened }: HostParams<'sessions.show'>,
+): HostParams<'sessions.show'> {
+  return {
+    sessionIds: own,
+    ...(focused !== undefined && (own.length > 0 || sessionIds.length === 0) ? { focused } : {}),
+    ...(opened !== undefined && own.length > 0
+      ? { opened: opened.filter((id) => own.includes(id)) }
+      : {}),
+  }
+}
+
+/**
  * Tracks foreground `sessions.show` synchronization with local and remote hosts.
  *
  * Key invariants:
