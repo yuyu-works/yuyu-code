@@ -816,6 +816,7 @@ test('AccountAvatarStore: prunes stale disk files and stray temps after write, a
 test('BotAvatarImageStore: concurrent inline decodes survive without false invalidation, disk quota prunes by mtime, clearCache serializes on diskQueue', async () => {
   const accountCacheMod = await import('../main/ets/state/AccountAvatarCache.ts');
   const botCacheMod = await import('../main/ets/state/BotAvatarImageCache.ts');
+  const avatarSvgMod = await import('../main/ets/state/AvatarSvg.ts');
   const fs = createFakeFileIo();
   const root = '/cache/bot-avatars';
 
@@ -849,6 +850,7 @@ test('BotAvatarImageStore: concurrent inline decodes survive without false inval
     },
     fitAvatarDecodeSize: accountCacheMod.fitAvatarDecodeSize,
     ...botCacheMod,
+    ...avatarSvgMod,
     botAvatarCacheRoot: () => root,
     removeFolder: () => { syncRemoveCalled++; },
   });
