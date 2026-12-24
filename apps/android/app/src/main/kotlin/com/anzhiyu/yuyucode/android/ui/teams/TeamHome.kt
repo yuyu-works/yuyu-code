@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.teams
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -62,7 +64,6 @@ import com.anzhiyu.yuyucode.android.ui.settings.SettingsItemRow
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsRowDivider
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
-import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import com.anzhiyu.yuyucode.kit.teams.TeamEnding
 import com.anzhiyu.yuyucode.kit.teams.TeamProjectView
 import com.anzhiyu.yuyucode.kit.teams.TeamStanding
@@ -180,20 +181,16 @@ private fun LazyListScope.teamContent(
         }
         TeamStanding.NOT_APPROVED -> {
             if (stop == null && !view.isRestoring) {
-                item(key = "team_approve") {
-                    HomeBanner(
-                        icon = YuyuIcon.Phone,
-                        title = YuyuTeamStrings.t("Approve this phone to see your projects"),
-                        text = view.wayIn,
-                    )
+                item(key = "team_enter") {
+                    EnterCard(app, view, now, Modifier.animateItem(fadeOutSpec = tween(CARD_OUT_MS)).then(BANNER_PADDING))
                 }
             }
             hiddenProjects(view)
         }
         TeamStanding.APPROVED -> {
-            waitingDevices(view, now)
+            waitingDevices(app, view, now)
             projects(view, onNavigate)
-            remarks(view)
+            remarks(view, now)
             item(key = "team_pages") { TeamPages(view, onNavigate) }
         }
     }
@@ -231,10 +228,10 @@ private fun HomePlace.Team.sentence(line: TeamLine): String? {
     return when {
         line == TeamLine.SIGN_IN -> null
         line == TeamLine.OFFLINE -> when {
-            saved == null -> YuyuTeamStrings.tf("Can’t reach %@. It keeps trying on its own.", serverInText)
+            saved == null -> YuyuTeamStrings.tf("Can’t reach %@. It keeps trying on its own.", server.nameInText)
             isToday(saved) ->
-                YuyuTeamStrings.tf("Can’t reach %@. This is what was saved at %@.", serverInText, clockText(saved))
-            else -> YuyuTeamStrings.tf("Can’t reach %@. This is what was saved on %@.", serverInText, dayText(saved))
+                YuyuTeamStrings.tf("Can’t reach %@. This is what was saved at %@.", server.nameInText, clockText(saved))
+            else -> YuyuTeamStrings.tf("Can’t reach %@. This is what was saved on %@.", server.nameInText, dayText(saved))
         }
         view.stop != null || view.isRestoring -> YuyuTeamStrings.t("Read-only for now")
         view.standing == TeamStanding.NOT_APPROVED -> YuyuTeamStrings.t("This phone isn’t approved yet")
@@ -247,22 +244,6 @@ private fun HomePlace.Team.sentence(line: TeamLine): String? {
         else -> YuyuTeamStrings.t("Nothing needs you here")
     }
 }
-
-private val HomePlace.Team.serverInText: String
-    get() = if (server.isOfficial) YuyuTeamStrings.t("the official service") else server.name
-
-/** How this phone gets in: over a device of the user's own, or else with the help of somebody who manages the team. */
-private val TeamView.wayIn: String
-    get() {
-        val own = devices.filterNot { it.isThisPhone }
-        return YuyuTeamStrings.t(
-            when {
-                own.any { it.kind == TeamDeviceKind.PHONE } -> "Scan it with a phone you’ve already approved."
-                own.isNotEmpty() -> "Check 3 groups of digits on a computer you’ve already approved."
-                else -> "Check 3 groups of digits with the owner or an admin."
-            },
-        )
-    }
 
 @Composable
 private fun SignInAgain(app: AppModel, isOfficial: Boolean, onNavigate: (AppRoute) -> Unit) {
@@ -367,7 +348,7 @@ private fun AnotherRecord(app: AppModel, view: TeamView, stop: TeamStop, pageHei
 
 /** Copies what helps whoever looks into it: when, which team and why. Nothing of its content is in there. */
 @Composable
-private fun detailsCopier(app: AppModel, view: TeamView, stop: TeamStop): () -> Unit {
+internal fun detailsCopier(app: AppModel, view: TeamView, stop: TeamStop): () -> Unit {
     val clipboard = LocalClipboardManager.current
     return {
         clipboard.setText(AnnotatedString("time: ${Instant.ofEpochMilli(stop.atMs)}\nteam: ${view.id}\nreason: ${stop.reason}"))
@@ -379,30 +360,46 @@ private fun TeamStop.keyIn(view: TeamView): String = "${view.id}/$atMs"
 
 @Composable
 private fun TeamOver(app: AppModel, view: TeamView, pageHeight: Dp) {
-    val back = TeamPageButton(YuyuTeamStrings.t("Back to my computer"), YuyuButtonStyle.Primary, app::backToMyComputers)
-    val remove = TeamPageButton(YuyuTeamStrings.t("Remove from list")) { app.teams.forget(view.id) }
+    val t = YuyuTeamStrings::t
+    val back = TeamPageButton(t("Back to my computer"), YuyuButtonStyle.Primary, onClick = app::backToMyComputers)
     TeamPage(
         icon = YuyuIcon.Lock,
         title = when (view.ending) {
-            TeamEnding.REVOKED -> YuyuTeamStrings.t("This phone was revoked")
+            TeamEnding.REVOKED -> t("This phone was revoked")
             TeamEnding.SUSPENDED -> YuyuTeamStrings.tf("Your access to %@ is suspended", view.title)
+            TeamEnding.INVITE_OVER -> t("This invite is no longer valid")
             else -> YuyuTeamStrings.tf("You were removed from %@", view.title)
         },
-        text = YuyuTeamStrings.t(
+        text = t(
             when (view.ending) {
                 TeamEnding.REVOKED -> "Its team keys were cleared. To use it again, approve it once more."
                 TeamEnding.SUSPENDED ->
                     "This phone’s team keys were cleared. Ask the owner or an admin. Once you’re back, approve this phone again."
+                TeamEnding.INVITE_OVER -> "It expired or was withdrawn. Ask whoever invited you for a new one."
                 else ->
                     "This phone’s team keys and saved content were cleared. Your own computers, sessions and skills weren’t touched."
             },
         ),
-        buttons = if (view.ending == TeamEnding.REMOVED) listOf(back, remove) else listOf(back),
+        buttons = when (view.ending) {
+            TeamEnding.REVOKED -> listOf(
+                TeamPageButton(t("Approve this phone again"), YuyuButtonStyle.Primary) { app.teams.enter(view.id) },
+                TeamPageButton(back.text, onClick = back.onClick),
+            )
+            TeamEnding.REMOVED -> listOf(back, TeamPageButton(t("Remove from list")) { app.teams.forget(view.id) })
+            // There is nothing to come back to.
+            TeamEnding.INVITE_OVER -> listOf(
+                TeamPageButton(back.text, back.style) {
+                    app.teams.forget(view.id)
+                    app.backToMyComputers()
+                },
+            )
+            else -> listOf(back)
+        },
         minHeight = pageHeight,
     )
 }
 
-private fun LazyListScope.waitingDevices(view: TeamView, now: Long) {
+private fun LazyListScope.waitingDevices(app: AppModel, view: TeamView, now: Long) {
     if (view.waiting.isEmpty()) return
     item(key = "team_waiting") {
         TeamGroupTitle(YuyuTeamStrings.t("Needs your approval"), count = view.waiting.size, waits = true)
@@ -413,7 +410,10 @@ private fun LazyListScope.waitingDevices(view: TeamView, now: Long) {
             detail = device.detail(now),
             modifier = Modifier
                 .animateItem()
-                .semantics(mergeDescendants = true) {},
+                .clickable(enabled = view.canSign, onClickLabel = device.action, role = Role.Button) {
+                    app.teams.beginWith(view.id, device)
+                },
+            trailing = { RowPill(device.action, isEnabled = view.canSign) },
         ) { WaitingDeviceMark(device) }
     }
 }
@@ -432,7 +432,9 @@ private fun LazyListScope.projects(view: TeamView, onNavigate: (AppRoute) -> Uni
         TeamRow(
             title = project.title,
             detail = project.detail,
-            modifier = Modifier.clickable { onNavigate(AppRoute.TeamProject(view.id, project.id)) },
+            modifier = Modifier
+                .animateItem(fadeInSpec = tween(NAMES_IN_MS))
+                .clickable { onNavigate(AppRoute.TeamProject(view.id, project.id)) },
             trailing = { ForwardMark() },
         ) { TeamTile(YuyuIcon.Folder, tint = Palette.colors.folder) }
     }
@@ -504,7 +506,17 @@ private fun LazyListScope.hiddenProjects(view: TeamView) {
     }
 }
 
-private fun LazyListScope.remarks(view: TeamView) {
+private fun LazyListScope.remarks(view: TeamView, now: Long) {
+    view.rekeying(now)?.let { rekeying ->
+        item(key = "team_rekeying") {
+            TeamRemark(
+                icon = YuyuIcon.Key,
+                title = rekeying.title,
+                text = rekeying.text,
+                modifier = Modifier.animateItem(),
+            )
+        }
+    }
     if (view.isFilling) {
         item(key = "team_filling") {
             TeamRemark(
@@ -553,6 +565,7 @@ private fun TeamPages(view: TeamView, onNavigate: (AppRoute) -> Unit) {
                 icon = YuyuIcon.Users,
                 value = YuyuTeamStrings.count(view.members.size, "%@ person", "%@ people"),
                 showChevron = true,
+                wraps = true,
                 onClick = { onNavigate(AppRoute.TeamMembers(view.id)) },
             )
             SettingsRowDivider()
@@ -563,6 +576,7 @@ private fun TeamPages(view: TeamView, onNavigate: (AppRoute) -> Unit) {
                 value = YuyuTeamStrings.count(view.resources.size, "%@ item", "%@ items")
                     .takeIf { trouble == null && knowsResources },
                 showChevron = true,
+                wraps = true,
                 onClick = { onNavigate(AppRoute.TeamResources(view.id)) },
             )
             SettingsRowDivider()
@@ -571,6 +585,7 @@ private fun TeamPages(view: TeamView, onNavigate: (AppRoute) -> Unit) {
                 subtitle = YuyuTeamStrings.t("This phone is approved"),
                 icon = YuyuIcon.ShieldCheck,
                 showChevron = true,
+                wraps = true,
                 onClick = { onNavigate(AppRoute.TeamDevices(view.id)) },
             )
         }
@@ -622,4 +637,6 @@ private fun GreyRows(count: Int) {
 /** What is around a card on the home. */
 private val BANNER_PADDING = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
 private const val GREY_ROWS = 3
+private const val CARD_OUT_MS = 240
+private const val NAMES_IN_MS = 200
 private const val SLOW_AFTER_MS = 10_000L

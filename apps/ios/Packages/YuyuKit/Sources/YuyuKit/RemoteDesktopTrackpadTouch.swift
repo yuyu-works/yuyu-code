@@ -11,6 +11,8 @@ public struct RemoteDesktopTrackpadTouch: Sendable {
 
   public enum Action: Hashable, Sendable {
     case click
+    /// Follows the click before it, as the second one of a double click does. Only with `countsClicks`.
+    case nextClick
     case doubleClick
     /// The left button goes down where the pointer is, and stays down until `release`.
     case press
@@ -46,8 +48,11 @@ public struct RemoteDesktopTrackpadTouch: Sendable {
 
   private enum Phase { case up, resting, sliding, dragging }
 
+  /// The computer takes which click in a row one is, so each goes out as the finger lifts. For any
+  /// other, a click waits for what follows, which may make it a double click or a drag.
+  public let countsClicks: Bool
   private var phase = Phase.up
-  /// A tap whose click waits for what follows, which may make it a double click or a drag.
+  /// The last tap, as long as the next one can follow it.
   private var tap: Spot?
   private var landing = Spot(point: Point(x: 0, y: 0), time: 0)
   /// Where the finger last came to rest.
@@ -57,7 +62,9 @@ public struct RemoteDesktopTrackpadTouch: Sendable {
   /// How far along that way the pointer is.
   private var followed = Point(x: 0, y: 0)
 
-  public init() {}
+  public init(countsClicks: Bool = false) {
+    self.countsClicks = countsClicks
+  }
 
   /// Whether the finger moves the pointer, so that it can no longer turn out to be a tap or one of two.
   public var isFollowing: Bool { phase == .sliding || phase == .dragging }
@@ -111,12 +118,10 @@ public struct RemoteDesktopTrackpadTouch: Sendable {
       if Self.distance(landing.point, point) >= Self.slideDistance { return slide() }
       // A finger that only rested asks for nothing, but the tap before it still does.
       if time - landing.time > Self.tapTime { return click() }
-      if tap != nil {
-        tap = nil
-        return [.doubleClick]
-      }
-      tap = Spot(point: point, time: time)
-      return []
+      let follows = tap != nil
+      tap = follows && !countsClicks ? nil : Spot(point: point, time: time)
+      if countsClicks { return [follows ? .nextClick : .click] }
+      return follows ? [.doubleClick] : []
     }
   }
 
@@ -141,11 +146,11 @@ public struct RemoteDesktopTrackpadTouch: Sendable {
     Self.distance(landing.point, way.last?.point ?? landing.point) > Self.holdDistance
   }
 
-  /// The click a tap still waited for.
+  /// Nothing follows the last tap any more, so the click it waited with goes out.
   private mutating func click() -> [Action] {
-    guard tap != nil else { return [] }
+    let waited = tap != nil && !countsClicks
     tap = nil
-    return [.click]
+    return waited ? [.click] : []
   }
 
   /// The pointer follows from where the finger came down, not from where it was found to slide.

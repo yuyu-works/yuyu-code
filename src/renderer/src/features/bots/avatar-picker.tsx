@@ -1,14 +1,28 @@
-// Bot avatar picker: one of twelve characters in a set (geometric monsters or plush blobs) or a
-// 1-2 character monogram, either in one of eight palettes, or a center-cropped local image of at
-// most 64 KB.
+// Bot avatar picker: a character from the built-in sets (geometric and plush monsters) or an
+// installed avatar pack, a 1-2 character monogram in one of eight palettes, or a center-cropped
+// local image of at most 64 KB.
 
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties } from 'react'
+import {
+  memo,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import { ArrowRight01Icon, ImageUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   mergeAvatarPickerPacks,
   resolveAvatarLocalizedName,
+  resolveAvatarPackLocaleText,
   type AvatarPackAvatar,
+  type AvatarPickerPackEntry,
   type InstalledAvatarPack,
 } from '@shared/avatar-packs'
 import { collectAvatarRigAssets } from '@shared/avatar-rig'
@@ -25,15 +39,18 @@ import {
   type BotAvatarSet,
 } from '@shared/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { observeInView } from '@renderer/features/artifacts/use-in-view'
+import { useStableCallback } from '@renderer/features/session/composer/use-stable-callback'
 import { Segmented, SetButton, SetInput } from '@renderer/features/settings/controls'
+import { moveGridFocus } from '@renderer/lib/grid-focus'
 import {
   currentAvatar,
+  FIRST_CHARACTER,
   pickPreset,
   presetBase,
   sameAvatar,
   sendPick,
   showAvatar,
-  type Look,
   type Picks,
   type PresetPick,
 } from './avatar-picks'
@@ -109,19 +126,20 @@ function PickerPackTile({
   active,
   palette,
   hostId,
-  avName,
+  seen,
 }: {
   pack: InstalledAvatarPack
   avatar: AvatarPackAvatar
   active: boolean
   palette: BotAvatarPalette
   hostId: string | null
-  avName: string
+  /** Whether the list was scrolled here yet; until then the tile holds the image's place. */
+  seen: boolean
 }) {
   const hKey = avatarPackHostKey(hostId)
   const rigPaths = useMemo(
-    () => (active && avatar.rig ? collectAvatarRigAssets(avatar.rig) : []),
-    [active, avatar.rig],
+    () => (active && seen && avatar.rig ? collectAvatarRigAssets(avatar.rig) : []),
+    [active, seen, avatar.rig],
   )
   const allAssets = useAvatarPacksStore((s) => (rigPaths.length > 0 ? s.assets : null))
   const ensureAsset = useAvatarPacksStore((s) => s.ensureAsset)
@@ -144,7 +162,7 @@ function PickerPackTile({
     return map
   }, [rigPaths, allAssets, hKey, pack.id])
   const rigReady =
-    active && Boolean(avatar.rig) && rigPaths.every((rel) => Boolean(rigAssets?.[rel]))
+    active && seen && Boolean(avatar.rig) && rigPaths.every((rel) => Boolean(rigAssets?.[rel]))
 
   const previewUrl = pack.previews?.[avatar.id]
   const tileStyle = avatar.mode === 'tinted' ? TINTED_TILE_STYLE[palette] : TINTED_TILE_STYLE.slate
@@ -155,13 +173,248 @@ function PickerPackTile({
         <BotRig rig={avatar.rig} state="idle" animate assets={rigAssets} />
       ) : previewUrl ? (
         <img
-          src={previewUrl}
-          alt={avName}
+          src={seen ? previewUrl : undefined}
+          alt=""
+          decoding="async"
           draggable={false}
           className="h-full w-full object-cover"
         />
       ) : null}
     </span>
+  )
+}
+
+/** A character's address in the list: its group, then its id there. */
+const tileKey = (group: string, id: string) => `${group}/${id}`
+const packGroup = (packId: string) => `pack:${packId}`
+
+/** The character `key` names in `group`, so a group renders again only for its own changes. */
+const inGroup = (key: string | undefined, group: string) =>
+  key?.startsWith(`${group}/`) ? key.slice(group.length + 1) : undefined
+
+/** The installed avatar a Bot's own copy came from; null once its pack is gone. */
+function findPackAvatar(
+  entries: AvatarPickerPackEntry[],
+  { packId, avatarId }: Extract<BotAvatarSpec, { kind: 'pack' }>,
+) {
+  const entry = entries.find(({ pack }) => pack.id === packId)
+  const avatar = entry?.pack.avatars.find(({ id }) => id === avatarId)
+  return entry && avatar ? { entry, avatar } : null
+}
+
+function AvatarTile({
+  tile,
+  name,
+  selected,
+  tabStop,
+  onPick,
+  children,
+}: {
+  tile: string
+  name: string
+  selected: boolean
+  tabStop: boolean
+  onPick: () => void
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-selected={selected}
+      tabIndex={tabStop ? 0 : -1}
+      title={name}
+      data-avatar-tile={tile}
+      data-active={selected ? 'true' : undefined}
+      onClick={onPick}
+      className="kbe-preset-btn"
+    >
+      {children}
+      <span className="kbe-preset-btn__name">{name}</span>
+    </button>
+  )
+}
+
+function AvatarGroup({
+  name,
+  note,
+  ref,
+  children,
+}: {
+  name: string
+  note?: string
+  ref?: Ref<HTMLDivElement>
+  children: ReactNode
+}) {
+  const label = useId()
+  return (
+    <div ref={ref} role="group" aria-labelledby={label} className="kbe-group">
+      <div id={label} role="presentation" className="kbe-group__head">
+        <span className="kbe-group__name">{name}</span>
+        {note && <span className="kbe-group__note">{note}</span>}
+      </div>
+      <div role="presentation" className="kbe-preset-grid">
+        {children}
+      </div>
+    </div>
+  )
+}
+
+const SetGroup = memo(function SetGroup({
+  set,
+  palette,
+  selected,
+  tabStop,
+  onPick,
+}: {
+  set: BotAvatarSet
+  palette: BotAvatarPalette
+  selected: string | undefined
+  tabStop: string | undefined
+  onPick: (set: BotAvatarSet, preset: BotAvatarPreset) => void
+}) {
+  const { t } = useTranslation('bots')
+  const { t: own } = useTranslation('yuyu')
+  return (
+    <AvatarGroup name={own(`avatar.sets.${set}`)}>
+      {BOT_AVATAR_PRESETS.map((preset) => (
+        <AvatarTile
+          key={preset}
+          tile={tileKey(set, preset)}
+          name={set === 'blob' ? own(`avatar.plush.${preset}`) : t(`avatar.presets.${preset}`)}
+          selected={selected === preset}
+          tabStop={tabStop === preset}
+          onPick={() => onPick(set, preset)}
+        >
+          <BotPresetGlyph
+            preset={preset}
+            palette={palette}
+            set={set}
+            size={42}
+            className="kbe-preset-btn__img"
+          />
+        </AvatarTile>
+      ))}
+    </AvatarGroup>
+  )
+})
+
+const PackGroup = memo(function PackGroup({
+  entry,
+  palette,
+  selected,
+  selectedPalette,
+  tabStop,
+  onPick,
+}: {
+  entry: AvatarPickerPackEntry
+  /** The color of a tinted avatar its pack gives none. */
+  palette: BotAvatarPalette
+  selected: string | undefined
+  selectedPalette: BotAvatarPalette | undefined
+  tabStop: string | undefined
+  onPick: (
+    entry: AvatarPickerPackEntry,
+    avatar: AvatarPackAvatar,
+    palette: BotAvatarPalette,
+  ) => void
+}) {
+  const { t, i18n } = useTranslation('bots')
+  const { pack, sourceHostId } = entry
+  const group = useRef<HTMLDivElement>(null)
+  // Many packs hold hundreds of images, so a group decodes its own once it is scrolled to.
+  const [seen, setSeen] = useState(false)
+  useEffect(() => {
+    if (seen || !group.current) return
+    return observeInView(group.current, (inView) => {
+      if (inView) setSeen(true)
+    })
+  }, [seen])
+
+  return (
+    <AvatarGroup
+      ref={group}
+      name={resolveAvatarPackLocaleText(pack, i18n.language).name}
+      note={t('avatar.packStatesCount', { count: pack.states.length })}
+    >
+      {pack.avatars.map((avatar) => {
+        const active = selected === avatar.id
+        // A tile shows the colors picking it gives.
+        const shown = (active && selectedPalette) || (avatar.defaultPalette ?? palette)
+        return (
+          <AvatarTile
+            key={avatar.id}
+            tile={tileKey(packGroup(pack.id), avatar.id)}
+            name={resolveAvatarLocalizedName(avatar.name, avatar.locales, i18n.language)}
+            selected={active}
+            tabStop={tabStop === avatar.id}
+            onPick={() => onPick(entry, avatar, shown)}
+          >
+            <PickerPackTile
+              pack={pack}
+              avatar={avatar}
+              active={active}
+              palette={shown}
+              hostId={sourceHostId}
+              seen={seen}
+            />
+          </AvatarTile>
+        )
+      })}
+    </AvatarGroup>
+  )
+})
+
+/** The arrow keys pick the color next to the focused one, as in any radio group. */
+function pickNextColor(event: KeyboardEvent<HTMLElement>): void {
+  const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown'
+  if (!forward && event.key !== 'ArrowLeft' && event.key !== 'ArrowUp') return
+  const swatches = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'))
+  const at = swatches.indexOf(event.target as HTMLElement)
+  const next = swatches.at((at + (forward ? 1 : -1)) % swatches.length)
+  event.preventDefault()
+  next?.focus()
+  next?.click()
+}
+
+function PaletteRow({
+  value,
+  off = false,
+  onPick,
+}: {
+  value: BotAvatarPalette
+  /** Whether the avatar has no color to pick. The row then keeps its room, so nothing moves. */
+  off?: boolean
+  onPick: (palette: BotAvatarPalette) => void
+}) {
+  const { t } = useTranslation('bots')
+  return (
+    <div
+      className="kbe-palette-row"
+      role="radiogroup"
+      aria-label={t('avatar.paletteLabel')}
+      data-off={off ? '' : undefined}
+      onKeyDown={pickNextColor}
+    >
+      {BOT_AVATAR_PALETTES.map((palette) => {
+        const active = value === palette
+        return (
+          <button
+            key={palette}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            aria-label={t(`avatar.palettes.${palette}`)}
+            title={t(`avatar.palettes.${palette}`)}
+            tabIndex={active ? 0 : -1}
+            data-active={active ? 'true' : undefined}
+            onClick={() => onPick(palette)}
+            className="kbe-swatch"
+            style={SWATCH_COLOR[palette]}
+          />
+        )
+      })}
+    </div>
   )
 }
 
@@ -235,8 +488,7 @@ export function AvatarPicker({
   onUploadReady: (upload: PendingAvatarUpload | null) => void
   onPackSelect?: (selection: PendingPackAvatarSelection) => void
 }) {
-  const { t, i18n } = useTranslation('bots')
-  const { t: own } = useTranslation('yuyu')
+  const { t } = useTranslation('bots')
   const [tab, setTab] = useState<Tab>(
     value.kind === 'image' ? 'upload' : value.kind === 'monogram' ? 'monogram' : 'preset',
   )
@@ -276,60 +528,72 @@ export function AvatarPicker({
   if (!sameAvatar(picks.shown, value)) setPicks(showAvatar(picks, value))
   const avatar = currentAvatar(picks)
 
-  // A monogram or an upload stores no set, so coming back to the characters keeps the last look.
-  const [kept, setKept] = useState<Look>(() =>
-    value.kind === 'preset' ? { set: value.set, outfit: value.outfit } : {},
-  )
-  const { preset: currentPreset, palette: currentPalette, look } = presetBase(avatar, kept)
+  // A monogram, an upload or a pack's avatar stores no character, so coming back to the characters
+  // finds the last one here.
+  const [kept, setKept] = useState(FIRST_CHARACTER)
+  if (avatar.kind === 'preset' && avatar !== kept) setKept(avatar)
+  const character = presetBase(avatar, kept)
+  const packed = avatar.kind === 'pack' ? findPackAvatar(packEntries, avatar) : null
+  const currentPalette = (avatar.kind !== 'image' && avatar.palette) || character.palette
   const currentText =
     avatar.kind === 'monogram' ? avatar.text : [...(name.trim() || 'B')].slice(0, 2).join('')
-  const drawn: BotAvatarSpec = {
-    kind: 'preset',
-    preset: currentPreset,
-    palette: currentPalette,
-    ...look,
-  }
-  const currentSet = botAvatarSet(drawn)
-  // A stored outfit is no longer drawn, but a pick keeps it: put away while trying the plush set.
-  const [worn, setWorn] = useState(look.outfit)
 
   const send = (next: BotAvatarSpec) => {
     setPicks((now) => sendPick(now, next))
     onChange(next)
   }
-  const choose = (pick: PresetPick) => {
-    const made = pickPreset(avatar, kept, worn, pick)
-    setWorn(made.worn)
-    setKept({ set: made.avatar.set, outfit: made.avatar.outfit })
-    send(made.avatar)
-  }
-  const presetName = (preset: BotAvatarPreset, full: boolean) =>
-    currentSet === 'blob'
-      ? own(`avatar.plush.${preset}`)
-      : full
-        ? t(`avatar.presets.${preset}`)
-        : t(`avatar.shortPresets.${preset}`)
+  const choose = (pick: PresetPick) => send(pickPreset(avatar, kept, pick))
 
-  const paletteRow = (pick: (palette: BotAvatarPalette) => void) => (
-    <div className="kbe-palette-row" role="radiogroup" aria-label={t('avatar.paletteLabel')}>
-      {BOT_AVATAR_PALETTES.map((palette) => {
-        const active = currentPalette === palette
-        return (
-          <button
-            key={palette}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            aria-label={t(`avatar.palettes.${palette}`)}
-            title={t(`avatar.palettes.${palette}`)}
-            data-active={active ? 'true' : undefined}
-            onClick={() => pick(palette)}
-            className="kbe-swatch"
-            style={SWATCH_COLOR[palette]}
-          />
-        )
-      })}
-    </div>
+  const selected =
+    avatar.kind === 'preset'
+      ? tileKey(botAvatarSet(avatar), character.preset)
+      : avatar.kind === 'pack'
+        ? tileKey(packGroup(avatar.packId), avatar.avatarId)
+        : undefined
+  // The list is one Tab stop: the character focused last, else the one selected, else the first.
+  const [focused, setFocused] = useState<string>()
+  const tiles = useMemo(
+    () => [
+      ...BOT_AVATAR_SETS.flatMap((set) => BOT_AVATAR_PRESETS.map((id) => tileKey(set, id))),
+      ...packEntries.flatMap(({ pack }) =>
+        pack.avatars.map(({ id }) => tileKey(packGroup(pack.id), id)),
+      ),
+    ],
+    [packEntries],
+  )
+  const tabStop = [focused, selected].find((key) => key && tiles.includes(key)) ?? tiles[0]
+
+  const pickCharacter = useStableCallback((set: BotAvatarSet, preset: BotAvatarPreset) => {
+    // The one selected stays as it is stored, in a set only a newer app draws too.
+    if (selected === tileKey(set, preset)) send(avatar)
+    else choose({ set, preset })
+  })
+
+  const pickPackAvatar = useStableCallback(
+    (
+      { pack, sourceHostId }: AvatarPickerPackEntry,
+      av: AvatarPackAvatar,
+      color: BotAvatarPalette,
+    ) => {
+      onUploadReady(null)
+      const palette = av.mode === 'tinted' ? color : undefined
+      onPackSelect?.({
+        packId: pack.id,
+        avatarId: av.id,
+        mode: av.mode,
+        ...(palette ? { palette } : {}),
+        previewUrl: pack.previews?.[av.id] ?? null,
+        sourceHostId,
+      })
+      onChange({
+        kind: 'pack',
+        packId: pack.id,
+        avatarId: av.id,
+        mode: av.mode,
+        ...(palette ? { palette } : {}),
+        file: `avatar-idle.${av.states.idle.split('.').pop() ?? 'svg'}`,
+      })
+    },
   )
 
   const handleFile = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -348,54 +612,6 @@ export function AvatarPicker({
     } catch {
       setUploadError(t('avatar.uploadTooLarge'))
     }
-  }
-
-  const pickPackCharacter = (
-    pack: InstalledAvatarPack,
-    av: AvatarPackAvatar,
-    sourceHostId: string | null,
-  ) => {
-    onUploadReady(null)
-    const palette = av.mode === 'tinted' ? (av.defaultPalette ?? currentPalette) : undefined
-    const previewUrl = pack.previews?.[av.id] ?? null
-    if (onPackSelect) {
-      onPackSelect({
-        packId: pack.id,
-        avatarId: av.id,
-        mode: av.mode,
-        ...(palette ? { palette } : {}),
-        previewUrl,
-        sourceHostId,
-      })
-    }
-    onChange({
-      kind: 'pack',
-      packId: pack.id,
-      avatarId: av.id,
-      mode: av.mode,
-      ...(palette ? { palette } : {}),
-      file: `avatar-idle.${av.states.idle.split('.').pop() ?? 'svg'}`,
-    })
-  }
-
-  const handlePaletteChange = (palette: BotAvatarPalette) => {
-    if (avatar.kind === 'pack') {
-      const entry = packEntries.find((e) => e.pack.id === avatar.packId)
-      const av = entry?.pack.avatars.find((a) => a.id === avatar.avatarId)
-      if (onPackSelect && entry && av && av.mode === 'tinted') {
-        onPackSelect({
-          packId: entry.pack.id,
-          avatarId: av.id,
-          mode: av.mode,
-          palette,
-          previewUrl: entry.pack.previews?.[av.id] ?? null,
-          sourceHostId: entry.sourceHostId,
-        })
-      }
-      onChange({ ...avatar, palette })
-      return
-    }
-    choose({ palette })
   }
 
   return (
@@ -418,7 +634,8 @@ export function AvatarPicker({
             setTab(id)
             if (id === 'preset') {
               onUploadReady(null)
-              choose({})
+              // Coming back from a look at the other tabs leaves a character as it is.
+              if (avatar.kind !== 'preset' && avatar.kind !== 'pack') choose({})
             } else if (id === 'monogram') {
               onUploadReady(null)
               send({
@@ -431,98 +648,55 @@ export function AvatarPicker({
         />
       </div>
 
-      <div className="kbe-subblock">
+      <div className="kbe-subblock" data-tab={tab}>
         {tab === 'preset' && (
           <>
-            <div className="kbe-look">
-              <span className="kbe-look__label">{own('avatar.set')}</span>
-              <Segmented<BotAvatarSet>
-                label={own('avatar.set')}
-                size="sm"
-                value={currentSet}
-                options={BOT_AVATAR_SETS.map((set) => ({
-                  value: set,
-                  label: own(`avatar.sets.${set}`),
-                }))}
-                onChange={(set) => choose({ set })}
-              />
-            </div>
-            <div className="kbe-preset-grid">
-              {BOT_AVATAR_PRESETS.map((preset) => {
-                const active = avatar.kind === 'preset' && currentPreset === preset
+            <div
+              role="listbox"
+              aria-label={t('avatar.tabPresets')}
+              className="kbe-groups"
+              onKeyDown={(event) => moveGridFocus(event, '[data-avatar-tile]')}
+              onFocus={(event) => setFocused(event.target.dataset.avatarTile)}
+            >
+              {BOT_AVATAR_SETS.map((set) => (
+                <SetGroup
+                  key={set}
+                  set={set}
+                  palette={character.palette}
+                  selected={inGroup(selected, set)}
+                  tabStop={inGroup(tabStop, set)}
+                  onPick={pickCharacter}
+                />
+              ))}
+              {packEntries.map((entry) => {
+                const group = packGroup(entry.pack.id)
+                const picked = inGroup(selected, group)
                 return (
-                  <button
-                    key={preset}
-                    type="button"
-                    title={presetName(preset, true)}
-                    aria-pressed={active}
-                    data-active={active ? 'true' : undefined}
-                    onClick={() => choose({ preset })}
-                    className="kbe-preset-btn"
-                  >
-                    <BotPresetGlyph
-                      preset={preset}
-                      palette={currentPalette}
-                      set={currentSet}
-                      size={42}
-                      className="kbe-preset-btn__img"
-                    />
-                    <span className="kbe-preset-btn__name">{presetName(preset, false)}</span>
-                  </button>
+                  <PackGroup
+                    key={entry.pack.id}
+                    entry={entry}
+                    palette={character.palette}
+                    selected={picked}
+                    selectedPalette={picked ? currentPalette : undefined}
+                    tabStop={inGroup(tabStop, group)}
+                    onPick={pickPackAvatar}
+                  />
                 )
               })}
             </div>
-            {(avatar.kind !== 'pack' || avatar.mode === 'tinted') &&
-              paletteRow(handlePaletteChange)}
-            {packEntries.map(({ pack, sourceHostId }) => (
-              <div
-                key={pack.id}
-                className="border-t border-(--border-subtle) pt-3 flex flex-col gap-2"
-              >
-                <div className="flex items-center justify-between gap-2 text-caption">
-                  <span className="font-medium text-(--text-primary)">{pack.name}</span>
-                  <span className="text-(--text-tertiary)">
-                    {t('avatar.packStatesCount', { count: pack.states.length })}
-                  </span>
-                </div>
-                <div className="kbe-preset-grid">
-                  {pack.avatars.map((av) => {
-                    const active =
-                      avatar.kind === 'pack' &&
-                      avatar.packId === pack.id &&
-                      avatar.avatarId === av.id
-                    const avName = resolveAvatarLocalizedName(av.name, av.locales, i18n.language)
-                    return (
-                      <button
-                        key={av.id}
-                        type="button"
-                        title={avName}
-                        aria-pressed={active}
-                        data-active={active ? 'true' : undefined}
-                        onClick={() => pickPackCharacter(pack, av, sourceHostId)}
-                        className="kbe-preset-btn"
-                      >
-                        <PickerPackTile
-                          pack={pack}
-                          avatar={av}
-                          active={active}
-                          palette={currentPalette}
-                          hostId={sourceHostId}
-                          avName={avName}
-                        />
-                        <span className="kbe-preset-btn__name">{avName}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            ))}
-
-            <div className="flex items-center justify-between gap-2 border-t border-(--border-subtle) pt-2.5 text-caption text-(--text-tertiary)">
-              <span>{t('avatar.packsHint')}</span>
+            <div className="kbe-foot">
+              <PaletteRow
+                value={currentPalette}
+                off={avatar.kind === 'pack' && packed?.avatar.mode !== 'tinted'}
+                onPick={(palette) =>
+                  packed
+                    ? pickPackAvatar(packed.entry, packed.avatar, palette)
+                    : choose({ palette })
+                }
+              />
               <button
                 type="button"
-                className="inline-flex shrink-0 items-center gap-1 font-medium text-(--control-on) hover:underline"
+                className="kbe-foot__link"
                 onClick={() => openMarketplace({ tab: 'themes', hostId })}
               >
                 {t('avatar.browsePacks')}
@@ -557,7 +731,10 @@ export function AvatarPicker({
                 className="kbe-monogram-input"
               />
             </div>
-            {paletteRow((palette) => send({ kind: 'monogram', text: currentText || 'B', palette }))}
+            <PaletteRow
+              value={currentPalette}
+              onPick={(palette) => send({ kind: 'monogram', text: currentText || 'B', palette })}
+            />
           </div>
         )}
 

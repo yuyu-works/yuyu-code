@@ -1,28 +1,26 @@
 package com.anzhiyu.yuyucode.android.ui.teams
 
+import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.TeamErrand
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
@@ -46,32 +47,40 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.AccountAvatar
-import com.anzhiyu.yuyucode.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
+import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
-import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsGroupSection
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsItemRow
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsLazyPage
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsRowDivider
-import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.teams.TeamAccess
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceView
 import com.anzhiyu.yuyucode.kit.teams.TeamMemberView
+import com.anzhiyu.yuyucode.kit.teams.TeamProgress
 import com.anzhiyu.yuyucode.kit.teams.TeamProjectView
 import com.anzhiyu.yuyucode.kit.teams.TeamRepositoryView
 import com.anzhiyu.yuyucode.kit.teams.TeamResourceKind
 import com.anzhiyu.yuyucode.kit.teams.TeamResourceView
 import com.anzhiyu.yuyucode.kit.teams.TeamRole
 import com.anzhiyu.yuyucode.kit.teams.TeamStanding
+import com.anzhiyu.yuyucode.kit.teams.TeamTask
+import com.anzhiyu.yuyucode.kit.teams.TeamTrouble
 import com.anzhiyu.yuyucode.kit.teams.TeamView
+import com.anzhiyu.yuyucode.kit.teams.TeamWait
 
 /** The page for [route], which is about a team on the server in use. */
 @Composable
-internal fun TeamRoute(app: AppModel, route: AppRoute, onBack: () -> Unit, onNavigate: (AppRoute) -> Unit) {
+internal fun TeamRoute(
+    app: AppModel,
+    activity: AppCompatActivity,
+    route: AppRoute,
+    onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
     val id = when (route) {
         is AppRoute.TeamProject -> route.team
         is AppRoute.TeamMembers -> route.team
@@ -100,7 +109,7 @@ internal fun TeamRoute(app: AppModel, route: AppRoute, onBack: () -> Unit, onNav
         is AppRoute.TeamMembers -> MembersScreen(app, view, onBack)
         is AppRoute.TeamResources -> ResourcesScreen(app, view, server, isReached, onBack, onNavigate)
         is AppRoute.TeamResource -> ResourceScreen(app, view, route, onBack)
-        is AppRoute.TeamDevices -> DevicesScreen(app, view, onBack)
+        is AppRoute.TeamDevices -> DevicesScreen(app, activity, view, onBack)
         else -> Unit
     }
 }
@@ -121,21 +130,30 @@ private fun ProjectScreen(
             icon = YuyuIcon.Folder,
             heading = YuyuTeamStrings.t("You’re no longer in this project"),
             text = YuyuTeamStrings.t("Its content was cleared from this phone."),
-            button = TeamPageButton(
-                YuyuTeamStrings.tf("Back to %@", view.title),
-                YuyuButtonStyle.Primary,
-                onBack,
+            buttons = listOf(
+                TeamPageButton(YuyuTeamStrings.tf("Back to %@", view.title), YuyuButtonStyle.Primary, onClick = onBack),
             ),
             onBack = onBack,
         )
-        project.name == null && project.stop == null -> NoticeScreen(
-            title = view.title,
-            icon = YuyuIcon.Key,
-            heading = YuyuTeamStrings.t(project.keyTitle),
-            text = YuyuTeamStrings.t(view.keyText(project)),
-            button = TeamPageButton(YuyuTeamStrings.t("Try again"), YuyuButtonStyle.Primary, app.teams::readSoon),
-            onBack = onBack,
-        )
+        project.name == null && project.stop == null -> {
+            val renewal = rememberKeyRenewal(app, view, project.id)
+            val isBroken = project.access == TeamAccess.BROKEN
+            NoticeScreen(
+                title = view.title,
+                icon = YuyuIcon.Key,
+                heading = YuyuTeamStrings.t(project.keyTitle),
+                text = YuyuTeamStrings.t(view.keyText(project)),
+                buttons = listOf(
+                    if (isBroken) {
+                        TeamPageButton(YuyuTeamStrings.t("Update team keys"), YuyuButtonStyle.Primary, renewal.isBusy, renewal.begin)
+                    } else {
+                        TeamPageButton(YuyuTeamStrings.t("Try again"), YuyuButtonStyle.Primary, onClick = app.teams::readSoon)
+                    },
+                ),
+                note = renewal.note,
+                onBack = onBack,
+            )
+        }
         else -> ProjectPage(app, view, project, isReached, onBack, onNavigate)
     }
 }
@@ -145,9 +163,74 @@ private val TeamProjectView.keyTitle: String
 
 /** Who can hand over the key to [project]: a computer of the user's own, or else anybody in it. */
 private fun TeamView.keyText(project: TeamProjectView): String = when {
-    project.access == TeamAccess.BROKEN -> "Updating the team’s keys fixes it, and nobody’s work is interrupted."
-    devices.any { !it.isThisPhone } -> "Open a computer you’ve already approved. It hands the key over on its own."
+    project.access == TeamAccess.BROKEN -> KEY_FIX
+    otherDevices.isNotEmpty() -> "Open a computer you’ve already approved. It hands the key over on its own."
     else -> "It arrives once any teammate on this project is online."
+}
+
+/** Making a new key for the team or for one of its projects, and how that goes. */
+private class KeyRenewal(val isBusy: Boolean, val note: String?, val begin: () -> Unit)
+
+/** For the team's key, or for that of [project]. */
+@Composable
+private fun rememberKeyRenewal(app: AppModel, view: TeamView, project: String?): KeyRenewal {
+    val server by app.state.collectSliceAsState { it.activeInstance }
+    val task = TeamTask(TeamTask.Kind.RENEW_KEY, view.id, project.orEmpty())
+    val progress = app.teams.work.progress.collectAsState().value[task]
+    if (progress == TeamProgress.Done) LaunchedEffect(Unit) { app.teams.work.end(task) }
+    // What went wrong is no news any more when the page is opened again.
+    DisposableEffect(task) {
+        onDispose { if (app.teams.work.progress.value[task] is TeamProgress.Stuck) app.teams.work.end(task) }
+    }
+    return KeyRenewal(
+        isBusy = progress is TeamProgress.Running,
+        note = when (progress) {
+            is TeamProgress.Stuck -> if (progress.trouble == TeamTrouble.TOO_OFTEN) {
+                YuyuTeamStrings.t("Updated too often. Try again later.")
+            } else {
+                troubleText(progress.trouble)
+            }
+            is TeamProgress.Running -> when (progress.waitsFor) {
+                TeamWait.SERVER -> YuyuTeamStrings.tf("Can’t reach %@. This picks up once you’re back.", server.nameInText)
+                TeamWait.SIGN_IN -> YuyuInstanceStrings.t("Sign in again")
+                TeamWait.KEYS -> YuyuTeamStrings.t("Waiting for a security update")
+                null -> null
+            }
+            TeamProgress.Done, null -> null
+        },
+        begin = { app.teams.renewKey(view.id, project) },
+    )
+}
+
+/** Says that a key does not work, and makes a new one. */
+@Composable
+private fun BrokenKey(app: AppModel, view: TeamView, project: String?) {
+    val renewal = rememberKeyRenewal(app, view, project)
+    SettingsGroupSection(footer = renewal.note) {
+        SettingsItemRow(
+            title = YuyuTeamStrings.t("The key we received doesn’t work"),
+            subtitle = YuyuTeamStrings.t(KEY_FIX),
+            icon = YuyuIcon.Key,
+            wraps = true,
+        )
+        YuyuButton(
+            text = YuyuTeamStrings.t("Update team keys"),
+            onClick = renewal.begin,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+            enabled = view.canSign,
+            loading = renewal.isBusy,
+        )
+    }
+}
+
+/** Says that nothing can be changed until a key has. */
+@Composable
+private fun RekeyingRow(rekeying: Rekeying) {
+    SettingsGroupSection {
+        SettingsItemRow(title = rekeying.title, subtitle = rekeying.text, icon = YuyuIcon.Clock, wraps = true)
+    }
 }
 
 @Composable
@@ -165,6 +248,7 @@ private fun ProjectPage(
     val showsRepository = project.isRepositoryRead || project.repository != null || isComing
     val showsResources = project.areResourcesRead || project.resources.isNotEmpty() || isComing
     val note = YuyuTeamStrings.t("Change members, the repository or resources on a computer.")
+    val rekeying = view.rekeying(project, rememberNow())
     SettingsLazyPage(
         title = project.title,
         subtitle = listOfNotNull(view.title, YuyuTeamStrings.t("You’re the lead").takeIf { project.isLedByMe })
@@ -174,6 +258,8 @@ private fun ProjectPage(
     ) {
         if (stop != null) {
             item(key = "stop") { StopCard(app, view, stop) }
+        } else if (project.access == TeamAccess.BROKEN) {
+            item(key = "key") { BrokenKey(app, view, project.id) }
         } else if (project.access != TeamAccess.READY) {
             item(key = "key") {
                 SettingsGroupSection {
@@ -181,10 +267,12 @@ private fun ProjectPage(
                         title = YuyuTeamStrings.t(project.keyTitle),
                         subtitle = YuyuTeamStrings.t(view.keyText(project)),
                         icon = YuyuIcon.Key,
+                        wraps = true,
                     )
                 }
             }
         }
+        if (rekeying != null && stop == null) item(key = "rekeying") { RekeyingRow(rekeying) }
         // Whoever sees a project is in it, so nobody means that its records were not read.
         if (project.members.isNotEmpty()) {
             if (project.leads.isEmpty()) {
@@ -270,11 +358,21 @@ private fun MembersScreen(app: AppModel, view: TeamView, onBack: () -> Unit) {
         onRefresh = app::readTeams,
     ) {
         if (view.waiting.isNotEmpty()) {
+            view.signingTrouble?.let { item(key = "trouble") { PageNote(it) } }
             item(key = "waiting") {
                 SettingsGroupSection(header = countedTitle("Waiting for device approval", view.waiting.size)) {
                     view.waiting.forEachIndexed { index, device ->
                         if (index > 0) SettingsRowDivider(PERSON_INDENT)
-                        MarkedRow(title = device.title, detail = device.detail(now)) { WaitingDeviceMark(device) }
+                        MarkedRow(
+                            title = device.title,
+                            detail = device.detail(now),
+                            modifier = Modifier.clickable(
+                                enabled = view.canSign,
+                                onClickLabel = device.action,
+                                role = Role.Button,
+                            ) { app.teams.beginWith(view.id, device) },
+                            trailing = { RowPill(device.action, isEnabled = view.canSign) },
+                        ) { WaitingDeviceMark(device) }
                     }
                 }
             }
@@ -292,6 +390,14 @@ private fun MembersScreen(app: AppModel, view: TeamView, onBack: () -> Unit) {
         }
     }
 }
+
+/** Why this phone may not let anybody in or take anything out now, or null when it may. */
+private val TeamView.signingTrouble: String?
+    get() = when {
+        stop != null -> "Team actions are paused for safety"
+        isRestoring -> "Your company is restoring the server"
+        else -> null
+    }
 
 private val TeamMemberView.detail: String
     get() {
@@ -325,6 +431,7 @@ private fun ResourcesScreen(
         onBack = onBack,
         onRefresh = app::readTeams,
     ) {
+        if (view.access == TeamAccess.BROKEN) item(key = "key") { BrokenKey(app, view, project = null) }
         item(key = "resources") {
             SettingsGroupSection {
                 if (view.resources.isEmpty()) {
@@ -439,60 +546,121 @@ private fun ResourceScreen(app: AppModel, view: TeamView, route: AppRoute.TeamRe
 private fun String.inParts(): List<String> = lineSequence().chunked(LINES_AT_ONCE) { it.joinToString("\n") }.toList()
 
 @Composable
-private fun DevicesScreen(app: AppModel, view: TeamView, onBack: () -> Unit) {
+private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: TeamView, onBack: () -> Unit) {
+    val t = YuyuTeamStrings::t
     val mine = view.devices.firstOrNull { it.isThisPhone }
     val others = view.devices.filterNot { it.isThisPhone }
     val notices = view.notices.filter { it.isRead }
+    val rekeying = view.anyRekeying(rememberNow())
     var openDevice by rememberSaveable { mutableStateOf<String?>(null) }
     fun toggle(device: TeamDeviceView) {
         openDevice = device.id.takeIf { it != openDevice }
     }
+    var asked by rememberSaveable { mutableStateOf<String?>(null) }
+    // It is off the list before the user has heard that it is out.
+    remember(asked) { view.devices.firstOrNull { it.id == asked } }?.let { device ->
+        RevokeDialogs(app, activity, view, device, onDone = { asked = null }, onClose = { asked = null })
+    }
     SettingsLazyPage(
-        title = YuyuTeamStrings.t("Devices & security"),
+        title = t("Devices & security"),
         subtitle = view.title,
         onBack = onBack,
         onRefresh = app::readTeams,
     ) {
+        view.signingTrouble?.let { item(key = "trouble") { PageNote(it) } }
         if (mine != null) {
             item(key = "this_phone") {
-                SettingsGroupSection(header = YuyuTeamStrings.t("This phone")) {
+                SettingsGroupSection(header = t("This phone")) {
                     ThisPhoneRow(mine)
                     SettingsRowDivider()
                     val isOpen = openDevice == mine.id
                     SettingsItemRow(
-                        title = YuyuTeamStrings.t("Device fingerprint"),
-                        subtitle = if (isOpen) null else mine.fingerprint.split(' ').take(3).joinToString(" ") + "…",
+                        title = t("Device fingerprint"),
+                        subtitle = if (isOpen) null else mine.fingerprint.shortened(groups = 3),
                         icon = YuyuIcon.Fingerprint,
                         showChevron = !isOpen,
+                        wraps = true,
                         onClick = { toggle(mine) },
                     )
-                    AnimatedVisibility(visible = isOpen) { DeviceDetails(mine) }
+                    AnimatedVisibility(visible = isOpen) {
+                        Column {
+                            DeviceDetails(mine)
+                            YuyuButton(
+                                text = t("Revoke this phone"),
+                                onClick = { asked = mine.id },
+                                modifier = Modifier.padding(start = 50.dp, end = 14.dp, bottom = 14.dp),
+                                style = YuyuButtonStyle.Danger,
+                                enabled = view.canSign && !mine.isLeaving,
+                                compact = true,
+                            )
+                        }
+                    }
+                    if (rekeying != null || view.access != TeamAccess.UNREAD) {
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = rekeying?.title ?: t(view.access.trouble ?: "All device keys are up to date."),
+                            subtitle = rekeying?.text ?: t(KEY_FIX).takeIf { view.access == TeamAccess.BROKEN },
+                            icon = YuyuIcon.Key,
+                            wraps = true,
+                        )
+                    }
                 }
+            }
+        }
+        item(key = "scan") {
+            SettingsGroupSection {
+                SettingsItemRow(
+                    title = t("Scan to approve a device"),
+                    icon = YuyuIcon.Scan,
+                    iconTint = Palette.colors.primaryInk,
+                    titleColor = Palette.colors.primaryInk,
+                    showChevron = true,
+                    enabled = view.canSign,
+                    wraps = true,
+                    onClick = { app.teams.begin(TeamErrand.Scan(view.id)) },
+                )
             }
         }
         item(key = "others") {
             SettingsGroupSection(
                 header = countedTitle("My other devices", others.size),
-                footer = YuyuTeamStrings.t("Use a computer for recovery codes and ownership transfer."),
+                footer = listOfNotNull(
+                    t("Lost a phone? Revoke it here and it gets nothing new.").takeIf { others.isNotEmpty() },
+                    t("Use a computer for recovery codes and ownership transfer."),
+                ).joinToString("\n"),
             ) {
                 if (others.isEmpty()) {
                     SettingsItemRow(
-                        title = YuyuTeamStrings.t("No other devices"),
-                        subtitle = YuyuTeamStrings.t("Approve one more, so losing this phone won’t lock you out."),
+                        title = t("No other devices"),
+                        subtitle = t("Approve one more, so losing this phone won’t lock you out."),
                         icon = YuyuIcon.Devices,
+                        wraps = true,
                     )
                 }
                 others.forEachIndexed { index, device ->
                     if (index > 0) SettingsRowDivider()
                     val isOpen = openDevice == device.id
+                    val revoking = listOfNotNull(t("Revoke"), device.kind.label, device.model).joinToString(", ")
+                    val button = @Composable {
+                        YuyuButton(
+                            text = t("Revoke"),
+                            onClick = { asked = device.id },
+                            modifier = Modifier.semantics { contentDescription = revoking },
+                            style = YuyuButtonStyle.Danger,
+                            enabled = view.canSign,
+                            compact = true,
+                        )
+                    }
                     SettingsItemRow(
                         title = device.kind.label,
-                        subtitle = listOfNotNull(
-                            device.model,
-                            YuyuTeamStrings.tf("Approved %@", dayText(device.approvedAtMs)),
-                        ).joinToString(" · "),
+                        subtitle = if (device.isLost && !device.isLeaving) {
+                            t("What this phone was before. It doesn’t work any more.")
+                        } else {
+                            listOfNotNull(device.model, device.sinceWhen).joinToString(" · ")
+                        },
                         icon = device.kind.icon,
-                        showChevron = !isOpen,
+                        trailing = button.takeUnless { device.isLeaving },
+                        wraps = true,
                         onClick = { toggle(device) },
                     )
                     AnimatedVisibility(visible = isOpen) { DeviceDetails(device) }
@@ -501,7 +669,7 @@ private fun DevicesScreen(app: AppModel, view: TeamView, onBack: () -> Unit) {
         }
         if (notices.isNotEmpty()) {
             item(key = "notices") {
-                SettingsGroupSection(header = YuyuTeamStrings.t("Earlier notices")) {
+                SettingsGroupSection(header = t("Earlier notices")) {
                     notices.forEachIndexed { index, notice ->
                         if (index > 0) SettingsRowDivider(14.dp)
                         Column(
@@ -520,6 +688,10 @@ private fun DevicesScreen(app: AppModel, view: TeamView, onBack: () -> Unit) {
         }
     }
 }
+
+/** When it was let in, or that it is about to be out. */
+private val TeamDeviceView.sinceWhen: String
+    get() = if (isLeaving) YuyuTeamStrings.t("Revoking…") else YuyuTeamStrings.tf("Approved %@", dayText(approvedAtMs))
 
 /** The tag goes below the rest where there is no room for it at the end. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -543,7 +715,7 @@ private fun ThisPhoneRow(phone: TeamDeviceView) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(text = YuyuTeamStrings.t("This phone"), style = YuyuType.rowTitle, color = colors.ink)
                 Text(
-                    text = YuyuTeamStrings.tf("Approved %@", dayText(phone.approvedAtMs)),
+                    text = phone.sinceWhen,
                     style = YuyuType.facts,
                     color = colors.ink3,
                 )
@@ -570,7 +742,7 @@ private fun DeviceDetails(device: TeamDeviceView) {
     ) {
         SelectionContainer {
             Text(
-                text = device.fingerprint.split(' ').chunked(3).joinToString("\n") { it.joinToString("  ") },
+                text = device.fingerprint.inLines,
                 style = YuyuType.mono,
                 color = colors.ink,
             )
@@ -603,12 +775,13 @@ private fun PersonRow(name: String?, detail: String?, tag: String?) {
 private fun MarkedRow(
     title: String,
     detail: String?,
+    modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
     mark: @Composable () -> Unit,
 ) {
     val colors = Palette.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
             .semantics(mergeDescendants = true) {}
@@ -662,36 +835,7 @@ private fun PageNote(text: String) {
     )
 }
 
-/** A page of its own that has only one thing to say. */
-@Composable
-private fun NoticeScreen(
-    title: String,
-    icon: YuyuIcon,
-    heading: String,
-    text: String,
-    button: TeamPageButton,
-    onBack: () -> Unit,
-) {
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Palette.colors.desk),
-    ) {
-        val top = rememberTopSafeInsetDp() + PHONE_TOP_BAR_HEIGHT_DP.dp
-        val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val pageHeight = (maxHeight - top - bottom).coerceAtLeast(0.dp)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(top = top, bottom = bottom),
-        ) {
-            TeamPage(icon = icon, title = heading, text = text, buttons = listOf(button), minHeight = pageHeight)
-        }
-        SettingsTopBar(title = title, onBack = onBack, overlaid = true)
-    }
-}
-
 /** Where the text of a row with an avatar begins. */
 private val PERSON_INDENT = 14.dp + AVATAR_SIZE + 12.dp
 private const val LINES_AT_ONCE = 40
+private const val KEY_FIX = "Updating the team’s keys fixes it, and nobody’s work is interrupted."

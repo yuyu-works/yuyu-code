@@ -117,6 +117,7 @@ struct RemoteDesktopView: View {
         cursor: stream.cursor,
         cursorIncluded: stream.cursorIncluded,
         canControl: stream.canControl,
+        countsClicks: stream.countsClicks,
         hasStickyModifiers: stream.stickyModifiers.hasActiveModifiers,
         showsMouseKeys: showsMouseKeys,
         keyboardTop: keyboardTop,
@@ -384,7 +385,7 @@ struct RemoteDesktopView: View {
   }
 
   @ViewBuilder private func progress(_ text: Text) -> some View {
-    ProgressView().tint(.white)
+    ProgressView().loadingInk(.white)
     stateText(text)
   }
 

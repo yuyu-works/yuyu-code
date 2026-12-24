@@ -172,7 +172,6 @@ const entry = ([english, chinese]) => ({
   },
 })
 const iosText = {
-  'bot.avatar.set': text.set,
   ...Object.fromEntries(
     Object.entries(text.sets).map(([id, pair]) => [`bot.avatar.sets.${id}`, pair]),
   ),
@@ -210,7 +209,6 @@ package com.anzhiyu.yuyucode.android.ui.bots
 
 /** The Bot avatar sets, outfits, characters and palettes as the desktop names them, in English and Chinese. */
 internal object BotFigureText {
-    val set = ${kotlinPair(text.set)}
     val outfit = ${kotlinPair(text.outfit)}
     val noOutfit = ${kotlinPair(text.noOutfit)}
     val palette = ${kotlinPair(text.palette)}

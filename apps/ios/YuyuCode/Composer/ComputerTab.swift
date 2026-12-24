@@ -47,6 +47,7 @@ struct ComputerTab: View {
           Text(held ? "Hand back" : "Stop").font(.system(size: 14, weight: .semibold)).fixedSize()
         }
         .foregroundStyle(held ? Palette.ink : Palette.fox)
+        .loadingInk(held ? Palette.ink : Palette.fox)
         .padding(.horizontal, 12)
         .frame(height: 30)
         .background(held ? Palette.onFill : .white, in: Capsule())

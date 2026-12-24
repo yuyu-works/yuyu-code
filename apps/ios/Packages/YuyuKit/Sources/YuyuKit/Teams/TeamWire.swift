@@ -66,7 +66,6 @@ enum TeamWire {
     var accountId: String?
     var kind: Int
     var revokedSeq: Int?
-    /// Set as soon as the server lets the device do nothing more, before the record says so.
     var revokedAt: String?
     var deviceName: String?
     var deviceModel: String?
@@ -102,11 +101,112 @@ enum TeamWire {
     }
   }
 
+  /// What the server answers to a new request.
+  struct Receipt: Decodable, Sendable {
+    var requestId: String
+    var expiresAt: String
+  }
+
+  /// A device's part of the digits for a request, or its answer to the code of one.
+  struct Challenge: Decodable, Sendable {
+    var approverAccountId: String
+    var approverDeviceId: String
+    var signPk: String
+    var kemPk: String
+    var nonce: String
+    var expiresAt: String
+    /// Missing from servers that leave out what has run out.
+    var expired: Bool?
+    var approverDisplayName: String?
+  }
+
+  /// One request, and what became of it.
+  struct Asked: Decodable, Sendable {
+    var request: Request
+    var status: String
+    var revealedNonce: String?
+    var challenges: [Challenge]
+    var declinedBy: String?
+    var declinedByDisplayName: String?
+    enum CodingKeys: CodingKey { case status, revealedNonce, challenges, declinedBy, declinedByDisplayName }
+    init(from decoder: any Decoder) throws {
+      request = try Request(from: decoder)
+      let answer = try decoder.container(keyedBy: CodingKeys.self)
+      status = try answer.decode(String.self, forKey: .status)
+      revealedNonce = try answer.decodeIfPresent(String.self, forKey: .revealedNonce)
+      challenges = try answer.list(.challenges)
+      declinedBy = try answer.decodeIfPresent(String.self, forKey: .declinedBy)
+      declinedByDisplayName = try answer.decodeIfPresent(String.self, forKey: .declinedByDisplayName)
+    }
+  }
+
+  /// Until when a device can let another one in by the digits that they compare.
+  struct Checking: Decodable, Sendable {
+    var expiresAt: String
+  }
+
+  /// An invite that nobody confirmed yet.
+  struct Invite: Decodable, Sendable {
+    var id: String
+    var inviterId: String
+    var inviterDisplayName: String?
+    /// Whom it is for. Nil for one that the first to come may take.
+    var accountId: String?
+    /// The project that comes with it, which only people in that project are told.
+    var projectId: String?
+    var claimedBy: String?
+  }
+
+  struct Invites: Decodable, Sendable {
+    var invites: [Invite]
+    enum CodingKeys: CodingKey { case invites }
+    init(from decoder: any Decoder) throws {
+      invites = try decoder.container(keyedBy: CodingKeys.self).list(.invites)
+    }
+  }
+
+  /// What an invite is for, as the server tells whoever has it.
+  struct Preview: Decodable, Sendable {
+    var teamId: String
+    var name: String
+    var inviterId: String
+    var inviterDisplayName: String?
+    /// How the server calls the project that comes with it, whose name it does not know.
+    var projectCode: String?
+    /// Whether the first to come may take it, and somebody still has to say yes to them.
+    var requiresConfirmation: Bool
+    var expiresAt: String
+  }
+
+  struct Claim: Decodable, Sendable { var inviteId: String }
+
+  /// A new key that the server waits for.
   struct Rekey: Decodable, Sendable {
     var id: String
+    /// Nil for the team itself.
     var projectId: String?
     var reason: String
+    /// Whom or what it is about. Both are there when a device was revoked.
+    var targetAccountId: String?
+    var targetDeviceId: String?
+    /// The projects that whoever is out has signed something in.
+    var projectAnchors: [Anchor]?
     var createdAt: String
+  }
+
+  /// Where the record of a project stands.
+  struct Anchor: Decodable, Sendable {
+    var projectId: String
+    var seq: Int
+    var hash: String
+  }
+
+  struct Anchors: Decodable, Sendable {
+    var anchors: [Anchor]
+    enum CodingKeys: CodingKey { case anchors }
+    init(from decoder: any Decoder) throws {
+      anchors = try decoder.container(keyedBy: CodingKeys.self).list(.anchors)
+    }
   }
 
   struct Rekeys: Decodable, Sendable {

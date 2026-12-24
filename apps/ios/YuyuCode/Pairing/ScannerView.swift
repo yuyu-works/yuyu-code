@@ -1,6 +1,6 @@
 import AVFoundation
-import YuyuKit
 import SwiftUI
+import YuyuKit
 import os
 
 /// The scanner: the camera full screen with a frame for the computer's code, where to find the
@@ -9,32 +9,15 @@ import os
 struct ScannerView: View {
   @Bindable var model: PairingModel
   let close: () -> Void
-  @State private var camera = CameraAccess.checking
-  @State private var torch = false
   @State private var showsManualEntry = false
   @State private var manualInput = ""
 
   var body: some View {
-    ZStack {
-      ViewerPalette.background.ignoresSafeArea()
-      switch camera {
-      case .ready:
-        QRScanner(scans: model.scans) { model.read($0) }
-          .ignoresSafeArea()
-          .accessibilityLabel("Camera")
-        ScanFrame()
-      case .denied, .unsupported, .checking:
-        EmptyView()
-      }
+    ScannerPage(scans: model.scans, found: { model.read($0) }, close: close) { camera in
+      guide(camera)
+    } bottom: { _ in
+      bottomBar
     }
-    .overlay(alignment: .top) { topBar }
-    .overlay { guide }
-    .overlay(alignment: .bottom) { bottomBar }
-    .environment(\.colorScheme, .dark)
-    .yuyuVerticalBarDisabled()
-    .task { camera = await CameraAccess.request() }
-    .onChange(of: torch) { Torch.set(torch) }
-    .onDisappear { if torch { Torch.set(false) } }
     .localNetworkNote(isPresented: $model.showsLocalNetworkNote) { model.continueAfterLocalNetworkNote() }
     .alert("Enter pairing code", isPresented: $showsManualEntry) {
       TextField("K7M9-P4X2 or https://kettu.sh/pair#…", text: $manualInput)
@@ -51,6 +34,108 @@ struct ScannerView: View {
     } message: {
       Text("Enter the 8-character code or pairing link shown in Add device or `kettu pair`.")
     }
+  }
+
+  /// What to scan, and where the code is on the computer.
+  @ViewBuilder private func guide(_ camera: CameraAccess) -> some View {
+    Text("Scan the code on your computer")
+      .font(.title3.weight(.bold))
+      .multilineTextAlignment(.center)
+      .fixedSize(horizontal: false, vertical: true)
+      .accessibilityAddTraits(.isHeader)
+    Text("On the computer, open Kettu and go to")
+      .font(.subheadline)
+      .foregroundStyle(.white.opacity(0.75))
+    CodePath().padding(.top, 4)
+    if camera == .denied || camera == .unsupported {
+      Text(
+        camera == .denied
+          ? "Kettu may not use the camera. Allow it in Settings › Apps › Kettu, or paste the link from Add device instead."
+          : "This device has no camera that can read the code, so paste the link from Add device instead."
+      )
+      .font(.subheadline)
+      .foregroundStyle(ViewerPalette.secondary)
+      .multilineTextAlignment(.center)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.top, 4)
+    }
+  }
+
+  @ViewBuilder private var bottomBar: some View {
+    if model.notACode {
+      Label {
+        Text(
+          "That isn't a Kettu pairing code or link. Enter an 8-character code (such as K7M9-P4X2) or a kettu.sh/pair link."
+        )
+      } icon: {
+        Image(icon: .link)
+      }
+      .font(.subheadline)
+      .foregroundStyle(ViewerPalette.text)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 12)
+      .frame(maxWidth: 480)
+      .yuyuGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), fallback: .darkOverlay)
+    }
+    HStack(spacing: 12) {
+      Button {
+        manualInput = ""
+        showsManualEntry = true
+      } label: {
+        Label("Enter code", systemImage: "keyboard")
+      }
+      .buttonStyle(.bordered)
+      .buttonBorderShape(.capsule)
+      .controlSize(.large)
+      .disabled(!model.takesCodes)
+
+      PasteButton(payloadType: String.self) { texts in
+        Task { @MainActor in model.read(texts.first ?? "") }
+      }
+      .labelStyle(.titleAndIcon)
+      .buttonBorderShape(.capsule)
+      .controlSize(.large)
+      .disabled(!model.takesCodes)
+    }
+  }
+}
+
+/// The camera full screen with a frame for a code: what to scan under it, and what else there is to do at the bottom.
+struct ScannerPage<Guide: View, Bottom: View>: View {
+  /// Goes up whenever scanning starts over, so a code still in view is read again.
+  let scans: Int
+  let found: (String) -> Void
+  let close: () -> Void
+  @ViewBuilder let guide: (CameraAccess) -> Guide
+  @ViewBuilder let bottom: (CameraAccess) -> Bottom
+  @State private var camera = CameraAccess.checking
+  @State private var torch = false
+
+  var body: some View {
+    ZStack {
+      ViewerPalette.background.ignoresSafeArea()
+      switch camera {
+      case .ready:
+        QRScanner(scans: scans, found: found)
+          .ignoresSafeArea()
+          .accessibilityLabel("Camera")
+        ScanFrame()
+      case .denied, .unsupported, .checking:
+        EmptyView()
+      }
+    }
+    .overlay(alignment: .top) { topBar }
+    .overlay { words }
+    .overlay(alignment: .bottom) {
+      VStack(spacing: 14) { bottom(camera) }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+    }
+    .environment(\.colorScheme, .dark)
+    .yuyuVerticalBarDisabled()
+    .task { camera = await CameraAccess.request() }
+    .onChange(of: torch) { Torch.set(torch) }
+    .onDisappear { if torch { Torch.set(false) } }
   }
 
   private var topBar: some View {
@@ -81,35 +166,15 @@ struct ScannerView: View {
     .padding(.top, 4)
   }
 
-  /// What to scan, under the frame, and where the code is on the computer.
-  private var guide: some View {
+  /// Under the frame, or in its place without a camera.
+  private var words: some View {
     GeometryReader { proxy in
       VStack(spacing: 6) {
         if camera == .denied || camera == .unsupported {
           Image(icon: .camera).font(Typography.icon(28)).foregroundStyle(ViewerPalette.secondary).padding(
             .bottom, 4)
         }
-        Text("Scan the code on your computer")
-          .font(.title3.weight(.bold))
-          .multilineTextAlignment(.center)
-          .fixedSize(horizontal: false, vertical: true)
-          .accessibilityAddTraits(.isHeader)
-        Text("On the computer, open Kettu and go to")
-          .font(.subheadline)
-          .foregroundStyle(.white.opacity(0.75))
-        CodePath().padding(.top, 4)
-        if camera == .denied || camera == .unsupported {
-          Text(
-            camera == .denied
-              ? "Kettu may not use the camera. Allow it in Settings › Apps › Kettu, or paste the link from Add device instead."
-              : "This device has no camera that can read the code, so paste the link from Add device instead."
-          )
-          .font(.subheadline)
-          .foregroundStyle(ViewerPalette.secondary)
-          .multilineTextAlignment(.center)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.top, 4)
-        }
+        guide(camera)
       }
       .foregroundStyle(ViewerPalette.text)
       .padding(.horizontal, 28)
@@ -124,48 +189,6 @@ struct ScannerView: View {
       )
     }
     .ignoresSafeArea()
-  }
-
-  private var bottomBar: some View {
-    VStack(spacing: 14) {
-      if model.notACode {
-        Label {
-          Text(
-            "That isn't a Kettu pairing code or link. Enter an 8-character code (such as K7M9-P4X2) or a kettu.sh/pair link."
-          )
-        } icon: {
-          Image(icon: .link)
-        }
-        .font(.subheadline)
-        .foregroundStyle(ViewerPalette.text)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: 480)
-        .yuyuGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), fallback: .darkOverlay)
-      }
-      HStack(spacing: 12) {
-        Button {
-          manualInput = ""
-          showsManualEntry = true
-        } label: {
-          Label("Enter code", systemImage: "keyboard")
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .controlSize(.large)
-        .disabled(!model.takesCodes)
-
-        PasteButton(payloadType: String.self) { texts in
-          Task { @MainActor in model.read(texts.first ?? "") }
-        }
-        .labelStyle(.titleAndIcon)
-        .buttonBorderShape(.capsule)
-        .controlSize(.large)
-        .disabled(!model.takesCodes)
-      }
-    }
-    .padding(.horizontal, 16)
-    .padding(.bottom, 12)
   }
 }
 

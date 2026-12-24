@@ -11,6 +11,7 @@ import {
   resolveRemoteDispatchTargetHostId,
   type ExecuteCrossHostDelegationInput,
 } from '@shared/cross-host-delegation'
+import { shownOnHost } from '@shared/front-sessions'
 import type { Platform } from '@shared/platform'
 import { isBotRoutineTitle } from '@shared/prompt-headers'
 import { portErrorCode } from '@shared/port-rpc'
@@ -660,13 +661,7 @@ async function showOnHosts(
   focused?: boolean,
   opened?: string[],
 ): Promise<void> {
-  const payload = (ids: string[]): HostParams<'sessions.show'> => ({
-    sessionIds: ids,
-    ...(focused !== undefined && ids.length > 0 ? { focused } : {}),
-    ...(opened !== undefined && ids.length > 0
-      ? { opened: opened.filter((id) => ids.includes(id)) }
-      : {}),
-  })
+  const payload = (ids: string[]) => shownOnHost(ids, { sessionIds, focused, opened })
   await dispatchShowOnHosts(sessionIds, showing, {
     sendLocal: (ids) => window.kettu.agents.request('sessions.show', payload(ids)),
     sendRemote: (hostId, ids) => hostAt(hostId, 'sessions.show', payload(ids)),

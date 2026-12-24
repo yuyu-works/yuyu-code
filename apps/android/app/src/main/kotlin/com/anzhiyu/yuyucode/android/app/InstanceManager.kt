@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.app
 import android.content.Context
 import android.content.RestrictionsManager
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.SystemClock
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.share.FilePendingBotShareStorage
@@ -283,6 +284,7 @@ class InstanceManager(
                 server = server,
                 directory = layout.teamsDir,
                 secrets = vaultFactory.teamStoreFor(layout),
+                model = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() },
                 nowMs = nowMs,
                 log = log,
             )

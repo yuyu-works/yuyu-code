@@ -902,7 +902,8 @@ function showFront(again = false): void {
       ? [...layoutIds, botMainSessionId]
       : layoutIds,
   )
-  const focused = !windowHidden && !isWindowBlurred()
+  // With no session in view, only a hidden window has no focus: what it had open stays open.
+  const focused = !windowHidden && (sessionIds.length === 0 || !isWindowBlurred())
   const key =
     sessionIds.length === 0
       ? ''

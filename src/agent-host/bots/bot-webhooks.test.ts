@@ -15,6 +15,7 @@ import {
   BOT_WEBHOOK_DELIVERIES_KEPT,
   normalizeBotWebhookDeliveries,
   normalizeBotWebhooks,
+  type BotGrantLevel,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
@@ -104,7 +105,12 @@ function claudeCode(): AgentStatus {
 
 function sessionBridge() {
   let seq = 1
-  const created: { sessionId: string; prompt: string; level: string; projectPath: string }[] = []
+  const created: {
+    sessionId: string
+    prompt: string
+    level: BotGrantLevel
+    projectPath: string
+  }[] = []
   const sent: { sessionId: string; text: string; from?: FromSession }[] = []
   const bridge: BotSessionBridge = {
     createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
@@ -113,6 +119,7 @@ function sessionBridge() {
       created.push({ sessionId, prompt, level, projectPath })
       return { sessionId, branch: null }
     }),
+    workLevel: async (sessionId) => created.find((s) => s.sessionId === sessionId)!.level,
     sendMessage: vi.fn(async (sessionId, content, options) => {
       const text = content
         .map((c: { type: string; text?: string }) => (c.type === 'text' ? (c.text ?? '') : ''))

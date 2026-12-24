@@ -949,6 +949,8 @@ private struct HarnessUninstallSheet: View {
               if busy { ProgressView() } else { Text("Uninstall").fontWeight(.semibold) }
               Spacer()
             }
+            .foregroundStyle(Palette.dangerStrong)
+            .loadingInk(Palette.dangerStrong)
           }
           .disabled(busy)
         }

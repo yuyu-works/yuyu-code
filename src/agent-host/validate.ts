@@ -6156,7 +6156,12 @@ export function createValidators(
     'sessions.toolArchive': (params) => {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')
-      return { sessionId: sessionId(o), ...(subSessions === undefined ? {} : { subSessions }) }
+      const ifUnused = optionalFlag(o, 'ifUnused')
+      return {
+        sessionId: sessionId(o),
+        ...(subSessions === undefined ? {} : { subSessions }),
+        ...(ifUnused === undefined ? {} : { ifUnused }),
+      }
     },
     'sessions.toolRename': (params) => {
       const o = fields(params)
@@ -6202,7 +6207,13 @@ export function createValidators(
         ...(o.botUserSession === true ? { botUserSession: true } : {}),
       }
     },
-    'sessions.toolRespondPermission': (params) => permissionResponseParams(params),
+    'sessions.toolRespondPermission': (params) => {
+      const { from } = fields(params)
+      if (from === undefined) return permissionResponseParams(params)
+      const parsed = parseFromSession(from)
+      if (!parsed) throw invalidParams('from must be a valid session origin')
+      return { ...permissionResponseParams(params), from: parsed }
+    },
     'sessions.copyBotWork': session,
     'sessions.deleteBotWork': session,
     'sessions.botWorkDelivery': (params) => {

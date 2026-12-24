@@ -114,6 +114,8 @@
     "label": "Agent and model: {{agent}}, {{model}}",
     "labelAgentOnly": "Agent: {{agent}}",
     "labelEmpty": "Choose an agent and model",
+    "move": "Move",
+    "select": "Select",
     "agents": "Agents",
     "manage": "Manage agents…",
     "manageRoles": "Manage roles…",

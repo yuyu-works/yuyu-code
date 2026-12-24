@@ -1,18 +1,9 @@
 package com.anzhiyu.yuyucode.android.ui.instances
 
-import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -37,50 +28,40 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
-import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
-import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
-import com.anzhiyu.yuyucode.android.ui.hosts.CameraQrScannerPreview
-import com.anzhiyu.yuyucode.android.ui.hosts.ScannerReticleOverlay
+import com.anzhiyu.yuyucode.android.ui.hosts.QrReader
+import com.anzhiyu.yuyucode.android.ui.hosts.openAppSettings
+import com.anzhiyu.yuyucode.android.ui.hosts.rememberCameraPermission
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
 import kotlinx.coroutines.delay
 
 /**
  * Reads the QR code a company's IT hands out, or without a camera the same as text. [onRead] gets
  * what was read and how to call its source, and returns whether there was anything to go on with.
+ * The code of a device that waits in a team leads there.
  */
 @Composable
-internal fun ServerSetupScanner(onRead: (text: String, source: String) -> Boolean, onClose: () -> Unit) {
+internal fun ServerSetupScanner(
+    app: AppModel,
+    onRead: (text: String, source: String) -> Boolean,
+    onClose: () -> Unit,
+) {
     val t = YuyuInstanceStrings::t
     val colors = Palette.colors
     val context = LocalContext.current
-    fun mayUseCamera() =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-
-    var hasPermission by remember { mutableStateOf(mayUseCamera()) }
+    val hasPermission = rememberCameraPermission()
     var isCameraBroken by remember { mutableStateOf(false) }
-    val askForCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        hasPermission = it
-    }
-    LaunchedEffect(Unit) { if (!hasPermission) askForCamera.launch(Manifest.permission.CAMERA) }
-    // The user may come back from the system settings with the permission.
-    LifecycleResumeEffect(Unit) {
-        hasPermission = mayUseCamera()
-        onPauseOrDispose {}
-    }
 
     Column(modifier = Modifier.fillMaxSize().background(colors.desk).navigationBarsPadding()) {
         SettingsTopBar(title = t("Scan QR code"), onBack = onClose)
@@ -94,7 +75,14 @@ internal fun ServerSetupScanner(onRead: (text: String, source: String) -> Boolea
             contentAlignment = Alignment.Center,
         ) {
             if (hasPermission && !isCameraBroken) {
-                CameraReader(onRead = onRead, onBroken = { isCameraBroken = true })
+                CameraReader(
+                    onRead = { text, source ->
+                        val isApproval = app.openApprovalCode(text)
+                        if (isApproval) onClose()
+                        isApproval || onRead(text, source)
+                    },
+                    onBroken = { isCameraBroken = true },
+                )
             } else {
                 WithoutCamera(
                     text = if (isCameraBroken) {
@@ -103,14 +91,7 @@ internal fun ServerSetupScanner(onRead: (text: String, source: String) -> Boolea
                         t("No camera access. You can paste the setup text from IT instead.")
                     },
                     onRead = onRead,
-                    onAllowCamera = {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.fromParts("package", context.packageName, null),
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }.takeIf { !isCameraBroken },
+                    onAllowCamera = { openAppSettings(context) }.takeIf { !isCameraBroken },
                 )
             }
         }
@@ -119,10 +100,6 @@ internal fun ServerSetupScanner(onRead: (text: String, source: String) -> Boolea
 
 @Composable
 private fun CameraReader(onRead: (text: String, source: String) -> Boolean, onBroken: () -> Unit) {
-    val context = LocalContext.current
-    val colors = Palette.colors
-    val animationsOn = remember(context) { isSystemAnimationEnabled(context) }
-    var isTorchOn by remember { mutableStateOf(false) }
     var wasUnreadable by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
     LaunchedEffect(isPaused) {
@@ -132,18 +109,15 @@ private fun CameraReader(onRead: (text: String, source: String) -> Boolean, onBr
         }
     }
     Box(modifier = Modifier.fillMaxSize()) {
-        CameraQrScannerPreview(
-            torchOn = isTorchOn,
-            paused = isPaused,
-            onCodeDetected = { text ->
+        QrReader(
+            isPaused = isPaused,
+            onRead = { text ->
                 wasUnreadable = !onRead(text, YuyuInstanceStrings.t("From the QR code you scanned"))
                 isPaused = wasUnreadable
             },
-            onCameraError = { onBroken() },
+            onBroken = onBroken,
             modifier = Modifier.fillMaxSize(),
-            accepts = { true },
         )
-        ScannerReticleOverlay(active = animationsOn && !isPaused, modifier = Modifier.fillMaxSize())
         Text(
             text = YuyuInstanceStrings.t(
                 if (wasUnreadable) {
@@ -163,25 +137,6 @@ private fun CameraReader(onRead: (text: String, source: String) -> Boolean, onBr
                 .padding(horizontal = 14.dp, vertical = 7.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite },
         )
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(16.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(if (isTorchOn) colors.control else Color.Black.copy(alpha = 0.6f))
-                .clickable(role = Role.Switch) { isTorchOn = !isTorchOn }
-                .heightIn(min = 44.dp)
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = Color.White)
-            Text(
-                text = if (isTorchOn) YuyuStrings.t("Flashlight on") else YuyuStrings.t("Flashlight"),
-                style = YuyuType.buttonSmall,
-                color = Color.White,
-            )
-        }
     }
 }
 

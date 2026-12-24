@@ -18,8 +18,8 @@ import Testing
 
   /// Plays the steps as UIKit reports them, 60 times a second and not at all while a finger is still,
   /// and lets the time in between pass as the app does.
-  static func play(_ steps: Step...) -> [Action] {
-    var trackpad = RemoteDesktopTrackpadTouch()
+  static func play(_ steps: Step..., counts: Bool = false) -> [Action] {
+    var trackpad = RemoteDesktopTrackpadTouch(countsClicks: counts)
     var actions: [Action] = []
     var time = 100.0
     var x = 200.0
@@ -133,6 +133,32 @@ import Testing
     #expect(Self.play(.tap, .rest(0.1), .down, .cancel) == [.click])
     #expect(Self.play(.tap, .rest(0.1), .cancel) == [.click])
     #expect(Self.play(.tap, .rest(0.1), .down, .cancel, .up, .rest(1)) == [.click])
+  }
+
+  // MARK: - A computer that counts clicks
+
+  @Test func countedTapsClickAsTheFingerLifts() {
+    #expect(Self.play(.tap, counts: true) == [.click])
+    #expect(Self.play(.tap, .rest(1), counts: true) == [.click])
+    #expect(Self.play(.tap, .rest(0.3), .tap, counts: true) == [.click, .nextClick])
+    #expect(
+      Self.play(.tap, .rest(0.1), .tap, .rest(0.1), .tap, .rest(1), counts: true) == [.click, .nextClick, .nextClick])
+    #expect(Self.play(.tap, .rest(0.4), .tap, counts: true) == [.click, .click])
+    #expect(Self.play(.down, .rest(0.5), .up, .rest(1), counts: true) == [])
+    // One that rested in between, or moved the pointer, makes the next a first one.
+    #expect(Self.play(.tap, .rest(0.1), .down, .slide(40, speed: 1200), .up, .tap, counts: true).last == .click)
+  }
+
+  @Test func aCountedTapIsNotClickedAgainByWhatFollows() {
+    let drag = Self.play(.tap, .rest(0.1), .down, .rest(0.2), .slide(60, speed: 200), .up, .rest(1), counts: true)
+    #expect(Self.buttons(drag) == [.click, .press, .release])
+    let slide = Self.play(.tap, .rest(0.1), .down, .slide(40, speed: 300), .up, .rest(1), counts: true)
+    #expect(Self.buttons(slide) == [.click])
+    #expect(abs(Self.way(slide) - 40) < 1e-9)
+    // A second finger.
+    #expect(Self.play(.tap, .rest(0.1), .down, .cancel, .rest(1), counts: true) == [.click])
+    #expect(Self.play(.down, .rest(0.05), .cancel, .rest(1), counts: true) == [])
+    #expect(Self.play(.tap, .rest(0.1), .down, .cancel, .tap, counts: true) == [.click, .click])
   }
 
   // MARK: - Speed
