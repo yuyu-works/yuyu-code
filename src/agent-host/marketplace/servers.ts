@@ -285,9 +285,32 @@ export function bridgeEntry(
 }
 
 /**
- * Masks what a server's process may print of its keys: the values of its inputs, every fixed header
- * or environment value, which a server added by hand may hold a key in, and the keys among its
- * arguments and in its address, then `then`.
+ * What may be a key of a server as it is written or handed to an agent: every fixed header or
+ * environment value, which one added by hand may hold a key in, and the keys among its arguments
+ * and in its address.
+ */
+export function writtenKeys(
+  spec: McpSpec | McpServer,
+  shell?: { env: Env; platform: Platform },
+): string[] {
+  const values: string[] = []
+  for (const item of spec.type === 'stdio' ? spec.env : spec.headers) {
+    if ('input' in item) continue
+    const own = [item.value]
+    // A reference reaches the process as what it names, which is masked as well.
+    if (shell) own.push(resolveMcpReference(item.value, shell.env, shell.platform).value)
+    values.push(...(isKeyValue(item) || isUnnamedKey(item) ? own.flatMap(keyForms) : own))
+  }
+  if (spec.type === 'stdio') {
+    values.push(...argKeys(spec.args, spec.command).flatMap(({ value }) => keyForms(value)))
+  }
+  values.push(...(spec.type === 'stdio' ? spec.args : [spec.url]).flatMap(urlParts))
+  return values
+}
+
+/**
+ * Masks what a server's process may print of its keys: the values of its inputs and what may be a
+ * key in the server itself, then `then`.
  */
 export function serverMasker(
   server: MarketServer | undefined,
@@ -296,20 +319,7 @@ export function serverMasker(
   shell?: { env: Env; platform: Platform },
 ): (text: string) => string {
   const values = [...(server ? (keys.get(server.id)?.values() ?? []) : [])].map((key) => key.value)
-  if (server) {
-    const { spec } = server
-    for (const item of spec.type === 'stdio' ? spec.env : spec.headers) {
-      if ('input' in item) continue
-      const own = [item.value]
-      // A reference reaches the process as what it names, which is masked as well.
-      if (shell) own.push(resolveMcpReference(item.value, shell.env, shell.platform).value)
-      values.push(...(isKeyValue(item) || isUnnamedKey(item) ? own.flatMap(keyForms) : own))
-    }
-    if (spec.type === 'stdio') {
-      values.push(...argKeys(spec.args, spec.command).flatMap(({ value }) => keyForms(value)))
-    }
-    values.push(...(spec.type === 'stdio' ? spec.args : [spec.url]).flatMap(urlParts))
-  }
+  if (server) values.push(...writtenKeys(server.spec, shell))
   // The longest first, so a value that holds another is masked whole.
   values.sort((a, b) => b.length - a.length)
   const own = createRedactor({ secrets: () => values })
