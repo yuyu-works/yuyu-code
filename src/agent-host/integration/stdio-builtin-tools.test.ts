@@ -1,6 +1,7 @@
 // An agent that takes MCP servers over stdio alone, as Doubao CLI does, reaches Kettu's own tools
 // through the bridge, and opens its sessions no worse where it cannot.
 
+import http from 'node:http'
 import {
   agent,
   methods,
@@ -202,11 +203,31 @@ const bridged = (agentId: AgentId) => ({
   ],
 })
 
-const tokenOf = ({ servers }: Pick<Asked, 'servers'>): string => {
+const envOf = ({ servers }: Pick<Asked, 'servers'>, wanted: string): string => {
   const [server] = servers
   if (!server || !('env' in server)) throw new Error('No bridge')
-  return server.env.find(({ name }) => name === 'KETTU_MCP_TOKEN')!.value
+  return server.env.find(({ name }) => name === wanted)!.value
 }
+
+const tokenOf = (asked: Pick<Asked, 'servers'>): string => envOf(asked, 'KETTU_MCP_TOKEN')
+
+/** The status a session's bridge program is answered with as it connects. */
+const connects = (asked: Asked): Promise<number | undefined> =>
+  new Promise((resolve, reject) => {
+    const headers = {
+      Connection: 'Upgrade',
+      Upgrade: 'kettu-mcp',
+      Authorization: `Bearer ${tokenOf(asked)}`,
+    }
+    http
+      .get(`${envOf(asked, 'KETTU_MCP_URL')}/bridge/kettu:session`, { headers })
+      .on('upgrade', ({ statusCode }, socket) => {
+        socket.destroy()
+        resolve(statusCode)
+      })
+      .on('response', (response) => resolve(response.resume().statusCode))
+      .on('error', reject)
+  })
 
 /** What tells an agent of the tools, so a message without it promises none. */
 const GUIDE = /own tools are on the kettu MCP server/
@@ -315,6 +336,17 @@ it('hands no tools from the next session on once they are off, a prepared one in
     expect(agents.find(({ id }) => id === 'doubao')!.followsTerminals).toBe(!off)
   }
   expect(scripted.processes).toBe(1)
+})
+
+it('lets no bridge of an open session connect while the tools are off', async () => {
+  const { chat, scripted, turnOff } = await start()
+  await chat('hello')
+  const [asked] = scripted.asked
+  expect(await connects(asked!)).toBe(101)
+  await turnOff(['doubao'])
+  expect(await connects(asked!)).toBe(403)
+  await turnOff([])
+  expect(await connects(asked!)).toBe(101)
 })
 
 const refuses = (servers: McpServer[]): void => {

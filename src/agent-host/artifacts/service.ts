@@ -594,6 +594,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   }
   /** 主机全局的内置 MCP 裁剪配置（按能力组与按单工具关闭）。 */
   builtinFilter?(): BuiltinMcpFilter | undefined
+  /** Whether the user has this server off for the session's agent. */
+  turnedOff?(sessionId: string): boolean
   /** 用户在 Marketplace 中单独关闭的内置 `kettu-*` 技能名称列表（同步裁剪系统提示词）。 */
   disabledBuiltinSkills?(): readonly string[] | undefined
   /** Optional hooks supporting local `kettu agents` CLI wait and turn accounting. */
@@ -2377,9 +2379,14 @@ export class ArtifactService {
     if (name === SERVICE_BRIDGE_NAME) {
       const entry = this.grantEntryOf(req.headers.authorization)
       if (!entry) return deny(401, `${PRODUCT_NAME} does not know this token; reconnect the server`)
-      if (!entry.grant.own) return deny(403, `${PRODUCT_NAME}'s own server is off for this agent`)
-      entry.grant.connected = true
-      void this.upgradeGrantBridge(socket, head, entry.key, entry.grant)
+      const { key, grant } = entry
+      const sessions = 'sessionId' in grant ? [grant.sessionId] : [...grant.sessions]
+      // The user may have turned it off since the session was given its token.
+      if (!grant.own || sessions.some((id) => this.deps.turnedOff?.(id))) {
+        return deny(403, `${PRODUCT_NAME}'s own server is off for this agent`)
+      }
+      grant.connected = true
+      void this.upgradeGrantBridge(socket, head, key, grant)
       return
     }
     const router = this.deps.router

@@ -3348,6 +3348,10 @@ export class AgentHost {
       libraryServer: (serverId) =>
         this.settings.marketplace.mcp.find((server) => server.id === serverId) ?? null,
       builtinFilter: () => this.settings.mcp.kettu,
+      turnedOff: (sessionId) => {
+        const agentId = this.sessions.sessionAgent(sessionId)
+        return agentId !== null && this.settings.mcp.kettu.off.includes(agentId)
+      },
       disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills,
       cliAgents: {
         permissionCount: (sessionId) => this.sessions.permissionCount(sessionId),
