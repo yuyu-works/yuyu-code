@@ -59,18 +59,16 @@ const one = at('https://one.example/mcp')
 const two = at('https://two.example/mcp')
 
 describe('the sign-in of a server whose address changed', () => {
-  it('serves its own address alone, whatever the path', async () => {
+  it('serves its own address alone', async () => {
     let now = one
     const signs = service(() => now)
     signs.load({ [one.id]: signIn('https://one.example/mcp', 'token-1', HOUR) })
+    expect(signs.access(one)).toBe('proxy')
     expect(await signs.token(one)).toBe('token-1')
-
-    now = at('https://one.example/v2/mcp')
-    expect(signs.access(now)).toBe('proxy')
-    expect(await signs.token(now)).toBe('token-1')
 
     for (const url of [
       'https://two.example/mcp',
+      'https://one.example/v2/mcp',
       'https://one.example:8443/mcp',
       'http://one.example/mcp',
     ]) {

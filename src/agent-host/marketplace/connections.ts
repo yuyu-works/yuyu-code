@@ -11,7 +11,6 @@ import type {
   McpOAuth,
   McpSpec,
 } from '@shared/marketplace'
-import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { isPublicHost } from '../plugin-runtime/network'
@@ -396,11 +395,10 @@ export class MarketConnectionsService {
     if (server) this.deps.changed(serverId, this.connection(server), loginId)
   }
 
-  /** The sign-in for the server's address, wherever on its host the path leads. */
+  /** The sign-in for the server's present address. */
   private current(server: OAuthServer): SignIn | null {
     const sign = this.signs.get(server.id)
-    const issuedFor = sign && mcpTargetOf({ ...server.spec, url: sign.url })
-    return sign && issuedFor === mcpTargetOf(server.spec) ? sign : null
+    return sign && sign.url === server.spec.url ? sign : null
   }
 
   private connection(server: MarketServer): MarketConnection {
