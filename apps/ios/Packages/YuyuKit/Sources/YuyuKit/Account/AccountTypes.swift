@@ -273,9 +273,16 @@ public struct AccountReading: Hashable, Sendable {
       relayGroups: normalizedRelayGroups)
   }
 
-  /// Strips control and bidirectional formatting characters, rejects email-shaped values before
-  /// truncating, and clamps to 100 characters.
+  /// Rejects email-shaped values before truncating, and clamps to 100 characters.
   private static func sanitizeSelfHostedDisplayName(_ raw: String) -> String? {
+    let trimmed = withoutControls(raw)
+    guard !trimmed.isEmpty, !trimmed.contains("@") else { return nil }
+    return trimmed.count > 100 ? String(trimmed.prefix(100)) : trimmed
+  }
+
+  /// A name somebody typed, without the control and bidirectional formatting characters that could change how the
+  /// text around it reads.
+  static func withoutControls(_ raw: String) -> String {
     let cleanedScalars = raw.unicodeScalars.filter { scalar in
       let v = scalar.value
       if v < 0x20 || v == 0x7f || (0x80...0x9f).contains(v) { return false }
@@ -286,9 +293,7 @@ public struct AccountReading: Hashable, Sendable {
       }
       return true
     }
-    let trimmed = String(String.UnicodeScalarView(cleanedScalars)).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, !trimmed.contains("@") else { return nil }
-    return trimmed.count > 100 ? String(trimmed.prefix(100)) : trimmed
+    return String(String.UnicodeScalarView(cleanedScalars)).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private static func count(_ value: JSONValue?) -> Int64? {

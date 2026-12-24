@@ -1,0 +1,633 @@
+import SwiftUI
+import UIKit
+import YuyuKit
+
+// The pages of a team under its home: a project, its people, its skills and prompts, and the user's devices. They
+// only show; what is changed on a computer says so in a line at the end.
+
+/// A page of a team. What it shows is looked up each time, since the team goes on without it.
+struct TeamRoute: Hashable {
+  enum Page: Hashable {
+    case project(String)
+    /// The projects without a name, since their key is not here.
+    case key(TeamProject.Key)
+    case members
+    case resources
+    case resource(TeamResource.ID)
+    case devices
+    case device(String)
+  }
+
+  let team: String
+  let page: Page
+}
+
+struct TeamPage: View {
+  let route: TeamRoute
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    let team = app.teams.team(route.team)
+    let isOver = team == nil || team?.ending != nil
+    Group {
+      if let team, !isOver { page(of: team) } else { Palette.app.ignoresSafeArea() }
+    }
+    // The team's home, or the list of teams, says what became of it.
+    .onChange(of: isOver, initial: true) { if isOver { app.popToRoot() } }
+  }
+
+  @ViewBuilder private func page(of team: TeamDetail) -> some View {
+    switch route.page {
+    case .project(let id):
+      if let project = team.projects.first(where: { $0.id == id }) {
+        TeamProjectPage(team: team, project: project)
+      } else {
+        TeamProjectGone(team: team)
+      }
+    case .key(let key): TeamKeyPage(team: team, key: key)
+    case .members: TeamMembersPage(team: team)
+    case .resources: TeamResourcesPage(team: team)
+    case .resource(let id):
+      TeamResourcePage(team: team, id: id, resource: team.resources.first { $0.id == id })
+    case .devices: TeamDevicesPage(team: team)
+    case .device(let id):
+      if let device = team.devices.first(where: { $0.id == id }) {
+        TeamDevicePage(team: team, device: device)
+      } else {
+        TeamDevicesPage(team: team)
+      }
+    }
+  }
+}
+
+/// What stands in a card that has nothing in it.
+private struct EmptyLine: View {
+  let text: String
+
+  var body: some View {
+    Text(verbatim: text).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+  }
+}
+
+/// Somebody in a list: their mark, what they are called, and a line on them.
+private struct PersonRow<Trail: View>: View {
+  let team: TeamDetail
+  let account: String
+  let note: String?
+  @ViewBuilder var trail: Trail
+
+  var body: some View {
+    HStack(spacing: 12) {
+      TeamAvatar(account: account, name: team.name(of: account), size: 30)
+      TeamLine {
+        VStack(alignment: .leading, spacing: 1) {
+          Text(verbatim: team.listedName(of: account)).foregroundStyle(Palette.ink)
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+          if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3) }
+        }
+      } trail: {
+        trail
+      }
+    }
+    .accessibilityElement(children: .combine)
+  }
+}
+
+// MARK: - A project
+
+private struct TeamProjectPage: View {
+  let team: TeamDetail
+  let project: TeamProject
+
+  var body: some View {
+    Form {
+      cards
+      // Whoever sees a project is in it, so nobody means that its record was not read.
+      if !project.members.isEmpty { members }
+      if showsRepository { repository }
+      if showsResources { resources }
+    }
+    .formPage(
+      Text(verbatim: project.title),
+      subtitle: Text(verbatim: project.isLead ? "\(team.title) · \(yuyuText("You’re the lead"))" : team.title))
+  }
+
+  /// Whether what is not here yet is on its way.
+  private var isComing: Bool { team.isComing && project.pause == nil && project.key == .here }
+  private var showsRepository: Bool { project.knowsRepository || isComing }
+  private var showsResources: Bool { project.uses != nil || isComing }
+
+  /// Stands below the last card.
+  private var toChange: some View {
+    Text("Change members, the repository or resources on a computer.", tableName: "Yuyu")
+  }
+
+  @ViewBuilder private var cards: some View {
+    if project.key != .here {
+      Section { TeamKeyCard(team: team, key: project.key).formBareRow() }
+    } else if let pause = team.pause {
+      Section { TeamPauseCard(team: team, pause: pause).formBareRow() }
+    } else if let pause = project.pause {
+      Section { TeamPauseCard(team: team, pause: pause, project: project).formBareRow() }
+    }
+    if let since = project.updatingSince ?? team.updatingSince {
+      Section { TeamUpdateRemark(since: since, isTheirs: team.role == .owner || project.isLead) }
+    }
+  }
+
+  private var members: some View {
+    Section {
+      ForEach(project.members, id: \.account) { member in
+        PersonRow(
+          team: team, account: member.account,
+          note: team.person(member.account)?.isMe == true ? String(localized: "You") : nil
+        ) {
+          if member.isLead { Pill(Text("Lead", tableName: "Yuyu")) }
+        }
+      }
+    } header: {
+      CountedHeader(title: Text("Project members", tableName: "Yuyu"), count: project.members.count)
+    } footer: {
+      if !project.members.contains(where: \.isLead) {
+        FormFootnoteMark {
+          Text(
+            "This project has no lead right now, so it’s read-only. The team owner can choose one.", tableName: "Yuyu")
+        }
+      }
+      if !showsRepository && !showsResources { FormFootnoteMark { toChange } }
+    }
+  }
+
+  private var repository: some View {
+    Section {
+      if let repository = project.repository {
+        TwoLineLabel(
+          title: Text(verbatim: repository.title),
+          note: repository.branch.map { Text(verbatim: yuyuText("Main branch \($0)")) }, icon: .branch
+        )
+        .accessibilityElement(children: .combine)
+      } else if project.knowsRepository {
+        EmptyLine(text: yuyuText("No repository registered yet."))
+      } else {
+        FormLoadingRow()
+      }
+    } header: {
+      Text("Project repository", tableName: "Yuyu")
+    } footer: {
+      if !showsResources { FormFootnoteMark { toChange } }
+    }
+  }
+
+  private var resources: some View {
+    let inUse = project.uses?.count ?? 0
+    let here = team.resources(in: project)
+    return Section {
+      if let here {
+        ForEach(here) { TeamResourceLink(team: team, resource: $0, note: $0.facts) }
+        if inUse == 0 {
+          EmptyLine(text: yuyuText("No active skills or prompts on this project yet."))
+        } else if here.count < inUse {
+          EmptyLine(text: yuyuText("This text isn’t on this phone yet."))
+        }
+      } else {
+        FormLoadingRow()
+      }
+    } header: {
+      let title = Text("Active project resources", tableName: "Yuyu")
+      if inUse > 0 { CountedHeader(title: title, count: inUse) } else { title }
+    } footer: {
+      FormFootnoteMark { toChange }
+    }
+  }
+}
+
+extension TeamProject.Repository {
+  /// What it is called, or the end of its address.
+  fileprivate var title: String {
+    if let name { return name }
+    var path = url.hasSuffix(".git") ? String(url.dropLast(4)) : url
+    if let scheme = path.range(of: "://") { path = String(path[scheme.upperBound...]) }
+    let parts = path.split { $0 == "/" || $0 == ":" }.suffix(2)
+    return parts.isEmpty ? url : parts.joined(separator: " / ")
+  }
+}
+
+/// That this account is not in the project any more.
+private struct TeamProjectGone: View {
+  let team: TeamDetail
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    StartPage(floating: true) {
+      StartCenterHead(
+        title: Text("You’re no longer in this project", tableName: "Yuyu"),
+        detail: Text("Its content was cleared from this phone.", tableName: "Yuyu")
+      ) {
+        Tile(icon: .folder, size: .large)
+      }
+    } actions: {
+      WideButton(title: yuyuText("Back to \(team.title)"), kind: .primary) {
+        app.teams.open(team.id, on: app.activeInstance)
+      }
+    }
+    .navigationBarTitleDisplayMode(.inline)
+  }
+}
+
+// MARK: - A key that is not here
+
+extension TeamDetail {
+  /// What to say of a key that cannot be used, and what helps.
+  fileprivate func words(for key: TeamProject.Key) -> (title: String, text: String) {
+    key == .damaged
+      ? (
+        yuyuText("The key we received doesn’t work"),
+        yuyuText("Updating the team’s keys fixes it, and nobody’s work is interrupted.")
+      )
+      : (yuyuText("This project’s key hasn’t arrived"), waysToKeys)
+  }
+}
+
+private struct TryAgainButton: View {
+  @Environment(AppModel.self) private var app
+  @State private var isTrying = false
+
+  var body: some View {
+    WideButton(title: yuyuText("Try again"), icon: .refresh) {
+      isTrying = true
+      Task {
+        await app.teams.refresh()
+        isTrying = false
+      }
+    }
+    .disabled(isTrying)
+  }
+}
+
+private struct TeamKeyCard: View {
+  let team: TeamDetail
+  let key: TeamProject.Key
+
+  var body: some View {
+    let words = team.words(for: key)
+    TeamCard(icon: .key, title: words.title, text: words.text) { TryAgainButton() }
+  }
+}
+
+/// The projects nothing is known of but that they wait for their key.
+private struct TeamKeyPage: View {
+  let team: TeamDetail
+  let key: TeamProject.Key
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    let words = team.words(for: key)
+    let isOver = !team.projects.contains { $0.name == nil && $0.key == key }
+    StartPage(floating: true) {
+      StartCenterHead(title: Text(verbatim: words.title), detail: Text(verbatim: words.text)) {
+        Tile(icon: .key, size: .large)
+      }
+    } actions: {
+      TryAgainButton()
+    }
+    .navigationBarTitleDisplayMode(.inline)
+    .onChange(of: isOver) { if isOver { dismiss() } }
+  }
+}
+
+// MARK: - Its people
+
+private struct TeamMembersPage: View {
+  let team: TeamDetail
+
+  var body: some View {
+    Form {
+      if !team.waiting.isEmpty {
+        Section {
+          ForEach(team.waiting) { device in
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+              HStack(spacing: 12) {
+                TeamDeviceMark(team: team, device: device, size: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                  Text(verbatim: team.title(of: device)).foregroundStyle(Palette.ink)
+                  Text(verbatim: team.note(on: device, now: context.date))
+                    .font(Typography.facts)
+                    .foregroundStyle(Palette.ink3)
+                }
+              }
+              .accessibilityElement(children: .combine)
+            }
+          }
+        } header: {
+          CountedHeader(title: Text("Waiting for device approval", tableName: "Yuyu"), count: team.waiting.count)
+        }
+      }
+      Section {
+        ForEach(team.people) { person in
+          PersonRow(team: team, account: person.id, note: note(on: person)) {
+            if let badge = person.role.badge { Pill(Text(verbatim: badge)) }
+          }
+        }
+      } header: {
+        CountedHeader(title: Text("Team members", tableName: "Yuyu"), count: team.people.count)
+      } footer: {
+        FormFootnoteMark {
+          Text("Invite people, change roles, suspend or remove on a computer or on the web.", tableName: "Yuyu")
+        }
+      }
+    }
+    .formPage(Text("Members & approvals", tableName: "Yuyu"), subtitle: Text(verbatim: team.title))
+  }
+
+  private func note(on person: TeamPerson) -> String {
+    let standing =
+      switch person.standing {
+      case .active: yuyuText("\(person.devices) devices")
+      case .withoutDevice: yuyuText("Needs device check")
+      case .suspended: yuyuText("Suspended")
+      }
+    return person.isMe ? "\(String(localized: "You")) · \(standing)" : standing
+  }
+}
+
+// MARK: - Its skills and prompts
+
+private struct TeamResourceLink: View {
+  let team: TeamDetail
+  let resource: TeamResource
+  let note: String
+
+  var body: some View {
+    NavigationLink(value: AppRoute.team(TeamRoute(team: team.id, page: .resource(resource.id)))) {
+      TwoLineLabel(title: Text(verbatim: resource.title), note: Text(verbatim: note), icon: resource.icon)
+    }
+  }
+}
+
+private struct TeamResourcesPage: View {
+  let team: TeamDetail
+
+  var body: some View {
+    let resources = team.newestResources
+    Form {
+      Section {
+        ForEach(resources) {
+          TeamResourceLink(team: team, resource: $0, note: "\($0.facts) · \($0.scope)")
+        }
+        if resources.isEmpty {
+          if team.readAt != nil, !team.lacksOlderContent {
+            EmptyLine(text: yuyuText("No resources published in this scope yet."))
+          } else if team.isComing, !team.lacksOlderContent {
+            FormLoadingRow()
+          }
+        }
+        if team.lacksOlderContent {
+          TeamRemark(
+            icon: .clock, title: yuyuText("Older content is still filling in"),
+            text: yuyuText("It continues while your computer or a teammate’s device is online."))
+        }
+      }
+    }
+    .formPage(Text("Team resources", tableName: "Yuyu"), subtitle: Text(verbatim: team.title))
+  }
+}
+
+/// The text of a skill or a prompt and what was said of its version, to read and to copy.
+private struct TeamResourcePage: View {
+  let team: TeamDetail
+  let id: TeamResource.ID
+  /// Nil once the team has it no more.
+  let resource: TeamResource?
+  @Environment(AppModel.self) private var app
+  /// What was read last. It stays while the page is open, whatever becomes of it in the team.
+  @State private var shown: (resource: TeamResource, text: String?)?
+
+  var body: some View {
+    let resource = shown?.resource ?? resource
+    Group {
+      if let text = shown?.text {
+        ReadingText(summary: resource?.summary, text: text).ignoresSafeArea(edges: .bottom)
+      } else if shown == nil, resource != nil {
+        DotMatrix(phase: .chase, size: 18, tint: Palette.ink3).accessibilityLabel(Text("Loading"))
+      } else {
+        ContentUnavailableView(
+          verbatim: yuyuText("This text isn’t on this phone yet."), image: resource?.icon ?? .text)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Palette.app.ignoresSafeArea())
+    .yuyuNavigationTitle(
+      Text(verbatim: resource?.title ?? team.title),
+      subtitle: resource.map { Text(verbatim: "\($0.facts) · \($0.scope)") }
+    )
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if let text = shown?.text { ToolbarItem(placement: .topBarTrailing) { CopyTextButton(text: text) } }
+    }
+    // Another look at the team may bring a text that was not here.
+    .task(id: team.readAt) {
+      guard shown?.text == nil, let resource = self.resource else { return }
+      shown = (resource, await app.teams.text(of: id, in: team.id))
+    }
+  }
+}
+
+private struct CopyTextButton: View {
+  let text: String
+  @State private var copied = false
+
+  var body: some View {
+    Button {
+      UIPasteboard.general.string = text
+      copied = true
+      Task {
+        try? await Task.sleep(for: .seconds(2))
+        copied = false
+      }
+    } label: {
+      Label(copied ? "Copied" : "Copy", image: copied ? .check : .copy)
+    }
+  }
+}
+
+/// A text of any length as it was written, which scrolls and can be selected.
+private struct ReadingText: UIViewRepresentable {
+  let summary: String?
+  let text: String
+
+  func makeUIView(context: Context) -> UITextView {
+    let view = UITextView()
+    view.isEditable = false
+    view.backgroundColor = .clear
+    view.alwaysBounceVertical = true
+    view.textContainer.lineFragmentPadding = 0
+    view.textContainerInset = UIEdgeInsets(top: 12, left: 20, bottom: 32, right: 20)
+    return view
+  }
+
+  func updateUIView(_ view: UITextView, context: Context) {
+    let written = written
+    if view.attributedText != written { view.attributedText = written }
+  }
+
+  private var written: NSAttributedString {
+    let whole = NSMutableAttributedString()
+    func add(_ text: String, _ style: UIFont.TextStyle, _ ink: Color, after: CGFloat, isBold: Bool = false) {
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.lineSpacing = 3
+      var font = Typography.preferred(style)
+      if isBold, let bold = font.fontDescriptor.withSymbolicTraits(.traitBold) {
+        font = UIFont(descriptor: bold, size: 0)
+      }
+      let part = NSMutableAttributedString(
+        string: text + "\n", attributes: [.font: font, .foregroundColor: UIColor(ink), .paragraphStyle: paragraph])
+      let end = paragraph.mutableCopy() as! NSMutableParagraphStyle
+      end.paragraphSpacing = after
+      part.addAttribute(
+        .paragraphStyle, value: end,
+        range: (part.string as NSString).paragraphRange(for: NSRange(location: part.length - 1, length: 0)))
+      whole.append(part)
+    }
+    if let summary, !summary.isEmpty {
+      add(yuyuText("Summary"), .footnote, Palette.ink3, after: 4, isBold: true)
+      add(summary, .callout, Palette.ink, after: 18)
+      add(yuyuText("Content"), .footnote, Palette.ink3, after: 4, isBold: true)
+    }
+    add(text, .callout, Palette.ink, after: 0)
+    return whole
+  }
+}
+
+// MARK: - The user's devices
+
+private struct TeamDevicesPage: View {
+  let team: TeamDetail
+
+  var body: some View {
+    let others = team.devices.filter { !$0.isThis }
+    let read = team.notices.filter(\.isRead)
+    Form {
+      if let this = team.devices.first(where: \.isThis) {
+        Section {
+          TeamLine {
+            TwoLineLabel(
+              title: Text("This phone", tableName: "Yuyu"), note: Text(verbatim: this.approved), icon: .phone)
+          } trail: {
+            Pill(Text("Approved device", tableName: "Yuyu"), tone: .ok)
+          }
+          .accessibilityElement(children: .combine)
+          link(.device(this.id)) {
+            Label {
+              VStack(alignment: .leading, spacing: 1) {
+                Text("Device fingerprint", tableName: "Yuyu")
+                Text(verbatim: this.fingerprintStart).font(Typography.mono(13, relativeTo: .footnote))
+                  .foregroundStyle(Palette.ink3)
+                  .accessibilityHidden(true)
+              }
+            } icon: {
+              Image(icon: .fingerprint)
+            }
+          }
+          if let since = team.updatingSince {
+            TeamUpdateRemark(since: since, isTheirs: team.role == .owner)
+          } else if team.isComing {
+            Label {
+              Text("All device keys are up to date.", tableName: "Yuyu")
+            } icon: {
+              Image(icon: .key)
+            }
+          }
+        } header: {
+          Text("This phone", tableName: "Yuyu")
+        }
+      }
+      Section {
+        ForEach(others) { device in
+          link(.device(device.id)) {
+            TwoLineLabel(
+              title: Text(verbatim: device.kind.name), note: Text(verbatim: device.line), icon: device.kind.icon)
+          }
+        }
+        if others.isEmpty {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("No other devices", tableName: "Yuyu").foregroundStyle(Palette.ink)
+            Text("Approve one more, so losing this phone won’t lock you out.", tableName: "Yuyu")
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
+          }
+          .accessibilityElement(children: .combine)
+        }
+      } header: {
+        let title = Text("My other devices", tableName: "Yuyu")
+        if others.isEmpty { title } else { CountedHeader(title: title, count: others.count) }
+      } footer: {
+        FormFootnoteMark { Text("Use a computer for recovery codes and ownership transfer.", tableName: "Yuyu") }
+      }
+      if !read.isEmpty {
+        Section {
+          ForEach(read) { notice in
+            TwoLineLabel(
+              title: Text(verbatim: notice.title(in: team)), note: Text(verbatim: notice.text(in: team)),
+              icon: notice.icon
+            )
+            .accessibilityElement(children: .combine)
+          }
+        } header: {
+          Text("Earlier notices", tableName: "Yuyu")
+        }
+      }
+    }
+    .formPage(Text("Devices & security", tableName: "Yuyu"), subtitle: Text(verbatim: team.title))
+  }
+
+  private func link<Label: View>(_ page: TeamRoute.Page, @ViewBuilder label: () -> Label) -> some View {
+    NavigationLink(value: AppRoute.team(TeamRoute(team: team.id, page: page)), label: label)
+  }
+}
+
+/// A device of the user's: its whole fingerprint, and who let it in when.
+private struct TeamDevicePage: View {
+  let team: TeamDetail
+  let device: TeamOwnDevice
+
+  var body: some View {
+    let groups = device.fingerprint.split(separator: " ").map(String.init)
+    Form {
+      Section {
+        VStack(alignment: .leading, spacing: 6) {
+          ForEach(Array(stride(from: 0, to: groups.count, by: 3)), id: \.self) { start in
+            Text(verbatim: groups[start..<min(start + 3, groups.count)].joined(separator: "  "))
+              .font(Typography.mono(17, relativeTo: .body))
+              .foregroundStyle(Palette.ink)
+          }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+          Text(verbatim: groups.map { $0.map(String.init).joined(separator: " ") }.joined(separator: ", ")))
+      } header: {
+        Text("Device fingerprint", tableName: "Yuyu")
+      } footer: {
+        FormFootnoteMark { Text(verbatim: approval) }
+      }
+    }
+    .formPage(
+      device.isThis ? Text("This phone", tableName: "Yuyu") : Text(verbatim: device.model ?? device.kind.name),
+      subtitle: Text(verbatim: team.title))
+  }
+
+  private var approval: String {
+    guard let by = device.approvedBy else { return device.approved }
+    return "\(device.approved) · \(yuyuText("Approved by \(team.listedName(of: by))"))"
+  }
+}
+
+extension TeamOwnDevice {
+  /// "Approved Dec 18".
+  fileprivate var approved: String { yuyuText("Approved \(approvedAt.teamDay)") }
+
+  /// "MacBook Pro · Approved Dec 3".
+  fileprivate var line: String { [model, approved].compactMap(\.self).joined(separator: " · ") }
+
+  fileprivate var fingerprintStart: String { fingerprint.split(separator: " ").prefix(3).joined(separator: " ") + "…" }
+}

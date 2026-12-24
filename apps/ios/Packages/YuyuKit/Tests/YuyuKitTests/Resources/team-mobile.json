@@ -1,0 +1,414 @@
+{
+  "about": "Answers of the team API for the tests of the apps.",
+  "samples": [
+    {
+      "name": "members",
+      "method": "GET",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/members",
+      "status": 200,
+      "response": {
+        "members": [
+          {
+            "accountId": "5a3c0000-0000-4000-8000-000000000003",
+            "accountStatus": "active",
+            "displayName": "林晓",
+            "generation": 1,
+            "joinedAt": "2026-01-02T03:04:05.123456Z",
+            "role": "owner",
+            "status": "active"
+          },
+          {
+            "accountId": "5a3c0000-0000-4000-8000-000000000004",
+            "accountStatus": "active",
+            "displayName": "唐棠",
+            "generation": 1,
+            "joinedAt": "2026-01-02T03:04:05.123456Z",
+            "role": "member",
+            "status": "active"
+          },
+          {
+            "accountId": "5a3c0000-0000-4000-8000-000000000005",
+            "accountStatus": "active",
+            "displayName": "ch***@example.com",
+            "generation": 1,
+            "joinedAt": "2026-01-02T03:04:05.123456Z",
+            "role": "member",
+            "status": "active"
+          }
+        ]
+      }
+    },
+    {
+      "name": "invite_preview",
+      "method": "POST",
+      "path": "/api/v1/team-invites/preview",
+      "body": {
+        "token": "sample-token-sample-token-sample-token-1234"
+      },
+      "status": 200,
+      "response": {
+        "expiresAt": "2026-01-04T03:04:05.12Z",
+        "instanceId": "5a3c0000-0000-4000-8000-000000000001",
+        "inviterDisplayName": "林晓",
+        "inviterId": "5a3c0000-0000-4000-8000-000000000003",
+        "name": "Team",
+        "policyVersion": 1,
+        "projectCode": "",
+        "recovery": "members-only",
+        "requiresConfirmation": true,
+        "teamId": "5a3c0000-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "name": "request_create",
+      "method": "POST",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/requests",
+      "body": {
+        "body": "qABQWjwAAAAAQACAAAAAAAAAAQFQWjwAAAAAQACAAAAAAAAAAgJQWjwAAAAAQACAAAAAAAAABANYIIhLiFf06qFhPGFQTbNNS+rzRlF6DjHePN3U2bQgHZ0LBFggJb6CQrNIfB4mzGN8w78SPZ9mV4BrKL0Co0WnVrkJaHkFAgZYIA8G8o/1LUyC81biVlyErelOZSEkvEJrgWRpUe5BUt0eB1BaPAAAAABAAIAAAAAAAAAI",
+        "deviceModel": "iPhone 15",
+        "deviceName": "唐棠的 iPhone",
+        "signature": "s70fOIBAzHxBWN7qiJdCz1QREhj+OrwPCfziv/oRWITFL5aTEbMLCgQYMI9GwR+StvFKkbznEKrMieu1AbNVAQ=="
+      },
+      "status": 201,
+      "response": {
+        "deviceId": "ae8ef8da-adaf-256b-9259-efda6607e2f4",
+        "expiresAt": "2026-01-04T03:04:05.12Z",
+        "requestId": "5a3c0000-0000-4000-8000-000000000008"
+      }
+    },
+    {
+      "name": "requests",
+      "method": "GET",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/requests",
+      "status": 200,
+      "response": {
+        "requests": [
+          {
+            "accountId": "5a3c0000-0000-4000-8000-000000000004",
+            "body": "qABQWjwAAAAAQACAAAAAAAAAAQFQWjwAAAAAQACAAAAAAAAAAgJQWjwAAAAAQACAAAAAAAAABANYIIhLiFf06qFhPGFQTbNNS+rzRlF6DjHePN3U2bQgHZ0LBFggJb6CQrNIfB4mzGN8w78SPZ9mV4BrKL0Co0WnVrkJaHkFAgZYIA8G8o/1LUyC81biVlyErelOZSEkvEJrgWRpUe5BUt0eB1BaPAAAAABAAIAAAAAAAAAI",
+            "deviceId": "ae8ef8da-adaf-256b-9259-efda6607e2f4",
+            "deviceModel": "iPhone 15",
+            "deviceName": "唐棠的 iPhone",
+            "displayName": "唐棠",
+            "expiresAt": "2026-01-04T03:04:05.12Z",
+            "kind": 2,
+            "requestId": "5a3c0000-0000-4000-8000-000000000008",
+            "signature": "s70fOIBAzHxBWN7qiJdCz1QREhj+OrwPCfziv/oRWITFL5aTEbMLCgQYMI9GwR+StvFKkbznEKrMieu1AbNVAQ=="
+          },
+          {
+            "accountId": "5a3c0000-0000-4000-8000-000000000006",
+            "body": "qQBQWjwAAAAAQACAAAAAAAAAAQFQWjwAAAAAQACAAAAAAAAAAgJQWjwAAAAAQACAAAAAAAAABgNYIKCapfR6Z1mAL/lV+NwtKhSlyZ0jvpf4ZBJ/+Tg0VaTwBFggm0rVC68DRvql2CjJskgoBO6cCjUnQpp6kqHVqk2ztiYFAgZYIIbmIyGqSD/JW6DVdp084aoR1NayHbFKmgFXHpB6CfErB1BaPAAAAABAAIAAAAAAAAAJCFBaPAAAAABAAIAAAAAAAAAH",
+            "deviceId": "c97aa439-98c0-a186-f3fc-2b388ddf4f6d",
+            "displayName": "zh***@example.com",
+            "expiresAt": "2026-01-04T03:04:05.12Z",
+            "inviteId": "5a3c0000-0000-4000-8000-000000000007",
+            "kind": 2,
+            "requestId": "5a3c0000-0000-4000-8000-000000000009",
+            "signature": "tkdKoshG4tejUCc8hIkfg9KoF/Sg8b1I4IBzRwIVDDvA3dq8uVvl/MszmvI0VP+p6acVRj7tEMRM+AzAhmcBBw=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "request_pending",
+      "method": "GET",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/requests/5a3c0000-0000-4000-8000-000000000009",
+      "status": 200,
+      "response": {
+        "accountId": "5a3c0000-0000-4000-8000-000000000006",
+        "body": "qQBQWjwAAAAAQACAAAAAAAAAAQFQWjwAAAAAQACAAAAAAAAAAgJQWjwAAAAAQACAAAAAAAAABgNYIKCapfR6Z1mAL/lV+NwtKhSlyZ0jvpf4ZBJ/+Tg0VaTwBFggm0rVC68DRvql2CjJskgoBO6cCjUnQpp6kqHVqk2ztiYFAgZYIIbmIyGqSD/JW6DVdp084aoR1NayHbFKmgFXHpB6CfErB1BaPAAAAABAAIAAAAAAAAAJCFBaPAAAAABAAIAAAAAAAAAH",
+        "challenges": [
+          {
+            "approverAccountId": "5a3c0000-0000-4000-8000-000000000003",
+            "approverDeviceId": "ffd5c4a7-3320-ec1f-bb50-dba76d9f7e94",
+            "approverDisplayName": "林晓",
+            "expired": false,
+            "expiresAt": "2026-01-04T03:04:05.12Z",
+            "kemPk": "sdFbUTAplR6BERX/5iphRwZVT7YQuCleiJvDvr30Nw4=",
+            "nonce": "UVFRUVFRUVFRUVFRUVFRUQ==",
+            "signPk": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          }
+        ],
+        "deviceId": "c97aa439-98c0-a186-f3fc-2b388ddf4f6d",
+        "displayName": "zh***@example.com",
+        "expiresAt": "2026-01-04T03:04:05.12Z",
+        "inviteId": "5a3c0000-0000-4000-8000-000000000007",
+        "kind": 2,
+        "requestId": "5a3c0000-0000-4000-8000-000000000009",
+        "signature": "tkdKoshG4tejUCc8hIkfg9KoF/Sg8b1I4IBzRwIVDDvA3dq8uVvl/MszmvI0VP+p6acVRj7tEMRM+AzAhmcBBw==",
+        "status": "pending"
+      }
+    },
+    {
+      "name": "request_decline",
+      "method": "POST",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/requests/5a3c0000-0000-4000-8000-000000000009/decline",
+      "status": 200,
+      "response": {
+        "requestId": "5a3c0000-0000-4000-8000-000000000009",
+        "status": "declined"
+      }
+    },
+    {
+      "name": "request_declined",
+      "method": "GET",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/requests/5a3c0000-0000-4000-8000-000000000009",
+      "status": 200,
+      "response": {
+        "accountId": "5a3c0000-0000-4000-8000-000000000006",
+        "body": "qQBQWjwAAAAAQACAAAAAAAAAAQFQWjwAAAAAQACAAAAAAAAAAgJQWjwAAAAAQACAAAAAAAAABgNYIKCapfR6Z1mAL/lV+NwtKhSlyZ0jvpf4ZBJ/+Tg0VaTwBFggm0rVC68DRvql2CjJskgoBO6cCjUnQpp6kqHVqk2ztiYFAgZYIIbmIyGqSD/JW6DVdp084aoR1NayHbFKmgFXHpB6CfErB1BaPAAAAABAAIAAAAAAAAAJCFBaPAAAAABAAIAAAAAAAAAH",
+        "challenges": [
+          {
+            "approverAccountId": "5a3c0000-0000-4000-8000-000000000003",
+            "approverDeviceId": "ffd5c4a7-3320-ec1f-bb50-dba76d9f7e94",
+            "approverDisplayName": "林晓",
+            "expired": false,
+            "expiresAt": "2026-01-04T03:04:05.12Z",
+            "kemPk": "sdFbUTAplR6BERX/5iphRwZVT7YQuCleiJvDvr30Nw4=",
+            "nonce": "UVFRUVFRUVFRUVFRUVFRUQ==",
+            "signPk": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          }
+        ],
+        "declinedBy": "5a3c0000-0000-4000-8000-000000000003",
+        "declinedByDisplayName": "林晓",
+        "deviceId": "c97aa439-98c0-a186-f3fc-2b388ddf4f6d",
+        "displayName": "zh***@example.com",
+        "expiresAt": "2026-01-04T03:04:05.12Z",
+        "inviteId": "5a3c0000-0000-4000-8000-000000000007",
+        "kind": 2,
+        "requestId": "5a3c0000-0000-4000-8000-000000000009",
+        "signature": "tkdKoshG4tejUCc8hIkfg9KoF/Sg8b1I4IBzRwIVDDvA3dq8uVvl/MszmvI0VP+p6acVRj7tEMRM+AzAhmcBBw==",
+        "status": "declined"
+      }
+    },
+    {
+      "name": "request_approved",
+      "method": "GET",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/requests/5a3c0000-0000-4000-8000-000000000008",
+      "status": 200,
+      "response": {
+        "accountId": "5a3c0000-0000-4000-8000-000000000004",
+        "body": "qABQWjwAAAAAQACAAAAAAAAAAQFQWjwAAAAAQACAAAAAAAAAAgJQWjwAAAAAQACAAAAAAAAABANYIIhLiFf06qFhPGFQTbNNS+rzRlF6DjHePN3U2bQgHZ0LBFggJb6CQrNIfB4mzGN8w78SPZ9mV4BrKL0Co0WnVrkJaHkFAgZYIA8G8o/1LUyC81biVlyErelOZSEkvEJrgWRpUe5BUt0eB1BaPAAAAABAAIAAAAAAAAAI",
+        "challenges": [],
+        "deviceId": "ae8ef8da-adaf-256b-9259-efda6607e2f4",
+        "deviceModel": "iPhone 15",
+        "deviceName": "唐棠的 iPhone",
+        "displayName": "唐棠",
+        "expiresAt": "2026-01-04T03:04:05.12Z",
+        "kind": 2,
+        "requestId": "5a3c0000-0000-4000-8000-000000000008",
+        "signature": "s70fOIBAzHxBWN7qiJdCz1QREhj+OrwPCfziv/oRWITFL5aTEbMLCgQYMI9GwR+StvFKkbznEKrMieu1AbNVAQ==",
+        "status": "approved"
+      }
+    },
+    {
+      "name": "request_withdraw_approved",
+      "method": "DELETE",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/requests/5a3c0000-0000-4000-8000-000000000008",
+      "status": 409,
+      "response": {
+        "error": "team_conflict",
+        "error_description": "team conflict"
+      }
+    },
+    {
+      "name": "request_withdraw",
+      "method": "DELETE",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/requests/5a3c0000-0000-4000-8000-000000000010",
+      "status": 200,
+      "response": {
+        "requestId": "5a3c0000-0000-4000-8000-000000000010",
+        "status": "withdrawn"
+      }
+    },
+    {
+      "name": "request_withdrawn",
+      "method": "GET",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/requests/5a3c0000-0000-4000-8000-000000000010",
+      "status": 200,
+      "response": {
+        "accountId": "5a3c0000-0000-4000-8000-000000000005",
+        "body": "qABQWjwAAAAAQACAAAAAAAAAAQFQWjwAAAAAQACAAAAAAAAAAgJQWjwAAAAAQACAAAAAAAAABQNYIHT4XNo00cJ8RiFIRzHpFXnD2cbPwNlLKBqhHpFiBYqpBFggRwgaJV9Wm0HNzTmZoN+U6mtvZC3Urx1G7pJZ/fbRCH8FAgZYIAaYLoxRXPAJ+0Q5ynVjkYtHimQ0uwekKr8uWkDxpvFeB1BaPAAAAABAAIAAAAAAAAAQ",
+        "challenges": [],
+        "deviceId": "e4a08d98-1cff-b586-05af-852f6d781657",
+        "deviceModel": "Mate 70",
+        "displayName": "ch***@example.com",
+        "expiresAt": "2026-01-04T03:04:05.12Z",
+        "kind": 2,
+        "requestId": "5a3c0000-0000-4000-8000-000000000010",
+        "signature": "fARUyCwTwOw0cpphC/VRi4MMwqW8ADeTfHKfB/oPqnJz540t8IbfZedut8SqQs3dP80zoi6pWgQ7ceGdQPMiCQ==",
+        "status": "withdrawn"
+      }
+    },
+    {
+      "name": "request_expired",
+      "method": "GET",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/requests/5a3c0000-0000-4000-8000-000000000011",
+      "status": 200,
+      "response": {
+        "accountId": "5a3c0000-0000-4000-8000-000000000005",
+        "body": "qABQWjwAAAAAQACAAAAAAAAAAQFQWjwAAAAAQACAAAAAAAAAAgJQWjwAAAAAQACAAAAAAAAABQNYIFiTZgSr2hEryUkzVpyC+NDMDd+So/gyny9Ej39ISllMBFggXfudcvNJScCY1SiRy4BFSVhYqtWrAAp1rdy8nE4lZTMFAgZYILPhEAcXClYFP07vt0Aq9MFZ4YfOSlN6co2WjLMD2y/EB1BaPAAAAABAAIAAAAAAAAAR",
+        "challenges": [],
+        "deviceId": "dbcf20db-dba8-e74f-dfb5-c531422541d9",
+        "displayName": "ch***@example.com",
+        "expiresAt": "2026-01-04T03:04:05.12Z",
+        "kind": 2,
+        "requestId": "5a3c0000-0000-4000-8000-000000000011",
+        "signature": "s6dUaXSyyArqsaVoA34SgOwh9GeZWZR1lkyB/2+MLCqcxOzmV3v0i66A/BwVoxMy5nf7WFIqDe6Hj4qgcIP2DQ==",
+        "status": "expired"
+      }
+    },
+    {
+      "name": "request_create_too_many",
+      "method": "POST",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/requests",
+      "body": {
+        "body": "qABQWjwAAAAAQACAAAAAAAAAAQFQWjwAAAAAQACAAAAAAAAAAgJQWjwAAAAAQACAAAAAAAAABQNYIL7X0qtmjaPvrWE5mPBver94dfOmt2d6nzzpR9d9d2CmBFgg/+hRaIyhV5kjng9t7dyAaFiusM11yOrw18cmVy6RKR8FAgZYIOy2mACArlsdmPnz53W1KSAcd/veNi0DhXbco2FAoXl4B1BaPAAAAABAAIAAAAAAAAAS",
+        "signature": "FspEEJVL6qvn2deWiiTkorABCXkugCuT8752LpnkGwfA+dEGNU7S7/m8L6pWR/1LMhaITo1YINaHuByHNOZDAw=="
+      },
+      "status": 429,
+      "response": {
+        "error": "rate_limited",
+        "error_description": "rate limited",
+        "retryAfter": 1800
+      }
+    },
+    {
+      "name": "devices",
+      "method": "GET",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices",
+      "status": 200,
+      "response": {
+        "devices": [
+          {
+            "accountId": "5a3c0000-0000-4000-8000-000000000005",
+            "addedSeq": 2,
+            "deviceId": "6b55bc41-99ec-e13a-3536-b0467f42328c",
+            "kemPk": "MyAvh85P8gy80PLkjIx/Jj0Ro2CcZzuMfq5WZTdpwS8=",
+            "kind": 1,
+            "revokedAt": null,
+            "revokedSeq": null,
+            "signPk": "ypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw="
+          },
+          {
+            "accountId": "5a3c0000-0000-4000-8000-000000000004",
+            "addedSeq": 3,
+            "deviceId": "ae8ef8da-adaf-256b-9259-efda6607e2f4",
+            "deviceModel": "iPhone 15",
+            "deviceName": "唐棠的 iPhone",
+            "kemPk": "Jb6CQrNIfB4mzGN8w78SPZ9mV4BrKL0Co0WnVrkJaHk=",
+            "kind": 2,
+            "revokedAt": null,
+            "revokedSeq": null,
+            "signPk": "iEuIV/TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs="
+          },
+          {
+            "accountId": "5a3c0000-0000-4000-8000-000000000004",
+            "addedSeq": 1,
+            "deviceId": "e236ff07-8d2d-70d6-3325-becd1cbc366e",
+            "kemPk": "GIm/xILWTJGsmzkQowxduhrDSP4fQHOQRRXL6gtIYGc=",
+            "kind": 1,
+            "revokedAt": null,
+            "revokedSeq": null,
+            "signPk": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E="
+          },
+          {
+            "accountId": null,
+            "addedSeq": 0,
+            "deviceId": "f848963a-c0f1-5b5c-a2a6-e2fc8e74a26b",
+            "kemPk": "TIUfxQRqlJPAaY2at9oDdru53rbb/O3E3Ih7X/onmms=",
+            "kind": 3,
+            "revokedAt": null,
+            "revokedSeq": null,
+            "signPk": "gTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q="
+          },
+          {
+            "accountId": "5a3c0000-0000-4000-8000-000000000003",
+            "addedSeq": 0,
+            "deviceId": "ffd5c4a7-3320-ec1f-bb50-dba76d9f7e94",
+            "kemPk": "sdFbUTAplR6BERX/5iphRwZVT7YQuCleiJvDvr30Nw4=",
+            "kind": 1,
+            "revokedAt": null,
+            "revokedSeq": null,
+            "signPk": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          }
+        ]
+      }
+    },
+    {
+      "name": "revoke_current_device",
+      "method": "DELETE",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/ae8ef8da-adaf-256b-9259-efda6607e2f4",
+      "headers": {
+        "Yuyu-Current-Device": "ae8ef8da-adaf-256b-9259-efda6607e2f4"
+      },
+      "status": 409,
+      "response": {
+        "error": "current_device",
+        "error_description": "current device"
+      }
+    },
+    {
+      "name": "revoke_current_device_confirmed",
+      "method": "DELETE",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/ae8ef8da-adaf-256b-9259-efda6607e2f4",
+      "headers": {
+        "Yuyu-Confirm": "current_device",
+        "Yuyu-Current-Device": "ae8ef8da-adaf-256b-9259-efda6607e2f4"
+      },
+      "status": 200,
+      "response": {
+        "deviceId": "ae8ef8da-adaf-256b-9259-efda6607e2f4",
+        "rekeyPending": true,
+        "revoked": true
+      }
+    },
+    {
+      "name": "revoke_last_device",
+      "method": "DELETE",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/e236ff07-8d2d-70d6-3325-becd1cbc366e",
+      "status": 409,
+      "response": {
+        "error": "last_device",
+        "error_description": "last device"
+      }
+    },
+    {
+      "name": "revoke_needs_login",
+      "method": "DELETE",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/e236ff07-8d2d-70d6-3325-becd1cbc366e",
+      "headers": {
+        "Yuyu-Confirm": "last_device"
+      },
+      "status": 403,
+      "response": {
+        "error": "reauth_required",
+        "error_description": "reauth required"
+      }
+    },
+    {
+      "name": "revoke_last_device_confirmed",
+      "method": "DELETE",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/e236ff07-8d2d-70d6-3325-becd1cbc366e",
+      "headers": {
+        "Yuyu-Confirm": "last_device"
+      },
+      "status": 200,
+      "response": {
+        "deviceId": "e236ff07-8d2d-70d6-3325-becd1cbc366e",
+        "rekeyPending": true,
+        "revoked": true
+      }
+    },
+    {
+      "name": "revoke_owner_device",
+      "method": "DELETE",
+      "path": "/api/v1/teams/5a3c0000-0000-4000-8000-000000000002/devices/ffd5c4a7-3320-ec1f-bb50-dba76d9f7e94",
+      "status": 403,
+      "response": {
+        "error": "owner_device",
+        "error_description": "owner device"
+      }
+    }
+  ]
+}
