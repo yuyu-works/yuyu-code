@@ -466,7 +466,8 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
     width: Int,
     height: Int,
     activeController: RemoteDesktopControllerInfo?,
-    agentOperator: RemoteDesktopAgentOperator?
+    agentOperator: RemoteDesktopAgentOperator?,
+    capabilities: RemoteDesktopCapabilities
   )
   case displaysChanged(displays: [RemoteDesktopDisplay], activeDisplayIndex: Int)
   case cursorState(RemoteDesktopCursorState)
@@ -516,7 +517,8 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
         width: width,
         height: height,
         activeController: activeController,
-        agentOperator: agentOperator
+        agentOperator: agentOperator,
+        capabilities: RemoteDesktopCapabilities(obj["capabilities"])
       )
 
     case "displays.changed":

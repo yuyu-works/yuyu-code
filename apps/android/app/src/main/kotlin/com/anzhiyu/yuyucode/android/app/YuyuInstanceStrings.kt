@@ -212,8 +212,6 @@ object YuyuInstanceStrings {
 
         // The home of a company server
         "No teams here yet" to "这里还没有你的团队",
-        "You can’t join teams in the mobile app yet. Open invites on a computer for now." to
-            "手机版还不能加入团队，收到邀请后先在电脑上打开。",
         "Your own computers keep running. Switch back to see them. You won’t get their notifications here." to
             "你自己的电脑照常运行，切回去就能看到。在这边时收不到它们的通知。",
         "Still connecting to %@…" to "还在连%@…",

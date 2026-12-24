@@ -532,7 +532,9 @@ extension TestHost {
 }
 
 extension RDRegionTests {
-  @Test(arguments: ["old-host", "old-catalog", "decline", "window-decline", "capacity", "two-nodes", "policy", "direct"])
+  @Test(arguments: [
+    "old-host", "old-catalog", "decline", "window-decline", "capacity", "two-nodes", "policy", "direct",
+  ])
   func preparesOnlyAfterFallbackAndConsent(_ mode: String) async throws {
     let cloud = RDCloud()
     let (regions, account) = await cloud.connected()
@@ -694,7 +696,11 @@ extension RDRegionTests {
         open: { _, _ in throw TransportError.closed }),
       account: { id },
       connect: { _ in
-        guard opened.withLock({ $0 += 1; return $0 == 1 }) else { throw TransportError.closed }
+        guard
+          opened.withLock({
+            $0 += 1; return $0 == 1
+          })
+        else { throw TransportError.closed }
         return await host.connect()
       })
     for await message in control.messages() {
@@ -815,7 +821,7 @@ private final class Viewing: Sendable {
   var modes: [(mode: RemoteDesktopMode, controller: RemoteDesktopControllerInfo?)] {
     all.compactMap {
       switch $0 {
-      case .control(.sessionReady(_, let mode?, _, _, _, _, _, _, let controller, _)): (mode, controller)
+      case .control(.sessionReady(_, let mode?, _, _, _, _, _, _, let controller, _, _)): (mode, controller)
       case .control(.modeChanged(_, let mode, let controller)): (mode, controller)
       default: nil
       }

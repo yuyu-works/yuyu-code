@@ -20,7 +20,7 @@ All notable changes to kettu-relay. Versions follow [semantic versioning](https:
   connections. A connection that uses less than its part, as for small messages, no longer waits
   behind file transfers.
 - A connection whose answer to a ping is late because the relay has yet to read the messages before
-  it is no longer dropped.
+  it is no longer dropped, nor is one whose ping waits for a long message on a slow line to go out.
 - A node whose heartbeat got no answer sends it again after about 10 seconds, three times at most,
   instead of a minute later, and gives up on one after 10 seconds instead of 30.
 - Nodes update themselves. `install-node.sh` puts a small program beside the relay,

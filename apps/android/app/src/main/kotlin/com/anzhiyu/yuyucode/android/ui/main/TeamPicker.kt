@@ -149,6 +149,15 @@ internal fun PickerTeams(
                 }
             }
             PickerActionRow(
+                icon = YuyuIcon.Link,
+                iconTint = Palette.colors.primaryInk,
+                title = YuyuTeamStrings.t("Join with invite link…"),
+                titleColor = Palette.colors.primaryInk,
+                showChevron = false,
+                onClick = { onNavigate(AppRoute.JoinTeam) },
+            )
+            PickerDivider()
+            PickerActionRow(
                 icon = YuyuIcon.Plus,
                 iconTint = Palette.colors.primaryInk,
                 title = YuyuInstanceStrings.t("Add company server…"),
@@ -251,9 +260,16 @@ private fun TeamRow(entry: PickerServer, team: TeamView, isOpen: Boolean, onClic
 private fun TeamRowState.text(team: TeamView): String = when (this) {
     TeamRowState.UNREACHABLE -> YuyuInstanceStrings.t("Can’t connect")
     TeamRowState.SIGN_IN -> YuyuInstanceStrings.t("Sign in again")
-    TeamRowState.ENDED -> YuyuTeamStrings.t(if (team.ending == TeamEnding.SUSPENDED) "Suspended" else "Removed")
+    TeamRowState.ENDED -> YuyuTeamStrings.t(
+        when (team.ending) {
+            TeamEnding.SUSPENDED -> "Suspended"
+            TeamEnding.INVITE_OVER -> "This invite is no longer valid"
+            else -> "Removed"
+        },
+    )
     TeamRowState.STOPPED -> YuyuTeamStrings.t("Paused for safety")
-    TeamRowState.NOT_APPROVED -> YuyuTeamStrings.t("Phone not approved yet")
+    TeamRowState.NOT_APPROVED ->
+        YuyuTeamStrings.t(if (team.request == null) "Phone not approved yet" else "Waiting for approval")
     TeamRowState.WAITING_FOR_ME -> YuyuTeamStrings.tf("%@ waiting", team.waiting.size)
     TeamRowState.ORDINARY -> YuyuTeamStrings.count(team.projectCount, "%@ project", "%@ projects")
 }

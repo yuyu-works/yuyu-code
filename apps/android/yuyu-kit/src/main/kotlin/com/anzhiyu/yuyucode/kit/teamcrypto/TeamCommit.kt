@@ -415,6 +415,51 @@ object TeamCommitCodec {
         }
     }
 
+    /** One step as records hold it. Only the steps this app signs can be written. */
+    private fun written(step: TeamOperation): CborValue {
+        fun step(vararg values: CborValue?) = TeamCbor.fields(CborUint(step.code.toLong()), *values)
+        return when (step) {
+            is TeamOperation.MemberAdd -> step(CborBytes(step.account))
+            is TeamOperation.MemberRemove -> step(CborBytes(step.account), CborUint(step.reason.toLong()))
+            is TeamOperation.DeviceAdd -> step(
+                step.account?.let(::CborBytes),
+                CborBytes(step.keys.sign),
+                CborBytes(step.keys.kem),
+                CborUint(step.kind.toLong()),
+                CborUint(step.method.toLong()),
+                step.request?.let(::CborBytes),
+            )
+            is TeamOperation.DeviceRevoke -> step(CborBytes(step.device), CborUint(step.reason.toLong()))
+            is TeamOperation.TeamRotate -> step(CborUint(step.epoch), CborBytes(step.check), CborBytes(step.recipients))
+            is TeamOperation.ProjectRole -> step(CborBytes(step.account), CborUint(step.role.toLong()))
+            is TeamOperation.ProjectRevokeMember -> step(CborBytes(step.account), CborUint(step.reason.toLong()))
+            is TeamOperation.ProjectRecoveryRevoke -> step(CborBytes(step.device))
+            is TeamOperation.ProjectRotate -> step(CborUint(step.epoch), CborBytes(step.check), CborBytes(step.recipients))
+            else -> throw IllegalArgumentException("This app signs no step ${step.code}")
+        }
+    }
+
+    /** The other way round of [parseCommit]. */
+    fun written(c: TeamCommit): CborValue = TeamCbor.fields(
+        CborUint(1),
+        CborUint(if (c.project == null) 1 else 2),
+        CborBytes(c.instance),
+        CborBytes(c.team),
+        c.project?.let(::CborBytes),
+        CborUint(c.seq),
+        c.previous?.let(::CborBytes),
+        CborBytes(c.signer),
+        CborArray(c.ops.map(::written)),
+        c.teamHead?.let(TeamSuite::headToCbor),
+        if (c.events.isEmpty()) null else CborArray(c.events.map(::CborBytes)),
+        CborUint(c.time),
+        if (c.anchors.isEmpty()) {
+            null
+        } else {
+            CborArray(c.anchors.map { CborArray(listOf(CborBytes(it.project)) + TeamSuite.headToCbor(it.head).items) })
+        },
+    )
+
     fun parseCommit(raw: ByteArray): TeamCommit {
         val m = TeamCbor.map(
             TeamCbor.decode(raw),

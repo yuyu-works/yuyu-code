@@ -1628,7 +1628,7 @@ final class AppModel {
       toast = Toast(message: message, action: String(localized: "Close")) {}
       return
     }
-    if openPairing(url) { return }
+    if openInvite(url) || openPairing(url) { return }
     guard url.scheme == YuyuBrand.urlScheme, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
     else { return }
     let query = Dictionary(

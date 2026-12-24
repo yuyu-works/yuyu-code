@@ -241,8 +241,8 @@ class RemoteChannel private constructor(
         val relayWaitingQuietMs: Long = 3_000L,
         /** Relay waiting-for-request-answer delay after ping before non-destructive path compare (+2s; 5s total). */
         val relayWaitingEarlyCompareMs: Long = 2_000L,
-        /** Relay waiting-for-request-answer ping response timeout before hard disconnect (+6s; 9s total). */
-        val relayWaitingAnswerMs: Long = 6_000L,
+        /** Relay waiting-for-request-answer ping response timeout before hard disconnect (+12s; 15s total). */
+        val relayWaitingAnswerMs: Long = 12_000L,
         /** Host silence threshold (20s); returning to foreground past this triggers an immediate fast ping probe. */
         val hostSilenceMs: Long = 20_000L,
         /** 在中继建连或收到新地址/区域后触发选路测速的延迟（3 秒）。 */
