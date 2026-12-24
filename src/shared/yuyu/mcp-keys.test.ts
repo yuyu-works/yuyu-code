@@ -45,6 +45,27 @@ describe('the keys among the arguments of a command', () => {
   })
 
   it.each([
+    ['--api-key', '--fixture-key'],
+    ['--api_key', '--fixture=key'],
+    ['-token', '-efixture=key'],
+    ['-token', '-HX-Notes:fixture'],
+    ['--notes-key', '-efixture='],
+    ['--notes', `sk-${'a'.repeat(20)}=`],
+  ])('are found after %s even if they look like something else: %s', (flag, key) => {
+    const name = flag === '--notes' ? 'args[1]' : flag
+    expect(argKeys([flag, key])).toMatchObject([{ name, value: key }])
+  })
+
+  it('are found after a flag for one that comes after a switch', () => {
+    for (const flag of ['--api-key', '--api_key', '--NOTES_KEY', '-token']) {
+      expect(argKeys(['-k', flag, KEY])).toMatchObject([{ name: flag, value: KEY }])
+      expect(argKeys(['-k', `${flag}=${KEY}`])).toMatchObject([{ name: flag, value: KEY }])
+    }
+    expect(argKeys(['--bearer', '--token', KEY])).toContainEqual({ name: '--token', value: KEY })
+    expect(argKeys(['--bearer', `--token=${KEY}`])).toMatchObject([{ name: '--token', value: KEY }])
+  })
+
+  it.each([
     [['--token-file', '/run/notes']],
     [['--max-tokens', '100']],
     [['--no-auth', 'serve']],

@@ -9,6 +9,7 @@ import {
   LEFT_OUT,
   looksLikeSecretValue,
   providerUrlSecrets,
+  sanitizeStdioArgs,
   sanitizeUrlSecrets,
 } from '../left-out-values'
 
@@ -30,6 +31,9 @@ export const isAddressName = (name: string): boolean => ADDRESS_NAME.test(name)
 /** Whether a flag takes a key, which its end tells: `--token-file` takes a path. */
 const isKeyFlag = (flag: string): boolean =>
   flag === '-k' || (!SWITCH.test(flag) && (KEY_ENDING.test(flag) || AUTH_FLAG.test(flag)))
+
+/** Whether sync takes all that follows a flag for a key. */
+const isSyncFlag = (flag: string): boolean => sanitizeStdioArgs([flag, '-']).args[1] === LEFT_OUT
 
 /** Whether a fixed header or variable is a key, by its name or by what it looks like. */
 export const isKeyValue = ({ name, value }: { name: string; value: string }): boolean =>
@@ -203,9 +207,9 @@ export interface ArgValue {
 }
 
 const FLAG = /^(--?[a-zA-Z][\w.-]*)(?:=([\s\S]*))?$/
-// A key can start with a dash too.
+// A key can start with a dash too, and end with one or two `=`.
 const PLAIN_FLAG = /^(?:-[a-zA-Z]|--[a-z][a-z\d]*(?:-[a-z\d]+)*)(?:=[\s\S]*)?$/
-const JOINED = /^(-H(?=[^\s:=]+:)|-e(?=\w+=))([\s\S]+)$/
+const JOINED = /^(-H(?=[^\s:=]+:)|-e(?=\w+=(?!=?$)))([\s\S]+)$/
 const TAKES_HEADER = /^(?:-H|--(?:[a-z]+-)*headers?)$/
 const TAKES_VARIABLE = /^(?:-e|--(?:[a-z]+-)*env)$/
 // Neither a URL nor a host with its port.
@@ -223,18 +227,33 @@ function readValue(flag: string, lead: string, text: string): ArgValue {
     return { kind, name, flag, lead: before, value, isKey }
   }
   const [takesHeader, takesVariable] = [TAKES_HEADER, TAKES_VARIABLE].map((re) => re.test(flag))
-  const [, header = '', colon = '', headerValue = ''] = HEADER.exec(text) ?? []
+  const named = (re: RegExp): readonly string[] => {
+    const match = re.exec(text) ?? []
+    return looksLikeSecretValue(match[1] ?? '') ? [] : match
+  }
+  const [, header = '', colon = '', headerValue = ''] = named(HEADER)
   const isOwn = !isKeyFlag(flag) && isKeyName(header) && isWord(headerValue)
   if (header && (takesHeader ? !text.includes('\n') : isOwn)) {
     return as('header', header, lead + header + colon, headerValue)
   }
   if (takesHeader) return as('header', '', lead, text)
-  const [, variable, value = ''] = (!isKeyFlag(flag) && VARIABLE.exec(text)) || []
+  const [, variable, value = ''] = isKeyFlag(flag) ? [] : named(VARIABLE)
   if (variable && (takesVariable ? !SCRIPT.test(value) : isWord(value))) {
     return as('variable', variable, `${lead}${variable}=`, value)
   }
   if (variable && takesVariable) return as('variable', '', lead, text)
   return as(flag ? 'flag' : 'word', flag, lead, text)
+}
+
+/** An argument by itself if it can be a flag, or else as what the flag before it takes. */
+function readArg(flag: string, arg: string): ArgValue {
+  const [, joined, rest] = JOINED.exec(arg) ?? []
+  if (joined) return readValue(joined, joined, rest!)
+  const [, name, own] = FLAG.exec(arg) ?? []
+  if (name && (PLAIN_FLAG.test(arg) || isKeyFlag(name) || !isKeyFlag(flag))) {
+    return own === undefined ? readValue('', '', arg) : readValue(name, `${name}=`, own)
+  }
+  return readValue(flag, '', arg)
 }
 
 /** Each argument of a command, read as a flag, a header, a variable or a word. */
@@ -243,15 +262,10 @@ export function argValues(args: readonly string[]): ArgValue[] {
   return args.map((arg) => {
     const flag = before
     before = ''
-    const [, joined, rest] = JOINED.exec(arg) ?? []
-    if (joined) return readValue(joined, joined, rest!)
-    const [, name, own] = FLAG.exec(arg) ?? []
-    if (name && (PLAIN_FLAG.test(arg) || !isKeyFlag(flag))) {
-      if (own !== undefined) return readValue(name, `${name}=`, own)
-      before = arg
-      return readValue('', '', arg)
-    }
-    return readValue(flag, '', arg)
+    const read = readArg(flag, arg)
+    if (read.flag === '' && FLAG.test(arg)) before = arg
+    // All that sync leaves out is a key, whatever it looks like, unless it holds one by itself.
+    return isSyncFlag(flag) && !(read.isKey && read.value) ? readValue(flag, '', arg) : read
   })
 }
 
