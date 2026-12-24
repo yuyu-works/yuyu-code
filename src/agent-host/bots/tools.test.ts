@@ -1011,8 +1011,9 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
       ask: () => null,
       settle: () => {},
     })
-    const answerIn = async (origin: TurnOrigin | undefined) => {
+    const answerIn = async (origin: TurnOrigin | undefined, level?: BotGrantLevel) => {
       turn = origin
+      ceiling = level
       const called = tools.call({ sessionId: 'chat-1', project: '/tmp/ws' }, ANSWER_WORK_REQUEST, {
         sessionId: 'work-1',
         requestId: 'question-1',
@@ -1020,6 +1021,7 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
       })
       // The user writes in the chat right after.
       turn = 'owner'
+      ceiling = undefined
       expect((await called).isError).toBeFalsy()
       return answerWorkRequest.mock.lastCall?.[0]
     }
@@ -1029,8 +1031,7 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
       sentBy: { sessionId: 'chat-1', origin: 'outside' },
     })
     expect(await answerIn(undefined)).not.toHaveProperty('sentBy')
-    ceiling = 'write'
-    expect(await answerIn(undefined)).toMatchObject({
+    expect(await answerIn(undefined, 'write')).toMatchObject({
       sentBy: { sessionId: 'chat-1', ceiling: 'write' },
     })
   })
