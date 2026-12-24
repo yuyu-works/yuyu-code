@@ -1,5 +1,5 @@
 import type { SessionSummary } from '@shared/agent-host'
-import { MAX_PAGE_CHARS, type SessionPagesApi } from '@shared/session-pages'
+import { MAX_PAGE_CHARS, type PageReadState, type SessionPagesApi } from '@shared/session-pages'
 import type { SessionSnapshot, SessionStatus, ThreadEntry } from '@shared/thread'
 import { sessionHost } from '@renderer/lib/host'
 import { sessionArchived, useSessionsStore } from './sessions'
@@ -20,6 +20,11 @@ type PageText = { v: typeof VERSION } & Omit<SessionSnapshot, 'hostNow'>
 
 const isWorking = (status: SessionStatus | undefined): boolean =>
   status === 'running' || status === 'starting'
+
+const isWaiting = (summary: SessionSummary): boolean =>
+  summary.status === 'awaiting_permission' ||
+  summary.permissionCount > 0 ||
+  summary.attention === 'permission'
 
 /** A kept page, or null for one that is damaged, another session's or of another version. */
 export function parsePage(sessionId: string, text: string): SessionSnapshot | null {
@@ -94,7 +99,12 @@ export interface SessionPageKeeper {
    * Keeps a page as its host sent it, unless its session went meanwhile or it is too long. False
    * when this computer has no room, or no safe place, for more.
    */
-  save(hostId: string, page: SessionSnapshot, viewed: boolean): Promise<boolean>
+  save(
+    hostId: string,
+    page: SessionSnapshot,
+    viewed: boolean,
+    state?: PageReadState,
+  ): Promise<boolean>
   /** The host's list was read: the pages of sessions it no longer has, or archived, go. */
   listed(hostId: string): Promise<void>
   /** Writes what still waits to be written. */
@@ -119,16 +129,31 @@ export function keepSessionPages(
       .catch((error: unknown) => console.warn('Could not delete kept session pages', error))
   }
 
-  const save = async (hostId: string, page: SessionSnapshot, viewed: boolean): Promise<boolean> => {
+  const save = async (
+    hostId: string,
+    page: SessionSnapshot,
+    viewed: boolean,
+    state?: PageReadState,
+  ): Promise<boolean> => {
     const { session, entries, seq, older, plan } = page
     if (!keepable(session.id)) return true
     const text = JSON.stringify({ v: VERSION, session, entries, seq, older, plan } as PageText)
     if (text.length > MAX_PAGE_CHARS) return true
+    const summary = useSessionsStore.getState().byId[session.id]
+    const readState =
+      state ??
+      (summary
+        ? { running: isWorking(summary.status), waiting: isWaiting(summary) }
+        : {
+            running: isWorking(session.status),
+            waiting: session.status === 'awaiting_permission',
+          })
     stored.set(session.id, hostId)
     try {
       return await api.save(hostId, {
         sessionId: session.id,
         updatedAt: session.updatedAt,
+        ...readState,
         viewed,
         text,
       })

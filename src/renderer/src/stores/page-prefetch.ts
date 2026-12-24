@@ -1,5 +1,5 @@
 import type { HostMethod, SessionSummary } from '@shared/agent-host'
-import type { KeptPageInfo } from '@shared/session-pages'
+import type { KeptPageInfo, PageReadState } from '@shared/session-pages'
 import type { SessionSnapshot } from '@shared/thread'
 
 // Reads ahead the latest pages of the other hosts' sessions the user is likely to open, while
@@ -10,7 +10,7 @@ import type { SessionSnapshot } from '@shared/thread'
 export const PAGES_PER_HOST = 30
 /** How long nothing may be asked for before the next is read. */
 export const IDLE_MS = 2_000
-/** How long one may take, and when one that failed is tried again. */
+/** How long a read may take, and how long to rest a host after one takes too long. */
 export const READ_LIMIT_MS = 3_000
 export const RETRY_MS = 10 * 60_000
 
@@ -44,7 +44,7 @@ export interface PagePrefetchDeps {
   followed(sessionId: string): boolean
   read(hostId: string, sessionId: string): { answer: Promise<SessionSnapshot>; cancel(): void }
   /** False when this computer has no room, or no safe place, for more. */
-  save(hostId: string, page: SessionSnapshot): Promise<boolean>
+  save(hostId: string, page: SessionSnapshot, state: PageReadState): Promise<boolean>
   now(): number
   setTimer(run: () => void, ms: number): unknown
   clearTimer(timer: unknown): void
@@ -53,7 +53,15 @@ export interface PagePrefetchDeps {
 const isRunning = ({ status }: SessionSummary): boolean =>
   status === 'running' || status === 'starting'
 
-function rank(summary: SessionSummary, botMains: ReadonlySet<string>): number {
+const isWaiting = (summary: SessionSummary): boolean =>
+  summary.status === 'awaiting_permission' ||
+  summary.permissionCount > 0 ||
+  summary.attention === 'permission'
+
+const isBotMain = (summary: SessionSummary, botMains: ReadonlySet<string>): boolean =>
+  summary.origin === 'bot_main' || summary.bot?.role === 'main' || botMains.has(summary.id)
+
+function rank(summary: SessionSummary, latestBotMains: ReadonlySet<string>): number {
   if (
     summary.status === 'awaiting_permission' ||
     summary.permissionCount > 0 ||
@@ -63,7 +71,7 @@ function rank(summary: SessionSummary, botMains: ReadonlySet<string>): number {
   }
   if (isRunning(summary)) return 1
   if (summary.attention !== 'none' || summary.manualUnread) return 2
-  return botMains.has(summary.id) || summary.origin === 'bot_main' ? 3 : 4
+  return latestBotMains.has(summary.id) ? 3 : 4
 }
 
 /** The sessions to read ahead, the likeliest to be opened first. */
@@ -71,26 +79,61 @@ export function likelySessions(
   sessions: readonly SessionSummary[],
   botMains: ReadonlySet<string>,
 ): SessionSummary[] {
-  return sessions
-    .filter(
-      (summary) =>
-        summary.archivedAt === null &&
-        summary.parentId === null &&
-        summary.origin !== 'subagent' &&
-        !summary.prepared,
+  const candidates = sessions.filter(
+    (summary) =>
+      summary.archivedAt === null &&
+      summary.parentId === null &&
+      summary.origin !== 'subagent' &&
+      !summary.prepared,
+  )
+  const latestByBot = new Map<string, SessionSummary>()
+  for (const summary of candidates) {
+    const botId = summary.bot?.botId
+    if (!botId || !isBotMain(summary, botMains)) continue
+    const latest = latestByBot.get(botId)
+    if (
+      !latest ||
+      summary.updatedAt > latest.updatedAt ||
+      (summary.updatedAt === latest.updatedAt && summary.id < latest.id)
+    ) {
+      latestByBot.set(botId, summary)
+    }
+  }
+  const latestBotMains = new Set([...latestByBot.values()].map(({ id }) => id))
+  return candidates
+    .map((summary) => ({ summary, rank: rank(summary, latestBotMains) }))
+    .sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        b.summary.updatedAt - a.summary.updatedAt ||
+        (a.summary.id < b.summary.id ? -1 : a.summary.id > b.summary.id ? 1 : 0),
     )
-    .map((summary) => ({ summary, rank: rank(summary, botMains) }))
-    .sort((a, b) => a.rank - b.rank || b.summary.updatedAt - a.summary.updatedAt)
     .slice(0, PAGES_PER_HOST)
     .map(({ summary }) => summary)
 }
 
 interface Attempt {
+  hostId: string
   /** The session as listed when it was read. */
   updatedAt: number
   running: boolean
-  /** When it may be tried again after it failed. */
-  retryAt?: number
+  waiting: boolean
+  /** The host refused it with the list still in this state. */
+  refused?: boolean
+}
+
+const readState = (summary: SessionSummary): PageReadState => ({
+  running: isRunning(summary),
+  waiting: isWaiting(summary),
+})
+
+const sameState = (attempt: Attempt, summary: SessionSummary): boolean => {
+  const current = readState(summary)
+  return (
+    attempt.updatedAt === summary.updatedAt &&
+    attempt.running === current.running &&
+    attempt.waiting === current.waiting
+  )
 }
 
 export class PagePrefetch {
@@ -98,6 +141,10 @@ export class PagePrefetch {
   /** Hosts whose last page was not kept, left alone until they connect again. */
   private readonly refused = new Set<string>()
   private readonly attempts = new Map<string, Attempt>()
+  /** Hosts left alone for ten minutes after a read takes too long. */
+  private readonly slowHosts = new Map<string, number>()
+  /** Sessions that took too long go behind every other page due on that host. */
+  private readonly late = new Set<string>()
   /** What the user waits for now. */
   private asked = 0
   private timer: unknown = null
@@ -113,7 +160,10 @@ export class PagePrefetch {
   opened(hostId: string): void {
     this.hosts.add(hostId)
     this.refused.delete(hostId)
-    for (const { id } of this.deps.sessions(hostId)) this.mayRetry(id)
+    this.slowHosts.delete(hostId)
+    for (const [sessionId, attempt] of this.attempts) {
+      if (attempt.hostId === hostId && attempt.refused) this.attempts.delete(sessionId)
+    }
     this.rest()
   }
 
@@ -122,9 +172,9 @@ export class PagePrefetch {
     if (this.reading?.hostId === hostId) this.reading.stop()
   }
 
-  /** The network changed: what failed on the one before may be tried again. */
+  /** The network changed, so hosts resting after a slow read may be tried again. */
   networkChanged(): void {
-    for (const sessionId of [...this.attempts.keys()]) this.mayRetry(sessionId)
+    this.slowHosts.clear()
     this.rest()
   }
 
@@ -143,10 +193,6 @@ export class PagePrefetch {
       this.rest()
     }
     answer.then(answered, answered)
-  }
-
-  private mayRetry(sessionId: string): void {
-    if (this.attempts.get(sessionId)?.retryAt !== undefined) this.attempts.delete(sessionId)
   }
 
   private giveWay(): void {
@@ -171,42 +217,57 @@ export class PagePrefetch {
   private async next(): Promise<void> {
     const look = ++this.look
     let retryAt = Infinity
+    let late: { hostId: string; summary: SessionSummary } | null = null
     for (const hostId of this.hosts) {
       if (this.refused.has(hostId)) continue
+      const slowUntil = this.slowHosts.get(hostId)
+      if (slowUntil !== undefined) {
+        if (slowUntil > this.deps.now()) {
+          retryAt = Math.min(retryAt, slowUntil)
+          continue
+        }
+        this.slowHosts.delete(hostId)
+      }
       const likely = likelySessions(this.deps.sessions(hostId), this.deps.botMains(hostId))
       const wanted = likely.filter((summary) => {
         if (this.deps.followed(summary.id)) return false
         const last = this.attempts.get(summary.id)
-        if (!last) return true
-        if (last.retryAt !== undefined) {
-          if (last.retryAt <= this.deps.now()) return true
-          retryAt = Math.min(retryAt, last.retryAt)
-          return false
-        }
-        return !isRunning(summary) && (last.running || summary.updatedAt > last.updatedAt)
+        return !last?.refused || !sameState(last, summary)
       })
       if (wanted.length === 0) continue
       const kept = new Map(
         (await this.deps.kept(hostId).catch(() => [])).map((page) => [page.sessionId, page]),
       )
       if (look !== this.look) return
-      const due = wanted.find((summary) => {
+      const due = wanted.filter((summary) => {
+        const last = this.attempts.get(summary.id)
+        if (last?.refused) return true
         const page = kept.get(summary.id)
-        if (!page || this.attempts.get(summary.id)?.running) return true
-        const running = isRunning(summary)
-        if (!running && summary.updatedAt > page.updatedAt) return true
-        // As good as read: one at work is read once it stops, not with each change.
-        this.attempts.set(summary.id, { updatedAt: summary.updatedAt, running })
+        if (!page && !last) return true
+        const previous = last ?? ({ ...page, hostId } as Attempt)
+        const current = readState(summary)
+        if (previous.running !== current.running || previous.waiting !== current.waiting)
+          return true
+        if (!current.running && summary.updatedAt > previous.updatedAt) return true
+        // One at work is read once per state, not with each change in its list time.
+        this.attempts.set(summary.id, {
+          hostId,
+          updatedAt: summary.updatedAt,
+          ...current,
+        })
         return false
       })
-      if (due) return this.readAhead(hostId, due)
+      const next = due.find(({ id }) => !this.late.has(id))
+      if (next) return this.readAhead(hostId, next)
+      if (due[0] && !late) late = { hostId, summary: due[0] }
     }
+    if (late) return this.readAhead(late.hostId, late.summary)
     if (retryAt < Infinity) this.rest(Math.max(IDLE_MS, retryAt - this.deps.now()))
   }
 
   private async readAhead(hostId: string, summary: SessionSummary): Promise<void> {
     const { id: sessionId, updatedAt } = summary
-    const attempt: Attempt = { updatedAt, running: isRunning(summary) }
+    const attempt: Attempt = { hostId, updatedAt, ...readState(summary) }
     const request = this.deps.read(hostId, sessionId)
     let stopped = false
     let late = false
@@ -232,10 +293,16 @@ export class PagePrefetch {
     this.deps.clearTimer(limit)
     this.reading = null
     if (page && !stopped) {
-      this.attempts.set(sessionId, attempt)
-      if (!(await this.deps.save(hostId, page))) this.refused.add(hostId)
-    } else if (late || !stopped) {
-      this.attempts.set(sessionId, { ...attempt, retryAt: this.deps.now() + RETRY_MS })
+      if (!(await this.deps.save(hostId, page, attempt))) this.refused.add(hostId)
+      else {
+        this.attempts.set(sessionId, attempt)
+        this.late.delete(sessionId)
+      }
+    } else if (late) {
+      this.slowHosts.set(hostId, this.deps.now() + RETRY_MS)
+      this.late.add(sessionId)
+    } else if (!stopped) {
+      this.attempts.set(sessionId, { ...attempt, refused: true })
     }
     this.rest(stopped ? IDLE_MS : 0)
   }

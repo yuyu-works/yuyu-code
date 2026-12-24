@@ -44,7 +44,7 @@ export function initSessionPages(): SessionPagesHosts | null {
         cancel: () => request.cancel(),
       }
     },
-    save: (hostId, page) => keeper.save(hostId, page, false),
+    save: (hostId, page, state) => keeper.save(hostId, page, false, state),
     now: Date.now,
     setTimer: (run, ms) => setTimeout(run, ms),
     clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout> | undefined),

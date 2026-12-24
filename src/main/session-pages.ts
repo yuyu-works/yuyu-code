@@ -26,11 +26,12 @@ export const MAX_HOST_BYTES = 200 * 1024 * 1024
 
 /** The format of the files; those of another are deleted. */
 const MAGIC = Buffer.from('YYP1')
+const MAGIC_WITH_STATE = Buffer.from('YYP2')
 const IV_BYTES = 12
 const TAG_BYTES = 16
-/** The magic and the page's `updatedAt`, then what decrypting needs. */
-const HEADER_BYTES = MAGIC.length + 8
-const PREFIX_BYTES = HEADER_BYTES + IV_BYTES + TAG_BYTES
+/** The magic, `updatedAt` and state flags, then what decrypting needs. */
+const LEGACY_HEADER_BYTES = MAGIC.length + 8
+const HEADER_BYTES = MAGIC_WITH_STATE.length + 8 + 1
 const KEY_BYTES = 32
 
 const KEY_FILE = 'key'
@@ -40,6 +41,8 @@ const PAGE_EXTENSION = '.page'
 interface Kept {
   size: number
   updatedAt: number
+  running: boolean
+  waiting: boolean
   /** When the user last looked at it, or 0. */
   viewedAt: number
 }
@@ -89,10 +92,14 @@ export class SessionPages {
   async list(hostId: string): Promise<KeptPageInfo[]> {
     await this.ready
     if (!(await this.dataKey())) return []
-    return [...(this.kept.get(hostId) ?? [])].map(([sessionId, { updatedAt }]) => ({
-      sessionId,
-      updatedAt,
-    }))
+    return [...(this.kept.get(hostId) ?? [])].map(
+      ([sessionId, { updatedAt, running, waiting }]) => ({
+        sessionId,
+        updatedAt,
+        running,
+        waiting,
+      }),
+    )
   }
 
   async read(hostId: string, sessionId: string): Promise<string | null> {
@@ -126,11 +133,11 @@ export class SessionPages {
     return this.run(async () => {
       const key = this.allows(hostId) ? await this.dataKey() : null
       if (!key) return false
-      const { sessionId, updatedAt } = page
-      const data = seal(key, hostId, sessionId, updatedAt, page.text)
+      const { sessionId, updatedAt, running, waiting } = page
+      const data = seal(key, hostId, sessionId, updatedAt, running, waiting, page.text)
       const before = this.kept.get(hostId)?.get(sessionId)
       const viewedAt = page.viewed ? this.now() : (before?.viewedAt ?? 0)
-      const kept: Kept = { size: data.length, updatedAt, viewedAt }
+      const kept: Kept = { size: data.length, updatedAt, running, waiting, viewedAt }
       if (!(await this.makeRoom(hostId, sessionId, kept))) return false
       await mkdir(this.options.dir, { recursive: true, mode: 0o700 })
       await mkdir(join(this.options.dir, hostId), { recursive: true, mode: 0o700 })
@@ -346,9 +353,20 @@ async function readKept(path: string): Promise<Kept | null> {
   try {
     const header = Buffer.alloc(HEADER_BYTES)
     const { bytesRead } = await file.read(header, 0, HEADER_BYTES, 0)
-    if (bytesRead < HEADER_BYTES || !header.subarray(0, MAGIC.length).equals(MAGIC)) return null
+    const legacy = header.subarray(0, MAGIC.length).equals(MAGIC)
+    const current = header.subarray(0, MAGIC_WITH_STATE.length).equals(MAGIC_WITH_STATE)
+    if ((!legacy && !current) || bytesRead < (legacy ? LEGACY_HEADER_BYTES : HEADER_BYTES))
+      return null
+    const flags = current ? header[LEGACY_HEADER_BYTES] : 0
+    if (flags === undefined || flags & ~3) return null
     const { size, mtimeMs } = await stat(path)
-    return { size, updatedAt: header.readDoubleBE(MAGIC.length), viewedAt: Math.max(0, mtimeMs) }
+    return {
+      size,
+      updatedAt: header.readDoubleBE(MAGIC.length),
+      running: (flags & 1) !== 0,
+      waiting: (flags & 2) !== 0,
+      viewedAt: Math.max(0, mtimeMs),
+    }
   } finally {
     await file.close()
   }
@@ -363,11 +381,14 @@ function seal(
   hostId: string,
   sessionId: string,
   updatedAt: number,
+  running: boolean,
+  waiting: boolean,
   text: string,
 ): Buffer {
   const header = Buffer.alloc(HEADER_BYTES)
-  MAGIC.copy(header)
-  header.writeDoubleBE(updatedAt, MAGIC.length)
+  MAGIC_WITH_STATE.copy(header)
+  header.writeDoubleBE(updatedAt, MAGIC_WITH_STATE.length)
+  header[LEGACY_HEADER_BYTES] = Number(running) | (Number(waiting) << 1)
   const iv = randomBytes(IV_BYTES)
   const cipher = createCipheriv('aes-256-gcm', key, iv)
   cipher.setAAD(boundTo(hostId, sessionId, header))
@@ -377,14 +398,18 @@ function seal(
 
 /** The page's text, or null for a file cut short, changed or of another format. */
 function unseal(key: Buffer, hostId: string, sessionId: string, data: Buffer): string | null {
-  if (data.length < PREFIX_BYTES || !data.subarray(0, MAGIC.length).equals(MAGIC)) return null
-  const header = data.subarray(0, HEADER_BYTES)
-  const iv = data.subarray(HEADER_BYTES, HEADER_BYTES + IV_BYTES)
+  const legacy = data.subarray(0, MAGIC.length).equals(MAGIC)
+  const current = data.subarray(0, MAGIC_WITH_STATE.length).equals(MAGIC_WITH_STATE)
+  const headerBytes = legacy ? LEGACY_HEADER_BYTES : HEADER_BYTES
+  const prefixBytes = headerBytes + IV_BYTES + TAG_BYTES
+  if ((!legacy && !current) || data.length < prefixBytes) return null
+  const header = data.subarray(0, headerBytes)
+  const iv = data.subarray(headerBytes, headerBytes + IV_BYTES)
   try {
     const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: TAG_BYTES })
     decipher.setAAD(boundTo(hostId, sessionId, header))
-    decipher.setAuthTag(data.subarray(HEADER_BYTES + IV_BYTES, PREFIX_BYTES))
-    const body = decipher.update(data.subarray(PREFIX_BYTES))
+    decipher.setAuthTag(data.subarray(headerBytes + IV_BYTES, prefixBytes))
+    const body = decipher.update(data.subarray(prefixBytes))
     return Buffer.concat([body, decipher.final()]).toString('utf8')
   } catch {
     return null
@@ -404,15 +429,24 @@ export function pageSessionId(value: unknown): string {
 
 export function pageToKeep(value: unknown): PageToKeep {
   const page = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
-  const { updatedAt, viewed, text } = page
+  const { updatedAt, viewed, text, running, waiting } = page
   if (
     typeof updatedAt !== 'number' ||
     !Number.isFinite(updatedAt) ||
     typeof viewed !== 'boolean' ||
+    (running !== undefined && typeof running !== 'boolean') ||
+    (waiting !== undefined && typeof waiting !== 'boolean') ||
     typeof text !== 'string' ||
     text.length > MAX_PAGE_CHARS
   ) {
     throw new Error('Not a page to keep')
   }
-  return { sessionId: pageSessionId(page.sessionId), updatedAt, viewed, text }
+  return {
+    sessionId: pageSessionId(page.sessionId),
+    updatedAt,
+    running: running === true,
+    waiting: waiting === true,
+    viewed,
+    text,
+  }
 }

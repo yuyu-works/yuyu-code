@@ -96,7 +96,10 @@ const listed = (id: string, more: Partial<SessionSummary> = {}): SessionSummary 
   }) as SessionSummary
 
 /** The disk, which outlives the window's modules. */
-let disk: Map<string, { updatedAt: number; viewed: boolean; text: string }>
+let disk: Map<
+  string,
+  { updatedAt: number; running: boolean; waiting: boolean; viewed: boolean; text: string }
+>
 let api: SessionPagesApi
 let stop: (() => void) | undefined
 
@@ -140,11 +143,16 @@ beforeEach(() => {
   disk = new Map()
   api = {
     list: vi.fn(async () =>
-      [...disk].map(([sessionId, { updatedAt }]) => ({ sessionId, updatedAt })),
+      [...disk].map(([sessionId, { updatedAt, running, waiting }]) => ({
+        sessionId,
+        updatedAt,
+        running,
+        waiting,
+      })),
     ),
     read: vi.fn(async (_hostId, id) => disk.get(id)?.text ?? null),
-    save: vi.fn(async (_hostId, { sessionId, updatedAt, viewed, text }) => {
-      disk.set(sessionId, { updatedAt, viewed, text })
+    save: vi.fn(async (_hostId, { sessionId, updatedAt, running, waiting, viewed, text }) => {
+      disk.set(sessionId, { updatedAt, running, waiting, viewed, text })
       return true
     }),
     remove: vi.fn(async (_hostId, ids) => ids.forEach((id: string) => disk.delete(id))),
@@ -403,7 +411,11 @@ describe('reading ahead', () => {
     const t = await reader([
       listed('old', { updatedAt: 1 }),
       listed('new', { updatedAt: 9 }),
-      listed('main', { updatedAt: 0 }),
+      listed('main', {
+        updatedAt: 0,
+        origin: 'bot_main',
+        bot: { botId: 'bot1', role: 'main' },
+      }),
       listed('done', { updatedAt: 2, attention: 'unread' }),
       listed('works', { updatedAt: 3, status: 'running' }),
       listed('asks', { updatedAt: 1, status: 'awaiting_permission', permissionCount: 1 }),

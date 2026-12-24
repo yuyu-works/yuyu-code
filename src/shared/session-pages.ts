@@ -8,7 +8,14 @@ export const PAGE_SESSION_ID = /^[A-Za-z0-9_-]{1,100}$/
 /** The longest page kept, in UTF-16 units. */
 export const MAX_PAGE_CHARS = 16 * 1024 * 1024
 
-export interface KeptPageInfo {
+export interface PageReadState {
+  /** The host said its session was running when this page was saved. */
+  running: boolean
+  /** The host said its session was waiting for the user when this page was saved. */
+  waiting: boolean
+}
+
+export interface KeptPageInfo extends PageReadState {
   sessionId: string
   /** The session's `updatedAt` in the page, by its host's clock. */
   updatedAt: number
