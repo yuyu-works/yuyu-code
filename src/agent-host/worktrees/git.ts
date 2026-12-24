@@ -2463,7 +2463,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (own && !samePath(record.path, projectPath, platform)) {
         // Changed files go only when the user was shown them and they are still what was shown; a
         // single --force still leaves a locked worktree alone.
-        const force = state.uncommitted > 0 ? ['--force'] : []
+        const force = state.uncommitted > 0 || options.checkHiddenWork ? ['--force'] : []
         await removeRegisteredWorktreeWithRetry(projectPath, record.path, force)
       } else if (await isSafeLeftoverDir(projectPath, record.path)) {
         // 半完成态恢复：Git 登记此前已被移除，但工作树目录仍残留在磁盘，带重试安全清理。
@@ -2563,7 +2563,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         const listed = await listWorktrees(entry.repo)
         const own = listed.slice(1).some((item) => samePath(item.path, entry.path, platform))
         if (own && !samePath(entry.path, entry.repo, platform)) {
-          await removeRegisteredWorktreeWithRetry(entry.repo, entry.path, [], record.path)
+          const force = options.checkHiddenWork ? ['--force'] : []
+          await removeRegisteredWorktreeWithRetry(entry.repo, entry.path, force, record.path)
         } else if (await isSafeLeftoverDir(entry.repo, entry.path, record.path)) {
           await removeContainerSafely(entry.path, platform, {
             retryDelaysMs: removeRetryDelaysMs,

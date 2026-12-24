@@ -8,7 +8,6 @@ import type { PullRequest } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import type { GitServiceApi } from '../git/api'
 import { createExec } from '../git/exec'
-import { HiddenWorkError } from '../worktrees/api'
 import { createWorktreeGit } from '../worktrees/git'
 import { WorktreeManager } from '../worktrees/manager'
 import {
@@ -795,7 +794,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
     }
   }, 15_000)
 
-  it('keeps the branch when a second remove is blocked by hidden work', async () => {
+  it('keeps work after a real second remove is blocked by hidden work', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-second-hidden-'))
     try {
       const {
@@ -809,33 +808,82 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       const exclude = runGit(prepared.workPath, 'rev-parse', '--git-path', 'info/exclude')
       await writeFile(path.resolve(prepared.workPath, exclude), '.worktrees/\n')
       runGit(prepared.workPath, 'clone', '-q', bareDir, nested)
-      await writeFile(path.join(nested, 'only-here.txt'), 'keep me\n')
-      let removeCalls = 0
+      await writeFile(path.join(nested, 'only-here.txt'), 'unpublished\n')
+      runGit(nested, 'add', 'only-here.txt')
+      runGit(nested, 'commit', '-q', '-m', 'nested work')
+      let first = true
       const worktrees: AutoFixWorktrees = {
         create: baseWorktrees.create.bind(baseWorktrees),
         inspect: baseWorktrees.inspect.bind(baseWorktrees),
-        remove: async () => {
-          removeCalls++
-          if (removeCalls === 1) {
-            return {
-              kept: [{ repo: repoDir, path: prepared.workPath, reason: 'first remove passed' }],
-            }
+        remove: async (projectPath, record, options) => {
+          if (first) {
+            first = false
+            await writeFile(path.join(prepared.workPath, 'race.txt'), 'changed after inspect\n')
           }
-          runGit(repoDir, 'worktree', 'remove', '--force', prepared.workPath)
-          await mkdir(prepared.workPath, { recursive: true })
-          runGit(prepared.workPath, 'clone', '-q', bareDir, nested)
-          await writeFile(path.join(nested, 'only-here.txt'), 'keep me\n')
-          throw new HiddenWorkError({ path: nested, reason: 'unknown' })
+          return baseWorktrees.remove(projectPath, record, options)
         },
       }
-      const branch = prepared.worktreeRecord!.branch
 
       await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
 
-      expect(removeCalls).toBe(2)
-      expect(await isThere(path.join(nested, 'only-here.txt'))).toBe(true)
+      expect(await readFile(path.join(nested, 'only-here.txt'), 'utf8')).toBe('unpublished\n')
       expect(await isThere(prepared.workPath)).toBe(true)
-      expect(listLocalBranches(repoDir)).toContain(branch)
+      expect(listLocalBranches(repoDir)).toContain(prepared.worktreeRecord!.branch)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('rechecks after a changed worktree and removes it when nothing is hidden', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-recheck-clean-'))
+    try {
+      const {
+        repoDir,
+        exec,
+        worktrees: baseWorktrees,
+        prepared,
+      } = await makeSingleAutoFixSetup(tmp)
+      let first = true
+      const worktrees: AutoFixWorktrees = {
+        create: baseWorktrees.create.bind(baseWorktrees),
+        inspect: baseWorktrees.inspect.bind(baseWorktrees),
+        remove: async (projectPath, record, options) => {
+          if (first) {
+            first = false
+            await writeFile(path.join(prepared.workPath, 'race.txt'), 'changed after inspect\n')
+          }
+          return baseWorktrees.remove(projectPath, record, options)
+        },
+      }
+
+      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+
+      expect(await readdir(path.join(tmp, 'wt-root'))).toEqual([])
+      expect(await listWorktreePaths(repoDir)).toEqual([repoDir])
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('does not clean an untracked bare repository after a stopped rebase', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-rebase-hidden-'))
+    try {
+      const { repoDir, bareDir, exec, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
+      runGit(prepared.workPath, 'switch', '-q', '--detach')
+      await writeFile(path.join(prepared.workPath, 'detached.txt'), 'keep me\n')
+      runGit(prepared.workPath, 'add', 'detached.txt')
+      runGit(prepared.workPath, 'commit', '-q', '-m', 'detached work')
+      const gitDir = runGit(prepared.workPath, 'rev-parse', '--absolute-git-dir')
+      await mkdir(path.join(gitDir, 'rebase-merge'))
+      await writeFile(path.join(gitDir, 'rebase-merge', 'head-name'), 'refs/heads/main\n')
+      const nestedBare = path.join(prepared.workPath, 'lost.git')
+      runGit(prepared.workPath, 'clone', '-q', '--bare', bareDir, nestedBare)
+
+      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+
+      expect(await isThere(nestedBare)).toBe(true)
+      expect(await isThere(prepared.workPath)).toBe(true)
+      expect(listLocalBranches(repoDir)).toContain(prepared.worktreeRecord!.branch)
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }

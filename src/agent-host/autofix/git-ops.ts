@@ -529,54 +529,53 @@ export async function cleanupAutoFixWorkspace(
   if (!workspace?.isolated || !workspace.worktreeRecord || !worktrees) return
   const record = workspace.worktreeRecord
   let branchDeleted = false
-  let needsRetry: boolean
+  let removalSucceeded = false
   let keptDirs: string[] = []
-  try {
-    const expected = await worktrees.inspect(workspace.projectPath, record)
+  const removeOnce = async (expected: WorktreeInspection): Promise<void> => {
     const removed = await worktrees.remove(workspace.projectPath, record, {
       branch: 'delete',
       expected,
       checkHiddenWork: true,
     })
+    removalSucceeded = true
     if (removed && typeof removed === 'object' && 'branchDeleted' in removed) {
       branchDeleted = (removed as { branchDeleted?: unknown }).branchDeleted === true
     }
     keptDirs = keptWorktreeDirs(removed)
-    needsRetry = keptDirs.length > 0
+  }
+  try {
+    await removeOnce(await worktrees.inspect(workspace.projectPath, record))
   } catch (error) {
     if (error instanceof HiddenWorkError) return
-    needsRetry = true
+    try {
+      await removeOnce(await worktrees.inspect(workspace.projectPath, record))
+    } catch (retryError) {
+      if (retryError instanceof HiddenWorkError) return
+      return
+    }
   }
 
-  // Retry once after discarding temporary worktree dirt (for example failed multi-repo runs).
-  if (needsRetry && exec) {
+  // Retry after discarding only the temporary worktree dirt that removal reported as kept.
+  if (keptDirs.length > 0 && exec) {
     const allManagedDirs = cleanupWorktreeDirs(workspace, platform)
-    const dirsToReset =
-      keptDirs.length > 0
-        ? allManagedDirs.filter((dir) => keptDirs.some((kept) => samePath(dir, kept, platform)))
-        : allManagedDirs
-    const resetTargets = dirsToReset.length > 0 ? dirsToReset : allManagedDirs
+    const resetTargets = allManagedDirs.filter((dir) =>
+      keptDirs.some((kept) => samePath(dir, kept, platform)),
+    )
     if (resetTargets.length > 0) {
       try {
         for (const dir of resetTargets) {
-          await git(exec, dir, ['reset', '--hard'])
-          await git(exec, dir, ['clean', '-fd'])
+          await git(exec, dir, ['--git-dir=.git', '--work-tree=.', 'reset', '--hard'])
+          await git(exec, dir, ['--git-dir=.git', '--work-tree=.', 'clean', '-fd'])
         }
-        const refreshed = await worktrees.inspect(workspace.projectPath, record)
-        const removed = await worktrees.remove(workspace.projectPath, record, {
-          branch: 'delete',
-          expected: refreshed,
-          checkHiddenWork: true,
-        })
-        if (removed && typeof removed === 'object' && 'branchDeleted' in removed) {
-          branchDeleted = (removed as { branchDeleted?: unknown }).branchDeleted === true
-        }
+        await removeOnce(await worktrees.inspect(workspace.projectPath, record))
       } catch (error) {
         if (error instanceof HiddenWorkError) return
-        // Cleanup stays best-effort so it never masks the AutoFix result.
+        return
       }
     }
   }
+
+  if (!removalSucceeded || keptDirs.length > 0) return
 
   const branch = record.branch?.trim()
   const branchLower = branch?.toLowerCase()

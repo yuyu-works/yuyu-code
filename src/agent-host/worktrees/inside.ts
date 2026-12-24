@@ -48,6 +48,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   const { platform, root, own, resolve } = at
   const p = platform === 'win32' ? path.win32 : path.posix
   const ownKeys = new Set(own.map((item) => pathKey(item.path, platform)))
+  const doomedGitDirs = new Set<string>()
   const isDotGit = (name: string): boolean =>
     (platform === 'linux' ? name : name.toLowerCase()) === '.git'
 
@@ -87,9 +88,14 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   /** Whether a file differs that git takes for unchanged. One a sparse checkout left out does not. */
   const hidesChange = async (folder: string, commonDir: string): Promise<boolean> => {
     const files = (await ask(folder, 'ls-files', '-v', '-z')).split('\0')
-    if (!files.some((file) => /^(?:[a-z]|S) /.test(file))) return false
+    const hidden = new Set(
+      files.filter((file) => /^(?:[a-z]|S) /.test(file)).map((file) => file.slice(2)),
+    )
+    if (hidden.size === 0) return false
     const head = (await ask(folder, 'rev-parse', 'HEAD')).trim()
-    return (await changedFiles({ exec, platform, commonDir, folder }, head)).length > 0
+    return (await changedFiles({ exec, platform, commonDir, folder }, head)).some((file) =>
+      hidden.has(file),
+    )
   }
 
   /** What a worktree in there loses, but for the commits of a repository that goes along. */
@@ -105,6 +111,10 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     const { gitDir, commonDir } = await gitDirsOf(folder)
     if (await hidesChange(folder, commonDir)) return 'uncommitted'
     if ((await readdir(gitDir)).includes('locked')) return 'unknown'
+    if ([...doomedGitDirs].some((doomed) => isInside(commonDir, doomed, platform))) {
+      const entries = await readdir(gitDir)
+      return (await hasOwnCommits(gitDir, entries)) ? 'unpushed' : null
+    }
     if (samePath(commonDir, root, platform) || isInside(commonDir, root, platform)) return null
     const saved = ['--branches', '--tags', '--remotes']
     const commits = await ask(folder, 'rev-list', '--count', 'HEAD', '--not', ...saved)
@@ -154,6 +164,8 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       const entries = await readdir(folder, { withFileTypes: true })
       const names = entries.map((entry) => entry.name)
       if (names.some(isDotGit) && !ownKeys.has(pathKey(folder, platform))) {
+        const { gitDir } = await gitDirsOf(folder)
+        doomedGitDirs.add(gitDir)
         const reason = await lostWith(folder)
         if (reason !== null) return { path: folder, reason }
       }
@@ -178,7 +190,8 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   for (const { path: folder, listed } of own) {
     if (!listed) continue
     try {
-      const { commonDir } = await gitDirsOf(folder)
+      const { gitDir, commonDir } = await gitDirsOf(folder)
+      doomedGitDirs.add(gitDir)
       if (await hidesChange(folder, commonDir)) return { path: folder, reason: 'uncommitted' }
     } catch (error) {
       return { path: folder, reason: 'unknown', cause: messageOf(error) }

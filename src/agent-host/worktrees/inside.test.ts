@@ -144,6 +144,25 @@ const clone = (work: Work, name: string, ...options: string[]): string => {
   return path.join(work.inside, name)
 }
 
+async function addSubmodule(work: Work, pushed: boolean, commitWork = true): Promise<string> {
+  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'modules/part')
+  const part = path.join(work.at, 'modules/part')
+  if (!commitWork) return part
+  git(part, 'switch', '-q', '-c', 'topic')
+  await commit(part, 'new.txt')
+  if (pushed) git(part, 'push', '-q', 'origin', 'HEAD:refs/heads/topic')
+  return part
+}
+
+async function addSettledSubmodule(work: Work, pushed: boolean): Promise<string> {
+  const part = await addSubmodule(work, pushed, pushed)
+  git(work.at, 'add', '.gitmodules', 'modules/part')
+  git(work.at, 'commit', '-q', '-m', 'add submodule')
+  const owner = work.record.repositories?.at(-1)?.repo ?? work.project
+  git(owner, 'merge', '-q', '--no-ff', '--no-edit', work.record.branch)
+  return part
+}
+
 /** Pushes a commit from a clone outside of the worktree. */
 async function pushFromElsewhere(work: Work, to: string): Promise<void> {
   const folder = path.join(dir, `beside-${made}`)
@@ -516,6 +535,31 @@ describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_na
     await expectWhole(work)
   })
 
+  it('keeps an unpushed submodule commit with only the nested-work check', async () => {
+    const work = await makeWork(names)
+    const folder = await addSubmodule(work, false)
+    git(work.at, 'add', '.gitmodules', 'modules/part')
+    git(work.at, 'commit', '-q', '-m', 'add submodule')
+    const owner = work.record.repositories?.at(-1)?.repo ?? work.project
+    git(owner, 'merge', '-q', '--no-ff', '--no-edit', work.record.branch)
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({
+      code: 'conflict',
+      found: { path: folder, reason: 'unpushed' },
+    })
+    expect(await isThere(folder)).toBe(true)
+    expect(git(folder, 'branch', '--show-current')).toBe('topic')
+  })
+
+  it.each([false, true])(
+    'removes a clean submodule with only the nested-work check',
+    async (pushed) => {
+      const work = await makeWork(names)
+      await addSettledSubmodule(work, pushed)
+      expect(await cleanUpHidden(work)).toEqual({ branchDeleted: true })
+      expect(await isThere(work.record.path)).toBe(false)
+    },
+  )
+
   it('goes when it is a sparse checkout', async () => {
     const work = await makeWork(names)
     git(work.at, 'sparse-checkout', 'set', '--no-cone', '/*', '!/docs/')
@@ -523,6 +567,37 @@ describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_na
     expect(await cleanUp(work)).toEqual({ branchDeleted: true })
     expect(await isThere(work.record.path)).toBe(false)
   })
+
+  it.skipIf(names.length > 1)(
+    'goes when a sparse checkout has an ordinary uncommitted change',
+    async () => {
+      const work = await makeWork(names)
+      git(work.at, 'sparse-checkout', 'set', '--no-cone', '/*', '!/docs/')
+      await appendFile(path.join(work.at, 'a.txt'), 'ordinary change\n')
+      expect(await cleanUpHidden(work)).toEqual({ branchDeleted: true })
+      expect(await isThere(work.record.path)).toBe(false)
+    },
+  )
+
+  it.skipIf(names.length > 1)(
+    'keeps a sparse checkout when an assume-unchanged file is changed',
+    async () => {
+      const work = await makeWork(names)
+      git(work.at, 'sparse-checkout', 'set', '--no-cone', '/*', '!/docs/')
+      await appendFile(path.join(work.at, 'a.txt'), 'hidden change\n')
+      git(work.at, 'update-index', '--assume-unchanged', 'a.txt')
+      expect(git(work.at, 'ls-files', '-v', 'a.txt')).toBe('h a.txt')
+      const expected = await worktrees.inspect(work.project, work.record)
+      await expect(
+        worktrees.remove(work.project, work.record, {
+          branch: 'delete',
+          expected,
+          checkHiddenWork: true,
+        }),
+      ).rejects.toMatchObject({ code: 'conflict', found: { path: work.at, reason: 'uncommitted' } })
+      expect(await isThere(work.record.path)).toBe(true)
+    },
+  )
 
   it.skipIf(PLATFORM === 'win32')('takes a link and leaves what it leads to', async () => {
     const work = await makeWork(names)
