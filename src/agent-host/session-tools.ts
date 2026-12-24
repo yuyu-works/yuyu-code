@@ -138,6 +138,7 @@ const CROSS_PROJECT_ARTIFACT_HINT =
   ' Note: artifacts are scoped to their project, so the new session cannot see artifacts from your current project; pass any needed paths or content directly.'
 const CROSS_HOST_ARTIFACT_HINT =
   ' Note: artifacts are scoped to their project and host, so the new session cannot see artifacts from your current project; pass any needed paths or content directly.'
+const BOT_MAIN_HINT = 'Use handoff_to_bot instead of sending directly to a Bot main conversation.'
 
 /** A session's permission mode as the tools show it. */
 export interface ToolMode {
@@ -3494,18 +3495,33 @@ export class SessionTools {
   }
 
   /**
-   * `checkWorkLevel` for the session on another computer that a message from a session of the
-   * user's own goes to, by the very ID it goes to. One that does not say what it is may be a Bot's.
+   * `checkWorkLevel` for the session on another computer that a message or a switch goes to, by the
+   * very ID it goes to; `known` is that session as the caller has just read it. One counts as the
+   * user's own only when it and all those above it say so, and a Bot's main conversation is left to
+   * `handoff_to_bot`.
    */
   private async checkRemoteWork(
     id: string,
     remoteHost: HostBridgeTarget,
     turnCeiling: BotGrantLevel | undefined,
+    known?: SessionSummary,
   ): Promise<void> {
     if (!turnCeiling) return
-    const { summary } = await this.deps.dispatcher!.inspectRemoteSession(remoteHost.hostId!, id)
-    if (summary.origin && summary.origin !== 'bot_work') return
-    await this.checkWorkLevel({ id, title: summary.title }, remoteHost, turnCeiling)
+    const read = async (sessionId: string): Promise<SessionSummary> =>
+      (await this.deps.dispatcher!.inspectRemoteSession(remoteHost.hostId!, sessionId)).summary
+    const target = known ?? (await read(id))
+    if (target.origin === 'bot_main') throw notAllowed(BOT_MAIN_HINT)
+    const seen = new Set([id])
+    let at = target
+    // Up to the first that is not the user's own, or to the top; one under itself has no top.
+    while (at.origin && at.origin !== 'bot_main' && at.origin !== 'bot_work' && !at.bot) {
+      const { parentId } = at
+      if (!parentId) return
+      if (seen.has(parentId)) break
+      seen.add(parentId)
+      at = await read(parentId).catch((error: unknown) => mapHostError(error, { host: remoteHost }))
+    }
+    await this.checkWorkLevel({ id, title: target.title }, remoteHost, turnCeiling)
   }
 
   /** `checkWorkLevel` for the sessions `replaces` names that the caller may archive. */
@@ -6733,7 +6749,6 @@ export class SessionTools {
           remoteWantedLevel,
           turnCeiling,
         )
-        if (level === null) await this.checkWorkLevel(session, remoteHost, turnCeiling)
         if (level !== null) {
           bot = this.fromBot(botId, level)
         } else if (session.origin === 'bot_work' && session.botId === botId) {
@@ -6751,7 +6766,7 @@ export class SessionTools {
       const shouldRearm =
         !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
       const sendTo = async (sid: string, activeBot?: FromBot): Promise<ToolDelivery> => {
-        if (!botId) await this.checkRemoteWork(sid, remoteHost, turnCeiling)
+        await this.checkRemoteWork(sid, remoteHost, turnCeiling)
         const rearmed = shouldRearm
           ? await this.deps.rearmBotWork?.(remoteHost.hostId, sid, turnOrigin, turnCeiling)
           : null
@@ -6844,7 +6859,7 @@ export class SessionTools {
       throw notAllowed('You cannot send a message to your own session.')
     }
     if (session.origin === 'bot_main') {
-      throw notAllowed('Use handoff_to_bot instead of sending directly to a Bot main conversation.')
+      throw notAllowed(BOT_MAIN_HINT)
     }
     if (session.origin === 'bot_work' && this.deps.handoffFollowUp) {
       let delivery: ToolDelivery | null
@@ -7442,16 +7457,14 @@ export class SessionTools {
         wantedLevel,
         turnCeiling,
       )
-      if (botUserLevel === null) await this.checkWorkLevel(remoteSession, remoteHost, turnCeiling)
       effectiveBotGrant = minGrantLevel(
         botUserLevel ??
           this.botLevelFor(caller, remoteSession, remoteHost, turnCeiling) ??
           'commands',
         turnCeiling,
       )
-    } else if (remoteSession.origin === 'bot_work') {
-      await this.checkWorkLevel(remoteSession, remoteHost, turnCeiling)
     }
+    await this.checkRemoteWork(targetId, remoteHost, turnCeiling, inspected.summary)
 
     if (remoteSession.archived) {
       throw notAllowed(

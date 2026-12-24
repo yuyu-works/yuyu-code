@@ -13230,6 +13230,27 @@ describe('the turn that what a Bot sends goes by', () => {
       archivedAt: null,
       worktree: null,
     } as unknown as SessionSummary
+    const users = (parentId: string | null = null) =>
+      ({ origin: 'user', bot: null, parentId }) satisfies Partial<SessionSummary>
+    /** The sessions on the other computer, each by what tells it from the Bot's work there. */
+    const far: Record<string, Partial<SessionSummary>> = {
+      'far-own': {},
+      'far-shared': { bot: { ...summary.bot!, visibility: 'project' } },
+      'far-part': users('far-own'),
+      'far-run': { origin: 'routine' },
+      'far-run-part': users('far-run'),
+      'far-run-deep': users('far-run-part'),
+      'far-chat': { origin: 'bot_main', bot: { botId: 'bot-a', role: 'main' } },
+      'far-chat-part': users('far-chat'),
+      'far-untold': { ...users(), origin: undefined },
+      'far-untold-part': users('far-untold'),
+      'far-round': users('far-round-too'),
+      'far-round-too': users('far-round'),
+      'far-user': users(),
+      'far-user-part': users('far-user'),
+    }
+    /** Those of them that cannot be read now. */
+    const unread: Record<string, HostError> = {}
     const sent = { delivered: 'sent' as const }
     const switched: ToolSwitchAgentResult = {
       summary,
@@ -13269,16 +13290,18 @@ describe('the turn that what a Bot sends goes by', () => {
       async (_hostId, id) => levels[id] ?? 'full',
     )
     const inspectRemoteSession = vi.fn<SessionDispatcher['inspectRemoteSession']>(
-      async (_hostId, id) => ({
-        summary:
-          id === 'far-shared'
-            ? { ...summary, id, bot: { ...summary.bot!, visibility: 'project' } }
-            : summary,
-        lastReply: null,
-        mode: null,
-        choices: { model: null, effort: null },
-        held: false,
-      }),
+      async (_hostId, id) => {
+        if (inspectRemoteSession.mock.calls.length > 40) throw new Error('Read without end')
+        if (unread[id]) throw unread[id]
+        if (!far[id]) throw new HostError('not_found', `No session ${id}`)
+        return {
+          summary: { ...summary, ...far[id], id },
+          lastReply: null,
+          mode: null,
+          choices: { model: null, effort: null },
+          held: false,
+        }
+      },
     )
     const listRemoteSessions = vi.fn<SessionDispatcher['listRemoteSessions']>(async () => [])
     const { switchRemote, sendRemoteFromTool, archiveRemote, ...bridge } = spies
@@ -13343,7 +13366,7 @@ describe('the turn that what a Bot sends goes by', () => {
         name !== 'handoffFollowUp' && spy.mock.calls.length > 0 ? [name] : [],
       )
     const reads = { inspectRemoteSession, listRemoteSessions, workLevel }
-    return { ...spies, ...reads, starterRank, levels, call, did }
+    return { ...spies, ...reads, starterRank, levels, far, unread, call, did }
   }
 
   const theirs = { origin: 'outside', ceiling: 'write' } as const
@@ -13528,39 +13551,48 @@ describe('the turn that what a Bot sends goes by', () => {
   })
 
   it.each([
-    ['only its agent knows by it', []],
-    ['has it since the one that had it went away', ['acp-far']],
-  ] as const)('checks the session a message ends up in: one that %s', async (_which, before) => {
-    const h = harness(theirs, theirs)
-    const seen = await h.inspectRemoteSession('devbox', 'far-shared')
-    h.listRemoteSessions.mockResolvedValue([{ ...seen.summary, acpSessionId: 'acp-far' }])
-    const own = { ...seen.summary, id: 'acp-far', origin: 'user' as const, bot: null }
-    const answer = h.inspectRemoteSession.getMockImplementation()!
-    const gone = new HostError('not_found', 'No session acp-far')
-    h.inspectRemoteSession.mockImplementation(async (hostId, id) => {
-      if (id !== 'acp-far') return answer(hostId, id)
-      if (before.length === 0) throw gone
-      return { ...seen, summary: own }
-    })
-    const sent = h.sendRemoteFromTool.getMockImplementation()!
-    h.sendRemoteFromTool.mockImplementation(async (message) => {
-      if (message.targetSessionId === 'acp-far') throw gone
-      return sent(message)
-    })
-    const sentTo = () => h.sendRemoteFromTool.mock.calls.map(([to]) => to.targetSessionId)
-    const reopened = () => h.rearmBotWork.mock.calls.map(([, id]) => id)
+    ['user-a', 'far-shared', 'only its agent knows by it', []],
+    ['user-a', 'far-part', 'only its agent knows by it', []],
+    ['user-a', 'far-shared', 'has it since the one that had it went away', ['acp-far']],
+    ['user-a', 'far-part', 'has it since the one that had it went away', ['acp-far']],
+    ['bot-main', 'far-part', 'has it since the one that had it went away', ['acp-far']],
+  ] as const)(
+    'checks the session a message from %s ends up in: %s, which %s',
+    async (sessionId, id, _which, before) => {
+      const h = harness(theirs, theirs)
+      const seen = await h.inspectRemoteSession('devbox', id)
+      h.listRemoteSessions.mockResolvedValue([{ ...seen.summary, acpSessionId: 'acp-far' }])
+      const own = { ...seen.summary, ...h.far['far-user'], id: 'acp-far' }
+      const answer = h.inspectRemoteSession.getMockImplementation()!
+      const gone = new HostError('not_found', 'No session acp-far')
+      h.inspectRemoteSession.mockImplementation(async (hostId, asked) => {
+        if (asked !== 'acp-far') return answer(hostId, asked)
+        if (before.length === 0) throw gone
+        return { ...seen, summary: own }
+      })
+      const sent = h.sendRemoteFromTool.getMockImplementation()!
+      h.sendRemoteFromTool.mockImplementation(async (message) => {
+        if (message.targetSessionId === 'acp-far') throw gone
+        return sent(message)
+      })
+      const sends = () =>
+        h.call('send_message', { host: 'devbox', id: 'acp-far', ...go }, { sessionId })
+      const sentTo = () => h.sendRemoteFromTool.mock.calls.map(([to]) => to.targetSessionId)
+      const reopened = () => h.rearmBotWork.mock.calls.map(([, reached]) => reached)
 
-    h.levels['far-shared'] = 'commands'
-    const refused = await writes(h, 'acp-far')
-    expect(refused.structuredContent, text(refused)).toMatchObject({ code: 'not_allowed' })
-    expect([sentTo(), reopened()]).toEqual([before, before])
+      h.levels[id] = 'commands'
+      const refused = await sends()
+      expect(refused.structuredContent, text(refused)).toMatchObject({ code: 'not_allowed' })
+      expect(sentTo()).toEqual(before)
+      expect(reopened()).toEqual(sessionId === 'user-a' ? before : [])
 
-    h.levels['far-shared'] = 'write'
-    const out = await writes(h, 'acp-far')
-    expect(out.structuredContent, text(out)).toEqual({ id: 'far-shared', delivered: 'sent' })
-    expect(h.workLevel.mock.lastCall).toEqual(['devbox', 'far-shared'])
-    expect(sentTo()).toEqual([...before, ...before, 'far-shared'])
-  })
+      h.levels[id] = 'write'
+      const out = await sends()
+      expect(out.structuredContent, text(out)).toMatchObject({ id, delivered: 'sent' })
+      expect(h.workLevel.mock.lastCall).toEqual(['devbox', id])
+      expect(sentTo()).toEqual([...before, ...before, id])
+    },
+  )
 
   it('sends nothing to a session there that cannot be read, or does not say what it is', async () => {
     const h = harness({ origin: 'outside', ceiling: 'commands' }, theirs)
@@ -13575,6 +13607,122 @@ describe('the turn that what a Bot sends goes by', () => {
     const unsaid = await writes(h, 'far-shared')
     expect(unsaid.structuredContent, text(unsaid)).toMatchObject({ code: 'not_allowed' })
     expect(h.did()).toEqual([])
+  })
+
+  it('sends nothing to the main conversation of a Bot there', async () => {
+    const h = harness(theirs, theirs)
+    h.levels['far-chat'] = 'read'
+    const out = await writes(h, 'far-chat')
+    expect(out.structuredContent, text(out)).toMatchObject({ code: 'not_allowed' })
+    expect(text(out)).toContain('Use handoff_to_bot')
+    expect(h.did()).toEqual([])
+
+    const own = harness(mine, mine)
+    const sent = await writes(own, 'far-chat')
+    expect(sent.isError, text(sent)).toBeUndefined()
+    expect(own.did()).toContain('sendRemoteFromTool')
+    expect(own.inspectRemoteSession).not.toHaveBeenCalled()
+
+    // Nobody's turn switches its agent.
+    const other = { host: 'devbox', id: 'far-chat', ...codex }
+    for (const turn of [theirs, mine]) {
+      const kept = await own.call('switch_session_agent', other, { sessionId: 'user-a', turn })
+      expect(text(kept)).toContain('You cannot switch a Bot main conversation.')
+    }
+    expect(own.switchRemote).not.toHaveBeenCalled()
+  })
+
+  it.each(['bot_main', 'bot_work'] as const)(
+    'knows a Bot’s session above one there by its origin alone: %s',
+    async (origin) => {
+      const h = harness(theirs, theirs)
+      h.far['far-user'] = { origin, bot: null }
+      const out = await writes(h, 'far-user-part')
+      expect(out.structuredContent, text(out)).toMatchObject({ code: 'not_allowed' })
+      expect(h.did()).toEqual([])
+    },
+  )
+
+  // Who writes to a session there and how, and how often that alone reads the session.
+  describe.each([
+    ['a message', 'user-a', 'send_message', go, 'sendRemoteFromTool', 0],
+    ['a switch', 'user-a', 'switch_session_agent', codex, 'switchRemote', 1],
+    [
+      'a switch and message',
+      'user-a',
+      'switch_session_agent',
+      { ...codex, ...go },
+      'switchRemote',
+      1,
+    ],
+    ['a message', 'bot-main', 'send_message', go, 'sendRemoteFromTool', 1],
+    ['a switch', 'bot-main', 'switch_session_agent', codex, 'switchRemote', 1],
+  ] as const)('%s from %s to another computer', (_what, sessionId, name, input, does, reads) => {
+    const reach = (h: ReturnType<typeof harness>, id: string) =>
+      h.call(name, { host: 'devbox', id, ...input }, { sessionId })
+    /** Expects it to get there in a turn of the user's own, with nothing more asked. */
+    const getsThere = async (id: string, unread: Record<string, HostError> = {}) => {
+      const h = harness(mine, mine)
+      Object.assign(h.unread, unread)
+      const out = await reach(h, id)
+      expect(out.isError, text(out)).toBeUndefined()
+      expect(h.did()).toContain(does)
+      expect(h.inspectRemoteSession).toHaveBeenCalledTimes(reads)
+      expect(h.workLevel).not.toHaveBeenCalled()
+    }
+
+    it.each([
+      ['a run of a Bot’s Routine', 'far-run'],
+      ['one under a Bot’s work', 'far-part'],
+      ['one under such a run', 'far-run-part'],
+      ['one two levels under such a run', 'far-run-deep'],
+      ['one under a Bot’s main conversation', 'far-chat-part'],
+      ['one that does not say what it is', 'far-untold'],
+      ['one under a session that does not', 'far-untold-part'],
+      ['one that is under itself', 'far-round'],
+    ])('goes by the level of %s', async (_which, id) => {
+      const h = harness(theirs, theirs)
+      h.levels[id] = 'commands'
+      const refused = await reach(h, id)
+      expect(refused.structuredContent, text(refused)).toMatchObject({ code: 'not_allowed' })
+      expect(text(refused)).toContain('Tell the user')
+      expect(h.workLevel.mock.calls).toEqual([['devbox', id]])
+      expect(h.did()).toEqual([])
+
+      h.levels[id] = 'write'
+      const out = await reach(h, id)
+      expect(out.isError, text(out)).toBeUndefined()
+      expect(h.did()).toContain(does)
+
+      await getsThere(id)
+    })
+
+    it.each([
+      ['unavailable', 'unavailable'],
+      ['timeout', 'unavailable'],
+      ['not_found', 'not_found'],
+    ] as const)('stops while one above it cannot be read: %s', async (why, code) => {
+      const unread = { 'far-run': new HostError(why, 'No answer') }
+      const h = harness(theirs, theirs)
+      Object.assign(h.unread, unread)
+      h.levels['far-run-deep'] = 'read'
+      const out = await reach(h, 'far-run-deep')
+      expect(out.structuredContent, text(out)).toMatchObject({ code, host_name: 'DevBox' })
+      expect(h.listRemoteSessions).not.toHaveBeenCalled()
+      expect(h.did()).toEqual([])
+
+      await getsThere('far-run-deep', unread)
+    })
+
+    it.each(['far-user', 'far-user-part'])('reaches the user’s own: %s', async (id) => {
+      const h = harness(theirs, theirs)
+      h.levels[id] = 'full'
+      const out = await reach(h, id)
+      expect(out.isError, text(out)).toBeUndefined()
+      expect(h.did()).toContain(does)
+      expect(h.workLevel).not.toHaveBeenCalled()
+      await getsThere(id)
+    })
   })
 
   it.each([
