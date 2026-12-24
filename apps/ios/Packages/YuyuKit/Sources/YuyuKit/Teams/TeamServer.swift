@@ -1,0 +1,295 @@
+import Foundation
+import Synchronization
+
+/// Why the team server gave nothing.
+public enum TeamServerError: Error, Equatable, Sendable {
+  /// Nothing answered, or something in front of the server did: a gateway, a sign-in page or a maintenance page.
+  /// Nothing follows from it, whatever its status.
+  case unreached
+  /// The sign-in on this phone is over.
+  case signInNeeded
+  /// The server itself said no.
+  case refused(TeamRefusal)
+
+  /// Whether the server itself says that this is not there for the account.
+  var deniesAccess: Bool { if case .refused(let refusal) = self { refusal.deniesAccess } else { false } }
+}
+
+/// How the server words a refusal.
+public struct TeamRefusal: Error, Equatable, Hashable, Sendable {
+  public var status: Int
+  public var code: String
+  public var retryAfter: TimeInterval?
+
+  public init(status: Int, code: String, retryAfter: TimeInterval? = nil) {
+    self.status = status
+    self.code = code
+    self.retryAfter = retryAfter
+  }
+
+  /// Whether what was asked for is not there for this account. The last two refuse the device or the age of the
+  /// sign-in, which says nothing of the thing asked for.
+  public var deniesAccess: Bool {
+    (status == 403 || status == 404) && code != "device_not_allowed" && code != "reauth_required"
+  }
+}
+
+/// The team API of one server, asked as one signed-in account.
+///
+/// It goes out through the account's own requests, so the rules for the server, its certificate and the sign-in
+/// hold here as they do there.
+public struct TeamServer: Sendable {
+  /// What the account has to show the server.
+  public enum Access: Equatable, Sendable {
+    case token(String)
+    case signedOut
+    /// Signed in, but there is no access to be had right now.
+    case unavailable
+  }
+
+  static let timeout: TimeInterval = 15
+
+  let base: URL
+  private let fetch: AccountService.Fetch
+  private let access: @Sendable (_ refused: String?) async -> Access
+  private let patience: Patience?
+
+  /// - Parameter access: gives an access token, another one than `refused`, which the server did not take.
+  public init(
+    base: URL, fetch: @escaping AccountService.Fetch, access: @escaping @Sendable (_ refused: String?) async -> Access
+  ) {
+    self.init(base: base, fetch: fetch, access: access, patience: nil)
+  }
+
+  private init(
+    base: URL, fetch: @escaping AccountService.Fetch,
+    access: @escaping @Sendable (_ refused: String?) async -> Access, patience: Patience?
+  ) {
+    self.base = base
+    self.fetch = fetch
+    self.access = access
+    self.patience = patience
+  }
+
+  /// The same server, given up on after two requests in a row without an answer, or as soon as it asks for some
+  /// peace. It also stops short of the number of requests that the server takes in a minute, so the first sync of a
+  /// big team goes on in the next one.
+  func forOneSync() -> TeamServer {
+    TeamServer(base: base, fetch: fetch, access: access, patience: Patience())
+  }
+
+  /// Whether the server was given up on. One that was only asked enough for now is still there.
+  var hasGivenUp: Bool { patience?.isOver == true }
+
+  /// Whether something was not asked for because this sync has asked enough, although the server answers.
+  var isSpent: Bool { !hasGivenUp && patience?.isSpent == true }
+
+  private final class Patience: Sendable {
+    private let state = Mutex((left: 100, unanswered: 0, isBusy: false))
+    var isOver: Bool { state.withLock { $0.unanswered >= 2 || $0.isBusy } }
+    var isSpent: Bool { state.withLock { $0.left < 0 } }
+    /// Counts one more request, and says whether it may go out.
+    func allowsOneMore() -> Bool {
+      state.withLock { state in
+        state.left -= 1
+        return state.left >= 0 && state.unanswered < 2 && !state.isBusy
+      }
+    }
+    func answered(_ status: Int) { state.withLock { ($0.unanswered, $0.isBusy) = (0, $0.isBusy || status == 429) } }
+    func wentUnanswered() { state.withLock { $0.unanswered += 1 } }
+  }
+
+  // MARK: - Requests
+
+  func get<Answer: Decodable>(_ path: String, as _: Answer.Type = Answer.self) async throws(TeamServerError) -> Answer {
+    try await send("GET", path)
+  }
+
+  func post<Answer: Decodable>(
+    _ path: String, _ body: JSONValue, as _: Answer.Type = Answer.self
+  ) async throws(TeamServerError) -> Answer {
+    try await send("POST", path, body: body)
+  }
+
+  /// - Parameter body: goes out as it is given, so a repeated request says the same.
+  func send<Answer: Decodable>(
+    _ method: String, _ path: String, body: JSONValue? = nil, headers: [String: String] = [:]
+  ) async throws(TeamServerError) -> Answer {
+    let bytes = try body.map(Self.encoded)
+    var refused: String?
+    while true {
+      if patience?.allowsOneMore() == false { throw .unreached }
+      let token: String
+      switch await access(refused) {
+      case .token(let given): token = given
+      case .signedOut: throw .signInNeeded
+      case .unavailable: throw .unreached
+      }
+      // The account had nothing better to show.
+      if token == refused { throw .signInNeeded }
+      var request = URLRequest(url: base.appending(path: String(path.drop(while: { $0 == "/" }))))
+      request.httpMethod = method
+      request.timeoutInterval = Self.timeout
+      request.cachePolicy = .reloadIgnoringLocalCacheData
+      request.setValue("application/json", forHTTPHeaderField: "Accept")
+      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+      if let bytes {
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = bytes
+      }
+      for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+      let data: Data
+      let response: HTTPURLResponse
+      do {
+        (data, response) = try await fetch(request)
+        patience?.answered(response.statusCode)
+      } catch {
+        patience?.wentUnanswered()
+        throw .unreached
+      }
+      if (200..<300).contains(response.statusCode) {
+        // A page put in front of the server answers 200 as well, but not with this.
+        guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else { throw .unreached }
+        return answer
+      }
+      guard let refusal = Self.refusal(data, response) else { throw .unreached }
+      if refusal.status == 401 {
+        guard refused == nil else { throw .signInNeeded }
+        refused = token
+        continue
+      }
+      throw .refused(refusal)
+    }
+  }
+
+  private static func encoded(_ body: JSONValue) throws(TeamServerError) -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    guard let bytes = try? encoder.encode(body) else { throw .unreached }
+    return bytes
+  }
+
+  /// The team server names its errors in snake case. Gateways answer in prose, with a page or not at all.
+  private static func refusal(_ data: Data, _ response: HTTPURLResponse) -> TeamRefusal? {
+    guard let body = try? JSONDecoder().decode(JSONValue.self, from: data), let code = body["error"]?.stringValue,
+      code.wholeMatch(of: /[a-z][a-z0-9_]*/) != nil
+    else { return nil }
+    let seconds = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+    return TeamRefusal(
+      status: response.statusCode, code: code, retryAfter: seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+  }
+}
+
+// MARK: - Reading
+
+extension TeamServer {
+  /// A team, or one of its projects.
+  private static func path(_ team: String, _ project: String? = nil) -> String {
+    let path = "/api/v1/teams/\(team)"
+    return project.map { "\(path)/projects/\($0)" } ?? path
+  }
+
+  func teams() async throws(TeamServerError) -> [TeamWire.Team] {
+    let answer: TeamWire.Teams = try await get("/api/v1/teams")
+    return answer.teams
+  }
+
+  /// Whether the server is being restored from a backup. Then it turns down whatever is to be written before it looks
+  /// at it, so it is asked for a team without saying which, and never makes one. Nil when its answer settles nothing.
+  func isRestoring() async -> Bool? {
+    do throws(TeamServerError) {
+      let _: JSONValue = try await post("/api/v1/teams", .object([:]))
+      return nil
+    } catch {
+      guard case .refused(let refusal) = error else { return nil }
+      if refusal.code == "restore_replay_mode" { return true }
+      return refusal.status == 400 ? false : nil
+    }
+  }
+
+  func members(_ team: String) async throws(TeamServerError) -> [TeamWire.Member] {
+    let answer: TeamWire.Members = try await get("\(Self.path(team))/members")
+    return answer.members
+  }
+
+  func projects(_ team: String) async throws(TeamServerError) -> [TeamWire.Project] {
+    let answer: TeamWire.Projects = try await get("\(Self.path(team))/projects")
+    return answer.projects
+  }
+
+  func devices(_ team: String) async throws(TeamServerError) -> [TeamWire.Device] {
+    let answer: TeamWire.Devices = try await get("\(Self.path(team))/devices")
+    return answer.devices
+  }
+
+  func requests(_ team: String) async throws(TeamServerError) -> [TeamWire.Request] {
+    let answer: TeamWire.Requests = try await get("\(Self.path(team))/devices/requests")
+    return answer.requests
+  }
+
+  func rekeys(_ team: String) async throws(TeamServerError) -> [TeamWire.Rekey] {
+    let answer: TeamWire.Rekeys = try await get("\(Self.path(team))/rekey")
+    return answer.tasks
+  }
+
+  /// The record of a team or a project from commit `seq` on, a page of it.
+  func chain(_ team: String, project: String? = nil, from seq: Int) async throws(TeamServerError) -> TeamWire.Chain {
+    try await get("\(Self.path(team, project))/chain/from/\(seq)")
+  }
+
+  /// The keys sealed to a device, a page of them.
+  func envelopes(_ team: String, project: String? = nil, device: String, from epoch: Int)
+    async throws(TeamServerError) -> TeamWire.Envelopes
+  {
+    try await get("\(Self.path(team, project))/devices/\(device)/envelopes/from/\(epoch)")
+  }
+
+  func resources(_ team: String, project: String? = nil) async throws(TeamServerError) -> [TeamWire.Resource] {
+    let answer: TeamWire.Resources = try await get("\(Self.path(team, project))/resources")
+    return answer.resources
+  }
+
+  /// - Parameter version: the newest one when nil.
+  func object(_ team: String, project: String?, kind: TeamObjectKind, id: String, version: Int? = nil)
+    async throws(TeamServerError) -> TeamWire.Object
+  {
+    let suffix = version.map { "/versions/\($0)" } ?? ""
+    let place =
+      switch kind {
+      case .project: ""
+      case .repository: "/repositories/\(id)"
+      case .resource: "/resources/\(id)"
+      case .activations: "/activations"
+      case .withdrawals: "/withdrawals"
+      }
+    return try await get(Self.path(team, project) + place + suffix)
+  }
+
+  /// Tells the server that this phone refused something it gave. It takes a reason and how far the record had been
+  /// checked, and nothing else.
+  func raiseAlarm(_ team: String, project: String?, reason: TeamErrorReason, head: TeamHead?)
+    async throws(TeamServerError)
+  {
+    var body: [String: JSONValue] = ["reasonCode": .string(reason.rawValue)]
+    if let project { body["projectId"] = .string(project) }
+    if let head {
+      body["seq"] = .int(Int(head.seq))
+      body["hash"] = .string(head.hash.base64EncodedString())
+    }
+    let _: JSONValue = try await post("\(Self.path(team))/security-alarms", .object(body))
+  }
+}
+
+// MARK: - The signed-in account
+
+extension YuyuAccount {
+  /// Access for the teams of `account` and of nobody else: asked as whoever signed in meanwhile, the server would say
+  /// that these teams are not there.
+  /// - Parameter account: as `TeamAccount.id` writes it.
+  public func teamAccess(of account: String, refused: String?) async -> TeamServer.Access {
+    let token = await accessToken(refused: refused)
+    // Only now, since that can be the access of a sign-in that took the place of the last one.
+    guard status.account?.profile.id.lowercased() == account else { return .signedOut }
+    return token.map { .token($0) } ?? .unavailable
+  }
+}

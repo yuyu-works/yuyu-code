@@ -1,0 +1,60 @@
+// The app's store as the overview and the request pages use it, with sessions that ask for something.
+
+import * as kit from '../main/ets/index.ts';
+import { buildGlobalNeedItems } from '../../../entry/src/main/ets/state/RequestStore.ts';
+
+export const QUESTION = 'Which database?';
+export const PUSH = 'git push --force';
+export const CLEAN = 'rm -r build';
+export const SHIP = 'npm publish';
+export const question = { kind: 'question', question: { prompt: QUESTION, choices: [], selectedIds: [] } };
+export const run = command => ({
+  kind: 'permission',
+  permission: {
+    command, toolKind: 'execute', title: command, summary: '',
+    options: [
+      { optionId: 'yes', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+      { optionId: 'no', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+    ],
+  },
+});
+
+/** A computer with a session that asks a question, then two that each ask to run a command. */
+export function waiting() {
+  const sessions = [];
+  const store = {
+    hosts: [{ id: 'mac', name: 'Mac' }], textSizeIndex: 2, threads: {}, overviewDeferredAt: {}, pendingAsksBySession: {},
+    selectedHostId: null, sessions, botSessions: [], botRequests: [], bots: [], tasks: [], routines: [], messages: [], deliveries: [],
+    allowed: [], sent: [],
+    ask(title, requestId, createdAt, entry, hostId = 'mac') {
+      const id = `${hostId}/${title}`;
+      sessions.push({
+        id, title, hostId, hostName: 'Mac', agentId: 'codex', agentName: 'Codex', projectPath: '/repo',
+        projectName: 'repo', phase: 'needs_you', attention: 'permission', pendingRequestCount: 1, updatedAt: 1,
+      });
+      entry = { id: `entry-${requestId}`, createdAt, ...entry, [entry.kind]: { requestId, ...entry[entry.kind] } };
+      this.pendingAsksBySession = { ...this.pendingAsksBySession, [id]: { requests: kit.waitingOpenRequests([entry]) } };
+    },
+    globalNeedItems(hostIds) {
+      return buildGlobalNeedItems({
+        hosts: this.hosts, hostIds, hostOnline: () => true, sessions, subSessions: [], tasks: [], taskSessions: [], bots: [],
+        botRequests: [], botSessions: [], routines: [], pendingAsks: this.pendingAsksBySession,
+      });
+    },
+    markRequestAnsweredOptimistically(id) {
+      this.pendingAsksBySession = { ...this.pendingAsksBySession, [id]: { requests: [], answeredHere: true } };
+    },
+    async resolvePermissionWithReason(_, requestId) { this.allowed.push(requestId); },
+    async submitQuestion() {},
+    async answerAgentInbox(_, id, answer) { this.sent.push(answer); },
+    async refreshSessionOutputs() {}, async refreshAgentInbox() {},
+    openAgentInboxItems() { return this.messages.map(item => ({ hostId: 'mac', item })); },
+    unreadAgentInboxCount: () => 0, archivableAgentInboxReportsCount: () => 0,
+    hostOnline: () => true, pendingBotDeliveries() { return this.deliveries; }, sessionOutputsFor() {}, ensureOverviewUsageLimits() {},
+    refreshPendingAsks() {}, recordOverviewResolved() {}, showToast() {},
+  };
+  store.ask('Choose', 'r1', 3, question);
+  store.ask('Publish', 'r2', 2, run(PUSH));
+  store.ask('Tidy', 'r3', 1, run(CLEAN));
+  return store;
+}

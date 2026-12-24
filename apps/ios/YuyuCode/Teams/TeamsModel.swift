@@ -1,0 +1,337 @@
+import Foundation
+import Observation
+import YuyuKit
+import os
+
+/// The teams of whoever is signed in to the server in use: which there are, which one is on the screen, and when the
+/// server is asked for them. `TeamSync` reads and checks them.
+@Observable
+final class TeamsModel {
+  /// The teams on the server in use.
+  private(set) var all: [TeamDetail] = []
+  /// What is saved of the teams on the other servers, by the server's ID.
+  private(set) var elsewhere: [String: [TeamDetail]] = [:]
+  /// Whether the server said which teams there are.
+  private(set) var isListed = false
+  /// How many attempts in a row got nothing.
+  private(set) var failures = 0
+  /// The attempt in progress has gone on for ten seconds.
+  private(set) var isSlow = false
+  /// The team that was opened last on the server in use, kept for the next launch.
+  private var chosen: String?
+  /// The records that do not match which the user has read of and gone on from.
+  private var passed: Set<TeamPause> = []
+
+  @ObservationIgnored weak var app: AppModel?
+  /// Whose teams these are.
+  @ObservationIgnored private var source: (account: AccountModel, id: String?)?
+  @ObservationIgnored private var sync: TeamSync?
+  /// One sync ends before the next begins, since both could write the same files.
+  @ObservationIgnored private var change: Task<Void, Never>?
+  @ObservationIgnored private var changes = 0
+  @ObservationIgnored private var loop: Task<Void, Never>?
+  @ObservationIgnored private var late: Task<Void, Never>?
+  private let defaults = UserDefaults.standard
+
+  /// Whether there are teams to follow at all.
+  private var isOn: Bool {
+    #if DEBUG
+      if staged != nil { return false }
+    #endif
+    return app.map { $0.teamInstancesEnabled && !$0.isSample } ?? false
+  }
+
+  // MARK: - What the screens show
+
+  /// The team on the screen in place of the computers: the one that was opened, from the first frame on, or the first
+  /// one on a server that has no computers.
+  var shown: TeamDetail? {
+    guard let app, app.teamInstancesEnabled, !app.isSample else { return nil }
+    if let chosen { return team(chosen) ?? TeamDetail(id: chosen) }
+    return app.showsCompanyHome ? all.first : nil
+  }
+
+  /// Whether it can be said that there are no teams. A server older than teams answers no different from a gateway, so
+  /// one that is fine otherwise is taken for that after a second attempt.
+  var isSettled: Bool { isListed || failures > 1 }
+
+  func team(_ id: String) -> TeamDetail? { all.first { $0.id == id } }
+
+  /// The teams on a server as far as they are known here.
+  func on(_ server: ServerInstance) -> [TeamDetail] {
+    server.id == app?.activeInstance.id ? all : elsewhere[server.id] ?? []
+  }
+
+  func isShown(_ team: TeamDetail, on server: ServerInstance) -> Bool {
+    server.id == app?.activeInstance.id && shown?.id == team.id
+  }
+
+  /// The devices that wait for the user in the teams on the server in use, the latest first. A team that can only be
+  /// read for now has none to see to.
+  var waiting: [TeamRequest<TeamWaitingDevice>] {
+    all.filter { $0.pause == nil && $0.ending == nil }
+      .flatMap { team in team.waiting.map { TeamRequest(team: team, device: $0) } }
+      .filter { $0.device.expiresAt > .now }
+      .sorted { $0.device.askedAt > $1.device.askedAt }
+  }
+
+  /// What became of the devices that did wait, the latest first.
+  var handled: [TeamRequest<TeamHandledDevice>] {
+    all.flatMap { team in team.handled.map { TeamRequest(team: team, device: $0) } }
+      .sorted { $0.device.at > $1.device.at }
+  }
+
+  /// Whether the page that stops at a record which does not match comes first.
+  func stops(at team: TeamDetail) -> Bool {
+    guard let pause = team.pause, pause.isConflict else { return false }
+    return !passed.contains(pause)
+  }
+
+  func pass(_ pause: TeamPause) { passed.insert(pause) }
+
+  // MARK: - Opening and leaving
+
+  /// Shows a team. One on another server puts that server in use.
+  func open(_ team: String, on server: ServerInstance) {
+    guard let app else { return }
+    guard server.id == app.activeInstance.id else {
+      defaults.set(team, forKey: server.storageScope.openTeamDefaultsKey)
+      return app.useServer(server.id)
+    }
+    app.selection = nil
+    app.section = .sessions
+    app.popToRoot()
+    choose(team)
+    restart()
+  }
+
+  /// Shows the computers again, where there are any.
+  func close() {
+    guard let app, chosen != nil, !app.showsCompanyHome else { return }
+    app.paths[.sessions]?.removeAll { if case .team = $0 { true } else { false } }
+    choose(nil)
+  }
+
+  private func choose(_ team: String?) {
+    if chosen != team { chosen = team }
+    guard let key = app?.activeInstance.storageScope.openTeamDefaultsKey else { return }
+    defaults.set(team, forKey: key)
+  }
+
+  // MARK: - Whose teams
+
+  /// Another server is in use. The team that was open there shows at once, and what is saved of it as soon as it is read.
+  func serverChanged() {
+    guard isOn, let app else { return }
+    source = nil
+    all = []
+    chosen = defaults.string(forKey: app.activeInstance.storageScope.openTeamDefaultsKey)
+    replace(with: nil)
+  }
+
+  /// Follows whoever is signed in to the server in use, or was last: what is saved of their teams stays readable.
+  func follow(_ status: AccountStatus) {
+    guard isOn, let account = app?.account, status != .signingIn else { return }
+    let id = status.account?.profile.id ?? TeamSync.lastAccount(on: account.scope.instanceKey)
+    if let source, source.account === account, source.id == id { return restart() }
+    if let before = source?.id, before != id {
+      all = []
+      choose(nil)
+    }
+    source = (account, id)
+    // What was open last may come from a backup, which brings neither the sign-in nor the teams.
+    if id == nil { choose(nil) }
+    replace(with: id.flatMap(account.teamAccount))
+  }
+
+  private func replace(with next: TeamAccount?) {
+    stop()
+    let last = sync
+    sync = nil
+    isListed = false
+    failures = 0
+    changes += 1
+    change = Task { [weak self, before = change, turn = changes] in
+      await before?.value
+      await last?.end()
+      guard let self, turn == changes else { return }
+      if let next { await begin(TeamSync(next)) }
+      await readElsewhere()
+    }
+  }
+
+  private func begin(_ sync: TeamSync) async {
+    self.sync = sync
+    take(await sync.load(), from: sync)
+    Task { [weak self] in
+      for await teams in sync.changes { self?.take(teams, from: sync) }
+    }
+    restart()
+  }
+
+  private func take(_ teams: [TeamDetail], from sync: TeamSync) {
+    guard sync === self.sync, all != teams else { return }
+    all = teams
+  }
+
+  /// Reads what is saved of the teams on the servers that are not in use. Nothing is asked of those.
+  private func readElsewhere() async {
+    guard let app else { return }
+    var found: [String: [TeamDetail]] = [:]
+    for server in app.instances where server.id != app.activeInstance.id {
+      let scope = server.storageScope
+      let nobody = TeamServer(
+        base: server.originURL, fetch: { _ in throw URLError(.cancelled) }, access: { _ in .unavailable })
+      guard let id = TeamSync.lastAccount(on: scope.instanceKey),
+        let account = TeamAccount(server: scope.instanceKey, id: id, api: nobody, identify: { nil })
+      else { continue }
+      let isSignedIn = (try? AccountStore(scope: scope).signedInId())?.lowercased() == id
+      let sync = TeamSync(account)
+      found[server.id] = await sync.load().map { saved in
+        var team = saved
+        team.reach = isSignedIn ? .current : .signInNeeded
+        // Whether they still wait is not known.
+        team.waiting = []
+        return team
+      }
+      await sync.end()
+    }
+    if elsewhere != found { elsewhere = found }
+  }
+
+  /// Forgets the teams of a server that was taken off this device: before this returns, so that nothing is left
+  /// however the app ends, and once more when nothing is written any longer.
+  func forget(_ server: ServerInstance) {
+    let scope = server.storageScope
+    defaults.removeObject(forKey: scope.openTeamDefaultsKey)
+    elsewhere[server.id] = nil
+    let forget = {
+      do { try TeamSync.forget(server: scope.instanceKey) } catch {
+        Logger.server.error("Could not forget a server's teams: \(error.localizedDescription)")
+      }
+    }
+    forget()
+    change = Task { [before = change] in
+      await before?.value
+      forget()
+    }
+  }
+
+  // MARK: - Asking the server
+
+  /// Asks now, then again: each minute while there are teams, sooner after a failure.
+  func restart() { go(after: 0) }
+
+  func stop() {
+    loop?.cancel()
+    loop = nil
+    late?.cancel()
+    isSlow = false
+  }
+
+  /// Asks for a pull on the page, which goes on until the answer is there.
+  func refresh() async {
+    stop()
+    let wait = await look()
+    // Something else may have asked in the meantime.
+    if loop == nil { go(after: wait ?? 0) }
+  }
+
+  private func go(after wait: Double) {
+    stop()
+    guard let app, app.isInFront, app.phase == .main, sync != nil else { return }
+    loop = Task { [weak self] in
+      var next: Double? = wait
+      while let wait = next {
+        if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        guard !Task.isCancelled else { return }
+        next = await self?.look()
+      }
+    }
+  }
+
+  /// One attempt; how long to wait for the next, or nil when another took its place.
+  private func look() async -> Double? {
+    guard let sync else { return nil }
+    late = Task { [weak self] in
+      if (try? await Task.sleep(for: .seconds(10))) != nil { self?.isSlow = true }
+    }
+    let listing = await sync.refresh(open: shown?.id)
+    let teams = await sync.load()
+    guard !Task.isCancelled, sync === self.sync else { return nil }
+    late?.cancel()
+    isSlow = false
+    take(teams, from: sync)
+    switch listing {
+    case .unreached:
+      failures += 1
+      let waits: [Double] = [5, 15, 30, 60, 300, 600]
+      return waits[min(failures, all.isEmpty ? 6 : 4) - 1]
+    case .read:
+      if let chosen, team(chosen) == nil { choose(nil) }
+      isListed = true
+    case .refused: isListed = true
+    case .signInNeeded: break
+    }
+    failures = 0
+    return all.isEmpty ? 600 : 60
+  }
+
+  // MARK: - What the user does
+
+  /// The text of a skill or a prompt. Nil when it is not on this device.
+  func text(of resource: TeamResource.ID, in team: String) async -> String? {
+    #if DEBUG
+      if let staged { return staged(resource) }
+    #endif
+    return await sync?.text(of: resource, in: team)
+  }
+
+  /// Checks a paused team again from the start of its record.
+  func check(again team: String) async -> TeamSync.Recheck {
+    guard let sync else { return .unreached }
+    let came = await sync.check(again: team)
+    take(await sync.load(), from: sync)
+    return came
+  }
+
+  func dismiss(_ notice: TeamNotice, in team: String) {
+    Task { [sync] in await sync?.dismiss(notice.id, in: team) }
+  }
+
+  /// Takes a team this account is out of off the list, and shows the computers again.
+  func remove(_ team: String) {
+    guard let sync else { return }
+    Task {
+      await sync.remove(team)
+      take(await sync.load(), from: sync)
+      if chosen == team { choose(nil) }
+    }
+  }
+
+  #if DEBUG
+    /// The texts of a gallery's skills and prompts. Nothing is asked of a server while it shows.
+    @ObservationIgnored private var staged: ((TeamResource.ID) -> String?)?
+
+    func stage(
+      _ teams: [TeamDetail], open: String? = nil, elsewhere: [String: [TeamDetail]] = [:], isListed: Bool = true,
+      isSlow: Bool = false, texts: @escaping (TeamResource.ID) -> String? = { _ in nil }
+    ) {
+      stop()
+      staged = texts
+      all = teams
+      chosen = open
+      self.elsewhere = elsewhere
+      self.isListed = isListed
+      self.isSlow = isSlow
+    }
+  #endif
+}
+
+/// A device that asked to be let in to one of the teams.
+struct TeamRequest<Device: Identifiable>: Identifiable where Device.ID == String {
+  let team: TeamDetail
+  let device: Device
+
+  var id: String { "\(team.id)/\(device.id)" }
+}

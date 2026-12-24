@@ -1,11 +1,12 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 extension AppModel {
   /// Shows one computer's lists in every tab, or every computer's with nil, which is remembered as
   /// a choice of its own. A computer that needs a Kettu update also opens its page, where the
   /// update is.
   func pickComputer(_ id: String?) {
+    teams.close()
     if hostFilter != id { withAnimation(.snappy) { hostFilter = id } }
     if let id, host(id)?.needsKettuUpdate == true { open(.host(id)) }
   }
@@ -80,7 +81,9 @@ struct ComputerMenuItems: View {
     let ink = UIColor(Palette.ink).resolvedColor(
       with: UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light))
     if !hosts.isEmpty {
-      Picker("Computers", selection: Binding(get: { app.pickedComputer }, set: { app.pickComputer($0) })) {
+      // No computer is the chosen one while a team shows.
+      let picked = app.teams.shown == nil ? app.pickedComputer : ""
+      Picker("Computers", selection: Binding(get: { picked }, set: { app.pickComputer($0) })) {
         let needs = hosts.reduce(0) { $0 + $1.homeCounts.needs }
         Label {
           Text("All")
@@ -121,13 +124,29 @@ struct ComputerMenuItems: View {
         }
       }
       Section {
-        ForEach(app.companyServers) { server in
-          Toggle(isOn: Binding(get: { server.id == app.activeInstance.id }, set: { _ in app.useServer(server.id) })) {
-            Label {
-              Text(verbatim: server.name)
-              Text(verbatim: app.serverStatus(server))
-            } icon: {
-              Image(icon: .serverStack, tint: ink)
+        ForEach(app.instances) { server in
+          let teams = app.teams.on(server)
+          if teams.isEmpty && !server.isOfficial {
+            Toggle(isOn: Binding(get: { server.id == app.activeInstance.id }, set: { _ in app.useServer(server.id) })) {
+              Label {
+                Text(verbatim: server.name)
+                Text(verbatim: app.serverStatus(server))
+              } icon: {
+                Image(icon: .serverStack, tint: ink)
+              }
+            }
+          }
+          ForEach(teams) { team in
+            Toggle(
+              isOn: Binding(
+                get: { app.teams.isShown(team, on: server) }, set: { _ in app.teams.open(team.id, on: server) })
+            ) {
+              Label {
+                Text(verbatim: team.title)
+                Text(verbatim: TeamPickerLabel.line(team, on: server))
+              } icon: {
+                Image(icon: .users, tint: ink)
+              }
             }
           }
         }
@@ -199,12 +218,13 @@ struct ComputerPickerSheet: View {
   var body: some View {
     let hosts = app.hosts
     let picked = app.pickedComputer
+    let inTeam = app.teams.shown != nil
     NavigationStack {
       Form {
         if !hosts.isEmpty {
           Section {
             let needs = hosts.reduce(0) { $0 + $1.homeCounts.needs }
-            row(nil, on: picked == nil, needs: needs) {
+            row(nil, on: picked == nil && !inTeam, needs: needs) {
               Label {
                 VStack(alignment: .leading, spacing: 1) {
                   Text("All").foregroundStyle(Palette.ink)
@@ -215,13 +235,15 @@ struct ComputerPickerSheet: View {
                 Image(icon: .layers).foregroundStyle(Palette.ink)
               }
             }
+          } header: {
+            if app.teamInstancesEnabled { Text("Computers") }
           }
         }
         if !hosts.isEmpty {
           Section {
             ForEach(hosts) { host in
               let counts = host.homeCounts
-              row(host.id, on: picked == host.id, needs: counts.needs) {
+              row(host.id, on: picked == host.id && !inTeam, needs: counts.needs) {
                 ComputerPickerLabel(host: host, running: counts.running)
               }
               .opacity(host.signal == .offline ? 0.5 : 1)
@@ -240,7 +262,7 @@ struct ComputerPickerSheet: View {
           }
         }
         if app.teamInstancesEnabled {
-          if app.activeInstance.isPrivate { ownComputers }
+          if app.activeInstance.isPrivate { ownComputers(titled: hosts.isEmpty) }
           teams
         }
         Section {
@@ -261,7 +283,10 @@ struct ComputerPickerSheet: View {
           .foregroundStyle(Palette.ink)
         }
       }
-      .formPage(Text("Computers"), wideIcons: true)
+      .formPage(
+        app.teamInstancesEnabled ? Text("Computers & teams", tableName: "Yuyu") : Text("Computers"), wideIcons: true
+      )
+      .onAppear { app.teams.restart() }
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           if #available(iOS 26.0, *) {
@@ -286,7 +311,7 @@ struct ComputerPickerSheet: View {
   }
 
   /// The user's own computers while a company server is in use: a tap goes back to one.
-  private var ownComputers: some View {
+  private func ownComputers(titled: Bool) -> some View {
     Section {
       ForEach(app.ownComputers) { computer in
         Button {
@@ -313,34 +338,36 @@ struct ComputerPickerSheet: View {
           }
         }
       }
+    } header: {
+      if titled { Text("Computers") }
     }
     .disabled(!app.canUseOwnComputers)
   }
 
-  /// The company servers, each a tap away, one with a trouble too: Home says what it is.
+  /// The teams of every server, each a tap away, whatever state it is in: its home says what that is. A server
+  /// without teams stands for itself.
   private var teams: some View {
     Section {
-      ForEach(app.companyServers) { server in
-        let current = server.id == app.activeInstance.id
-        Button {
-          dismiss()
-          app.useServer(server.id)
-        } label: {
-          HStack(spacing: 10) {
+      ForEach(app.instances) { server in
+        let teams = app.teams.on(server)
+        if teams.isEmpty && !server.isOfficial {
+          place(on: server.id == app.activeInstance.id) {
+            app.useServer(server.id)
+          } label: {
             Label {
               PickerLines(title: server.name, note: app.serverStatus(server))
             } icon: {
               Image(icon: .serverStack).foregroundStyle(Palette.ink)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Image(icon: .check)
-              .font(Typography.icon(17, .semibold))
-              .foregroundStyle(Palette.control)
-              .opacity(current ? 1 : 0)
           }
-          .contentShape(Rectangle())
         }
-        .accessibilityAddTraits(current ? .isSelected : [])
+        ForEach(teams) { team in
+          place(on: app.teams.isShown(team, on: server)) {
+            app.teams.open(team.id, on: server)
+          } label: {
+            TeamPickerLabel(team: team, server: server)
+          }
+        }
       }
       Button {
         dismiss()
@@ -362,6 +389,26 @@ struct ComputerPickerSheet: View {
         FormFootnoteMark { Text(verbatim: note) }
       }
     }
+  }
+
+  /// A team or a server to go to, with the check on the one that shows.
+  private func place<Content: View>(
+    on: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> Content
+  ) -> some View {
+    Button {
+      dismiss()
+      action()
+    } label: {
+      HStack(spacing: 10) {
+        label().frame(maxWidth: .infinity, alignment: .leading)
+        Image(icon: .check)
+          .font(Typography.icon(17, .semibold))
+          .foregroundStyle(Palette.control)
+          .opacity(on ? 1 : 0)
+      }
+      .contentShape(Rectangle())
+    }
+    .accessibilityAddTraits(on ? .isSelected : [])
   }
 
   /// A choice: its label, the requests waiting there in fox orange, and the check on the chosen one.
@@ -403,6 +450,36 @@ private struct PickerLines: View {
       Text(verbatim: title).foregroundStyle(Palette.ink).lineLimit(1)
       if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(2) }
     }
+  }
+}
+
+/// A team in the sheet: its name, then its server and the most pressing thing about it, with a dot for what waits
+/// for the user or stopped.
+struct TeamPickerLabel: View {
+  let team: TeamDetail
+  let server: ServerInstance
+
+  var body: some View {
+    Label {
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: team.title).foregroundStyle(Palette.ink).lineLimit(1)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          if let dot = team.status?.dot {
+            Circle().fill(dot).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1.5 }
+              .accessibilityHidden(true)
+          }
+          Text(verbatim: Self.line(team, on: server)).foregroundStyle(Palette.ink3).lineLimit(2)
+        }
+        .font(Typography.facts)
+      }
+    } icon: {
+      Image(icon: .users).foregroundStyle(Palette.ink)
+    }
+  }
+
+  /// "Shanque · 3 projects".
+  static func line(_ team: TeamDetail, on server: ServerInstance) -> String {
+    [server.displayTitle, team.status?.text].compactMap(\.self).joined(separator: " · ")
   }
 }
 

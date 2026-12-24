@@ -43,21 +43,32 @@ class CredentialBackupTest {
     }
 
     private val transfer = Rules("dataExtractionRules", "device-transfer")
+    private val sets = listOf(
+        transfer,
+        Rules("dataExtractionRules", "cloud-backup"),
+        Rules("fullBackupContent", "full-backup-content"),
+    )
+
+    /** The official service's and a company server's, in the folders Android gives the app. */
+    private val layouts = listOf(
+        ServerInstance.OFFICIAL_KEY,
+        ServerInstance.deriveCompanyKey("https://yuyu.corp.example", "inst-1"),
+    ).map { key -> InstanceStorageLayout.forInstance(File("files"), File("cache"), File("no_backup"), key) }
 
     @Test
     fun keepsEveryVaultOnThisPhone() {
-        val company = ServerInstance.deriveCompanyKey("https://yuyu.corp.example", "inst-1")
-        val vaults = listOf(ServerInstance.OFFICIAL_KEY, company).map { key ->
-            InstanceStorageLayout.forInstance(File("files"), File("cache"), File("no_backup"), key).secureVaultName
-        }
+        val vaults = layouts.flatMap { listOf(it.secureVaultName, it.teamVaultName) }
         assertEquals(AndroidSecureStore.VAULT_NAME, vaults.first())
-        val sets = listOf(
-            transfer,
-            Rules("dataExtractionRules", "cloud-backup"),
-            Rules("fullBackupContent", "full-backup-content"),
-        )
+        assertEquals(4, vaults.toSet().size)
         assertEquals(emptyList<String>(), vaults.filter { vault -> sets.any { it.takes("sharedpref", "$vault.xml") } })
         assertEquals("false", app.attributes.getNamedItem("android:allowBackup").nodeValue)
+    }
+
+    @Test
+    fun keepsWhatWasReadOfTeamsOnThisPhone() {
+        val files = layouts.map { File(it.teamsDir, "account/team/state").path }
+        assertEquals("no_backup/teams/account/team/state", files.first())
+        assertEquals(emptyList<String>(), files.filter { file -> sets.any { it.takes("root", file) } })
     }
 
     @Test
