@@ -47,7 +47,7 @@ describe('network sync progress timeouts', () => {
     })
 
     expect(calls.map(({ args }) => args)).toEqual([
-      ['pull', '--progress', '--ff-only', '--no-rebase'],
+      ['-c', 'fetch.unpackLimit=1', 'pull', '--progress', '--ff-only', '--no-rebase'],
       ['push', '--porcelain', '--progress', '--', 'origin', 'refs/heads/main:refs/heads/main'],
     ])
     expect(calls.map(({ options }) => options)).toEqual([
@@ -62,6 +62,19 @@ describe('network sync progress timeouts', () => {
         queueTimeoutMs: 600_000,
       }),
     ])
+  })
+
+  it('names pull rather than the Git config argument in its idle timeout error', async () => {
+    const exec: Exec = async () => ({
+      code: null,
+      stdout: '',
+      stderr: '',
+      failure: 'timeout',
+      message: 'timed out',
+    })
+    await expect(pull(exec, '/repo')).rejects.toThrow(
+      'git pull timed out after 60 s without output',
+    )
   })
 
   it('removes progress rows from successful and failed sync output but keeps remote messages', async () => {

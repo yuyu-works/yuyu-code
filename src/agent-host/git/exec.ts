@@ -75,7 +75,7 @@ export const CHILD_ENV: NodeJS.ProcessEnv = {
 
 const DEFAULT_MAX_BUFFER = 32 * 1024 * 1024
 const GIT_PROGRESS_LINE =
-  /^(?:remote:\s*)?(?:Enumerating objects:|Counting objects:|Compressing objects:|Writing objects:|Receiving objects:|Resolving deltas:|Updating files:|Total\s+\d+\s+\(delta\s+\d+\)|Delta compression using up to \d+ threads)/i
+  /^(?:remote:\s*(?:Enumerating objects:|Counting objects:|Compressing objects:|Writing objects:|Receiving objects:|Resolving deltas:|Updating files:).*$|remote:\s*(?:Total\s+\d+\s+\(delta\s+\d+\)|Delta compression using up to \d+ threads).*$|Total\s+\d+\s+\(delta\s+\d+\).*$|Delta compression using up to \d+ threads.*$|(?!remote:\s*)[^:\r\n]+:\s*(?:\d+%.*|\d+,\s*done\.))$/i
 
 /** Removes Git progress redraws and rows while preserving other stderr, including remote errors. */
 export function stripGitProgress(output: string): string {
@@ -114,7 +114,7 @@ const NETWORK_GIT_SUBCOMMANDS = new Set(['fetch', 'pull', 'push', 'ls-remote', '
 
 export type ExecPoolKind = 'local' | 'status' | 'network' | 'gh'
 
-function gitSubcommand(args: readonly string[]): string | null {
+export function gitSubcommand(args: readonly string[]): string | null {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
     if (GIT_GLOBAL_VALUE_FLAGS.has(arg)) {
@@ -429,8 +429,12 @@ export function createExec(
             if (control.platform === 'win32') {
               void stopTree(control, child.pid)
             } else {
-              const root: TreeRoot = { pid: child.pid, startedAt: Date.now() }
-              void stopTrees(control, [root], 2_000).catch(() => child?.kill())
+              const root: TreeRoot = { pid: child.pid, startedAt: execStartedAt }
+              void stopTrees(control, [root], 2_000)
+                .then(({ members }) => {
+                  if (members.length === 0) child?.kill()
+                })
+                .catch(() => child?.kill())
             }
           } else {
             child?.kill()
@@ -481,7 +485,7 @@ export function createExec(
               if (timedOut) {
                 const message =
                   idleTimeoutMs !== undefined
-                    ? `no output for ${timeoutReasonMs} ms`
+                    ? `timed out after ${timeoutReasonMs / 1000} s without output`
                     : `timed out after ${options.timeoutMs} ms`
                 resolve({ code: null, stdout, stderr, failure: 'timeout', message, durationMs })
                 return

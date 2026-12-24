@@ -67,8 +67,8 @@ import {
   createExec,
   failureText,
   FETCH_TIMEOUT_MS,
-  stripGitProgress,
   GIT_TIMEOUT_MS,
+  stripGitProgress,
   type Exec,
 } from './exec'
 import {
@@ -1989,6 +1989,7 @@ export function createGitService(
   ): Promise<GitOperation> {
     const active = resolveState(state)
     if (active.operation) return Promise.reject(busy())
+    if (active.fetching && active.fetchAbort?.signal.aborted) return Promise.reject(busy())
     if (active.fetching) active.fetchBackground = false
     active.fetching ??= track(runFetch(active, { priority: 'normal' })).finally(() => {
       active.fetching = null
@@ -2003,23 +2004,32 @@ export function createGitService(
 
   async function runFetch(
     state: ProjectState,
-    options: { signal?: AbortSignal; priority?: 'normal' | 'low' } = {},
+    options: { signal?: AbortSignal; priority?: 'normal' | 'low'; background?: boolean } = {},
   ): Promise<GitOperation> {
     const active = resolveState(state)
-    const result = await exec('git', ['fetch', '--prune', '--progress'], {
-      cwd: active.projectPath,
-      timeoutMs: FETCH_TIMEOUT_MS,
-      idleTimeoutMs: FETCH_TIMEOUT_MS,
-      queueTimeoutMs: FETCH_TIMEOUT_MS * 10,
-      ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.priority ? { priority: options.priority } : {}),
-    })
+    const result = await exec(
+      'git',
+      [
+        ...(options.background ? [] : ['-c', 'fetch.unpackLimit=1']),
+        'fetch',
+        '--prune',
+        '--progress',
+      ],
+      {
+        cwd: active.projectPath,
+        timeoutMs: FETCH_TIMEOUT_MS,
+        idleTimeoutMs: FETCH_TIMEOUT_MS,
+        queueTimeoutMs: FETCH_TIMEOUT_MS * 10,
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.priority ? { priority: options.priority } : {}),
+      },
+    )
     bumpRefsEpoch(active)
     const stderr = stripGitProgress(result.stderr)
     if (result.failure !== null || result.code !== 0) {
       throw new Error(
         result.failure === 'timeout'
-          ? `git fetch no output for ${FETCH_TIMEOUT_MS / 1000} s`
+          ? `git fetch timed out after ${FETCH_TIMEOUT_MS / 1000} s without output`
           : stderr.trim() || failureText({ ...result, stderr }),
       )
     }
@@ -2187,13 +2197,14 @@ export function createGitService(
     try {
       for (const state of uniqueStates()) {
         if (disposed || !isLive(state) || !state.status?.remote || state.operation) continue
+        let controller: AbortController | null = null
         try {
           if (state.fetching) continue
-          const controller = new AbortController()
+          controller = new AbortController()
           state.fetchAbort = controller
           state.fetchBackground = true
           state.fetching = track(
-            runFetch(state, { signal: controller.signal, priority: 'low' }),
+            runFetch(state, { signal: controller.signal, priority: 'low', background: true }),
           ).finally(() => {
             state.fetching = null
             state.fetchAbort = null
@@ -2202,7 +2213,7 @@ export function createGitService(
           await state.fetching
           logChange(state, 'fetch', 'info', null)
         } catch (error) {
-          if (!(error instanceof Error && error.message === 'The command was aborted')) {
+          if (!controller?.signal.aborted) {
             logChange(state, 'fetch', 'info', `Background fetch failed: ${messageOf(error)}`)
           }
         }

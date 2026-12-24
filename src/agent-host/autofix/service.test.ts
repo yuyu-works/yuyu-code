@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AutoFixContext, AutoFixWatch } from '@shared/autofix'
 import type { PullRequest } from '@shared/git'
-import type { Exec, ExecOptions, ExecResult } from '../git/exec'
+import { gitSubcommand, type Exec, type ExecOptions, type ExecResult } from '../git/exec'
 import type { GitServiceApi } from '../git/api'
 import {
   assertSafePushTarget,
@@ -99,9 +99,10 @@ function createFakeExec(
 
   const exec: Exec = async (_cmd, args, opts) => {
     commands.push(args)
+    const subcommand = gitSubcommand(args)
     const cwd = opts?.cwd ?? '/repo'
     const key = args.slice(0, 3).join(' ')
-    if (args[0] === 'fetch' || args[0] === 'merge') return okExec('')
+    if (subcommand === 'fetch' || subcommand === 'merge') return okExec('')
     if (args[0] === 'rev-parse') {
       if (args.includes('HEAD') && committedPaths.has(cwd)) {
         return okExec(options.headAfterCommit ?? `new-pushed-sha-${seq}`)
@@ -123,7 +124,7 @@ function createFakeExec(
       committedPaths.add(cwd)
       return okExec(`[branch ${options.headAfterCommit ?? `new-pushed-sha-${seq}`}] fix`)
     }
-    if (args[0] === 'push') {
+    if (subcommand === 'push') {
       if (options.pushError) {
         return {
           code: 1,
@@ -217,8 +218,10 @@ describe('AutoFix prompt & push safety guards', () => {
       hasActiveSiblingWrites: false,
     })
 
-    const fetch = calls.find(({ args }) => args[0] === 'fetch')
+    const fetch = calls.find(({ args }) => gitSubcommand(args) === 'fetch')
     expect(fetch?.args).toEqual([
+      '-c',
+      'fetch.unpackLimit=1',
       'fetch',
       '--progress',
       'origin',

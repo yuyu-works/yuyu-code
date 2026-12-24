@@ -7,6 +7,7 @@ import {
   commandFailureText,
   failureText,
   GIT_TIMEOUT_MS,
+  gitSubcommand,
   stripGitProgress,
   type Exec,
   type ExecResult,
@@ -115,7 +116,8 @@ async function git(
   args: string[],
   timeoutMs = GIT_TIMEOUT_MS,
 ): Promise<ExecResult> {
-  const networkSync = args[0] === 'fetch' || args[0] === 'push'
+  const subcommand = gitSubcommand(args)
+  const networkSync = subcommand === 'fetch' || subcommand === 'push'
   const result = await exec('git', args, {
     cwd,
     timeoutMs: networkSync ? NETWORK_IDLE_TIMEOUT_MS : timeoutMs,
@@ -347,6 +349,8 @@ export async function prepareAutoFixWorkspace(params: {
   const { head, base } = normalizePushTarget(headBranch, baseBranch)
 
   const fetchRes = await git(exec, projectPath, [
+    '-c',
+    'fetch.unpackLimit=1',
     'fetch',
     '--progress',
     'origin',
@@ -496,7 +500,7 @@ export async function commitAndPushAutoFix(params: {
     return { pushed: false, sha: headSha }
   }
 
-  const pushRes = await git(exec, workPath, pushArgs, 120_000)
+  const pushRes = await git(exec, workPath, pushArgs)
   if (!ok(pushRes)) {
     throw new Error(commandFailureText('git push', pushRes))
   }
