@@ -1482,6 +1482,7 @@ export class RemoteDesktopHostService {
         reason,
       })
       viewer.portEntry?.viewerIds.delete(viewer.viewerId)
+      // Viewers read the reason in these words when the goodbye got lost on a full line.
       viewer.dataLaneVideo?.close({ code: 'unavailable', message: `Closed: ${reason}` })
       viewer.dataLaneControl?.close({ code: 'unavailable', message: `Closed: ${reason}` })
       await viewer.pluginStreams.close().catch(() => {})

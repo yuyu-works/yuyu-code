@@ -37,8 +37,9 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
-import { PortRequestError } from '@shared/port-rpc'
+import { PortRequestError, type PortError } from '@shared/port-rpc'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { WebDataLane } from '@shared/remote/web-data-lane'
@@ -1757,6 +1758,7 @@ function openWebRemoteDesktopBinaryViewer(
       viewerId,
       mode: params?.mode ?? 'control',
       ...(params?.takeOver === true ? { takeOver: true } : {}),
+      ...(params?.replaces ? { replaces: params.replaces } : {}),
       ...(params?.quality ? { quality: params.quality } : {}),
       ...(params?.codec ? { codec: params.codec } : {}),
       ...(typeof params?.displayIndex === 'number' ? { displayIndex: params.displayIndex } : {}),
@@ -1815,19 +1817,26 @@ function openWebRemoteDesktopBinaryViewer(
         const msg = raw as RemoteDesktopHostToViewerControl
         if (msg.type === 'session.closed') receivedServerClose = true
         emit({ type: 'control', message: msg })
+        // The host has not noticed yet that this window's last viewer lost its line.
+        const holder = msg.type === 'session.ready' && msg.mode === 'view' && msg.activeController
+        if (holder && controlMeta.mode === 'control' && holder.viewerId === params?.replaces) {
+          writeControl({ type: 'session.takeOver' })
+        }
       }
     })
-    controlStream.onClose(() => {
+    const streamClosed = (error?: PortError): void => {
       if (closed) return
       if (!receivedServerClose) {
+        const reason = remoteDesktopClosedFor(error)
         emit({
           type: 'closed',
-          transportDropped: true,
+          ...(reason ? { reason } : { transportDropped: true }),
           ...(activeRoute ? { routeKind: activeRoute } : {}),
         })
       }
       cleanup()
-    })
+    }
+    controlStream.onClose(streamClosed)
 
     for (const queued of queuedOutbound.splice(0)) writeControl(queued)
 
@@ -1866,19 +1875,9 @@ function openWebRemoteDesktopBinaryViewer(
         emit({ type: 'video', packet })
       }
     })
-    videoStream.onClose(() => {
-      if (closed) return
-      if (!receivedServerClose) {
-        emit({
-          type: 'closed',
-          transportDropped: true,
-          ...(activeRoute ? { routeKind: activeRoute } : {}),
-        })
-      }
-      cleanup()
-    })
+    videoStream.onClose(streamClosed)
 
-    emit({ type: 'phase', phase: 'live', routeKind: activeRoute })
+    emit({ type: 'phase', phase: 'live', routeKind: activeRoute, viewerId })
   })()
 
   return {

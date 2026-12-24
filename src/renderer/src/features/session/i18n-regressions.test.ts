@@ -371,6 +371,7 @@ describe('renderer i18n regressions', () => {
         activeController: null,
         agentOperator: null,
         hasFirstFrame: false,
+        heldFrame: false,
         cursorIncluded: false,
         cursor: { x: 0, y: 0, visible: false, shape: 'arrow' },
         notice: null,

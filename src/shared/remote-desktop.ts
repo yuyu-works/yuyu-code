@@ -705,6 +705,14 @@ export interface RemoteDesktopViewerError {
 /** Parameters passed when opening a binary Data Lane Remote Desktop viewer session. */
 export interface RemoteDesktopBinaryViewerOpenParams extends RemoteDesktopOpenParams {
   bypassP2pBackoff?: boolean
+  /** The route the window's picture last ran over for long, tried without waiting for another. */
+  lastRoute?: RemoteDesktopRouteKind
+  /** P2P took over from a relay and dropped soon after: a relay carries the picture for a while. */
+  avoidP2p?: boolean
+  /** The window's viewer at the host whose line broke, which may still hold the control there. */
+  replaces?: string
+  /** The user already refused a sponsor's relay while this window was open. */
+  nodeDeclined?: boolean
 }
 
 /** Messages flowing from the binary viewer bridge (`remote-host` or `WebDataLane`) to the viewer UI. */
@@ -715,6 +723,9 @@ export type RemoteDesktopViewerInbound =
       phase: 'connecting' | 'p2p' | 'live'
       nodeName?: string
       routeKind?: RemoteDesktopRouteKind
+      /** With `live`: the viewer the host has for the window from now on, and what to reopen with. */
+      viewerId?: string
+      nodeDeclined?: boolean
     }
   | { type: 'control'; message: RemoteDesktopHostToViewerControl }
   | { type: 'video'; packet: RemoteDesktopVideoPacket }

@@ -732,7 +732,9 @@ function RemoteScreenWatch({
 
   const phase = session?.phase ?? 'connecting'
   const showErrorState = phase === 'error' || phase === 'closed'
-  const showConnecting = !showErrorState && !session?.hasFirstFrame && !session?.lastFrameDataUrl
+  const awaitsFrame = !showErrorState && !session?.hasFirstFrame
+  const showReconnecting = awaitsFrame && session?.heldFrame === true
+  const showConnecting = awaitsFrame && !showReconnecting && !session?.lastFrameDataUrl
   const at =
     box && act && act.x !== null && act.y !== null
       ? { x: act.x * box.width, y: act.y * box.height }
@@ -803,6 +805,11 @@ function RemoteScreenWatch({
               if (interactiveRef.current) event.preventDefault()
             }}
           />
+          {showReconnecting && (
+            <p className="kp-cwin-line" role="status">
+              {trd('viewer.reconnecting')}
+            </p>
+          )}
           {showConnecting && (
             <div className="kp-cwin-overlay">
               <PaneEmpty
