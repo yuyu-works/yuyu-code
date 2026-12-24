@@ -142,7 +142,7 @@ function KeysForm({ server, onDone }: { server: MarketServer; onDone: () => void
       value={values[input.name] ?? ''}
       onChange={(event) => {
         setValues((v) => ({ ...v, [input.name]: event.target.value }))
-        setTyped((first) => first ?? { target: mcpTargetOf(server.spec), typedAt: Date.now() })
+        setTyped((first) => first ?? { target: mcpTargetOf(server), typedAt: Date.now() })
       }}
       suffix={
         isSet(input.name) && !values[input.name] ? (

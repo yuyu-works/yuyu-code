@@ -1327,8 +1327,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           const keyTargets = carriedKeyTargets(existing, nextEntry, false, given)
           if (keyTargets) nextEntry.keyTargets = keyTargets
           // Its user was just shown the command, so the keys of the one before go on to it.
-          const isConfirmed = upsert.approved && isShownByCommand(spec, existing?.spec)
-          const from = existing && mcpTargetOf(existing.spec)
+          const isConfirmed = upsert.approved && isShownByCommand(nextEntry, existing)
+          const from = existing && mcpTargetOf(existing)
           const withEntry = [...list]
           const entry = isConfirmed ? withConfirmedKeys(nextEntry, from) : nextEntry
           if (!upsertMarketEntryById(withEntry, entry, 'mcp', this.deps.log)) {
@@ -1343,7 +1343,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           } else {
             nextMcpServers = withEntry
             if (isConfirmed && from !== undefined) {
-              approvedServers.push({ id: entry.id, from, target: mcpTargetOf(spec) })
+              approvedServers.push({ id: entry.id, from, target: mcpTargetOf(entry) })
             }
           }
         }

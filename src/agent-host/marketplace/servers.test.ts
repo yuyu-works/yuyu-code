@@ -75,7 +75,7 @@ const isHandedToAgents = (item: MarketServer, keys: MarketKeys): boolean =>
 
 describe('the keys of a server whose address or command changed', () => {
   const before = remote('https://one.example/mcp')
-  const kept: MarketKeys = new Map([[ID, keysFor(before, { Authorization: 'tok-1' })]])
+  const kept: MarketKeys = new Map([[ID, keysFor(server(before), { Authorization: 'tok-1' })]])
 
   it.each([
     ['another host', 'https://two.example/mcp'],
@@ -95,7 +95,7 @@ describe('the keys of a server whose address or command changed', () => {
       },
     })
 
-    const given: MarketKeys = new Map([[ID, keysFor(moved.spec, { Authorization: 'tok-1' })]])
+    const given: MarketKeys = new Map([[ID, keysFor(moved, { Authorization: 'tok-1' })]])
     expect(serverHeaders(moved, given, shell)).toEqual({ Authorization: 'Bearer tok-1' })
     expect(heldKeyState([moved], given)).toEqual({})
   })
@@ -127,7 +127,7 @@ describe('the keys of a server whose address or command changed', () => {
 
   it('goes to no other command, and to a newer version of the same package', () => {
     const run = command('--team', 'a')
-    const keys: MarketKeys = new Map([[ID, keysFor(run, { NOTES_KEY: 'tok-2' })]])
+    const keys: MarketKeys = new Map([[ID, keysFor(server(run), { NOTES_KEY: 'tok-2' })]])
     expect(handedOut(server(run), keys)).toContain('tok-2')
     const other = server(command('--team', 'b'))
     expect(handedOut(other, keys)).not.toContain('tok-2')
@@ -139,7 +139,9 @@ describe('the keys of a server whose address or command changed', () => {
       command: 'npx',
       args: ['-y', `notes-mcp@${version}`],
     })
-    const pinned: MarketKeys = new Map([[ID, keysFor(npx('1.0.0'), { NOTES_KEY: 'tok-3' })]])
+    const pinned: MarketKeys = new Map([
+      [ID, keysFor(server(npx('1.0.0')), { NOTES_KEY: 'tok-3' })],
+    ])
     expect(handedOut(server(npx('1.1.0')), pinned)).toContain('tok-3')
   })
 
@@ -180,11 +182,11 @@ describe('the keys of a server whose address or command changed', () => {
     expect(heldKeyState([run()], given(beside, HELD))).toEqual({})
 
     const typed = run({ name: 'NOTES_TOKEN', value: 'tok-8' })
-    const here = [mcpTargetOf(typed.spec)]
+    const here = [mcpTargetOf(typed)]
     expect(handedOut(typed, given(beside, { NOTES_HOST: here }))).toContain('tok-8')
     expect(handedOut(typed, given(beside, { NOTES_HOST: here, 'tok-8': here }))).toContain('tok-8')
     expect(handedOut(typed, given(beside, HELD))).not.toContain('tok-8')
-    const known = { ...typed, keyTargets: { NOTES_TOKEN: ['["old"]', mcpTargetOf(typed.spec)] } }
+    const known = { ...typed, keyTargets: { NOTES_TOKEN: ['["old"]', mcpTargetOf(typed)] } }
     expect(heldKeyState([known], given(beside, HELD), true)[ID]).toEqual({
       names: ['NOTES_TOKEN'],
       now: ['NOTES_HOST=two.example NOTES_TOKEN=<REDACTED> notes-mcp'],
@@ -223,18 +225,38 @@ describe('the keys of a server whose address or command changed', () => {
 
   it('are masked in what the server prints while they wait too', () => {
     const moved = server(remote('https://two.example/mcp'))
-    const keys = new Map([[ID, keysFor(before, { Authorization: 'fixture-key-0001' })]])
+    const keys = new Map([[ID, keysFor(server(before), { Authorization: 'fixture-key-0001' })]])
     expect(serverMasker(moved, keys)('sent fixture-key-0001')).not.toContain('fixture-key-0001')
   })
 
   it.each([
     ['a header', command('--header', 'X-Notes: Bearer fixture-key-0002')],
+    ['a header by its name', command('--headers', 'X-Notes', 'Bearer fixture-key-0002')],
+    ['a header of any scheme', command('-H', 'Authorization: Key fixture-key-0002')],
+    ['a flag for a header', command('--auth-header', 'fixture-key-0002')],
     ['a variable', command('-e', 'NOTES_PAT=fixture-key-0002')],
+    ['a variable by its name', command('-e', 'NOTES_PAT', 'fixture-key-0002')],
     ['a flag', command('--notes-key=fixture-key-0002')],
+    ['a flag after another one', command('--bearer', '--token', 'fixture-key-0002')],
+    ['a login', command('-u', 'me:fixture-key-0002')],
+    ['a word that nothing names', command('start', 'fixture/me00010002fixture:fixture-key-0002')],
+    [
+      'a variable that nothing names',
+      {
+        ...command(),
+        env: [{ name: 'NOTES_HASH', value: 'fixture/me00010002fixture:fixture-key-0002' }],
+      },
+    ],
     ['a script', command('-c', 'NOTES_KEY=fixture-key-0002 notes')],
+    ['a header in a script', command('-c', 'notes -H "Authorization: Key fixture-key-0002"')],
     ['an address', command('https://one.example/s/fixture-key-0002/mcp')],
+    ['an address of a database', command('redis://one.example/fixture-key-0002')],
     ['its own address', remote('https://me:fixture-key-0002@one.example/mcp')],
     ['the path of its own address', remote('https://one.example/s/fixture-key-0002/mcp')],
+    [
+      'its own header',
+      remote('https://one.example/mcp', [{ name: 'X-Notes-Key', value: 'Key fixture-key-0002' }]),
+    ],
   ])('are masked as well where they are written in %s', (_, spec) => {
     const line = serverMasker(server(spec), new Map())('sent fixture-key-0002 to one.example')
     expect(line).not.toContain('fixture-key-0002')

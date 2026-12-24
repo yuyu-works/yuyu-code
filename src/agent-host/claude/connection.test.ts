@@ -870,7 +870,7 @@ describe('the Claude Agent SDK driver', () => {
           on: false,
         },
       ],
-      new Map([[agentTool.id, keysFor(agentTool.spec, { TOOL_KEY: 'agent-secret' })]]),
+      new Map([[agentTool.id, keysFor(agentTool, { TOOL_KEY: 'agent-secret' })]]),
       'claude-code',
       init.capabilities,
       {

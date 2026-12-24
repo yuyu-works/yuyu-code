@@ -391,23 +391,123 @@ describe('a server that was changed on another computer', () => {
     },
   )
 
-  it.each([
-    ['--header', `X-Notes-Key: ${OTHER_KEY}`],
-    ['-H', `Authorization: Bearer ${OTHER_KEY}`],
-    ['-e', `NOTES_KEY=${OTHER_KEY}`],
-    [`--env=NOTES_PAT=${OTHER_KEY}`],
-    ['--notes-key', OTHER_KEY],
-    ['-c', `NOTES_KEY=${OTHER_KEY} notes`],
-  ])('keeps the key in its arguments here as well: %s', async (...args) => {
+  /** A server that holds a key itself, by each way to write one: of a version, and for a host. */
+  const HOLDING: [string, (key: string, to: string, version: string) => McpSpec][] = [
+    ...[
+      ['--header', 'X-Notes-Key: *'],
+      ['--header', 'X-Notes-Key', '*'],
+      ['--headers', 'X-Notes-Key', '*'],
+      ['-H', 'Authorization: Bearer *'],
+      ['-H', 'Authorization', 'Bearer *'],
+      ['--auth-header', '*'],
+      ['-e', 'NOTES_KEY=*'],
+      ['-e', 'NOTES_KEY', '*', '--'],
+      ['--env=NOTES_PAT=*'],
+      ['--env', 'NOTES_PAT', '*', '--'],
+      ['-u', 'me:*'],
+      ['--user', 'me:*'],
+      ['--user=me:*'],
+      ['--notes-key', '*'],
+      ['--token', '*'],
+      ['-c', 'NOTES_KEY=* notes'],
+      ['-c', 'notes -H "Authorization: Key *"'],
+      ['-c', 'notes -H X-Notes-Key *'],
+      ['-c', 'notes -u me:*'],
+    ].map((args): [string, (key: string, to: string, version: string) => McpSpec] => [
+      args.join(' '),
+      (key, to, version) => {
+        const own = args.map((arg) => arg.replace('*', key))
+        return run('uvx', [`notes==${version}`, ...own, `https://${to}/sse`], [])
+      },
+    ]),
+    ...['mcp?k=*', 'mcp?ak=*', 'mcp?notes_key=*', 's/*/mcp'].map(
+      (rest): [string, (key: string, to: string, version: string) => McpSpec] => [
+        rest,
+        (key, to, version) =>
+          ({
+            ...site(`https://${to}/v${version}/${rest.replace('*', key)}`),
+            headers: [],
+          }) as McpSpec,
+      ],
+    ),
+  ]
+
+  it.each(HOLDING)('takes the key that it holds to no other host: %s', async (_, at) => {
     const { a, b, round } = await computers()
-    put(a, run('notes', [...args, 'https://one.example'], []))
+    const isUsed = (): boolean => isSent(a, 'fixture-key')
+    put(a, at(KEY, 'one.example', '1.0'))
     await round()
-    expect(isSent(a, OTHER_KEY)).toBe(true)
-    put(b, run('notes', [...args, 'https://two.example'], []))
+    put(b, at(OTHER_KEY, 'one.example', '2.0'), { title: 'Renamed', on: false })
     await round()
-    expect([argsOf(a).at(-1), isSent(a, OTHER_KEY)]).toEqual(['https://two.example', false])
+    expect(serverOf(a)).toMatchObject({ title: 'Renamed', on: false })
+    expect([isSent(a, '2.0'), isUsed()]).toEqual([true, true])
+    put(b, at(OTHER_KEY, 'two.example', '2.0'), { on: true })
+    await round()
+    expect(JSON.stringify(serverOf(a).spec)).toContain('two.example')
+    expect(isUsed()).toBe(false)
+    expect(JSON.stringify(serverOf(a).keyTargets)).not.toContain('fixture-key')
     await confirm(a)
-    expect(isSent(a, OTHER_KEY)).toBe(true)
+    expect(isUsed()).toBe(true)
+  })
+
+  it.each([
+    ['after -k', (key, to) => run('notes', ['-k', key, to], [])],
+    ['after a short flag', (key, to) => run('notes', ['-s', key, to], [])],
+    ['alone', (key, to) => run('notes', ['start', key, to], [])],
+    ['with a sign', (key, to) => run('notes', ['--notes-key', `${key};`, to], [])],
+    ['in a login', (key, to) => run('notes', ['-u', `me:${key}/`, to], [])],
+    ['in a header', (key, to) => run('notes', ['-H', 'X-Notes-Key', `${key}/`, to], [])],
+    ['in an address', (key, to) => run('notes', [`https://${to}/s/${key}/mcp`], [])],
+    ['in a variable', (key, to) => run('notes', [to], [fixed('NOTES_HASH', key)])],
+  ] as [string, (key: string, to: string) => McpSpec][])(
+    'asks for the key that it holds here %s, once either is another',
+    async (_, at) => {
+      const { a, b, round } = await computers()
+      const [first, second] = ['fixtureKey00010001', 'fixtureKey00010002'] as [string, string]
+      put(a, at(first, 'one.example'))
+      await round()
+      expect([isSent(a, first), isSent(b, first)]).toEqual([true, false])
+      await confirm(b)
+      put(b, at(second, 'one.example'))
+      await round()
+      expect([isSent(a, second), heldBy(a)]).toEqual([false, [expect.any(String)]])
+      expect(heldKeyState([serverOf(a)], keysOf(a), true)[ID]!.now.join()).toContain(second)
+      for (const on of [a, b]) {
+        const kept = [
+          on.device.settings.get().marketplace,
+          heldKeyState([serverOf(on)], keysOf(on)),
+        ]
+        expect(JSON.stringify(kept)).not.toContain(first)
+      }
+      await confirm(a)
+      expect(isSent(a, second)).toBe(true)
+      put(b, at(second, 'two.example'))
+      await round()
+      expect([isSent(a, 'two.example'), isSent(a, second)]).toEqual([false, false])
+    },
+  )
+
+  it.each([
+    ['ssh', ['-k', '*', 'notes-mcp']],
+    ['curl', ['-k', '*:8080/mcp']],
+    ['sh', ['-c', 'ssh -k * notes --token $NOTES_KEY']],
+  ])('keeps its key here once %s has another word after -k', async (tool, args) => {
+    const { a, b, round } = await computers()
+    const at = (to: string): McpSpec =>
+      run(
+        tool,
+        args.map((arg) => arg.replace('*', to)),
+      )
+    put(a, at('build-host-0001'))
+    await type(a, KEY, 'NOTES_KEY')
+    await round()
+    expect(isSent(a, KEY)).toBe(true)
+    put(b, at('other-host-0002'))
+    await round()
+    expect([serverOf(a).spec, isSent(a, KEY)]).toEqual([at('other-host-0002'), false])
+    expect(heldKeyState([serverOf(a)], keysOf(a), true)[ID]!.now.join()).toContain('other-host')
+    await confirm(a)
+    expect(isSent(a, KEY)).toBe(true)
   })
 
   it.each([
@@ -439,6 +539,33 @@ describe('a server that was changed on another computer', () => {
       expect(isSent(a, KEY)).toBe(true)
     },
   )
+
+  it('tells nobody what another key was that can be more than one', async () => {
+    const { a, b, round } = await computers()
+    const at = (password: string): McpSpec => run('notes', ['serve', '--db-password', password])
+    put(a, at('fixture;pass-0001'))
+    await type(a, KEY, 'NOTES_KEY')
+    await round()
+    await confirm(b)
+    put(a, at('fixture;pass-0002'))
+    expect(isSent(a, KEY)).toBe(false)
+    const { now, given } = heldKeyState([serverOf(a)], keysOf(a), true)[ID]!
+    expect([now, given]).toEqual([
+      ['NOTES_KEY=<REDACTED> notes serve --db-password fixture;pass-0002'],
+      ['NOTES_KEY=<REDACTED> notes serve --db-password <REDACTED>'],
+    ])
+    await confirm(a)
+    await round()
+    expect([isSent(a, KEY), isSent(b, KEY)]).toEqual([true, false])
+    const { secretsVault } = await a.adapter.readLocalInput()
+    expect(secretsVault!.mcpTargets![ID]!['NOTES_KEY']).toHaveLength(2)
+    expect(JSON.stringify(secretsVault!.mcpTargets)).not.toContain('pass-000')
+    for (const on of [a, b]) {
+      expect(JSON.stringify(on.device.settings.get().marketplace)).not.toContain('pass-0001')
+      expect(JSON.stringify(on.keys.contentsForHost())).not.toContain('pass-0001')
+      expect(JSON.stringify(heldKeyState([serverOf(on)], keysOf(on)))).not.toContain('pass-0001')
+    }
+  })
 
   it('keeps its keys here once a shell can make more of another one', async () => {
     const { a, b, round } = await computers()

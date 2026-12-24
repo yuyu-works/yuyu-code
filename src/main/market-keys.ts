@@ -306,7 +306,7 @@ function inputTargets(
   return new Map(
     [...inputs].map(([name, value]) => [
       name,
-      listOfInput(server?.spec, name, { value, targets: given(name, value) }),
+      listOfInput(server, name, { value, targets: given(name, value) }),
     ]),
   )
 }
@@ -316,7 +316,7 @@ function firstTargets(keys: Keys, servers: readonly MarketServer[]): Targets {
   return new Map(
     [...keys].map(([id, inputs]) => {
       const server = servers.find((each) => each.id === id)
-      const here = server ? [mcpTargetOf(server.spec)] : []
+      const here = server ? [mcpTargetOf(server)] : []
       return [id, inputTargets(server, inputs, (name) => server?.keyTargets?.[name] ?? here)]
     }),
   )
@@ -1262,7 +1262,7 @@ export class MarketKeys {
       // Its user did not see another input change below the key, so that one is confirmed first.
       const isBefore = patch.typedAt !== undefined && move && move.inputAt > patch.typedAt
       const typed = new Set(isBefore ? [] : patch.values.map(([name]) => name))
-      const here = patch.target ?? mcpTargetOf(spec)
+      const here = patch.target ?? mcpTargetOf(server)
       const lists = nextTargets(server, spec, before, inputs, (name, kept = []) =>
         typed.has(name) ? withKeyTarget(kept, here) : kept,
       )
@@ -1307,7 +1307,7 @@ export class MarketKeys {
       const { keys, targets } = this.contents
       const shown = shownTarget(server, givenKeys(keys.get(serverId), targets.get(serverId)))
       if (shown.join('\n') !== now.join('\n')) throw invalid(t('marketKeys.serverChanged'))
-      const target = mcpTargetOf(server.spec)
+      const target = mcpTargetOf(server)
       confirmOwn(target)
       await this.giveFor(serverId, target)
     })
@@ -1349,7 +1349,7 @@ export class MarketKeys {
         const patch = parsePatch({ serverId: server.id, values: secrets })
         const inputs = changedInputs(server, undefined, patch.values)
         keys.set(server.id, inputs)
-        const here = [mcpTargetOf(server.spec)]
+        const here = [mcpTargetOf(server)]
         targets.set(
           server.id,
           inputTargets(server, inputs, () => here),
@@ -1589,12 +1589,7 @@ export class MarketKeys {
         const names = Object.keys(patch.mcpValues?.[id] ?? {})
         const inputs = keys.get(id) ?? new Map<string, string>()
         const lists = listsFrom(server, names, (name) =>
-          targetsForKeyAlone(
-            syncedTargets(synced?.[name]),
-            name,
-            inputs.get(name) ?? '',
-            server?.spec,
-          ),
+          targetsForKeyAlone(syncedTargets(synced?.[name]), name, inputs.get(name) ?? '', server),
         )
         // One that is in use here already stays under the control of this computer.
         const given = (name: string, kept: string[] | undefined): string[] =>
@@ -1713,7 +1708,7 @@ export class MarketKeys {
       if (previous) {
         const kept = [...(before.keys ?? [])].filter(([name]) => inputsOf(spec).has(name))
         const isInput = movedInputs(server, previous, before, new Map(kept)).length > 0
-        const isMoved = isInput || mcpTargetOf(previous) !== mcpTargetOf(spec)
+        const isMoved = isInput || mcpTargetOf({ id, spec: previous }) !== mcpTargetOf(server)
         if (isMoved) this.move(id, isInput, by)
       } else if (
         !this.known &&

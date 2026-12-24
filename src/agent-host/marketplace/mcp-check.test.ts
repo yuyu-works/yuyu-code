@@ -31,7 +31,7 @@ it('asks a server nothing while its keys wait to be confirmed for its address', 
       return new Response('', { status: 503 })
     }) as typeof fetch,
   }
-  const keys = keysFor(at('https://one.example/mcp').spec, { 'X-Key': 'tok-1' })
+  const keys = keysFor(at('https://one.example/mcp'), { 'X-Key': 'tok-1' })
   expect(await checkMcp(at('https://two.example/mcp'), keys, options)).toEqual({
     state: 'error',
     reason: 'missing-variable',

@@ -236,7 +236,7 @@ describe('the Marketplace key store', () => {
     expect(keys.values()).toEqual({ [notes.id]: { NOTES_TOKEN: 'n0tes' } })
     expect(pushed.at(-1)).toEqual({
       values: { [notes.id]: { NOTES_TOKEN: 'n0tes' } },
-      keyTargets: { [notes.id]: { NOTES_TOKEN: ['key', mcpTargetOf(notes.spec)] } },
+      keyTargets: { [notes.id]: { NOTES_TOKEN: ['key', mcpTargetOf(notes)] } },
       oauth: {},
       agentEnv: {},
       pluginSecrets: {},
@@ -604,7 +604,7 @@ describe('what the values of a server were given for', () => {
   it('is what the server is for all that come together, also for a key in its command', async () => {
     const server = command(['--api-key', 'fixture-own-key'])
     const secrets = { NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' }
-    const here = [mcpTargetOf(server.spec)]
+    const here = [mcpTargetOf(server)]
     const file = { version: 3, encrypted: false }
     const contents = { values: { [server.id]: secrets }, oauth: {}, agentEnv: {} }
     await writeFile(marketKeysFile(dir), JSON.stringify({ ...file, contents }))
@@ -652,7 +652,7 @@ describe('what the values of a server were given for', () => {
     const at = (dir: string) =>
       `NOTES_DIR=${dir} NOTES_TOKEN=<REDACTED> npx -y @example/notes-mcp --api-key <REDACTED>`
     await type({ NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' })
-    const here = [mcpTargetOf(servers[0]!.spec)]
+    const here = [mcpTargetOf(servers[0]!)]
     /** What the stored key and the one written in the command are for. */
     const lists = () => {
       const all = given(keys, notes)!
@@ -704,7 +704,7 @@ describe('what the values of a server were given for', () => {
     servers = [one]
     const keys = await load()
     const type = (values: Record<string, string>) => keys.set({ serverId: notes.id, values })
-    const first = mcpTargetOf(one.spec)
+    const first = mcpTargetOf(one)
     await type({ NOTES_ID: 'fixture', NOTES_DIR: '/one' })
     expect(listsOf(keys, notes)).toEqual({ NOTES_ID: ['key', first], NOTES_DIR: [first] })
     servers = [two]
@@ -712,7 +712,7 @@ describe('what the values of a server were given for', () => {
     await keys.flush()
     const again = await load()
     // Any other value goes along with the command.
-    const second = mcpTargetOf(two.spec)
+    const second = mcpTargetOf(two)
     expect(listsOf(again, notes)).toEqual({ NOTES_ID: ['key', first], NOTES_DIR: [second] })
     expect(again.state()).toEqual({ [notes.id]: ['NOTES_DIR'] })
     await again.set({ serverId: notes.id, values: { NOTES_DIR: '/two' } })
@@ -739,7 +739,7 @@ describe('what the values of a server were given for', () => {
     const keys = await load()
     const type = (values: Record<string, string>) => keys.set({ serverId: notes.id, values })
     await type({ NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' })
-    const here = mcpTargetOf(notes.spec)
+    const here = mcpTargetOf(notes)
     servers = [at(true)]
     keys.prune()
     await keys.flush()
@@ -757,7 +757,7 @@ describe('what the values of a server were given for', () => {
     const keys = await load()
     const type = (values: Record<string, string>) => keys.set({ serverId: notes.id, values })
     await type({ NOTES_TOKEN: TOKEN })
-    expect(given(keys, notes)).toEqual({ NOTES_TOKEN: [mcpTargetOf(notes.spec)] })
+    expect(given(keys, notes)).toEqual({ NOTES_TOKEN: [mcpTargetOf(notes)] })
     await type({ NOTES_DIR: `sk-${'a'.repeat(20)}` })
     expect(given(keys, notes)!.NOTES_TOKEN).toEqual([])
     expect(keys.state()).toEqual({ [notes.id]: ['NOTES_DIR'] })
@@ -823,7 +823,7 @@ describe('what the values of a server were given for', () => {
     const sync = (token: string) =>
       keys.applySyncSecrets({
         mcpValues: { [notes.id]: { NOTES_TOKEN: token } },
-        mcpTargets: { [notes.id]: { NOTES_TOKEN: [mcpTargetOf(taking.spec)] } },
+        mcpTargets: { [notes.id]: { NOTES_TOKEN: [mcpTargetOf(taking)] } },
       })
     await sync('first-token')
     expect(held(keys, taking)).toEqual([])
@@ -848,8 +848,8 @@ describe('what the values of a server were given for', () => {
       spec: { type: 'stdio', command: 'notes', args: [], env: names.map((name) => input(name)) },
     })
     const [now, next] = [taking('NOTES_TOKEN'), taking('NOTES_TOKEN', 'NOTES_HOST')]
-    const here = mcpTargetOf(now.spec)
-    expect(mcpTargetOf(next.spec)).toBe(here)
+    const here = mcpTargetOf(now)
+    expect(mcpTargetOf(next)).toBe(here)
     servers = [now]
     const keys = await load()
     const sync = (token: string, other = 'NOTES_HOST') =>
@@ -900,7 +900,7 @@ describe('what the values of a server were given for', () => {
   ])('is what came last while its server was not here: %s', async (_, last) => {
     servers = []
     const keys = await load()
-    const here = mcpTargetOf(notes.spec)
+    const here = mcpTargetOf(notes)
     const sync = (dir: string, list?: string[]) =>
       keys.applySyncSecrets({
         mcpValues: { [notes.id]: { NOTES_TOKEN: TOKEN, NOTES_DIR: dir } },
@@ -925,7 +925,7 @@ describe('what the values of a server were given for', () => {
       await change(keys)
       await keys.applySyncSecrets({
         mcpValues: { [notes.id]: { NOTES_TOKEN: key, ...values } },
-        mcpTargets: { [notes.id]: { NOTES_TOKEN: [mcpTargetOf(own.spec)] } },
+        mcpTargets: { [notes.id]: { NOTES_TOKEN: [mcpTargetOf(own)] } },
       })
       await change(keys, own)
       return held(keys, own)
@@ -997,7 +997,7 @@ describe('what the values of a server were given for', () => {
     let time = 1_000_000
     servers = [notes]
     const keys = await load({ now: () => time })
-    const target = mcpTargetOf(notes.spec)
+    const target = mcpTargetOf(notes)
     const type = (values: Record<string, string>, typedAt: number) =>
       keys.set({ serverId: notes.id, target, typedAt, values })
     await type({ NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' }, time)
@@ -1051,7 +1051,7 @@ describe('what the values of a server were given for', () => {
     expect(given(keys, notes)).toEqual({ [OWN]: [] })
     await confirm(keys, notes.id, 'NOTES_TOKEN=<REDACTED> npx --api-key <REDACTED>')
     await takeAway()
-    expect(given(keys, notes)).toEqual({ [OWN]: [mcpTargetOf(own.spec)] })
+    expect(given(keys, notes)).toEqual({ [OWN]: [mcpTargetOf(own)] })
     await takeAway(() => sync({ NOTES_DIR: '/two' }))
     expect(given(keys, notes)).toMatchObject({ [OWN]: [] })
   })

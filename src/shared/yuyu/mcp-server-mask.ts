@@ -2,7 +2,7 @@
 // the names of its headers and variables, without the values its user typed. Takes a server as it
 // was sent, too, which nothing has checked yet.
 
-import { LEFT_OUT, sanitizeStdioArgs } from '../left-out-values'
+import { LEFT_OUT } from '../left-out-values'
 import { argValues, urlHost, withoutKeysIn, withUrlHosts } from './mcp-keys'
 
 const SET = '<set>'
@@ -24,8 +24,8 @@ function maskedValue(item: unknown): unknown {
 const maskedText = (text: string): string => withoutKeysIn(withUrlHosts(text))
 
 /** The arguments with a header's or a variable's value masked as if it were one of the server. */
-const maskedArgs = (args: readonly string[]): string[] =>
-  argValues(sanitizeStdioArgs(args).args).map(({ kind, lead, value, isKey }) =>
+const maskedArgs = (command: string, args: readonly string[]): string[] =>
+  argValues(args, command).map(({ kind, lead, value, isKey }) =>
     isKey || kind === 'header' || kind === 'variable' ? lead + LEFT_OUT : lead + maskedText(value),
   )
 
@@ -37,7 +37,9 @@ function maskedSpec(spec: unknown): unknown {
     masked['url'] = typeof url === 'string' && URL.parse(url)?.host ? urlHost(url) : SET
   }
   if ('command' in spec) masked['command'] = typeof command === 'string' ? maskedText(command) : SET
-  if ('args' in spec) masked['args'] = Array.isArray(args) ? maskedArgs(args.map(String)) : SET
+  if ('args' in spec) {
+    masked['args'] = Array.isArray(args) ? maskedArgs(String(command), args.map(String)) : SET
+  }
   for (const key of ['headers', 'env']) if (key in spec) masked[key] = each(spec[key], maskedValue)
   return masked
 }

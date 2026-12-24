@@ -32,7 +32,7 @@ import {
   waitingKeys,
   type GivenKey,
 } from '@shared/yuyu/mcp-key-targets'
-import { argKeys, urlParts } from '@shared/yuyu/mcp-keys'
+import { argKeys, isKeyValue, isUnnamedKey, keyForms, urlParts } from '@shared/yuyu/mcp-keys'
 import type { AgentInit, McpServer } from '../connection'
 import { serverPath, type ServerCommand } from '../mcp-router/router'
 import type { Access } from './connections'
@@ -100,8 +100,11 @@ export function parseMarketKeys(value: unknown, targets: unknown): MarketKeys | 
 }
 
 /** Values that were given for the server as it is, such as those typed to add it. */
-export function keysFor(spec: McpSpec, values: Readonly<Record<string, string>>): ServerKeys {
-  const targets = [mcpTargetOf(spec)]
+export function keysFor(
+  server: Pick<MarketServer, 'id' | 'spec'>,
+  values: Readonly<Record<string, string>>,
+): ServerKeys {
+  const targets = [mcpTargetOf(server)]
   return new Map(Object.entries(values).map(([name, value]) => [name, { value, targets }]))
 }
 
@@ -266,11 +269,14 @@ export function serverMasker(
     const { spec } = server
     for (const item of spec.type === 'stdio' ? spec.env : spec.headers) {
       if ('input' in item) continue
-      values.push(item.value)
+      const own = [item.value]
       // A reference reaches the process as what it names, which is masked as well.
-      if (shell) values.push(resolveMcpReference(item.value, shell.env, shell.platform).value)
+      if (shell) own.push(resolveMcpReference(item.value, shell.env, shell.platform).value)
+      values.push(...(isKeyValue(item) || isUnnamedKey(item) ? own.flatMap(keyForms) : own))
     }
-    if (spec.type === 'stdio') values.push(...argKeys(spec.args).map(({ value }) => value))
+    if (spec.type === 'stdio') {
+      values.push(...argKeys(spec.args, spec.command).flatMap(({ value }) => keyForms(value)))
+    }
     values.push(...(spec.type === 'stdio' ? spec.args : [spec.url]).flatMap(urlParts))
   }
   // The longest first, so a value that holds another is masked whole.

@@ -618,7 +618,11 @@ describe('settingsForReport', () => {
         'notes-mcp',
         ...['--api-key', 'fixture-arg-0001', '--notes-key=fixture-flag-0001'],
         ...['--header', 'X-Notes: fixture-header-0001', '-e', 'NOTES_PAT=fixture-variable-0001'],
+        ...['--headers', 'X-Notes', 'fixture-header-0001', '--auth-header', 'fixture-header-0001'],
+        ...['-e', 'NOTES_PAT', 'fixture-variable-0001', '-u', 'me:fixture-user-0001'],
+        ...['--bearer', '--token', 'fixture-arg-0001'],
         ...['-c', 'NOTES_KEY=fixture-script-0001 notes'],
+        ...['-c', 'notes -H "Authorization: Key fixture-script-0001"'],
         'postgres://me:fixture-user-0001@db.example/notes',
         'https://mcp.example.com/fixture-path-0001?k=fixture-query-0001',
         '--verbose',
@@ -631,7 +635,17 @@ describe('settingsForReport', () => {
       spec: own,
       keyTargets: { NOTES_TOKEN: ['["NOTES_URL=fixture-variable-0001","npx"]'] },
     })
-    const servers = [server('notes', spec), server('local', command), 'fixture-broken-0001']
+    const image = {
+      type: 'stdio',
+      command: 'docker',
+      args: ['run', '-e', 'NOTES_KEY', 'notes-2024'],
+    }
+    const servers = [
+      server('notes', spec),
+      server('local', command),
+      server('image', image),
+      'fixture-broken-0001',
+    ]
     const patches = [
       { marketplace: { mcp: servers } },
       { marketplace: { mcpEdit: { put: servers, remove: ['old'] } } },
@@ -669,7 +683,11 @@ describe('settingsForReport', () => {
         'notes-mcp',
         ...['--api-key', '<REDACTED>', '--notes-key=<REDACTED>'],
         ...['--header', 'X-Notes: <REDACTED>', '-e', 'NOTES_PAT=<REDACTED>'],
+        ...['--headers', 'X-Notes', '<REDACTED>', '--auth-header', '<REDACTED>'],
+        ...['-e', 'NOTES_PAT', '<REDACTED>', '-u', 'me:<REDACTED>'],
+        ...['--bearer', '<REDACTED>', '<REDACTED>'],
         ...['-c', 'NOTES_KEY=<REDACTED> notes'],
+        ...['-c', 'notes -H "Authorization: <redacted>"'],
         'postgres://db.example',
         'https://mcp.example.com',
         '--verbose',
@@ -677,6 +695,7 @@ describe('settingsForReport', () => {
       env: [{ name: 'NOTES_TOKEN', value: '<set>' }],
     })
     expect(shown[1].keyTargets).toEqual(['NOTES_TOKEN'])
+    expect(shown[2].spec).toEqual(image)
   })
 
   it('redacts renamed default agent names in agentForReport while keeping unchanged harness names', () => {

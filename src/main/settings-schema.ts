@@ -2792,7 +2792,7 @@ export function withConfirmedServer(
 ): SettingsFile {
   const index = current.marketplace.mcp.findIndex((item) => item.id === serverId)
   const server = current.marketplace.mcp[index]
-  if (!server || mcpTargetOf(server.spec) !== target) {
+  if (!server || mcpTargetOf(server) !== target) {
     throw new SettingsError(t('marketKeys.serverChanged'))
   }
   if (!server.keyTargets) return current

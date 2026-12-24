@@ -7849,7 +7849,7 @@ export class AgentHost {
     })
     if (error) throw new HostError('unavailable', error)
     for (const { server, secrets, project } of entries) {
-      void this.checkMcpServer(server, keysFor(server.spec, secrets), project)
+      void this.checkMcpServer(server, keysFor(server, secrets), project)
     }
     this.hub.broadcast({ type: 'market.discoveryChanged' })
     return entries.map(({ server }) => server.id)
@@ -8598,7 +8598,7 @@ export class AgentHost {
       on: true,
     }
     this.projectServers.set(id, entry)
-    const keys = keysFor(server.spec, server.secrets)
+    const keys = keysFor(entry, server.secrets)
     this.projectKeys.set(id, keys)
     // The list a first check sees once the user allowed it is what is accepted; later changes
     // are held for the user in the session's context popover.

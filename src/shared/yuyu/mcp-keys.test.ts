@@ -11,6 +11,8 @@ import {
 } from './mcp-keys'
 
 const KEY = 'fixture-key-0001'
+/** One that looks like a key without a name. */
+const ROW = 'fixtureKey00010002'
 
 describe('the keys among the arguments of a command', () => {
   it.each([
@@ -38,6 +40,21 @@ describe('the keys among the arguments of a command', () => {
     [['--db', `Server=one.example;Password=${KEY}`], 'args[1]'],
     [['-c', `notes --notes-key ${KEY} serve`], 'args[1]'],
     [[`https://one.example/mcp?token=${KEY}`], 'args[0]'],
+    [['--headers', 'X-Notes', KEY, 'https://one.example/sse'], '--headers X-Notes'],
+    [['-H', 'Authorization', `Bearer ${KEY}`], '-H Authorization'],
+    [['-e', 'NOTES_KEY', KEY, '--', 'npx'], '-e NOTES_KEY'],
+    [['--env', 'NOTES_PAT', KEY], '--env NOTES_PAT'],
+    [['--auth-header', KEY, 'https://one.example/sse'], '--auth-header'],
+    [['--auth-header', `X-Notes-Key: ${KEY}`], '--auth-header X-Notes-Key'],
+    [['-u', `me:${KEY}`], '-u'],
+    [['--proxy-user', `me:${KEY}`], '--proxy-user'],
+    [['--user', `${KEY}:`], '--user'],
+    [['-c', `notes -u me:${KEY}`], 'args[1]'],
+    [['-c', `notes --headers X-Notes-Key ${KEY}`], 'args[1]'],
+    [['-c', `notes -H "Authorization: Notes ${KEY}"`], 'args[1]'],
+    [['-c', `notes -H Authorization: Notes ${KEY}`], 'args[1]'],
+    [[`https://one.example/s/${KEY}/mcp`], 'args[0]'],
+    [[`https://one.example/mcp?ak=${KEY}`], 'args[0]'],
   ])('are found in %j', (args, name) => {
     expect(argKeys(args)).toMatchObject([{ name, value: KEY }])
   })
@@ -88,8 +105,61 @@ describe('the keys among the arguments of a command', () => {
     [['--api-key', '<REDACTED>']],
     [['--keyboard', 'one.example:443']],
     [['https://one.example/mcp', '--read']],
+    [['-e', 'production', 'serve']],
+    [['-e', 'NOTES_KEY', '--read']],
+    [['-u', 'me', 'one.example']],
+    [['-u', '1000:1000']],
+    [['--user', '10001:10002']],
+    [['-u', 'https://one.example/mcp']],
+    [['-u', 'me:${NOTES_KEY}']],
+    [['-k', 'https://one.example/mcp']],
+    [['https://one.example/notes-server/v2024/notes-2024/mcp?team=notes-team']],
+    [['https://one.example/${NOTES_KEY_0001}/mcp?token=${NOTES_KEY_0001}']],
+    [['git+https://one.example/notes.git@0123456789abcdef']],
   ])('are not what %j has', (args) => {
     expect(argKeys(args)).toEqual([])
+  })
+
+  it.each([
+    [['start', ROW], 1],
+    [['-a', 'notes', '-s', ROW], 3],
+    [['--config', `${ROW}.fixture.${ROW}`], 1],
+    [[`fixture/${ROW}:${ROW}`], 0],
+    [['-y', 'notes', `${ROW}==`], 2],
+    [['--header', ROW, 'https://one.example/sse'], 1],
+    [['--settings', `team:notes,notes-key:${ROW}`], 1],
+    [['--settings', `team:notes,${ROW}`], 1],
+  ])('are found by their looks in %j', (args, at) => {
+    expect(argKeys(args)).toMatchObject([{ name: `args[${at}]` }])
+    expect(JSON.stringify(argKeys(args))).toContain(ROW)
+  })
+
+  it.each([
+    [['--notes-id', ROW]],
+    [['--host', ROW]],
+    [['-s', `${ROW}.one.example:443`]],
+    [[`--${ROW}`]],
+    [[`/run/${ROW}/notes`]],
+    [[`dist/${ROW}.js`]],
+    [[`notes@sha256:${ROW}`]],
+    [[`postgres://one.example/${ROW}`]],
+    [['-c', `notes start ${ROW}`]],
+    [['notesServer2024', 'notesServerWithoutDigits']],
+    [['0123456789012345', 'notes-server-with-a-long-name-2024']],
+  ])('are not what looks like %j', (args) => {
+    expect(argKeys(args)).toEqual([])
+  })
+
+  it.each([
+    ['docker', ['run', '-i', '-e', 'NOTES_KEY', 'notes-image-2024']],
+    ['podman', ['run', '--env', 'NOTES_KEY', 'notes/mcp:1.0']],
+    ['sudo', ['docker', 'run', '-e', 'NOTES_KEY', 'notes/mcp:1.0']],
+    ['docker', ['run', '-u', 'node:node', 'notes/mcp:1.0']],
+    ['docker', ['run', `notes/mcp:${ROW}`]],
+    ['sh', ['-c', 'docker run -e NOTES_KEY notes-image-2024']],
+    ['sh', ['-c', 'docker run -u node:node notes/mcp:1.0']],
+  ])('are not what a container of %s takes: %j', (command, args) => {
+    expect(argKeys(args, command)).toEqual([])
   })
 })
 
@@ -99,7 +169,10 @@ describe('the keys in an address', () => {
     [`https://one.example/mcp?notes_key=${KEY}%3D#top`, [['?notes_key', `${KEY}=`]]],
     [`https://me:${KEY}@one.example/mcp`, [['user:password', `me:${KEY}`]]],
     [`https://${KEY}@one.example/mcp`, [['user:password', KEY]]],
+    [`https://one.example/s/${KEY}/mcp`, [['path[2]', KEY]]],
+    [`https://one.example/mcp?k=${KEY}`, [['?k', KEY]]],
     ['https://me@one.example/v2/mcp?team=a&token=', []],
+    [`postgres://one.example/${KEY}`, []],
   ])('are named after the part of it that holds them: %s', (address, keys) => {
     expect(urlKeys(address).map(({ name, value }) => [name, value])).toEqual(keys)
   })
@@ -114,6 +187,13 @@ describe('a text with a key in it', () => {
       [`notes --api-key '${KEY} two' serve`, "notes --api-key '<REDACTED>' serve"],
       [`curl "one.example?notes_key=${KEY}&a=b"`, 'curl "one.example?notes_key=<REDACTED>&a=b"'],
       [`{\\"token\\": \\"${KEY}\\"}`, '{\\"token\\": \\"<REDACTED>\\"}'],
+      [`notes -H "Authorization: Key ${KEY}" to`, 'notes -H "Authorization: <REDACTED>" to'],
+      [`notes -H Authorization: Key ${KEY}\nto`, 'notes -H Authorization: <REDACTED>\nto'],
+      [`notes -H Authorization:${KEY} to`, 'notes -H Authorization:<REDACTED> to'],
+      [`notes -H 'Cookie: a=${KEY}; b=${KEY}' to`, "notes -H 'Cookie: <REDACTED>' to"],
+      [`notes --headers X-Notes-Key ${KEY} to`, 'notes --headers X-Notes-Key <REDACTED> to'],
+      [`notes -u me:${KEY} to`, 'notes -u me:<REDACTED> to'],
+      [`team:notes,notes-key:${KEY}`, 'team:notes,notes-key:<REDACTED>'],
       ['NOTES_KEY=$OTHER_KEY notes', 'NOTES_KEY=$OTHER_KEY notes'],
       ['example/notes-key:1.0', 'example/notes-key:1.0'],
       [
@@ -127,6 +207,7 @@ describe('a text with a key in it', () => {
   })
 
   it('is told with one that can be more than a key, which a log leaves out', () => {
+    const asItIs = (_: string, part: string): string => part
     for (const [text, logged] of [
       [`NOTES_KEY="${KEY}$(two)" notes`, 'NOTES_KEY="<REDACTED>" notes'],
       [`NOTES_KEY= ${KEY}`, 'NOTES_KEY= <REDACTED>'],
@@ -142,22 +223,31 @@ describe('a text with a key in it', () => {
       [`AUTH_HOST=me:${KEY}@one.example notes`, 'AUTH_HOST=<REDACTED> notes'],
       ['notes({token: notes.key_0001})', 'notes({token: <REDACTED>})'],
       ['notes -k two', 'notes -k <REDACTED>'],
+      [`notes -k ${KEY}`, 'notes -k <REDACTED>'],
+      [
+        `notes -H 'Authorization: Notes key=${KEY}, to=https://one.example' to`,
+        "notes -H 'Authorization: <REDACTED>' to",
+      ],
     ] as const) {
-      expect([toldText(text), withoutKeysIn(text)]).toEqual([text, logged])
+      expect([toldText(text, asItIs), withoutKeysIn(text)]).toEqual([text, logged])
     }
     for (const text of [
       `NOTES_KEY='${KEY}' notes`,
       `NOTES_KEY=${KEY}&& notes`,
       `notes -H "Authorization: Bearer ${KEY}=="`,
       `{"token": "${KEY}"}`,
-      `notes -k ${KEY}`,
       `notes https://one.example/mcp?token=${KEY}& two`,
       `https://one.example/?a=(b)&to%6ben=${KEY}#c`,
     ]) {
-      expect(toldText(text)).toBe(text.replace(/(?:Bearer )?fixture-key-0001(?:==)?/, '<REDACTED>'))
+      expect(toldText(text, asItIs)).toBe(
+        text.replace(/(?:Bearer )?fixture-key-0001(?:==)?/, '<REDACTED>'),
+      )
     }
+    expect(toldText('https://me@one.example/mcp', asItIs)).toBe('https://one.example/mcp')
     const address = `postgres://me:${KEY}%40@one.example/notes?notes_key=${KEY}%3D&a=(b)`
-    expect(toldText(address)).toBe('postgres://one.example/notes?notes_key=<REDACTED>&a=(b)')
+    expect(toldText(address, asItIs)).toBe(
+      'postgres://one.example/notes?notes_key=<REDACTED>&a=(b)',
+    )
   })
 
   it('has only the key taken for one', () => {
