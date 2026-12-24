@@ -68,6 +68,7 @@ import {
   type VisibleRange,
 } from '@renderer/lib/artifacts-virtual'
 import { basename, longAgo } from '@renderer/lib/format'
+import { moveGridFocus } from '@renderer/lib/grid-focus'
 import { useHostContext } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { artifactHost } from '@renderer/lib/host'
@@ -1824,67 +1825,9 @@ function NoArtifacts() {
   )
 }
 
-/**
- * The cards are one Tab stop: `←` `→` move through them in reading order, `↑` `↓` to the nearest
- * card in the row above or below, `Home` and `End` to the first and last.
- */
+/** The cards are one Tab stop, and the arrow keys move between them. */
 function moveCardFocus(event: KeyboardEvent<HTMLElement>): void {
-  const from = event.target as HTMLElement
-  if (!from.dataset.artifactCard || event.altKey || event.metaKey || event.ctrlKey) return
-  const cards = Array.from(
-    event.currentTarget.querySelectorAll<HTMLElement>('[data-artifact-card]'),
-  )
-  const at = cards.indexOf(from)
-  let to: HTMLElement | undefined
-  switch (event.key) {
-    case 'ArrowLeft':
-      to = cards[at - 1]
-      break
-    case 'ArrowRight':
-      to = cards[at + 1]
-      break
-    case 'Home':
-      to = cards[0]
-      break
-    case 'End':
-      to = cards.at(-1)
-      break
-    case 'ArrowUp':
-    case 'ArrowDown':
-      to = nearestInNextRow(cards, from, event.key === 'ArrowUp' ? -1 : 1)
-      break
-    default:
-      return
-  }
-  event.preventDefault()
-  to?.focus()
-}
-
-function nearestInNextRow(
-  cards: HTMLElement[],
-  from: HTMLElement,
-  direction: -1 | 1,
-): HTMLElement | undefined {
-  const origin = from.getBoundingClientRect()
-  const centre = origin.left + origin.width / 2
-  let row: number | null = null
-  let best: { card: HTMLElement; distance: number } | undefined
-  for (const card of cards) {
-    const box = card.getBoundingClientRect()
-    const ahead = direction < 0 ? box.top < origin.top - 1 : box.top > origin.top + 1
-    if (!ahead) continue
-    // The nearest row first, then the card closest to the same column.
-    const closer = row === null || (direction < 0 ? box.top > row + 1 : box.top < row - 1)
-    if (closer) {
-      row = box.top
-      best = undefined
-    } else if (Math.abs(box.top - row!) > 1) {
-      continue
-    }
-    const distance = Math.abs(box.left + box.width / 2 - centre)
-    if (!best || distance < best.distance) best = { card, distance }
-  }
-  return best?.card
+  moveGridFocus(event, '[data-artifact-card]')
 }
 
 /** The title, update time and folder of each session the artifacts show under. */
