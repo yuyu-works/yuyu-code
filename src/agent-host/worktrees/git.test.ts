@@ -36,6 +36,12 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, env: { ...process.env, ...ENV }, encoding: 'utf8' })
 }
 
+/** Runs git as if it was that time, which its commits and logs then say. */
+function gitAt(time: string, cwd: string, ...args: string[]): string {
+  const env = { ...process.env, ...ENV, GIT_COMMITTER_DATE: time }
+  return execFileSync('git', args, { cwd, env, encoding: 'utf8' })
+}
+
 async function commit(cwd: string, file: string, text: string): Promise<void> {
   await writeFile(path.join(cwd, file), text)
   git(cwd, 'add', file)
@@ -683,9 +689,10 @@ describe('createWorktreeGit', () => {
 
   describe('a change merged into a branch that its base does not show', () => {
     const settled = { branch: 'delete', onlySettled: true, deliveredInto: 'dev' } as const
+    const LONG_AGO = '2026-01-01T00:00:00Z'
     let n = 0
 
-    /** A project on `main`, whose remote has a `dev` as well. */
+    /** A project on `main`, whose remote had a `dev` as well before any work began. */
     const makeRepo = async () => {
       const repo = path.join(dir, `delivered-${++n}`)
       await mkdir(repo)
@@ -693,7 +700,7 @@ describe('createWorktreeGit', () => {
       await commit(repo, 'a.txt', 'a\n')
       git(dir, 'init', '-q', '--bare', `${repo}.git`)
       git(repo, 'remote', 'add', 'origin', `${repo}.git`)
-      git(repo, 'push', '-q', 'origin', 'main', 'main:dev')
+      gitAt(LONG_AGO, repo, 'push', '-q', 'origin', 'main', 'main:dev')
       return repo
     }
     const makeWork = async (repo: string) => {
@@ -710,14 +717,22 @@ describe('createWorktreeGit', () => {
       git(repo, 'push', '-q', 'origin', 'HEAD:dev')
       git(repo, 'switch', '-q', 'main')
     }
-    /** Adds a commit to a branch of the remote, as when its pull request is brought up to date. */
-    const goOn = (repo: string, branch: string): string => {
-      git(repo, 'switch', '-q', '--detach', `origin/${branch}`)
-      git(repo, 'commit', '-q', '--allow-empty', '-m', 'other work')
-      git(repo, 'push', '-q', 'origin', `HEAD:${branch}`)
-      git(repo, 'switch', '-q', 'main')
+    /** Adds a commit to a branch on the remote, which merges `others`, and fetches it from there. */
+    const goOn = (repo: string, branch: string, ...others: string[]): string => {
+      const remote = git(repo, 'remote', 'get-url', 'origin').trim()
+      const parents = [branch, ...others].flatMap((name) => ['-p', name])
+      const tree = `${branch}^{tree}`
+      const made = git(remote, 'commit-tree', tree, ...parents, '-m', 'other work').trim()
+      git(remote, 'update-ref', `refs/heads/${branch}`, made)
+      git(repo, 'fetch', '-q', 'origin')
       return branch
     }
+    /** Pushes the work to a name that the remote does not have, or had for it already. */
+    const pushAs = ({ path: folder }: WorktreeRecord, name: string, to = 'origin'): string => {
+      git(folder, 'push', '-q', to, `HEAD:refs/heads/${name}`)
+      return name
+    }
+    const logOf = (repo: string, ref: string) => path.join(repo, '.git', 'logs', ...ref.split('/'))
 
     it.each([
       ['merge', 'dev'],
@@ -742,7 +757,7 @@ describe('createWorktreeGit', () => {
       expect(await isThere(record.path)).toBe(false)
     })
 
-    it.each<[string, (repo: string, record: WorktreeRecord) => string]>([
+    it.each<[string, (repo: string, record: WorktreeRecord) => string | Promise<string>]>([
       ['its own branch', (repo, { branch }) => goOn(repo, branch)],
       ['a commit of its own branch', (_repo, { branch }) => `${branch}~0`],
       [
@@ -760,10 +775,69 @@ describe('createWorktreeGit', () => {
           return 'landed'
         },
       ],
+      ['another name it was pushed under', (_repo, record) => pushAs(record, 'landed')],
       [
-        'another name it was pushed under',
-        (_repo, { path: folder }) => {
-          git(folder, 'push', '-q', 'origin', 'HEAD:refs/heads/landed')
+        'such a name with a commit after it',
+        (repo, record) => goOn(repo, pushAs(record, 'landed')),
+      ],
+      [
+        // As "Update branch" on a pull request does.
+        'such a name that was brought up to date',
+        (repo, record) => goOn(repo, pushAs(record, 'landed'), goOn(repo, 'dev')),
+      ],
+      [
+        'such a name after its commit was reworded here',
+        (_repo, record) => {
+          pushAs(record, 'landed')
+          git(record.path, 'commit', '-q', '--amend', '-m', 'reworded')
+          return 'landed'
+        },
+      ],
+      [
+        'such a name that git did not note the push of',
+        (repo, record) => goOn(repo, pushAs(record, 'landed', `${repo}.git`)),
+      ],
+      [
+        'such a name that was made before its commit',
+        (repo, record) => {
+          git(repo, 'push', '-q', 'origin', 'main:refs/heads/landed')
+          return goOn(repo, pushAs(record, 'landed'))
+        },
+      ],
+      [
+        'such a name whose log is gone',
+        async (repo, record) => {
+          goOn(repo, pushAs(record, 'landed'))
+          await rm(logOf(repo, 'refs/remotes/origin/landed'))
+          return 'landed'
+        },
+      ],
+      [
+        'such a name whose log began anew',
+        async (repo, record) => {
+          pushAs(record, 'landed')
+          await rm(logOf(repo, 'refs/remotes/origin/landed'))
+          return goOn(repo, 'landed')
+        },
+      ],
+      [
+        'such a name whose log is damaged where it tells of the push',
+        async (repo, record) => {
+          git(repo, 'push', '-q', 'origin', 'main:refs/heads/landed')
+          goOn(repo, pushAs(record, 'landed'))
+          const log = logOf(repo, 'refs/remotes/origin/landed')
+          const [made, , ...later] = (await readFile(log, 'utf8')).split('\n')
+          await writeFile(log, [made, 'what was here', ...later].join('\n'))
+          return 'landed'
+        },
+      ],
+      [
+        'a name that a copy of its commit was pushed under',
+        (repo, { branch }) => {
+          git(repo, 'switch', '-q', '--detach', `origin/${goOn(repo, 'dev')}`)
+          git(repo, 'cherry-pick', branch)
+          git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/landed')
+          git(repo, 'switch', '-q', 'main')
           return 'landed'
         },
       ],
@@ -771,7 +845,7 @@ describe('createWorktreeGit', () => {
       const repo = await makeRepo()
       const record = await makeWork(repo)
       git(record.path, 'push', '-q', 'origin', record.branch)
-      const into = name(repo, record)
+      const into = await name(repo, record)
       const state = await worktrees.inspect(repo, record, into)
       expect(worktreeUnsettled(state)).toBe('unpushed')
       await expect(
@@ -787,6 +861,58 @@ describe('createWorktreeGit', () => {
       expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'dev'))).toBe('unpushed')
       goOn(repo, 'dev')
       expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'dev'))).toBeNull()
+    })
+
+    it('counts a merge into a branch that the clone came with', async () => {
+      const remote = `${await makeRepo()}.git`
+      const ahead = ['commit-tree', 'dev^{tree}', '-p', 'dev', '-m', 'ahead of main']
+      git(remote, 'update-ref', 'refs/heads/dev', gitAt(LONG_AGO, remote, ...ahead).trim())
+      const repo = path.join(dir, `delivered-${++n}`)
+      git(dir, 'clone', '-q', '-b', 'main', remote, repo)
+      const record = await makeWork(repo)
+      git(record.path, 'push', '-q', 'origin', record.branch)
+      expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'dev'))).toBe('unpushed')
+      goOn(repo, 'dev', record.branch)
+      expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'dev'))).toBeNull()
+    })
+
+    it('counts a merge into a branch made since from what was there', async () => {
+      const repo = await makeRepo()
+      const record = await makeWork(repo)
+      git(record.path, 'push', '-q', 'origin', record.branch)
+      git(`${repo}.git`, 'branch', 'next', 'main')
+      git(repo, 'fetch', '-q', 'origin')
+      expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'next'))).toBe('unpushed')
+      goOn(repo, 'next', record.branch)
+      expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'next'))).toBeNull()
+    })
+
+    it('counts a merge only while git tells since when the work goes', async () => {
+      const repo = await makeRepo()
+      const record = await makeWork(repo)
+      land(repo, record.branch)
+      const { gitDir } = (await verifyWorktreeDotGit(record.path, PLATFORM)) as { gitDir: string }
+      const logs = [logOf(repo, `refs/heads/${record.branch}`), path.join(gitDir, 'logs', 'HEAD')]
+      for (const log of logs) {
+        const text = await readFile(log)
+        await rm(log)
+        // The other one still tells.
+        expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'dev'))).toBeNull()
+        await writeFile(log, text)
+      }
+      for (const log of logs) await rm(log)
+      expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'dev'))).toBe('unpushed')
+    })
+
+    it('does not take a worktree made again for the beginning of its work', async () => {
+      const repo = await makeRepo()
+      const record = await makeWork(repo)
+      goOn(repo, pushAs(record, 'landed'))
+      git(repo, 'worktree', 'remove', record.path)
+      const again = ['worktree', 'add', '-q', record.path, record.branch]
+      gitAt(new Date(Date.now() + 3_600_000).toISOString(), repo, ...again)
+      await rm(logOf(repo, `refs/heads/${record.branch}`))
+      expect(worktreeUnsettled(await worktrees.inspect(repo, record, 'landed'))).toBe('unpushed')
     })
 
     it.each([

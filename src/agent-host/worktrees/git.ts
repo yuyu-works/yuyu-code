@@ -54,6 +54,7 @@ import {
 } from './api'
 import { copyLocalFiles } from './copy'
 import { findHiddenWork } from './inside'
+import { readRefLog } from './ref-log'
 import {
   branchFromTemplate,
   checkWorktreeBase,
@@ -2018,19 +2019,66 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   }
 
   /**
-   * The commit the remote has the branch `into` at, which an agent named; null when it is no branch
-   * of the remote. The work's `own` branches do not count: pushed, they have its change unmerged.
+   * The branch `into` of the remote, which an agent named, and the commit it is at; null when there
+   * is none. The work's `own` branches do not count: pushed, they have its change unmerged.
    */
   async function deliveredTarget(
     repoPath: string,
     into: string,
     own: readonly (string | null | undefined)[],
-  ): Promise<string | null> {
+  ): Promise<{ ref: string; oid: string } | null> {
     const remote = await primaryRemote(repoPath)
     const name = remote === null ? null : normalizeWorktreeBaseBranch(into, remote)
     if (name === null || branchFormatProblem(name) !== null) return null
     if (own.some((branch) => branch && fold(branch) === fold(name))) return null
-    return resolveCommit(repoPath, `refs/remotes/${remote}/${name}`)
+    const ref = `refs/remotes/${remote}/${name}`
+    const oid = await resolveCommit(repoPath, ref)
+    return oid === null ? null : { ref, oid }
+  }
+
+  /**
+   * Whether a branch of the remote may be the work itself, pushed under another name, which has its
+   * change without any merge. One that was there before the work began is not. One that turned up
+   * since may be, unless it started from what is `known` and nothing else was pushed there from
+   * here. Git's logs tell, and what they do not tell counts against it.
+   */
+  async function mayBePushedWork(
+    repoPath: string,
+    ref: string,
+    { path: worktreePath, branch, baseOid }: Pick<WorktreeRecord, 'path' | 'branch' | 'baseOid'>,
+    known: readonly string[],
+  ): Promise<boolean> {
+    const logs = p.join(await commonDirOf(repoPath), 'logs')
+    const linked = await verifyWorktreeDotGit(worktreePath, platform)
+    const [moves, ...own] = await Promise.all([
+      readRefLog(p.join(logs, ref)),
+      readRefLog(p.join(logs, 'refs', 'heads', branch)),
+      linked.ok ? readRefLog(p.join(linked.gitDir, 'logs', 'HEAD')) : null,
+    ])
+    // A branch or worktree that was made again starts later, at another commit than the base.
+    const starts = own.flatMap((log) => {
+      const start = log?.[0]
+      return start?.from === null && start.to === baseOid ? [start.at] : []
+    })
+    const first = moves?.[0]
+    if (!first || starts.length === 0) return true
+    // What it was at before its log goes back to the clone, unless the log was lost since.
+    const there = first.from === null ? first.at : await committedAt(repoPath, first.from)
+    if (there < Math.min(...starts)) return false
+    const pushed = moves.filter(({ why }) => why === 'update by push').map(({ to }) => to)
+    for (const oid of [first.from ?? first.to, ...pushed]) {
+      const found = await Promise.all(
+        known.map((at) => isAncestor(repoPath, oid, at).catch(() => false)),
+      )
+      if (!found.includes(true)) return true
+    }
+    return false
+  }
+
+  /** When a commit was made, in seconds; never, as far as git can tell, when that fails. */
+  async function committedAt(repoPath: string, oid: string): Promise<number> {
+    const shown = await git(repoPath, ['show', '-s', '--no-show-signature', '--format=%ct', oid])
+    return ok(shown) ? Number(shown.stdout) : Infinity
   }
 
   /**
@@ -2130,8 +2178,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         : await deliveredTarget(repoPath, deliveredInto, [branch, own?.branch])
     // At the work's own commit the branch only shows that it was pushed there, unmerged. A change
     // pushed straight into the branch thus counts once that has a commit after it.
-    if (delivered !== null && !tips.includes(delivered) && !targets.includes(delivered)) {
-      targets.push(delivered)
+    if (delivered && !tips.includes(delivered.oid) && !targets.includes(delivered.oid)) {
+      const work = { path: worktreePath, branch, baseOid }
+      if (!(await mayBePushedWork(repoPath, delivered.ref, work, [baseOid, ...targets]))) {
+        targets.push(delivered.oid)
+      }
     }
     // Commits the base already has locally are not lost with the branch either.
     const known = [...new Set([baseOid, ...targets])]

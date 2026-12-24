@@ -759,6 +759,25 @@ describe('work merged into another branch than the project sits on', () => {
     expect((await h.request(work)).delivery?.cleanedAt).toBe(h.now())
   })
 
+  it('stays when its card names a branch that it pushed itself', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const work = await startWork(h, project)
+    await commitWork(work)
+    git(work.folder, 'push', '-q', 'origin', 'HEAD:refs/heads/feat/1')
+    await h.bots.reportDelivery(work.sessionId, reportOf(toMergeInto('feat/1')))
+    await h.end()
+    const elsewhere = path.join(project.dir, 'elsewhere')
+    git(elsewhere, 'fetch', '-q')
+    git(elsewhere, 'switch', '-q', 'feat/1')
+    git(elsewhere, 'commit', '-q', '--allow-empty', '-m', 'more')
+    git(elsewhere, 'push', '-q', 'origin', 'feat/1')
+    await h.round()
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(KEPT)
+    expect(botDeliveryMerged((await h.request(work)).delivery)).toBe(false)
+  })
+
   it('goes when the computer that sent it here asks for that', async () => {
     const project = await makeProject()
     const h = await startHost(project)
