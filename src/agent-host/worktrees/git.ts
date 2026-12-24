@@ -436,6 +436,24 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
   }
 
+  const worktreeHasSubmodules = async (worktreePath: string): Promise<boolean> => {
+    const linked = await verifyWorktreeDotGit(worktreePath, platform)
+    return linked.ok && (await exists(p.join(linked.gitDir, 'modules')))
+  }
+
+  const assertWorktreeCleanBeforeForcedRemoval = async (worktreePath: string): Promise<void> => {
+    const status = await git(worktreePath, [
+      'status',
+      '--porcelain',
+      '--untracked-files=normal',
+      '--ignore-submodules=none',
+    ])
+    if (!ok(status)) throw gitError('git status', status)
+    if (status.stdout !== '') {
+      throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    }
+  }
+
   const git = (cwd: string, args: string[], timeoutMs = GIT_TIMEOUT_MS): Promise<ExecResult> =>
     exec('git', args, { cwd, timeoutMs })
 
@@ -2463,7 +2481,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (own && !samePath(record.path, projectPath, platform)) {
         // Changed files go only when the user was shown them and they are still what was shown; a
         // single --force still leaves a locked worktree alone.
-        const force = state.uncommitted > 0 || options.checkHiddenWork ? ['--force'] : []
+        const hasSubmodules = await worktreeHasSubmodules(record.path)
+        if (hasSubmodules && options.checkHiddenWork && state.uncommitted === 0) {
+          await assertWorktreeCleanBeforeForcedRemoval(record.path)
+        }
+        const force = state.uncommitted > 0 || hasSubmodules ? ['--force'] : []
         await removeRegisteredWorktreeWithRetry(projectPath, record.path, force)
       } else if (await isSafeLeftoverDir(projectPath, record.path)) {
         // 半完成态恢复：Git 登记此前已被移除，但工作树目录仍残留在磁盘，带重试安全清理。
@@ -2518,8 +2540,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         if ((await entryOf(repo, folder))?.locked) {
           throw new HostError('git_error', `The worktree ${folder} is locked.`)
         }
-        const linked = await verifyWorktreeDotGit(folder, platform)
-        if (linked.ok && (await exists(p.join(linked.gitDir, 'modules')))) {
+        if (await worktreeHasSubmodules(folder)) {
           throw new HostError('git_error', `The worktree ${folder} has submodules.`)
         }
       }
@@ -2563,7 +2584,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         const listed = await listWorktrees(entry.repo)
         const own = listed.slice(1).some((item) => samePath(item.path, entry.path, platform))
         if (own && !samePath(entry.path, entry.repo, platform)) {
-          const force = options.checkHiddenWork ? ['--force'] : []
+          const hasSubmodules = await worktreeHasSubmodules(entry.path)
+          if (hasSubmodules && options.checkHiddenWork) {
+            await assertWorktreeCleanBeforeForcedRemoval(entry.path)
+          }
+          const force = hasSubmodules ? ['--force'] : []
           await removeRegisteredWorktreeWithRetry(entry.repo, entry.path, force, record.path)
         } else if (await isSafeLeftoverDir(entry.repo, entry.path, record.path)) {
           await removeContainerSafely(entry.path, platform, {

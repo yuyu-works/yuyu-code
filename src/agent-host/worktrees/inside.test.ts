@@ -20,6 +20,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { createExec } from '../git/exec'
+import type { Exec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 import { worktreeUnsettled, type WorktreeGit, type WorktreeUnsettled } from './api'
 import { createWorktreeGit } from './git'
@@ -97,16 +98,17 @@ interface Work {
   origin: string
   /** Where git does not look for changes. */
   inside: string
+  manager: WorktreeGit
 }
 
 /** A worktree that has nothing to lose, by all that `git status` shows. */
-async function makeWork(names: readonly string[]): Promise<Work> {
+async function makeWork(names: readonly string[], manager = worktrees): Promise<Work> {
   const folder = path.join(dir, `project-${++made}`)
   const repos = names.map((name) => path.join(folder, name))
   for (const repo of repos) await makeRepo(repo)
   const several = repos.length > 1
   const project = several ? folder : repos[0]!
-  const record = await worktrees.create({
+  const record = await manager.create({
     projectPath: project,
     root: null,
     base: 'main',
@@ -118,7 +120,7 @@ async function makeWork(names: readonly string[]): Promise<Work> {
   const at = folders.at(-1)!
   const inside = path.join(at, '.inside')
   await mkdir(inside)
-  return { project, record, folders, at, origin: `${repos.at(-1)!}.git`, inside }
+  return { project, record, folders, at, origin: `${repos.at(-1)!}.git`, inside, manager }
 }
 
 const REPOSITORIES: [string, readonly string[]][] = [
@@ -134,9 +136,37 @@ async function cleanUp({ project, record }: Work) {
 }
 
 /** Removes it with only the nested-work check enabled. */
-async function cleanUpHidden({ project, record }: Work) {
-  const expected = await worktrees.inspect(project, record)
-  return worktrees.remove(project, record, { branch: 'delete', expected, checkHiddenWork: true })
+async function cleanUpHidden({ project, record, manager }: Work) {
+  const expected = await manager.inspect(project, record)
+  return manager.remove(project, record, { branch: 'delete', expected, checkHiddenWork: true })
+}
+
+function createLateFileWorktrees(): { manager: WorktreeGit; arm: (folder: string) => void } {
+  const base = createExec(() => ENV).exec
+  let armed = false
+  let written = false
+  let target = ''
+  const exec: Exec = async (file, args, options) => {
+    if (
+      armed &&
+      !written &&
+      options.cwd === target &&
+      file === 'git' &&
+      args.includes('ls-files') &&
+      args.includes('-v')
+    ) {
+      written = true
+      await writeFile(path.join(options.cwd, 'late-arrival.txt'), 'keep me\n')
+    }
+    return base(file, args, options)
+  }
+  return {
+    manager: createWorktreeGit({ exec, platform: PLATFORM, homeDir: path.join(dir, 'home') }),
+    arm: (folder) => {
+      target = folder
+      armed = true
+    },
+  }
 }
 
 const clone = (work: Work, name: string, ...options: string[]): string => {
@@ -559,6 +589,26 @@ describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_na
       expect(await isThere(work.record.path)).toBe(false)
     },
   )
+
+  it.each([
+    { withSubmodule: false, description: 'without submodules' },
+    { withSubmodule: true, description: 'with a clean submodule' },
+  ])('keeps a file written during inspection $description', async ({ withSubmodule }) => {
+    const { manager, arm } = createLateFileWorktrees()
+    const work = await makeWork(names, manager)
+    if (withSubmodule) await addSettledSubmodule(work, false)
+    arm(work.at)
+
+    const expected = await manager.inspect(work.project, work.record)
+    const removal = manager.remove(work.project, work.record, {
+      branch: 'delete',
+      expected,
+      checkHiddenWork: true,
+    })
+    await expect(removal).rejects.toMatchObject(withSubmodule ? { code: 'conflict' } : {})
+    expect(await readFile(path.join(work.at, 'late-arrival.txt'), 'utf8')).toBe('keep me\n')
+    expect(await isThere(work.record.path)).toBe(true)
+  })
 
   it('goes when it is a sparse checkout', async () => {
     const work = await makeWork(names)

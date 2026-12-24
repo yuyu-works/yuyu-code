@@ -549,8 +549,7 @@ export async function cleanupAutoFixWorkspace(
     if (error instanceof HiddenWorkError) return
     try {
       await removeOnce(await worktrees.inspect(workspace.projectPath, record))
-    } catch (retryError) {
-      if (retryError instanceof HiddenWorkError) return
+    } catch {
       return
     }
   }
@@ -568,8 +567,7 @@ export async function cleanupAutoFixWorkspace(
           await git(exec, dir, ['--git-dir=.git', '--work-tree=.', 'clean', '-fd'])
         }
         await removeOnce(await worktrees.inspect(workspace.projectPath, record))
-      } catch (error) {
-        if (error instanceof HiddenWorkError) return
+      } catch {
         return
       }
     }

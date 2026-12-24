@@ -889,6 +889,51 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
     }
   }, 15_000)
 
+  it('preserves enclosing repository dirt when a failed removal has lost its gitfile', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-enclosing-dirt-'))
+    try {
+      const {
+        repoDir,
+        exec,
+        worktrees: baseWorktrees,
+        prepared,
+      } = await makeSingleAutoFixSetup(tmp)
+      const outer = await initCommittedRepo(path.join(tmp, 'outer'))
+      await writeFile(path.join(outer, '.gitignore'), '.nested/\n')
+      runGit(outer, 'add', '.gitignore')
+      runGit(outer, 'commit', '-q', '-m', 'ignore nested worktrees')
+      await writeFile(path.join(outer, 'README.md'), 'outer user change\n')
+
+      const movedPath = path.join(outer, '.nested', 'autofix')
+      await mkdir(path.dirname(movedPath), { recursive: true })
+      runGit(repoDir, 'worktree', 'move', prepared.workPath, movedPath)
+      const moved = {
+        ...prepared,
+        workPath: movedPath,
+        worktreeRecord: { ...prepared.worktreeRecord!, path: movedPath },
+      }
+      let first = true
+      const worktrees: AutoFixWorktrees = {
+        create: baseWorktrees.create.bind(baseWorktrees),
+        inspect: baseWorktrees.inspect.bind(baseWorktrees),
+        remove: async (projectPath, record, options) => {
+          if (first) {
+            first = false
+            await rm(path.join(movedPath, '.git'))
+            throw new Error('worktree removal stopped after gitfile removal')
+          }
+          return baseWorktrees.remove(projectPath, record, options)
+        },
+      }
+
+      await cleanupAutoFixWorkspace(worktrees, moved, exec, PLATFORM)
+
+      expect(await readFile(path.join(outer, 'README.md'), 'utf8')).toBe('outer user change\n')
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  }, 15_000)
+
   it('distinguishes genuine detached HEAD from non-git directories in git-ops diagnostics', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-7476-errors-'))
     try {
