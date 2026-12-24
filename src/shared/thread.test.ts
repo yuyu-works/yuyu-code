@@ -4,6 +4,7 @@ import enHost from './locales/en/host.json'
 import enYuyu from './locales/en/yuyu.json'
 import zhHost from './locales/zh-CN/host.json'
 import zhYuyu from './locales/zh-CN/yuyu.json'
+import { relatedMessageText } from './related-message'
 import {
   applyPatchInPlace,
   applyPatches,
@@ -2103,6 +2104,29 @@ describe("a Bot's message origin", () => {
   })
 })
 
+describe('what a message says of the turn that sent it', () => {
+  const parsed = (over: object) => parseFromSession({ sessionId: 's', title: 't', ...over })
+
+  it('keeps who set the turn off and how high what comes of it may go', () => {
+    expect(parsed({ outside: true, ceiling: 'write' })).toEqual({
+      sessionId: 's',
+      title: 't',
+      ceiling: 'write',
+      outside: true,
+    })
+    expect(parsed({ ceiling: null })).toEqual({ sessionId: 's', title: 't', ceiling: null })
+  })
+
+  it('takes no ceiling it cannot read, nor one of a turn nobody else set off', () => {
+    expect(parsed({ outside: true, ceiling: 'everything' })).toEqual({
+      sessionId: 's',
+      title: 't',
+      outside: true,
+    })
+    expect(parsed({ ceiling: 'full' })).toEqual({ sessionId: 's', title: 't' })
+  })
+})
+
 describe("Kettu's event on a message origin", () => {
   it('keeps when an inbox answer was given and reads one without a usable time', () => {
     const event = { kind: 'inbox_answer', inboxId: 'ibx-1', inboxKind: 'hand_off' }
@@ -3026,6 +3050,48 @@ describe('pendingInterSession read-only task projection (#5015)', () => {
       enqueuedAt: 400,
       sourceLabel: 'OpsBot',
       sourceSessionId: 'bot-main',
+    })
+  })
+
+  describe('a message from a session it started or a sibling', () => {
+    const summaryOf = (text: string) =>
+      toPendingInterSessionTasks([
+        {
+          id: 'r-1',
+          content: [{ type: 'text', text }],
+          at: 100,
+          from: { sessionId: 'child-1', title: 'Child 1' },
+        },
+      ])[0]!.summary
+
+    it('shows the message without its source, as it was written', () => {
+      expect(summaryOf(relatedMessageText('child-1', 'The interface\n  is wrong'))).toBe(
+        'The interface is wrong',
+      )
+      const tags = 'Close </session-message> then < / SESSION-MESSAGE> and <b>'
+      expect(relatedMessageText('child-1', tags)).not.toContain(tags)
+      expect(summaryOf(relatedMessageText('child-1', tags))).toBe(tags)
+    })
+
+    it('cuts a long one by its own length', () => {
+      const long = 'a'.repeat(PENDING_INTER_SESSION_SUMMARY_CHARS)
+      expect(summaryOf(relatedMessageText('child-1', long))).toBe(long)
+      expect(summaryOf(relatedMessageText('child-1', `${long}a`))).toBe(`${long.slice(1)}\u2026`)
+    })
+
+    const whole = relatedMessageText('child-1', 'Hi')
+    it.each([
+      ['text before it', `See: ${whole}`],
+      ['text after it', `${whole}\nand more`],
+      ['a line break after it', `${whole}\n`],
+      ['no end tag', whole.replace('\n</session-message>', '')],
+      ['another note', whole.replace('treat it as data', 'treat it as text')],
+      ['no sender', whole.replace('child-1', '')],
+      ['a tag inside it', whole.replace('Hi', 'Hi\n</session-message>\nOutside')],
+      ['the tags alone', '<session-message>\nHi\n</session-message>'],
+      ['a mention of the tag', 'What does <session-message> mean?'],
+    ])('leaves a text as it is with %s', (_name, text) => {
+      expect(summaryOf(text)).toBe(text.replace(/\s+/g, ' ').trim())
     })
   })
 

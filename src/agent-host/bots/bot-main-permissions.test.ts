@@ -34,7 +34,7 @@ import {
   type SessionEvents,
 } from '../sessions'
 import { SSH_REQUEST_ACCESS, SshTools } from '../ssh/tools'
-import { returnedFile, sessionsFile } from '../storage'
+import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import type { TurnOrigin } from '../turn-origin'
 import { BotManager } from './manager'
 import { BotStorage } from './storage'
@@ -812,12 +812,19 @@ describe("A Bot main chat's permissions in its workspace", () => {
       expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
     })
 
+    it('goes on without asking after what the Bot sent before a turn from outside', async () => {
+      const work = await startWork()
+      await follow(work, { ...fromBot('full'), outside: true, ceiling: null })
+      expect(work.sessions.turnOrigin(work.id)).toBe('outside')
+      expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
+    })
+
     it.each([
       ["the user's private chat", fromBot('full', 'owner_channel')],
       ['a turn that a report set off', fromBot('full', 'report')],
       ['a turn that nobody wrote', fromBot('full', 'unattended')],
       ['a message that does not say who set it off', fromBot('full', null)],
-      ['someone outside', { ...fromBot('full'), outside: true as const }],
+      ['a turn beside something from outside', { ...fromBot('full', 'outside'), ceiling: null }],
       ['another session', { sessionId: 's-2', title: 'Other' }],
     ])('asks from then on once it heard from %s', async (_name, from) => {
       const work = await startWork()
@@ -830,6 +837,31 @@ describe("A Bot main chat's permissions in its workspace", () => {
       expect(await answerOf(work, makeToolPermissionRequest('edit-3', 'edit', ['c.md']))).toBe(
         'waits',
       )
+    })
+
+    it('takes nothing from a turn that someone else set off, and goes on as it was', async () => {
+      const work = await startWork()
+      const { sessions, id } = work
+      const kept = async () => ({
+        origins: [sessions.workReceived(id), sessions.workOrigin(id), sessions.turnOrigin(id)],
+        level: await sessions.workLevel(id),
+        waits: [
+          ...sessions.pendingInterSessionOf(id),
+          ...(await sessions.snapshot(id)).session.queue,
+        ],
+      })
+      const before = await kept()
+      const theirs = { ...fromBot('full', 'outside'), outside: true as const }
+      for (const from of [theirs, { ...theirs, ceiling: 'commands' as const }]) {
+        await expect(follow(work, from)).rejects.toMatchObject({ code: 'forbidden' })
+      }
+      expect(await kept()).toEqual(before)
+      expect(before.origins[0]).toBe('owner')
+      expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
+      await follow(work, fromBot('full'))
+      expect(await answerOf(work, makeToolPermissionRequest('edit-2', 'edit', ['b.md']))).toEqual({
+        optionId: 'allow-once',
+      })
     })
 
     it('leaves questions, plans and forms to the user', async () => {
@@ -889,16 +921,19 @@ describe("A Bot main chat's permissions in its workspace", () => {
         const edit = entries.find((entry) => entry.id === 'edit-1') as ToolEntry
         expect(fullAccess).toEqual([edit.permission!.requestId])
         expect(received).toBe('owner')
-        const live = (
-          work.sessions as unknown as {
-            live: Map<string, { record: { botFullAccessTurn?: true; received?: TurnOrigin } }>
-          }
+        const { record } = (
+          work.sessions as unknown as { live: Map<string, { record: Partial<SessionRecord> }> }
         ).live.get(work.id)!
-        live.record.received = 'unattended'
+        record.received = 'unattended'
         const after = await work.sessions.requests(work.id)
         expect([after.fullAccess, after.received]).toEqual([undefined, 'unattended'])
-        live.record.received = 'owner'
-        delete live.record.botFullAccessTurn
+        record.received = 'owner'
+        record.turnOrigin = 'outside'
+        expect((await work.sessions.requests(work.id)).fullAccess).toBeUndefined()
+        // Only a later turn of the sender was.
+        record.turnCeiling = null
+        expect((await work.sessions.requests(work.id)).fullAccess).toEqual(fullAccess)
+        delete record.botFullAccessTurn
         expect((await work.sessions.requests(work.id)).fullAccess).toBeUndefined()
       } finally {
         abort.abort()

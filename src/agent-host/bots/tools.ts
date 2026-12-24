@@ -1131,12 +1131,17 @@ export interface BotToolsDeps {
   accessWaitMs?(sessionId: string): number
   workOf(botId: string): Promise<BotRequest[]>
   readWorkReply?(botId: string, requestId: string): Promise<string | null>
+  /** `sentBy` is the session that answers and the turn it is in. */
   answerWorkRequest?(params: {
     botId: string
     workSessionId: string
     requestId: string
     answer: BotWorkPermissionAnswer
-    turnOrigin?: TurnOrigin
+    sentBy?: {
+      sessionId: string
+      origin: TurnOrigin | undefined
+      ceiling: BotGrantLevel | undefined
+    }
   }): Promise<{ message: string; data?: Record<string, unknown> }>
   escalateWorkRequest?(params: {
     botId: string
@@ -1154,6 +1159,7 @@ export interface BotToolsDeps {
     mode?: string
     routingReason?: string
     turnOrigin?: TurnOrigin
+    turnCeiling?: BotGrantLevel
   }): Promise<{
     botSessionId: string | null
     entryId: string
@@ -1165,6 +1171,8 @@ export interface BotToolsDeps {
    * answers; undefined when unknown. Read it as the call comes in, as for the session tools.
    */
   turnOrigin?(sessionId: string): TurnOrigin | undefined
+  /** The highest level what that turn sends out may get, when someone else set it off. */
+  turnCeiling?(sessionId: string): BotGrantLevel | undefined
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
   countSessions(botId: string): number
@@ -1975,6 +1983,8 @@ export class BotTools {
       reason: string
       /** A plain folder that is no registered project, asked for as a folder grant. */
       folder?: { path: string; name: string }
+      /** The ceiling of the turn that asks, as of when it did; that of the turn now without it. */
+      turnCeiling?: BotGrantLevel
     },
   ): Promise<
     | { kind: 'granted'; level: BotGrantLevel; once: boolean }
@@ -1992,6 +2002,7 @@ export class BotTools {
         },
         true,
         params.folder,
+        params.turnCeiling,
       )
     } catch (error) {
       return {
@@ -2208,6 +2219,7 @@ export class BotTools {
     o: Record<string, unknown>,
     forDispatch = false,
     folder?: { path: string; name: string },
+    turnCeiling: BotGrantLevel | undefined = this.deps.turnCeiling?.(caller.sessionId),
   ): Promise<CallToolResult> {
     const direct = heldSinceCall(() => this.grantsDirectly(caller.sessionId))
     const botId = this.resolveCallerBotId(caller, o.botId)
@@ -2302,7 +2314,7 @@ export class BotTools {
           }
         : undefined)
 
-    if (direct()) {
+    if (!turnCeiling && direct()) {
       const projectMode: BotHostProjectMode =
         cardFolder || card.requestedProjectPath ? 'selected_projects' : 'all_projects'
       const projectPaths = cardFolder
@@ -2414,6 +2426,7 @@ export class BotTools {
     caller: Caller,
     o: Record<string, unknown>,
   ): Promise<CallToolResult> {
+    const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
     const direct = heldSinceCall(() => this.grantsDirectly(caller.sessionId))
     const botId = this.resolveCallerBotId(caller, o.botId)
     if (typeof o.path !== 'string' || !o.path.trim()) {
@@ -2459,7 +2472,10 @@ export class BotTools {
     }
     const askedLevel = card.level ?? level ?? 'read'
     // Access that the Bot does not have yet is a change of the Bot, and goes by the rule for those.
-    if (direct() || (!grants && this.passes(caller.sessionId, 'project.register'))) {
+    if (
+      !turnCeiling &&
+      (direct() || (!grants && this.passes(caller.sessionId, 'project.register')))
+    ) {
       const applied = await this.deps.applyTargetAccessGrant({
         botId,
         sessionId: caller.sessionId,
@@ -2838,7 +2854,8 @@ export class BotTools {
     if (!this.deps.answerWorkRequest) {
       throw new Refusal('Answering work session requests is unavailable in this session.')
     }
-    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const origin = this.deps.turnOrigin?.(caller.sessionId)
+    const ceiling = this.deps.turnCeiling?.(caller.sessionId)
     const botId = this.resolveCallerBotId(caller, undefined)
     if (typeof o.sessionId !== 'string' || !o.sessionId.trim()) {
       throw new Refusal('sessionId is required.')
@@ -2900,7 +2917,7 @@ export class BotTools {
       workSessionId: o.sessionId.trim(),
       requestId: o.requestId.trim(),
       answer,
-      ...(turnOrigin ? { turnOrigin } : {}),
+      sentBy: { sessionId: caller.sessionId, origin, ceiling },
     })
     return okResult(res.message, res.data)
   }
@@ -2955,6 +2972,7 @@ export class BotTools {
       throw new Refusal('Agent handoff to Bots is turned off in Settings.')
     }
     const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
     const target = await this.resolveBot(o.bot, caller)
     const ownBotId = this.deps.botIdOfSession(caller.sessionId)
     if (ownBotId && ownBotId === target.id) {
@@ -2994,6 +3012,7 @@ export class BotTools {
       ...(mode ? { mode } : {}),
       ...(routingReason ? { routingReason } : {}),
       ...(turnOrigin ? { turnOrigin } : {}),
+      ...(turnCeiling ? { turnCeiling } : {}),
     })
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`

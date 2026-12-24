@@ -3910,30 +3910,13 @@
         }
       }
     },
-    "bot.avatar.set": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Set"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "套装"
-          }
-        }
-      }
-    },
     "bot.avatar.sets.geo": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Monsters"
+            "value": "Geometric monsters"
           }
         },
         "zh-Hans": {
@@ -3950,13 +3933,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Plush"
+            "value": "Plush monsters"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "毛绒萌团"
+            "value": "毛绒小怪"
           }
         }
       }
@@ -4086,7 +4069,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Only monsters wear an outfit"
+            "value": "Only geometric monsters wear an outfit"
           }
         },
         "zh-Hans": {

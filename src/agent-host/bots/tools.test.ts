@@ -11,6 +11,7 @@ import {
   defaultBotAuthorizedHosts,
   type BotChanges,
   type BotDraft,
+  type BotGrantLevel,
   type BotHostTarget,
   type BotView,
 } from '@shared/bots'
@@ -1023,9 +1024,12 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     expect(await answerIn('outside')).toMatchObject({
       workSessionId: 'work-1',
       requestId: 'question-1',
-      turnOrigin: 'outside',
+      sentBy: { sessionId: 'chat-1', origin: 'outside' },
     })
-    expect(await answerIn(undefined)).not.toHaveProperty('turnOrigin')
+    // An unknown one is told as such, as nobody's own turn.
+    expect(await answerIn(undefined)).toMatchObject({
+      sentBy: { sessionId: 'chat-1', origin: undefined },
+    })
   })
 
   it('blocks create_bot when the turn was not started by the user', async () => {
@@ -3030,5 +3034,169 @@ describe('list_bot_channel_targets and send_bot_channel_message (#7500)', () => 
       body: 'next-turn',
     })
     expect(nextTurn.isError).toBeUndefined()
+  })
+})
+
+describe('whose turn a call goes by', () => {
+  const repo = '/Users/dev/other-repo'
+
+  /** A chat in another turn by the time what a call has to wait for has answered. */
+  function harness(atCall: TurnOrigin, later: TurnOrigin) {
+    const h = createHarness()
+    let turn = atCall
+    const answers = async <T>(value: T): Promise<T> => {
+      turn = later
+      return value
+    }
+    const card: BotTargetAccessAsk = {
+      botId: 'bot-dev-1',
+      botName: 'Dev Bot',
+      botHandle: 'dev',
+      hostId: null,
+      hostName: 'This Mac',
+      platform: 'darwin',
+      online: true,
+      alreadyAuthorizedHost: false,
+      requestedProjectPath: repo,
+      requestedProjectName: 'other-repo',
+      availableProjects: [{ path: repo, name: 'other-repo' }],
+      existingProjects: [],
+      reason: 'Look into it',
+      level: 'commands',
+    }
+    const asked = vi.fn(() => ({
+      entryId: 'card',
+      answer: Promise.resolve({ decision: 'decline' as const }),
+    }))
+    const applied = vi.fn()
+    const handoff = vi.fn<BotToolsDeps['handoff']>(async () => ({
+      botSessionId: 'work-1',
+      entryId: 'entry-1',
+    }))
+    const answerWorkRequest = vi.fn<NonNullable<BotToolsDeps['answerWorkRequest']>>(() =>
+      answers({ message: 'Answered.' }),
+    )
+    const tools = new BotTools({
+      ...h.deps,
+      list: () => answers({ bots: [h.getBot()], requests: [], channels: [] }),
+      findByHandle: (handle) => {
+        turn = later
+        return handle === 'dev' ? h.getBot() : null
+      },
+      handoff,
+      answerWorkRequest,
+      botIdOfSession: (id) => (id === 'main-1' ? 'bot-dev-1' : null),
+      turnOrigin: () => turn,
+      turnCeiling: () => (turn === 'outside' ? 'write' : undefined),
+      // The user's own turns need no card.
+      canAutoApplyBotChange: () => turn === 'owner',
+      canAutoApproveTargetAccess: () => turn === 'owner',
+      gate: (_sid, action) =>
+        action === 'project.register' && turn === 'owner' ? 'allow' : 'default',
+      inspectTargetAccess: () => answers({ kind: 'ask' as const, card }),
+      inspectRegisterProject: () =>
+        answers({
+          kind: 'ask' as const,
+          grants: false,
+          card: { ...card, requestedFolder: true as const, registerProjectOnly: true as const },
+        }),
+      update: async (...args) => {
+        applied()
+        return h.deps.update(...args)
+      },
+      applyTargetAccessGrant: async (params) => {
+        applied()
+        return {
+          host: {
+            hostId: null,
+            name: 'This Mac',
+            platform: 'darwin',
+            self: true,
+            online: true,
+            agents: [],
+            projects: [],
+            load: null,
+          },
+          projectMode: params.projectMode,
+          unlockedProjects: [{ path: repo, name: 'other-repo' }],
+          level: params.level ?? 'read',
+        }
+      },
+      ask: asked,
+      askTargetAccess: asked,
+    })
+    const call = async (name: string, input: Record<string, unknown>, caller = h.caller) => {
+      turn = atCall
+      const out = await tools.call(caller, name, input)
+      expect(turn).toBe(later)
+      return out
+    }
+    const access = { botId: 'bot-dev-1', reason: 'Look into it', level: 'commands' }
+    /** Asks for the target of work that a turn sent, which had `turnCeiling`. */
+    const start = (turnCeiling?: BotGrantLevel) =>
+      tools.requestForDispatch(
+        { ...h.caller, sessionId: 'main-1' },
+        { hostId: null, projectPath: repo, level: 'commands', reason: 'Start it', turnCeiling },
+      )
+    return {
+      asked,
+      applied,
+      handoff,
+      answerWorkRequest,
+      start,
+      request: () =>
+        call(REQUEST_BOT_TARGET_ACCESS, { ...access, hostId: null, projectPath: repo }),
+      register: () => call(REGISTER_PROJECT, { ...access, path: repo }),
+      update: () => call(UPDATE_BOT, { bot: '@dev', description: 'Looks into it' }),
+      handOver: () => call(HANDOFF_TO_BOT, { bot: '@dev', text: 'Look into it' }),
+      answer: () =>
+        call(
+          ANSWER_WORK_REQUEST,
+          { sessionId: 'work-1', requestId: 'ask-1', optionId: 'allow' },
+          { ...h.caller, sessionId: 'main-1' },
+        ),
+    }
+  }
+
+  it.each(['request', 'register', 'update'] as const)(
+    'asks the user first in a turn that someone else set off: %s',
+    async (name) => {
+      const h = harness('outside', 'owner')
+      await h[name]()
+      expect(h.asked).toHaveBeenCalledTimes(1)
+      expect(h.applied).not.toHaveBeenCalled()
+      // The same in a turn of the user's own.
+      const mine = harness('owner', 'owner')
+      await mine[name]()
+      expect(mine.applied).toHaveBeenCalledTimes(1)
+      expect(mine.asked).not.toHaveBeenCalled()
+    },
+  )
+
+  it('goes by the turn that sent the work when that needs a target', async () => {
+    const theirs = harness('owner', 'owner')
+    expect(await theirs.start('write')).toMatchObject({ kind: 'not_granted' })
+    expect(theirs.asked).toHaveBeenCalledTimes(1)
+    expect(theirs.applied).not.toHaveBeenCalled()
+    const mine = harness('owner', 'owner')
+    expect(await mine.start()).toMatchObject({ kind: 'granted', level: 'commands' })
+    expect(mine.asked).not.toHaveBeenCalled()
+  })
+
+  it('hands a job over with who set the turn off', async () => {
+    const h = harness('outside', 'owner')
+    await h.handOver()
+    const turn = { turnOrigin: 'outside', turnCeiling: 'write' }
+    expect(h.handoff).toHaveBeenCalledWith(expect.objectContaining(turn))
+  })
+
+  it.each([
+    ['outside', 'owner', 'write'],
+    ['owner', 'outside', undefined],
+  ] as const)('answers for work as a turn of %s', async (atCall, later, ceiling) => {
+    const h = harness(atCall, later)
+    await h.answer()
+    const sentBy = { sessionId: 'main-1', origin: atCall, ceiling }
+    expect(h.answerWorkRequest).toHaveBeenCalledWith(expect.objectContaining({ sentBy }))
   })
 })

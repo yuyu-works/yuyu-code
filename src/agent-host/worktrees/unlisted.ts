@@ -73,6 +73,15 @@ async function indexed(git: ReadGit): Promise<{ files: string[]; submodules: str
   return { files, submodules }
 }
 
+/** The files in the folder that are not as the index has them, but for those that are gone. */
+const changedIn = (git: ReadGit): Promise<string[]> =>
+  git(['diff-files', '--name-only', '--diff-filter=d', '--ignore-submodules=all', '-z'])
+
+/** The files in the folder that are not as `commit` has them, also those git was told to pass over. */
+export function changedFiles(at: UnlistedFolder, commit: string): Promise<string[]> {
+  return withIndex(at, commit, changedIn)
+}
+
 /**
  * How many files in the folder differ from `commit` or are new, as `git status` counts them.
  * `leftover` is what a removal cut short left: the files it deleted do not count, and the commit's
@@ -124,13 +133,7 @@ export function fileNotIn(at: UnlistedFolder, commit: string | null): Promise<st
   // The same name, however the file system spells its accents.
   const form = (name: string): string => (at.platform === 'darwin' ? name.normalize('NFC') : name)
   return withIndex(at, commit, async (git) => {
-    const [changed] = await git([
-      'diff-files',
-      '--name-only',
-      '--diff-filter=d',
-      '--ignore-submodules=all',
-      '-z',
-    ])
+    const [changed] = await changedIn(git)
     if (changed !== undefined) return changed
     const known = new Set((await indexed(git)).files.map(form))
     const find = async (inside: string): Promise<string | null> => {

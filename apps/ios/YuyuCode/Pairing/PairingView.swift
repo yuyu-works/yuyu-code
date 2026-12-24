@@ -17,6 +17,7 @@ struct PairingCover: ViewModifier {
           if request?.id == start.id { close() }
         }
         .id(start.id)
+        .progressViewStyle(.dots)
         .modifier(PairingDeviceReview(active: request != nil))
       }
     }

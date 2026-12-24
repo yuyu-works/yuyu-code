@@ -485,6 +485,7 @@ struct LineButton: View {
       }
       .showsAsking()
       .foregroundStyle(Palette.ink)
+      .loadingInk(Palette.ink)
       .padding(.horizontal, 10)
       .frame(height: 26)
       .background(Palette.subtle, in: Capsule())

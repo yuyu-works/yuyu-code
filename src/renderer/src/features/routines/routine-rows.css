@@ -1,0 +1,448 @@
+/* The Routines page as rows: a line on how things stand, then one routine a row, with those that
+   need the user on a tinted card at the top. A row says who, what it said last and when it runs
+   next; what can be done with it comes up beside the time when it is pointed at, and nothing
+   moves. States are words on a pale fill. Colors come from the shell's variables and the theme's
+   tokens. */
+
+.k-rl {
+  max-width: 880px;
+  margin: 0 auto;
+}
+.kettu-sheet-head + .k-scroll > .ui-as-page.k-rl {
+  padding-top: 40px;
+}
+.k-rl__head {
+  padding: 0 4px;
+}
+.k-rl__fresh {
+  color: var(--muted);
+}
+.k-rl__read {
+  padding: 0;
+  border: 0;
+  font: inherit;
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+  background: none;
+  cursor: pointer;
+}
+.k-rl__read:hover {
+  color: var(--ink);
+  text-decoration-color: currentColor;
+}
+.k-rl__read:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid var(--shell-accent);
+  outline-offset: 2px;
+}
+.k-rl__read:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+.k-rl__notices {
+  display: grid;
+  gap: 8px;
+  margin-top: 24px;
+}
+/* In the page where the title row has no room for them, or a phone no title row. */
+.k-rl__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 16px 4px 0;
+}
+
+.k-rl__group {
+  margin-top: 24px;
+}
+.k-rl__group + .k-rl__group {
+  margin-top: 32px;
+}
+.k-rl__group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 4px 10px;
+}
+.k-rl__group-head h3 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--weight-medium);
+  color: var(--strong);
+}
+.k-rl__group-head span {
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.k-rl__card {
+  position: relative;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+.k-rl__glide {
+  border-radius: 10px;
+}
+.k-rl__group[data-tone='need'] .k-rl__card {
+  background: color-mix(in srgb, var(--attention-dot) 5%, var(--card));
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--attention-dot) 26%, transparent);
+}
+
+.k-rl__row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 68px;
+  padding: 0 14px 0 12px;
+}
+.k-rl__row[data-example] {
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+}
+/* The hairline starts with the words, so the pictures stand in a column of their own. */
+.k-rl__row + .k-rl__row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 14px;
+  left: 60px;
+  height: 0.5px;
+  background: var(--line);
+}
+.k-rl__group[data-tone='need'] .k-rl__row + .k-rl__row::before {
+  background: color-mix(in srgb, var(--attention-dot) 18%, transparent);
+}
+/* The row's own button lies under its parts; only its controls and its time take the pointer. */
+.k-rl__open {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  cursor: pointer;
+}
+.k-rl__open:focus-visible {
+  outline: 2px solid var(--shell-accent);
+  outline-offset: -2px;
+}
+.k-rl__row > :not(.k-rl__open) {
+  position: relative;
+  min-width: 0;
+  pointer-events: none;
+}
+.k-rl__row :is(button, a, .k-rl__time) {
+  pointer-events: auto;
+}
+.k-rl__mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+}
+.k-rl__agent {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.k-rl__title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.k-rl__title h4 {
+  overflow: hidden;
+  flex: 0 1 auto;
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--weight-medium);
+  color: var(--strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-rl__who {
+  overflow: hidden;
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-rl__said {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.k-rl__text {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.k-rl__text[data-strong] {
+  color: var(--text);
+}
+.k-rl__text[data-bad] {
+  color: var(--tone-red);
+}
+.k-rl__text[data-faint] {
+  color: var(--faint);
+}
+.k-rl__fact {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.k-rl__fact[data-tone='new'] {
+  font-weight: var(--weight-medium);
+  color: var(--shell-accent);
+}
+.k-rl__fact[data-tone='bad'] {
+  font-weight: var(--weight-medium);
+  color: var(--tone-red);
+}
+.k-rl__fact:not(:last-child)::after {
+  content: '\00b7' / '';
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--faint);
+}
+
+.k-rl__chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+  background: var(--bg-hover);
+  white-space: nowrap;
+}
+.k-rl__chip[data-tone='run'] {
+  color: var(--shell-accent);
+  background: color-mix(in srgb, var(--shell-accent) 9%, transparent);
+}
+.k-rl__chip[data-tone='ask'] {
+  color: var(--attention);
+  background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
+}
+.k-rl__chip[data-tone='bad'] {
+  color: var(--tone-red);
+  background: color-mix(in srgb, var(--tone-red) 10%, transparent);
+}
+.k-rl__chip[data-tone='hold'] {
+  color: var(--tone-amber);
+  background: color-mix(in srgb, var(--tone-amber) 12%, transparent);
+}
+
+/* The next run at the row's end. The buttons come up to its left, over the words' end, which
+   fades out under them; the time and the switch stay where they are. */
+.k-rl__end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 96px;
+}
+.k-rl__time {
+  display: grid;
+  justify-items: end;
+  row-gap: 2px;
+  cursor: pointer;
+}
+.k-rl__time b {
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: var(--weight-medium);
+  color: var(--strong);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.k-rl__time b[data-quiet] {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.k-rl__time small {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.k-rl__acts {
+  position: absolute;
+  top: 50%;
+  right: calc(100% + 4px);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--duration-sm) ease;
+}
+.k-rl__row .k-rl__acts button {
+  pointer-events: none;
+}
+.k-rl__more {
+  width: 28px;
+  height: 28px;
+  color: var(--muted);
+}
+.k-rl__row:is(:hover, :has(:focus-visible), [data-held]) .k-rl__acts {
+  opacity: 1;
+}
+.k-rl__row:is(:hover, :has(:focus-visible), [data-held]) .k-rl__acts button {
+  pointer-events: auto;
+}
+.k-rl__row:is(:hover, :has(:focus-visible), [data-held]):not([data-need]) .k-rl__main {
+  mask-image: linear-gradient(to right, black calc(100% - 156px), transparent calc(100% - 116px));
+}
+/* With More alone beside its time. */
+.k-rl__row[data-brief]:is(:hover, :has(:focus-visible), [data-held]):not([data-need]) .k-rl__main {
+  mask-image: linear-gradient(to right, black calc(100% - 64px), transparent calc(100% - 32px));
+}
+/* A row that needs the user keeps its buttons, in the place of its time. */
+.k-rl__row[data-need] .k-rl__acts {
+  position: static;
+  opacity: 1;
+  transform: none;
+}
+.k-rl__row[data-need] .k-rl__acts button {
+  pointer-events: auto;
+}
+.k-rl__switch {
+  display: inline-flex;
+  margin-left: 8px;
+}
+
+.k-rl__row[data-off] :is(.k-rl__title h4, .k-rl__time b) {
+  color: var(--muted);
+}
+.k-rl__row[data-off] .k-rl__mark {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+
+.k-rl__none {
+  margin: 24px 4px 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--muted);
+}
+.k-rl__foot {
+  margin: 20px 4px 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--faint);
+}
+
+.k-rl__bones {
+  display: grid;
+  gap: 9px;
+}
+
+/* The title row: which routines to show in its middle, a new one at its end. */
+.k-rl-bar__mid {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  -webkit-app-region: no-drag;
+}
+.k-rl-bar__mid[inert] {
+  opacity: 0.5;
+}
+.k-rl-bar__end {
+  margin-left: auto;
+  -webkit-app-region: no-drag;
+}
+/* Beside New where the middle would meet the title or the button: in a narrow bar, and sooner in
+   one that holds the corner's buttons or the window's own. */
+@container top-bar (max-width: 640px) {
+  .k-rl-bar__mid {
+    position: static;
+    margin-left: auto;
+    transform: none;
+  }
+  .k-rl-bar__mid + .k-rl-bar__end {
+    margin-left: 0;
+  }
+}
+@container top-bar (max-width: 900px) {
+  :is([data-corner-space] ~ .k-rl-bar__mid, .k-rl-bar__mid:has(~ [data-caption-space])) {
+    position: static;
+    margin-left: auto;
+    transform: none;
+  }
+  :is([data-corner-space] ~ .k-rl-bar__mid, .k-rl-bar__mid:has(~ [data-caption-space]))
+    + .k-rl-bar__end {
+    margin-left: 0;
+  }
+}
+@container top-bar (max-width: 460px) {
+  .k-rl-bar__mid .ui-segc__count {
+    display: none;
+  }
+}
+@container top-bar (max-width: 660px) {
+  .k-rl-bar__mid:has(~ [data-caption-space]) .ui-segc__count {
+    display: none;
+  }
+}
+
+@container k-page (max-width: 640px) {
+  .k-rl__row {
+    min-height: 76px;
+  }
+  .k-rl__title {
+    display: grid;
+    gap: 0;
+  }
+  .k-rl__who {
+    line-height: 16px;
+  }
+}
+
+/* Without a pointer that hovers, More stays in sight beside the time, and holds the rest. */
+@media (hover: none), (pointer: coarse) {
+  .k-rl__row:not([data-need]) .k-rl__acts {
+    position: static;
+    order: 1;
+    margin-left: 4px;
+    opacity: 1;
+    transform: none;
+  }
+  .k-rl__row:not([data-need]) .k-rl__go {
+    display: none;
+  }
+  .k-rl__row .k-rl__acts button {
+    pointer-events: auto;
+  }
+  .k-rl__main {
+    mask-image: none;
+  }
+}

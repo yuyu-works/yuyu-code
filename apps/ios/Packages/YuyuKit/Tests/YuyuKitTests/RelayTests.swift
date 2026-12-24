@@ -2194,7 +2194,7 @@ extension RemoteChannel {
     #expect(timing.waitingAnswer == .seconds(3))
     #expect(timing.relayWaitingQuiet == .seconds(3))
     #expect(timing.relayWaitingEarlyCompare == .seconds(2))
-    #expect(timing.relayWaitingAnswer == .seconds(6))
+    #expect(timing.relayWaitingAnswer == .seconds(12))
   }
 
   @Test func triggersEarlyCompareOnStalledRelayRequestAndRescuesSessionWithoutDrop() async throws {
@@ -2296,6 +2296,35 @@ extension RemoteChannel {
     #expect(elapsed >= .milliseconds(240))
     #expect(elapsed < .seconds(2))
     pending.cancel()
+    await channel.stop()
+  }
+
+  /// The default waits on a relay, 20 times as fast.
+  private static var twentyfold: RemoteChannel.Timing {
+    let usual = RemoteChannel.Timing()
+    var timing = fastTiming
+    timing.quiet = usual.quiet / 20
+    timing.answer = usual.answer / 20
+    timing.relayWaitingQuiet = usual.relayWaitingQuiet / 20
+    timing.relayWaitingEarlyCompare = usual.relayWaitingEarlyCompare / 20
+    timing.relayWaitingAnswer = usual.relayWaitingAnswer / 20
+    return timing
+  }
+
+  /// A packet lost several times in a row holds up all behind it for 12 s, on the only relay there
+  /// is; then everything comes, in order. The line works, so nothing is to show.
+  @Test func showsNoDropWhenTheOnlyRelayStallsForTwelveSeconds() async throws {
+    let setup = await RelaySetup()
+    await setup.base.host.useRelay(setup.hostRelay)
+    await setup.base.host.speak(3)
+    let channel = setup.channel(timing: Self.twentyfold)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(try await channel.request("echo", "before") == "before")
+
+    setup.relays.paces.withLock { $0[mainRelay] = (usual: .zero, heldUp: [.milliseconds(600)]) }
+    #expect(try await channel.request("echo", "held up") == "held up")
+    #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
 

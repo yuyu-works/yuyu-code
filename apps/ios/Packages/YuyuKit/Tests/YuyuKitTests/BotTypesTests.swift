@@ -367,7 +367,6 @@ import Testing
     }
     struct YuyuLocale: Decodable {
       struct Avatar: Decodable {
-        let set: String
         let sets: [String: String]
         let outfit: String
         let outfits: [String: String]
@@ -419,8 +418,6 @@ import Testing
     #expect(enPalettes.count == BotAvatarPalette.allCases.count)
     #expect(zhPalettes.count == BotAvatarPalette.allCases.count)
 
-    #expect(try value(BotAvatarSet.groupLabelKey, lang: "en") == enYuyu.set)
-    #expect(try value(BotAvatarSet.groupLabelKey, lang: "zh-Hans") == zhYuyu.set)
     for set in BotAvatarSet.allCases {
       #expect(try value(set.labelKey, lang: "en") == enYuyu.sets[set.rawValue])
       #expect(try value(set.labelKey, lang: "zh-Hans") == zhYuyu.sets[set.rawValue])

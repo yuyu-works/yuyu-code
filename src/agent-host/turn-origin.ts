@@ -4,6 +4,8 @@
 // whether someone else's text set the turn off. What a Bot sends out and lets through as the user's
 // own goes by the second, which names a prompt's source and trusts none it does not know.
 
+import { lowestGrantLevel } from '@shared/bot-grants'
+import type { BotGrantLevel } from '@shared/bots'
 import type { FromSession, QueuedPrompt } from '@shared/thread'
 import { isTurnOrigin, TURN_ORIGINS, type TurnOrigin, type TurnSource } from '@shared/turn-origin'
 import type { SessionRecord } from './storage'
@@ -16,6 +18,29 @@ export interface TurnPrompt extends Pick<
   'from' | 'channel' | 'approval' | 'kettu' | 'source'
 > {
   own: boolean
+}
+
+/** What a message says of the turn that sent it; empty when that is not known. */
+export type OutsideMark = Pick<FromSession, 'ceiling' | 'outside'>
+
+/**
+ * Only a turn that someone else set off has a `ceiling`. By its `origin` alone it may still be the
+ * user's own, with something from outside left running beside it: `turnOrigin` tells of that.
+ */
+export function outsideMark(
+  origin: TurnOrigin | undefined,
+  ceiling: BotGrantLevel | undefined,
+): OutsideMark {
+  if (ceiling) return { ceiling, outside: true }
+  return origin === undefined ? {} : { ceiling: null }
+}
+
+/**
+ * Whether what a message brings counts as someone else's, by the turn that wrote it or by what else
+ * its sender went by. A null `ceiling` says that only a later turn of the sender is `outside`.
+ */
+export function bringsOutsideText(from: FromSession): boolean {
+  return from.turnOrigin === 'outside' || (from.outside === true && from.ceiling !== null)
 }
 
 type OriginRecord = Pick<
@@ -57,6 +82,34 @@ function carriesOn({ from, approval, kettu }: TurnPrompt): boolean {
 }
 
 /**
+ * The highest level work sent out in the turn that `prompts` start, or join, may get: the lowest of
+ * what each one that is `outside` allows. Undefined when none is, or when one does not say; null
+ * when each says that nobody else was behind it, so that only its session's later turn was.
+ * `sender` tells both of a sending session's turn.
+ */
+export function ceilingOfPrompts(
+  record: OriginRecord & Pick<SessionRecord, 'turnCeiling'>,
+  prompts: readonly TurnPrompt[],
+  sender: {
+    outside: (from: FromSession) => boolean
+    ceiling: (from: FromSession) => BotGrantLevel | null | undefined
+  },
+  options?: { joins?: boolean },
+): BotGrantLevel | null | undefined {
+  const allowed = prompts
+    .filter((prompt) => originOfPrompt(record, prompt, sender.outside) === 'outside')
+    .map((prompt) => {
+      if (carriesOn(prompt)) return record.turnCeiling
+      const ceiling = prompt.from && sender.ceiling(prompt.from)
+      // Such a session answers someone else, whoever writes to it.
+      return ceiling === null && holdsOutsideText(record) ? undefined : ceiling
+    })
+  if (options?.joins && turnOriginOf(record) === 'outside') allowed.push(record.turnCeiling)
+  if (allowed.length === 0 || allowed.includes(undefined)) return undefined
+  return lowestGrantLevel(...allowed) ?? null
+}
+
+/**
  * The origin a turn that `prompt` starts has. Kettu's own prompts that carry on earlier work keep
  * the origin of that work. `fromOutside` tells whether a sending session's turn is `outside`.
  */
@@ -77,6 +130,20 @@ export function originOfPrompt(
 }
 
 /**
+ * The same by what `prompt` brings, for whose work it is; `bringsOutside` tells it of a message.
+ * What carries on a turn that only a later one of its sender made `outside` brings nothing of that.
+ */
+export function originBrought(
+  record: OriginRecord & Pick<SessionRecord, 'turnCeiling' | 'workOrigin'>,
+  prompt: TurnPrompt,
+  bringsOutside: (from: FromSession) => boolean,
+): TurnOrigin {
+  const origin = originOfPrompt(record, prompt, bringsOutside)
+  if (origin !== 'outside' || !carriesOn(prompt) || record.turnCeiling !== null) return origin
+  return record.workOrigin === 'outside' ? origin : 'unattended'
+}
+
+/**
  * Whether a turn that `prompt` starts may run at a Bot's Full access: the user wrote it in the
  * session, or their Bot sent it at that level. Kettu's own prompts keep what the work they carry on
  * had. Whether the work is the user's own is not told by this.
@@ -89,7 +156,7 @@ export function promptHasBotFullAccess(
   if (carriesOn(prompt)) return record.botFullAccessTurn === true
   const { from } = prompt
   if (from === undefined) return prompt.own
-  return from.outside !== true && from.bot?.level === 'full'
+  return !bringsOutsideText(from) && from.bot?.level === 'full'
 }
 
 /** The origin of a running turn once a message of `added` joins it: it never becomes more trusted. */

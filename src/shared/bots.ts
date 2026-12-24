@@ -2712,6 +2712,16 @@ export interface BotRequest extends ErrorTemplate {
   permissionMode?: WorkflowPermissionMode | null
   /** Level the work session runs at: the lower of its grant and its entry's ceiling. */
   level?: BotGrantLevel
+  /**
+   * Set when a turn that someone else set off sent this work: the highest level what comes of it
+   * may get, both the work it starts and what its reports lead to. Only the host uses it.
+   */
+  turnCeiling?: BotGrantLevel
+  /**
+   * The same for what its reports lead to alone, since such a turn wrote to it on another computer,
+   * whose reports do not say whose turn they are about. It only ever goes down.
+   */
+  reportCeiling?: BotGrantLevel
   /** A paired computer has not acknowledged stopping this revoked run yet. */
   pendingRoutineStop?: true
   /** True when the user allowed this target just this once from a card. */
@@ -2754,6 +2764,8 @@ export interface BotRequest extends ErrorTemplate {
   startedAt: number | null
   endedAt: number | null
   archivedAt: number | null
+  /** When the user last took it back into the Tasks panel after it was cleared from there. */
+  restoredAt?: number
   /** Time the work session spent working, for the time limit; waits for the user or a computer do not count. */
   workedMs?: number
   /** When it started waiting for its computer to come online; it expires a day later. */
@@ -3386,7 +3398,8 @@ export type BotRemoteCall =
       /** When true, steer into or interrupt a running turn instead of queuing behind it. */
       now?: boolean
     }
-  | { kind: 'archive_session'; hostId: string; sessionId: string }
+  /** `ifUnused`: nobody asked for it, so the session stays while it is still used over there. */
+  | { kind: 'archive_session'; hostId: string; sessionId: string; ifUnused?: true }
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string; routineAccessRevoked?: true }
@@ -3410,6 +3423,8 @@ export type BotRemoteCall =
       sessionId: string
       requestId: string
       answer: BotWorkPermissionAnswer
+      /** The Bot's chat, when someone else set off the turn that answers; older hosts skip it. */
+      from?: FromSession
     }
   | { kind: 'copy_work_session'; hostId: string; sessionId: string }
   | { kind: 'session_state'; hostId: string; sessionId: string }
@@ -3589,6 +3604,8 @@ export interface BotWorkSessionState {
   workPending: boolean
   archivedAt?: number | null
   pinnedAt?: number | null
+  /** When it last came back from the archive; only its own computer tells. */
+  restoredAt?: number | null
   interrupted?: SessionInterrupted | null
   /** The least trusted of all it ever received; absent when unknown, as on an older computer. */
   received?: TurnOrigin

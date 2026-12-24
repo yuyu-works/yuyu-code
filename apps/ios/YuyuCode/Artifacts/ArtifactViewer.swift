@@ -1104,7 +1104,7 @@ struct ArtifactViewer: View {
     } label: {
       HStack(spacing: 6) {
         if forwarding {
-          ProgressView().tint(Palette.onFill).controlSize(.small)
+          ProgressView().controlSize(.small)
         } else {
           Image(icon: .share).font(Typography.icon(14, .semibold))
         }

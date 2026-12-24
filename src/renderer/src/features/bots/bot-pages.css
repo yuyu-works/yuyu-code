@@ -299,7 +299,7 @@
   padding: 0;
 }
 .kbn-avatar-pop__body {
-  padding: 4px 4px 12px;
+  padding: 4px 4px 0;
 }
 
 /* ---------- Grants ---------- */
@@ -4110,11 +4110,6 @@ button.kbs-crumb:hover {
   border-color: var(--border-default);
   background: var(--bg-hover);
   color: var(--fill-ink);
-}
-.kbp-q2a[data-tone='danger']:hover:not(:disabled) {
-  border-color: var(--danger-border);
-  background: var(--danger-tint);
-  color: var(--danger);
 }
 .kbp-q2a:disabled {
   opacity: 0.45;

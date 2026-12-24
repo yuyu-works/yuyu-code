@@ -8,12 +8,15 @@ import { describe, expect, it } from 'vitest'
 import type { FromSession } from '@shared/thread'
 import { TURN_ORIGINS, TURN_SOURCES } from '@shared/turn-origin'
 import {
+  bringsOutsideText,
   isOwnOrigin,
   isTurnOrigin,
   isTurnSource,
   leastTrusted,
   mayReadOwnWork,
   originOfPrompt,
+  outsideMark,
+  promptHasBotFullAccess,
   queuedSource,
   receivedWithPrompt,
   workOriginOfPrompt,
@@ -79,6 +82,34 @@ it('passes on to the turn of a chat where the work it is told about came from', 
   expect([originFor({}), originFor({ outside: true })]).toEqual(['unattended', 'outside'])
 })
 
+describe('what a message says of the turn that sent it', () => {
+  it('names a ceiling only when someone else set that turn off', () => {
+    for (const origin of ORIGINS) {
+      expect(outsideMark(origin, 'write')).toEqual({ outside: true, ceiling: 'write' })
+      // By its origin alone it may be the user's own, beside something from outside.
+      expect(outsideMark(origin, undefined)).toEqual(origin ? { ceiling: null } : {})
+    }
+  })
+
+  it.each([
+    [{}, false],
+    [{ outside: true }, true],
+    [{ outside: true, ceiling: 'write' }, true],
+    // Only a later turn of its sender is.
+    [{ outside: true, ceiling: null }, false],
+    [{ ceiling: null, turnOrigin: 'owner' }, false],
+    [{ ceiling: null, turnOrigin: 'outside' }, true],
+    [{ outside: true, ceiling: null, turnOrigin: 'outside' }, true],
+  ] as [Partial<FromSession>, boolean][])("with %j brings someone else's text: %s", (marks, is) => {
+    const bot = { id: 'bot-1', name: 'Dev', level: 'full' as const }
+    const from: FromSession = { sessionId: 'sender', title: 'Sender', bot, ...marks }
+    expect(bringsOutsideText(from)).toBe(is)
+    // Only without any does work go on at the Full access of the Bot that sends it.
+    const work = { origin: 'bot_work' as const, parentId: null }
+    expect(promptHasBotFullAccess(work, { from, own: false })).toBe(!is)
+  })
+})
+
 /**
  * Everything that starts a turn or joins one, with the code that says so. Whoever adds a source, or
  * code that names one, writes it down here, and with it whether what comes of it is the user's own.
@@ -127,6 +158,7 @@ const NAMED_IN: Record<TurnSource, string[]> = {
     'host.ts sessions.create',
     'sessions.ts createBotWorkSession',
     'sessions.ts delegate',
+    'sessions.ts respondFromBot',
     'sessions.ts sendFromBot',
     'sessions.ts sendFromTool',
     'sessions.ts startFromTool',

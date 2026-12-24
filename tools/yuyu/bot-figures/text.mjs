@@ -30,7 +30,6 @@ export function avatarText(ids = {}) {
   const both = (pick) => checked([pick(en), pick(zh)])
   const byId = (list, pick) => Object.fromEntries(list.map((id) => [id, both((c) => pick(c, id))]))
   return {
-    set: both((c) => c.set),
     sets: byId(sets, (c, id) => c.sets[id]),
     outfit: both((c) => c.outfit),
     outfits: byId(outfits, (c, id) => c.outfits[id]),

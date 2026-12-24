@@ -19,6 +19,7 @@ import {
 } from '@shared/remote/protocol'
 import { TURN_ORIGINS } from '@shared/turn-origin'
 import {
+  archiveRemoteBotSession,
   botRemoteErrorAnswer,
   botRemoteSessionUpdateEvent,
   checkRemoteBotFolder,
@@ -1155,6 +1156,20 @@ describe('stopRemoteBotSession (#3712)', () => {
   })
 })
 
+describe('archiveRemoteBotSession', () => {
+  it('has the other computer look whether it is used only when nobody asked for it', async () => {
+    const callHost = vi.fn(async () => null)
+    const call = { kind: 'archive_session', hostId: 'devbox', sessionId: 'work-1' } as const
+    await archiveRemoteBotSession({ call, callHost })
+    await archiveRemoteBotSession({ call: { ...call, ifUnused: true }, callHost })
+    const params = { sessionId: 'work-1', subSessions: true }
+    expect(callHost.mock.calls).toEqual([
+      ['devbox', 'sessions.toolArchive', params],
+      ['devbox', 'sessions.toolArchive', { ...params, ifUnused: true }],
+    ])
+  })
+})
+
 describe('deleteRemoteBotSession', () => {
   it('deletes the remote Bot work session via sessions.deleteBotWork', async () => {
     const callHost = vi.fn(async () => null)
@@ -1444,6 +1459,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         sessionId: 'work-1',
         requestId: 'perm-1',
         answer: { optionId: 'allow', note: 'ok' },
+        from: { sessionId: 'main-1', title: 'Bot', outside: true, ceiling: 'write' },
       },
       copy_work_session: { kind: 'copy_work_session', hostId: HOST_ID, sessionId: 'work-1' },
       session_state: { kind: 'session_state', hostId: HOST_ID, sessionId: 'work-1' },
@@ -1500,6 +1516,12 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       text: 'Please continue',
       from: { sessionId: 'main-1', title: 'Bot' },
       now: false,
+    })
+    expect(
+      rpcCalls.find((c) => c.method === 'sessions.toolRespondPermission')?.payload,
+    ).toMatchObject({
+      sessionId: 'work-1',
+      from: { sessionId: 'main-1', title: 'Bot', outside: true, ceiling: 'write' },
     })
     expect(rpcCalls.find((c) => c.method === 'sessions.botWorkDelivery')?.payload).toEqual({
       sessionId: 'work-1',
@@ -2422,6 +2444,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
           status: 'running',
           permissionCount: 0,
           archivedAt: null,
+          pinnedAt: 1500,
           workPending: false,
           lastTurn: null,
         },
@@ -2447,6 +2470,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         lastTurnEndedAt: null,
         lastTurnReason: null,
         workPending: false,
+        pinnedAt: 1500,
       },
     })
   })

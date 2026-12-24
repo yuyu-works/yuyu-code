@@ -2389,6 +2389,7 @@ export class AgentHost {
           : this.bots.reportDelivery(sessionId, report),
       handoff: (params) => this.bots.handoff(params),
       turnOrigin: (sessionId) => this.bots.originOf(sessionId),
+      turnCeiling: (sessionId) => this.bots.ceilingOf(sessionId),
       canSeeBot: (sessionId, botId) => this.bots.canSeeBot(sessionId, botId),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
@@ -3022,6 +3023,7 @@ export class AgentHost {
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
       isOwnerDelegationSource: (sessionId) => this.sessions.isOwnerDelegationSource(sessionId),
       turnFromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
+      turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create({ ...params, source: 'session' }),
@@ -3403,8 +3405,9 @@ export class AgentHost {
             : this.agents.readFirstOptions(agentId),
         choices: (sessionId) => this.sessions.toolChoices(sessionId),
         held: (sessionId) => this.sessions.firstHeld(sessionId),
-        send: (sessionId, text, from, now) =>
-          this.sessions.sendFromTool(sessionId, text, from, now),
+        send: (sessionId, text, from, now, check) =>
+          this.sessions.sendFromTool(sessionId, text, from, now, undefined, check),
+        messageMode: (sessionId) => this.sessions.messageMode(sessionId),
         switchAgent: (sessionId, params) => this.sessions.switchAgentFromTool(sessionId, params),
         stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
         beginStop: (params) => this.bots.beginSessionStop(params),
@@ -3428,6 +3431,7 @@ export class AgentHost {
         permission: (sessionId) => this.sessions.toolPermission(sessionId),
         botWorkPermission: (sessionId, hostId) =>
           this.bots?.workPermissionForSession(hostId ?? null, sessionId) ?? null,
+        workLevel: (hostId, sessionId) => this.bots.workLevel(hostId, sessionId),
         starterRank: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
         inheritanceScope: (callerId, target) => this.sessions.inheritanceScope(callerId, target),
@@ -3446,7 +3450,7 @@ export class AgentHost {
         },
         botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
         botFolderWorkLevel: (sessionId, botId) => this.bots.folderWorkLevel(sessionId, botId),
-        botUserSessionLevel: (callerId, target) => {
+        botUserSessionLevel: (callerId, target, turnCeiling) => {
           const botId =
             this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
           if (!botId) return null
@@ -3455,6 +3459,7 @@ export class AgentHost {
             callerId,
             this.sessions.botRefOf(callerId),
             target,
+            turnCeiling,
           )
         },
         botRoutineWorkLevel: (callerId, target) => {
@@ -3462,10 +3467,17 @@ export class AgentHost {
           return botId ? this.bots.routineWorkLevel(botId, callerId, target) : null
         },
         turnOrigin: (sessionId) => this.bots.originOf(sessionId),
-        requestBotGrant: async (callerId, target, level, reason) => {
+        turnCeiling: (sessionId) => this.bots.ceilingOf(sessionId),
+        requestBotGrant: async (callerId, target, level, reason, turnCeiling) => {
           const answer = await this.botTools.requestForDispatch(
             { sessionId: callerId, project: '' },
-            { hostId: target.hostId, projectPath: target.projectPath, level, reason },
+            {
+              hostId: target.hostId,
+              projectPath: target.projectPath,
+              level,
+              reason,
+              ...(turnCeiling ? { turnCeiling } : {}),
+            },
           )
           if (answer.kind === 'granted') return null
           return answer.waiting
@@ -3475,10 +3487,10 @@ export class AgentHost {
         botSender: (botId) => this.bots.senderOf(botId),
         sendFromBot: (sessionId, text, from, options) =>
           this.sessions.sendFromBot(sessionId, text, from, options),
-        handoffFollowUp: (callerSessionId, targetSessionId, text, now, origin) =>
-          this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now, origin),
-        rearmBotWork: (targetHostId, sessionId, origin) =>
-          this.bots.rearmForRework(targetHostId, sessionId, { sentBy: { origin } }),
+        handoffFollowUp: (callerSessionId, targetSessionId, text, now, origin, ceiling) =>
+          this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now, origin, ceiling),
+        rearmBotWork: (targetHostId, sessionId, origin, ceiling) =>
+          this.bots.rearmForRework(targetHostId, sessionId, { sentBy: { origin, ceiling } }),
         botReportsWorkTo: (targetHostId, sessionId, callerSessionId) =>
           this.bots.reportsWorkSessionTo(targetHostId, sessionId, callerSessionId),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
@@ -3506,6 +3518,7 @@ export class AgentHost {
               ...(params.retryOf ? { retryOf: params.retryOf } : {}),
               ...(params.after ? { after: params.after } : {}),
               ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
+              ...(params.turnCeiling ? { turnCeiling: params.turnCeiling } : {}),
               ...(params.fromFolderWork
                 ? { parentSessionId: params.sourceSessionId }
                 : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
@@ -3517,9 +3530,14 @@ export class AgentHost {
                 {
                   ...ask,
                   level: params.fromFolderWork
-                    ? this.bots.folderDispatchLevel(params.sourceSessionId)
-                    : this.bots.mainDispatchLevel(params.botId, params.sourceSessionId),
+                    ? this.bots.folderDispatchLevel(params.sourceSessionId, params.turnCeiling)
+                    : this.bots.mainDispatchLevel(
+                        params.botId,
+                        params.sourceSessionId,
+                        params.turnCeiling,
+                      ),
                   reason: t('bot.work.startAsk', { title: params.title }),
+                  ...(params.turnCeiling ? { turnCeiling: params.turnCeiling } : {}),
                 },
               ),
           )
@@ -4940,8 +4958,8 @@ export class AgentHost {
             workSessionId,
             workSessionTitle,
           ),
-        respondWorkPermission: (workSessionId, requestId, answer, device) =>
-          this.sessions.respondFromBot(workSessionId, requestId, answer, device),
+        respondWorkPermission: (workSessionId, requestId, answer, device, from) =>
+          this.sessions.respondFromBot(workSessionId, requestId, answer, device, from),
         pendingWorkPermissions: (workSessionId) =>
           this.sessions.pendingWorkPermissions(workSessionId),
         countBotWorkSessions: (botId) => this.sessions.countBotWorkSessions(botId),
@@ -4974,9 +4992,11 @@ export class AgentHost {
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
             ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
+            restoredAt: this.sessions.restoredAt(sessionId),
           }
         },
         isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
+        workHeldOpen: (sessionId) => this.sessions.workHeldOpen(sessionId),
         shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
         markRead: (sessionId) => this.sessions.noteSeen(sessionId),
         opened: (sessionId) => this.sessions.noteOpened(sessionId),
@@ -4992,7 +5012,12 @@ export class AgentHost {
         botWorktreeOf: (botId, sessionId) => this.sessions.botWorktreeOf(botId, sessionId),
         workOrigin: (sessionId) => this.sessions.workOrigin(sessionId),
         workReceived: (sessionId) => this.sessions.workReceived(sessionId),
-        isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
+        turnOrigin: (sessionId) =>
+          this.sessions.has(sessionId) ? this.sessions.turnOrigin(sessionId) : undefined,
+        turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
+        workLevel: (sessionId) => this.sessions.workLevel(sessionId),
+        isBotWorktreeMerged: (sessionId, deliveredInto) =>
+          this.sessions.isBotWorktreeMerged(sessionId, deliveredInto),
         removeBotWorktree: (sessionId, why, options) =>
           this.sessions.removeBotWorktree(sessionId, why, options),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),
@@ -5015,6 +5040,8 @@ export class AgentHost {
         },
       },
       remote: (call) => this.botRemoteCall(call),
+      inspectRemoteSession: (hostId, sessionId) =>
+        this.dispatcher.inspectRemoteSession(hostId, sessionId),
       onRemoteEventsNeeded: (needed) =>
         this.options.send({ type: 'host:bot-remote-events', needed }),
       memoryCount: async (botId) =>
@@ -12667,8 +12694,8 @@ export class AgentHost {
         }
         return outcome
       },
-      'sessions.toolArchive': ({ sessionId, subSessions }) =>
-        sessions.archiveFromTool(sessionId, subSessions ?? true),
+      'sessions.toolArchive': ({ sessionId, subSessions, ifUnused }) =>
+        sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused),
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
         sessions.markReadFromTool(sessionId, { allowBotMain: false }),
@@ -12695,7 +12722,7 @@ export class AgentHost {
           ...(params.botUserSession === true ? { botUserSession: true } : {}),
         }),
       'sessions.toolRespondPermission': async (
-        { sessionId, requestId, optionId, note, answers, values },
+        { sessionId, requestId, optionId, note, answers, values, from },
         { device },
       ) => ({
         permissionResult: await sessions.respondFromBot(
@@ -12707,6 +12734,9 @@ export class AgentHost {
               ? { values }
               : { optionId: optionId!, ...(note === undefined ? {} : { note }) },
           fromDevice(device),
+          from && device
+            ? { ...from, hostId: device.id, hostName: from.hostName || device.name }
+            : from,
         ),
       }),
       'sessions.copyBotWork': async ({ sessionId }) => ({

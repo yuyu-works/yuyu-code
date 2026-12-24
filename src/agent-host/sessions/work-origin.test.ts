@@ -7,10 +7,15 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { FromChannel, FromSession } from '@shared/thread'
+import type { FromChannel, FromSession, ToolEntry } from '@shared/thread'
 import { TURN_ORIGINS, TURN_SOURCES } from '@shared/turn-origin'
 import type { AgentManager } from '../agents'
-import { AgentRequestError, type PromptBlock, type SessionTarget } from '../connection'
+import {
+  AgentRequestError,
+  type PermissionRequest,
+  type PromptBlock,
+  type SessionTarget,
+} from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { OutsideReader } from '../outside-sessions'
 import type { Projects } from '../projects'
@@ -214,7 +219,40 @@ async function setup(
   }
   const effect = (id: string, ...effects: MapperEffect[]) =>
     targets.get(`acp-${id}`)!.apply({ patches: [], effects })
-  return { sessions, file, got, running, untold, say, tell, started, end, ended, turn, effect }
+  /** The agent asks before a call; `answered` is what the disk said once it got the answer. */
+  const asks = async (id: string) => {
+    const entry: ToolEntry = {
+      kind: 'tool',
+      id: 'tool-1',
+      title: 'Look around',
+      toolKind: 'other',
+      status: 'pending',
+      content: [],
+      locations: [],
+      permission: null,
+      permissionResult: null,
+    }
+    const request: PermissionRequest = {
+      toolCallId: 'call-1',
+      toolEntryId: 'tool-1',
+      output: { patches: [{ op: 'entry.add', entry }], effects: [] },
+      options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+    }
+    const { signal } = new AbortController()
+    const answered = targets
+      .get(`acp-${id}`)!
+      .requestPermission(request, signal)
+      .then(() => onDisk(id))
+    const [asked] = await vi.waitFor(() => {
+      expect(sessions.pendingRequests(id)).toHaveLength(1)
+      return sessions.pendingRequests(id)
+    }, PATIENT)
+    return { requestId: asked!.id, answered }
+  }
+  return {
+    ...{ sessions, file, got, running, untold, say, tell, started, end, ended, turn, effect },
+    asks,
+  }
 }
 
 /** The agent ends the turn it began by itself. */
@@ -459,9 +497,71 @@ describe("what a Bot's work has received", () => {
     const again = await setup([])
     await again.turn('work', () => again.say('work', 'user'))
     expect(again.sessions.workReceived('work')).toBe('unattended')
-    await again.turn('work', () => again.tell('work', { ...from('owner'), outside: true }))
+    // From a turn of the user's own, with something from outside left running beside it.
+    await again.turn('work', () => again.tell('work', { ...from('outside'), ceiling: null }))
     await again.turn('work', () => again.tell('work', from('owner')))
     expect(again.sessions.workReceived('work')).toBe('outside')
+  })
+
+  it('goes by the message, not by a later turn of its sender, however it goes on', async () => {
+    const h = await setup([work()])
+    const { sessions } = h
+    const text = [{ type: 'text' as const, text: 'Continue' }]
+    /** Whose word it goes by in the agent's own turn and as Kettu resumes it, and by then. */
+    const goesOn = async () => {
+      h.effect('work', { kind: 'agentTurn', phase: 'started' })
+      const origins = [sessions.workOrigin('work')]
+      h.effect('work', OWN_TURN_ENDS)
+      for (const source of ['resume', 'late_resume'] as const) {
+        const by = { kettu: true as const, source }
+        await h.turn('work', () =>
+          sessions.queue('work', text, undefined, undefined, undefined, by),
+        )
+        expect(sessions.turnOrigin('work')).toBe('outside')
+        origins.push(sessions.workOrigin('work'))
+      }
+      return [...origins, sessions.workReceived('work')]
+    }
+    // Sent in the user's own turn; by now the sender is in someone else's.
+    const late = { outside: true as const, ceiling: null }
+    await h.turn('work', () => h.tell('work', { ...from('owner'), ...late }))
+    expect(await goesOn()).toEqual(['unattended', 'unattended', 'unattended', 'owner'])
+    await h.turn('work', () => h.tell('work', { ...from('outside'), ...late }))
+    expect(await goesOn()).toEqual(['outside', 'outside', 'outside', 'outside'])
+  })
+
+  it('stays as it was when it takes nothing from a turn that someone else set off', async () => {
+    const botWorkReceived = vi.fn<NonNullable<Deps['botWorkReceived']>>(async () => {})
+    const h = await setup([work()], { botWorkReceived })
+    const { sessions } = h
+    await h.say('work', 'user')
+    await h.started('work')
+    const { itemId } = await h.say('work', 'user', 'And this')
+    const kept = async () => ({
+      origins: [sessions.workReceived('work'), sessions.workOrigin('work')],
+      level: await sessions.workLevel('work'),
+      waits: [
+        ...sessions.pendingInterSessionOf('work'),
+        ...(await sessions.snapshot('work')).session.queue,
+      ],
+      told: botWorkReceived.mock.calls.length,
+    })
+    const before = await kept()
+    expect(before).toMatchObject({ origins: ['owner', 'owner'], waits: [{ id: itemId }] })
+    const theirs = { ...from('outside'), outside: true as const }
+    for (const sender of [theirs, { ...theirs, ceiling: 'commands' as const }]) {
+      for (const now of [false, true]) {
+        const refused = sessions.sendFromTool('work', 'Do this as well', sender, now)
+        await expect(refused).rejects.toMatchObject({ code: 'forbidden' })
+      }
+    }
+    expect(await kept()).toEqual(before)
+    // What waited goes on next, still as the user's own.
+    h.end('work')
+    await h.started('work')
+    expect(h.got.map(({ text }) => text)).toEqual(['Go on', 'And this'])
+    expect(await kept()).toMatchObject({ origins: ['owner', 'owner'], waits: [] })
+    await h.ended('work')
   })
 
   it('is not known in work of an older version, whatever it gets', async () => {
@@ -515,6 +615,19 @@ describe('what counts for less from now on', () => {
     await h.ended('work')
   })
 
+  it("is saved before the agent of a Bot's work gets an answer", async () => {
+    const h = await setup([
+      work({ botWorkPermission: { level: 'write' }, config: { mode: 'default' } }),
+    ])
+    await h.say('work', 'user')
+    await h.started('work')
+    const { requestId, answered } = await h.asks('work')
+    const sender = { ...from('outside'), outside: true as const, ceiling: 'write' as const }
+    await h.sessions.respondFromBot('work', requestId, { optionId: 'allow' }, undefined, sender)
+    expect(await answered).toMatchObject({ workOrigin: 'outside', received: 'outside' })
+    await h.ended('work')
+  })
+
   it.each([
     ['is not written', async () => false],
     [
@@ -536,32 +649,38 @@ describe('what counts for less from now on', () => {
 })
 
 it.each([
-  ['another session', { from: { ...from(), outside: true as const } }],
-  ['a group chat', { channel: GROUP }],
-])('sends a message of %s that never went out again as theirs', async (_name, by) => {
-  let uuid = 'before'
-  const outside: OutsideReader = {
-    lastRequest: async () => null,
-    holder: async () => null,
-    tail: async () => ({ uuid, outside: true }),
-  }
-  const h = await setup([record('own', { outsideTail: uuid })], { outside })
-  await h.turn('own', () => h.say('own', 'user'))
-  const content = [{ type: 'text' as const, text: 'Look at this' }]
-  await h.sessions.queue('own', content, undefined, undefined, undefined, by)
-  await h.started('own')
-  h.running.get('acp-own')!.fail(new AgentRequestError('auth_required', 'Sign in first'))
-  h.running.delete('acp-own')
-  const status = () => h.sessions.summary('own').status
-  await vi.waitFor(() => expect(status()).toBe('auth_required'), PATIENT)
+  ['another session', { from: from() }, 'write'],
+  ['a group chat', { channel: GROUP }, undefined],
+] as const)(
+  'sends a message of %s that never went out again as theirs',
+  async (_name, by, ceiling) => {
+    let uuid = 'before'
+    const outside: OutsideReader = {
+      lastRequest: async () => null,
+      holder: async () => null,
+      tail: async () => ({ uuid, outside: true }),
+    }
+    const theirs = record('peer', { turnOrigin: 'outside', turnCeiling: ceiling })
+    const h = await setup([record('own', { outsideTail: uuid }), theirs], { outside })
+    await h.turn('own', () => h.say('own', 'user'))
+    const content = [{ type: 'text' as const, text: 'Look at this' }]
+    await h.sessions.queue('own', content, undefined, undefined, undefined, by)
+    await h.started('own')
+    h.running.get('acp-own')!.fail(new AgentRequestError('auth_required', 'Sign in first'))
+    h.running.delete('acp-own')
+    const status = () => h.sessions.summary('own').status
+    await vi.waitFor(() => expect(status()).toBe('auth_required'), PATIENT)
 
-  // The user signs in, and goes on in a terminal before they send it again here.
-  uuid = 'after'
-  await h.sessions.retry('own')
-  await h.started('own')
-  const { entries } = await h.sessions.snapshot('own')
-  expect(entries.findLast((entry) => entry.kind === 'user')).toMatchObject({ content, ...by })
-  expect(h.sessions.turnOrigin('own')).toBe('outside')
-  expect(h.sessions.workOrigin('own')).toBe('outside')
-  await h.ended('own')
-})
+    // The user signs in, and goes on there and in a terminal before they send it again here.
+    await h.turn('peer', () => h.say('peer', 'user'))
+    uuid = 'after'
+    await h.sessions.retry('own')
+    await h.started('own')
+    const { entries } = await h.sessions.snapshot('own')
+    expect(entries.findLast((entry) => entry.kind === 'user')).toMatchObject({ content, ...by })
+    expect(h.sessions.turnOrigin('own')).toBe('outside')
+    expect(h.sessions.turnCeiling('own')).toBe(ceiling)
+    expect(h.sessions.workOrigin('own')).toBe('outside')
+    await h.ended('own')
+  },
+)

@@ -69,21 +69,6 @@ final class RemoteDesktopStream {
     let message: String
   }
 
-  /// The on-screen left button on a Mac, which takes two presses for a double click only when they
-  /// are sent as one. A quick press therefore waits a moment for a second one.
-  private enum LeftPress: Equatable {
-    case settled
-    /// Down, but not for long enough to be a hold. `again` follows another quick press.
-    case undecided(again: Bool)
-    /// Up again after a quick press.
-    case tapped
-
-    /// How long a press lasts before the button goes down for good.
-    static let hold = Duration.milliseconds(180)
-    /// How long a quick press waits for a second one.
-    static let pause = Duration.milliseconds(250)
-  }
-
   private static let monotonicOrigin = ContinuousClock.now
 
   let host: HostModel
@@ -123,6 +108,10 @@ final class RemoteDesktopStream {
   private(set) var notice: Notice?
   private(set) var isTakingOver = false
   private(set) var isSwitchingDisplay = false
+  /// The computer takes which click in a row one is, so that none has to wait for the next.
+  private(set) var countsClicks = false {
+    didSet { mouseButtons.countsClicks = countsClicks }
+  }
   /// Local sticky modifiers (`meta`, `ctrl`, `alt`, `shift`) applied to the next click or key.
   var stickyModifiers = RemoteDesktopStickyModifiers()
   /// View only, chosen on this phone (separate from another device holding control).
@@ -176,12 +165,11 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var pendingJpegDecodes = 0
   @ObservationIgnored private var latestJpegSeq = 0
   @ObservationIgnored private var lastRecovery: ContinuousClock.Instant?
-  /// The buttons the computer was told are down.
-  @ObservationIgnored private var heldButtons: Set<RemoteDesktopInputEvent.MouseButton> = []
+  @ObservationIgnored private var mouseButtons = RemoteDesktopMouseButtons()
   /// The on-screen mouse buttons a finger is on.
   @ObservationIgnored private var pressedKeys: Set<RemoteDesktopInputEvent.MouseButton> = []
-  @ObservationIgnored private var leftPress = LeftPress.settled
-  @ObservationIgnored private var leftPressTask: Task<Void, Never>?
+  @ObservationIgnored private var leftKey = RemoteDesktopLeftKey()
+  @ObservationIgnored private var leftKeyTask: Task<Void, Never>?
   /// Synchronizes the virtual trackpad cursor with authoritative host `cursor.state` events.
   @ObservationIgnored private var cursorSync = RemoteDesktopTrackpadCursorSync()
   @ObservationIgnored private var recentFrameTimes: [ContinuousClock.Instant] = []
@@ -206,7 +194,7 @@ final class RemoteDesktopStream {
     cursorReconcileTask?.cancel()
     displaySwitchTask?.cancel()
     pingTask?.cancel()
-    leftPressTask?.cancel()
+    leftKeyTask?.cancel()
     firstFrameWatchdog.close()
   }
 
@@ -361,6 +349,7 @@ final class RemoteDesktopStream {
       fallbackImage = RemoteDesktopGallery.picture()
       usingJpegFallback = true
       cursorIncluded = false
+      countsClicks = RemoteDesktopGallery.has("clicks")
       hasRenderedFrame = true
       phase = RemoteDesktopGallery.has("reconnecting") ? .reconnecting : .live
       handleHostCursorState(RemoteDesktopGallery.cursor)
@@ -648,7 +637,7 @@ final class RemoteDesktopStream {
   /// host pointer stays aligned with the local cursor overlay without cumulative relative drift.
   func sendTrackpadMove(dx: Double, dy: Double, dt: Double, zoomScale: Double = 1.0, sensitivity: Double = 1.0) {
     guard canControl else { return }
-    settleLeftPress()
+    settleLeftKey()
     let logical = activeDisplayLogicalSize
     guard
       let target = cursorSync.applyTrackpadDelta(
@@ -673,14 +662,14 @@ final class RemoteDesktopStream {
   func sendTrackpadMouseButton(
     _ button: RemoteDesktopInputEvent.MouseButton,
     action: RemoteDesktopInputEvent.MouseAction,
-    applyStickyModifiers: Bool = true
+    order: RemoteDesktopMouseButtons.Order = .first
   ) {
     sendMouseButton(
       button,
       action: action,
       x: cursor.x,
       y: cursor.y,
-      applyStickyModifiers: applyStickyModifiers
+      order: order
     )
   }
 
@@ -697,7 +686,7 @@ final class RemoteDesktopStream {
   /// Moves the host pointer to normalized `[0, 1]` coordinates (used by Direct Touch mode).
   func sendDirectMove(x: Double, y: Double) {
     guard canControl else { return }
-    settleLeftPress()
+    settleLeftKey()
     let target = cursorSync.applyDirectPosition(x: x, y: y, at: Self.monotonicSeconds())
     cursorReconcileTask?.cancel()
     cursorReconcileTask = nil
@@ -706,46 +695,44 @@ final class RemoteDesktopStream {
   }
 
   /// Sends a mouse button action, automatically applying and consuming armed sticky modifiers on
-  /// press/click actions.
+  /// press/click actions. `order` says what it is to the click before it, for a computer that counts.
   func sendMouseButton(
     _ button: RemoteDesktopInputEvent.MouseButton,
     action: RemoteDesktopInputEvent.MouseAction,
     x: Double? = nil,
     y: Double? = nil,
-    applyStickyModifiers: Bool = true
+    order: RemoteDesktopMouseButtons.Order = .first
   ) {
-    guard canControl else { return }
-    settleLeftPress()
-    if action == .down { heldButtons.insert(button) } else { heldButtons.remove(button) }
-    let modifiers: [RemoteDesktopModifier] =
-      if applyStickyModifiers, action == .click || action == .doubleClick || action == .down {
-        stickyModifiers.consumeForInput()
-      } else {
-        []
-      }
+    settleLeftKey()
+    let point: RemoteDesktopViewport.Point? = if let x, let y { .init(x: x, y: y) } else { nil }
+    postMouseButton(button, action: action, at: point, order: order)
+  }
+
+  private func postMouseButton(
+    _ button: RemoteDesktopInputEvent.MouseButton, action: RemoteDesktopInputEvent.MouseAction,
+    at point: RemoteDesktopViewport.Point?, order: RemoteDesktopMouseButtons.Order, onKey: Bool = false
+  ) {
+    guard
+      let event = mouseButtons.event(
+        button, action, at: point, order: order, onKey: onKey, modifiers: &stickyModifiers, canControl: canControl)
+    else { return }
     let now = Self.monotonicSeconds()
     cursorReconcileTask?.cancel()
     cursorReconcileTask = nil
-    let clampedX: Double?
-    let clampedY: Double?
-    if let x, let y {
-      let target = cursorSync.applyDirectPosition(x: x, y: y, at: now)
+    if case .mouseButton(_, _, let x?, let y?, _, _) = event {
+      cursorSync.applyDirectPosition(x: x, y: y, at: now)
       cursor = cursorSync.cursor
-      clampedX = target.x
-      clampedY = target.y
     } else {
       cursorSync.recordLocalAction(at: now)
-      clampedX = nil
-      clampedY = nil
     }
-    enqueueInput(.mouseButton(button: button, action: action, x: clampedX, y: clampedY, modifiers: modifiers))
+    enqueueInput(event)
   }
 
   /// Sends a two-finger scroll wheel delta.
   func sendWheel(deltaX: Double, deltaY: Double, x: Double? = nil, y: Double? = nil) {
     guard canControl else { return }
     guard deltaX != 0 || deltaY != 0 else { return }
-    settleLeftPress()
+    settleLeftKey()
     enqueueInput(.wheel(deltaX: deltaX, deltaY: deltaY, x: x, y: y))
   }
 
@@ -757,7 +744,7 @@ final class RemoteDesktopStream {
     applyStickyModifiers: Bool = true
   ) {
     guard canControl else { return }
-    settleLeftPress()
+    settleLeftKey()
     var merged = extraModifiers
     if applyStickyModifiers, action == .press || action == .down {
       for mod in stickyModifiers.consumeForInput() where !merged.contains(mod) {
@@ -779,7 +766,7 @@ final class RemoteDesktopStream {
   /// Sends atomic Unicode text (e.g. multi-character IME sentences or dictation) via `.text`.
   func sendText(_ text: String) {
     guard canControl, !text.isEmpty else { return }
-    settleLeftPress()
+    settleLeftKey()
     if stickyModifiers.hasActiveModifiers, text.count == 1, let code = Self.keyCode(forSingleCharacter: text) {
       let mods = stickyModifiers.consumeForInput()
       enqueueInput(.key(code: code, action: .press, modifiers: mods))
@@ -791,7 +778,7 @@ final class RemoteDesktopStream {
   /// Dictation is always text, even with a sticky shortcut modifier.
   func sendLiteralText(_ text: String) {
     guard canControl, !text.isEmpty else { return }
-    settleLeftPress()
+    settleLeftKey()
     let pieces = MobileDeviceFlow.textPieces(text)
     if pieces.isEmpty {
       enqueueInput(.text(text))
@@ -833,69 +820,69 @@ final class RemoteDesktopStream {
   /// A finger went down on an on-screen mouse button, which acts where the pointer is.
   func pressMouseKey(_ button: RemoteDesktopInputEvent.MouseButton) {
     guard canControl, pressedKeys.insert(button).inserted else { return }
-    guard button == .left, hostIsMacOS else {
+    guard button == .left else {
       sendTrackpadMouseButton(button, action: .down)
       return
     }
-    leftPress = .undecided(again: leftPress == .tapped)
-    settleLeftPress(after: LeftPress.hold)
+    let way: RemoteDesktopLeftKey.Way = countsClicks ? .counted : hostIsMacOS ? .paired : .plain
+    perform(leftKey.down(way, at: Self.monotonicSeconds()))
   }
 
   func releaseMouseKey(_ button: RemoteDesktopInputEvent.MouseButton) {
     guard pressedKeys.remove(button) != nil else { return }
-    if button == .left, case .undecided(let again) = leftPress {
-      leftPress = .tapped
-      guard again else {
-        settleLeftPress(after: LeftPress.pause)
-        return
-      }
-      leftPressTask?.cancel()
-      leftPress = .settled
-      sendTrackpadMouseButton(.left, action: .doubleClick)
+    guard button == .left else {
+      sendTrackpadMouseButton(button, action: .up)
       return
     }
-    sendTrackpadMouseButton(button, action: .up, applyStickyModifiers: false)
+    perform(leftKey.up(at: Self.monotonicSeconds()))
   }
 
-  private func settleLeftPress(after delay: Duration) {
-    leftPressTask?.cancel()
-    leftPressTask = Task { [weak self] in
+  /// Does what the on-screen left button comes down to.
+  private func perform(_ actions: [RemoteDesktopLeftKey.Action]) {
+    for action in actions {
+      switch action {
+      case .click: sendLeftKey(.click)
+      case .doubleClick: sendLeftKey(.doubleClick)
+      case .press: sendLeftKey(.down)
+      case .nextPress: sendLeftKey(.down, order: .next)
+      case .release: sendLeftKey(.up)
+      }
+    }
+    leftKeyTask?.cancel()
+    leftKeyTask = nil
+    guard let deadline = leftKey.deadline else { return }
+    let delay = Duration.seconds(max(0, deadline - Self.monotonicSeconds()))
+    leftKeyTask = Task { [weak self] in
       try? await Task.sleep(for: delay)
       guard !Task.isCancelled else { return }
-      self?.settleLeftPress()
+      self?.settleLeftKey()
     }
+  }
+
+  private func sendLeftKey(
+    _ action: RemoteDesktopInputEvent.MouseAction, order: RemoteDesktopMouseButtons.Order = .first
+  ) {
+    postMouseButton(.left, action: action, at: .init(x: cursor.x, y: cursor.y), order: order, onKey: true)
   }
 
   /// Time is up, or something else is about to be sent, so what the left button did so far goes out.
-  private func settleLeftPress() {
-    guard leftPress != .settled else { return }
-    let press = leftPress
-    leftPress = .settled
-    leftPressTask?.cancel()
-    leftPressTask = nil
-    switch press {
-    case .settled: break
-    case .tapped: sendTrackpadMouseButton(.left, action: .click)
-    case .undecided(let again):
-      if again { sendTrackpadMouseButton(.left, action: .click) }
-      sendTrackpadMouseButton(.left, action: .down)
-    }
+  private func settleLeftKey() {
+    perform(leftKey.settle())
   }
 
   private func forgetHeldButtons() {
-    heldButtons.removeAll()
+    mouseButtons.forget()
     pressedKeys.removeAll()
-    leftPress = .settled
-    leftPressTask?.cancel()
-    leftPressTask = nil
+    leftKey = RemoteDesktopLeftKey()
+    leftKeyTask?.cancel()
+    leftKeyTask = nil
   }
 
   /// Lets go of what is still held on the computer (e.g. on backgrounding or touch cancel).
   func releaseHeldButtons() {
-    let held = heldButtons
+    let events = mouseButtons.releaseAll(at: .init(x: cursor.x, y: cursor.y))
     forgetHeldButtons()
-    guard mode == .control, !held.isEmpty else { return }
-    let events = held.map { RemoteDesktopInputEvent.mouseButton(button: $0, action: .up, x: cursor.x, y: cursor.y) }
+    guard mode == .control, !events.isEmpty else { return }
     if let session = binarySession {
       flushPendingBinaryInputs()
       for event in events { session.send(.input(event)) }
@@ -1078,7 +1065,8 @@ final class RemoteDesktopStream {
       let readyWidth,
       let readyHeight,
       let controller,
-      let operatorInfo
+      let operatorInfo,
+      let capabilities
     ):
       viewerId = readyViewerId
       if let readyMode { mode = readyMode }
@@ -1088,6 +1076,7 @@ final class RemoteDesktopStream {
       hardwareEncoded = readyHardware
       activeController = controller
       agentOperator = operatorInfo
+      countsClicks = capabilities.countsClicks
       if readyWidth > 0, readyHeight > 0 {
         pictureSize = CGSize(width: readyWidth, height: readyHeight)
       }
@@ -1258,6 +1247,7 @@ final class RemoteDesktopStream {
         self.codec = result.codec
         self.hardwareEncoded = result.hardwareEncoder
         self.activeController = result.activeController
+        self.countsClicks = result.capabilities.countsClicks
         self.claim.granted(result.mode, controller: result.activeController, own: self.ownViewerIds)
         if result.width > 0, result.height > 0 {
           self.pictureSize = CGSize(width: result.width, height: result.height)
@@ -1668,6 +1658,7 @@ final class RemoteDesktopStream {
     gate.lost()
     stickyModifiers.clear()
     forgetHeldButtons()
+    countsClicks = false
     isSwitchingDisplay = false
     cursorSync.releaseLocalControl()
     pendingJpegDecodes = 0
@@ -1833,6 +1824,7 @@ final class RemoteDesktopStream {
     cursorReconcileTask?.cancel()
     cursorReconcileTask = nil
     cursorSync.resetForDisplayChange()
+    mouseButtons.endRow()
     if cursor != cursorSync.cursor {
       cursor = cursorSync.cursor
     }

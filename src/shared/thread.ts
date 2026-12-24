@@ -105,6 +105,7 @@ import type {
 import type { MemoryAction, MemoryDraft, MemoryLayer, MemoryWriteStatus } from './memory'
 import type { PluginConversion } from './plugin-convert'
 import type { ProjectConfigSkippedView } from './project-config-consent'
+import { relatedMessageBody } from './related-message'
 import {
   isPermissionScope,
   isRoutineReportPolicy,
@@ -724,6 +725,13 @@ export interface FromSession {
    * these fields, never as the text the agent got.
    */
   event?: FromYuyuEvent
+  /**
+   * With `outside`, the highest level work may get in the turn this message sets off: what the user
+   * lets the one behind it have. Null when the sender knew that nobody else was behind it, which
+   * holds even if its session is in such a turn by the time this arrives. Absent when it does not
+   * say, and then the session's own turn does, or it counts as `read`.
+   */
+  ceiling?: BotGrantLevel | null
   /** The sender's turn was set off by someone else's text, so the receiver's is too. */
   outside?: true
   /**
@@ -1120,6 +1128,9 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(bot ? { bot } : {}),
     ...(handoff ? { handoff } : {}),
     ...(event ? { event } : {}),
+    ...(raw.ceiling === null || (raw.outside === true && isBotGrantLevel(raw.ceiling))
+      ? { ceiling: raw.ceiling }
+      : {}),
     ...(raw.outside === true ? { outside: true as const } : {}),
     ...(isTurnOrigin(raw.turnOrigin) ? { turnOrigin: raw.turnOrigin } : {}),
   }
@@ -5912,13 +5923,14 @@ export function kettuEventFrom(source: {
 
 /**
  * Builds a concise single-line preview summary from prompt content, stripping any legacy Bot
- * context preamble, collapsing whitespace, and capping length without splitting surrogate pairs.
+ * context preamble and the source around a related session's message, collapsing whitespace, and
+ * capping length without splitting surrogate pairs.
  */
 export function summarizePendingInterSessionContent(content: readonly UserContent[]): string {
   const parts: string[] = []
   for (const part of content) {
     if (part.type === 'text') {
-      const text = stripLegacyBotContext(part.text).trim()
+      const text = (relatedMessageBody(part.text) ?? stripLegacyBotContext(part.text)).trim()
       if (text) parts.push(text)
     } else if (part.ref.kind === 'link') {
       const link = part.ref.name.trim() || part.ref.uri.trim()

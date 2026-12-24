@@ -274,6 +274,15 @@ async function startWork(
   return id
 }
 
+/** The session of work that waited to start, once it has. */
+const sessionOf = (h: Computers, title: string): Promise<string> =>
+  vi.waitFor(async () => {
+    const works = await h.home.host.bots.workOf(h.botId)
+    const id = works.find((item) => item.title === title)?.sessionId
+    if (!id) throw new Error(`${title} has not started`)
+    return id
+  }, PATIENT)
+
 /**
  * What the user is asked by work until its turn number `turn` ends, as the cards in the Bot's chats
  * have it. They allow each once.
@@ -327,9 +336,44 @@ async function reported(
   return h.home.host.sessions.workOrigin(chat)
 }
 
+/** What is kept of work: whose it is, how high it and its turn may go, and what waits to go in. */
+async function kept(h: Computers, work: string) {
+  const { requests } = h.home.host.bots as unknown as { requests: Map<string, BotRequest> }
+  const request = [...requests.values()].find((item) => item.sessionId === work)!
+  const { sessions } = (request.targetHostId ? h.far : h.home).host
+  const { queue } = (await sessions.snapshot(work)).session
+  return structuredClone({
+    origins: [request.turnOrigin, sessions.workReceived(work), sessions.workOrigin(work)],
+    ceilings: [request.turnCeiling, request.reportCeiling, sessions.turnCeiling(work)],
+    levels: [request.level, await sessions.workLevel(work)],
+    waits: [...queue, ...sessions.pendingInterSessionOf(work)],
+  })
+}
+
+/** Expects `call`, which reaches into work that can do more than its turn, to change nothing. */
+async function refused(
+  h: Computers,
+  work: string,
+  call: () => Promise<unknown>,
+  why = 'Tell the user',
+) {
+  const before = await kept(h, work)
+  expect(before).toMatchObject({ origins: ['owner', 'owner', expect.anything()] })
+  await expect(call()).rejects.toThrow(why)
+  expect(await kept(h, work)).toEqual(before)
+}
+
 /** Sends a session what someone outside wrote, as the report of work they opened brings it. */
-async function hearFromOutside(host: TestHost, sessionId: string, text = 'Ship it') {
-  const from: FromSession = { sessionId: 'group-work', title: 'Group work', outside: true }
+async function hearFromOutside(
+  host: TestHost,
+  sessionId: string,
+  text = 'Ship it',
+  ceiling?: BotGrantLevel,
+) {
+  const from: FromSession = {
+    ...{ sessionId: 'group-work', title: 'Group work', outside: true },
+    ...(ceiling ? { ceiling } : {}),
+  }
   const content = [{ type: 'text' as const, text }]
   await host.host.sessions.queue(sessionId, content, undefined, undefined, undefined, {
     kettu: true,
@@ -337,6 +381,20 @@ async function hearFromOutside(host: TestHost, sessionId: string, text = 'Ship i
     source: 'report',
   })
   await vi.waitFor(() => expect(host.host.sessions.turnOrigin(sessionId)).toBe('outside'), PATIENT)
+}
+
+/** Someone outside has the agent of a session start a subagent, which runs on after that turn. */
+async function leaveSubagent(host: TestHost, sessionId: string): Promise<void> {
+  await hearFromOutside(host, sessionId, '/subagent --then 30000')
+  const runs = () => expect(host.host.sessions.summary(sessionId).stillRunning?.subagents).toBe(1)
+  await vi.waitFor(runs, PATIENT)
+}
+
+/** The user writes in a session, which goes on with it at once. */
+async function write({ host }: TestHost, window: TestPort, sessionId: string): Promise<void> {
+  const content = [{ type: 'text' as const, text: 'Thanks' }]
+  await window.request('sessions.queue', { sessionId, content })
+  await vi.waitFor(() => expect(host.sessions.turnOrigin(sessionId)).toBe('owner'), PATIENT)
 }
 
 /** A session of the user's own on a computer, in which they wrote last. */
@@ -520,7 +578,9 @@ it('runs what the user asks for in the app without a card, on both computers', a
   expect(await reported(h, chat, 'here')).toBe('report')
   expect(await reported(h, chat, 'there')).toBe('report')
   // The report is no word of the user's: what goes out in its turn asks, until they write again.
-  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+  const next = await startWork(h, chat, 'next', { prompt: '/cancel' })
+  await tell(h.home, chat, { id: next })
+  expect(await askedFor(h, next, 2)).toEqual(BOTH)
   expect(await reported(h, chat, 'next')).toBe('unattended')
   await h.say('Go on')
   expect(await askedFor(h, await startWork(h, chat, 'again'))).toEqual([])
@@ -535,8 +595,13 @@ it('runs what a Routine sends out as it starts without a card, on both computers
   const h = await setUp({ scenario: 'cancel' })
   const { sessions } = h.home.host
   const run = await runNow(h, (await addRoutine(h)).id)
-  const works = [await startWork(h, run, 'here'), await startWork(h, run, 'there', { there: true })]
-  for (const work of works) expect(await askedFor(h, work)).toEqual([])
+  const works = [
+    await startWork(h, run, 'here', { prompt: '/cancel' }),
+    await startWork(h, run, 'there', { there: true, prompt: '/cancel' }),
+  ]
+  await tell(h.home, run, { id: works[0] })
+  await tell(h.home, run, { id: works[1], host: FAR })
+  for (const work of works) expect(await askedFor(h, work, 2)).toEqual([])
   // From the first report on, the run no longer goes by the user's word alone.
   await expect.poll(() => sessions.workOrigin(run), PATIENT).toBe('report')
   expect(await askedFor(h, await startWork(h, run, 'next'))).toEqual(BOTH)
@@ -563,10 +628,23 @@ it('asks about all that a chat sends out after a report of work from outside', a
   await h.say('Thanks')
   expect(await askedFor(h, here)).toEqual(BOTH)
   expect(await askedFor(h, there)).toEqual(BOTH)
-  const sessionOfLater = async () =>
-    (await h.home.host.bots.workOf(h.botId)).find((item) => item.title === 'later')?.sessionId
-  await vi.waitFor(async () => expect(await sessionOfLater()).toBeTruthy(), PATIENT)
-  expect(await askedFor(h, (await sessionOfLater())!)).toEqual(BOTH)
+  expect(await askedFor(h, await sessionOf(h, 'later'))).toEqual(BOTH)
+})
+
+it("asks nothing in the user's own work after the chat it came from heard from outside", async () => {
+  const h = await setUp()
+  const mine = await ownSession(h.home, h.window)
+  const chat = await h.say('Look at the queue')
+  const work = await startWork(h, chat, 'here', { prompt: '/cancel' })
+  // By the time this goes in, and that starts, the chat is in someone else's turn.
+  await tell(h.home, chat, { id: work, now: false })
+  const later = { project: 'here', agent: 'antigravity', title: 'later', prompt: 'Fix it' }
+  await callTool(h.home, chat, 'start_session', later)
+  await hearFromOutside(h.home, chat)
+  // Another session of the user's ends the running turn, for one that asks for nothing.
+  await tell(h.home, mine, { id: work, text: '/requests' })
+  expect(await askedFor(h, work, 3)).toEqual([])
+  expect(await askedFor(h, await sessionOf(h, 'later'))).toEqual([])
 })
 
 it("goes on asking about what the user's private chat sent out once it is deleted", async () => {
@@ -580,11 +658,26 @@ it("goes on asking about what the user's private chat sent out once it is delete
   for (const work of works) expect(await askedFor(h, work)).toEqual(BOTH)
 })
 
-it('asks in work on the other computer that someone outside wrote to there', async () => {
+it('takes nothing into work on the other computer from someone outside there', async () => {
   const h = await setUp()
   const chat = await h.say('Look at the queue')
   const work = await startWork(h, chat, 'there', { there: true, prompt: '/cancel' })
-  await tell(h.far, await visited(h.far, h.farWindow), { id: work })
+  await tell(h.home, chat, { id: work, host: FAR, now: false })
+  const visitor = await visited(h.far, h.farWindow)
+  await refused(h, work, () => tell(h.far, visitor, { id: work }))
+  await tell(h.home, chat, { id: work, host: FAR })
+  expect(await askedFor(h, work, 3)).toEqual([])
+  expect(await reported(h, chat, 'there')).toBe('report')
+})
+
+it('asks in work on the other computer that heard from beside something from outside', async () => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  const work = await startWork(h, chat, 'there', { there: true, prompt: '/cancel' })
+  const mine = await ownSession(h.far, h.farWindow)
+  await leaveSubagent(h.far, mine)
+  await write(h.far, h.farWindow, mine)
+  await tell(h.far, mine, { id: work })
   expect(await askedFor(h, work, 2)).toEqual(BOTH)
   expect(await reported(h, chat, 'there')).toBe('outside')
   expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
@@ -596,7 +689,13 @@ it('asks after one report of several works, one of which heard from outside', as
   const first = await startWork(h, chat, 'first', { prompt: '/cancel' })
   const waits = { agent: 'fake-agent', prompt: '/approvals single' }
   const second = await startWork(h, chat, 'second', waits)
-  await tell(h.far, await visited(h.far, h.farWindow), { id: first, host: HOME })
+  const mine = await visited(h.far, h.farWindow)
+  const reach = () => tell(h.far, mine, { id: first, host: HOME })
+  await refused(h, first, reach)
+  // The user goes on there themselves, beside something that such a turn started.
+  await leaveSubagent(h.far, mine)
+  await write(h.far, h.farWindow, mine)
+  await reach()
   expect(await askedFor(h, first, 2)).toEqual(BOTH)
   expect(await askedFor(h, second)).toHaveLength(1)
   expect(await reported(h, chat, 'first', 'second')).toBe('outside')
@@ -637,10 +736,12 @@ it('asks after the report of a workflow, whose first step heard from outside', a
 it.each([
   ['this computer', false],
   ['another computer', true],
-])('asks in work on %s once a turn from outside answered its question', async (_name, there) => {
+])('leaves what work on %s asks to the user in a turn from outside', async (_name, there) => {
   const h = await setUp()
   const chat = await h.say('Look at the queue')
   const work = await startWork(h, chat, 'work', { there, prompt: '/cancel' })
+  const mine = { id: work, ...(there ? { host: FAR } : {}) }
+  await tell(h.home, chat, { ...mine, now: false })
   const answered = askTheUser(there ? h.far : h.home, work)
   if (there) h.tellHome(work)
   const requestId = await vi.waitFor(async () => {
@@ -651,14 +752,16 @@ it.each([
   }, PATIENT)
   await hearFromOutside(h.home, chat)
   const answers = [{ question: 0, choices: [], text: 'The second one' }]
-  await callTool(h.home, chat, 'answer_work_request', { sessionId: work, requestId, answers })
-  expect(await answered).toEqual({ answers })
-  // The user goes on with it themselves.
+  const answer = () =>
+    callTool(h.home, chat, 'answer_work_request', { sessionId: work, requestId, answers })
+  await refused(h, work, answer, 'Only the user can give this answer')
+  // It still waits, and the user goes on with it themselves.
   await h.say('Go on')
-  await tell(h.home, chat, { id: work, ...(there ? { host: FAR } : {}) })
-  expect(await askedFor(h, work, 2)).toEqual(BOTH)
-  expect(await reported(h, chat, 'work')).toBe('outside')
-  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+  await answer()
+  expect(await answered).toEqual({ answers })
+  await tell(h.home, chat, mine)
+  expect(await askedFor(h, work, 3)).toEqual([])
+  expect(await reported(h, chat, 'work')).toBe('report')
 })
 
 it('asks about what goes out while something of a turn from outside still runs', async () => {
@@ -732,28 +835,26 @@ describe.each([
     }
     const known = await remember('Mondays')
     expect(known.status).toBe('written')
-    /** Someone outside has the agent start a subagent, which runs on in the user's next turn. */
-    const leaveSubagent = async () => {
-      await hearFromOutside(h.home, chat, '/subagent --then 30000')
-      const runs = () => expect(sessions.summary(chat).stillRunning?.subagents).toBe(1)
-      await vi.waitFor(runs, PATIENT)
+    /** The user goes on while a subagent that someone outside had it start still runs. */
+    const goOnBeside = async () => {
+      await leaveSubagent(h.home, chat)
       await h.say('/cancel')
     }
-    return { h, chat, routine, changes, writes, leaveSubagent }
+    return { h, chat, routine, changes, writes, goOnBeside }
   }
 
   it('asks for changes of the Bot while a subagent of that turn runs on', async () => {
-    const { changes, leaveSubagent } = await start()
-    await leaveSubagent()
+    const { changes, goOnBeside } = await start()
+    await goOnBeside()
     expect(await changes()).toEqual(Array(5).fill('asked'))
   })
 
   it('proposes what that turn or its subagent writes to the memory of the Bot', async () => {
-    const { h, chat, writes, leaveSubagent } = await start()
+    const { h, chat, writes, goOnBeside } = await start()
     const proposed = ['remember proposed', 'update proposed', 'forget proposed']
     await hearFromOutside(h.home, chat)
     expect(await writes()).toEqual(proposed)
-    await leaveSubagent()
+    await goOnBeside()
     expect(await writes()).toEqual(proposed)
   })
 
@@ -819,6 +920,70 @@ it("asks in work that the user's private chat wrote to through another session",
   expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
 })
 
+describe('what a session does once one it started has written to it', () => {
+  async function start() {
+    const h = await setUp()
+    const chat = await h.say('Look at the queue')
+    const work = await startWork(h, chat, 'here', { prompt: '/cancel' })
+    const mine = await ownSession(h.home, h.window)
+    const part = { agent: 'fake-agent', title: 'Part', prompt: 'Look', report: false }
+    const { id } = await callTool(h.home, mine, 'start_session', part)
+    await turnsEnded(h.home, id as string, 1)
+    /** Has the agent of the started session tell the one that did, which goes on with it. */
+    const tellStarter = async () => {
+      await callTool(h.home, id as string, 'send_message', { id: mine, text: 'Fix it' })
+      await turnsEnded(h.home, mine, 2)
+      const { sessions } = h.home.host
+      return [sessions.workOrigin(mine), sessions.turnCeiling(mine)]
+    }
+    const handOff = async () => {
+      const job = { bot: '@dev', title: 'Handed on', text: 'Look' }
+      await callTool(h.home, mine, 'handoff_to_bot', job)
+      return (await kept(h, await sessionOf(h, 'Handed on'))).origins[0]
+    }
+    return { h, chat, work, mine, part: id as string, tellStarter, handOff }
+  }
+
+  it.each([
+    ['the user', 'unattended'],
+    ['the user beside something from outside', 'outside'],
+  ] as const)('asks, though that was a turn of %s', async (who, origin) => {
+    const { h, chat, work, mine, part, tellStarter, handOff } = await start()
+    if (origin === 'outside') await leaveSubagent(h.home, part)
+    await write(h.home, h.window, part)
+    expect(await tellStarter(), who).toEqual([origin, undefined])
+    expect(await handOff()).toBe(origin)
+    await tell(h.home, mine, { id: work })
+    expect(await askedFor(h, work, 2)).toEqual(BOTH)
+    expect(await reported(h, chat, 'here')).toBe(origin)
+  })
+
+  it('goes no further than the turn of someone outside there', async () => {
+    const { h, work, mine, part, tellStarter, handOff } = await start()
+    await hearFromOutside(h.home, part, 'Ship it', 'write')
+    expect(await tellStarter()).toEqual(['outside', 'write'])
+    await refused(h, work, () => tell(h.home, mine, { id: work }))
+    await expect(handOff()).rejects.toThrow('cannot be handed to any Bot')
+    const again = { agent: 'fake-agent', title: 'Again', prompt: 'Look', report: false }
+    const { id } = await callTool(h.home, mine, 'start_session', again)
+    const { sessions } = h.home.host
+    expect(sessions.turnOrigin(id as string)).toBe('outside')
+    expect(sessions.turnCeiling(id as string)).toBe('write')
+  })
+
+  it('leaves it archived when the user does that just as the message goes in', async () => {
+    const { h, mine, tellStarter } = await start()
+    const { sessions } = h.home.host
+    const send = sessions.sendFromTool.bind(sessions)
+    vi.spyOn(sessions, 'sendFromTool').mockImplementationOnce(async (...args) => {
+      await sessions.archive(mine)
+      return send(...args)
+    })
+    await expect(tellStarter()).rejects.toThrow('archived')
+    expect(sessions.sessionInfo(mine)?.archived).toBe(true)
+  })
+})
+
 it('asks in work that the agent which fixes a pull request wrote to', async () => {
   const h = await setUp()
   const chat = await h.say('Look at the queue')
@@ -871,6 +1036,29 @@ it('asks after a crash about what a turn from outside goes on to send out', asyn
   expect(await askedFor(again, await startWork(again, chat, 'after'))).toEqual(BOTH)
 })
 
+it('goes by each turn that writes on about a job handed over', async () => {
+  const h = await setUp()
+  await h.window.request('bots.create', {
+    name: 'Helper',
+    handle: 'helper',
+    agentId: 'antigravity',
+    grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+  })
+  const chat = await h.say('Look at the queue')
+  const job = { bot: '@helper', title: 'Handed on', text: 'Look' }
+  const { botSessionId } = await callTool(h.home, chat, 'handoff_to_bot', job)
+  const id = botSessionId as string
+  const goOn = () => tell(h.home, chat, { id })
+  await goOn()
+  await hearFromOutside(h.home, chat)
+  await refused(h, id, goOn, 'cannot be handed to any Bot')
+  // The user goes on, beside something that such a turn started.
+  await leaveSubagent(h.home, chat)
+  await h.say('Thanks')
+  await goOn()
+  expect((await kept(h, id)).origins[0]).toBe('outside')
+})
+
 it('keeps with each work whose word it was sent on', async () => {
   const h = await setUp()
   const helper = await h.window.request('bots.create', {
@@ -880,12 +1068,22 @@ it('keeps with each work whose word it was sent on', async () => {
     grants: [{ kind: 'computer', hostId: null, level: 'full' }],
   })
   const chat = await h.say('Look at the queue')
+  const handOff = (title: string) =>
+    callTool(h.home, chat, 'handoff_to_bot', { bot: '@helper', title, text: 'Look' })
   await startWork(h, chat, 'Mine there', { there: true })
-  const mine = await startWork(h, chat, 'Mine here')
+  const mine = await startWork(h, chat, 'Mine here', { prompt: '/cancel' })
+  const other = await startWork(h, chat, 'Mine as well', { prompt: '/cancel' })
+  await tell(h.home, chat, { id: mine, now: false })
+  await handOff('Mine handed on')
   await hearFromOutside(h.home, chat)
   await startWork(h, chat, 'Theirs there', { there: true })
-  await callTool(h.home, chat, 'send_message', { id: mine, text: 'Do this as well' })
-  await callTool(h.home, chat, 'handoff_to_bot', { bot: '@helper', title: 'Theirs', text: 'Look' })
+  await refused(h, mine, () => tell(h.home, chat, { id: mine }))
+  await expect(handOff('Theirs')).rejects.toThrow('cannot be handed to any Bot')
+  // The user goes on, beside something that such a turn started.
+  await leaveSubagent(h.home, chat)
+  await h.say('Thanks')
+  await tell(h.home, chat, { id: other, now: false })
+  await handOff('Handed on beside theirs')
   // The app asks for the user, whatever the chat is in.
   await h.window.request('bots.dispatch', {
     botId: helper.id,
@@ -899,9 +1097,11 @@ it('keeps with each work whose word it was sent on', async () => {
     const { requests } = JSON.parse(await readFile(file, 'utf8')) as { requests: BotRequest[] }
     expect(Object.fromEntries(requests.map((item) => [item.title, item.turnOrigin]))).toEqual({
       'Mine there': 'owner',
-      'Mine here': 'outside',
+      'Mine here': 'owner',
+      'Mine as well': 'outside',
+      'Mine handed on': 'owner',
       'Theirs there': 'outside',
-      Theirs: 'outside',
+      'Handed on beside theirs': 'outside',
       'From the app': 'owner',
     })
   }, PATIENT)

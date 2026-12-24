@@ -104,6 +104,7 @@ struct ImportSessionsSheet: View {
       .safeAreaInset(edge: .bottom) { foot }
       .ignoresSafeArea(.keyboard, edges: .bottom)
     }
+    .progressViewStyle(.dots)
     .presentationDetents([.large])
     .interactiveDismissDisabled(running)
     .task { await start() }
@@ -277,7 +278,7 @@ struct ImportSessionsSheet: View {
       Button(action: importSelected) {
         if running {
           HStack(spacing: 8) {
-            ProgressView().tint(Palette.primaryInk)
+            ProgressView()
             Text("Importing…")
           }
         } else if count == 0 {

@@ -395,7 +395,7 @@ describe.each(USES)('a faster relay beside $what', ({ begin }) => {
       within: 2_000,
     },
     {
-      // Sooner than the 9 s after which the connection is given up.
+      // Sooner than the 15 s after which the connection is given up.
       why: 'a request goes unanswered',
       act: async (t: Setup) => {
         // Past the time a ping before this one has for its answer.
