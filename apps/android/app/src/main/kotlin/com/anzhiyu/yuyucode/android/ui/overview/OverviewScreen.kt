@@ -76,6 +76,7 @@ import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarOpen
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarToggle
 import com.anzhiyu.yuyucode.android.ui.main.TabletSidebarToggleButton
 import com.anzhiyu.yuyucode.android.ui.requests.rememberGlobalWaitingEntries
+import com.anzhiyu.yuyucode.android.ui.teams.devicesToApprove
 import com.anzhiyu.yuyucode.kit.model.OverviewTab
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.countArchivableOpenReports
@@ -196,13 +197,16 @@ fun OverviewScreen(
     val allReviewItems = remember(allReviewGroups) { allReviewGroups.allOrdered }
 
     var reviewFilter by remember { mutableStateOf(OverviewReviewFilter.All) }
-    val filterCounts = remember(allReviewItems) { countOverviewReviewFilters(allReviewItems) }
-    val filteredReviewItems = remember(allReviewItems, reviewFilter) {
-        if (allReviewItems.size <= OVERVIEW_FILTER_MIN_ITEMS || reviewFilter == OverviewReviewFilter.All) {
-            allReviewItems
-        } else {
-            allReviewItems.filter { matchesOverviewReviewFilter(it, reviewFilter) }
-        }
+    val teamItems = app.devicesToApprove(nowMs)
+    // A device that waits is counted with what holds an agent up, as somebody waits for it as well.
+    val reviewCounts = allReviewGroups.counts.let { it.copy(blocking = it.blocking + teamItems.size) }
+    val filterCounts = remember(allReviewItems, teamItems.size) {
+        countOverviewReviewFilters(allReviewItems, teamItems.size)
+    }
+    val showsAll = reviewCounts.total <= OVERVIEW_FILTER_MIN_ITEMS || reviewFilter == OverviewReviewFilter.All
+    val filteredTeamItems = if (showsAll || reviewFilter == OverviewReviewFilter.Team) teamItems else emptyList()
+    val filteredReviewItems = remember(allReviewItems, reviewFilter, showsAll) {
+        if (showsAll) allReviewItems else allReviewItems.filter { matchesOverviewReviewFilter(it, reviewFilter) }
     }
     val filteredReviewGroups = remember(filteredReviewItems) {
         groupOverviewDecisions(filteredReviewItems) { it.group }
@@ -224,11 +228,11 @@ fun OverviewScreen(
 
     // Smart default tab landing: automatically falls into Panorama when Needs review == 0,
     // locking once the user explicitly picks a tab.
-    var tab by remember { mutableStateOf(resolveDefaultOverviewTab(allReviewGroups.counts.total)) }
+    var tab by remember { mutableStateOf(resolveDefaultOverviewTab(reviewCounts.total)) }
     var tabLocked by remember { mutableStateOf(false) }
-    LaunchedEffect(allReviewGroups.counts.total, tabLocked) {
+    LaunchedEffect(reviewCounts.total, tabLocked) {
         if (!tabLocked) {
-            tab = resolveDefaultOverviewTab(allReviewGroups.counts.total)
+            tab = resolveDefaultOverviewTab(reviewCounts.total)
         }
     }
 
@@ -378,17 +382,17 @@ fun OverviewScreen(
 
     // Dynamic subtitle status summary for the left-aligned App Bar
     val subtitleText = remember(
-        allReviewGroups.counts.total,
+        reviewCounts.total,
         liveJobs.size,
         effectiveHostFilter,
         scopedHostPairs,
         langVersion,
     ) {
         val status = when {
-            allReviewGroups.counts.total > 0 && liveJobs.isNotEmpty() ->
-                YuyuStrings.tf("%lld to review · %lld running", allReviewGroups.counts.total.toLong(), liveJobs.size.toLong())
-            allReviewGroups.counts.total > 0 ->
-                YuyuStrings.tf("%lld to review", allReviewGroups.counts.total.toLong())
+            reviewCounts.total > 0 && liveJobs.isNotEmpty() ->
+                YuyuStrings.tf("%lld to review · %lld running", reviewCounts.total.toLong(), liveJobs.size.toLong())
+            reviewCounts.total > 0 ->
+                YuyuStrings.tf("%lld to review", reviewCounts.total.toLong())
             liveJobs.isNotEmpty() ->
                 YuyuStrings.tf("%lld running (overview)", liveJobs.size.toLong())
             else -> YuyuStrings.t("All clear and quiet")
@@ -480,6 +484,7 @@ fun OverviewScreen(
                     onRefresh = {
                         refreshNonce++
                         scopedHosts.forEach { it.scheduleRefresh() }
+                        app.teams.readSoon()
                         showOverviewSnackbar(YuyuStrings.t("Overview refreshed"))
                     },
                     onSelectHostFilter = { hostId ->
@@ -488,8 +493,8 @@ fun OverviewScreen(
                 )
 
                 // 2. Native 3-segment control (`Needs review / Panorama / Resolved`)
-                val reviewTabLabel = if (allReviewGroups.counts.total > 0) {
-                    "${YuyuStrings.t("Needs review (overview)")} (${allReviewGroups.counts.total})"
+                val reviewTabLabel = if (reviewCounts.total > 0) {
+                    "${YuyuStrings.t("Needs review (overview)")} (${reviewCounts.total})"
                 } else {
                     YuyuStrings.t("Needs review (overview)")
                 }
@@ -557,7 +562,7 @@ fun OverviewScreen(
                             if (isWide) {
                                 Row(modifier = Modifier.fillMaxSize()) {
                                     OverviewReviewQueuePane(
-                                        allGroups = allReviewGroups,
+                                        filteredTeamItems = filteredTeamItems,
                                         filteredGroups = filteredReviewGroups,
                                         activeFilter = reviewFilter,
                                         filterCounts = filterCounts,
@@ -577,6 +582,7 @@ fun OverviewScreen(
                                         },
                                         onRunBatchAllow = ::runBatchAllow,
                                         onOpenItem = { clicked -> selectedReviewKey = clicked.key },
+                                        onOpenTeamItem = { onNavigate(AppRoute.TeamMembers(it.team.id)) },
                                         allHostStates = allHostStates,
                                         answersByHost = answersByHost,
                                         requestSnapshot = requestSnapshot,
@@ -633,7 +639,7 @@ fun OverviewScreen(
                                 }
                             } else {
                                 OverviewReviewQueuePane(
-                                    allGroups = allReviewGroups,
+                                    filteredTeamItems = filteredTeamItems,
                                     filteredGroups = filteredReviewGroups,
                                     activeFilter = reviewFilter,
                                     filterCounts = filterCounts,
@@ -656,6 +662,7 @@ fun OverviewScreen(
                                         selectedReviewKey = clicked.key
                                         phoneStageOpen = true
                                     },
+                                    onOpenTeamItem = { onNavigate(AppRoute.TeamMembers(it.team.id)) },
                                     allHostStates = allHostStates,
                                     answersByHost = answersByHost,
                                     requestSnapshot = requestSnapshot,
@@ -675,7 +682,7 @@ fun OverviewScreen(
                             isWide = isWide,
                             scopedHosts = scopedHostPairs,
                             effectiveHostFilter = effectiveHostFilter,
-                            reviewCounts = allReviewGroups.counts,
+                            reviewCounts = reviewCounts,
                             liveJobs = liveJobs,
                             routinesByHost = requestSnapshot.routinesByHost,
                             refreshNonce = refreshNonce,

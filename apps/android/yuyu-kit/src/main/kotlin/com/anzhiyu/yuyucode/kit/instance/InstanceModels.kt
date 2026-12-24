@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.HexCodec
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamSuite
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -17,6 +18,7 @@ import kotlinx.serialization.json.longOrNull
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
+import java.util.Base64
 import java.util.Locale
 
 /** Numeric 3-part client version (`major.minor.patch`) for floor comparisons. */
@@ -129,7 +131,15 @@ data class InstanceDiscovery(
     val policy: InstancePolicyDocument? = null,
     /** Whether a company server renews sign-ins, for which the app brings a key to each. */
     val renewsSignIns: Boolean = false,
+    /** The key this server signs the receipts of team records with, in base64. Null where it has no teams. */
+    val receiptPk: String? = null,
+    /** The keys it used before, which its older receipts still answer to. */
+    val receiptVerifyKeys: List<String> = emptyList(),
 ) {
+    /** Every key a receipt of this server may be signed with. */
+    val receiptKeys: List<ByteArray>
+        get() = (listOfNotNull(receiptPk) + receiptVerifyKeys).mapNotNull(::receiptKeyOf)
+
     val oidcProvider: InstanceIdentityProvider?
         get() = identityProviders.firstOrNull { it.type == "oidc" }
 
@@ -140,6 +150,7 @@ data class InstanceDiscovery(
 
     companion object {
         const val SUPPORTED_SCHEMA_VERSION: Int = 1
+        private const val MAX_RECEIPT_KEYS: Int = 64
         private val INSTANCE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$")
 
         /**
@@ -244,6 +255,23 @@ data class InstanceDiscovery(
                 null
             }
 
+            val receiptElem = root["receiptPk"]
+            val receiptPk = receiptElem?.let {
+                receiptKeyText(it) ?: return DiscoveryParseResult.Failure(DiscoveryError.INVALID_RESPONSE)
+            }
+            val olderReceiptsElem = root["receiptVerifyKeys"]
+            val receiptVerifyKeys = if (olderReceiptsElem == null) {
+                emptyList()
+            } else {
+                val older = olderReceiptsElem as? JsonArray
+                if (older == null || older.size > MAX_RECEIPT_KEYS) {
+                    return DiscoveryParseResult.Failure(DiscoveryError.INVALID_RESPONSE)
+                }
+                older.map {
+                    receiptKeyText(it) ?: return DiscoveryParseResult.Failure(DiscoveryError.INVALID_RESPONSE)
+                }
+            }
+
             return DiscoveryParseResult.Success(
                 InstanceDiscovery(
                     schemaVersion = schemaVersion,
@@ -263,8 +291,20 @@ data class InstanceDiscovery(
                     recovery = recovery,
                     policy = parsedPolicy,
                     renewsSignIns = mode == InstanceMode.SELF_HOSTED && root.obj("session")?.str("renewal") == "idp",
+                    receiptPk = receiptPk,
+                    receiptVerifyKeys = receiptVerifyKeys,
                 ),
             )
+        }
+
+        private fun receiptKeyText(elem: JsonElement): String? =
+            elem.primOrNull()?.takeIf { it.isString }?.content?.takeIf { receiptKeyOf(it) != null }
+
+        /** The 32 bytes of a key written the one way base64 allows, when it can sign at all. */
+        private fun receiptKeyOf(text: String): ByteArray? {
+            val key = runCatching { Base64.getDecoder().decode(text) }.getOrNull() ?: return null
+            if (Base64.getEncoder().encodeToString(key) != text) return null
+            return key.takeIf(TeamSuite::validSigningKey)
         }
 
         /** Re-validates a persisted [InstanceDiscovery] loaded from disk against [expectedOrigin]. */
@@ -302,10 +342,11 @@ data class InstanceDiscovery(
                 }
             }
             if (discovery.mode == InstanceMode.SELF_HOSTED && !hasOidc) return false
-            return true
+            val receiptKeys = listOfNotNull(discovery.receiptPk) + discovery.receiptVerifyKeys
+            return receiptKeys.all { receiptKeyOf(it) != null }
         }
 
-        private fun sanitizeDisplayName(raw: String?): String? {
+        internal fun sanitizeDisplayName(raw: String?): String? {
             val trimmed = raw?.trim() ?: return null
             if (trimmed.isEmpty()) return null
             val sb = StringBuilder(minOf(trimmed.length, 100))

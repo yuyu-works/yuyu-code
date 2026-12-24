@@ -273,6 +273,7 @@ internal fun nextOverviewReadyExpiryMs(
 /** Compact category filter pills shown above Needs Review when total items > 3. */
 internal enum class OverviewReviewFilter {
     All,
+    Team,
     Permission,
     Plan,
     Delivery,
@@ -285,9 +286,11 @@ internal data class OverviewReviewFilterCounts(
     val plan: Int,
     val delivery: Int,
     val failure: Int,
+    val team: Int = 0,
 ) {
     fun countFor(filter: OverviewReviewFilter): Int = when (filter) {
         OverviewReviewFilter.All -> all
+        OverviewReviewFilter.Team -> team
         OverviewReviewFilter.Permission -> permission
         OverviewReviewFilter.Plan -> plan
         OverviewReviewFilter.Delivery -> delivery
@@ -376,7 +379,7 @@ internal fun matchesOverviewReviewFilter(
                 item.entry.needItem.kind is NeedItem.Kind.Task
             OverviewReviewFilter.Delivery -> item.entry.request is ThreadRequest.BotDelivery ||
                 item.entry.request is ThreadRequest.MarketPublish
-            OverviewReviewFilter.Failure -> false
+            OverviewReviewFilter.Failure, OverviewReviewFilter.Team -> false
             OverviewReviewFilter.All -> true
         }
         is OverviewReviewItem.BotWorktreeDelivery -> filter == OverviewReviewFilter.Delivery
@@ -386,14 +389,17 @@ internal fun matchesOverviewReviewFilter(
                 (item.item.kind == AgentInboxKind.HAND_OFF && !item.item.options.isNullOrEmpty())
             OverviewReviewFilter.Delivery -> item.item.kind == AgentInboxKind.REPORT ||
                 (item.item.kind == AgentInboxKind.HAND_OFF && item.item.options.isNullOrEmpty())
-            OverviewReviewFilter.Permission -> false
+            OverviewReviewFilter.Permission, OverviewReviewFilter.Team -> false
             OverviewReviewFilter.All -> true
         }
     }
 }
 
-/** Computes counts for the compact Review filter pills. */
-internal fun countOverviewReviewFilters(items: List<OverviewReviewItem>): OverviewReviewFilterCounts {
+/** Computes counts for the compact Review filter pills, with the [teamItems] that teams bring along. */
+internal fun countOverviewReviewFilters(
+    items: List<OverviewReviewItem>,
+    teamItems: Int = 0,
+): OverviewReviewFilterCounts {
     var permission = 0
     var plan = 0
     var delivery = 0
@@ -405,7 +411,8 @@ internal fun countOverviewReviewFilters(items: List<OverviewReviewItem>): Overvi
         if (matchesOverviewReviewFilter(item, OverviewReviewFilter.Failure)) failure++
     }
     return OverviewReviewFilterCounts(
-        all = items.size,
+        all = items.size + teamItems,
+        team = teamItems,
         permission = permission,
         plan = plan,
         delivery = delivery,
