@@ -341,6 +341,7 @@ import type {
 } from './ssh/tools'
 import type { SshSessionMode } from './ssh/policy'
 import { SERVICE_NAME } from './service-name'
+import { ownServerRoute, type OwnServerRoute } from './own-server'
 import { sliceTextAsTaskLog } from './acp/agy-task-log'
 import { SSH_APPROVAL_WAIT_MS, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import {
@@ -1347,7 +1348,8 @@ export interface SessionMcp {
   /**
    * What an attach of the session through `connection` passes in `mcpServers`; `suggests` selects
    * tool, marker, or disabled next-message suggestions, and `plan` controls whether Kettu's
-   * `set_plan` tool and prompt are exposed.
+   * `set_plan` tool and prompt are exposed. `route` says how the agent reaches it, HTTP unless
+   * given.
    */
   servers(
     sessionId: string,
@@ -1355,7 +1357,10 @@ export interface SessionMcp {
     connection: AgentConnection,
     suggests: ServiceSuggestMode,
     plan?: boolean,
+    route?: OwnServerRoute,
   ): McpServer[]
+  /** Whether this build has the bridge that takes an agent without MCP over HTTP there. */
+  bridged?(): boolean
   /**
    * Resolves the session's upfront direct MCP tool names (e.g. for Pi deferred-exposure sync
    * with `#4435` empty-memory deferring). Optional for tests and non-deferred hosts.
@@ -17190,6 +17195,10 @@ export class SessionManager {
     live.connection = connection
     live.connectionAgentId = live.record.agentId
     live.commandsGeneration = this.skillGenOf(live.record.agentId)
+    // It may have refused Kettu's own server only as this session opened.
+    if (live.record.origin === 'task' && connection.refusesOwnBridge) {
+      live.stepStructuredReport = true
+    }
     this.syncIdleRelease()
     connection.register(live.record.acpSessionId, live.target)
     this.syncPromptSuggestionsPaused(live)
@@ -17238,8 +17247,8 @@ export class SessionManager {
   /**
    * What an attach of the session hands its agent: the Marketplace's skills, Kettu's own with them
    * while the session reaches Kettu's server, the MCP servers, the artifacts service to an agent
-   * that takes MCP over HTTP while Kettu's server is on for it, then the Marketplace's servers
-   * meant for its agent, and Kettu's memory while it is on. An agent that adds to its system
+   * that reaches it while Kettu's server is on for it, then the Marketplace's servers meant for
+   * its agent, and Kettu's memory while it is on. An agent that adds to its system
    * prompt when a session starts gets the guide, memory and role as one text.
    */
   private async attachOptions(
@@ -17271,9 +17280,7 @@ export class SessionManager {
     const reached = own.length > 0
     if (record.origin === 'task') {
       const live = this.live.get(sessionId)
-      const structured = Boolean(
-        this.deps.mcp && runtime && (!runtime.init.capabilities.mcpHttp || !runtime.kettu),
-      )
+      const structured = Boolean(this.deps.mcp && runtime && !this.ownServerRoute(runtime))
       if (live) {
         live.stepStructuredReport = structured
         if (structured && live.stepFallbackPrompt !== null && live.first) {
@@ -18890,7 +18897,14 @@ export class SessionManager {
     )
   }
 
-  /** The artifacts service, for an agent that takes MCP over HTTP while Kettu's server is on for it. */
+  /** How the agent's process reaches Kettu's own server, null while it does not. */
+  private ownServerRoute(runtime: AgentRuntime): OwnServerRoute | null {
+    if (!runtime.kettu) return null
+    const bridge = this.deps.mcp?.bridged?.() === true && !runtime.connection.refusesOwnBridge
+    return ownServerRoute(runtime.agentId, runtime.init.capabilities, bridge)
+  }
+
+  /** The artifacts service, for an agent that reaches it while Kettu's server is on for it. */
   private kettuServers(
     sessionId: string,
     record: SessionRecord,
@@ -18898,13 +18912,15 @@ export class SessionManager {
     freshPrefix = false,
   ): McpServer[] {
     if (!this.deps.mcp || !runtime) return []
-    return runtime.init.capabilities.mcpHttp && runtime.kettu
+    const route = this.ownServerRoute(runtime)
+    return route
       ? this.deps.mcp.servers(
           sessionId,
           record,
           runtime.connection,
           this.suggestModeFor(record, runtime, freshPrefix),
           this.usesPlanTool(record, runtime),
+          route,
         )
       : []
   }
@@ -19221,9 +19237,7 @@ export class SessionManager {
     if (targets.length === 0) return null
     const allowAgentHandoff = this.deps.settings().bots?.allowAgentHandoff !== false
     const runtime = this.deps.agents.runtime(live.record.agentId)
-    const mcpAvailable = runtime
-      ? runtime.init.capabilities.mcpHttp !== false && runtime.kettu !== false
-      : true
+    const mcpAvailable = runtime ? this.ownServerRoute(runtime) !== null : true
     const mode: BotMentionGuidanceMode = !allowAgentHandoff
       ? 'disabled_by_setting'
       : mcpAvailable
@@ -19655,7 +19669,7 @@ export class SessionManager {
         return fallback()
       }
 
-      const reached = Boolean(this.deps.mcp && runtime.init.capabilities.mcpHttp && runtime.kettu)
+      const reached = Boolean(this.deps.mcp && this.ownServerRoute(runtime))
       const skills = (await this.deps.skills?.(draftRecord, reached)) ?? {}
       const harness = harnessOf(agentId)
       let officialProviderIsolation: boolean | undefined
@@ -34054,7 +34068,9 @@ export class SessionManager {
     const tools = servers.length > 0
     const openclaw = harnessOf(record.agentId) === 'openclaw'
     // What the session's own instructions would hold, the plan paragraph with the guide.
-    const text = record.instructionsAhead
+    // The bridge's entry, unlike one over HTTP, does not carry it.
+    const carried = record.instructionsAhead && servers.every((server) => server.type !== 'stdio')
+    const text = carried
       ? servers
           .flatMap((server) => (server.type === 'stdio' ? [] : (server.prompt ?? [])))
           .join('\n\n')

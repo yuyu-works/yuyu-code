@@ -22074,7 +22074,8 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
         targets.delete(acpId)
       },
       reopen: () => {},
-      newSession: vi.fn(async () => ({ sessionId: 'gem-step-1', config: [] })),
+      refusesOwnBridge: false,
+      newSession: vi.fn(async () => ({ sessionId: `gem-step-${targets.size + 1}`, config: [] })),
       setMode: vi.fn(async () => {}),
       setConfigOption: vi.fn(async () => []),
       loadSession: async () => ({ config: [] }),
@@ -22102,7 +22103,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
     }
     const runtime = {
       agentId: 'gemini' as const,
-      kettu: false,
+      kettu: true,
       init: {
         name: 'gemini',
         version: '1.0.0',
@@ -22145,7 +22146,9 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       ensureReady: async () => runtime,
       toolListing: () => 'all',
     }
+    let bridged = false
     const mcp = {
+      bridged: () => bridged,
       servers: () => [],
       library: () => [],
       detached: () => {},
@@ -22168,7 +22171,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
     const { sessions } = manager({}, { agents, options: optionsStore, mcp, task })
     await sessions.load()
 
-    const summary = await sessions.createStep({
+    const step = {
       agentId: 'gemini',
       projectPath: repo,
       worktree: null,
@@ -22178,7 +22181,8 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       fallbackPrompt: 'Structured fallback prompt with kettu-step-report',
       title: 'Design',
       task: { taskId: 't-1', stepId: 'design', roundId: 'r-1' },
-    })
+    }
+    const summary = await sessions.createStep(step)
 
     await vi.waitFor(() => expect(turnEnded).toHaveBeenCalledTimes(1))
     expect(sessions.usesStructuredReport(summary.id)).toBe(true)
@@ -22191,6 +22195,19 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
         structuredReport: true,
       }),
     )
+
+    // Through the bridge the agent has the tool, unless it refuses it as the session opens.
+    bridged = true
+    const tooled = await sessions.createStep({ ...step, task: { ...step.task, roundId: 'r-2' } })
+    await vi.waitFor(() => expect(turnEnded).toHaveBeenCalledTimes(2))
+    expect(sessions.usesStructuredReport(tooled.id)).toBe(false)
+    expect(sentPrompts[1]).toBe('MCP prompt calling report_step')
+    connection.newSession.mockImplementationOnce(async () => {
+      connection.refusesOwnBridge = true
+      return { sessionId: 'gem-step-refused', config: [] }
+    })
+    const refused = await sessions.createStep({ ...step, task: { ...step.task, roundId: 'r-3' } })
+    expect(sessions.usesStructuredReport(refused.id)).toBe(true)
 
     await sessions.flush()
     await optionsStore.flush()

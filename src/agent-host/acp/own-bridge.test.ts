@@ -1,0 +1,159 @@
+import * as v1 from '@agentclientprotocol/sdk/unstable'
+import * as v2 from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import { describe, expect, it, vi } from 'vitest'
+import { AgentRequestError, type McpServer } from '../connection'
+import { SERVICE_BRIDGE_NAME, SERVICE_NAME } from '../service-name'
+import { AcpConnection, inProcessTransport, type AcpHooks } from './connection'
+import { OwnBridge } from './own-bridge'
+import { AcpV2Connection } from './v2/connection'
+
+const stdio = (name: string, server: string): McpServer => ({
+  type: 'stdio',
+  name,
+  command: '/app/kettu-mcp-bridge',
+  args: ['mcp', 'connect', server, '--agent', 'doubao'],
+  env: [{ name: 'KETTU_MCP_TOKEN', value: 'session-token' }],
+  secret: true,
+})
+const OWN = stdio(SERVICE_NAME, SERVICE_BRIDGE_NAME)
+/** A project's own server of the same name, which its bridge asks for by the plain one. */
+const NAMESAKE = stdio(SERVICE_NAME, SERVICE_NAME)
+
+const refusal = (code: number, message: string, data?: unknown): AgentRequestError =>
+  new AgentRequestError('agent_error', message, code, data)
+
+function setup(answers: (Error | string)[]) {
+  const log = vi.fn()
+  const bridge = new OwnBridge(log)
+  const sent: (readonly McpServer[])[] = []
+  const open = (servers: readonly McpServer[] = [OWN, NAMESAKE]): Promise<string> =>
+    bridge.open(servers, async (asked) => {
+      sent.push(asked)
+      const answer = answers.shift()!
+      if (answer instanceof Error) throw answer
+      return answer
+    })
+  return { bridge, log, open, sent }
+}
+
+describe('OwnBridge', () => {
+  it.each([
+    ['its parameters', refusal(-32602, 'Invalid params')],
+    ['MCP servers by name', refusal(-32000, 'mcpServers are not supported')],
+    ['MCP servers in its details', refusal(-32603, 'Internal error', { details: 'MCP: denied' })],
+  ])(
+    'opens a session once more without the bridge when the agent refuses %s',
+    async (_what, error) => {
+      const { bridge, open, sent } = setup([error, 'opened', 'opened later'])
+      expect(await open()).toBe('opened')
+      expect(sent).toEqual([[OWN, NAMESAKE], [NAMESAKE]])
+      expect(bridge.refused).toBe(true)
+      // It has said so once, so the next session is not refused first.
+      expect(await open()).toBe('opened later')
+      expect(sent).toHaveLength(3)
+      expect(sent[2]).toEqual([NAMESAKE])
+    },
+  )
+
+  it.each([
+    ['a sign-in', new AgentRequestError('auth_required', 'Sign in to use MCP servers')],
+    ['a connection that closed', new AgentRequestError('closed', 'MCP connection closed')],
+    ['another failure', refusal(-32603, 'Internal error')],
+    ['a session it has open', refusal(-32901, 'The session is busy.')],
+  ])('sends nothing twice after %s', async (_what, error) => {
+    const { bridge, open, sent } = setup([error, 'a second session'])
+    await expect(open()).rejects.toBe(error)
+    expect(sent).toHaveLength(1)
+    expect(bridge.refused).toBe(false)
+  })
+
+  it('blames the bridge only for a refusal that ends without it', async () => {
+    const again = refusal(-32602, 'Unknown folder')
+    const { bridge, log, open } = setup([refusal(-32602, 'Unknown folder'), again])
+    await expect(open()).rejects.toBe(again)
+    expect(bridge.refused).toBe(false)
+    expect(log).not.toHaveBeenCalled()
+  })
+
+  it('sends a session without the bridge as it is', async () => {
+    const error = refusal(-32602, 'Invalid params')
+    const { open, sent } = setup([error])
+    await expect(open([NAMESAKE])).rejects.toBe(error)
+    expect(sent).toEqual([[NAMESAKE]])
+  })
+
+  it('logs the reason without the token an agent quotes', async () => {
+    const quoted = `Invalid params: mcpServers.0 ${JSON.stringify(OWN)}`
+    const { log, open } = setup([refusal(-32602, quoted), 'opened'])
+    await open()
+    expect(log).toHaveBeenCalledTimes(1)
+    const [level, message] = log.mock.calls[0]!
+    expect(level).toBe('warn')
+    expect(message).toContain('Invalid params: mcpServers.0')
+    expect(message).not.toContain('session-token')
+  })
+})
+
+/** An agent of either protocol that opens no session with an MCP server, however it opens one. */
+function refusing(version: 'v1' | 'v2') {
+  const asked: string[][] = []
+  const take = (servers: readonly { name: string }[] | undefined): { sessionId: string } => {
+    asked.push((servers ?? []).map(({ name }) => name))
+    if (servers?.length) throw v1.RequestError.invalidParams({ mcpServers: 'not supported' })
+    return { sessionId: 'opened' }
+  }
+  const hooks: AcpHooks = {
+    agentId: 'doubao',
+    account: () => {},
+    traffic: () => {},
+    ignored: () => {},
+    log: () => {},
+  }
+  if (version === 'v2') {
+    const { session, initialize } = v2.methods.agent
+    const app = v2
+      .agent({ name: 'refusing' })
+      .onRequest(initialize, () => ({
+        protocolVersion: v2.PROTOCOL_VERSION,
+        info: { name: 'refusing', version: '1.0.0' },
+        capabilities: { session: { fork: {}, mcp: { stdio: {} } } },
+      }))
+      .onRequest(session.new, ({ params }) => take(params.mcpServers))
+      .onRequest(session.resume, ({ params }) => take(params.mcpServers))
+      .onRequest(session.fork, ({ params }) => take(params.mcpServers))
+    return { asked, connection: AcpV2Connection.connect(inProcessTransport(app), hooks) }
+  }
+  const { session, initialize } = v1.methods.agent
+  const app = v1
+    .agent({ name: 'refusing' })
+    .onRequest(initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, fork: {} } },
+    }))
+    .onRequest(session.new, ({ params }) => take(params.mcpServers))
+    .onRequest(session.load, ({ params }) => take(params.mcpServers))
+    .onRequest(session.resume, ({ params }) => take(params.mcpServers))
+    .onRequest(session.fork, ({ params }) => take(params.mcpServers))
+  return { asked, connection: AcpConnection.connect(inProcessTransport(app), hooks) }
+}
+
+describe.each(['v1', 'v2'] as const)('a session over ACP %s', (version) => {
+  it.each(['new', 'load', 'resume', 'fork'] as const)(
+    'opens by %s with an agent that refuses the bridge',
+    async (how) => {
+      const { asked, connection } = refusing(version)
+      try {
+        await connection.initialize('0.0.0-test')
+        const options = { mcpServers: [OWN] }
+        if (how === 'new') await connection.newSession('/repo', options)
+        if (how === 'load') await connection.loadSession('kept', '/repo', options)
+        if (how === 'resume') await connection.resumeSession('kept', '/repo', options)
+        if (how === 'fork') await connection.forkSession('kept', '/repo', options)
+        expect(asked).toEqual([['kettu'], []])
+        expect(connection.refusesOwnBridge).toBe(true)
+      } finally {
+        connection.close()
+      }
+    },
+  )
+})

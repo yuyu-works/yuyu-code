@@ -1172,6 +1172,11 @@ export interface AgentConnection {
    */
   readonly allowsKettuTools?: boolean
   /**
+   * Whether the agent refused a session for the stdio bridge to Kettu's own server, which then
+   * opened without it, as the later sessions of its process do.
+   */
+  readonly refusesOwnBridge?: boolean
+  /**
    * yuyu: Whether it is sure to leave MCP tools out of a request to `model` until the model asks for
    * them. Missing where its harness does the same for every model, as `defersMcpTools` says.
    */

@@ -262,6 +262,7 @@ import {
 } from './artifacts/runtime/sample-capability'
 import { buildGenUiStandaloneArtifactHtml, type GenUiState } from '@shared/genui'
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
+import { SERVICE_BRIDGE_NAME } from './service-name'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { DamagedRecords } from './damaged-records'
@@ -406,6 +407,7 @@ import {
 } from './settings/tools'
 import {
   ALL_TRANSPORTS,
+  bridgeEntry,
   keyState,
   GATED_SERVER_BYTES,
   libraryServers,
@@ -3994,7 +3996,8 @@ export class AgentHost {
         stopped: (sessionId) => this.fileAccessTools.stopped(sessionId),
       },
       mcp: {
-        servers: (sessionId, record, connection, suggests, plan = true) => {
+        bridged: () => this.mcpBridge !== null,
+        servers: (sessionId, record, connection, suggests, plan = true, route = 'http') => {
           // Third-party custom providers on Claude Code often do not support Anthropic's Tool
           // Search `defer_loading` beta and fall back to eagerly declaring every MCP tool schema
           // on every turn. Use Kettu's compact `core` gateway listing for them so only core tools
@@ -4009,7 +4012,7 @@ export class AgentHost {
                 : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
-          return this.agents.mcpServersByName(record.agentId)
+          const own = this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
                 connection,
                 record.projectPath,
@@ -4029,6 +4032,17 @@ export class AgentHost {
                 skills,
                 geminiSchema,
               )
+          if (route === 'http') return own
+          const access = this.artifactService.bridgeAccess(sessionId)
+          return own.length > 0 && access && this.mcpBridge
+            ? [
+                bridgeEntry({ name: SERVICE_NAME }, SERVICE_BRIDGE_NAME, record.agentId, access, {
+                  bridge: this.mcpBridge,
+                  platform,
+                  env: this.env.agentEnv(),
+                }),
+              ]
+            : []
         },
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
         library: async (sessionId, record, connection, transports, taken, project = []) => {
@@ -8517,7 +8531,7 @@ export class AgentHost {
     }
     this.diagnostics.log(
       'warn',
-      `The MCP bridge is not in this build${file ? ` (${file})` : ''}; agents that speak only stdio get commands to run themselves`,
+      `The MCP bridge is not in this build${file ? ` (${file})` : ''}; agents that speak only stdio get commands to run themselves, and none of ${PRODUCT_NAME}'s own tools`,
     )
   }
 

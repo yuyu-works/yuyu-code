@@ -424,6 +424,10 @@ export class DualAcpConnection implements AgentConnection {
     return this.delegate?.allowsKettuTools
   }
 
+  get refusesOwnBridge(): boolean | undefined {
+    return this.delegate?.refusesOwnBridge
+  }
+
   get offersFullAccess(): (() => boolean) | undefined {
     const fn = this.delegate?.offersFullAccess
     return fn ? () => fn.call(this.delegate) : undefined

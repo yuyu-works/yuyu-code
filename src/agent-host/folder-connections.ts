@@ -242,6 +242,10 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return this.held.allowsKettuTools
   }
 
+  get refusesOwnBridge(): boolean {
+    return [this.held, this.open].some((connection) => connection?.refusesOwnBridge === true)
+  }
+
   close(): void {
     if (this.closedSelf) return
     this.closedSelf = true
