@@ -44,6 +44,47 @@ internal class TeamServerSource(private var known: TeamServer?, private val read
     }
 }
 
+/** Reads signed records on to the last one that the server has. Each is checked before it is taken in. */
+internal class RecordReader(private val server: TeamServerSource) {
+    private var hasReadServerAgain = false
+
+    /**
+     * Reads [ledger] on with the pages that [next] gives. False when the server's last record is one of those
+     * here and not the last, so that it is only behind.
+     */
+    suspend fun pull(ledger: TeamLedger, next: suspend (from: Long) -> ChainPage): Boolean {
+        while (true) {
+            val page = next(ledger.size)
+            val last = ledger.size - 1
+            if (page.head.seq <= last) {
+                if (!ledger.holds(page.head)) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
+                return page.head.seq == last
+            }
+            for (row in page.commits) {
+                if (row.seq != ledger.size) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
+                take(ledger, row)
+                yield()
+            }
+            if (page.hasMore && page.commits.isNotEmpty()) continue
+            // It names a last record that it does not give.
+            if (page.head.seq >= ledger.size) throw TeamCryptoException(ProtocolReason.SYNC_REQUIRED)
+            if (!ledger.holds(page.head)) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
+            return true
+        }
+    }
+
+    private suspend fun take(ledger: TeamLedger, row: CommitRow) {
+        try {
+            ledger.append(row.record, row.receipt, server.get().receiptKeys)
+        } catch (e: TeamCryptoException) {
+            if (e.reason != ProtocolReason.INVALID_RECEIPT || hasReadServerAgain) throw e
+            // The server may sign its receipts with a new key.
+            hasReadServerAgain = true
+            ledger.append(row.record, row.receipt, server.again().receiptKeys)
+        }
+    }
+}
+
 /**
  * Brings one team on this phone up to what its server has. Everything is checked before it is kept
  * or shown. What does not pass ends the run with a [TeamStopException], and an answer that does not
@@ -60,10 +101,12 @@ internal class TeamSync(
     private val isRestoring: Boolean,
     /** The team as this phone had it, when [session] reads it again from its first record. */
     private val former: TeamSession? = null,
+    /** Looks after this phone's request to be let in. */
+    private val asking: TeamAsking? = null,
 ) {
     private val team = session.id
     private val me = TeamIds.hex(account)
-    private var hasReadServerAgain = false
+    private val reader = RecordReader(server)
     private var rejected = 0
     private var isFilling = false
 
@@ -106,8 +149,18 @@ internal class TeamSync(
         data class Out(val ending: TeamEnding) : Outcome
     }
 
+    /** How much of a team is read. */
+    enum class Depth {
+        /** Its records, to sign what follows them. */
+        RECORDS,
+
+        /** What became of this phone's request, and all of the team once it is in. */
+        REQUEST,
+        ALL,
+    }
+
     /** Reads the team. Projects in [skipped] stay as they are. */
-    suspend fun run(skipped: Set<String>, onProgress: () -> Unit): Outcome {
+    suspend fun run(skipped: Set<String>, depth: Depth = Depth.ALL, onProgress: () -> Unit): Outcome {
         view = view.copy(isRestoring = isRestoring)
         try {
             if (!withNewest(null) { pull(null) }) return Outcome.Behind
@@ -121,6 +174,18 @@ internal class TeamSync(
             throw e
         }
         ending()?.let { return Outcome.Out(it) }
+        if (depth == Depth.RECORDS) return Outcome.Read
+        if (asking != null && session.device == null && session.request != null) {
+            if (asking.look() == TeamAsking.Look.READ_ON) {
+                if (!withNewest(null) { pull(null) }) return Outcome.Behind
+                ending()?.let { return Outcome.Out(it) }
+                asking.look()
+            }
+            onProgress()
+            // An approval that does not count leaves nothing of what was read.
+            if (session.ledger == null) return Outcome.Read
+        }
+        if (depth == Depth.REQUEST && session.device == null && view.request?.facts == null) return Outcome.Read
         val ledger = session.ledger!!
         val state = ledger.state!!
         val deviceId = session.deviceId
@@ -136,13 +201,19 @@ internal class TeamSync(
         val projects = api.projects(team).map { it.id }.distinct()
         view = view.copy(projectCount = projects.size)
         onProgress()
-        if (view.standing == TeamStanding.APPROVED) readContent(state, projects, skipped, onProgress)
+        if (view.standing == TeamStanding.APPROVED) {
+            readContent(state, projects, skipped, onProgress)
+            readTasks()
+        }
         view = view.copy(savedAtMs = nowMs(), rejected = rejected, isFilling = isFilling)
         return Outcome.Read
     }
 
+    /** Reads the records of a project on as well. False while the server is behind this phone. */
+    suspend fun readRecords(project: String): Boolean = withNewest(project) { pull(project) }
+
     /** Reads nothing but the records of a stopped team on, for how this phone came to be out of it. Null while it is in. */
-    suspend fun look(): TeamEnding? {
+    suspend fun findEnding(): TeamEnding? {
         try {
             pull(null)
         } catch (_: TeamStopException) {
@@ -157,7 +228,9 @@ internal class TeamSync(
     private fun ending(): TeamEnding? {
         val ledger = session.ledger ?: return null
         val state = ledger.state!!
-        val device = session.deviceId?.let { state.devices[TeamSuite.hexEncode(it)] } ?: return null
+        // One that was let in and out again meanwhile only has its request.
+        val id = session.deviceId ?: session.request?.deviceId
+        val device = id?.let { state.devices[TeamSuite.hexEncode(it)] } ?: return null
         // Someone who left and came back has to have the phone let in again as well.
         if (me in state.members) return TeamEnding.REVOKED.takeIf { device.revoked }
         val removal = ledger.entries.asReversed().firstNotNullOfOrNull { entry ->
@@ -233,7 +306,7 @@ internal class TeamSync(
         val before = former?.ledgerOf(project)
         val known = listOfNotNull(ledger.head, before?.head, session.keys.head.takeIf { project == null })
         try {
-            val isCurrent = pull(ledger, TeamPlace(team, project))
+            val isCurrent = reader.pull(ledger) { api.chain(TeamPlace(team, project), it) }
             val (later, shared) = known.partition { it.seq >= ledger.size }
             // Read again from the first, the records can also end before those that were there.
             val isPartOfThem = before == null || ledger.size > before.size || before.holds(ledger.head!!)
@@ -252,38 +325,6 @@ internal class TeamSync(
             if (ledger.size > 0) {
                 if (project == null) session.ledger = ledger else session.projects[project] = ledger
             }
-        }
-    }
-
-    private suspend fun pull(ledger: TeamLedger, place: TeamPlace): Boolean {
-        while (true) {
-            val page = api.chain(place, ledger.size)
-            val last = ledger.size - 1
-            if (page.head.seq <= last) {
-                if (!ledger.holds(page.head)) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
-                return page.head.seq == last
-            }
-            for (row in page.commits) {
-                if (row.seq != ledger.size) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
-                take(ledger, row)
-                yield()
-            }
-            if (page.hasMore && page.commits.isNotEmpty()) continue
-            // It names a last record that it does not give.
-            if (page.head.seq >= ledger.size) throw TeamCryptoException(ProtocolReason.SYNC_REQUIRED)
-            if (!ledger.holds(page.head)) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
-            return true
-        }
-    }
-
-    private suspend fun take(ledger: TeamLedger, row: CommitRow) {
-        try {
-            ledger.append(row.record, row.receipt, server.get().receiptKeys)
-        } catch (e: TeamCryptoException) {
-            if (e.reason != ProtocolReason.INVALID_RECEIPT || hasReadServerAgain) throw e
-            // The server may sign its receipts with a new key.
-            hasReadServerAgain = true
-            ledger.append(row.record, row.receipt, server.again().receiptKeys)
         }
     }
 
@@ -334,65 +375,39 @@ internal class TeamSync(
             )
         }
         val models = api.devices(team).associate { it.deviceId to (it.model ?: it.name) }
+        val devices = ownDevices(ledger, state, models)
+        val gone = if (session.device == null && devices.isNotEmpty()) shutOut(api.keyTasks(team)) else emptySet()
         view = view.copy(
             role = role,
             members = members.sortedBy { it.role },
-            devices = ownDevices(ledger, state, models),
-            waiting = waitingDevices(ledger, state, canApproveOthers = role != TeamRole.MEMBER),
+            devices = devices.filterNot { it.id in gone },
             notices = notices(ledger, state),
         )
+        rejected += TeamWaiting(account, session, api).read(rows)
     }
 
     private fun ownDevices(ledger: TeamLedger, state: ChainState, models: Map<String, String?>): List<TeamDeviceView> {
         val phone = session.deviceId?.let(TeamSuite::hexEncode)
+        val leaving = view.devices.filter { it.isLeaving }.mapTo(HashSet()) { it.id }
         return state.devices.filterValues { !it.revoked && it.isPersonal() && it.account == me }.map { (id, device) ->
             val approval = ledger.entries[device.added.toInt()].verified
             TeamDeviceView(
                 id = TeamIds.textOfHex(id),
-                kind = kindOf(device.kind),
+                kind = deviceKindOf(device.kind),
                 model = models[TeamIds.textOfHex(id)],
                 approvedAtMs = approval.commit.time * 1000,
                 approvedBy = approval.account?.takeIf { device.added > 0 }?.let { nameOf(TeamSuite.hexEncode(it)) },
                 fingerprint = TeamIdentity.fingerprint(device.keys()),
                 isThisPhone = id == phone,
+                isLost = TeamIds.textOfHex(id) in saved.lost,
+                isLeaving = TeamIds.textOfHex(id) in leaving,
             )
         }.sortedWith(compareByDescending<TeamDeviceView> { it.isThisPhone }.thenByDescending { it.approvedAtMs })
     }
 
-    private suspend fun waitingDevices(
-        ledger: TeamLedger,
-        state: ChainState,
-        canApproveOthers: Boolean,
-    ): List<WaitingDevice> = api.deviceRequests(team).mapNotNull { row ->
-        val asked = try {
-            TeamIdentity.verifyEnrollment(row.record)
-        } catch (_: TeamCryptoException) {
-            null
-        }
-        val isForThis = asked != null && TeamIds.text(asked.request) == row.requestId &&
-            asked.instance.contentEquals(ledger.scope.instance) && asked.team.contentEquals(ledger.scope.team)
-        if (!isForThis) {
-            rejected++
-            return@mapNotNull null
-        }
-        val person = TeamSuite.hexEncode(asked!!.account)
-        // Let in between the two answers.
-        val device = TeamSuite.deviceId(DeviceKeys(asked.sign, asked.kem))
-        if (TeamSuite.hexEncode(device) in state.devices) return@mapNotNull null
-        // Whoever has a device in the team lets the next one in with it.
-        val hasDevice = state.devices.values.any { !it.revoked && it.isPersonal() && it.account == person }
-        if (person != me && (hasDevice || !canApproveOthers)) return@mapNotNull null
-        WaitingDevice(
-            request = row.requestId,
-            account = TeamIds.textOfHex(person),
-            name = nameOf(person) ?: row.name,
-            kind = kindOf(asked.kind),
-            isMine = person == me,
-            isFromWeb = asked.invite != null && asked.mac == null,
-            askedAtMs = row.expiresAtMs - REQUEST_LIFETIME_MS,
-            expiresAtMs = row.expiresAtMs,
-        )
-    }
+    /** The devices that can let nobody in any more, as the server shut them out, while the records have yet to say so. */
+    private fun shutOut(tasks: List<KeyTask>): Set<String> =
+        tasks.filter { it.project == null && it.reason == KeyReason.DEVICE_REVOKED }.mapNotNullTo(HashSet()) { it.device }
 
     /** What happened since this phone was let in that everybody should hear about. */
     private fun notices(ledger: TeamLedger, state: ChainState): List<TeamNotice> {
@@ -441,8 +456,37 @@ internal class TeamSync(
 
     // Keys.
 
+    /**
+     * Reads which keys have to change, and shows since when. The owner of a team, their devices and the codes on
+     * paper stay in whatever the server says, so one that wants them out is not followed in anything.
+     */
+    suspend fun readTasks(): List<KeyTask> {
+        val tasks = api.keyTasks(team)
+        fun isForbidden(task: KeyTask): Boolean {
+            val state = session.ledger!!.state!!
+            if (task.project != null) return false
+            if (task.reason?.inTeam != null) return task.account?.let(TeamIds::hex) == state.owner
+            if (task.reason != KeyReason.DEVICE_REVOKED) return false
+            val device = task.device?.let { state.devices[TeamIds.hex(it)] } ?: return false
+            return !device.isPersonal() || device.account == state.owner
+        }
+        if (tasks.any(::isForbidden)) {
+            // Somebody else can own the team since its records were read.
+            pull(null)
+            if (tasks.any(::isForbidden)) throw TeamStopException(ProtocolReason.COMMIT_FORBIDDEN.code, head = session.ledger!!.head)
+        }
+        fun since(project: String?) = tasks.filter { it.project == project }.minOfOrNull { it.createdAtMs }
+        val leaving = shutOut(tasks)
+        view = view.copy(
+            rekeyingSinceMs = since(null),
+            projects = view.projects.map { it.copy(rekeyingSinceMs = since(it.id)) },
+            devices = view.devices.map { it.copy(isLeaving = it.id in leaving) },
+        )
+        return tasks
+    }
+
     /** Fetches the keys this phone lacks. The one in use now decides whether new content opens. */
-    private suspend fun takeKeys(project: String?): TeamAccess {
+    suspend fun takeKeys(project: String?): TeamAccess {
         val ledger = session.ledgerOf(project)!!
         val state = ledger.state!!
         val since = state.members[me]?.epoch ?: return TeamAccess.WAITING
@@ -603,6 +647,8 @@ internal class TeamSync(
             isRepositoryRead = repository != null || !isPublished(REPOSITORY),
             areResourcesRead = active != null || !isPublished(ACTIVATIONS),
             lacksTexts = if (active == null) known?.lacksTexts == true else lacksTexts,
+            // What waits is read once all projects are.
+            rekeyingSinceMs = known?.rekeyingSinceMs,
         )
     }
 
@@ -844,6 +890,63 @@ internal class TeamSync(
         saved = saved.copy(seen = saved.seen + (name to point))
     }
 
+    // For who came later.
+
+    /**
+     * Wraps the keys to what the records of [project], or of the team, name now with the newest key there. The
+     * texts of skills and prompts stay as they are. Null while this phone does not have that key itself.
+     */
+    suspend fun wrapAgain(project: String?): List<SignedRecord>? {
+        // Its records may be from before somebody was let in.
+        if (project != null && !readRecords(project)) return null
+        val ledger = session.ledgerOf(project)!!
+        val state = ledger.state!!
+        val key = session.keys.of(project)[state.epoch] ?: return null
+        val wraps = ArrayList<SignedRecord>()
+        for ((name, version) in named(project)) {
+            val type = name.substringBefore('-').toInt()
+            val id = TeamIds.textOfHex(name.substringAfter('-'))
+            val answer = orNone { api.item(TeamPlace(team, project), type, id, version) } ?: continue
+            checking(project) {
+                val (scopeState, teamState) = statesFor(project, answer.record)
+                val published = ledger.publicationOf(name, version)
+                val header = TeamObject.verifyObject(scopeState, teamState, answer.record, answer.ciphertext, published)
+                if (header.ctx.epoch >= state.epoch || isWrapped(project, header, answer.wraps, state.epoch)) return@checking
+                // What this phone cannot open is for somebody who can.
+                val dek = contentKey(project, header, answer.wraps, isLast = true) ?: return@checking
+                try {
+                    val teamNow = session.ledger!!.state.takeIf { project != null }
+                    wraps.add(TeamObject.rewrap(header.ctx, state, teamNow, session.deviceId!!, session.device!!.seed, key, dek))
+                } finally {
+                    dek.fill(0)
+                }
+            }
+            yield()
+        }
+        return wraps
+    }
+
+    /** The items that have to be read to know what counts. */
+    private fun named(project: String?): List<Pair<String, Long>> {
+        if (project == null) {
+            return session.ledger!!.state!!.publications.values.map { TeamChain.objectKey(it.type, it.id) to it.version }
+        }
+        val effective = effective(project)
+        return effective.latest.flatMap { (name, latest) ->
+            TeamLocal.requiredVersions(effective.versions[name].orEmpty(), latest).map { name to it }
+        }
+    }
+
+    /** Whether a wrap that passes is there for generation [epoch]. */
+    private fun isWrapped(project: String?, header: VerifiedObjectHeader, wraps: List<SignedRecord>, epoch: Long) = wraps.any { wrap ->
+        try {
+            val (scopeState, teamState) = statesFor(project, wrap)
+            TeamObject.verifyRewrap(scopeState, teamState, wrap, header.ctx).ctx.epoch == epoch
+        } catch (_: TeamCryptoException) {
+            false
+        }
+    }
+
     /** Keeps the texts that can be opened from a page, and the versions the records go by. */
     private fun dropUnused() {
         val shown = (view.resources + view.projects.flatMap { it.resources }).mapTo(HashSet()) { resource ->
@@ -879,7 +982,6 @@ internal class TeamSync(
         /** The reasons to take somebody out for now only: the team's own, and the server's. */
         private val SUSPENSIONS = 2..3
         private val REPLACING_METHODS = 3..5
-        private const val REQUEST_LIFETIME_MS = 48L * 60 * 60 * 1000
         private const val RETRY_MS = 5L * 60 * 1000
 
         /** How often more is asked for something that has to be there. */
@@ -902,8 +1004,6 @@ internal class TeamSync(
             TeamChain.manager(state, account) -> TeamRole.ADMIN
             else -> TeamRole.MEMBER
         }
-
-        private fun kindOf(kind: Int) = if (kind == 1) TeamDeviceKind.COMPUTER else TeamDeviceKind.PHONE
 
         private fun CborValue.field(key: Int): CborValue? = (this as? CborMap)?.entries?.get(key)
     }

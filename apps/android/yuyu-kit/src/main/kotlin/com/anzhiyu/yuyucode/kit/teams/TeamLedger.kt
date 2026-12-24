@@ -121,6 +121,18 @@ internal class TeamLedger(val scope: Scope, private val mode: Int, private val t
     /** What a key of generation [epoch] must match, or null when no such generation was signed. */
     fun checkOf(epoch: Long): ByteArray? = checks[epoch]
 
+    /** The newest generation of keys that was signed when the team had records up to before number [teamSeq]. */
+    fun epochBefore(teamSeq: Long): Long = kept.asReversed().asSequence().map { it.verified.commit }
+        .filter { (it.teamHead?.seq ?: it.seq) < teamSeq }
+        .flatMap { it.ops }
+        .firstNotNullOfOrNull { op ->
+            when (op) {
+                is TeamOperation.TeamRotate -> op.epoch
+                is TeamOperation.ProjectRotate -> op.epoch
+                else -> null
+            }
+        } ?: 0
+
     /** How version [version] of an object was announced, or null when it was not. */
     fun publicationOf(key: String, version: Long): ChainPublication? = published[key]?.get(version)
 

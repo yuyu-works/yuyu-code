@@ -1,40 +1,21 @@
 package com.anzhiyu.yuyucode.android.ui.hosts
 
-import android.os.SystemClock
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -44,49 +25,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.paneTitle
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import com.anzhiyu.yuyucode.android.app.ExternalPairing
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
-import com.anzhiyu.yuyucode.android.theme.YuyuProtectedSurface
 import com.anzhiyu.yuyucode.android.theme.YuyuType
-import com.anzhiyu.yuyucode.android.ui.common.Dialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
-import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
-import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
-import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
-import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
-import com.anzhiyu.yuyucode.android.ui.common.remember30FpsTimeMsState
-import com.anzhiyu.yuyucode.android.ui.common.yuyuRaised
-import com.anzhiyu.yuyucode.android.ui.settings.hideFromRecents
+import com.anzhiyu.yuyucode.android.ui.common.Reach
+import com.anzhiyu.yuyucode.android.ui.common.StepAction
+import com.anzhiyu.yuyucode.android.ui.common.StepPage
+import com.anzhiyu.yuyucode.android.ui.common.StepWindow
+import com.anzhiyu.yuyucode.android.ui.common.stepBlockColor
 import com.anzhiyu.yuyucode.kit.account.DaemonReapproval
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.PairingException
-
-/** A press this soon after a step appeared was meant for what stood there before it. */
-private const val SETTLE_MS = 500L
-
-/** How far the phone and the computer are from each other, as the dots between them show. */
-private enum class Reach { Asking, Connecting, Cut }
-
-private class StepAction(val label: String, val run: () -> Unit)
 
 /**
  * Pairing with a computer, one step a page. A window of its own stands over open
@@ -102,40 +61,11 @@ internal fun ExternalPairingPage(
     val reminder by pairing.reminder.collectAsState()
     val request = current ?: reminder ?: return
     val challenge = (request as? ExternalPairing.Working)?.challenge?.collectAsState()?.value
-    if (LocalAppLocked.current) return
 
-    YuyuProtectedSurface {
-        Dialog(
-            onDismissRequest = { pairing.dismiss(request) },
-            properties = DialogProperties(
-                dismissOnClickOutside = false,
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false,
-            ),
-        ) {
-            FillScreen()
-            DisposableEffect(activity) {
-                val show = hideFromRecents(activity)
-                onDispose { show() }
-            }
-            // Nothing of a step outlives it, so a tap under way cannot land on the next one's button.
-            key(request, challenge, LocalLanguageVersion.current) {
-                Step(pairing, request, challenge, request === reminder, isOfficialRelay)
-            }
-        }
-    }
-}
-
-@Composable
-private fun FillScreen() {
-    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
-    val dark = Palette.colors.isDark
-    SideEffect {
-        window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-        window.setDimAmount(0f)
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = !dark
-            isAppearanceLightNavigationBars = !dark
+    StepWindow(activity, onBack = { pairing.dismiss(request) }) {
+        // Nothing of a step outlives it, so a tap under way cannot land on the next one's button.
+        key(request, challenge, LocalLanguageVersion.current) {
+            Step(pairing, request, challenge, request === reminder, isOfficialRelay)
         }
     }
 }
@@ -149,8 +79,8 @@ private fun Step(
     isOfficialRelay: (String) -> Boolean,
 ) {
     val dismiss = { pairing.dismiss(request) }
-    val cancel = StepAction(YuyuStrings.t("Cancel"), dismiss)
-    val close = StepAction(YuyuStrings.t("Close"), dismiss)
+    val cancel = StepAction(YuyuStrings.t("Cancel"), settles = false, run = dismiss)
+    val close = StepAction(YuyuStrings.t("Close"), settles = false, run = dismiss)
 
     @Composable
     fun TargetFacts(prompt: ExternalPairing.Prompt) =
@@ -220,7 +150,7 @@ private fun Step(
                     lead = YuyuStrings.t("If your computer shows the same digits, agree there.\nIf not, cancel."),
                     secondary = cancel,
                 ) {
-                    VerificationCodeBox(code, background = blockColor())
+                    VerificationCodeBox(code, background = stepBlockColor())
                     Row(
                         modifier = Modifier.padding(top = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -302,155 +232,11 @@ private fun relayNames(origins: List<String>, isOfficial: (String) -> Boolean): 
 }.distinct()
 
 @Composable
-private fun blockColor(): Color = Palette.colors.run { if (isDark) card else subtle }
-
-@Composable
-private fun StepPage(
-    reach: Reach,
-    title: String,
-    lead: String,
-    secondary: StepAction,
-    primary: StepAction? = null,
-    content: @Composable () -> Unit = {},
-) {
-    val colors = Palette.colors
-    val shownAt = remember { SystemClock.uptimeMillis() }
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.app)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .semantics { paneTitle = title },
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        // The same on every step, so the mark and the title stay put; short screens give it up first.
-        val above = (maxHeight - 648.dp).coerceIn(20.dp, 92.dp)
-        Column(modifier = Modifier.widthIn(max = 480.dp).fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 24.dp, end = 24.dp, top = above, bottom = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                ReachMark(reach)
-                Text(
-                    text = title,
-                    style = YuyuType.navTitle.copy(fontSize = 22.sp, lineHeight = 30.sp, letterSpacing = (-0.2).sp),
-                    color = colors.ink,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 22.dp).semantics { heading() },
-                )
-                Text(
-                    text = lead,
-                    style = YuyuType.body.copy(fontSize = 15.sp, lineHeight = 22.sp),
-                    color = colors.ink2,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-                Spacer(Modifier.height(24.dp))
-                content()
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 24.dp, end = 24.dp, top = 14.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                val button = Modifier.fillMaxWidth().heightIn(min = 50.dp)
-                if (primary != null) {
-                    YuyuButton(
-                        text = primary.label,
-                        onClick = { if (SystemClock.uptimeMillis() - shownAt >= SETTLE_MS) primary.run() },
-                        modifier = button,
-                        maxLines = 2,
-                    )
-                }
-                YuyuButton(
-                    text = secondary.label,
-                    onClick = secondary.run,
-                    modifier = button,
-                    style = YuyuButtonStyle.Subtle,
-                    maxLines = 2,
-                )
-            }
-        }
-    }
-}
-
-/** This device and the computer, with how far they got between them. */
-@Composable
-private fun ReachMark(reach: Reach) {
-    val colors = Palette.colors
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        ReachNode(YuyuIcon.Phone)
-        Box(Modifier.width(42.dp), contentAlignment = Alignment.Center) {
-            if (reach == Reach.Cut) {
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(colors.dangerTint)
-                        .border(0.5.dp, colors.dangerBorder, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) { YuyuIconView(YuyuIcon.Close, size = 14.dp, tint = colors.danger) }
-            } else {
-                ReachDots(busy = reach == Reach.Connecting)
-            }
-        }
-        ReachNode(YuyuIcon.Computer)
-    }
-}
-
-@Composable
-private fun ReachNode(icon: YuyuIcon) {
-    Box(Modifier.size(60.dp).yuyuRaised(shape = CircleShape), contentAlignment = Alignment.Center) {
-        YuyuIconView(icon, size = 26.dp, tint = Palette.colors.ink)
-    }
-}
-
-/** Gray until asked to connect, then lit one after another; still where the system animates nothing. */
-@Composable
-private fun ReachDots(busy: Boolean) {
-    val colors = Palette.colors
-    val context = LocalContext.current
-    val moves = busy && remember(context) { isSystemAnimationEnabled(context) }
-    val time = remember30FpsTimeMsState(active = moves)
-    Canvas(Modifier.size(width = 38.dp, height = 5.dp)) {
-        val radius = size.height / 2
-        for (index in 0 until 4) {
-            val alpha = when {
-                !busy -> 1f
-                !moves -> STILL_DOTS[index]
-                else -> hop(((time.value - index * 150L).mod(1200L)) / 1200f)
-            }
-            drawCircle(
-                color = if (busy) colors.control.copy(alpha = alpha) else colors.lineStrong,
-                radius = radius,
-                center = Offset(radius + index * 11.dp.toPx(), radius),
-            )
-        }
-    }
-}
-
-private val STILL_DOTS = floatArrayOf(0.35f, 0.6f, 1f, 1f)
-
-private fun hop(phase: Float): Float = when {
-    phase < 0.3f -> 0.25f + 0.75f * phase / 0.3f
-    phase < 0.7f -> 1f - 0.75f * (phase - 0.3f) / 0.4f
-    else -> 0.25f
-}
-
-@Composable
 private fun ShortCodeBox(code: String) {
     CodeGroupsBox(
         groups = code.split('-'),
         spoken = YuyuStrings.t("Pairing code") + " " + code.filter(Char::isLetterOrDigit).toList().joinToString(" "),
-        background = blockColor(),
+        background = stepBlockColor(),
         fontSize = 30.sp,
     )
 }
@@ -467,7 +253,7 @@ private fun Facts(addresses: List<String>, relays: List<String>, fingerprints: L
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(blockColor())
+            .background(stepBlockColor())
             .padding(horizontal = 16.dp, vertical = 2.dp),
     ) {
         rows.forEachIndexed { index, (icon, label, values) ->

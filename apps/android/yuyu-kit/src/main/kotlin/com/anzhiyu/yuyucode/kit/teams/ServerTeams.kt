@@ -32,6 +32,8 @@ class ServerTeams(
     /** Has to be out of every backup. */
     directory: File,
     secrets: SecretStore,
+    /** What this phone is called where devices are listed. */
+    private val model: String? = null,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val log: (String) -> Unit = {},
@@ -106,6 +108,7 @@ class ServerTeams(
         api = TeamApi(server.origin, fetcher, SignIn(account)),
         store = store,
         server = TeamServerSource(server.discovery?.let(TeamServer::of), ::readServer),
+        model = model,
         nowMs = nowMs,
         dispatcher = dispatcher,
         log = log,

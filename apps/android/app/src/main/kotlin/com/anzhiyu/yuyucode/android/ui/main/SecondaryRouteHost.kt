@@ -80,6 +80,7 @@ import com.anzhiyu.yuyucode.android.ui.instances.AddCompanyServerScreen
 import com.anzhiyu.yuyucode.android.ui.instances.CompanyServerScreen
 import com.anzhiyu.yuyucode.android.ui.instances.ServersScreen
 import com.anzhiyu.yuyucode.android.ui.instances.VerifyServerCertificateScreen
+import com.anzhiyu.yuyucode.android.ui.teams.JoinTeamScreen
 import com.anzhiyu.yuyucode.android.ui.teams.TeamRoute
 import com.anzhiyu.yuyucode.android.ui.live.BrowserLiveScreen
 import com.anzhiyu.yuyucode.android.ui.live.ComputerLiveScreen
@@ -426,6 +427,12 @@ fun SecondaryRouteHost(
             HostMissingFallback(onBack = onBack)
         }
 
+        is AppRoute.JoinTeam -> if (YuyuBrand.TEAM_INSTANCES) {
+            JoinTeamScreen(app = app, activity = activity, onBack = onBack, onNavigate = onNavigate)
+        } else {
+            HostMissingFallback(onBack = onBack)
+        }
+
         is AppRoute.VerifyServerCertificate -> if (YuyuBrand.TEAM_INSTANCES) {
             VerifyServerCertificateScreen(app = app, instanceKey = route.instanceKey, onBack = onBack)
         } else {
@@ -438,7 +445,7 @@ fun SecondaryRouteHost(
         is AppRoute.TeamResource,
         is AppRoute.TeamDevices,
         -> if (YuyuBrand.TEAM_INSTANCES) {
-            TeamRoute(app = app, route = route, onBack = onBack, onNavigate = onNavigate)
+            TeamRoute(app = app, activity = activity, route = route, onBack = onBack, onNavigate = onNavigate)
         } else {
             HostMissingFallback(onBack = onBack)
         }

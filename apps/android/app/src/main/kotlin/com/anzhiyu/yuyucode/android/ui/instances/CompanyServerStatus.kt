@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.android.app.InstanceManager
 import com.anzhiyu.yuyucode.android.app.ServerReach
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.ui.marketplace.formatRelativeMillis
@@ -216,10 +217,15 @@ internal enum class ServerAction(private val key: String) {
     CopyAddress("Copy address"),
     CancelSignIn("Cancel"),
     NotNow("Not now"),
+    JoinTeam("Join with invite link…"),
     ;
 
     val label: String
-        get() = if (this == SignInAgain) YuyuInstanceStrings.signInAgainAction else YuyuInstanceStrings.t(key)
+        get() = when (this) {
+            SignInAgain -> YuyuInstanceStrings.signInAgainAction
+            JoinTeam -> YuyuTeamStrings.t(key)
+            else -> YuyuInstanceStrings.t(key)
+        }
 }
 
 /** One thing to say about a server, and what to do next. */
@@ -252,12 +258,13 @@ internal fun serverPage(
     return when (condition) {
         ServerCondition.Ready, ServerCondition.Connecting -> ServerPage(
             title = t("No teams here yet"),
-            body = t("You can’t join teams in the mobile app yet. Open invites on a computer for now."),
+            body = YuyuTeamStrings.t("When someone sends you an invite link, open it to join."),
             status = "${t("Signed in")} · ${t("Internet off")}",
             note = back?.let {
                 t("Your own computers keep running. Switch back to see them. You won’t get their notifications here.")
             },
-            primary = back,
+            primary = ServerAction.JoinTeam,
+            secondary = back,
         )
         ServerCondition.SignedOut -> ServerPage(
             title = YuyuInstanceStrings.tf("Sign in to %@", server.name),
