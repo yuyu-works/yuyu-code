@@ -7456,7 +7456,7 @@ export class HostClient {
     const end = (): void => ended.abort()
     active.addEventListener('abort', end, { once: true })
     // What the host only reserved goes with the connection it was asked for on.
-    session.rd.signal.addEventListener('abort', end, { once: true })
+    session.rd.signal.addEventListener('abort', end, { once: true, signal: ended.signal })
     link.useDesktop(ended.signal)
     const left: JoinedRdRelay['left'] = { why: null, hostGone: false }
     let timeout = setTimeout(end, RD_RELAY_JOIN_MS)

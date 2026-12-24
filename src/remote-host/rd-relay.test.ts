@@ -1,4 +1,5 @@
 import { X509Certificate } from 'node:crypto'
+import { getEventListeners } from 'node:events'
 import https from 'node:https'
 import type { Socket } from 'node:net'
 import { describe, expect, it, vi, onTestFinished } from 'vitest'
@@ -232,9 +233,10 @@ async function setup(
       comesBack: false,
       reached: () => {},
     })
+  const session = () => client['links'].get(hostId)!['session']!
   /** Has the viewer take the host for a newer one that names `feature`, or an older one. */
   const names = (feature: string, named: boolean): void => {
-    const welcome = client['links'].get(hostId)!['session']!.welcome!
+    const welcome = session().welcome!
     const others = welcome.features.filter((one) => one !== feature)
     welcome.features = named ? [...others, feature] : others
   }
@@ -254,6 +256,7 @@ async function setup(
     view,
     watch,
     reach,
+    session,
     names,
     move,
     hang,
@@ -769,6 +772,17 @@ describe('the paired desktop relay path', () => {
     // The host hears over the new connection that the picture is no longer wanted.
     ui.close()
     await vi.waitFor(() => expect(env.live()).toBe(0))
+  })
+
+  it('leaves nothing on the session of a host whose node keeps failing', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    env.policy.code = 4430
+    const { signal } = env.session().rd
+    for (let i = 0; i < 5; i++) await expect(env.reach()).rejects.toThrow()
+    expect(env.messages.filter((m) => m.type === 'connect')).toHaveLength(5)
+    expect(env.session().rd.signal).toBe(signal)
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0)
   })
 
   it('waits for the place of its last picture, whose line broke', async () => {
