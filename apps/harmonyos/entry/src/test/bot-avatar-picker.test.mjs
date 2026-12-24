@@ -54,15 +54,20 @@ test('changing the palette repaints each existing character canvas without repla
   const grid = sheet.slice(start, sheet.indexOf('.columnsTemplate', start));
   assert.match(grid, /\(preset: BotAvatarPreset\): string => preset\);/);
   assert.match(grid, /BotFigureCanvas\(\{[^}]*paletteKey: this\.selectedPalette,/);
-  assert.match(grid, /\.accessibilitySelected\(this\.selectedPreset === preset\)/);
+  assert.match(grid, /\.accessibilitySelected\(this\.isPicked\(group, preset\)\)/);
+});
+
+test('an avatar from a pack stays until something else is picked', () => {
+  const appear = sheet.slice(sheet.indexOf('aboutToAppear()'), sheet.indexOf('private previewAvatar()'));
+  assert.match(appear, /init\.kind === 'pack'\) \{[^}]*this\.keepsPack = true;/);
+  const apply = sheet.slice(sheet.indexOf('private async applyChoice()'), sheet.indexOf('private layout()'));
+  assert.equal(apply.split('this.onPickAvatar(').length, 2);
+  assert.match(apply, /if \(!this\.keepsPack\) this\.onPickAvatar\(this\.previewAvatar\(\)\);/);
 });
 
 test('side-by-side layout keeps title, group descriptions, left-to-right reading order and silent previews', () => {
-  const setPicker = builderBody(sheet, 'SetPicker');
-  assert.match(setPicker, /\.accessibilityDescription\(yuyuText\(YUYU_AVATAR_SET_LABEL, this\.chinese\(\)\)\)/);
-
   const charGrid = builderBody(sheet, 'CharacterGrid');
-  assert.match(charGrid, /\.accessibilityDescription\(yuyuText\(YUYU_AVATAR_TAB, this\.chinese\(\)\)\)/);
+  assert.match(charGrid, /\.accessibilityDescription\(botAvatarSetLabel\(group, this\.chinese\(\)\)\)/);
 
   const preview = builderBody(sheet, 'Preview');
   assert.match(preview, /\.accessibilityLevel\('no-hide-descendants'\)/);
@@ -79,20 +84,18 @@ test('side-by-side layout keeps title, group descriptions, left-to-right reading
   assert.match(wide, /Row\(\{\s*space:\s*16\s*\}\)/);
   assert.doesNotMatch(wide, /RowReverse/);
   assert.doesNotMatch(wide, /\.accessibilityDescription\(/);
-  const gridPos = wide.indexOf('this.CharacterGrid()');
-  const setPos = wide.indexOf('this.SetPicker()');
-  assert.ok(gridPos !== -1 && setPos !== -1);
-  assert.ok(gridPos < setPos, 'tree order matches the left-to-right visual layout');
+  const gridPos = wide.indexOf('this.CharacterGroups()');
+  const swatchPos = wide.indexOf('this.Swatch(pal)');
+  assert.ok(gridPos !== -1 && swatchPos !== -1);
+  assert.ok(gridPos < swatchPos, 'tree order matches the left-to-right visual layout');
 });
 
-test('tabs and set picker shrink before ellipsizing on a single line at tight widths and large text', () => {
-  for (const name of ['Tabs', 'SetPicker']) {
-    const body = builderBody(sheet, name);
-    assert.match(body, /\.minFontSize\(10\)/, `${name} shrinks down to 10 fp before clipping`);
-    assert.match(body, /\.maxFontSize\(scaledFont\(13, this\.store\.textSizeIndex\)\)/, `${name} caps auto-size at scaledFont(13)`);
-    assert.match(body, /\.maxLines\(1\)/, `${name} clamps to one line`);
-    assert.match(body, /\.textOverflow\(\{\s*overflow:\s*TextOverflow\.Ellipsis\s*\}\)/, `${name} ellipsizes overflow`);
-  }
+test('tabs shrink before ellipsizing on a single line at tight widths and large text', () => {
+  const body = builderBody(sheet, 'Tabs');
+  assert.match(body, /\.minFontSize\(10\)/, 'shrinks down to 10 fp before clipping');
+  assert.match(body, /\.maxFontSize\(scaledFont\(13, this\.store\.textSizeIndex\)\)/, 'caps auto-size at scaledFont(13)');
+  assert.match(body, /\.maxLines\(1\)/, 'clamps to one line');
+  assert.match(body, /\.textOverflow\(\{\s*overflow:\s*TextOverflow\.Ellipsis\s*\}\)/, 'ellipsizes overflow');
 });
 
 test('canvas painting resets globalCompositeOperation to source-over before clearing and logs felt failures', () => {

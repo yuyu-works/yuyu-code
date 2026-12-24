@@ -1587,6 +1587,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { interruptions: o.interruptions }
       : {}),
     archivedAt: typeof o.archivedAt === 'number' ? o.archivedAt : null,
+    ...(isTime(o.restoredAt) ? { restoredAt: o.restoredAt } : {}),
     ...(typeof o.taskId === 'string' && o.taskId.length > 0 ? { taskId: o.taskId } : {}),
     ...(typeof o.attempt === 'number' && Number.isInteger(o.attempt) && o.attempt > 1
       ? { attempt: o.attempt }

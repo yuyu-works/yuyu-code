@@ -234,6 +234,13 @@ describe('createValidators', () => {
     rejects(() => archive({ sessionId: 's', subSessions: 'false' }))
   })
 
+  it('takes whether to archive only an unused session as a boolean', () => {
+    const archive = posix['sessions.toolArchive']
+    expect(archive({ sessionId: 's' })).toEqual({ sessionId: 's' })
+    expect(archive({ sessionId: 's', ifUnused: true })).toEqual({ sessionId: 's', ifUnused: true })
+    rejects(() => archive({ sessionId: 's', ifUnused: 'true' }))
+  })
+
   it('takes the raw handle each request reader gives, unchanged', async () => {
     const lines = (...records: Record<string, unknown>[]) =>
       records.map((record, i) => ({ record, start: i * 100, end: i * 100 + 99 }))

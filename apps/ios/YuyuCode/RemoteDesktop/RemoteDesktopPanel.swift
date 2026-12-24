@@ -148,7 +148,7 @@ struct RemoteDesktopPanel: View {
     } label: {
       Group {
         if stream.isTakingOver {
-          ProgressView().tint(.white)
+          ProgressView().loadingInk(.white)
         } else if stream.controlledByAnotherDevice {
           Text("Take Over")
         } else {

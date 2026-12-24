@@ -67,10 +67,15 @@ export interface RemoveWorktreeOptions {
   branch: WorktreeBranchRemoval
   /** What was seen before: anything changed since stops the removal. */
   expected: WorktreeInspection
-  /** Checks again, as the last thing before deleting, that nothing in it would be lost. */
+  /**
+   * Checks again, as the last thing before deleting, that nothing in it would be lost, also where
+   * an inspection does not look; `HiddenWorkError` when something would.
+   */
   onlySettled?: true
   /** With `onlySettled`: finishes a removal that passed the check and left part of the folder. */
   finishLeftover?: true
+  /** The branch `expected` was inspected with. */
+  deliveredInto?: string
 }
 
 /** Why a worktree still holds work that removing it could lose. */
@@ -87,6 +92,22 @@ export function worktreeUnsettled(
   if (state.repositories?.some((entry) => entry.exists && !entry.branchExists)) return 'unknown'
   if (!state.merged || state.unsavedHead) return 'unpushed'
   return null
+}
+
+/** Something in a worktree that may be saved nowhere else, which its inspection does not show. */
+export interface HiddenWork {
+  /** The worktree itself, or the repository or folder inside that it is in. */
+  path: string
+  reason: WorktreeUnsettled
+  /** What went wrong, for the log, where that could not be told. */
+  cause?: string
+}
+
+/** Stops a cleanup that nobody asked for, before anything is deleted. */
+export class HiddenWorkError extends HostError {
+  constructor(readonly found: HiddenWork) {
+    super('conflict', `${found.path} may have work that is saved nowhere else.`)
+  }
 }
 
 /** Nobody can tell whether a worktree is there, since the folder it is in cannot be looked at. */
@@ -192,7 +213,15 @@ export interface WorktreeGit {
   /** Copies the project's local files that `.worktreeinclude` and `extra` name. */
   copyLocalFiles(projectPath: string, worktreePath: string, extra: string[]): Promise<CopyResult>
   runSetup(command: string, options: SetupOptions): Promise<SetupRun>
-  inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection>
+  /**
+   * What removing the worktree would lose. `deliveredInto` names a branch its change is said to be
+   * merged into; the change counts as merged when the remote has it in there, as in its base.
+   */
+  inspect(
+    projectPath: string,
+    record: WorktreeRecord,
+    deliveredInto?: string,
+  ): Promise<WorktreeInspection>
   /**
    * Removes the worktree, and its branch when asked and safe. Rejects with `conflict` when the
    * worktree no longer matches `expected` or is out of reach, and never forces a dirty worktree
@@ -221,7 +250,10 @@ export interface WorktreeGit {
   prune(projectPath: string, record: WorktreeRecord): Promise<void>
   /** Whether the worktree's folder is gone for sure, not only out of reach as on a drive. */
   isGone?(projectPath: string, record: WorktreeRecord): Promise<boolean>
-  /** Verifies that the worktree folder(s) on disk retain valid linked `.git` metadata. */
+  /**
+   * Verifies that the worktree folder(s) on disk retain valid linked `.git` metadata. Rejects when
+   * nothing tells whether that is still theirs.
+   */
   isIntact?(record: WorktreeRecord): Promise<boolean>
 }
 

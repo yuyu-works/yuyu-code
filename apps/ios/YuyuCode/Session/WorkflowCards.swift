@@ -197,7 +197,7 @@ private struct SuggestionPending: View {
           .buttonStyle(RequestButtonStyle(fill: true))
           Button(action: start) {
             if busy {
-              ProgressView().tint(Palette.onFill)
+              ProgressView()
             } else {
               AnswerLabel(title: Text("Start"), icon: .play)
             }
@@ -513,7 +513,7 @@ struct WorkflowCreatedCard: View {
             approve(entry)
           } label: {
             if approving {
-              ProgressView().tint(Palette.onFill)
+              ProgressView()
             } else {
               AnswerLabel(title: Text("Approve"), icon: .check)
             }

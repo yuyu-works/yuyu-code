@@ -298,7 +298,7 @@ struct ShareView: View {
     } label: {
       Group {
         if model.savingAction == .sendNow {
-          ProgressView().tint(Palette.onFill).controlSize(.small)
+          ProgressView().controlSize(.small).loadingInk(Palette.onFill)
         } else {
           Text("Hand off", tableName: "Yuyu")
             .lineLimit(1)

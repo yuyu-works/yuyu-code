@@ -1,5 +1,5 @@
-// Shared Swarm visual primitives: member marks, account "You" mark, working ring spinner,
-// top-bar activity chip, thread-end approval row, and indented session-list member rows.
+// Shared Swarm visual primitives: member marks, account "You" mark, top-bar activity chip,
+// thread-end approval row, and indented session-list member rows.
 
 import { image } from '@kit.ImageKit';
 import { accountInitialLetter } from '@yuyu/kit';
@@ -13,6 +13,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
+import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 
 export interface SwarmMarkColors {
@@ -160,30 +161,6 @@ export struct SwarmYouMark {
     .clip(true)
     .backgroundColor(this.palette.control)
     .flexShrink(0);
-  }
-}
-
-/** Compact circular spinner for working Swarm member rows in the session list. */
-@Component
-export struct SwarmWorkingSpinner {
-  @Prop spinnerSize: number = 13;
-  @Prop color: string = '#0060E2';
-  @Prop reduceMotion: boolean = false;
-
-  build() {
-    if (this.reduceMotion) {
-      Column()
-        .width(this.spinnerSize)
-        .height(this.spinnerSize)
-        .borderRadius(this.spinnerSize / 2)
-        .border({ width: 1.5, color: this.color });
-    } else {
-      LoadingProgress()
-        .width(this.spinnerSize + 3)
-        .height(this.spinnerSize + 3)
-        .color(this.color)
-        .enableLoading(true);
-    }
   }
 }
 
@@ -340,7 +317,7 @@ export struct SwarmThreadApprovalRows {
 
 /**
  * Indented Swarm member rows shown underneath a Coordinator row in the session list:
- * shared 16 vp member mark, member name, and trailing working spinner or amber needs-you dot.
+ * shared 16 vp member mark, member name, and trailing working dots or amber needs-you dot.
  */
 @Component
 export struct SwarmSidebarMemberRows {
@@ -381,9 +358,10 @@ export struct SwarmSidebarMemberRows {
                 .backgroundColor(this.palette.attDot)
                 .margin({ right: 3 });
             } else if (member.working) {
-              SwarmWorkingSpinner({
-                spinnerSize: 13,
-                color: this.palette.control,
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.fox,
+                dotGridSize: 13,
                 reduceMotion: this.reduceMotion,
               });
             }

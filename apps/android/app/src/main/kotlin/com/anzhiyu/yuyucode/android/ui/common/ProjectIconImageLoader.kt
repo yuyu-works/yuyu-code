@@ -2,14 +2,21 @@ package com.anzhiyu.yuyucode.android.ui.common
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BlendMode
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.os.Build
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CancellationException
@@ -242,6 +249,16 @@ internal sealed interface SvgTransform {
     data class SkewY(val degrees: Float) : SvgTransform
 }
 
+/** The box an `<svg>` inside the picture is cut off at, and what brings its own units into it. */
+internal data class SvgNestedBox(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+    val viewBox: SvgViewBox,
+    val transforms: List<SvgTransform>,
+)
+
 internal data class SvgCoord(
     val value: Float,
     val isPercent: Boolean,
@@ -321,10 +338,10 @@ internal object ProjectIconSvgParser {
         "path", "circle", "ellipse", "rect", "line", "polyline", "polygon", "use",
     )
     private val CONTAINER_TAGS = setOf(
-        "svg", "g", "defs", "symbol", "clippath", "lineargradient", "radialgradient",
+        "svg", "g", "defs", "symbol", "clippath", "lineargradient", "radialgradient", "mask",
     )
     private val ALLOWED_TAGS = DRAWABLE_TAGS + CONTAINER_TAGS + setOf("style", "stop", "title", "desc")
-    private val SKIPPED_SUBTREE_TAGS = setOf("title", "desc", "metadata", "mask", "pattern", "filter")
+    private val SKIPPED_SUBTREE_TAGS = setOf("title", "desc", "metadata", "pattern", "filter")
 
     private val FRAGMENT_REF_REGEX = Regex("""^#[A-Za-z_][A-Za-z0-9_.:-]*$""")
     private val UNSAFE_CSS_REGEX = Regex(
@@ -338,15 +355,15 @@ internal object ProjectIconSvgParser {
     private val NUMBER_TOKEN_REGEX = Regex("""[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?""")
     private val ENTITY_REGEX = Regex("""&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);""")
 
-    fun parse(bytes: ByteArray): ParsedProjectIconSvg? {
-        if (bytes.isEmpty() || bytes.size > PROJECT_ICON_SVG_MAX_BYTES) return null
+    fun parse(bytes: ByteArray, maxBytes: Int = PROJECT_ICON_SVG_MAX_BYTES): ParsedProjectIconSvg? {
+        if (bytes.isEmpty() || bytes.size > maxBytes) return null
         if (bytes.any { it == 0.toByte() }) return null
         val text = decodeUtf8Strict(bytes) ?: return null
-        return parseMarkup(text)
+        return parseMarkup(text, maxBytes)
     }
 
-    internal fun parseMarkup(raw: String): ParsedProjectIconSvg? {
-        if (raw.isEmpty() || raw.length > PROJECT_ICON_SVG_MAX_BYTES || '\u0000' in raw) return null
+    internal fun parseMarkup(raw: String, maxBytes: Int = PROJECT_ICON_SVG_MAX_BYTES): ParsedProjectIconSvg? {
+        if (raw.isEmpty() || raw.length > maxBytes || '\u0000' in raw) return null
         var source = raw.removePrefix("\uFEFF").trim()
         if (Regex("""<!\s*entity\b""", RegexOption.IGNORE_CASE).containsMatchIn(source)) return null
 
@@ -757,7 +774,7 @@ internal object ProjectIconSvgParser {
         visited: MutableSet<String>,
     ): Boolean {
         if (depth > 16) return false
-        if (node.tag == "defs" || node.tag == "symbol" || node.tag == "clippath") return false
+        if (node.tag == "defs" || node.tag == "symbol" || node.tag == "clippath" || node.tag == "mask") return false
         if (node.attrs["display"]?.equals("none", ignoreCase = true) == true) return false
         if (node.tag == "use") {
             val refId = (node.attrs["href"] ?: node.attrs["xlink:href"])?.removePrefix("#") ?: return false
@@ -781,6 +798,45 @@ internal object ProjectIconSvgParser {
         val (minX, minY, w, h) = nums
         if (w <= 0f || h <= 0f || w > MAX_VIEWBOX_EXTENT || h > MAX_VIEWBOX_EXTENT) return null
         return SvgViewBox(minX, minY, w, h)
+    }
+
+    /** An `<svg>` inside the picture shows its whole view box, as large as fits and in the middle. */
+    internal fun parseNestedBox(attrs: Map<String, String>, outer: SvgViewBox): SvgNestedBox {
+        fun length(name: String, full: Float): Float? =
+            parseCoord(attrs[name])?.let { if (it.isPercent) it.value / 100f * full else it.value }
+        val left = length("x", outer.width) ?: 0f
+        val top = length("y", outer.height) ?: 0f
+        val width = length("width", outer.width)?.takeIf { it > 0f } ?: outer.width
+        val height = length("height", outer.height)?.takeIf { it > 0f } ?: outer.height
+        val viewBox = attrs["viewbox"]?.let { parseViewBox(it) } ?: SvgViewBox(0f, 0f, width, height)
+        val scale = min(width / viewBox.width, height / viewBox.height)
+        return SvgNestedBox(
+            left = left,
+            top = top,
+            width = width,
+            height = height,
+            viewBox = viewBox,
+            transforms = listOf(
+                SvgTransform.Translate(
+                    left + (width - viewBox.width * scale) / 2f,
+                    top + (height - viewBox.height * scale) / 2f,
+                ),
+                SvgTransform.Scale(scale, scale),
+                SvgTransform.Translate(-viewBox.minX, -viewBox.minY),
+            ),
+        )
+    }
+
+    /**
+     * What stretches a square of side 1, in which a gradient laid over a shape is given, to the shape's
+     * box: a round gradient is as flat as the shape. A straight line has one side to go by for both.
+     */
+    internal fun stretchToBox(left: Float, top: Float, width: Float, height: Float): List<SvgTransform> {
+        val longer = max(width, height).takeIf { it > 0f } ?: 1f
+        return listOf(
+            SvgTransform.Translate(left, top),
+            SvgTransform.Scale(if (width > 0f) width else longer, if (height > 0f) height else longer),
+        )
     }
 
     internal fun parseLength(raw: String?): Float? {
@@ -838,6 +894,15 @@ internal object ProjectIconSvgParser {
             }
         }
         return out
+    }
+
+    /** A `transform` attribute turned around the node's `transform-origin`, when that is given in plain numbers. */
+    internal fun parseNodeTransforms(attrs: Map<String, String>): List<SvgTransform> {
+        val transforms = parseTransforms(attrs["transform"])
+        val origin = attrs["transform-origin"]
+        if (transforms.isEmpty() || origin == null || origin.any { it.isLetter() || it == '%' }) return transforms
+        val (x, y) = parseNumberList(origin).takeIf { it.size == 2 } ?: return transforms
+        return listOf(SvgTransform.Translate(x, y)) + transforms + SvgTransform.Translate(-x, -y)
     }
 
     internal fun parsePaint(raw: String?): SvgPaint? {
@@ -1014,6 +1079,7 @@ private data class SvgStyleState(
     val strokeLineCap: SvgLineCap,
     val strokeLineJoin: SvgLineJoin,
     val strokeMiterLimit: Float,
+    val strokeDash: List<Float>,
     val fillRule: SvgFillRule,
     val color: Int,
     val visible: Boolean,
@@ -1059,6 +1125,10 @@ private data class SvgStyleState(
         }
         val nextMiter = merged["stroke-miterlimit"]?.toFloatOrNull()?.takeIf { it.isFinite() && it >= 1f }
             ?: strokeMiterLimit
+        val nextDash = merged["stroke-dasharray"]?.let { raw ->
+            val lengths = ProjectIconSvgParser.parseNumberList(raw).filter { it >= 0f }
+            if (lengths.size % 2 == 0) lengths else lengths + lengths
+        } ?: strokeDash
         val nextFillRule = when (merged["fill-rule"]?.lowercase(Locale.ROOT)) {
             "evenodd" -> SvgFillRule.EvenOdd
             "nonzero" -> SvgFillRule.NonZero
@@ -1076,6 +1146,7 @@ private data class SvgStyleState(
             strokeLineCap = nextCap,
             strokeLineJoin = nextJoin,
             strokeMiterLimit = nextMiter,
+            strokeDash = nextDash,
             fillRule = nextFillRule,
             color = nextColor,
             visible = visible && !displayNone && !visibilityHidden,
@@ -1093,6 +1164,7 @@ private data class SvgStyleState(
             strokeLineCap = SvgLineCap.Butt,
             strokeLineJoin = SvgLineJoin.Miter,
             strokeMiterLimit = 4f,
+            strokeDash = emptyList(),
             fillRule = SvgFillRule.NonZero,
             color = 0xFF000000.toInt(),
             visible = true,
@@ -1107,6 +1179,9 @@ private class SvgRasterizerState(
     var drawnCount: Int = 0
     private var useExpansions: Int = 0
     private val activeUseIds = HashSet<String>()
+    private val activeMaskIds = HashSet<String>()
+    private var maskDraws: Int = 0
+    private var viewport: SvgViewBox = doc.viewBox
 
     fun drawChildren(children: List<SvgElementNode>, parentStyle: SvgStyleState, useDepth: Int = 0) {
         for (child in children) {
@@ -1116,17 +1191,20 @@ private class SvgRasterizerState(
 
     private fun drawNode(node: SvgElementNode, parentStyle: SvgStyleState, useDepth: Int) {
         when (node.tag) {
-            "defs", "symbol", "clippath", "lineargradient", "radialgradient", "stop", "style" -> return
+            "defs", "symbol", "clippath", "mask", "lineargradient", "radialgradient", "stop", "style" -> return
         }
         val style = parentStyle.merge(node, doc.cssRules)
         if (!style.visible || style.opacity <= 0f) return
 
-        val transforms = ProjectIconSvgParser.parseTransforms(node.attrs["transform"])
-        val clipRef = (node.attrs["clip-path"]
-            ?: ProjectIconSvgParser.parseInlineStyle(node.attrs["style"].orEmpty())["clip-path"])
+        val transforms = ProjectIconSvgParser.parseNodeTransforms(node.attrs)
+        val inlineStyle = ProjectIconSvgParser.parseInlineStyle(node.attrs["style"].orEmpty())
+        fun localRef(name: String): String? = (node.attrs[name] ?: inlineStyle[name])
             ?.let { ProjectIconSvgParser.parsePaint(it) as? SvgPaint.UrlRef }
             ?.id
-        val needsSave = transforms.isNotEmpty() || clipRef != null
+        val clipRef = localRef("clip-path")
+        val mask = localRef("mask")?.let { doc.byId[it] }?.takeIf { it.tag == "mask" }
+        val blendPaint = blendPaint(node.attrs["mix-blend-mode"] ?: inlineStyle["mix-blend-mode"])
+        val needsSave = transforms.isNotEmpty() || clipRef != null || mask != null || blendPaint != null
         if (needsSave) {
             canvas.save()
             if (transforms.isNotEmpty()) {
@@ -1137,17 +1215,85 @@ private class SvgRasterizerState(
             }
         }
 
-        when (node.tag) {
-            "g", "svg" -> drawChildren(node.children, style, useDepth)
-            "use" -> drawUse(node, style, useDepth)
-            else -> buildShapePath(node)?.let { path ->
-                drawStyledPath(path, style)
+        if (blendPaint != null) canvas.saveLayer(null, blendPaint)
+
+        val draw = {
+            when (node.tag) {
+                "g" -> drawChildren(node.children, style, useDepth)
+                "svg" -> drawNested(node, style, useDepth)
+                "use" -> drawUse(node, style, useDepth)
+                else -> buildShapePath(node)?.let { path -> drawStyledPath(path, style) }
             }
         }
+        if (mask != null) drawMasked(mask, useDepth) { draw() } else draw()
 
+        if (blendPaint != null) canvas.restore()
         if (needsSave) {
             canvas.restore()
         }
+    }
+
+    private fun drawNested(node: SvgElementNode, style: SvgStyleState, useDepth: Int) {
+        val outer = viewport
+        val box = ProjectIconSvgParser.parseNestedBox(node.attrs, outer)
+        canvas.save()
+        canvas.clipRect(box.left, box.top, box.left + box.width, box.top + box.height)
+        canvas.concat(toAndroidMatrix(box.transforms))
+        viewport = box.viewBox
+        drawChildren(node.children, style, useDepth)
+        viewport = outer
+        canvas.restore()
+    }
+
+    /** Draws [content] into its own layer, then keeps it only where [mask] is light (or, for an alpha mask, opaque). */
+    private fun drawMasked(mask: SvgElementNode, useDepth: Int, content: () -> Unit) {
+        val id = mask.attrs["id"].orEmpty()
+        if (maskDraws >= MAX_MASK_DRAWS || !activeMaskIds.add(id)) return
+        maskDraws += 1
+        maskRegion(mask)?.let { canvas.clipRect(it) }
+        canvas.saveLayer(null, null)
+        content()
+
+        val style = SvgStyleState.Default.merge(mask, doc.cssRules)
+        val byAlpha = ProjectIconSvgParser.parseInlineStyle(mask.attrs["style"].orEmpty())["mask-type"] == "alpha" ||
+            mask.attrs["mask-type"] == "alpha"
+        val keep = Paint().apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            if (!byAlpha) colorFilter = ColorMatrixColorFilter(LUMINANCE_TO_ALPHA)
+        }
+        val drawnBefore = drawnCount
+        canvas.saveLayer(null, keep)
+        // On black, a see-through or soft edge counts for as much as it covers.
+        if (!byAlpha) canvas.drawColor(Color.BLACK)
+        drawChildren(mask.children, style, useDepth)
+        canvas.restore()
+        drawnCount = drawnBefore
+
+        canvas.restore()
+        activeMaskIds.remove(id)
+    }
+
+    private fun maskRegion(mask: SvgElementNode): RectF? {
+        if (!mask.attrs["maskunits"].equals("userSpaceOnUse", ignoreCase = true)) return null
+        val x = mask.attrs["x"]?.toFloatOrNull() ?: return null
+        val y = mask.attrs["y"]?.toFloatOrNull() ?: return null
+        val width = ProjectIconSvgParser.parseLength(mask.attrs["width"]) ?: return null
+        val height = ProjectIconSvgParser.parseLength(mask.attrs["height"]) ?: return null
+        return RectF(x, y, x + width, y + height)
+    }
+
+    /** The layer paint for a `mix-blend-mode`; before Android 10 the shape is drawn without blending. */
+    private fun blendPaint(mode: String?): Paint? {
+        if (mode == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val blend = when (mode.lowercase(Locale.ROOT)) {
+            "multiply" -> BlendMode.MULTIPLY
+            "screen" -> BlendMode.SCREEN
+            "overlay" -> BlendMode.OVERLAY
+            "soft-light" -> BlendMode.SOFT_LIGHT
+            "difference" -> BlendMode.DIFFERENCE
+            else -> return null
+        }
+        return Paint().apply { blendMode = blend }
     }
 
     private fun drawUse(node: SvgElementNode, style: SvgStyleState, useDepth: Int) {
@@ -1161,7 +1307,7 @@ private class SvgRasterizerState(
         canvas.save()
         if (tx != 0f || ty != 0f) canvas.translate(tx, ty)
         try {
-            if (target.tag == "symbol" || target.tag == "g" || target.tag == "svg") {
+            if (target.tag == "symbol" || target.tag == "g") {
                 val merged = style.merge(target, doc.cssRules)
                 drawChildren(target.children, merged, useDepth + 1)
             } else {
@@ -1312,6 +1458,7 @@ private class SvgRasterizerState(
                     SvgLineJoin.Bevel -> Paint.Join.BEVEL
                 }
                 strokeMiter = style.strokeMiterLimit
+                if (style.strokeDash.sum() > 0f) pathEffect = DashPathEffect(style.strokeDash.toFloatArray(), 0f)
             }
         }
 
@@ -1357,57 +1504,42 @@ private class SvgRasterizerState(
             SvgSpreadMethod.Repeat -> Shader.TileMode.REPEAT
             SvgSpreadMethod.Pad -> Shader.TileMode.CLAMP
         }
+        // One laid over the shape is drawn in a square of side 1, which is stretched to the shape's box below.
+        val units = if (userSpace) viewport else SvgViewBox(0f, 0f, 1f, 1f)
 
-        fun resolveAxis(coord: SvgCoord?, defaultFraction: Float, origin: Float, span: Float): Float {
-            if (userSpace) {
-                val vbSpan = span.takeIf { it > 0f } ?: 1f
-                return when {
-                    coord == null -> origin + defaultFraction * vbSpan
-                    coord.isPercent -> origin + (coord.value / 100f) * vbSpan
-                    else -> coord.value
-                }
-            }
-            val fraction = when {
-                coord == null -> defaultFraction
-                coord.isPercent -> coord.value / 100f
-                else -> coord.value
-            }
-            return origin + fraction * span
+        fun resolveAxis(coord: SvgCoord?, defaultFraction: Float, origin: Float, span: Float): Float = when {
+            coord == null -> origin + defaultFraction * span
+            coord.isPercent -> origin + (coord.value / 100f) * span
+            else -> coord.value
         }
-
-        val originX = if (userSpace) doc.viewBox.minX else bounds.left
-        val originY = if (userSpace) doc.viewBox.minY else bounds.top
-        val spanX = if (userSpace) doc.viewBox.width else bounds.width()
-        val spanY = if (userSpace) doc.viewBox.height else bounds.height()
 
         val shader: Shader = when (raw) {
             is SvgGradientDef.Linear -> {
-                val x1 = resolveAxis(raw.x1, 0f, originX, spanX)
-                val y1 = resolveAxis(raw.y1, 0f, originY, spanY)
-                val x2 = resolveAxis(raw.x2, 1f, originX, spanX)
-                val y2 = resolveAxis(raw.y2, 0f, originY, spanY)
+                val x1 = resolveAxis(raw.x1, 0f, units.minX, units.width)
+                val y1 = resolveAxis(raw.y1, 0f, units.minY, units.height)
+                val x2 = resolveAxis(raw.x2, 1f, units.minX, units.width)
+                val y2 = resolveAxis(raw.y2, 0f, units.minY, units.height)
                 if (abs(x2 - x1) < 1e-4f && abs(y2 - y1) < 1e-4f) {
                     return ResolvedPaintFill.SolidColor(colors.last())
                 }
                 LinearGradient(x1, y1, x2, y2, colors, positions, tileMode)
             }
             is SvgGradientDef.Radial -> {
-                val cx = resolveAxis(raw.cx, 0.5f, originX, spanX)
-                val cy = resolveAxis(raw.cy, 0.5f, originY, spanY)
-                val rSpan = max(spanX, spanY)
-                val r = when {
-                    raw.r == null -> 0.5f * rSpan
-                    raw.r.isPercent -> (raw.r.value / 100f) * rSpan
-                    userSpace -> raw.r.value
-                    else -> raw.r.value * rSpan
-                }
+                val cx = resolveAxis(raw.cx, 0.5f, units.minX, units.width)
+                val cy = resolveAxis(raw.cy, 0.5f, units.minY, units.height)
+                val r = resolveAxis(raw.r, 0.5f, 0f, max(units.width, units.height))
                 if (!r.isFinite() || r <= 1e-4f) {
                     return ResolvedPaintFill.SolidColor(colors.last())
                 }
                 RadialGradient(cx, cy, r, colors, positions, tileMode)
             }
         }
-        val transforms = resolveGradientTransforms(raw, depth = 0)
+        val stretch = if (userSpace) {
+            emptyList()
+        } else {
+            ProjectIconSvgParser.stretchToBox(bounds.left, bounds.top, bounds.width(), bounds.height())
+        }
+        val transforms = stretch + resolveGradientTransforms(raw, depth = 0)
         if (transforms.isNotEmpty()) {
             shader.setLocalMatrix(toAndroidMatrix(transforms))
         }
@@ -1469,3 +1601,13 @@ private class SvgRasterizerState(
         return m
     }
 }
+
+/** Each masked shape takes two full-size layers, so a crafted file cannot ask for thousands of them. */
+private const val MAX_MASK_DRAWS = 128
+
+private val LUMINANCE_TO_ALPHA = floatArrayOf(
+    0f, 0f, 0f, 0f, 0f,
+    0f, 0f, 0f, 0f, 0f,
+    0f, 0f, 0f, 0f, 0f,
+    0.2126f, 0.7152f, 0.0722f, 0f, 0f,
+)

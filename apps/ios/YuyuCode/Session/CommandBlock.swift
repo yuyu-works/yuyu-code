@@ -271,7 +271,7 @@ private struct CommandBlockView: View {
       } label: {
         HStack(spacing: 4) {
           if runs.starting.contains(command) {
-            ProgressView().controlSize(.mini).tint(Palette.primaryInk)
+            ProgressView().controlSize(.mini).loadingInk(Palette.primaryInk)
           } else {
             Image(icon: .play).font(Typography.icon(13))
           }

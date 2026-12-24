@@ -190,6 +190,7 @@ struct MediaViewer: View {
       }
     }
     .environment(\.colorScheme, .dark)
+    .progressViewStyle(.dots)
     .yuyuVerticalBarDisabled()
     .task {
       await probeConversationFiles()
@@ -268,7 +269,7 @@ struct MediaViewer: View {
                 Text("\(Int(progress * 100))%")
                   .font(.system(size: 11, weight: .semibold).monospacedDigit())
               } else {
-                ProgressView().tint(ViewerPalette.text)
+                ProgressView().loadingInk(ViewerPalette.text)
               }
             } else {
               Image(icon: .download).font(Typography.icon(20))
@@ -289,7 +290,7 @@ struct MediaViewer: View {
         } label: {
           Group {
             if isSaving {
-              ProgressView().tint(ViewerPalette.text)
+              ProgressView().loadingInk(ViewerPalette.text)
             } else if isSaved {
               Image(icon: .check)
                 .font(Typography.icon(20, .semibold))
@@ -1195,7 +1196,7 @@ private final class MediaPageSlot {
 
   private var zoomView: ZoomingScrollView?
   private var drawsThumbnail = false
-  private var spinner: UIActivityIndicatorView?
+  private var spinner: UIView?
   private var failureView: MediaFailureView?
 
   private var videoHost: UIHostingController<MediaVideoPageView>?
@@ -1319,7 +1320,7 @@ private final class MediaPageSlot {
       videoHost = nil
     }
     removeZoomView()
-    spinner?.stopAnimating()
+    hideSpinner()
     containerView.removeFromSuperview()
   }
 
@@ -1343,25 +1344,21 @@ private final class MediaPageSlot {
   }
 
   private func showSpinner() {
-    let indicator: UIActivityIndicatorView
-    if let existing = spinner {
-      indicator = existing
-    } else {
-      let created = UIActivityIndicatorView(style: .medium)
-      created.color = UIColor(ViewerPalette.text)
-      created.hidesWhenStopped = true
-      contentView.addSubview(created)
-      spinner = created
-      indicator = created
+    guard spinner == nil else { return }
+    let created = UIHostingConfiguration {
+      ProgressView().loadingInk(ViewerPalette.text).progressViewStyle(.dots)
     }
-    indicator.center = CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
-    if !indicator.isAnimating {
-      indicator.startAnimating()
-    }
+    .margins(.all, 0)
+    .makeContentView()
+    created.frame.size = created.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+    created.center = CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+    contentView.addSubview(created)
+    spinner = created
   }
 
   private func hideSpinner() {
-    spinner?.stopAnimating()
+    spinner?.removeFromSuperview()
+    spinner = nil
   }
 
   private func removeZoomView() {
@@ -1459,9 +1456,10 @@ private struct MediaVideoPageView: View {
             .accessibilityLabel(Text(item.name))
         }
       } else {
-        ProgressView().tint(ViewerPalette.text)
+        ProgressView().loadingInk(ViewerPalette.text)
       }
     }
+    .progressViewStyle(.dots)
     .environment(\.colorScheme, .dark)
     .yuyuVerticalBarDisabled()
   }

@@ -174,7 +174,7 @@ import {
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import { botDeliveryOver } from '@shared/bot-delivery'
+import { botDeliveryInto, botDeliveryOver } from '@shared/bot-delivery'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { LOCALES } from '@shared/locale'
@@ -885,6 +885,7 @@ import {
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { ScratchFolders } from './scratch'
 import {
+  HiddenWorkError,
   worktreeOutOfReach,
   worktreeUnsettled,
   type RemoveWorktreeResult,
@@ -1080,6 +1081,7 @@ import {
 } from './sessions/bot-work-retention'
 import {
   countFree,
+  hasPendingState,
   idleArchiveHold,
   isGone,
   LOCAL_DRAFTS,
@@ -4053,6 +4055,8 @@ export class SessionManager {
   private readonly watchers = new Map<string, Set<string>>()
   // Port id to the sessions it shows in front, every pane of a split view in view.
   private readonly shown = new Map<string, Set<string>>()
+  /** Port id to the sessions it has open: those it shows, or showed until it was hidden. */
+  private readonly openIn = new Map<string, ReadonlySet<string>>()
   /** Each waiting new origin's session and entry, by `originKey`. */
   private readonly originRequests = new Map<string, OriginRequest>()
   /** Each device card's answer, scoped by `(sessionId, entryId)`, which the waiting tool call takes. */
@@ -12090,13 +12094,14 @@ export class SessionManager {
 
   /**
    * Whether a local session currently owns an active Git worktree ('active'), previously owned
-   * one that was removed ('removed'), ran in place without a worktree ('none'), or does not exist.
+   * one that was removed ('removed'), ran in place without a worktree ('none'), or does not exist;
+   * null too when it has one whose record did not read.
    */
   worktreeState(sessionId: string): 'active' | 'removed' | 'none' | null {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    if (!record) return null
+    if (!record || record.worktree?.path === '') return null
     const worktree = record.worktree
-    if (!worktree || worktree.path === '') return 'none'
+    if (!worktree) return 'none'
     return worktree.removed === undefined ? 'active' : 'removed'
   }
 
@@ -12226,15 +12231,28 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return {}
     }
-    // A merge done on the remote shows once the project's remote is fetched.
-    if (op.why === 'merged')
+    // A merge done on the remote shows once the project's remote is fetched. The home may ask again
+    // for each of its ended work after a restart, so none is fetched for once its worktree is gone.
+    const active = this.worktreeState(sessionId) === 'active'
+    if (op.why === 'merged' && active)
       await this.deps
         .git()
         ?.fetch(record.projectPath)
         .catch(() => {})
+    const deliveredInto = botDeliveryInto(record.botDelivery)
+    // The home has it explained as the work ends. Asked later, whoever has the session here comes
+    // first, as it is after the fetch, which takes a while.
+    const later = op.why === 'merged' && !op.explain
+    const left = later && record.botDelivery === undefined
+    if (later && active && (await this.workKept(sessionId))) {
+      const merged =
+        !left && (await this.isBotWorktreeMerged(sessionId, deliveredInto).catch(() => false))
+      return { result: 'kept', ...(merged ? { merged } : {}) }
+    }
     const outcome = await this.removeBotWorktree(sessionId, op.why, {
       ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
-      ...(op.explain ? { explain: true } : {}),
+      ...(op.explain || left ? { explain: !left } : {}),
+      deliveredInto,
     })
     return outcome === 'merged_kept' ? { result: 'kept', merged: true } : { result: outcome }
   }
@@ -12300,12 +12318,12 @@ export class SessionManager {
   }
 
   /** Read-only check for whether a Bot worktree is cleanly merged with no uncommitted edits. */
-  async isBotWorktreeMerged(sessionId: string): Promise<boolean> {
+  async isBotWorktreeMerged(sessionId: string, deliveredInto?: string): Promise<boolean> {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const worktree = record?.worktree
     if (!worktree || worktree.path === '' || !this.deps.worktrees) return false
     if (worktree.removed !== undefined) return false
-    const state = await this.inspectWorktree(sessionId)
+    const state = await this.inspectWorktree(sessionId, deliveredInto)
     return worktreeUnsettled(state) === null
   }
 
@@ -12318,6 +12336,23 @@ export class SessionManager {
       item.removed = 'branch'
       delete item.pending
     })
+  }
+
+  /** When the session last came back from the archive; null when it never did. */
+  restoredAt(sessionId: string): number | null {
+    return (this.live.get(sessionId)?.record ?? this.records.get(sessionId))?.unarchivedAt ?? null
+  }
+
+  /** Whether the user took the session back from the archive and has not gone on with it since. */
+  private isTakenBack({ archivedAt, unarchivedAt, lastTurn }: SessionRecord): boolean {
+    return archivedAt === undefined && (unarchivedAt ?? 0) > (lastTurn?.endedAt ?? 0)
+  }
+
+  /** Whether the user keeps a Bot's work that ended, or someone may still go on with it. */
+  private async workKept(sessionId: string): Promise<boolean> {
+    const record = this.recordOf(sessionId)
+    if (record.pinnedAt !== undefined || this.isTakenBack(record)) return true
+    return this.workHeldOpen(sessionId)
   }
 
   /** The session's latest turn, running or ended, to tell later whether another one started. */
@@ -12352,21 +12387,21 @@ export class SessionManager {
   }
 
   /**
-   * Says once in the session why its worktree was not cleaned up. The thread is asked too, since a
-   * restart forgets what was said.
+   * Says once in the session why its worktree was not cleaned up, by `place`: the worktree, or what
+   * is inside. The thread is asked too, since a restart forgets what was said.
    */
   private async tellWorktreeKept(
     sessionId: string,
-    worktreePath: string,
+    place: string,
     reason: WorktreeUnsettled | 'turn',
   ): Promise<void> {
-    const key = `${pathKey(worktreePath, this.deps.platform)}\0${reason}`
+    const key = `${pathKey(place, this.deps.platform)}\0${reason}`
     const told = this.keptWorktreesTold.get(sessionId) ?? new Set<string>()
     if (told.has(key)) return
     told.add(key)
     this.keptWorktreesTold.set(sessionId, told)
     const title = t('notice.worktreeKept.title')
-    const description = t(`notice.worktreeKept.${reason}`, { path: worktreePath })
+    const description = t(`notice.worktreeKept.${reason}`, { path: place })
     await this.addBotNotice(sessionId, { severity: 'info', title, description }, { once: true })
   }
 
@@ -12385,31 +12420,44 @@ export class SessionManager {
       turnEndedAt?: number
       /** The work ended by then, so a turn started later is not the one to clean up after. */
       workEndedAt?: number
-      /** Says in the session why its worktree stays, also when the change is just not merged yet. */
+      /**
+       * Says in the session why its worktree stays, also when the change is just not merged yet;
+       * false says nothing, since nobody waits for the cleanup.
+       */
       explain?: boolean
+      /** The branch its delivery names as merged into, for `inspectWorktree`. */
+      deliveredInto?: string
     } = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     // The worktree of a session that only did not read is still there.
     if (!record && this.deps.damaged?.mayBe('sessions', sessionId)) return 'kept'
     const worktree = record?.worktree
-    if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'gone'
+    // One whose record did not read may well be there.
+    if (worktree?.path === '') return 'kept'
+    if (!worktree || !this.deps.worktrees) return 'gone'
     if (record.externalWorktree === true || worktree.externalWorktree === true) return 'kept'
     if (worktree.removed !== undefined) return 'gone'
     const key = pathKey(worktree.path, this.deps.platform)
-    const keep = async (reason: WorktreeUnsettled | 'turn'): Promise<'kept'> => {
+    const keep = async (
+      reason: WorktreeUnsettled | 'turn',
+      place = worktree.path,
+    ): Promise<'kept'> => {
       this.deps.diagnostics.log(
         'info',
         `Kept worktree of session ${sessionId} (branch=${worktree.branch}, reason=${reason})`,
       )
-      await this.tellWorktreeKept(sessionId, worktree.path, reason).catch(() => {})
+      if (options.explain !== false) {
+        await this.tellWorktreeKept(sessionId, place, reason).catch(() => {})
+      }
       return 'kept'
     }
     const mark = this.turnMark(sessionId)
     if (why === 'merged' && this.turnIsLater(sessionId, options)) return keep('turn')
+    const into = why === 'merged' ? options.deliveredInto : undefined
     let state: WorktreeInspection & { others: string[] }
     try {
-      state = await this.inspectWorktree(sessionId)
+      state = await this.inspectWorktree(sessionId, into)
     } catch (error) {
       if (why === 'merged') await keep('unknown')
       if (why === 'discarded' && isMissingWorktreeOrRepoError(error)) {
@@ -12422,7 +12470,17 @@ export class SessionManager {
       }
       throw error
     }
-    if (!state.exists && !state.branchExists && !(why === 'merged' && state.unlisted)) {
+    if (why === 'merged') {
+      // A project out of reach, as on a drive that is not connected, may still have the change.
+      const repos = (worktree.repositories ?? []).map((entry) => entry.repo)
+      const there = await Promise.all([record.projectPath, ...repos].map((item) => isFolder(item)))
+      if (there.includes(false)) return keep('unknown')
+    }
+    const isGone = (seen: WorktreeInspection): boolean =>
+      !seen.exists &&
+      !seen.branchExists &&
+      !(why === 'merged' && (seen.unlisted || seen.outOfReach))
+    if (isGone(state)) {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
     }
@@ -12460,16 +12518,22 @@ export class SessionManager {
               this.turnMark(sessionId) === mark &&
               options.stillWanted?.() !== false &&
               this.worktreeActiveHold(worktree.path, sessionId) === null,
+        into,
       )
       return 'removed'
     } catch (error) {
       if (error instanceof WorktreeWentOnError) return keep('turn')
+      if (error instanceof HiddenWorkError) {
+        // Its change is merged all the same; only the folder waits.
+        await keep(error.found.reason, error.found.path)
+        return 'merged_kept'
+      }
       if (why !== 'discarded') {
         if (!isHostError(error) || error.code !== 'conflict') throw error
         // Something in it changed after it was looked at.
-        const now = await this.inspectWorktree(sessionId).catch(() => null)
+        const now = await this.inspectWorktree(sessionId, into).catch(() => null)
         if (!now) return keep('unknown')
-        if (!now.exists && !now.branchExists && !now.unlisted) return 'gone'
+        if (isGone(now)) return 'gone'
         const reason = worktreeUnsettled(now)
         return reason === null ? 'kept' : keep(reason)
       }
@@ -20991,6 +21055,8 @@ export class SessionManager {
     }
     const wasPortFocused = !this.unfocusedPorts.has(portId)
     const nextPortFocused = focused !== false
+    // A window that is hidden or minimized shows nothing and has no focus.
+    if (next.size > 0 || nextPortFocused) this.openIn.set(portId, next)
     if (next.size > 0 && !nextPortFocused) this.unfocusedPorts.add(portId)
     else this.unfocusedPorts.delete(portId)
     const refocused = !wasPortFocused && nextPortFocused && next.size > 0
@@ -21212,6 +21278,7 @@ export class SessionManager {
     const shown = this.shown.get(portId)
     const hadShown = this.shown.size > 0
     this.shown.delete(portId)
+    this.openIn.delete(portId)
     this.unfocusedPorts.delete(portId)
     const hasShown = this.shown.size > 0
     this.syncFollowTimer()
@@ -48816,9 +48883,9 @@ export class SessionManager {
     })
   }
 
-  private heldInUse(record: SessionRecord): boolean {
+  private heldInUse(record: SessionRecord, watched = true): boolean {
     const { id } = record
-    if (this.inFront(id) || (this.watchers.get(id)?.size ?? 0) > 0) return true
+    if (this.inFront(id) || (watched && (this.watchers.get(id)?.size ?? 0) > 0)) return true
     if (this.reviving.has(id) || this.releasing.has(id) || this.isTeardownPending(id)) return true
     if (this.familyBusy(id, true) || this.returned.some((item) => item.sessionId === id)) {
       return true
@@ -48858,12 +48925,43 @@ export class SessionManager {
       const state = await this.inspectWorktree(id).catch(() => null)
       if (!state || worktreeUnsettled(state) !== null) return 'worktree'
     }
+    return (await this.terminalOpenIn(family)) ? 'terminal' : null
+  }
+
+  private async terminalOpenIn(family: readonly SessionRecord[]): Promise<boolean> {
     for (const { id, origin } of family) {
       if (origin === 'subagent') continue
-      const open = await this.deps.terminalsOpen?.(id).catch(() => true)
-      if (open) return 'terminal'
+      if (await this.deps.terminalsOpen?.(id).catch(() => true)) return true
     }
-    return null
+    return false
+  }
+
+  /**
+   * Whether a window has the session open, though it is hidden now. One that has shown nothing yet
+   * may be about to, so what it loaded counts; later it keeps the last few sessions the user looked
+   * at loaded, which does not hold them.
+   */
+  private openInWindow(sessionId: string): boolean {
+    for (const open of this.openIn.values()) if (open.has(sessionId)) return true
+    const loaded = this.watchers.get(sessionId) ?? []
+    return [...loaded].some((portId) => !this.openIn.has(portId))
+  }
+
+  /**
+   * yuyu: Whether someone may still go on with a Bot's work that ended, or with a session under it.
+   */
+  async workHeldOpen(sessionId: string): Promise<boolean> {
+    const root = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!root) return true
+    const family = [root, ...this.inactiveFamily(sessionId)]
+    const held = family.some(
+      (item) =>
+        (item.draftedOn?.length ?? 0) > 0 ||
+        hasPendingState(item) ||
+        this.openInWindow(item.id) ||
+        this.heldInUse(item, false),
+    )
+    return held || this.terminalOpenIn(family)
   }
 
   /**
@@ -49893,11 +49991,18 @@ export class SessionManager {
     await this.archive(sessionId)
   }
 
-  /** Tool/remote-initiated archive enforcing auto-archive settings. */
-  async archiveFromTool(sessionId: string, subSessions = true): Promise<void> {
+  /**
+   * Tool/remote-initiated archive enforcing auto-archive settings. With `ifUnused`, for work that
+   * the user did not ask to archive, it is refused while someone may still go on with the session,
+   * and once the user pinned it or took it back from the archive.
+   */
+  async archiveFromTool(sessionId: string, subSessions = true, ifUnused = false): Promise<void> {
     const policy = this.checkAgentArchiveAllowed(sessionId)
     if (!policy.allowed) {
       throw new HostError('conflict', autoArchiveRefusalMessage(policy.reason, policy.title))
+    }
+    if (ifUnused && (await this.workKept(sessionId))) {
+      throw new HostError('conflict', 'Someone may still go on with this session.')
     }
     await this.archive(sessionId, subSessions)
   }
@@ -53898,16 +54003,19 @@ export class SessionManager {
 
   /**
    * What removing the session's worktree would lose, and the other sessions that work in it and
-   * are not archived, which keep it in use.
+   * are not archived, which keep it in use. `deliveredInto` is as for `WorktreeGit.inspect`.
    */
-  async inspectWorktree(sessionId: string): Promise<WorktreeInspection & { others: string[] }> {
+  async inspectWorktree(
+    sessionId: string,
+    deliveredInto?: string,
+  ): Promise<WorktreeInspection & { others: string[] }> {
     const record = this.recordOf(sessionId)
     const { worktree } = record
     const manager = this.deps.worktrees
     if (!worktree || worktree.path === '' || !manager) {
       throw notFound(t('session.noWorktree'))
     }
-    const state = await manager.inspect(record.projectPath, worktree)
+    const state = await manager.inspect(record.projectPath, worktree, deliveredInto)
     const others = this.worktreeUsers(worktree.path)
       .filter(
         (user) =>
@@ -53951,6 +54059,7 @@ export class SessionManager {
    * have stopped. `expected` is what the user was shown: anything changed since stops it. With
    * `settled`, for a cleanup nobody was asked about, it goes only while that holds and git finds
    * nothing in it that would be lost, both asked again as the last thing before deleting.
+   * `deliveredInto` is what `expected` was inspected with.
    */
   async removeWorktree(
     sessionId: string,
@@ -53958,6 +54067,7 @@ export class SessionManager {
     expected: WorktreeInspection,
     reason = 'manual',
     settled?: () => boolean,
+    deliveredInto?: string,
   ): Promise<SessionSummary> {
     const record = this.recordOf(sessionId)
     if (isExternalWorktreeRecord(record)) {
@@ -54010,6 +54120,7 @@ export class SessionManager {
           expected,
           ...(settled ? { onlySettled: true as const } : {}),
           ...(settled && finishLeftover ? { finishLeftover: true as const } : {}),
+          ...(deliveredInto !== undefined ? { deliveredInto } : {}),
         })
         this.partlyRemovedWorktrees.delete(key)
       } catch (error) {
