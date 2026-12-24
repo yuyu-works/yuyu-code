@@ -2,7 +2,7 @@
 // need stays, however many runs it keeps, and takes none of their places. It stays too, as one of
 // the user's own, once another computer deletes the routine.
 import { execFile } from 'node:child_process'
-import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { cp, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
@@ -32,6 +32,13 @@ const SETTINGS: HostSettings = {
   initialSetupDone: true,
   downloadService: false,
   marketplaceCatalog: false,
+}
+
+/** An agent with a mode of full access. */
+const CODEX: TestHostOptions = {
+  settings: { ...SETTINGS, agents: { codex: { enabled: true } } },
+  fakeAs: ['codex'],
+  agentEnv: { FAKE_AGENT_EXTRA_MODES: 'read-only,workspace-write,agent,agent-full-access' },
 }
 
 interface Started {
@@ -334,12 +341,7 @@ const modeOf = (window: TestPort, sessionId: string) =>
 
 it('keeps them as sessions of the user once another computer deletes the routine', async () => {
   const userDataPath = await tempFolder('yuyu-kept-runs-')
-  const options: TestHostOptions = {
-    userDataPath,
-    settings: { ...SETTINGS, agents: { codex: { enabled: true } } },
-    fakeAs: ['codex'],
-    agentEnv: { FAKE_AGENT_EXTRA_MODES: 'read-only,workspace-write,agent,agent-full-access' },
-  }
+  const options = { ...CODEX, userDataPath }
   const sessions = new Map<string, string>()
   const first = await start(options)
   const routineId = await createRoutine(first.window, {
@@ -500,4 +502,203 @@ it('keeps the run of a Bot then without the Bot, whose own folder is no project'
   expect(await readdir(of(pinned)!.projectPath)).toEqual([])
   const projects = await window.request('projects.list', undefined)
   expect(projects.map((project) => project.path)).toEqual([host.project])
+})
+
+const FULL_ACCESS = {
+  agentId: 'codex',
+  permissionMode: 'full-access',
+  allowSubsessions: true,
+} as const
+
+const send = (window: TestPort, sessionId: string, text: string) =>
+  window.request('sessions.prompt', { sessionId, content: [{ type: 'text', text }] })
+
+/** Waits for the answer in a session that was started with a message. */
+async function untilAnswered(window: TestPort, sessionId: string): Promise<void> {
+  await window.open(sessionId)
+  await until(window, () => window.entries(sessionId).some(({ kind }) => kind === 'turn_end'))
+  await untilStatus(window, sessionId, 'ready')
+}
+
+const LOOK_CLOSER = { prompt: 'Look closer', options: {}, report: false }
+
+/** Has the session's agent start another, in the session's own folder without `projectPath`. */
+async function startFrom({ host, window }: Started, sessionId: string, projectPath?: string) {
+  const options = { ...LOOK_CLOSER, projectPath }
+  const started = await host.host.sessions.startFromTool(sessionId, options)
+  await untilAnswered(window, started)
+  return started
+}
+
+/** Two sessions the agent of a run starts, and two more below the one in another project. */
+async function startBelow(started: Started, runId: string, folder: string) {
+  const { window } = started
+  const besides = await startFrom(started, runId)
+  const elsewhere = await startFrom(started, runId, folder)
+  // An agent passes its access on while it works on what the user asked.
+  await send(window, elsewhere, '/cancel')
+  await untilStatus(window, elsewhere, 'running')
+  const deeper = await startFrom(started, elsewhere)
+  await window.request('sessions.cancel', { sessionId: elsewhere })
+  await untilStatus(window, elsewhere, 'ready')
+  const { id: byHand } = await window.request('sessions.create', {
+    agentId: 'codex',
+    projectPath: folder,
+    parentId: elsewhere,
+    prompt: [{ type: 'text', text: 'Look closer' }],
+  })
+  await untilAnswered(window, byHand)
+  return { besides, elsewhere, deeper, byHand }
+}
+
+it('takes the access back from all sessions below the runs as well, also of a Bot', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  // Sessions of the user start with less than an agent does that nothing is set for.
+  const settings = { ...CODEX.settings!, startModes: { codex: 'read-only' } }
+  const options = { ...CODEX, settings, userDataPath }
+  const first = await start(options)
+  const { host, window } = first
+  const folder = await realpath(await tempFolder('yuyu-kept-runs-other-'))
+  const routineId = await createRoutine(window, FULL_ACCESS)
+  const { run } = runsOf(first, routineId)
+  const pinned = await run('pinned')
+  await window.request('sessions.pin', { sessionId: pinned, pinned: true })
+  const below = await startBelow(first, pinned, folder)
+  const untouched = await run('untouched')
+  // A run that goes leaves behind what it started in other projects.
+  const { besides: gone, ...left } = await startBelow(first, untouched, folder)
+  const { id: botId } = await window.request('bots.create', {
+    name: 'Issues',
+    handle: 'issues',
+    agentId: 'codex',
+    grants: [{ kind: 'project', hostId: null, path: host.project, level: 'full' }],
+  })
+  const botRoutineId = await createRoutine(window, {
+    agentId: 'codex',
+    allowSubsessions: true,
+    botId,
+    projectPath: host.project,
+    scope: { level: 'commands', web: true },
+    botFullAccess: true,
+  })
+  const ofBot = await runsOf(first, botRoutineId).run('pinned')
+  await window.request('sessions.pin', { sessionId: ofBot, pinned: true })
+  const belowBot = await startFrom(first, ofBot)
+
+  const modes = async (window: TestPort, sessionIds: string[]) => {
+    for (const sessionId of sessionIds) await window.open(sessionId)
+    return sessionIds.map((sessionId) => modeOf(window, sessionId))
+  }
+  const stay = [pinned, ...Object.values(below), ...Object.values(left), ofBot, belowBot]
+  const all = [...stay, untouched, gone]
+  expect(await modes(window, all)).toEqual(all.map(() => 'agent-full-access'))
+  // What the user moved out of there, or left when they archived it, is still from there.
+  await window.request('sessions.setTopLevel', { sessionId: below.byHand, topLevel: true })
+  await window.request('sessions.archive', { sessionId: left.elsewhere, subSessions: false })
+  await host.stop()
+
+  const gate = path.join(folder, 'starts-now')
+  const slow = { FAKE_AGENT_SET_CONFIG_MS: '300', FAKE_AGENT_NEW_SESSION_GATE: gate }
+  const second = await start({ ...options, agentEnv: { ...options.agentEnv, ...slow } })
+  // One is with its agent, one on its way there, one only starting, and the others only stored.
+  await write(second.window, below.elsewhere, 'Go on')
+  const sent = send(second.window, below.besides, 'Go on')
+  await untilStatus(second.window, below.besides, 'running')
+  const starting = second.host.host.sessions.startFromTool(pinned, LOOK_CLOSER)
+  const neverStarts = expect(starting).rejects.toThrow('removed before it started')
+  await deleteElsewhere(second, routineId)
+  await deleteElsewhere(second, botRoutineId)
+  await writeFile(gate, '')
+  await neverStarts
+  await sent
+  await untilStatus(second.window, below.besides, 'ready')
+  for (const id of [untouched, gone]) expect(second.host.host.sessions.has(id)).toBe(false)
+  const lower = stay.map(() => 'read-only')
+  expect(await modes(second.window, stay)).toEqual(lower)
+  await second.host.stop()
+
+  const third = await start(options)
+  expect(await modes(third.window, stay)).toEqual(lower)
+  for (const sessionId of stay) {
+    if (sessionId !== left.elsewhere) await write(third.window, sessionId, 'Go on')
+  }
+  expect(await modes(third.window, stay)).toEqual(lower)
+})
+
+it('takes it back from those that wait for a sign-in as well', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const options = { ...CODEX, userDataPath }
+  const first = await start(options)
+  const routineId = await createRoutine(first.window, FULL_ACCESS)
+  const pinned = await runsOf(first, routineId).run('pinned')
+  await first.window.request('sessions.pin', { sessionId: pinned, pinned: true })
+  const folder = await realpath(await tempFolder('yuyu-kept-runs-other-'))
+  const below = await startFrom(first, pinned, folder)
+  await first.host.stop()
+
+  const marker = path.join(folder, 'signed-in')
+  const signedOut = { FAKE_AGENT_AUTH: 'required', FAKE_AGENT_LOGIN_MARKER: marker }
+  const second = await start({ ...options, agentEnv: { ...options.agentEnv, ...signedOut } })
+  const { window } = second
+  await send(window, below, 'Go on')
+  await untilStatus(window, below, 'auth_required')
+  const { id: unsent } = await window.request('sessions.create', {
+    agentId: 'codex',
+    projectPath: folder,
+    parentId: below,
+    options: { mode: 'agent-full-access' },
+    prompt: [{ type: 'text', text: 'Look closer' }],
+  })
+  await untilStatus(window, unsent, 'auth_required')
+  await deleteElsewhere(second, routineId)
+  await writeFile(marker, '')
+  for (const sessionId of [below, unsent]) {
+    await window.request('sessions.retry', { sessionId })
+    await untilAnswered(window, sessionId)
+  }
+  expect([below, unsent].map((sessionId) => modeOf(window, sessionId))).toEqual(['agent', 'agent'])
+})
+
+it('has the lower access on disk before the routine goes', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const options = { ...CODEX, userDataPath }
+  const first = await start(options)
+  const routineId = await createRoutine(first.window, FULL_ACCESS)
+  const pinned = await runsOf(first, routineId).run('pinned')
+  await first.window.request('sessions.pin', { sessionId: pinned, pinned: true })
+  const below = await startFrom(first, pinned)
+  await first.host.stop()
+
+  // Threads are stored some time after they change, which this host does not live to see.
+  const second = await start({ ...options, sessionTimings: { checkpointMs: 3_600_000 } })
+  for (const sessionId of [pinned, below]) await write(second.window, sessionId, 'Go on')
+  await deleteElsewhere(second, routineId)
+  const left = await tempFolder('yuyu-kept-runs-crash-')
+  await cp(userDataPath, left, { recursive: true, filter: (file) => !file.endsWith('.tmp') })
+
+  const { window } = await start({ ...options, userDataPath: left })
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
+  for (const sessionId of [pinned, below]) {
+    await window.open(sessionId)
+    expect(modeOf(window, sessionId)).toBe('agent')
+  }
+})
+
+it('keeps the routine while that could not be stored', async () => {
+  const started = await start(CODEX)
+  const { host, window } = started
+  const threads = host.host.threads!
+  const routineId = await createRoutine(window, FULL_ACCESS)
+  const sessionId = await runsOf(started, routineId).run('pinned')
+  await window.request('sessions.pin', { sessionId, pinned: true })
+  const routines = async () => (await window.request('routines.list', undefined)).routines.length
+
+  const failing = vi.spyOn(threads, 'write').mockRejectedValue(new Error('No room'))
+  await expect(deleteElsewhere(started, routineId)).rejects.toThrow('is not stored yet')
+  expect(await routines()).toBe(1)
+  failing.mockRestore()
+  await vi.waitFor(() => deleteElsewhere(started, routineId), PATIENT)
+  expect(await routines()).toBe(0)
+  const stored = await threads.head(sessionId)
+  expect(stored?.session.config.find(({ category }) => category === 'mode')?.value).toBe('agent')
 })

@@ -79,7 +79,11 @@ export interface RoutineSessions {
   createRun(params: RoutineSessionStart): Promise<SessionSummary>
   cancel(sessionId: string, routineAccessRevoked?: boolean): Promise<void>
   addNotice?(sessionId: string, notice: { severity: 'warning'; title: string }): Promise<void>
-  delete(sessionId: string): Promise<void>
+  /**
+   * Deletes the session of a run. With `routineAccessRevoked`, what the run started and leaves
+   * behind loses the access it had from the routine.
+   */
+  delete(sessionId: string, routineAccessRevoked?: boolean): Promise<void>
   /** Stops a run with all it started, and leaves what the user queued in it. */
   stop(sessionId: string): Promise<void>
   /**
@@ -89,8 +93,9 @@ export interface RoutineSessions {
    */
   mustStay(sessionId: string): Promise<boolean>
   /**
-   * Makes the session of a run one of the user's own, which it stays without the routine; `name` is
-   * the routine's, for a session that has no title but that.
+   * Makes the session of a run one of the user's own, which it stays without the routine, and takes
+   * the access the routine gave from it and all it started. `name` is the routine's, for a session
+   * that has no title but that.
    */
   keep(sessionId: string, name: string): Promise<void>
   /** Resolves with false when what changed in the list of sessions could not be written to disk. */

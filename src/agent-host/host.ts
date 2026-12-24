@@ -4682,7 +4682,8 @@ export class AgentHost {
         },
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
         stop: (sessionId) => this.sessions.stopRun(sessionId),
-        delete: (sessionId) => this.sessions.delete(sessionId),
+        delete: (sessionId, routineAccessRevoked) =>
+          this.sessions.delete(sessionId, routineAccessRevoked),
         mustStay: (sessionId) => this.sessions.mustStay(sessionId),
         keep: async (sessionId, routineName) => {
           await this.bots.releaseRun(sessionId)

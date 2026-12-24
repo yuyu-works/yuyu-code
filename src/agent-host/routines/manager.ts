@@ -940,9 +940,9 @@ export class RoutinesManager {
   }
 
   /** Resolves with whether the session went. */
-  private async deleteSession(sessionId: string): Promise<boolean> {
+  private async deleteSession(sessionId: string, accessRevoked = false): Promise<boolean> {
     try {
-      await this.deps.sessions.delete(sessionId)
+      await this.deps.sessions.delete(sessionId, accessRevoked)
       return true
     } catch (error) {
       this.deps.log('warn', `Could not delete the session of a run: ${messageOf(error)}`)
@@ -986,7 +986,9 @@ export class RoutinesManager {
     const asked = (async () => {
       await before?.catch(() => {})
       if (!sessions.has(sessionId)) return
-      if (!(await sessions.mustStay(sessionId)) && (await this.deleteSession(sessionId))) return
+      if (!(await sessions.mustStay(sessionId)) && (await this.deleteSession(sessionId, true))) {
+        return
+      }
       const live = this.activeOf(routine.id)
       // It cannot change while it is still being created; `discard` asks again once that is over.
       if (live?.creating && live.run.sessionId === sessionId) return

@@ -13836,8 +13836,9 @@ export class SessionManager {
   }
 
   /**
-   * Makes a run whose routine is going a session of the user's own, with the permissions of one
-   * they start themselves. `routineName` is the title of a run that has none but that.
+   * Makes a run whose routine is going a session of the user's own. It and all that was started
+   * below it keep only the permissions of sessions the user starts themselves. `routineName` is
+   * the title of a run that has none but that.
    */
   async keepRun(sessionId: string, routineName: string): Promise<void> {
     while (this.isTeardownPending(sessionId)) await this.teardownEnd(sessionId)
@@ -13850,6 +13851,9 @@ export class SessionManager {
       else record.scratch = true
     }
     await this.narrowMode(record)
+    // From here on it starts no more sessions, or one could be missed below.
+    delete record.routineAllowSubsessions
+    await this.narrowBelow(sessionId)
     if (!this.isRun(sessionId)) return
     const live = this.live.get(sessionId)
     const shown = live ? live.thread.session.title : record.title
@@ -13866,23 +13870,14 @@ export class SessionManager {
     // New to the list, so it is no session left without activity, however long ago the run was.
     record.unarchivedAt = this.now()
     delete record.routine
-    delete record.routineAllowSubsessions
     delete record.bot
     delete record.botDelivery
     delete record.botResumedAt
     delete record.botWorkScope
     delete record.botWorkPermission
-    delete record.permissionPolicy
-    delete record.sessionAlwaysAllow
-    delete record.modeChosen
+    this.dropGivenAccess(record)
     if (live) {
-      live.routineScope = null
-      live.routineMode = null
-      live.routineReadRoots = []
       live.routineUserTakenOver = false
-      live.startedMode = null
-      live.taskPermission = null
-      live.sessionAlwaysAllow = false
       delete live.startSignal
       this.update(live, { origin: 'user', bot: null, routine: null })
       this.persist(live)
@@ -13892,9 +13887,62 @@ export class SessionManager {
     this.updateBadge()
   }
 
+  /** Drops what a run or a session it started was allowed to do unasked, besides its mode. */
+  private dropGivenAccess(record: SessionRecord): void {
+    delete record.permissionPolicy
+    delete record.sessionAlwaysAllow
+    delete record.modeChosen
+    const live = this.live.get(record.id)
+    if (!live) return
+    live.routineScope = null
+    live.routineMode = null
+    live.routineReadRoots = []
+    live.startedMode = null
+    live.taskPermission = null
+    live.sessionAlwaysAllow = false
+  }
+
   /**
-   * Lowers the mode a routine or a Bot gave a run to that of a session the user starts with its
-   * agent there, where it is wider: in the agent, in memory and in what is stored.
+   * Leaves the sessions started below a run, at any depth, only the permissions of those the user
+   * starts themselves, except for the ones in `going`, which are deleted with it.
+   */
+  private async narrowBelow(runId: string, going: readonly SessionRecord[] = []): Promise<void> {
+    const done = new Set(going.map((record) => record.id))
+    for (;;) {
+      // Found again after each, since one that still had its access may have started another.
+      const id = this.startedBelow(runId).find((below) => !done.has(below))
+      if (id === undefined) return
+      done.add(id)
+      while (this.isTeardownPending(id)) await this.teardownEnd(id)
+      await this.settled(id)
+      if (!this.has(id)) continue
+      const record = this.recordOf(id)
+      await this.narrowMode(record)
+      this.dropGivenAccess(record)
+      this.saveRecord(id)
+    }
+  }
+
+  /** The user's sessions below a run, each after the one it is from, even if moved out of there. */
+  private startedBelow(runId: string): string[] {
+    const records = new Map(this.records)
+    for (const live of this.live.values()) if (!live.prepared) records.set(live.id, live.record)
+    const found = new Set([runId])
+    for (const id of found) {
+      const left = records.get(id)?.leftSubSessions
+      for (const record of records.values()) {
+        const from = [record.parentId, record.formerParentId, record.startedBy]
+        if (record.origin !== 'user' || !(from.includes(id) || left?.includes(record.id))) continue
+        found.add(record.id)
+      }
+    }
+    return [...found].slice(1)
+  }
+
+  /**
+   * Lowers the mode a routine or a Bot gave a run, or that was passed on from there, to that of a
+   * session the user starts with its agent there, where it is wider: in the agent, in memory and
+   * in what is stored.
    */
   private async narrowMode(record: SessionRecord): Promise<void> {
     const { agentId } = record
@@ -13911,6 +13959,13 @@ export class SessionManager {
       this.live
         .get(record.id)
         ?.thread.session.config.find((option) => !option.pending && narrow(option) !== option)
+    // One on its way to its agent would set the mode it began with after this.
+    const rising = this.live.get(record.id)
+    await rising?.opening?.catch(() => {})
+    await rising?.attaching?.catch(() => {})
+    if (this.live.get(record.id)?.thread.session.status === 'starting') {
+      await this.closeAll([record], true)
+    }
     const attached = this.live.get(record.id)?.connection ? wide() : undefined
     if (attached) {
       await this.setConfigOptionInternal(record.id, attached.id, narrow(attached).value, {
@@ -13926,20 +13981,32 @@ export class SessionManager {
       if (wide()) await this.closeAll([...this.descendants(record.id, 'subagent'), record], true)
     }
     const known = this.knownOptionsOf(agentId)
-    for (const id of this.modeOptionIdsOf(agentId)) {
-      const mode = record.config?.[id]
-      if (typeof mode !== 'string') continue
-      const choices = known.find((option) => option.id === id)?.choices
-      record.config = { ...record.config, [id]: narrowedMode(harness, mode, limit, choices) }
+    const lowered = (values: Record<string, string | boolean>) => {
+      const next = { ...values }
+      for (const id of this.modeOptionIdsOf(agentId)) {
+        const mode = values[id]
+        if (typeof mode !== 'string') continue
+        const choices = known.find((option) => option.id === id)?.choices
+        next[id] = narrowedMode(harness, mode, limit, choices)
+      }
+      return next
     }
+    if (record.config) record.config = lowered(record.config)
+    // One that still waits for a sign-in begins with these once it is there.
+    const waiting = this.live.get(record.id)
+    if (waiting) waiting.startValues = lowered(waiting.startValues)
     if (isRanked(harness) && isTakeoverCarry(record.carry)) {
       const maxRank = Math.min(record.carry.maxRank ?? limit, limit) as ModeRank
       record.carry = { ...record.carry, maxRank }
     }
-    if (!this.live.has(record.id)) {
-      // Fails where it cannot be read, since the session would come back in the mode it has there.
+    // This fails where the mode cannot be read or stored, since the session comes back in that one.
+    const storedWide = async () => {
       const stored = await this.deps.threads?.head(record.id)
-      if (stored?.session.config.some((option) => narrow(option) !== option)) {
+      return stored?.session.config.some((option) => narrow(option) !== option) ? stored : null
+    }
+    if (!this.live.has(record.id)) {
+      const stored = await storedWide()
+      if (stored) {
         const { session, ...head } = stored
         await this.deps.threads?.write(record.id, {
           head,
@@ -13951,10 +14018,14 @@ export class SessionManager {
       await this.settled(record.id)
     }
     const live = this.live.get(record.id)
-    if (!live || !wide()) return
-    this.update(live, { config: live.thread.session.config.map(narrow) })
-    this.persist(live)
+    if (!live) return
+    if (wide()) {
+      this.update(live, { config: live.thread.session.config.map(narrow) })
+      this.persist(live)
+    }
     await this.flushed(live)
+    // A write that failed goes out again later, and some agents leave a mode only after the turn.
+    if (await storedWide()) throw new Error(`The mode of session ${record.id} is not stored yet`)
   }
 
   /**
@@ -54916,7 +54987,11 @@ export class SessionManager {
     }
   }
 
-  async delete(sessionId: string): Promise<void> {
+  /**
+   * With `routineAccessRevoked`, the session is a run's whose routine is going: what it started and
+   * leaves behind keeps only the permissions of sessions the user starts themselves.
+   */
+  async delete(sessionId: string, routineAccessRevoked = false): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.deletedWithParent'))
@@ -54926,6 +55001,7 @@ export class SessionManager {
       await this.settled(sessionId)
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
+      if (routineAccessRevoked) await this.narrowBelow(sessionId, all)
       for (const item of all) {
         await this.withdrawSessionDecisions(item.id)
         this.clearContinueTimer(item.id)
