@@ -121,7 +121,7 @@ export async function appOf(name, server = SHANQUE, before = () => {}) {
   const phone = Object.assign(new Phone(world, who), { files: app.files, safe: app.safe, scope: server.scope });
   phone.start();
   await phone.holds(device);
-  await before({ ...team, who, device });
+  await before({ ...team, who, device, app, phone });
   app.start();
   await app.desk.setInFront(true);
   await app.use(server, who);

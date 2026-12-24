@@ -1,6 +1,7 @@
 // Keeps the flow whose pages are open over the app: it hands on what they show and what the user taps, and has the flow
 // look again from time to time.
 
+import type { TeamDigitEntry } from './YuyuTeamDigits';
 import type { TeamFlow, TeamFlowHost, TeamStage, TeamStepView } from './YuyuTeamFlow';
 
 /** Shows steps. */
@@ -17,7 +18,10 @@ const TICK_MS = 1000;
 export class TeamFlows implements TeamStage {
   readonly host: TeamFlowsHost;
   readonly reminders: Map<string, number> = new Map<string, number>();
+  readonly entries: Map<string, TeamDigitEntry> = new Map<string, TeamDigitEntry>();
   private flow: TeamFlow | null = null;
+  /** Makes the one that opens once this one is closed. */
+  private next: (() => TeamFlow) | null = null;
   /** What shows, as text. */
   private shown = '';
   private stepId = '';
@@ -40,7 +44,17 @@ export class TeamFlows implements TeamStage {
     this.flow = flow;
     this.stepId = '';
     this.update();
+    flow.begin();
     this.follow();
+  }
+
+  /** The same, but not before the pages that are open now are closed. Only the last one of these waits. */
+  openAfter(make: () => TeamFlow): void {
+    if (this.flow === null) {
+      this.open(make());
+    } else {
+      this.next = make;
+    }
   }
 
   /** In the background nothing is looked at. */
@@ -55,6 +69,15 @@ export class TeamFlows implements TeamStage {
   /** Has the pages show how things stand. The app calls it whenever something about a team is different. */
   update(): void {
     const { flow } = this;
+    if (flow !== null && this.host.isBlocked()) {
+      // The same step shows again after that.
+      this.stepId = '';
+      if (this.shown.length > 0) {
+        this.shown = '';
+        this.host.show(null);
+      }
+      return;
+    }
     flow?.settle();
     if (flow === null || flow !== this.flow) {
       return;
@@ -83,6 +106,11 @@ export class TeamFlows implements TeamStage {
       this.shown = '';
       this.round++;
       this.host.show(null);
+      const { next } = this;
+      if (next !== null) {
+        this.next = null;
+        this.open(next());
+      }
     }
   }
 
@@ -97,6 +125,21 @@ export class TeamFlows implements TeamStage {
 
   goBack(): void {
     this.flow?.goBack();
+    this.update();
+  }
+
+  type(text: string): void {
+    this.flow?.type(text);
+    this.update();
+  }
+
+  erase(): void {
+    this.flow?.erase();
+    this.update();
+  }
+
+  goToGroup(index: number): void {
+    this.flow?.goToGroup(index);
     this.update();
   }
 
@@ -124,7 +167,7 @@ export class TeamFlows implements TeamStage {
 
   private async look(flow: TeamFlow, round: number): Promise<void> {
     while (round === this.round) {
-      const pause = await flow.look();
+      const pause = this.host.isBlocked() ? TICK_MS : await flow.look();
       this.update();
       await new Promise<void>((resolve: () => void): void => this.host.after(pause, resolve));
     }

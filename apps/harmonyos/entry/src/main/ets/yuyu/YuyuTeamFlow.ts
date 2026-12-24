@@ -2,10 +2,11 @@
 // of a tap. One page draws the steps of all of them.
 
 import type {
-  OpenTeam, TeamDesk, TeamObstacle, TeamObstacleReason, TeamSnapshot, TeamWaitingDevice,
+  OpenTeam, TeamDesk, TeamObstacle, TeamObstacleReason, TeamSnapshot,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { teamInUse } from '../../../../../yuyu_kit/src/main/ets/index';
-import { formatInstanceTemplate, yuyuInstanceCopy } from './YuyuInstanceText';
+import { formatInstanceTemplate, formatRelativeConnectedAgo, yuyuInstanceCopy } from './YuyuInstanceText';
+import type { TeamDigitEntry, TeamGroupResult } from './YuyuTeamDigits';
 import { teamStepText, teamTimeLeft } from './YuyuTeamStepText';
 import type { TeamStepWord } from './YuyuTeamStepText';
 import { yuyuTeamCopy } from './YuyuTeamViewText';
@@ -51,6 +52,23 @@ export interface TeamStepButton {
   isOff: boolean;
 }
 
+/** Digits to type. */
+export interface TeamStepEntry {
+  /** As far as they are typed. */
+  groups: string[];
+  /** Which group takes what is typed. */
+  active: number;
+  /** What the full ones turned out to be, and '' for the others. */
+  results: TeamGroupResult[];
+  /** A line about that below them. */
+  hint: string;
+  isHintWrong: boolean;
+  /** That there is little time left, or ''. */
+  timeLeft: string;
+  /** Nothing can be typed for now. */
+  isOff: boolean;
+}
+
 /** Asked over the page before something is gone. */
 export interface TeamStepQuestion {
   title: string;
@@ -71,6 +89,7 @@ export interface TeamStepView {
   hasCode: boolean;
   /** Three groups to read out. */
   digits: string[];
+  entry: TeamStepEntry | null;
   facts: TeamStepFact[];
   rows: TeamStepRow[];
   /** Goes on elsewhere, which the user waits for. */
@@ -85,12 +104,15 @@ export interface TeamStepView {
   /** A small line below the first button. */
   below: string;
   hasBack: boolean;
+  /** Shows as a card over the page that it was opened on, with the buttons side by side. */
+  isCard: boolean;
   question: TeamStepQuestion | null;
 }
 
 const BLANK: TeamStepView = {
-  id: '', mark: 'none', peer: 'phone', title: '', text: '', hasCode: false, digits: [], facts: [], rows: [], wait: '',
-  remark: '', notes: [], call: '', buttons: [], below: '', hasBack: false, question: null,
+  id: '', mark: 'none', peer: 'phone', title: '', text: '', hasCode: false, digits: [], entry: null, facts: [],
+  rows: [], wait: '', remark: '', notes: [], call: '', buttons: [], below: '', hasBack: false, isCard: false,
+  question: null,
 };
 
 export function teamStep(view: Partial<TeamStepView> & Pick<TeamStepView, 'id' | 'title'>): TeamStepView {
@@ -117,6 +139,12 @@ export interface TeamFlowServer {
   isHosted: boolean;
 }
 
+/** What came of reading a code: its text, or that the user left, or why nothing can be read. */
+export interface TeamFlowReading {
+  result: 'read' | 'left' | 'not-allowed' | 'not-possible';
+  text: string;
+}
+
 /** What a flow asks the rest of the app for. */
 export interface TeamFlowHost {
   /** Of the app, such as `zh-CN`. */
@@ -127,7 +155,10 @@ export interface TeamFlowHost {
   after(delayMs: number, run: () => void): void;
   desk(): TeamDesk | null;
   server(): TeamFlowServer;
-  /** Whether something has to be settled with the server first that the home tells of, such as a new certificate. */
+  /**
+   * Whether something has to be settled with the server first that the home tells of, such as a new certificate. No
+   * pages show until then.
+   */
   isBlocked(): boolean;
   /** What kind of phone this is. */
   model(): string;
@@ -137,6 +168,13 @@ export interface TeamFlowHost {
   signIn(): Promise<boolean>;
   /** Hands a text to another app, and says whether it went out. */
   share(text: string): Promise<boolean>;
+  copy(text: string): void;
+  /** Whether this phone can read codes with its camera. */
+  canScan(): boolean;
+  /** Has the user point the camera at a code. */
+  scan(): Promise<TeamFlowReading>;
+  /** Opens the pages of a team on the server in use, at its home or where its devices are. */
+  openTeam(teamId: string, page: '' | 'devices'): void;
   /** Whether the user has computers here to go back to from the teams. */
   hasComputers(): boolean;
   showComputers(): void;
@@ -147,6 +185,8 @@ export interface TeamStage {
   readonly host: TeamFlowHost;
   /** When somebody was reminded of a request last, by its ID. */
   readonly reminders: Map<string, number>;
+  /** What was typed for a request, by its ID. It is there again when its pages are opened once more. */
+  readonly entries: Map<string, TeamDigitEntry>;
   /** Something is different now. */
   update(): void;
   close(): void;
@@ -182,6 +222,18 @@ export abstract class TeamFlow {
 
   /** Does what a button or a row is for. */
   protected abstract act(act: string, id: string): void;
+
+  /** The pages are open. */
+  begin(): void {}
+
+  /** The keyboard gave digits, one or several at once. */
+  type(_: string): void {}
+
+  /** The same for the key that takes the last one away. */
+  erase(): void {}
+
+  /** The user goes on with another group. */
+  goToGroup(_: number): void {}
 
   /** The code of this phone for another one to scan, or ''. */
   code(): string {
@@ -292,9 +344,27 @@ export abstract class TeamFlow {
       }
       this.obstacle = await work(desk);
     }
+    if (this.obstacle?.reason === 'restoring') {
+      // From then on the team says for how long.
+      await desk.refresh();
+    }
     this.isBusy = false;
     this.stage.update();
     return this.obstacle === null;
+  }
+
+  /** Has the system make sure that it is the user. Nothing else begins meanwhile. */
+  protected async confirm(what: TeamStepWord): Promise<'yes' | 'no' | 'no-lock'> {
+    if (this.isBusy) {
+      return 'no';
+    }
+    this.isBusy = true;
+    const answer = await this.host.confirm(this.say(what));
+    this.isBusy = false;
+    if (answer !== 'yes') {
+      this.stage.update();
+    }
+    return this.isClosed ? 'no' : answer;
   }
 
   /** Does what counts on this phone at once, whatever else is under way, and says whether that worked. */
@@ -337,6 +407,32 @@ export abstract class TeamFlow {
     return this.isAway(team) ? [this.say(word, { server: this.host.server().inText })] : [];
   }
 
+  /** Whether nothing can be signed in a team right now. */
+  protected isHeld(team: TeamSnapshot): boolean {
+    return team.pauses.has('') || team.isRestoring;
+  }
+
+  /** Why, in a line on top of the buttons. */
+  protected heldNotes(team: TeamSnapshot): string[] {
+    const { pausedTitle, restoringTitle } = this.words;
+    return team.pauses.has('') ? [pausedTitle] : team.isRestoring ? [restoringTitle] : [];
+  }
+
+  /** Hands a text to somebody about a request, and takes down when that was. */
+  protected async remind(text: string, requestId: string): Promise<void> {
+    if (await this.host.share(text)) {
+      this.stage.reminders.set(requestId, this.host.now());
+      this.stage.update();
+    }
+  }
+
+  /** How long ago that was, or ''. */
+  protected reminded(requestId: string): string {
+    const at = this.stage.reminders.get(requestId);
+    return at === undefined ? '' :
+      this.say('reminded', { ago: formatRelativeConnectedAgo(at, this.host.now(), this.host.language()) });
+  }
+
   protected notNow(look: TeamStepButton['look'] = 'subtle'): TeamStepButton {
     return teamStepButton('close', this.say('notNow'), look);
   }
@@ -361,6 +457,13 @@ export abstract class TeamFlow {
     return teamStepButton(SIGN_IN, actionSignInAgain, 'primary', this.isBusy);
   }
 
+  /** Takes devices out, or has the user sign in first where the server wants that. */
+  protected revokeButton(label: string, isOff: boolean = false): TeamStepButton {
+    const { reason } = this.obstacle ?? { reason: '' };
+    return reason === 'sign-in-again' || reason === 'sign-in' ? this.signInButton() :
+      teamStepButton('revoke', this.isBusy ? this.say('revoking') : label, 'danger', this.isBusy || isOff);
+  }
+
   /** What is said, as a title and a text, about something that nothing better is known of. */
   protected trouble({ reason }: TeamObstacle, team: string): [title: string, text: string] {
     const { words } = this;
@@ -377,6 +480,8 @@ export abstract class TeamFlow {
         return [this.say('tooManyDevicesTitle', { team }), this.say('tooManyDevices')];
       case 'too-often':
         return [this.say('tooOftenTitle'), this.say('tooOften')];
+      case 'sign-in':
+        return [this.say('signInEnded'), ''];
       case 'sign-in-again':
         return [this.say('signInFirst'), ''];
       default:
@@ -391,25 +496,28 @@ export abstract class TeamFlow {
     return said === 0 ? '' : teamTimeLeft(said * MINUTE, 0, this.host.language());
   }
 
-  /** The same on top of the buttons, where the user can wait for it or try once more. */
-  protected obstacleNotes(whileUpdating: TeamStepWord = 'updatingRevoke'): string[] {
+  /**
+   * The same on top of the buttons, where the user can wait for it or try once more. What holds up the whole team is
+   * told of already, and for as long as it does.
+   */
+  protected obstacleNotes(
+    { pauses }: TeamSnapshot, whileUpdating: TeamStepWord = 'updatingRevoke', name: string = ''
+  ): string[] {
     const { obstacle } = this;
     switch (obstacle?.reason) {
       case undefined:
       case 'unreached':
+      case 'restoring':
         return [];
+      case 'paused':
+        return pauses.size === 0 || pauses.has('') ? [] : [this.words.projectPausedTitle];
       case 'updating':
         return [this.say(whileUpdating)];
       case 'overtaken':
         return [this.say('overtaken')];
       default:
-        return this.trouble(obstacle as TeamObstacle, '').filter((line: string): boolean => line.length > 0);
+        return this.trouble(obstacle as TeamObstacle, name).filter((line: string): boolean => line.length > 0);
     }
   }
 }
 
-/** Opens the pages of a flow over the app. */
-export interface TeamFlowStarter {
-  join(teamId: string, isAgain: boolean): void;
-  letIn(teamId: string, device: TeamWaitingDevice | null): void;
-}

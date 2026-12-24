@@ -5,7 +5,7 @@ import type {
   TeamRequestEnd, TeamSnapshot, TeamWaitingDevice, TeamWayIn,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { teamWayIn } from '../../../../../yuyu_kit/src/main/ets/index';
-import { formatRelativeConnectedAgo, yuyuInstanceCopy } from './YuyuInstanceText';
+import { yuyuInstanceCopy } from './YuyuInstanceText';
 import { TeamFlow, teamStep, teamStepButton, teamStepFact } from './YuyuTeamFlow';
 import type {
   TeamFlowServer, TeamStage, TeamStepButton, TeamStepFact, TeamStepMark, TeamStepRow, TeamStepView,
@@ -167,7 +167,7 @@ export class TeamJoinFlow extends TeamFlow {
 
   protected step(): TeamStepView | null {
     const open = this.find(this.teamId);
-    if (open === null || this.host.isBlocked()) {
+    if (open === null) {
       return null;
     }
     const { server: { accountId }, team } = open;
@@ -223,7 +223,7 @@ export class TeamJoinFlow extends TeamFlow {
         this.leave(requestId);
         break;
       case 'remind':
-        void this.remind(requestId);
+        void this.remind(this.say('reminder', { team: this.teamName() }), requestId);
         break;
       case 'requests':
         this.showsRequests = true;
@@ -315,7 +315,7 @@ export class TeamJoinFlow extends TeamFlow {
 
   private async revokeAll(): Promise<void> {
     const open = this.find(this.teamId);
-    if (open === null || this.isBusy || await this.host.confirm(this.say('revokeIsYou')) === 'no') {
+    if (open === null || await this.confirm('revokeIsYou') === 'no') {
       return;
     }
     const ids = this.oldDevices(open.team).map(({ id }: TeamDeviceEntry): string => id);
@@ -332,13 +332,6 @@ export class TeamJoinFlow extends TeamFlow {
     }, (): void => {
       void this.take((desk: TeamDesk): Promise<TeamObstacle | null> => desk.review(this.teamId, requestId, false));
     });
-  }
-
-  private async remind(requestId: string): Promise<void> {
-    if (await this.host.share(this.say('reminder', { team: this.teamName() }))) {
-      this.stage.reminders.set(requestId, this.host.now());
-      this.stage.update();
-    }
   }
 
   private teamName(): string {
@@ -437,7 +430,6 @@ export class TeamJoinFlow extends TeamFlow {
 
   private waitForPerson(team: TeamSnapshot, asking: TeamAsking | null): TeamStepView {
     const language = this.host.language();
-    const now = this.host.now();
     const person = personOf(team, approverOf(team), language);
     const facts = [
       teamStepFact(this.say('team'), this.teamName()), teamStepFact(this.say('server'), this.host.server().name),
@@ -448,7 +440,6 @@ export class TeamJoinFlow extends TeamFlow {
       facts.push(teamStepFact(this.say('joinedWith'), this.say(how)));
     }
     const timeLeft = this.timeToWait(asking);
-    const remindedAt = this.stage.reminders.get(asking?.requestId ?? '') ?? 0;
     return teamStep({
       id: 'wait', mark: 'linking', title: this.say('waitForPerson', { person }), facts,
       text: asking?.isByLink === true ? this.say('oneTap', { person: startOfSentence(person) }) :
@@ -461,8 +452,7 @@ export class TeamJoinFlow extends TeamFlow {
         },
         this.notNow(),
       ],
-      below: remindedAt === 0 ? '' :
-        this.say('reminded', { ago: formatRelativeConnectedAgo(remindedAt, now, language) }),
+      below: this.reminded(asking?.requestId ?? ''),
     });
   }
 
@@ -496,7 +486,8 @@ export class TeamJoinFlow extends TeamFlow {
         teamStepFact(this.words.fingerprint, '', { fingerprint: checker.fingerprint }),
       ],
       notes: [
-        ...this.holdups(team), ...this.obstacleNotes(), teamCheckTimeLeft(checker.expiresAt, this.host.now(), language),
+        ...this.holdups(team), ...this.obstacleNotes(team),
+        teamCheckTimeLeft(checker.expiresAt, this.host.now(), language),
       ],
       buttons: [
         { ...teamStepButton('show-digits', this.say('showDigits'), 'primary', isPicked || this.isBusy),
@@ -524,7 +515,7 @@ export class TeamJoinFlow extends TeamFlow {
       remark: isConfirmed && isLate ? '' : isConfirmed ? this.say(movesOn, { person, left }) :
         isLate ? this.say(late, { person }) : '',
       call: this.timeCall(checker.expiresAt - now),
-      notes: [...this.holdups(team), ...this.obstacleNotes()],
+      notes: [...this.holdups(team), ...this.obstacleNotes(team)],
       buttons: [
         teamStepButton('match', isConfirmed ? this.say('waitForApproval', { person }) : this.say('match'), 'primary',
           isConfirmed),
@@ -549,7 +540,7 @@ export class TeamJoinFlow extends TeamFlow {
           fingerprint: recovery.fingerprint, note: this.say('companyKeyNote'),
         })] : []),
       ],
-      notes: [...this.holdups(team), ...this.obstacleNotes()],
+      notes: [...this.holdups(team), ...this.obstacleNotes(team)],
       buttons: [
         teamStepButton('keep', this.say('keepAccess'), 'primary', isConfirmed),
         teamStepButton('leave', this.say('notMyTeam'), 'subtle', isConfirmed),
@@ -598,19 +589,16 @@ export class TeamJoinFlow extends TeamFlow {
     // With nothing left but what this phone was before, there is nothing to look for.
     const isOnlyThis = devices.every(({ standing }: TeamDeviceEntry): boolean => standing === 'abandoned');
     const count = String(devices.length);
-    const revoke = this.isBusy ? this.say('revoking') : devices.length === 1 ? this.say('revokeOneAndAsk') :
-      this.say('revokeAllAndAsk', { count });
-    const isSignInNeeded = this.obstacle?.reason === 'sign-in-again' || this.obstacle?.reason === 'sign-in';
+    const revoke = devices.length === 1 ? this.say('revokeOneAndAsk') : this.say('revokeAllAndAsk', { count });
     return teamStep({
       id: 'lost', mark: 'cut', peer: devices.some(({ kind }: TeamDeviceEntry): boolean => kind === 'computer') ?
         'computer' : 'phone',
       title: this.say(isOnlyThis ? 'listedTitle' : 'lostTitle'), text: this.say(isOnlyThis ? 'listed' : 'lost'),
       facts: devices.map(({ approvedAt, kind, model, name }: TeamDeviceEntry): TeamStepFact =>
         teamStepFact(this.kindOf(kind), withModel(model, name, this.approvedOn(approvedAt)), { icon: kind })),
-      notes: [...this.holdups(team), ...this.obstacleNotes('updatingRevoke')],
+      notes: [...this.holdups(team), ...this.obstacleNotes(team)],
       buttons: [
-        isSignInNeeded ? this.signInButton() :
-          teamStepButton('revoke', revoke, 'danger', this.isBusy || devices.length === 0),
+        this.revokeButton(revoke, devices.length === 0),
         isOnlyThis ? this.notNow() : teamStepButton('keep-looking', this.say('keepLooking')),
       ],
     });
@@ -653,7 +641,7 @@ export class TeamJoinFlow extends TeamFlow {
         detail: withModel(device.model, device.deviceName, teamAskedText(device, true, now, language)),
         act: 'withdraw', button: this.say('withdraw'),
       })),
-      notes: [...this.awayNotes(team), ...this.obstacleNotes()],
+      notes: [...this.holdups(team), ...this.obstacleNotes(team)],
       buttons: [
         teamStepButton('ask', this.say('askAgain'), 'primary', this.isBusy || own.length >= MOST_WAITING),
         this.notNow(),

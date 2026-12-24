@@ -275,6 +275,11 @@ export class TeamDesk {
     return this.trying((sync: TeamSync): Promise<TeamScan> => sync.readCode(text));
   }
 
+  /** Looks whether other devices wait for this one than before, for a page that waits for them. */
+  checkWaiting(teamId: string): Promise<TeamObstacle | null> {
+    return this.tryTo((sync: TeamSync): Promise<void> => sync.checkWaiting(teamId));
+  }
+
   /** Gets ready to compare digits with a device. */
   startCheck(teamId: string, device: TeamWaitingDevice): Promise<TeamObstacle | null> {
     return this.tryTo((sync: TeamSync): Promise<void> => sync.startCheck(teamId, device));

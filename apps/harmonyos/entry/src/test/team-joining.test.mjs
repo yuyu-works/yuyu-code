@@ -778,10 +778,6 @@ test('the pages close when the home of the team has more to say', async () => {
     await calm();
     assert.deepEqual([flows.isOpen, app.team().farewell.reason, world.requests.length], [false, 'removed', 1]);
   });
-  await closes(({ flows, screen }) => {
-    screen.isBlocked = true;
-    flows.update();
-  });
   await closes(({ app, flows }) => {
     const state = app.desk.state();
     const [team] = state.servers.find(({ serverId }) => serverId === SHANQUE.id).teams;
@@ -868,6 +864,26 @@ test('nothing is looked at in the background, and one page looks once at a time'
   flows.close();
   for (let i = 0; i < 5; i++) await pass(LOOK);
   assert.equal(looks(), before + 6);
+});
+
+test('a certificate that changed hides the pages, and the same step comes back after that', async () => {
+  const { app, digits, flows, pass, screen, tap } = await comparing([COMPUTER]);
+  await calm();
+  const asked = app.asked.length;
+  screen.isBlocked = true;
+  flows.update();
+  assert.deepEqual([screen.view, flows.isOpen], [null, true]);
+  await pass(10 * SECOND);
+  assert.deepEqual([screen.view, app.asked.length], [null, asked]);
+  screen.isBlocked = false;
+  await pass(SECOND);
+  assert.deepEqual([screen.view.id, screen.view.digits], ['digits', digits]);
+  // It has just come up again, so it takes no taps yet.
+  tap('对上了');
+  assert.equal(app.team().asking.isConfirmed, false);
+  await screen.shows('digits');
+  tap('对上了');
+  assert.equal(app.team().asking.isConfirmed, true);
 });
 
 test('while digits are compared the page looks twice as often, and draws only what is new', async () => {

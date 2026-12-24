@@ -363,3 +363,58 @@ test('what a page asks for every few seconds says how it stands with the server'
   world.seen.length = 0;
   assert.deepEqual([await obstacleOf(phone.readCheck(seen)), phone.team.connection, world.seen.length], ['', 'online', 1]);
 });
+
+test('a page that waits for a device reads the team only when others wait than before', async () => {
+  const { world, phone, lin } = await ownersPhone();
+  /** How much was asked for, after which come those that wait and how it stands with the server. */
+  const look = async () => {
+    world.seen.length = 0;
+    await phone.sync.checkWaiting(world.teamId);
+    const isBrief = world.seen.length === 1 && world.seen[0].path.endsWith('/devices/requests');
+    return [isBrief ? 'brief' : 'all', phone.content.waiting.map(({ requestId }) => requestId), phone.team.connection];
+  };
+  // It does not know who waited before the first time.
+  assert.deepEqual([await look(), await look()], [['all', [], 'online'], ['brief', [], 'online']]);
+  const { requestId: first } = await askToJoin(world, lin);
+  assert.deepEqual([await look(), await look()], [['all', [first], 'online'], ['brief', [first], 'online']]);
+  const { requestId: second } = await askToJoin(world, lin);
+  // The list is told, and nothing after that.
+  world.answer = async ({ path }) => (path.endsWith('/devices/requests') ? null : NO_NETWORK());
+  assert.deepEqual(await look(), ['all', [first], 'offline']);
+  world.answer = null;
+  assert.deepEqual((await look())[0], 'all');
+  assert.deepEqual([...(await look())[1]].sort(), [first, second].sort());
+  // Nobody is gone because nobody answers.
+  world.request(first).status = 'withdrawn';
+  cut(world);
+  assert.deepEqual([(await look())[2], phone.content.waiting.length], ['offline', 2]);
+  world.answer = async () => reply(401, { error: 'invalid_token' });
+  assert.deepEqual([(await look())[2], phone.content.waiting.length], ['signed-out', 2]);
+  world.answer = null;
+  assert.deepEqual([await look(), await look()], [['all', [second], 'online'], ['brief', [second], 'online']]);
+});
+
+test('whoever is out of the team finds that out while they wait for a device', async () => {
+  const { world, chen, chenComputer } = await ownersPhone();
+  const phone = new Phone(world, chen);
+  await phone.holds(await world.addDevice(chen, chenComputer));
+  await phone.sync.refresh();
+  await phone.sync.checkWaiting(world.teamId);
+  await world.remove(chen);
+  await phone.sync.checkWaiting(world.teamId);
+  assert.equal(phone.team.farewell.reason, 'removed');
+  world.seen.length = 0;
+  await phone.sync.checkWaiting('33333333-3333-4333-8333-333333333333');
+  assert.equal(world.seen.length, 0);
+});
+
+test('a team that is paused is not looked at while a page waits for a device', async () => {
+  const { world, phone } = await ownersPhone();
+  await phone.sync.checkWaiting(world.teamId);
+  await world.replaceLast(world.team);
+  await phone.sync.refresh();
+  assert.deepEqual(Object.keys(phone.pauses), ['team']);
+  world.seen.length = 0;
+  await phone.sync.checkWaiting(world.teamId);
+  assert.equal(world.seen.length, 0);
+});

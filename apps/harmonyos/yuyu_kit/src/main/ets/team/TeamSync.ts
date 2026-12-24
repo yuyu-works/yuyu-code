@@ -14,7 +14,7 @@ import type {
 } from './TeamContent';
 import { TEAM_MISSING, teamFaultOf } from './TeamFault';
 import { askTwiceIfBusy, asTeamRequestError, TeamApi, TeamRequestError } from './TeamHttp';
-import type { TeamLinkUse, TeamListing, TeamSender } from './TeamHttp';
+import type { TeamLinkUse, TeamListing, TeamRequestRow, TeamSender } from './TeamHttp';
 import { previewTeamInvitation } from './TeamInvites';
 import type { TeamInvitation, TeamPreview } from './TeamInvites';
 import { teamIdBytes, teamIdText, TeamSecret, wipeTeamKeys } from './TeamKeys';
@@ -110,6 +110,8 @@ interface Entry {
   isForgotten: boolean;
   /** Which refresh asked about it last. */
   askedIn: number;
+  /** Which requests waited when a page looked last that waits for some, or null before that. */
+  waitedFor: string | null;
 }
 
 const READ_ALL: TeamAim = { isChecking: false, isBrief: false, projectId: '' };
@@ -518,6 +520,41 @@ export class TeamSync {
     const entry = this.entries.get(teamIdText(team));
     return entry === undefined || entry.work.saved.farewell !== null || !bytesEqual(instance, teamIdBytes(instanceId))
       ? unknown : this.approving(teamIdText(team), (approver: TeamApprover): Promise<TeamScan> => approver.find(code));
+  }
+
+  /**
+   * Looks whether other devices wait than the last time. That is little to ask for, so a page can do it every few
+   * seconds. Only when they do is the whole team read.
+   */
+  checkWaiting(teamId: string): Promise<void> {
+    return this.inTurn(teamId, async (): Promise<void> => {
+      const entry = this.entries.get(teamId);
+      if (this.isClosed || entry === undefined || teamFaultOf(entry.work, '').length > 0) {
+        return;
+      }
+      const api = new TeamApi(this.sender, true);
+      let waiting: string | null = null;
+      try {
+        const rows = await api.requests(teamId);
+        waiting = rows.map(({ requestId }: TeamRequestRow): string => requestId).sort().join(' ');
+      } catch (error) {
+        const { isRefusal, trouble } = asTeamRequestError(error);
+        if (!isRefusal) {
+          entry.connection = trouble === 'signed-out' ? 'signed-out' : 'offline';
+          this.show();
+          return;
+        }
+      }
+      if (waiting !== null && waiting === entry.waitedFor) {
+        entry.connection = 'online';
+        this.show();
+        return;
+      }
+      await this.look(teamId, api);
+      if (entry.connection === 'online') {
+        entry.waitedFor = waiting;
+      }
+    });
   }
 
   /** Gets ready to compare digits with a device. */
@@ -1288,7 +1325,7 @@ export class TeamSync {
       const entry: Entry = {
         work, listing: null, connection: 'waiting', isChecking: false, checked: new Map<string, number>(),
         savedText: work.content === null ? '' : timeless(work.content), savedAt: work.content?.view.savedAt ?? 0,
-        writing: Promise.resolve(), isForgotten: false, askedIn: 0,
+        writing: Promise.resolve(), isForgotten: false, askedIn: 0, waitedFor: null,
       };
       this.unreadable.delete(teamId);
       this.entries.set(teamId, entry);
