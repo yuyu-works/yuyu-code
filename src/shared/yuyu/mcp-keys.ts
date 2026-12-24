@@ -48,6 +48,8 @@ const URL_USER = /^([^:\\/?#]*:[\\/]*)([^/?#]*)@/
 const URL_START = /^[^:\\/?#]*:[\\/]*[^\\/?#]*/
 const URL_PARAM = /[?&]([^=&#]*=([^&#]+))/g
 const WEB_URL = /^(?:https?|wss?):/i
+// Another one in its path or its parameters. A proxy can take two slashes there as one.
+const INNER_HOST = /(?<![a-z\d+.-])(?:[a-z\d+.-]+:\/{2,}|(?:https?|wss?):[\\/]+)[^\s\\/?#&"'<>]+/gi
 // A name or a number, with a port.
 const HOST_TEXT = String.raw`(?:(?:[\p{L}\d_-]+\.)+(?:\p{L}{2,24}|xn--[a-z\d-]+)\.?|localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\])(?::\d+)?`
 const HOST = new RegExp(`^(?:[^@/]*@)?(${HOST_TEXT})(?:[/?#]|$)`, 'iu')
@@ -88,12 +90,32 @@ const unescaped = (part: string): string =>
     }
   })
 
+/** The same for one that is escaped more than once, as an address in another one can be. */
+function bare(part: string): string {
+  let text = part
+  for (let next = unescaped(text); next !== text; next = unescaped(text)) text = next
+  return text
+}
+
 /** The scheme and the host of a URL. Each other part of it can hold a key. */
 export function urlHost(text: string): string {
   const url = URL.parse(text)
   // One with several hosts, as of a database, does not parse.
   const start = url?.host ? `${url.protocol}//${url.host}` : text.replace(URL_USER, '$1')
   return start.replace(/^([^/]*\/\/[^/?#;]*)[\s\S]*$/, '$1')
+}
+
+/** The scheme and the host of each URL in the path and the parameters of another one. */
+export function innerHosts(text: string): string[] {
+  const { pathname = '', search = '' } = URL.parse(text) ?? {}
+  return Array.from(bare(pathname + search).matchAll(INNER_HOST), ([url]) => urlHost(url))
+}
+
+/** The URL in a part of another one, up to the end of that part. */
+function innerUrl(part: string): string | null {
+  const text = bare(part)
+  const at = text.search(INNER_HOST)
+  return at < 0 ? null : text.slice(at)
 }
 
 const hostsOfUsers = (text: string): string[] =>
@@ -139,7 +161,7 @@ export function namedAddress(name: string, value: string): string | null {
   if (text === '' || text === LEFT_OUT || looksLikeSecretValue(text)) return null
   // A database takes one from the parameters of its URL as well, before the host of the URL.
   const named = [
-    ...urlsIn(text).map(({ url }) => urlHost(url)),
+    ...urlsIn(text).flatMap(({ url }) => [urlHost(url), ...innerHosts(url)]),
     ...Array.from(text.matchAll(CONNECTION)).flatMap(([, part, gap, value = '']) => {
       // `server:word` can be a user with a password.
       const host = gap === ':' && !HOST.test(value) ? null : bareAddress(value)
@@ -221,7 +243,10 @@ function urlPieces(url: string): UrlPiece[] {
   let at = URL_START.exec(url)?.[0].length ?? 0
   const folders = /^[^?#]*/.exec(url.slice(at))![0].split('/')
   folders.forEach((folder, n) => {
-    add(`path[${n}]`, at, folder, unescaped(folder), false)
+    // The path of a proxy can go on with the host of another URL, after `https:` and its slashes.
+    const isHost = n > 1 && /^[a-z\d+.-]+:$/i.test(folders[n - 1] || folders[n - 2]!)
+    if (isHost) addUser(`path[${n}]`, at, folder.slice(0, Math.max(folder.lastIndexOf('@'), 0)))
+    else add(`path[${n}]`, at, folder, unescaped(folder), false)
     at += folder.length + 1
   })
   for (const { 0: all, 1: pair = '', 2: raw = '', index } of url.matchAll(URL_PARAM)) {
@@ -231,9 +256,11 @@ function urlPieces(url: string): UrlPiece[] {
   return pieces
 }
 
-/** The key that a part of `url` is, if it is one. */
+/** The keys in a part of `url`: all of it, or those of the URL that it is itself. */
 function keysOfPiece({ name, value, isNamed }: UrlPiece, url: string): FixedKey[] {
   if (value.includes('${')) return []
+  const inner = isNamed ? null : innerUrl(value)
+  if (inner) return urlKeys(inner).map((key) => ({ ...key, name: `${name} ${key.name}` }))
   return isNamed || (WEB_URL.test(url) && isLong(value)) ? [{ name, value }] : []
 }
 

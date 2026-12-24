@@ -70,6 +70,28 @@ describe('what a key is given for', () => {
     expect(same(one, http('https://two.example/mcp'))).toBe(false)
   })
 
+  it('counts each address that is in the address, by its origin alone', () => {
+    const at = (rest: string): McpSpec => http(`https://gate.example/${rest}`)
+    const [one, two] = ['https://one.example', 'https://two.example']
+    for (const form of [
+      (to: string) => `sse?team=a&url=${to}`,
+      (to: string) => `sse?url=${encodeURIComponent(to)}`,
+      (to: string) => `sse?url=${encodeURIComponent(encodeURIComponent(to))}`,
+      (to: string) => `sse/${to}`,
+      (to: string) => `sse/${to.replace('//', '/')}`,
+      (to: string) => `sse?url=${to.replace('//', '\\\\')}`,
+      (to: string) => `sse/${encodeURIComponent(to)}`,
+    ]) {
+      const inner = at(form(`https://me:fixture-one@one.example/mcp?token=fixture-one`))
+      expect(same(inner, at(form(`${one}/v2?team=b`)))).toBe(true)
+      for (const to of [two, `${one}:8443`, 'http://one.example']) {
+        expect(same(inner, at(form(`${to}/mcp`))), to).toBe(false)
+      }
+      expect(shownTarget(server(inner), undefined)).toEqual(['https://gate.example', one])
+    }
+    expect(same(at('sse?dir=C:\\\\a'), at('v2/sse?dir=C:\\\\b'))).toBe(true)
+  })
+
   it('counts the headers of an address as it does the variables of a command', () => {
     const at = (...headers: McpValue[]): McpSpec => http('https://one.example/mcp', headers)
     for (const name of ['Host', 'X-Notes-URL', 'X-Team']) {
@@ -202,6 +224,7 @@ describe('what a key is given for', () => {
     ['--env', 'NOTES_SETTINGS={"apiKey": "fixture-key-0001", "host": "*"}'],
     ['--db', 'Server=*;Password=fixture-key-0001'],
     ['--db', 'postgres://me:fixture-key-0001@*/notes'],
+    ['--db', 'postgres://one.example/notes?auth_url=https%3A%2F%2F*'],
   ])('counts all that stands beside a key in the argument of %s: %s', (flag, form) => {
     const [one, two] = ['one.example', 'two.example'].map((to) =>
       run('notes', [flag, form.replace('*', to)]),
@@ -451,6 +474,10 @@ describe('what a key is given for', () => {
     const hook = at('NOTES_TOKEN_URL', 'https://one.example/hooks/fixture-one')
     expect(same(hook, at('NOTES_TOKEN_URL', 'https://one.example/hooks/fixture-two'))).toBe(true)
     expect(mcpTargetText(targetOf(hook))).toBe('NOTES_TOKEN_URL=https://one.example notes')
+    const gate = (to: string): McpSpec =>
+      at('NOTES_TOKEN_URL', `https://gate.example/?token=fixture-one&to=${encodeURIComponent(to)}`)
+    expect(same(gate('https://one.example/a'), gate('https://one.example/b'))).toBe(true)
+    expect(same(gate('https://one.example/a'), gate('https://two.example/a'))).toBe(false)
 
     const store = (host: string, key: string): McpSpec =>
       run(

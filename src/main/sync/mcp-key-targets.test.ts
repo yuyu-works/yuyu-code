@@ -511,6 +511,27 @@ describe('a server that was changed on another computer', () => {
   })
 
   it.each([
+    ['in a parameter', (to: string) => `sse?team=a&url=${to}`],
+    ['in an escaped parameter', (to: string) => `sse?url=${encodeURIComponent(to)}`],
+    ['in the path', (to: string) => `sse/${to}`],
+    ['in an escaped path', (to: string) => `sse/${encodeURIComponent(to)}`],
+  ])('keeps its key here once the address %s of its own is another', async (_, rest) => {
+    const { a, b, round } = await computers()
+    const at = (to: string): McpSpec => site(`https://gate.example/${rest(to)}`)
+    put(a, at(ONE))
+    await type(a, KEY, 'NOTES_KEY')
+    await round()
+    put(b, at('https://one.example/v2/mcp?team=b'))
+    await round()
+    expect([isSent(a, 'v2'), isSent(a, KEY), isSent(b, KEY)]).toEqual([true, true, true])
+    put(b, at(TWO))
+    await round()
+    expect([serverOf(a).spec, isSent(a, KEY), isSent(b, KEY)]).toEqual([at(TWO), false, false])
+    await confirm(a)
+    expect(isSent(a, KEY)).toBe(true)
+  })
+
+  it.each([
     ['in a script', (key) => run('sh', ['-c', `NOTES_TOKEN=${key} notes`])],
     ['in a quoted part of a script', (key) => run('sh', ['-c', `notes --notes-key "${key}"`])],
     ['after a flag', (key) => run('npx', ['-y', 'notes', '--notes-key', key])],

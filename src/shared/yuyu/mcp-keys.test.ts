@@ -171,7 +171,22 @@ describe('the keys in an address', () => {
     [`https://${KEY}@one.example/mcp`, [['user:password', KEY]]],
     [`https://one.example/s/${KEY}/mcp`, [['path[2]', KEY]]],
     [`https://one.example/mcp?k=${KEY}`, [['?k', KEY]]],
+    [`https://gate.example/https://me:${KEY}@one.example/mcp`, [['path[3]', `me:${KEY}`]]],
+    [
+      `https://gate.example/?to=https:/me:${KEY}@one.example/mcp`,
+      [['?to user:password', `me:${KEY}`]],
+    ],
+    [
+      `https://gate.example/?to=https:\\\\me:${KEY}@one.example\\mcp`,
+      [['?to user:password', `me:${KEY}`]],
+    ],
+    [
+      `https://gate.example/?to=https%3A%2F%2Fone.example%2F%3Ftoken%3D${KEY}`,
+      [['?to ?token', KEY]],
+    ],
     ['https://me@one.example/v2/mcp?team=a&token=', []],
+    ['https://gate.example/?to=https://notes-server-0001.example/mcp', []],
+    ['https://gate.example/?to=https:\\\\one.example\\mcp&dir=C:\\\\notes', []],
     [`postgres://one.example/${KEY}`, []],
   ])('are named after the part of it that holds them: %s', (address, keys) => {
     expect(urlKeys(address).map(({ name, value }) => [name, value])).toEqual(keys)

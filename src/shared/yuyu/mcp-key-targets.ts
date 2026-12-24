@@ -19,6 +19,7 @@ import {
   argValues,
   canAddToLine,
   headerKeys,
+  innerHosts,
   isAddressName,
   isKeyName,
   isKeyValue,
@@ -297,7 +298,7 @@ function targetOf(spec: McpSpec, marks: Marks, given?: ReadonlyMap<string, Given
   const values = valuesOf(spec, marks, given)
   if (spec.type === 'http') {
     const { url } = spec
-    return [URL.parse(url)?.origin ?? url, ...values].join('\n')
+    return [URL.parse(url)?.origin ?? url, ...innerHosts(url), ...values].join('\n')
   }
   const { command, runtime = null } = spec
   const args = withoutVersion(command, plainArgs(command, spec.args, marks))
@@ -305,8 +306,9 @@ function targetOf(spec: McpSpec, marks: Marks, given?: ReadonlyMap<string, Given
 }
 
 /**
- * Where a server's keys go: the origin of its address with its headers, or what it runs with its
- * variables, since those can name an address that it connects to. Another key in one changes nothing.
+ * Where a server's keys go: the origin of its address, and of each address in its path and its
+ * parameters, with its headers, or what it runs with its variables, since those can name an address
+ * that it connects to. Another key in one changes nothing.
  */
 export function mcpTargetOf({ id, spec }: TargetServer): string {
   return targetOf(spec, digestsOf(id))
