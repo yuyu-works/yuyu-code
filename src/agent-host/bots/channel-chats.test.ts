@@ -13,6 +13,7 @@ import {
   botChats,
   normalizeBotChannels,
   type BotChat,
+  type BotGrantLevel,
 } from '@shared/bots'
 import { botChannelKey, PLUGIN_BOT_CHANNEL_EVENTS } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -257,6 +258,8 @@ describe('channel chats of a Bot', () => {
   let delivered: Record<string, unknown>[]
   let sent: { sessionId: string; text: string; channel: FromChannel | undefined }[]
   let created: { sessionId: string; level: string | undefined; outside: boolean }[]
+  /** What each work session can do now, which the user may change. */
+  let workLevels: Map<string, BotGrantLevel>
   let turns: Map<string, { origin: ChatTurnOrigin; reply: string | null }>
   let entries: Map<string, Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'>>
   let running: Set<string>
@@ -273,7 +276,12 @@ describe('channel chats of a Bot', () => {
         created.push({ sessionId, level, outside: outside === true })
         return { sessionId }
       }),
-      createWorkSession: vi.fn(async () => ({ sessionId: `work-${++seq}`, branch: null })),
+      createWorkSession: vi.fn(async ({ level }) => {
+        const sessionId = `work-${++seq}`
+        workLevels.set(sessionId, level)
+        return { sessionId, branch: null }
+      }),
+      workLevel: async (sessionId) => workLevels.get(sessionId) ?? 'full',
       sendMessage: vi.fn(async (sessionId, content, options) => {
         const text = content.map((c: UserContent) => (c.type === 'text' ? c.text : '')).join('\n')
         sent.push({ sessionId, text, channel: options?.channel })
@@ -354,6 +362,7 @@ describe('channel chats of a Bot', () => {
     delivered = []
     sent = []
     created = []
+    workLevels = new Map()
     turns = new Map()
     entries = new Map()
     running = new Set()
@@ -900,15 +909,16 @@ describe('channel chats of a Bot', () => {
     expect((await manager.workOf(bot.id))[0]?.source.repliedAt).toBeTypeOf('number')
   })
 
-  it('opens new work for a thread once its entry goes less far than the work it had', async () => {
-    const bot = await manager.create({
+  /** A Bot that a shared app hands the comments of one thread to, up to `maxLevel`. */
+  async function botWithThread(maxLevel: BotGrantLevel) {
+    const { id: botId } = await manager.create({
       name: 'Dev',
       handle: 'dev',
       agentId: 'claude-code',
       grants: [{ kind: 'computer', hostId: null, level: 'full' }],
     })
-    await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: bot.id })
-    await manager.bindChannel(bot.id, GH_KEY, { enabled: true, maxLevel: 'full' })
+    await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: botId })
+    await manager.bindChannel(botId, GH_KEY, { enabled: true, maxLevel })
     const comment = (n: number) =>
       manager.channels.handlePluginInbound(GH, {
         channel: 'github',
@@ -919,15 +929,35 @@ describe('channel chats of a Bot', () => {
         senderId: 'octo',
         senderLabel: 'octo',
         isDirect: false,
-        text: '@dev please review',
+        text: `@dev please review ${n}`,
       })
-    const levels = async () => (await manager.workOf(bot.id)).map((work) => work.level).sort()
+    const levels = async () => (await manager.workOf(botId)).map((work) => work.level).sort()
+    return { botId, comment, levels }
+  }
+
+  it('opens new work for a thread once its entry goes less far than the work it had', async () => {
+    const { botId, comment, levels } = await botWithThread('full')
     await comment(1)
     await comment(2)
     expect(await levels()).toEqual(['full'])
-    await manager.bindChannel(bot.id, GH_KEY, { maxLevel: 'read' })
+    await manager.bindChannel(botId, GH_KEY, { maxLevel: 'read' })
     await comment(3)
     expect(await levels()).toEqual(['full', 'read'])
+  })
+
+  it('opens new work for a thread once the user lets the work it had do more', async () => {
+    const { comment, levels } = await botWithThread('write')
+    await comment(1)
+    const [first] = [...workLevels.keys()]
+    workLevels.set(first!, 'full')
+    await comment(2)
+    await comment(3)
+    expect(await levels()).toEqual(['write', 'write'])
+    // The later comment goes to the new work, and none to the user's.
+    const next = [...workLevels.keys()].at(-1)
+    expect(sent).toMatchObject([
+      { sessionId: next, text: expect.stringContaining('please review 3') },
+    ])
   })
 
   it("keeps files a channel message brings in the Bot's space and says where they are", async () => {
