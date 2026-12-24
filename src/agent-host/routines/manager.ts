@@ -244,6 +244,8 @@ interface LiveRun {
   creating?: boolean
   /** The routine it ran for, once a delete from another computer took that away. */
   deletedElsewhere?: Routine
+  /** It ended, maybe before its start was over, and its record has its session. */
+  ended?: boolean
 }
 
 type RunEnd = {
@@ -2000,6 +2002,7 @@ export class RoutinesManager {
     }
     this.dequeue(run.id)
     this.runs.delete(run.id)
+    live.ended = true
     if (run.sessionId && this.bySession.get(run.sessionId) === run.id) {
       this.bySession.delete(run.sessionId)
     }
@@ -2026,6 +2029,8 @@ export class RoutinesManager {
    * no notification, and its session goes with the routine.
    */
   private discard(live: LiveRun): void {
+    // The delete finds the session of one that had ended by its record, and may have to keep it.
+    if (live.ended) return
     const { deletedElsewhere } = live
     if (!deletedElsewhere) live.abort?.abort()
     this.stopClock(live)

@@ -3407,39 +3407,66 @@ describe('RoutinesManager', () => {
         expect((await h.manager.list()).routines).toEqual([])
       })
 
+      const ofBot = (calls: Partial<RoutineBotBridge>) => ({
+        initialRoutines: [{ ...ROUTINE, botId: 'bot-1' }],
+        bots: {
+          prepareRun: async (_, routine) => ({
+            ok: true,
+            scope: routine.scope,
+            prompt: routine.prompt,
+            agentId: routine.agentId,
+            worktree: false,
+            bot: {
+              botId: 'bot-1',
+              role: 'work',
+              requestId: 'req-1',
+              homeHostId: null,
+              botName: 'Ops',
+              botHandle: 'ops',
+              sourceKind: 'routine',
+            },
+          }),
+          recordRun: async () => {},
+          notifyRunEnded: async () => {},
+          ...calls,
+        } satisfies RoutineBotBridge,
+      })
+
       it('no longer work for their Bot when they are asked about', async () => {
         const steps: string[] = []
         const h: Harness = setup({
-          initialRoutines: [{ ...ROUTINE, botId: 'bot-1' }],
-          bots: {
-            prepareRun: async (_, routine) => ({
-              ok: true,
-              scope: routine.scope,
-              prompt: routine.prompt,
-              agentId: routine.agentId,
-              worktree: false,
-              bot: {
-                botId: 'bot-1',
-                role: 'work',
-                requestId: 'req-1',
-                homeHostId: null,
-                botName: 'Ops',
-                botHandle: 'ops',
-                sourceKind: 'routine',
-              },
-            }),
-            recordRun: async () => {},
+          ...ofBot({
             notifyRunEnded: async (_, __, run) => {
               steps.push(run.status)
               h.held.clear()
             },
-          },
+          }),
           onStop: () => void steps.push('stopped'),
           onDeleteSession: () => void steps.push('deleted'),
         })
         h.held.add(await h.running())
         await h.manager.syncDeleteTemplate(ID)
         expect(steps).toEqual(['stopped', 'cancelled', 'deleted'])
+      })
+
+      it('are only asked about when their run ended before its start was over', async () => {
+        for (const written of [true, false]) {
+          const recorded = deferred()
+          const h = setup(ofBot({ recordRun: () => recorded.promise }))
+          const sessionId = await h.running()
+          h.manager.hooks.turnEnded(sessionId, ENDED)
+          if (written) h.held.add(sessionId)
+          const goOn = h.store.hold('page')
+          const deleting = h.manager.syncDeleteTemplate(ID)
+          await settle()
+          recorded.resolve()
+          await settle()
+          expect(h.deletedSessions).toEqual([])
+          goOn()
+          await deleting
+          expect([...h.keptSessions.keys()]).toEqual(written ? [sessionId] : [])
+          expect(h.deletedSessions).toEqual(written ? [] : [sessionId])
+        }
       })
     })
   })
