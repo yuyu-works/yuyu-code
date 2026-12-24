@@ -827,6 +827,18 @@ internal object ProjectIconSvgParser {
         )
     }
 
+    /**
+     * What stretches a square of side 1, in which a gradient laid over a shape is given, to the shape's
+     * box: a round gradient is as flat as the shape. A straight line has one side to go by for both.
+     */
+    internal fun stretchToBox(left: Float, top: Float, width: Float, height: Float): List<SvgTransform> {
+        val longer = max(width, height).takeIf { it > 0f } ?: 1f
+        return listOf(
+            SvgTransform.Translate(left, top),
+            SvgTransform.Scale(if (width > 0f) width else longer, if (height > 0f) height else longer),
+        )
+    }
+
     internal fun parseLength(raw: String?): Float? {
         if (raw.isNullOrBlank()) return null
         val match = NUMERIC_LENGTH_REGEX.matchEntire(raw) ?: return null
@@ -1492,57 +1504,42 @@ private class SvgRasterizerState(
             SvgSpreadMethod.Repeat -> Shader.TileMode.REPEAT
             SvgSpreadMethod.Pad -> Shader.TileMode.CLAMP
         }
+        // One laid over the shape is drawn in a square of side 1, which is stretched to the shape's box below.
+        val units = if (userSpace) viewport else SvgViewBox(0f, 0f, 1f, 1f)
 
-        fun resolveAxis(coord: SvgCoord?, defaultFraction: Float, origin: Float, span: Float): Float {
-            if (userSpace) {
-                val vbSpan = span.takeIf { it > 0f } ?: 1f
-                return when {
-                    coord == null -> origin + defaultFraction * vbSpan
-                    coord.isPercent -> origin + (coord.value / 100f) * vbSpan
-                    else -> coord.value
-                }
-            }
-            val fraction = when {
-                coord == null -> defaultFraction
-                coord.isPercent -> coord.value / 100f
-                else -> coord.value
-            }
-            return origin + fraction * span
+        fun resolveAxis(coord: SvgCoord?, defaultFraction: Float, origin: Float, span: Float): Float = when {
+            coord == null -> origin + defaultFraction * span
+            coord.isPercent -> origin + (coord.value / 100f) * span
+            else -> coord.value
         }
-
-        val originX = if (userSpace) doc.viewBox.minX else bounds.left
-        val originY = if (userSpace) doc.viewBox.minY else bounds.top
-        val spanX = if (userSpace) doc.viewBox.width else bounds.width()
-        val spanY = if (userSpace) doc.viewBox.height else bounds.height()
 
         val shader: Shader = when (raw) {
             is SvgGradientDef.Linear -> {
-                val x1 = resolveAxis(raw.x1, 0f, originX, spanX)
-                val y1 = resolveAxis(raw.y1, 0f, originY, spanY)
-                val x2 = resolveAxis(raw.x2, 1f, originX, spanX)
-                val y2 = resolveAxis(raw.y2, 0f, originY, spanY)
+                val x1 = resolveAxis(raw.x1, 0f, units.minX, units.width)
+                val y1 = resolveAxis(raw.y1, 0f, units.minY, units.height)
+                val x2 = resolveAxis(raw.x2, 1f, units.minX, units.width)
+                val y2 = resolveAxis(raw.y2, 0f, units.minY, units.height)
                 if (abs(x2 - x1) < 1e-4f && abs(y2 - y1) < 1e-4f) {
                     return ResolvedPaintFill.SolidColor(colors.last())
                 }
                 LinearGradient(x1, y1, x2, y2, colors, positions, tileMode)
             }
             is SvgGradientDef.Radial -> {
-                val cx = resolveAxis(raw.cx, 0.5f, originX, spanX)
-                val cy = resolveAxis(raw.cy, 0.5f, originY, spanY)
-                val rSpan = max(spanX, spanY)
-                val r = when {
-                    raw.r == null -> 0.5f * rSpan
-                    raw.r.isPercent -> (raw.r.value / 100f) * rSpan
-                    userSpace -> raw.r.value
-                    else -> raw.r.value * rSpan
-                }
+                val cx = resolveAxis(raw.cx, 0.5f, units.minX, units.width)
+                val cy = resolveAxis(raw.cy, 0.5f, units.minY, units.height)
+                val r = resolveAxis(raw.r, 0.5f, 0f, max(units.width, units.height))
                 if (!r.isFinite() || r <= 1e-4f) {
                     return ResolvedPaintFill.SolidColor(colors.last())
                 }
                 RadialGradient(cx, cy, r, colors, positions, tileMode)
             }
         }
-        val transforms = resolveGradientTransforms(raw, depth = 0)
+        val stretch = if (userSpace) {
+            emptyList()
+        } else {
+            ProjectIconSvgParser.stretchToBox(bounds.left, bounds.top, bounds.width(), bounds.height())
+        }
+        val transforms = stretch + resolveGradientTransforms(raw, depth = 0)
         if (transforms.isNotEmpty()) {
             shader.setLocalMatrix(toAndroidMatrix(transforms))
         }

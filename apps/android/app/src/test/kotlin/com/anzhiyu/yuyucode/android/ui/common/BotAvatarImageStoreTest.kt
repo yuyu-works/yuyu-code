@@ -1246,6 +1246,17 @@ class BotAvatarImageStoreTest {
     }
 
     @Test
+    fun aGradientIsAsFlatAsTheShapeItIsLaidOver() {
+        assertEquals(
+            listOf(SvgTransform.Translate(18f, 36f), SvgTransform.Scale(92f, 60f)),
+            ProjectIconSvgParser.stretchToBox(18f, 36f, 92f, 60f),
+        )
+        // A straight line is no box, and still takes its gradient.
+        assertEquals(SvgTransform.Scale(40f, 40f), ProjectIconSvgParser.stretchToBox(0f, 5f, 40f, 0f).last())
+        assertEquals(SvgTransform.Scale(1f, 1f), ProjectIconSvgParser.stretchToBox(0f, 5f, 0f, 0f).last())
+    }
+
+    @Test
     fun packSvgThatRunsOrFetchesSomethingIsRefusedOrLosesTheReference() {
         val refused = listOf(
             "<svg><script>alert(1)</script><circle r=\"4\"/></svg>",
