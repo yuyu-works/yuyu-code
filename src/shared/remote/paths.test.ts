@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BEAT_MS, DEVICE_RELAY_KEEPALIVE, Keepalive } from './keepalive'
 import {
+  ASK_AGAIN_MS,
+  ASKED_MS,
   AWAY_COMPARE_MS,
   BACKLOG_MS,
   BEHIND_MS,
+  BURST_BYTES,
   CARRIED_MS,
   CARRIES_ENOUGH,
   COMPARE_AGAIN_MS,
@@ -13,8 +16,11 @@ import {
   HOLD_MS,
   JITTER_THRESHOLD_MS,
   JITTER_WEIGHT,
+  LATE_MS,
+  LOAD_BYTES,
   MAX_JITTER_PENALTY_MS,
   MIN_MOVE_GAIN,
+  NEAR_MS,
   NO_RELAY_MARGIN,
   PathPings,
   PathTimes,
@@ -29,10 +35,12 @@ import {
   WAIT_WEIGHT,
   WAITS_LEAST,
   WAITS_MS,
+  WORSE_COMPARE_GAP_MS,
   effectiveRtt,
   failurePenalty,
   jitterPenalty,
   rankPaths,
+  roundTrips,
   shouldCarry,
   shouldMove,
   type PathRef,
@@ -276,13 +284,17 @@ describe('what a path holds up and carries', () => {
     for (let i = 1; i <= count; i++) times.sample(key, ms, held && i % 5 === 0 ? ms + 400 : ms)
   }
 
-  it('counts how much longer they take on average, once enough were timed', () => {
+  it('counts how much longer they take on average, once three were held up or twenty timed', () => {
     const times = new PathTimes()
-    time(times, steady.key, 300)
-    time(times, lossy.key, 230, true, WAITS_LEAST - 1)
+    time(times, steady.key, 300, false, WAITS_LEAST - 1)
+    expect(times.extraWait(steady.key)).toBeNull()
+    times.sample(steady.key, 300)
+    time(times, lossy.key, 230, true, 10)
     expect(times.extraWait(lossy.key)).toBeNull()
     time(times, lossy.key, 230, true, 5)
-    expect(times.extraWait(lossy.key)).toBeCloseTo((4 * 400) / 24)
+    expect(times.extraWait(lossy.key)).toBeCloseTo((3 * 400) / WAITS_LEAST)
+    time(times, lossy.key, 230, true, 10)
+    expect(times.extraWait(lossy.key)).toBeCloseTo((5 * 400) / 25)
     expect(times.extraWait(steady.key)).toBe(0)
     // The median is the nearer one's, and somebody still waits less for the other on average.
     time(times, lossy.key, 230, true, 60)
@@ -365,20 +377,109 @@ describe('what a path holds up and carries', () => {
     expect(shouldMove(lossy, steady, times, false)).toBe(false)
   })
 
-  it('is sure of what a path holds up by twenty, unless one or two of them were', () => {
+  it('says what is usual where most were held up, and takes two of twenty for chance', () => {
+    const often = { usual: 310, extra: (3 * 590) / 5, sure: true }
+    expect(roundTrips([300, 900, 310, 900, 900])).toEqual(often)
+    const steady = Array.from({ length: WAITS_LEAST - 2 }, () => 300)
+    expect(roundTrips([...steady, 900, 900])).toEqual({ usual: 300, extra: 0, sure: true })
+    expect(roundTrips([...steady, 900, 900, 900]).extra).toBeCloseTo((3 * 600) / 21)
+    // Few came as they were held up for most of the time there was.
+    expect(roundTrips([300, 300, 4_300])).toEqual({ usual: 300, extra: 4_000 / 3, sure: false })
+  })
+
+  it('goes by what a path was asked, not by the pings of a session on it, for a while', () => {
     const times = new PathTimes()
-    time(times, steady.key, 300, false, WAITS_LEAST - 1)
-    expect(times.unsure(steady.key)).toBe(true)
-    times.sample(steady.key, 300)
-    expect(times.unsure(steady.key)).toBe(false)
-    times.sample(steady.key, 300, 900)
-    expect(times.unsure(steady.key)).toBe(true)
-    times.sample(steady.key, 300, 900)
-    time(times, steady.key, 300, false, WAITS_LEAST - 2)
-    expect(times.unsure(steady.key)).toBe(false)
-    expect(times.extraWait(steady.key)).toBe(0)
     time(times, lossy.key, 230, true)
+    times.sample(lossy.key, 900)
+    expect(times.unsure(lossy.key)).toBe(true)
+    times.answers(
+      lossy.key,
+      Array.from({ length: WAITS_LEAST }, () => 220),
+    )
     expect(times.unsure(lossy.key)).toBe(false)
+    expect(times.heldUp(lossy)).toBe(0)
+    time(times, lossy.key, 230, true)
+    expect(times.extraWait(lossy.key)).toBe(0)
+    vi.advanceTimersByTime(ASKED_MS)
+    expect(times.unsure(lossy.key)).toBe(true)
+    expect(times.extraWait(lossy.key)).toBe(80)
+
+    // One that took most of the time there was may have been held up by chance.
+    times.answers(lossy.key, [230, 230, 4_230])
+    expect(times.extraWait(lossy.key)).toBeCloseTo(4_000 / 3)
+    vi.advanceTimersByTime(ASK_AGAIN_MS)
+    expect(times.unsure(lossy.key)).toBe(true)
+  })
+
+  it('is usually as far as it was when asked, whatever held up a handshake since', () => {
+    const times = new PathTimes()
+    for (const ms of [230, 900, 900, 900]) times.sample(lossy.key, ms)
+    times.answers(
+      lossy.key,
+      Array.from({ length: WAITS_LEAST }, () => 230),
+    )
+    for (const ms of [900, 900]) times.sample(lossy.key, ms)
+    expect(times.rtt(lossy.key)).toBe(230)
+  })
+
+  it('has a path asked for one that was held up, not one that is known to do that', () => {
+    const times = new PathTimes()
+    time(times, steady.key, 230)
+    expect(times.inQuestion(steady.key)).toBe(false)
+    expect(times.question(steady.key)).toBe(true)
+    expect(times.inQuestion(steady.key)).toBe(true)
+    const none = Array.from({ length: WAITS_LEAST }, () => 230)
+    times.answers(steady.key, none)
+    expect(times.inQuestion(steady.key)).toBe(false)
+    // Nor one that was asked just now.
+    expect(times.question(steady.key)).toBe(false)
+    vi.advanceTimersByTime(ASK_AGAIN_MS)
+    expect(times.question(steady.key)).toBe(true)
+    times.answers(steady.key, [...none, 630, 630, 630])
+    vi.advanceTimersByTime(ASK_AGAIN_MS)
+    expect(times.question(steady.key)).toBe(false)
+    expect(times.inQuestion(steady.key)).toBe(false)
+    // Nor one that is little more than the two ends.
+    time(times, 'near', NEAR_MS - 1)
+    expect(times.question('near')).toBe(false)
+  })
+
+  it('has a path asked again once the pings on it are held up far more than it was known to', () => {
+    const times = new PathTimes()
+    times.answers(
+      lossy.key,
+      Array.from({ length: 2 * WAITS_LEAST }, (_, i) => (i % 10 === 0 ? 630 : 230)),
+    )
+    times.settled(lossy.key)
+    time(times, lossy.key, 230, false, WAITS_LEAST)
+    expect(times.inQuestion(lossy.key)).toBe(false)
+    for (let i = 0; i < 40; i++) times.sample(lossy.key, 230, i % 2 === 0 ? 630 : 230)
+    expect(times.inQuestion(lossy.key)).toBe(true)
+    // As a session's pings wait for what it loses as well, that alone excuses no way back.
+    times.moved(steady.key, lossy.key, false)
+    times.sample(steady.key, 100)
+    expect(times.hasRisen(lossy.key)).toBe(true)
+    expect(times.hasRisen(lossy.key, true)).toBe(false)
+  })
+
+  it('has a path asked again a while after it happened to hold nothing up', () => {
+    const times = new PathTimes()
+    times.answers(lossy.key, Array(WAITS_LEAST).fill(230))
+    for (let i = 0; i < 40; i++) times.sample(lossy.key, 230, i % 5 === 0 ? 630 : 230)
+    // It was no better when the session settled on it.
+    times.settled(lossy.key)
+    expect(times.inQuestion(lossy.key)).toBe(false)
+    vi.advanceTimersByTime(ASK_AGAIN_MS)
+    expect(times.hasRisen(lossy.key)).toBe(false)
+    expect(times.inQuestion(lossy.key)).toBe(true)
+    // What is known by now is no reason.
+    times.answers(
+      lossy.key,
+      Array.from({ length: WAITS_LEAST }, (_, i) => (i % 5 === 0 ? 630 : 230)),
+    )
+    for (let i = 0; i < 40; i++) times.sample(lossy.key, 230, i % 5 === 0 ? 630 : 230)
+    vi.advanceTimersByTime(ASK_AGAIN_MS)
+    expect(times.inQuestion(lossy.key)).toBe(false)
   })
 
   it('knows of a path on another network only what was usual on the last one', () => {
@@ -512,25 +613,32 @@ describe('the pings that time the path a session is on', () => {
   const here: PathRef = { key: 'relay here', relay: true }
 
   /**
-   * The pings on a path that took `samples`, 40 ms each unless given: how many went, and since when
-   * any two in a row were slow.
+   * The pings on a path that took `samples`, 40 ms each unless given: how many went, and when those
+   * did that were held up, or slow two in a row.
    */
   function pinging(samples = [40, 40, 40]) {
     const times = new PathTimes()
     for (const ms of samples) times.sample(here.key, ms)
     const slow: number[] = []
+    const heldUp: number[] = []
     let sent = 0
     const pings = new PathPings(
       times,
       here.key,
       () => sent++,
       (since) => slow.push(since),
+      {
+        relay: true,
+        received: () => 0,
+        backlog: () => {},
+        heldUp: (since) => heldUp.push(since),
+      },
     )
     const answeredIn = (ms: number): void => {
       vi.advanceTimersByTime(ms)
       pings.pong()
     }
-    return { times, pings, slow, sent: () => sent, answeredIn }
+    return { times, pings, slow, heldUp, sent: () => sent, answeredIn }
   }
 
   it('sends another at once after a slow one, and the faster of the two counts', () => {
@@ -550,6 +658,21 @@ describe('the pings that time the path a session is on', () => {
     pings.ping()
     answeredIn(90)
     expect(sent()).toBe(4)
+  })
+
+  it('tells of one that was held up though the second was quick, not of jitter', () => {
+    const { pings, slow, heldUp, answeredIn } = pinging()
+    const since = Date.now()
+    pings.ping()
+    answeredIn(500)
+    expect(heldUp).toEqual([])
+    answeredIn(40)
+    expect(heldUp).toEqual([since])
+    pings.ping()
+    answeredIn(100)
+    answeredIn(40)
+    expect(heldUp).toEqual([since])
+    expect(slow).toEqual([])
   })
 
   it('finds the path slow when both are, by the faster', () => {
@@ -595,7 +718,7 @@ describe('the pings that time the path a session is on', () => {
     expect(fresh.sent()).toBe(1)
     fresh.answeredIn(40)
     expect(fresh.times.rtt(here.key)).toBe(40)
-    expect(fresh.slow).toEqual([])
+    expect([fresh.slow, fresh.heldUp]).toEqual([[], []])
 
     // Both are slow on a path known to be faster.
     const known = pinging([40, 40, 40, 500])
@@ -792,34 +915,68 @@ describe('the pings of a session whose host has more to say', () => {
     const times = new PathTimes()
     for (let i = 0; i < 3; i++) times.sample(here.key, usual)
     let received = 0
+    let sent = 0
     const slow = vi.fn()
     const backlog = vi.fn()
-    const pings = new PathPings(times, here.key, () => {}, slow, {
+    const heldUp = vi.fn()
+    const pings = new PathPings(times, here.key, () => sent++, slow, {
       relay,
       received: () => received,
       backlog,
+      heldUp,
     })
-    /** A ping that takes `ms`, by whose answer the host has been `behind` for so long. */
-    const ping = (ms: number, behind?: number): void => {
-      pings.ping()
+    const pass = (ms: number): void => {
       vi.advanceTimersByTime(ms)
       received += (aSecond * ms) / 1000
-      pings.pong(behind)
-      vi.advanceTimersByTime(10_000 - ms)
-      received += (aSecond * (10_000 - ms)) / 1000
     }
-    return { times, here, pings, slow, backlog, ping }
+    /**
+     * A ping that takes `ms`, by whose answer the host has been `behind` for so long and `more`
+     * bytes came than always do. One that goes at once to check it takes as long as usual.
+     */
+    const ping = (ms: number, behind?: number, more = 0): void => {
+      const before = sent
+      pings.ping()
+      pass(ms)
+      received += more
+      pings.pong(behind)
+      if (sent > before + 1) {
+        pass(usual)
+        pings.pong(behind)
+      }
+      pass(10_000 - ms)
+    }
+    return { times, here, pings, slow, backlog, heldUp, ping }
   }
 
-  it('says nothing of the path by one that waited behind it', () => {
-    const { times, here, slow, ping } = talking({})
+  it('says nothing of the path by one that waited behind it, but that it may be asked', () => {
+    const { times, here, slow, heldUp, ping } = talking({})
     const score = times.score(here)
-    for (const behind of [undefined, 0, 60_000]) ping(1_500, behind)
+    ping(1_500)
+    expect(heldUp).toHaveBeenCalledTimes(1)
+    // Nor that, once the host has been behind for a while, as it says or as one before was late too.
+    for (const behind of [undefined, 60_000]) ping(1_500, behind)
+    expect(heldUp).toHaveBeenCalledTimes(1)
+    ping(1_500, 0)
+    expect(heldUp).toHaveBeenCalledTimes(2)
+    // Nor behind a burst.
+    ping(1_500, 0, BURST_BYTES)
+    expect(heldUp).toHaveBeenCalledTimes(2)
     expect(times.score(here)).toBe(score)
     expect(slow).not.toHaveBeenCalled()
     // Unless even so it was quicker than known.
     for (let i = 0; i < 5; i++) ping(200, 60_000)
     expect(times.rtt(here.key)).toBe(200)
+  })
+
+  it('counts one that was held up while no more came than always does', () => {
+    const { times, here, ping } = talking({ aSecond: 6 * KB })
+    for (let i = 0; i < 30; i++) ping(i % 5 === 4 ? 1_000 : 230, 0)
+    const extra = times.extraWait(here.key)
+    expect(extra).toBeCloseTo((6 * 770) / 33)
+    // Not one that waited behind something longer, or while more waits than the path carries.
+    ping(1_000, 0, LOAD_BYTES)
+    ping(1_000, LATE_MS)
+    expect(times.extraWait(here.key)).toBe(extra)
   })
 
   it.each([
@@ -911,6 +1068,21 @@ describe('when a device compares its paths', () => {
     }
     expect(runs()).toBe(2)
     vi.advanceTimersByTime(SLOW_COMPARE_GAP_MS - 110_000)
+    expect(runs()).toBe(3)
+  })
+
+  it('compares at once for a path that got worse however soon after slow pings, then again', () => {
+    const { compares, runs } = timer()
+    compares.slow(Date.now())
+    vi.advanceTimersByTime(10_000)
+    expect(runs()).toBe(1)
+    compares.worse(Date.now())
+    vi.advanceTimersByTime(10_000)
+    expect(runs()).toBe(2)
+    compares.worse(Date.now())
+    vi.advanceTimersByTime(WORSE_COMPARE_GAP_MS - 10_001)
+    expect(runs()).toBe(2)
+    vi.advanceTimersByTime(1)
     expect(runs()).toBe(3)
   })
 
@@ -1023,7 +1195,9 @@ describe('a session whose path gets slower', () => {
         pings.pong()
       }, line.last - Date.now())
     }
-    const pings: PathPings = new PathPings(times, here.key, send, (since) => compares.slow(since))
+    const slow = (since: number, risen: boolean): void =>
+      risen ? compares.worse(since) : compares.slow(since)
+    const pings: PathPings = new PathPings(times, here.key, send, slow)
     const keepalive: Keepalive = new Keepalive({
       ...DEVICE_RELAY_KEEPALIVE,
       ping: () => pings.ping(),
@@ -1071,8 +1245,8 @@ describe('a session whose path gets slower', () => {
       line.extra = 500
       vi.advanceTimersByTime(30_000)
     }
-    // Once known to hold up that many it is compared, and nobody knows the other to hold up fewer.
-    expect(seen).toEqual({ compared: 1, moved: false })
+    // It is compared as it gets known to hold up many, and nobody knows the other to do better.
+    expect(seen).toEqual({ compared: 2, moved: false })
   })
 
   it.each([

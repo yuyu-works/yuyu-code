@@ -1,12 +1,20 @@
 // What a path is like, found out before a session moves there: the device asks the host on a
 // connection that has not said hello. For how much the path carries, it asks for a few long answers
 // at once, on its standby too, and sees how fast they come. For how many small round trips the path
-// holds up, it asks for short ones, one after another. Seldom, and little each time, since some
+// holds up, it asks for short ones in quick succession. Seldom, and little each time, since some
 // relays are lent by others.
 
 import type { DeviceChannel } from './device-channel'
 import type { Ping } from './keepalive'
-import { WAITS_LEAST, type PathRef, type PathTimes } from './paths'
+import {
+  BURST_BYTES,
+  HELD_UP_MS,
+  HELD_UP_SURE,
+  roundTrips,
+  WAITS_LEAST,
+  type PathRef,
+  type PathTimes,
+} from './paths'
 
 /**
  * The welcome's feature of a host that pads its answer to a ping as the ping asks, for a device it
@@ -29,14 +37,14 @@ export const TRIAL_TIMEOUT_MS = 5_000
  */
 const TRIAL_ROUND_TRIPS = 3
 
-/** The most small round trips a path is timed by, as many as `unsure` may ask for. */
+/** The most short answers a path is asked for at once, for where only a few are held up. */
 export const TIMED_PINGS = 2 * WAITS_LEAST
 
-/**
- * How long that may take: on a path so far away, those timed by then will do. A host waits a little
- * longer than this for what a connection says next.
- */
-export const TIMED_MS = 9_000
+/** How long after one the next goes, for each to be held up by itself and not with the last. */
+export const TIMED_GAP_MS = 100
+
+/** How long that may take, less than a host waits for what a connection says next. */
+export const TIMED_MS = 6_000
 
 /** How many characters a ping asks its answer to be padded with; 0 when it asks for none. */
 export function padAsked(value: unknown): number {
@@ -49,6 +57,17 @@ export function isPadded(value: unknown): boolean {
   return typeof (value as { pad?: unknown } | null)?.pad === 'string'
 }
 
+/** Takes the listener for the padded answers that come on a connection. */
+type Padded = (listener: () => void) => void
+
+/** Those on a connection past its handshake that nothing else goes over yet. */
+const paddedOn =
+  (channel: DeviceChannel): Padded =>
+  (listener) =>
+    channel.onMessage((value) => {
+      if (isPadded(value)) listener()
+    })
+
 /** Bytes a second: how fast the answers came, and how much a path as fast as that may carry. */
 export interface Tried {
   seen: number
@@ -57,12 +76,12 @@ export interface Tried {
 
 /**
  * How much the path of `channel` carries, on which a small round trip has taken `rttMs`; null when
- * the connection ends first. `padded` takes the listener for the padded answers.
+ * the connection ends first.
  */
 export function tryPath(
   channel: Pick<DeviceChannel, 'send' | 'received' | 'closed'>,
   rttMs: number,
-  padded: (listener: () => void) => void,
+  padded: Padded,
 ): Promise<Tried | null> {
   const before = channel.received
   const startedAt = Date.now()
@@ -96,11 +115,7 @@ export function tryPath(
 
 /** `tryPath` on a connection past its handshake that nothing else goes over yet. */
 export function tryChannel(channel: DeviceChannel, rttMs: number): Promise<Tried | null> {
-  return tryPath(channel, rttMs, (listener) =>
-    channel.onMessage((value) => {
-      if (isPadded(value)) listener()
-    }),
-  )
+  return tryPath(channel, rttMs, paddedOn(channel))
 }
 
 /** Tries those of the paths that may be tried now, all at once. */
@@ -118,60 +133,96 @@ export async function tryPaths(
   )
 }
 
+/** A path to time, over a connection that nothing else goes over yet unless `padded` is given. */
+export interface TimedPath extends PathRef {
+  channel: DeviceChannel
+  padded?: Padded
+  /** Bytes brought in all by the session that is on the path, if one is. */
+  received?: () => number
+}
+
 const askShort = (channel: DeviceChannel): Promise<void> =>
   channel.send({ type: 'ping', pad: 1 } satisfies Ping)
 
 /**
- * Times round trips on a connection past its handshake that nothing else goes over yet, until they
- * tell what its path holds up, the time is up or it ends.
+ * Times round trips over the path's connection until they tell what it holds up, the time is up or
+ * the connection ends.
  */
-function timeChannel(channel: DeviceChannel, times: PathTimes, key: string): Promise<void> {
+function timePath(path: TimedPath, times: PathTimes): Promise<void> {
+  const { key, channel, padded, received = () => 0 } = path
+  const before = received()
+  /** When each went whose answer is still to come. */
+  const sent: number[] = []
   let left = TIMED_PINGS
-  let sentAt = 0
-  /** What the last one took. The next one checks whether it was only held up. */
-  let last: number | null = null
+  /** What those took that waited for none before them, the first being the handshake. */
+  const took = [channel.handshakeMs]
+  /** How many of the answers to come had to wait for the one before them. */
+  let behind = 0
+  const heldUp = (ms: number): boolean => ms > roundTrips(took).usual + HELD_UP_MS
+  /** Whether the next answer is held up already. */
+  const late = (): boolean => sent.length > 0 && heldUp(Date.now() - sent[0]!)
   return new Promise((resolve) => {
-    const end = (): void => {
+    let done = false
+    const end = (closed = false): void => {
+      if (done) return
+      done = true
+      clearInterval(asking)
       clearTimeout(timer)
-      if (last !== null) times.sample(key, last)
-      last = null
-      left = 0
+      if (behind === 0 && late()) took.push(Date.now() - sent[0]!)
+      if (received() - before >= BURST_BYTES) times.disturbed(key)
+      else if (!closed) times.answers(key, took)
       resolve()
     }
-    const timer = setTimeout(end, TIMED_MS)
     const ask = (): void => {
-      sentAt = Date.now()
-      askShort(channel).catch(end)
+      // While one is held up, all that go wait for it.
+      if (left === 0 || late()) return
+      left--
+      sent.push(Date.now())
+      askShort(channel).catch(() => end(true))
     }
-    channel.onMessage((value) => {
-      if (left === 0 || !isPadded(value)) return
-      const ms = Date.now() - sentAt
-      if (last !== null) times.sample(key, Math.min(last, ms), last)
-      last = ms
-      if (--left === 0 || !times.unsure(key)) end()
-      else ask()
+    const asking = setInterval(ask, TIMED_GAP_MS)
+    const timer = setTimeout(end, TIMED_MS)
+    ;(padded ?? paddedOn(channel))(() => {
+      const sentAt = sent.shift()
+      if (sentAt === undefined || done) return
+      if (behind > 0) behind--
+      else {
+        const ms = Date.now() - sentAt
+        if (heldUp(ms)) behind = sent.length
+        took.push(ms)
+      }
+      const held = took.filter(heldUp).length
+      const enough = took.length >= WAITS_LEAST && (held === 0 || held >= HELD_UP_SURE)
+      if (enough || (left === 0 && sent.length === 0)) end()
     })
-    void channel.closed.then(end)
+    void channel.closed.then(() => end(true))
     ask()
   })
 }
 
 /**
- * Times those of the paths a session on `current` would move to if they held nothing up, and that
- * nobody knows, all at once: a handshake is but one round trip. The connections of the others stay
- * open meanwhile, as each says something too.
+ * Times the paths not asked of late, all at once: a handshake is but one round trip. Those a
+ * session on `current` would move to if they held nothing up; or all of them, with `current` itself
+ * `beside` the session when that is in question. Its answer is not waited for where another path is
+ * better even if it holds nothing up. The connections of the others stay open meanwhile, as each
+ * says something too.
  */
 export async function timePaths(
   times: PathTimes,
   current: PathRef,
-  paths: readonly (PathRef & { channel: DeviceChannel })[],
+  paths: readonly TimedPath[],
+  beside: Pick<TimedPath, 'channel' | 'received'> | null = null,
 ): Promise<void> {
-  const timed = paths.filter((path) => times.unsure(path.key) && times.beats(path, current, true))
-  if (timed.length === 0) return
+  const timed = paths.filter(
+    (path) => times.unsure(path.key) && (beside || times.beats(path, current, path)),
+  )
+  if (timed.length === 0 && !beside) return
   for (const path of paths) {
     if (!timed.includes(path)) askShort(path.channel).catch(() => {})
   }
-  await Promise.all(timed.map(({ key, channel }) => timeChannel(channel, times, key)))
+  const own = beside && timePath({ ...current, ...beside }, times)
+  await Promise.all(timed.map((path) => timePath(path, times)))
+  if (!paths.some((path) => times.beats(path, current, current))) await own
 }
 
 /** The trial a comparison waits for, unless something comes up that cannot wait as long. */

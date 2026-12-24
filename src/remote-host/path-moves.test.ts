@@ -930,10 +930,10 @@ describe('a device moving its session between paths', () => {
     await until(() => expect(line.heard).toBeGreaterThanOrEqual(3))
 
     line.slow = () => true
-    await until(() => expect(t.over).toEqual(['hk', 'hk']), 35_000)
+    await until(() => expect(t.over).toEqual(['hk']), 35_000)
     // Slow pings may ask for the next comparison long before this is over.
     await vi.advanceTimersByTimeAsync(3 * SLOW_COMPARE_GAP_MS)
-    expect(t.opened).toEqual(['hk', 'hk'])
+    expect(t.opened).toEqual(['hk'])
     expect(t.connection()).toMatchObject({ relay: MAIN })
   })
 
@@ -1340,8 +1340,8 @@ describe('a session whose host has more to say than its path carries', () => {
     talk.stop()
     await vi.advanceTimersByTimeAsync(20 * MINUTE)
     expect(t.trail).toEqual(['direct', HK])
-    // It looks every ten minutes, and most of the last handshakes may have been held up.
-    await vi.advanceTimersByTimeAsync(120 * MINUTE)
+    // Soon after half an hour, unless what it lost just then made it seem no better.
+    for (let i = 0; i < 100 && t.trail.length < 3; i++) await vi.advanceTimersByTimeAsync(MINUTE)
     expect(t.trail).toEqual(['direct', HK, 'direct'])
   })
 
@@ -1402,6 +1402,7 @@ describe('a session whose host has more to say than its path carries', () => {
     await vi.advanceTimersByTimeAsync(3 * MINUTE)
     expect(trail).toEqual(['relay near', 'relay far'])
     talk.stop()
+    near = farLine({ ...direct, loss: 0.03 })
     // It looks every ten minutes, and most of the last handshakes may have been held up.
     for (let i = 0; i < 120 && trail.length < 3; i++) await vi.advanceTimersByTimeAsync(MINUTE)
     expect(trail).toEqual(['relay near', 'relay far', 'relay near'])
@@ -1870,9 +1871,9 @@ describe("the web client's link moving between relay regions", () => {
     await until(() => expect(line.heard).toBeGreaterThanOrEqual(3))
 
     line.slow = () => true
-    await until(() => expect(over).toEqual(['there', 'there']), 35_000)
+    await until(() => expect(over).toEqual(['there']), 35_000)
     await vi.advanceTimersByTimeAsync(3 * SLOW_COMPARE_GAP_MS)
-    expect(opened).toEqual(['down', 'there', 'there'])
+    expect(opened).toEqual(['down', 'there'])
     expect(link.currentRoute?.key).toBe('relay here')
   })
 

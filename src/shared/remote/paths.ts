@@ -8,6 +8,10 @@
 // load and fixed-step failure penalties, prefers direct paths when close, and moves only to a
 // clearly better path or off a failing one.
 //
+// A session's pings also wait for what the session loses on the way, so they only tell that its
+// path may have got worse. What a path holds up is asked then, of each over a connection that
+// carries nothing else.
+//
 // While more waits at the host than the path carries, pings wait behind it. They say nothing of the
 // path then, or whichever one has the session would look slow beside an idle one that would be no
 // better with it. What counts is how much each path carries a second.
@@ -75,6 +79,9 @@ export const RISE_MS = 40
  */
 export const SLOW_COMPARE_GAP_MS = 2 * 60_000
 
+/** The same for a path that got worse, or may have: soon known, that is no reason again. */
+export const WORSE_COMPARE_GAP_MS = 30_000
+
 /**
  * How long after something long went over a path a ping may still wait behind more of it: longer
  * than a host that takes something long goes between the pings it sends meanwhile.
@@ -93,6 +100,9 @@ export const HELD_UP_LEAST = 3
 /** How long a path's round trips are remembered once the session left it. */
 export const WAITS_MS = 60 * 60_000
 
+/** With fewer than so many of them held up, it takes twice as many to say how often that happens. */
+export const HELD_UP_SURE = 5
+
 /** How much longer than usual a round trip takes when it was held up, and not only jittered. */
 export const HELD_UP_MS = 100
 
@@ -102,8 +112,17 @@ export const HELD_UP_MS = 100
  */
 export const WAIT_WEIGHT = 3
 
-/** What has to come from the host while a ping is out for its answer to have waited behind that. */
+/**
+ * What has to come from the host while a ping is out, more than always comes in that time, for its
+ * answer to have waited behind that.
+ */
 export const LOAD_BYTES = 4 * 1024
+
+/**
+ * So much of what a session brings in may be all that a path holds up, for whatever else goes over
+ * it as well. On another path it would do the same.
+ */
+export const BURST_BYTES = 64 * 1024
 
 /** For how long more has to wait at the host than gets through before that is a backlog. */
 export const BACKLOG_MS = 20_000
@@ -113,10 +132,13 @@ export const BEHIND_MS = 300
 
 /**
  * A path with a shorter round trip than this is little more than the two ends, which every other
- * path goes through as well. What holds it up counts once, and no backlog is a reason to leave it
- * where it is a direct one.
+ * path goes through as well. What holds it up counts once, one that was held up is no reason to ask
+ * it, and no backlog one to leave it where it is a direct one.
  */
 export const NEAR_MS = 30
+
+/** For how long more has to wait at the host for pings to wait behind that, and not by chance. */
+export const LATE_MS = 3_000
 
 /** With a backlog, a device moves to a path that carries at least this many times as much. */
 export const CARRY_RATIO = 1.5
@@ -144,6 +166,15 @@ export const AWAY_COMPARE_MS = 10 * 60_000
 
 /** The share of the current path's score that one has to have then, instead of MOVE_RATIO. */
 export const RETURN_RATIO = 0.4
+
+/** How long what a path was asked to hold up counts. */
+export const ASKED_MS = RETURN_MS
+
+/**
+ * How long it does where one or two were held up for most of the time, and how long after it was
+ * asked another is no reason to ask the path a session is on again.
+ */
+export const ASK_AGAIN_MS = 5 * 60_000
 
 /** Over how long at least what comes in is averaged: about from one idle ping to the next. */
 const RATE_MS = 8_000
@@ -218,6 +249,10 @@ export class PathTimes {
   private readonly samples = new Map<string, number[]>()
   /** What each path's last round trips took at first, and what was usual there then. */
   private readonly waits = new Map<string, { ms: number; usual: number; at: number }[]>()
+  /** How much longer than usual one takes on average, as each path was last asked, and until when. */
+  private readonly asked = new Map<string, { extra: number; at: number; until: number }>()
+  /** Those to be asked, as they may hold up more than is known. */
+  private readonly questioned = new Set<string>()
   /** Bytes a second each path carries, as a backlog last showed, or a trial that saw as many. */
   private readonly carried = new Map<string, { bytesPerSec: number; seen?: number; at: number }>()
   /** Bytes a second that came from the host over whichever path had the session. */
@@ -226,8 +261,11 @@ export class PathTimes {
   private readonly leftAt = new Map<string, number>()
   /** Samples set aside until the path's next one, as they may have been held up. */
   private readonly doubted = new Map<string, number>()
-  /** What each path's median was when the session settled on it, from which it may rise. */
-  private readonly levels = new Map<string, number>()
+  /**
+   * What a round trip took on each path when the session settled on it, from which it may rise: the
+   * usual one, and on average by the session's own pings, and as far as is known.
+   */
+  private readonly levels = new Map<string, { usual: number; own: number; known: number }>()
   /** Those whose only sample is from the last network, a guess until they are timed on this one. */
   private readonly guessed = new Set<string>()
   private readonly failures = new Map<string, number[]>()
@@ -237,19 +275,24 @@ export class PathTimes {
     this.demand = new RecentPeak(RETURN_MS, now)
   }
 
-  /** A round trip measured on `key`; `first` is what it took before another one checked it. */
-  sample(key: string, ms: number, first = ms): void {
-    if (!Number.isFinite(ms) || ms < 0) return
+  /**
+   * A round trip measured on `key`; `first` is what it took before another one checked it. Whether
+   * it was held up.
+   */
+  sample(key: string, ms: number, first = ms): boolean {
+    if (!Number.isFinite(ms) || ms < 0) return false
     const kept = (this.guessed.delete(key) ? undefined : this.samples.get(key)) ?? []
-    const waits = this.waits.get(key) ?? []
-    waits.push({ ms: first, usual: kept.length > 0 ? median(kept) : ms, at: this.now() })
-    if (waits.length > WAITS_KEPT) waits.shift()
-    this.waits.set(key, waits)
+    const usual = kept.length > 0 ? median(kept) : ms
     // The faster counts of one set aside and the one after it.
     kept.push(Math.min(ms, this.doubted.get(key) ?? ms))
     this.doubted.delete(key)
     if (kept.length > PATH_SAMPLES) kept.shift()
     this.samples.set(key, kept)
+    const waits = this.waits.get(key) ?? []
+    waits.push({ ms: first, usual, at: this.now() })
+    if (waits.length > WAITS_KEPT) waits.shift()
+    this.waits.set(key, waits)
+    return first - usual > HELD_UP_MS
   }
 
   /** Takes back the path's last sample, which is to be checked; null when it has none. */
@@ -259,35 +302,81 @@ export class PathTimes {
   }
 
   /**
-   * How much longer than usual a small round trip takes on average, as some are held up; null
-   * while too few were timed to say. One that took what became usual since was not held up.
+   * How much longer than usual a small round trip takes on average, as some are held up: as the
+   * path was asked of late, or else by the pings on it; null while too few were timed to say.
    */
   extraWait(key: string): number | null {
-    const { timed, extras } = this.recentWaits(key)
-    if (timed < WAITS_LEAST) return null
-    if (extras.length < HELD_UP_LEAST) return 0
-    return extras.reduce((sum, extra) => sum + extra, 0) / timed
+    return this.answered(key) ?? this.ownWait(key)
+  }
+
+  private answered(key: string): number | null {
+    const asked = this.asked.get(key)
+    return asked && this.now() < asked.until ? asked.extra : null
+  }
+
+  /** The same by the pings on the path, of which one that took what became usual was not held up. */
+  private ownWait(key: string): number | null {
+    const usual = this.rtt(key) ?? 0
+    const since = this.now() - WAITS_MS
+    const extras = (this.waits.get(key) ?? [])
+      .filter(({ at }) => at >= since)
+      .map((wait) => wait.ms - Math.max(wait.usual, usual))
+    const held = extras.filter((extra) => extra > HELD_UP_MS)
+    if (held.length < HELD_UP_LEAST) return extras.length < WAITS_LEAST ? null : 0
+    return sum(held) / Math.max(extras.length, WAITS_LEAST)
   }
 
   /**
-   * Whether more round trips have to be timed to tell what the path holds up: too few were, or not
-   * twice as many while one or two were held up, which may be chance.
+   * The path was asked for round trips over a connection that carries nothing else, which `took` so
+   * long. What is usual of so many goes before what the last few pings took, and those from now on
+   * tell whether it gets worse.
    */
-  unsure(key: string): boolean {
-    const { timed, extras } = this.recentWaits(key)
-    const chance = extras.length > 0 && extras.length < HELD_UP_LEAST
-    return timed < (chance ? 2 : 1) * WAITS_LEAST
+  answers(key: string, took: readonly number[]): void {
+    const { usual, extra, sure } = roundTrips(took)
+    this.samples.set(key, [usual, usual, usual])
+    this.waits.delete(key)
+    this.guessed.delete(key)
+    this.doubted.delete(key)
+    this.questioned.delete(key)
+    const now = this.now()
+    this.asked.set(key, { extra, at: now, until: now + (sure ? ASKED_MS : ASK_AGAIN_MS) })
   }
 
-  /** How many round trips were timed of late, and how much longer those held up took. */
-  private recentWaits(key: string): { timed: number; extras: number[] } {
-    const since = this.now() - WAITS_MS
-    const waits = (this.waits.get(key) ?? []).filter(({ at }) => at >= since)
-    const rtt = this.rtt(key) ?? 0
-    const extras = waits
-      .map(({ ms, usual }) => ms - Math.max(usual, rtt))
-      .filter((extra) => extra > HELD_UP_MS)
-    return { timed: waits.length, extras }
+  /** The path was asked while a burst came over it, which tells nothing: not again for a while. */
+  disturbed(key: string): void {
+    this.questioned.delete(key)
+    this.asked.set(key, { extra: 0, until: 0, ...this.asked.get(key), at: this.now() })
+  }
+
+  /** Whether the path has to be asked before a session moves there. */
+  unsure(key: string): boolean {
+    return this.answered(key) === null
+  }
+
+  /**
+   * A round trip on the path a session is on was held up, or waited behind what came meanwhile,
+   * which nobody can tell apart: whether to ask the path now, as it is not known to do that.
+   */
+  question(key: string): boolean {
+    const asked = this.asked.get(key)
+    const lately = asked !== undefined && this.now() - asked.at < ASK_AGAIN_MS
+    const near = (this.rtt(key) ?? 0) < NEAR_MS
+    if (lately || near || (this.extraWait(key) ?? 0) > 0) return false
+    this.questioned.add(key)
+    return true
+  }
+
+  /**
+   * Whether the path a session is on has to be asked for a comparison to be fair: by the pings on
+   * it since, it may hold up more than is known.
+   */
+  inQuestion(key: string): boolean {
+    if (this.questioned.has(key) || this.hasRisen(key)) return true
+    const own = this.ownWait(key) ?? 0
+    if (own === 0 || this.unsure(key)) return own > 0
+    const usual = this.rtt(key) ?? 0
+    const later = this.now() - this.asked.get(key)!.at >= ASK_AGAIN_MS
+    return later && isRise(usual + this.waitCost(key), usual + this.waitCost(key, own))
   }
 
   /**
@@ -364,25 +453,28 @@ export class PathTimes {
     for (const key of this.leftAt.keys()) this.leftAt.set(key, -Infinity)
     this.doubted.clear()
     this.waits.clear()
+    this.asked.clear()
+    this.questioned.clear()
     this.carried.clear()
     this.demand.clear()
   }
 
   /**
-   * Whether a session on `current`, which works, is better off on `path`, by their scores; with
-   * `steady`, whether it would be if that held no round trip up.
+   * Whether a session on `current`, which works, is better off on `path`, by their scores; or would
+   * be if `steady`, one of the two, held no round trip up.
    */
-  beats(path: PathRef, current: PathRef, steady = false): boolean {
-    const from = this.score(current)
-    const rtt = this.rtt(path.key)
-    if (rtt === null) return false
+  beats(path: PathRef, current: PathRef, steady?: PathRef): boolean {
+    const [to, from] = [path, current].map((each) => {
+      const rtt = this.rtt(each.key)
+      return rtt === null ? null : this.scoreAt(each, rtt, each === steady ? 0 : undefined)
+    }) as [number | null, number | null]
+    if (to === null) return false
     if (from === null) return true
-    const to = this.scoreAt(path, rtt, steady ? 0 : undefined)
     if (this.overrun(path.key, current.key)) return false
     const left = this.leftAt.get(path.key)
     const lately = left !== undefined && this.now() - left < RETURN_MS
     // One that has got far slower since the session came to it was not what it seemed.
-    const held = lately && !this.hasRisen(current.key)
+    const held = lately && !this.hasRisen(current.key, true)
     return clearlyBetter(to, from) && (!held || to <= from * RETURN_RATIO)
   }
 
@@ -405,20 +497,33 @@ export class PathTimes {
    * jitter, the median dips by chance now and then, and would soon seem to have risen again.
    */
   settled(key: string): void {
-    const rtt = this.rtt(key)
-    if (rtt === null) return
-    const held = this.waitCost(key)
-    const wait = rtt + held
-    const level = this.levels.get(key) ?? wait
-    if (wait < level && !isRise(Math.max(...this.samples.get(key)!) + held, level)) return
-    this.levels.set(key, wait)
+    const usual = this.rtt(key)
+    if (usual === null) return
+    const most = Math.max(...this.samples.get(key)!)
+    const known = this.waitCost(key)
+    const own = Math.max(known, this.waitCost(key, this.ownWait(key)))
+    const was = this.levels.get(key)
+    const level = (from: number | undefined, held: number): number =>
+      from !== undefined && usual + held < from && !isRise(most + held, from) ? from : usual + held
+    this.levels.set(key, {
+      usual: level(was?.usual, 0),
+      own: level(was?.own, own),
+      known: level(was?.known, known),
+    })
   }
 
-  /** Whether the path has become far slower than when the session settled on it. */
-  hasRisen(key: string): boolean {
-    const rtt = this.rtt(key)
+  /**
+   * Whether the path has become far slower than when the session settled on it, by the session's
+   * own pings, or as far as is `known`.
+   */
+  hasRisen(key: string, known = false): boolean {
+    const usual = this.rtt(key)
     const level = this.levels.get(key)
-    return rtt !== null && level !== undefined && isRise(level, rtt + this.waitCost(key))
+    if (usual === null || !level) return false
+    if (isRise(level.usual, usual)) return true
+    return known
+      ? isRise(level.known, usual + this.waitCost(key))
+      : isRise(level.own, usual + this.waitCost(key, this.ownWait(key)))
   }
 
   /** The path failed or timed out. */
@@ -470,14 +575,14 @@ export class PathTimes {
   }
 
   /** What a path's `extraWait` counts, 0 while it is not known. */
-  private waitCost(key: string): number {
+  private waitCost(key: string, extra = this.extraWait(key)): number {
     const near = (this.rtt(key) ?? 0) < NEAR_MS
-    return (this.extraWait(key) ?? 0) * (near ? 1 : WAIT_WEIGHT)
+    return (extra ?? 0) * (near ? 1 : WAIT_WEIGHT)
   }
 
   /** The least `extraWait` of any path, 0 while none is known. */
   private leastWait(): number {
-    const known = [...this.waits.keys()].flatMap((key) => this.extraWait(key) ?? [])
+    const known = [...this.samples.keys()].flatMap((key) => this.extraWait(key) ?? [])
     return known.length > 0 ? Math.min(...known) : 0
   }
 
@@ -593,6 +698,8 @@ export interface PathLoad {
   received(): number
   /** More has waited at the host than gets through for a while. */
   backlog(): void
+  /** A ping that went at `since` was held up, by the path or by what came meanwhile. */
+  heldUp?(since: number): void
 }
 
 /**
@@ -635,8 +742,8 @@ export class PathPings {
     private readonly times: PathTimes,
     private readonly key: string,
     private readonly send: () => void,
-    /** Two in a row were slow, or the path has risen: the ping that showed it went at `since`. */
-    private readonly slow: (since: number) => void,
+    /** Two in a row were slow, or the path has `risen`: the ping that showed it went at `since`. */
+    private readonly slow: (since: number, risen: boolean) => void,
     private readonly load?: PathLoad,
   ) {}
 
@@ -712,23 +819,29 @@ export class PathPings {
     if (sentAt === null || this.ahead-- > 0) return
     const ms = Date.now() - sentAt
     const usual = this.times.rtt(this.key)
-    let loaded = (this.load?.received() ?? 0) - this.from >= LOAD_BYTES
-    const late = loaded && usual !== null && ms >= usual + BEHIND_MS
+    const came = (this.load?.received() ?? 0) - this.from
+    const late = came >= LOAD_BYTES && usual !== null && ms >= usual + BEHIND_MS
     // With a backlog one ping may find the way free by chance, but hardly two in a row.
     if (late) this.lateSince ??= sentAt
     else if (!this.wasLate) this.lateSince = null
     this.wasLate = late
     this.found(behind ?? (this.lateSince === null ? 0 : Date.now() - this.lateSince))
-    loaded ||= this.behindMs > 0
+    // What always comes explains no wait, which somebody has to put up with here all the time.
+    const always = this.rates.length < 2 ? 0 : Math.min(...this.rates)
+    const loaded = this.behindMs >= LATE_MS || came - (always * ms) / 1000 >= LOAD_BYTES
     if (first) {
       this.held ||= loaded
       return this.settle(first, ms)
     }
     this.stop()
-    if (held || (loaded && usual !== null && ms > usual)) return
+    if (held) return
+    if (loaded && usual !== null && ms > usual) {
+      const byThat = this.behindMs >= LATE_MS || came >= BURST_BYTES
+      if (!byThat && ms - usual > HELD_UP_MS) this.load?.heldUp?.(sentAt)
+      return
+    }
     if (this.times.isSlow(this.key, ms)) return this.check({ sentAt, ms })
-    this.times.sample(this.key, ms)
-    if (this.times.hasRisen(this.key)) this.slow(sentAt)
+    this.judge(sentAt, this.times.sample(this.key, ms))
   }
 
   /** For `behindMs` now, more has waited at the host than gets through. */
@@ -761,22 +874,30 @@ export class PathPings {
     const slow = this.times.isSlow(this.key, faster)
     // Of two slow ones nothing is known when the second waited behind something long.
     const known = !slow || !this.held
-    if (known) this.times.sample(this.key, faster, first.ms)
+    const heldUp = known && this.times.sample(this.key, faster, first.ms)
     if (first.handshake) this.times.began(this.key)
     this.stop()
-    if (known && (slow || this.times.hasRisen(this.key))) this.slow(first.sentAt)
+    // A comparison follows the handshake a session begins with anyway.
+    if (known) this.judge(first.sentAt, heldUp && !first.handshake, slow)
+  }
+
+  /** Asks for a comparison when the last round trip, that of the ping sent at `since`, is reason to. */
+  private judge(since: number, heldUp: boolean, slow = false): void {
+    const risen = this.times.hasRisen(this.key)
+    if (heldUp) this.load?.heldUp?.(since)
+    if (slow || risen) this.slow(since, risen)
   }
 }
 
 /** What may ask for one comparison after another. */
-type Asking = 'slow' | 'backlog'
+type Asking = 'slow' | 'worse' | 'backlog'
 
 /**
  * When a device compares its paths: once at the soonest time asked, however often it is asked
  * meanwhile. Each comparison opens a handshake on every other path, so where round trips jitter
  * slow pings wait until SLOW_COMPARE_GAP_MS after the last comparison they asked for, and so does a
- * backlog that lasts; nothing else is held back, nor holds them back. `compare` gets true to try
- * only the paths the last comparison left in doubt.
+ * path that gets worse, or a backlog that lasts, each after its own; nothing else is held back, nor
+ * holds them back. `compare` gets true to try only the paths the last comparison left in doubt.
  */
 export class CompareTimer {
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -813,6 +934,11 @@ export class CompareTimer {
     this.ask('slow', since)
   }
 
+  /** The same for a path that has risen, or is in question. */
+  worse(since: number): void {
+    this.ask('worse', since)
+  }
+
   /** More waits at the host than the path carries, which every comparison since then knew. */
   backlog(): void {
     this.ask('backlog', Infinity)
@@ -820,7 +946,8 @@ export class CompareTimer {
 
   private ask(asking: Asking, since: number): void {
     const last = this.last.get(asking)
-    const wait = last === undefined || last >= since ? 0 : last + SLOW_COMPARE_GAP_MS - Date.now()
+    const gapMs = asking === 'worse' ? WORSE_COMPARE_GAP_MS : SLOW_COMPARE_GAP_MS
+    const wait = last === undefined || last >= since ? 0 : last + gapMs - Date.now()
     this.wanted.add(asking)
     this.soon(Math.max(0, wait))
   }
@@ -899,11 +1026,35 @@ export function shouldCarry<T extends PathRef>(
   return rankPaths(untried, times)[0] ?? null
 }
 
+/**
+ * What round trips one soon after the other say of a path, which `took` so long, one at least: what
+ * is usual, and how much longer one takes on average. Of twenty, two may be held up by chance. Where
+ * fewer came in the time there was, what held them up took the rest of it: `sure` is whether that
+ * was more than one or two.
+ */
+export function roundTrips(took: readonly number[]): {
+  usual: number
+  extra: number
+  sure: boolean
+} {
+  const sorted = [...took].sort((a, b) => a - b)
+  // Not the middle one, as more than half may have been held up.
+  const usual = sorted[sorted.length >> 2]!
+  const held = sorted.map((ms) => ms - usual).filter((extra) => extra > HELD_UP_MS)
+  const many = took.length >= WAITS_LEAST
+  const often = held.length >= HELD_UP_LEAST
+  return { usual, extra: many && !often ? 0 : sum(held) / took.length, sure: many || often }
+}
+
 /** The middle one of `values`, of which there is at least one. */
 function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b)
   const mid = sorted.length >> 1
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2
+}
+
+function sum(values: readonly number[]): number {
+  return values.reduce((total, value) => total + value, 0)
 }
 
 /** Whether a round trip that went from `from` to `to` got far slower. */

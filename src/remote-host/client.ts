@@ -125,6 +125,7 @@ import {
   timePaths,
   tryChannel,
   tryPaths,
+  type TimedPath,
 } from '@shared/remote/trial'
 import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
@@ -1603,17 +1604,24 @@ class HostLink {
   private timePath(session: HostSession): void {
     const key = pathKey(session.via)
     // Another path may do better now.
-    const slow = (since: number): void => {
-      if (this.session === session && !this.closed) this.compares.slow(since)
+    const slow = (since: number, risen: boolean): void => {
+      if (this.session !== session || this.closed) return
+      if (risen) this.compares.worse(since)
+      else this.compares.slow(since)
     }
     const backlog = (): void => {
       if (this.session === session && !this.closed) this.compares.backlog()
+    }
+    const heldUp = (since: number): void => {
+      if (this.session !== session || this.closed || !this.mayTry) return
+      if (this.times.question(key)) this.compares.worse(since)
     }
     session.timePath(
       new PathPings(this.times, key, () => session.ping(), slow, {
         relay: 'relay' in session.via,
         received: () => session.channel.received,
         backlog,
+        heldUp,
       }),
       () => {
         if (this.session === session && !this.closed) this.timedPath(key)
@@ -1659,6 +1667,15 @@ class HostLink {
       },
       { once: true },
     )
+  }
+
+  /** Whether the paths may be tried: the host answers that, and the user picked and ordered none. */
+  private get mayTry(): boolean {
+    const { host, session } = this
+    if (!host || !session?.welcome?.features.includes(PATH_TRIAL_FEATURE)) return false
+    if (this.preferredRelayUrl(host) !== null) return false
+    const { via } = session
+    return !('relay' in via) || this.client.relayTierFor(host.relay, this.id, via.relay) === null
   }
 
   /** Whether a move would cut off something in use: a remote desktop, or a forward's transfer. */
@@ -1773,12 +1790,16 @@ class HostLink {
     if (candidates.length === 0 && !standby) return false
     const { options } = this.client
     const hostKey = publicKeyBytes(host.publicKey)!
+    const on = this.pathRefOf(session.via)
+    const times = this.mayTry && !suspect && backlogMs === 0
+    const same = times && this.times.inQuestion(on.key) ? this.sameAgain(host, session.via) : null
     this.compares.started()
     const probed = await probe(
-      candidates,
+      same ? [...candidates, same] : candidates,
       (transport) => startDeviceChannel({ transport, hostKey, key: options.key, hello: null }),
       PROBE_TIMEOUT_MS,
     )
+    const beside = same ? probed.pop()!.channel : null
     for (const { via, key, channel } of probed) {
       if (channel && via) this.times.sample(pathKey(via), channel.handshakeMs)
       else this.times.failed(key)
@@ -1787,23 +1808,28 @@ class HostLink {
       via && channel ? [{ ...this.pathRefOf(via), via, channel }] : [],
     )
     let tried = true
-    const helps = session.welcome?.features.includes(PATH_TRIAL_FEATURE)
-    if (helps && backlogMs > 0) {
-      const beside = standby ? pathKey(standby.via) : ''
+    if (this.mayTry && backlogMs > 0) {
+      const waiting = standby ? pathKey(standby.via) : ''
       const others = [
         ...opened.map(({ key, channel }) => ({
           key,
           run: () => tryChannel(channel, this.times.least(key) ?? channel.handshakeMs),
         })),
         ...(standby
-          ? [{ key: beside, run: () => standby.tryPath(this.times.least(beside) ?? 0) }]
+          ? [{ key: waiting, run: () => standby.tryPath(this.times.least(waiting) ?? 0) }]
           : []),
       ]
       tried = await this.trial.run(tryPaths(this.times, others))
-    } else if (helps && !suspect && preferred === null && currentTier === null) {
-      const on = this.pathRefOf(session.via)
-      tried = await this.trial.run(timePaths(this.times, on, opened))
+    } else if (times) {
+      const others: TimedPath[] = [...opened]
+      if (standby) {
+        const { channel, onPadded: padded } = standby
+        others.push({ ...this.pathRefOf(standby.via), channel, padded })
+      }
+      const own = beside && { channel: beside, received: () => session.channel.received }
+      tried = await this.trial.run(timePaths(this.times, on, others, own))
     }
+    beside?.close()
     if (!tried || this.session !== session || !session.open || this.taking) {
       for (const { channel } of opened) channel.close()
       return false
@@ -1943,13 +1969,7 @@ class HostLink {
     const list: Candidate[] = []
     for (const address of host.addresses) {
       if ('address' in current && addressKey(address) === addressKey(current.address)) continue
-      list.push({
-        key: pathKey({ address }),
-        open: async (signal) => ({
-          transport: await this.client.connect(address, signal),
-          via: { address },
-        }),
-      })
+      list.push(this.addressCandidate(address))
     }
     if ('relay' in current) {
       return [
@@ -1963,15 +1983,29 @@ class HostLink {
     if (backlog && this.standby) return [...list, ...this.carrierCandidates(host, current)]
     const relay = this.standby ? null : this.relayRoute(host)
     if (typeof relay === 'function') {
-      list.push({
-        key: pathKey({ relay: this.lastRelay ?? this.client.options.relay?.main ?? '' }),
-        open: async (signal) => {
-          const joined = await relay(signal)
-          return { transport: joined.transport, via: relayViaOf(joined) }
-        },
-      })
+      const url = this.lastRelay ?? this.client.options.relay?.main ?? ''
+      list.push(relayCandidate({ url, route: relay }))
     }
     return list
+  }
+
+  /** The path at `via` once more, beside the session that is on it. */
+  private sameAgain(host: KnownHost, via: Via): Candidate | null {
+    if ('address' in via) return this.addressCandidate(via.address)
+    if (!('relay' in via)) return null
+    const routes = this.client.regionRoutes(host.relay, this.id, (_, leave) => leave(), this.times)
+    const same = routes.find(({ url }) => url === via.relay)
+    return same ? relayCandidate(same) : null
+  }
+
+  private addressCandidate(address: DirectAddress): Candidate {
+    return {
+      key: pathKey({ address }),
+      open: async (signal) => ({
+        transport: await this.client.connect(address, signal),
+        via: { address },
+      }),
+    }
   }
 
   /**
@@ -1996,16 +2030,7 @@ class HostLink {
     if (!failing && preferred !== null) {
       if (current === preferred) return []
       const chosen = routes.find((entry) => entry.url === preferred)
-      if (!chosen) return []
-      return [
-        {
-          key: pathKey({ relay: chosen.url }),
-          open: async (signal) => {
-            const joined = await chosen.route(signal)
-            return { transport: joined.transport, via: relayViaOf(joined) }
-          },
-        },
-      ]
+      return chosen ? [relayCandidate(chosen)] : []
     }
     const effective = this.client.resolveEffectivePolicy(host.relay, this.id)
     let others = routes.filter(({ url }) => url !== current)
@@ -2048,13 +2073,7 @@ class HostLink {
           }
         }
         if (candidates.length > 0) {
-          return candidates.slice(0, MAX_REGION_CANDIDATES).map(({ url, route }) => ({
-            key: pathKey({ relay: url }),
-            open: async (signal) => {
-              const joined = await route(signal)
-              return { transport: joined.transport, via: relayViaOf(joined) }
-            },
-          }))
+          return candidates.slice(0, MAX_REGION_CANDIDATES).map(relayCandidate)
         }
         if (picked === current) return []
         // Only probe same-tier relays for RTT optimization while healthy; never downgrade tiers.
@@ -2072,6 +2091,7 @@ class HostLink {
       currentPenalty > 0 ||
       this.times.recentFailureCount(currentKey) > 0 ||
       this.times.heldUp(currentRef) > 0 ||
+      this.times.inQuestion(currentKey) ||
       this.times.isCoolingDown(currentKey)
     const scoreOf = ({ url, rtt }: (typeof routes)[number]): number | null => {
       if (rtt === null) return null
@@ -2095,13 +2115,7 @@ class HostLink {
         // its handicap. Off a failing relay any will do, and the rank decides.
         .sort((a, b) => (failing ? 0 : Number(worthMoving(b)) - Number(worthMoving(a))))
         .slice(0, MAX_REGION_CANDIDATES)
-        .map(({ url, route }) => ({
-          key: pathKey({ relay: url }),
-          open: async (signal) => {
-            const joined = await route(signal)
-            return { transport: joined.transport, via: relayViaOf(joined) }
-          },
-        }))
+        .map(relayCandidate)
     )
   }
 
@@ -2123,13 +2137,7 @@ class HostLink {
       })
       .sort((a, b) => (paceOf(b.url) ?? 0) - (paceOf(a.url) ?? 0))
       .slice(0, MAX_REGION_CANDIDATES)
-      .map(({ url, route }) => ({
-        key: pathKey({ relay: url }),
-        open: async (signal) => {
-          const joined = await route(signal)
-          return { transport: joined.transport, via: relayViaOf(joined) }
-        },
-      }))
+      .map(relayCandidate)
   }
 
   /** Target relay URL when a manual relay preference matches a route on `host`; null otherwise. */
@@ -3278,6 +3286,17 @@ export function networkPrint(interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>): 
 
 function relayViaOf(joined: { relay: string; own?: boolean }): Via {
   return { relay: joined.relay, ...(joined.own !== undefined ? { own: joined.own } : {}) }
+}
+
+/** The path through the relay at `url`, to try beside the one a session is on. */
+function relayCandidate({ url, route }: { url: string; route: RelayRoute }): Candidate {
+  return {
+    key: pathKey({ relay: url }),
+    open: async (signal) => {
+      const joined = await route(signal)
+      return { transport: joined.transport, via: relayViaOf(joined) }
+    },
+  }
 }
 
 /** The kind of path `via` is, for the log. */

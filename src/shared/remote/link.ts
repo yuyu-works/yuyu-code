@@ -940,16 +940,23 @@ export class HostLink {
         void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
       }
       // Another route may do better now.
-      const slow = (since: number): void => {
-        if (this.session === session && !this.stopped) this.compares.slow(since)
+      const slow = (since: number, risen: boolean): void => {
+        if (this.session !== session || this.stopped) return
+        if (risen) this.compares.worse(since)
+        else this.compares.slow(since)
       }
       const backlog = (): void => {
         if (this.session === session && !this.stopped) this.compares.backlog()
+      }
+      const heldUp = (since: number): void => {
+        if (this.session !== session || this.stopped || !this.mayTry) return
+        if (this.times.question(route.key)) this.compares.worse(since)
       }
       const pings = new PathPings(this.times, route.key, ping, slow, {
         relay: route.relay,
         received: () => session.channel.received,
         backlog,
+        heldUp,
       })
       session.pings = pings
       session.keepalive = new Keepalive({
@@ -1053,6 +1060,12 @@ export class HostLink {
     this.retry(reason)
   }
 
+  /** Whether the routes may be tried: the host answers that, and the user has not picked one. */
+  private get mayTry(): boolean {
+    const helps = this.session?.welcome.features.includes(PATH_TRIAL_FEATURE) === true
+    return helps && (this.options.preferredRelay?.() ?? null) === null
+  }
+
   /** Compares the routes after `delay`, once, however often it is asked meanwhile, the soonest. */
   private compareSoon(delay: number): void {
     if (this.stopped) return
@@ -1113,8 +1126,13 @@ export class HostLink {
           : allOthers.filter((route) => !route.relay || route.key === preferred)
         : allOthers
     if (others.length === 0) return false
+    const times = this.mayTry && !suspect && backlogMs === 0
+    const same = times && this.times.inQuestion(session.route.key) ? session.route : null
     this.compares.started()
-    const probed = await Promise.all(others.map((route) => this.probe(route)))
+    const [probed, beside] = await Promise.all([
+      Promise.all(others.map((route) => this.probe(route))),
+      same && this.probe(same),
+    ])
     const opened = probed.flatMap(({ opened, ...route }) => (opened ? [{ ...route, opened }] : []))
     for (const path of probed) {
       if (path.opened) this.times.sample(path.key, path.opened.channel.handshakeMs)
@@ -1126,8 +1144,7 @@ export class HostLink {
       ...(session.route.penaltyMs !== undefined ? { penaltyMs: session.route.penaltyMs } : {}),
     }
     let tried = true
-    const helps = session.welcome.features.includes(PATH_TRIAL_FEATURE)
-    if (helps && backlogMs > 0) {
+    if (this.mayTry && backlogMs > 0) {
       const untried = opened.filter(({ key }) => this.times.mayTry(key))
       const paths = rankPaths(untried, this.times)
         .slice(0, MAX_TRIALS)
@@ -1136,10 +1153,13 @@ export class HostLink {
           run: () => tryChannel(channel, this.times.least(key) ?? channel.handshakeMs),
         }))
       tried = await this.trial.run(tryPaths(this.times, paths))
-    } else if (helps && !suspect && preferred === null) {
+    } else if (times) {
       const paths = opened.map((path) => ({ ...path, channel: path.opened.channel }))
-      tried = await this.trial.run(timePaths(this.times, current, paths))
+      const channel = beside?.opened?.channel
+      const own = channel ? { channel, received: () => session.channel.received } : null
+      tried = await this.trial.run(timePaths(this.times, current, paths, own))
     }
+    beside?.opened?.channel.close()
     const effectiveFailing =
       failing || (earlySession === session && session.keepalive?.pingPending === true)
     const moving = tried && this.session === session && !this.taking && !this.stopped

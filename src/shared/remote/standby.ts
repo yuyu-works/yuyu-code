@@ -77,9 +77,14 @@ export class AsideConnection<V = unknown> {
     return this.channel
   }
 
+  /** Has `listener` hear of each padded answer to come. */
+  readonly onPadded = (listener: () => void): void => {
+    this.padded = listener
+  }
+
   /** How much this path carries, on which a small round trip takes `rttMs`; null once over. */
   tryPath(rttMs: number): Promise<Tried | null> {
-    return tryPath(this.channel, rttMs, (listener) => (this.padded = listener))
+    return tryPath(this.channel, rttMs, this.onPadded)
   }
 
   close(): void {

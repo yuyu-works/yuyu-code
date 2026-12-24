@@ -5,7 +5,7 @@
 // remote host, the web client and their tests; the caller brings the network.
 
 import { PRO_RELAY } from '@shared/yuyu/features'
-import { PathTimes, WAIT_WEIGHT, WAITS_LEAST } from './paths'
+import { PathTimes, roundTrips, WAIT_WEIGHT, WAITS_LEAST } from './paths'
 import { pingPath, regionsPath, type RelayRegion } from './relay'
 import {
   MEASURE_EVERY_MS,
@@ -700,7 +700,7 @@ export class RegionTimes {
 
   /** Times round trips to a region one after the other; null when one fails. */
   private async manyOf(region: RelayRegion): Promise<{ usual: number; extra: number } | null> {
-    const paths = new PathTimes(this.now)
+    const took: number[] = []
     for (let i = 0; i < WAITS_LEAST; i++) {
       await new Promise<void>((resolve) => void setTimeout(resolve, WAITS_GAP_MS))
       if (this.options.active && !this.options.active()) return null
@@ -710,9 +710,9 @@ export class RegionTimes {
       } catch {
         return null
       }
-      paths.sample(region.url, this.now() - start)
+      took.push(this.now() - start)
     }
-    return { usual: paths.rtt(region.url)!, extra: paths.extraWait(region.url) ?? 0 }
+    return roundTrips(took)
   }
 
   /** Whether a region was timed within the last few hours, or failed within the last minutes. */

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceChannel } from './device-channel'
-import { PathTimes, shouldMove, WAITS_LEAST } from './paths'
+import { BURST_BYTES, PathTimes, shouldMove, WAITS_LEAST } from './paths'
 import { AsideConnection } from './standby'
 import {
   MAX_PAD,
@@ -27,7 +27,7 @@ afterEach(() => {
 /**
  * A connection to a host `ms` away that answers each ping as asked, `bytesPerSec` at most. As TCP
  * does, after a pause it has 14 KB on its way at first, then twice as much each round trip. The
- * answer to the n-th ping is `heldUp` ms late.
+ * answer to the n-th ping is `heldUp` ms late, and those after it wait for it.
  */
 function path(ms: number, bytesPerSec: number, heldUp: (n: number) => number = () => 0) {
   let received = 0
@@ -36,6 +36,7 @@ function path(ms: number, bytesPerSec: number, heldUp: (n: number) => number = (
   let round = 0
   let window = 0
   let left = 0
+  let due = 0
   let listener: (value: unknown) => void = () => {}
   let end = (): void => {}
   const asked: number[] = []
@@ -64,13 +65,11 @@ function path(ms: number, bytesPerSec: number, heldUp: (n: number) => number = (
       }
       left -= rest
       free += (rest * 1000) / bytesPerSec
-      setTimeout(
-        () => {
-          received += length
-          listener({ type: 'pong', ...(pad > 0 ? { pad: 'x'.repeat(pad) } : {}) })
-        },
-        free - Date.now() + heldUp(asked.length),
-      )
+      due = Math.max(due, free + heldUp(asked.length))
+      setTimeout(() => {
+        received += length
+        listener({ type: 'pong', ...(pad > 0 ? { pad: 'x'.repeat(pad) } : {}) })
+      }, due - Date.now())
     },
   }
   const say = (): void => listener({ type: 'event' })
@@ -148,19 +147,37 @@ describe('timing a path a session would move to', () => {
   }
 
   it.each([
-    { heldUp: 'none is', every: Infinity, pings: WAITS_LEAST, moves: true },
-    { heldUp: 'one or two are, which may be chance', every: 15, pings: TIMED_PINGS, moves: true },
-    { heldUp: 'more are', every: 6, pings: WAITS_LEAST, moves: false },
-  ])('tells whether round trips are held up there: $heldUp', async ({ every, pings, moves }) => {
+    { heldUp: 'none is', every: Infinity, within: 2_500, moves: true },
+    { heldUp: 'one or two are, by chance', every: 15, within: TIMED_MS, moves: true },
+    { heldUp: 'more are', every: 6, within: TIMED_MS, moves: false },
+  ])('tells whether round trips are held up there: $heldUp', async ({ every, within, moves }) => {
     const t = timing((n) => (n % every === 0 ? 500 : 0))
-    await vi.advanceTimersByTimeAsync(TIMED_MS)
+    await vi.advanceTimersByTimeAsync(within)
     expect(t.done).toHaveBeenCalled()
-    expect(t.asked).toEqual(Array.from({ length: pings }, () => 1))
     expect(t.moves()).toBe(moves)
-    // It is known for a while.
-    void t.time()
+    expect(new Set(t.asked)).toEqual(new Set([1]))
+    expect(t.asked.length).toBeLessThanOrEqual(TIMED_PINGS)
+  })
+
+  it('counts one that is held up once, not those that wait for it', async () => {
+    const t = timing((n) => (n === 5 ? 1_000 : 0))
+    // No more go meanwhile, as they would wait too.
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(t.asked.length).toBeLessThan(10)
     await vi.advanceTimersByTimeAsync(TIMED_MS)
-    expect(t.asked).toHaveLength(pings)
+    expect(t.times.extraWait(other.key)).toBe(0)
+    expect(t.moves()).toBe(true)
+  })
+
+  it('asks no more on one it knows by then', async () => {
+    const t = timing(() => 0)
+    await vi.advanceTimersByTimeAsync(TIMED_MS)
+    const { length } = t.asked
+    void t.time()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.done).toHaveBeenCalledTimes(2)
+    // But for the host to wait for the hello there.
+    expect(t.asked.length).toBeLessThanOrEqual(length + 1)
   })
 
   it('asks nothing on one the session would not move to anyway', async () => {
@@ -172,9 +189,12 @@ describe('timing a path a session would move to', () => {
 
   it('has the host wait for the hello on the others meanwhile', async () => {
     const times = new PathTimes()
-    for (let i = 0; i < WAITS_LEAST; i++) times.sample(current.key, 300)
-    for (let i = 0; i < WAITS_LEAST; i++) times.sample('known', 100)
+    times.sample(current.key, 300)
     times.sample(other.key, 200)
+    times.answers(
+      'known',
+      Array.from({ length: WAITS_LEAST }, () => 100),
+    )
     const known = path(100, 100 * KB)
     const { channel } = path(200, 100 * KB)
     const paths = [
@@ -186,15 +206,16 @@ describe('timing a path a session would move to', () => {
     expect(known.asked).toEqual([1])
   })
 
-  it('goes by those answered in time, or before the connection ended', async () => {
-    const far = timing(() => 900)
+  it('takes one that falls silent for held up that long, and learns nothing of one that ends', async () => {
+    const silent = timing((n) => (n > 5 ? 60_000 : 0))
     await vi.advanceTimersByTimeAsync(TIMED_MS)
-    expect(far.done).toHaveBeenCalled()
-    expect(far.asked.length).toBeLessThan(WAITS_LEAST)
-    // A late answer to the last one is nobody's.
-    const rtt = far.times.rtt(other.key)
-    await vi.advanceTimersByTimeAsync(2_000)
-    expect(far.times.rtt(other.key)).toBe(rtt)
+    expect(silent.done).toHaveBeenCalled()
+    expect(silent.asked.length).toBeLessThan(WAITS_LEAST)
+    expect(silent.times.extraWait(other.key)).toBeGreaterThan(500)
+    expect(silent.moves()).toBe(false)
+    // A late answer is nobody's.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(silent.times.rtt(other.key)).toBeCloseTo(200, -1)
 
     const ending = timing(() => 0)
     await vi.advanceTimersByTimeAsync(1_000)
@@ -202,6 +223,52 @@ describe('timing a path a session would move to', () => {
     ending.end()
     await vi.advanceTimersByTimeAsync(0)
     expect(ending.done).toHaveBeenCalled()
+    expect(ending.times.unsure(other.key)).toBe(true)
+  })
+
+  /**
+   * The same with the session's path asked beside it, on which one took `usual` so far, while
+   * `aSecond` bytes come over the session.
+   */
+  function beside(usual: number, ms: number, heldUp: (n: number) => number, aSecond = 0) {
+    const times = new PathTimes()
+    for (let i = 0; i < WAITS_LEAST; i++) times.sample(current.key, usual)
+    times.sample(other.key, 290)
+    const lines = { current: path(ms, 100 * KB, heldUp), other: path(290, 100 * KB) }
+    const done = vi.fn()
+    const others = [{ ...other, channel: lines.other.channel }]
+    const received = (): number => (Date.now() * aSecond) / 1000
+    void timePaths(times, current, others, { ...lines.current, received }).then(done)
+    return { ...lines, times, done, moves: () => shouldMove(current, other, times, false) }
+  }
+
+  it('asks the path in use as well when that is in question, and any other then', async () => {
+    const t = beside(300, 300, (n) => (n % 5 === 0 ? 500 : 0))
+    expect(t.moves()).toBe(false)
+    await vi.advanceTimersByTimeAsync(TIMED_MS)
+    expect(t.done).toHaveBeenCalled()
+    expect(t.other.asked.length).toBeGreaterThanOrEqual(WAITS_LEAST - 1)
+    expect(t.times.extraWait(current.key)).toBeGreaterThan(50)
+    expect(t.moves()).toBe(true)
+  })
+
+  it('learns nothing of the path in use while a burst comes over it', async () => {
+    const t = beside(300, 300, (n) => (n % 5 === 0 ? 500 : 0), BURST_BYTES / 4)
+    expect(t.times.question(current.key)).toBe(true)
+    await vi.advanceTimersByTimeAsync(TIMED_MS)
+    expect(t.done).toHaveBeenCalled()
+    expect(t.times.extraWait(current.key)).toBe(0)
+    expect(t.moves()).toBe(false)
+    // Nor is it asked again right away.
+    expect(t.times.inQuestion(current.key)).toBe(false)
+    expect(t.times.question(current.key)).toBe(false)
+  })
+
+  it('waits for no answer of the path in use where another is better anyway', async () => {
+    const t = beside(900, 900, (n) => (n > 2 ? 60_000 : 0))
+    await vi.advanceTimersByTimeAsync(2_500)
+    expect(t.done).toHaveBeenCalled()
+    expect(t.moves()).toBe(true)
   })
 })
 
