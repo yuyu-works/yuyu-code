@@ -248,7 +248,10 @@ it('hands a stdio-only agent one bridge as a session starts and as it loads', as
 
 it('tells a stdio-only agent of the tools once, and again after it compacts its context', async () => {
   const { chat, reopen, scripted } = await start()
-  expect(await chat('first')).toMatch(GUIDE)
+  const first = await chat('first')
+  expect(first).toMatch(GUIDE)
+  // It may ask the user for each call, so it is not told to call one for every step of a plan.
+  expect(first).not.toContain('set_plan')
   await reopen()
   scripted.compacts = true
   expect(await chat('second')).not.toMatch(GUIDE)
@@ -290,7 +293,9 @@ it('goes on in the process that keeps a session open while it serves another', a
 
 it('hands an agent that takes MCP over HTTP the same server as without a bridge', async () => {
   const { chat, id, scripted } = await start({ http: true })
-  expect(await chat('hello')).toMatch(GUIDE)
+  const told = await chat('hello')
+  expect(told).toMatch(GUIDE)
+  expect(told).toContain('set_plan')
   expect(scripted.asked).toEqual([
     {
       method: 'new',

@@ -3130,6 +3130,7 @@ export class AgentHost {
         isStep: (sessionId) =>
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
           this.sessions.isTaskStepSession(sessionId),
+        reportsAsText: (sessionId) => this.sessions.usesStructuredReport(sessionId),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         approvesWorkflows: (sessionId) => this.sessions.gatePasses(sessionId, 'workflow.approve'),
         saveApproved: async (sessionId, text) => {

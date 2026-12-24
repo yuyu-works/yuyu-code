@@ -22074,7 +22074,6 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
         targets.delete(acpId)
       },
       reopen: () => {},
-      refusesOwnBridge: false,
       newSession: vi.fn(async () => ({ sessionId: `gem-step-${targets.size + 1}`, config: [] })),
       setMode: vi.fn(async () => {}),
       setConfigOption: vi.fn(async () => []),
@@ -22147,9 +22146,13 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       toolListing: () => 'all',
     }
     let bridged = false
+    const plans: boolean[] = []
     const mcp = {
       bridged: () => bridged,
-      servers: () => [],
+      servers: (...given: unknown[]) => {
+        plans.push(given[4] as boolean)
+        return []
+      },
       library: () => [],
       detached: () => {},
       turnEnded: () => {},
@@ -22197,18 +22200,14 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       }),
     )
 
-    // Through the bridge the agent has the tool, unless it refuses it as the session opens.
+    // On the bridge too: the agent may ask the user for each call, and the step would wait for it.
     bridged = true
-    const tooled = await sessions.createStep({ ...step, task: { ...step.task, roundId: 'r-2' } })
+    const onBridge = await sessions.createStep({ ...step, task: { ...step.task, roundId: 'r-2' } })
     await vi.waitFor(() => expect(turnEnded).toHaveBeenCalledTimes(2))
-    expect(sessions.usesStructuredReport(tooled.id)).toBe(false)
-    expect(sentPrompts[1]).toBe('MCP prompt calling report_step')
-    connection.newSession.mockImplementationOnce(async () => {
-      connection.refusesOwnBridge = true
-      return { sessionId: 'gem-step-refused', config: [] }
-    })
-    const refused = await sessions.createStep({ ...step, task: { ...step.task, roundId: 'r-3' } })
-    expect(sessions.usesStructuredReport(refused.id)).toBe(true)
+    expect(sessions.usesStructuredReport(onBridge.id)).toBe(true)
+    expect(sentPrompts[1]).toBe('Structured fallback prompt with kettu-step-report')
+    // Nor is it handed the plan tool.
+    expect([...new Set(plans)]).toEqual([false])
 
     await sessions.flush()
     await optionsStore.flush()

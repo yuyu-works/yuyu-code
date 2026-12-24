@@ -499,6 +499,12 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
   })
 })
 
+it('lists a step its own tools, but none where it reports as text', () => {
+  const names = (tools: WorkflowTools) => tools.listed('step-1').map(({ name }) => name)
+  expect(names(makeTools({}))).toEqual([REPORT_TOOL, PICK_TOOL])
+  expect(names(makeTools({ reportsAsText: () => true }))).toEqual([])
+})
+
 describe('create_workflow keep', () => {
   const YAML = `format: 1
 name: Flow

@@ -17195,10 +17195,6 @@ export class SessionManager {
     live.connection = connection
     live.connectionAgentId = live.record.agentId
     live.commandsGeneration = this.skillGenOf(live.record.agentId)
-    // It may have refused Kettu's own server only as this session opened.
-    if (live.record.origin === 'task' && connection.refusesOwnBridge) {
-      live.stepStructuredReport = true
-    }
     this.syncIdleRelease()
     connection.register(live.record.acpSessionId, live.target)
     this.syncPromptSuggestionsPaused(live)
@@ -17280,8 +17276,9 @@ export class SessionManager {
     const reached = own.length > 0
     if (record.origin === 'task') {
       const live = this.live.get(sessionId)
+      // An agent on the bridge may ask the user for each call, and a step would wait on that card.
       const structured = Boolean(
-        this.deps.mcp && runtime && !this.ownServerRoute(record.agentId, runtime),
+        this.deps.mcp && runtime && this.ownServerRoute(record.agentId, runtime) !== 'http',
       )
       if (live) {
         live.stepStructuredReport = structured
@@ -18932,6 +18929,8 @@ export class SessionManager {
 
   /** Whether Kettu's `set_plan` MCP tool and prompt are exposed for this session. */
   private usesPlanTool(record: SessionRecord, runtime: AgentRuntime | null | undefined): boolean {
+    // An agent on the bridge may ask the user for each call, which a plan is not worth.
+    if (runtime && this.ownServerRoute(record.agentId, runtime) === 'bridge') return false
     return !usesBuiltInPlan(record.agentId, runtime?.init.version)
   }
 
@@ -22153,14 +22152,14 @@ export class SessionManager {
     return this.summary(live.id)
   }
 
-  /** Whether a workflow step session lacks Kettu MCP and reports via structured text. */
+  /** Whether a workflow step session reports via structured text: it lacks Kettu MCP over HTTP. */
   usesStructuredReport(sessionId: string): boolean {
     const live = this.live.get(sessionId)
     if (live) return live.stepStructuredReport
     const record = this.records.get(sessionId)
     if (!record || !this.deps.mcp) return false
     const status = this.deps.agents.status(record.agentId)
-    return !reachesOwnServer(status)
+    return !reachesOwnServer(status) || status.kettuServer.bridged === true
   }
 
   /**
