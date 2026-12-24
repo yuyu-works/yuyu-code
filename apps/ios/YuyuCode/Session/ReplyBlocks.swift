@@ -438,6 +438,7 @@ private struct DiagramViewer: View {
         savedResetTask = nil
       }
     }
+    .progressViewStyle(.dots)
   }
 
   private func saveToPhotos() async {

@@ -453,7 +453,7 @@ private struct SuggestionProgress: View {
       switch state {
       case .done: Image(icon: .check).foregroundStyle(Palette.ok)
       case .failed: Image(icon: .xCircle).foregroundStyle(Palette.dangerStrong)
-      case .running: ProgressView().controlSize(.small).tint(Palette.control)
+      case .running: ProgressView().controlSize(.small).loadingInk(Palette.control)
       case .waiting, .unknown: Image(icon: .circle).foregroundStyle(Palette.lineStrong)
       }
     }
@@ -501,7 +501,7 @@ struct SuggestionAnswers: View {
             primaryTitle
           } icon: {
             if starting || busy == .start || busy == .save {
-              ProgressView().controlSize(.small).tint(Palette.primaryInk)
+              ProgressView().controlSize(.small)
             } else {
               Image(icon: save ? .save : card.answer.isFailed ? .refresh : .play)
             }
