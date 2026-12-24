@@ -440,7 +440,13 @@ public actor TeamSync {
       let known = look.isRecheck ? [] : held.commits.team[base.commits.count...]
       let record = try await extend(base, with: known + pulled.commits)
       try Self.check(record.commits, against: pulled.end)
-      if look.isRecheck { try Self.check(record.commits, goOnFrom: held.commits.team, to: pulled.end) }
+      if look.isRecheck {
+        try Self.check(record.commits, goOnFrom: held.commits.team, to: pulled.end)
+        guard record.commits.count >= held.commits.team.count else {
+          look.missed(nil)
+          return show(id, reach: .current)
+        }
+      }
       held.record = record
       held.commits.team = record.commits
     } catch let error as TeamProtocolError {
@@ -624,12 +630,13 @@ public actor TeamSync {
     return longer
   }
 
-  /// A record read again has to go on from the one here, and to end where the server says it does.
+  /// A record read again has to be the same as the one here, and to end where the server says it does. One that ends
+  /// earlier is only behind, and tells nothing of the rest.
   static func check(
     _ commits: [TeamRecord.Commit], goOnFrom known: [TeamRecord.Commit], to end: TeamWire.Head?
   ) throws {
-    guard commits.count >= known.count, zip(commits, known).allSatisfy({ $0.hash == $1.hash }),
-      let last = commits.last, last.seq == end?.seq, last.hash == end?.hash
+    guard zip(commits, known).allSatisfy({ $0.hash == $1.hash }), let last = commits.last, last.seq == end?.seq,
+      last.hash == end?.hash
     else { throw TeamProtocolError(.chainConflict) }
   }
 

@@ -633,6 +633,42 @@ struct TeamSyncTests {
     #expect(team.pause == nil && team.projects.first?.pause?.reason == "chain_conflict")
   }
 
+  /// The server has less of the paused record than this phone, which is the same as far as it goes.
+  @Test(arguments: [false, true]) func aCheckWaitsForAServerThatIsBehind(_ isOfProject: Bool) async throws {
+    let setting = Setting()
+    let (world, project) = (setting.world, isOfProject ? setting.project : nil)
+    func change(_ name: String) {
+      if let project {
+        world.publish(.project, TeamCBOR.fields([.text(name)]), in: project)
+      } else {
+        _ = world.join(name)
+      }
+    }
+    let phone = try TestPhone(world, setting.tang)
+    let earlier = world.now.chains
+    change("何佳")
+    let sync = phone.start()
+    _ = try await phone.look(sync)
+    change("周一")
+    let right = world.now.chains
+    world.change { state in
+      let last = state.chains[project]!.commits.count - 1
+      state.chains[project]!.commits[last].signature = state.chains[project]!.commits[0].signature
+    }
+    let team = try await phone.look(sync)
+    #expect((isOfProject ? team.projects.first?.pause : team.pause)?.reason == "invalid_signature")
+
+    // That tells nothing of what the record was paused for, and nothing in it is wrong.
+    world.change { $0.chains = earlier }
+    for sync in [sync, phone.start()] {
+      #expect(await sync.check(again: world.id) == .unreached)
+      #expect(await sync.load().first == team)
+    }
+    #expect(world.now.alarms.map { $0["reasonCode"]?.stringValue } == ["invalid_signature"])
+    world.change { $0.chains = right }
+    #expect(await sync.check(again: world.id) == .passed)
+  }
+
   @Test func aCheckTakesAllOfTheRecord() async throws {
     let setting = Setting()
     let world = setting.world
