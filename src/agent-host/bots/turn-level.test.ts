@@ -16,9 +16,12 @@ import type {
   BotRequest,
   BotSessionRef,
   BotView,
+  BotWorkPermissionAnswer,
 } from '@shared/bots'
+import type { RemoteSessionInspect } from '@shared/host-dispatch'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type { FromSession } from '@shared/thread'
+import type { FromSession, PendingPermission, PermissionOption } from '@shared/thread'
+import { HostError } from '../errors'
 import type { SessionRecord } from '../storage'
 import {
   ceilingOfPrompts,
@@ -131,6 +134,10 @@ function fakeSessions() {
   const records = new Map<string, Noted>()
   /** What work had to say so far, and to which session. */
   const reports: { to: string; from: FromSession }[] = []
+  /** What the work can do now, which work on another computer may not say. */
+  const levels = new Map<string, BotGrantLevel>()
+  /** What requests of work were answered with, and what those answers say of who gave them. */
+  const answers: Answered[] = []
   const turnOrigin = (id: string): TurnOrigin | undefined => {
     const record = records.get(id)
     return record && turnOriginOf(record)
@@ -168,8 +175,10 @@ function fakeSessions() {
         ...(outside ? { sourceKind: 'channel' as const } : {}),
       }),
     }),
-    createWorkSession: vi.fn<BotSessionBridge['createWorkSession']>(async ({ bot, from }) => {
+    createWorkSession: vi.fn<BotSessionBridge['createWorkSession']>(async (params) => {
+      const { bot, from, level } = params
       const sessionId = add('bot_work', bot)
+      levels.set(sessionId, level)
       turn(sessionId, { from })
       return { sessionId, branch: `yuyu/${sessionId}` }
     }),
@@ -194,14 +203,27 @@ function fakeSessions() {
     botRefOf: (id) => records.get(id)?.bot ?? null,
     turnOrigin,
     turnCeiling,
+    workLevel: async (id) => levels.get(id) ?? 'full',
+    respondWorkPermission: async (to, _requestId, answer, _device, from) => {
+      answers.push({ to, answer, from })
+      return { optionId: 'allow', kind: 'allow_once' }
+    },
   }
-  return { bridge, records, reports, turn, add }
+  return { bridge, records, reports, levels, answers, turn, add }
+}
+
+interface Answered {
+  to: string
+  answer: BotWorkPermissionAnswer
+  from: FromSession | undefined
 }
 
 describe('the level of what a turn sends out', () => {
   let dir: string
   let sessions: ReturnType<typeof fakeSessions>
   let calls: Extract<BotRemoteCall, { kind: 'dispatch_session' }>[]
+  /** What the other computer says of any session there. */
+  let far: Partial<RemoteSessionInspect>
   let online: boolean
   let usedPercent: number
   let reportDebounceMs: number
@@ -220,7 +242,13 @@ describe('the level of what a turn sends out', () => {
       settings,
       sessions: sessions.bridge,
       agents: () => [claudeCode(usedPercent)],
-      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
+      projects: () =>
+        ['app', 'other'].map((name) => ({
+          path: `/Users/dev/${name}`,
+          name,
+          missing: false,
+          lastOpenedAt: 0,
+        })),
       // Every Routine here has Full access.
       allowsFullRoutineDispatch: () => true,
       allowsFullRoutineWork: () => true,
@@ -242,10 +270,18 @@ describe('the level of what a turn sends out', () => {
             ] satisfies BotHostTarget[],
           }
         }
+        if (call.kind === 'respond_permission') {
+          sessions.answers.push({ to: call.sessionId, answer: call.answer, from: call.from })
+        }
         if (call.kind !== 'dispatch_session') return { ok: true, data: null }
         calls.push(call)
         const sessionId = `far-${calls.length}`
         return { ok: true, data: { sessionId, branch: `yuyu/${sessionId}` } }
+      },
+      inspectRemoteSession: async (_hostId, id) => {
+        if (!online) throw new HostError('unavailable', 'Linux Box is offline.')
+        const level = sessions.levels.get(id)
+        return { ...far, ...(level ? { workLevel: level } : {}) } as RemoteSessionInspect
       },
       webhooks: {
         secret: () => null,
@@ -271,6 +307,10 @@ describe('the level of what a turn sends out', () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-turn-level-'))
     sessions = fakeSessions()
     calls = []
+    far = {
+      summary: { agentId: 'claude-code' } as RemoteSessionInspect['summary'],
+      mode: { id: 'default', name: 'Default' },
+    }
     online = true
     usedPercent = 10
     reportDebounceMs = 5
@@ -372,6 +412,41 @@ describe('the level of what a turn sends out', () => {
       expect(request.status).toBe('running')
       return request
     }, PATIENT)
+
+  const option = (id: string, kind: PermissionOption['kind']) => ({ id, name: id, kind })
+  /** Work waits for an answer that its Bot may give, and tells the chat it came from. */
+  const asks = (work: BotRequest, asked: Partial<PendingPermission> = {}) =>
+    manager.onWorkPermissionRequested({
+      workSessionId: work.sessionId!,
+      botId: bot.id,
+      botRequestId: work.id,
+      requestId: 'ask-1',
+      ...(work.targetHostId !== null ? { remoteRequestId: 'their-ask-1' } : {}),
+      toolEntryId: 'tool-1',
+      toolTitle: 'Look around',
+      toolKind: 'other',
+      agentId: 'claude-code',
+      hostId: work.targetHostId,
+      hostName: null,
+      projectPath: work.projectPath,
+      locations: [],
+      permission: {
+        requestId: 'ask-1',
+        options: [option('allow', 'allow_once'), option('deny', 'reject_once')],
+        ...asked,
+      },
+      reason: 'other',
+      requiresUser: false,
+    })
+  /** The main chat answers for the work in the turn it is in, as `answer_work_request` does. */
+  const answer = (work: BotRequest, given: BotWorkPermissionAnswer = { optionId: 'allow' }) =>
+    manager.answerWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: work.sessionId!,
+      requestId: 'ask-1',
+      answer: given,
+      sentBy: { sessionId: main, origin: manager.originOf(main), ceiling: manager.ceilingOf(main) },
+    })
 
   /** Restarts the manager on its ledger of work, once `edit` has changed that. */
   const restartOn = async (edit: (requests: BotRequest[]) => BotRequest[]) => {
@@ -866,6 +941,167 @@ describe('the level of what a turn sends out', () => {
     expect(levels()).toEqual(['full', 'full', 'full', 'full'])
     expect(levels('commands')).toEqual(['commands', 'commands', 'commands', 'commands'])
     expect(levels('read')).toEqual(['read', 'read', 'read', 'read'])
+  })
+
+  describe('towards work that can do more than the turn', () => {
+    const PLACES = [
+      ['here', HERE],
+      ['on another computer', THERE],
+    ] as const
+
+    it.each(PLACES)('leaves what work %s asks to the user', async (_name, place) => {
+      const work = await send(main, place)
+      await asks(work)
+      hears(main, 'commands')
+      for (const given of [{ optionId: 'allow' }, { optionId: 'deny' }]) {
+        await expect(answer(work, given)).rejects.toThrow('escalate_work_request')
+      }
+      expect(sessions.answers).toEqual([])
+
+      // The user has said something since.
+      sessions.turn(main)
+      await answer(work)
+      expect(sessions.answers).toEqual([
+        { to: work.sessionId, answer: { optionId: 'allow' }, from: undefined },
+      ])
+    })
+
+    it.each(PLACES)('answers for work %s that can do no more, as that turn', async (_n, place) => {
+      const work = await send(main, { ...place, level: 'write' })
+      await asks(work)
+      hears(main, 'write')
+      await answer(work)
+      const [given] = sessions.answers
+      expect(given).toMatchObject({ to: work.sessionId, answer: { optionId: 'allow' } })
+      expect(given!.from).toMatchObject({ sessionId: main, outside: true, ceiling: 'write' })
+      // Its report then goes back as one of that turn.
+      if (place === HERE) sessions.turn(work.sessionId!, { kettu: true, from: given!.from })
+      expect(await finish(work)).toEqual({ to: main, outside: true, ceiling: 'write' })
+    })
+
+    it('has a plan carried out in no mode that goes further than the turn', async () => {
+      const options = [
+        option('exit-plan-auto', 'allow_always'),
+        option('exit-plan-accept-edits', 'allow_always'),
+        option('another-way', 'allow_once'),
+        option('reject', 'reject_once'),
+      ]
+      const plan = { markdown: '# Plan', previous: null }
+      hears(main, 'write')
+      const work = await send(main)
+      await asks(work, { plan, options })
+      for (const optionId of ['exit-plan-auto', 'another-way']) {
+        await expect(answer(work, { optionId })).rejects.toThrow('escalate_work_request')
+      }
+      await answer(work, { optionId: 'exit-plan-accept-edits' })
+      expect(sessions.answers).toHaveLength(1)
+
+      sessions.turn(main)
+      const mine = await send(main, { ...FOLDER, title: 'Mine' })
+      await asks(mine, { plan, options })
+      await answer(mine, { optionId: 'exit-plan-auto' })
+      expect(sessions.answers).toHaveLength(2)
+    })
+
+    it.each([...PLACES, ['in the folder of the Bot', FOLDER] as const])(
+      'does not redo work %s',
+      async (_name, place) => {
+        const work = await send(main, place)
+        await finish(work)
+        hears(main, 'commands')
+        const count = (await manager.workOf(bot.id)).length
+        const redo = { ...place, title: 'Again', retryOf: work.id }
+        await expect(send(main, redo)).rejects.toThrow('Tell the user')
+        expect(await manager.workOf(bot.id)).toHaveLength(count)
+        expect((await current(work.id)).supersededBy).toBeUndefined()
+
+        sessions.turn(main)
+        const redone = await send(main, redo)
+        expect((await current(work.id)).supersededBy).toBe(redone.id)
+      },
+    )
+
+    it('goes by every attempt it takes over from, before it asks the user for anything', async () => {
+      hears(main, 'write')
+      const first = await send(main)
+      await finish(first)
+      hears(main, 'write')
+      const second = await send(main, { title: 'Second', retryOf: first.id })
+      await finish(second)
+      // The user has let it do more since.
+      sessions.levels.set(second.sessionId!, 'full')
+      const no = { kind: 'not_granted' as const, message: 'No.', waiting: false }
+      const ask = vi.fn(async () => no)
+      const redo = async () => {
+        hears(main, 'write')
+        return manager.dispatchAsking(
+          {
+            botId: bot.id,
+            targetHostId: null,
+            projectPath: '/Users/dev/other',
+            title: 'Third',
+            prompt: 'Do it',
+            retryOf: first.id,
+            source: { kind: 'main', sessionId: main, hostId: null },
+            ...turnOf(main),
+          },
+          main,
+          ask,
+        )
+      }
+      const refused = await redo()
+      expect(refused).toMatchObject({ ok: false, code: 'forbidden' })
+      // So does the attempt it names, although another took its place.
+      sessions.levels.set(first.sessionId!, 'full')
+      sessions.levels.set(second.sessionId!, 'write')
+      expect(await redo()).toMatchObject({ ok: false, code: 'forbidden' })
+      expect(ask).not.toHaveBeenCalled()
+
+      sessions.levels.set(first.sessionId!, 'write')
+      await redo()
+      expect(ask).toHaveBeenCalled()
+    })
+
+    it('redoes nothing on a computer that does not answer', async () => {
+      hears(main, 'write')
+      const work = await send(main, THERE)
+      await finish(work)
+      hears(main, 'write')
+      const again = () => send(main, { title: 'Again', retryOf: work.id })
+      online = false
+      await expect(again()).rejects.toThrow('Tell the user')
+      online = true
+      expect((await again()).attempt).toBe(2)
+    })
+
+    it('reads the level of work where the work is, and beside what it was given', async () => {
+      const level = (work: BotRequest) => manager.workLevel(work.targetHostId, work.sessionId!)
+      const here = await send(main, { level: 'write' })
+      expect(await level(here)).toBe('write')
+      sessions.levels.set(here.sessionId!, 'full')
+      expect(await level(here)).toBe('full')
+
+      const there = await send(main, { ...THERE, level: 'write' })
+      const mode = (id: string) => ({ mode: { id, name: id } })
+      // A computer of an earlier version says no level, so the mode it tells stands in for it.
+      for (const [seen, expected] of [
+        [mode('default'), 'write'],
+        [mode('auto'), 'commands'],
+        [mode('bypassPermissions'), 'full'],
+        [mode('something-new'), 'full'],
+        [{ mode: null }, 'full'],
+        [{ ...mode('default'), workLevel: 'full' }, 'full'],
+        [{ ...mode('bypassPermissions'), workLevel: 'commands' }, 'commands'],
+        [{ ...mode('default'), workLevel: 'read' }, 'write'],
+        [{ ...mode('default'), workLevel: 'everything' }, 'full'],
+      ] as [Partial<RemoteSessionInspect>, BotGrantLevel][]) {
+        far = { ...far, workLevel: undefined, ...seen }
+        expect(await level(there), JSON.stringify(seen)).toBe(expected)
+      }
+      // Nor is work that no record tells of taken for a low one.
+      far = { ...far, ...mode('default'), workLevel: undefined }
+      expect(await manager.workLevel(FAR, 'someone-else')).toBe('full')
+    })
   })
 
   it('leaves the ceilings out of the list clients get', async () => {

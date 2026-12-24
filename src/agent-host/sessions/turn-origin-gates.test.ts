@@ -6,13 +6,15 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BotGrantLevel } from '@shared/bots'
 import type { ConfigOption, FromChannel, FromDevice, FromSession } from '@shared/thread'
 import type { AgentManager } from '../agents'
+import type { SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { GateAction } from '../permission-gates'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager, type SessionEvents, type SessionManagerDeps } from '../sessions'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import type { TurnOrigin } from '../turn-origin'
 
@@ -110,8 +112,20 @@ function botRef(sourceKind?: 'channel' | 'webhook' | 'main' | 'routine') {
   return { botId: 'bot-1', role: 'work' as const, ...(sourceKind ? { sourceKind } : {}) }
 }
 
-/** A manager over `records`, whose agent answers each prompt once `finish` is called. */
-async function setup(records: readonly SessionRecord[], settings: object = {}) {
+/**
+ * A manager over `records`, whose agent answers each prompt once `finish` is called. Without
+ * `steers`, what comes while it works waits for the end of the turn, as it does after a try when
+ * that says `late`; with `nextMode`, each session the agent opens is about to change to that mode.
+ */
+async function setup(
+  records: readonly SessionRecord[],
+  settings: object = {},
+  {
+    steers = true,
+    nextMode,
+    ...deps
+  }: Partial<SessionManagerDeps> & { steers?: boolean | 'late'; nextMode?: string } = {},
+) {
   const store = sessionsFile(dir, () => {})
   if (records.length > 0) {
     store.save({ version: 1, sessions: [...records] })
@@ -119,7 +133,8 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
   }
   const saved = (await sessionsFile(dir, () => {}).load()).sessions
   const modeOf = new Map(saved.map((item) => [item.acpSessionId, String(item.config?.mode)]))
-  const running = new Map<string, () => void>()
+  const running = new Map<string, (stopReason: 'end_turn' | 'cancelled') => void>()
+  const targets = new Map<string, SessionTarget>()
   const configOf = (acpId: string): ConfigOption[] => [
     {
       id: 'mode',
@@ -128,16 +143,22 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
       type: 'select',
       value: modeOf.get(acpId) ?? 'default',
       choices: MODES.map((value) => ({ value, name: value })),
+      ...(nextMode ? { pending: { value: nextMode, wait: 'restarting' as const } } : {}),
     },
   ]
   const reopened = async (acpId: string) => ({ config: configOf(acpId), commands: [] })
+  let opened = 0
   const connection = {
     isClosed: false,
     closed: new Promise<void>(() => {}),
-    register: () => {},
+    register: (acpId: string, target: SessionTarget) => void targets.set(acpId, target),
     unregister: () => {},
     reopen: () => {},
     rootOf: (id: string) => id,
+    newSession: async () => {
+      const sessionId = `new-${++opened}`
+      return { sessionId, ...(await reopened(sessionId)) }
+    },
     resumeSession: reopened,
     loadSession: reopened,
     setConfigOption: async (acpId: string, _optionId: string, value: string) => {
@@ -146,18 +167,16 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
     },
     prompt: (acpId: string) =>
       new Promise((resolve) => {
-        running.set(acpId, () =>
-          resolve({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
-        )
+        running.set(acpId, (stopReason) => resolve({ stopReason, tokens: null, models: [] }))
       }),
-    steer: async () => 'injected' as const,
+    steer: async () => (steers === 'late' ? ('promptRequired' as const) : ('injected' as const)),
     cancel: async () => {},
     closeSession: async () => {},
   }
   const capabilities = {
     loadSession: true,
     resumeSession: true,
-    steering: true,
+    steering: steers !== false,
     prompt: { image: false, audio: false, embeddedContext: false },
   }
   const runtime = { init: { capabilities }, connection }
@@ -179,6 +198,7 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
       name: () => 'Agent',
       signedIn: () => {},
       sessionActivityChanged: () => {},
+      refreshLimits: async () => {},
     } as unknown as AgentManager,
     projects: {
       list: () => [],
@@ -197,14 +217,15 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
     settings: () => ({ startModes: {}, startedSessions: { reports: null }, ...settings }) as never,
     botChatCeiling: () => 'full',
     botChatLevel: () => 'full',
+    ...deps,
   })
   managers.push(sessions)
   await sessions.load()
 
   const started = (id: string) =>
     vi.waitFor(() => expect(running.has(`acp-${id}`)).toBe(true), { timeout: 5000 })
-  const end = (id: string) => {
-    running.get(`acp-${id}`)!()
+  const end = (id: string, stopReason: 'end_turn' | 'cancelled' = 'end_turn') => {
+    running.get(`acp-${id}`)!(stopReason)
     running.delete(`acp-${id}`)
   }
   const finish = async (id: string) => {
@@ -234,7 +255,35 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
     rest: decisions(id, FOR_THE_OWNER),
     direct: sessions.directConfigAccess(id),
   })
-  return { sessions, file, during, started, end, finish, say, tell, access }
+  /** The agent asks before a tool call in the session's turn; gives the request's id. */
+  const asks = async (id: string) => {
+    const tool = {
+      kind: 'tool' as const,
+      id: 'tool-1',
+      title: 'Look around',
+      toolKind: 'other' as const,
+      status: 'pending' as const,
+      content: [],
+      locations: [],
+      permission: null,
+      permissionResult: null,
+    }
+    const request = {
+      toolCallId: 'call-1',
+      toolEntryId: 'tool-1',
+      output: { patches: [{ op: 'entry.add' as const, entry: tool }], effects: [] },
+      options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' as const }],
+    }
+    void targets.get(`acp-${id}`)!.requestPermission(request, new AbortController().signal)
+    return vi.waitFor(() => {
+      const [asked] = sessions.pendingRequests(id)
+      expect(asked).toBeDefined()
+      return asked!.id
+    })
+  }
+  /** What the agent's connection writes to in the session. */
+  const target = (id: string) => targets.get(`acp-${id}`)!
+  return { sessions, file, during, started, end, finish, say, tell, access, asks, target }
 }
 
 const from = (sessionId: string): FromSession => ({ sessionId, title: sessionId, report: false })
@@ -537,6 +586,443 @@ describe('how high what a turn sends out may go', () => {
     const carryOn = () => again.say('chat', { kettu: true, from: resumed })
     expect(await again.during('chat', carryOn, chat)).toEqual(['outside', 'write'])
     expect(await again.during('chat', () => again.say('chat'), chat)).toEqual(['owner', undefined])
+  })
+})
+
+describe('work of a Bot that can do more than the turn that writes to it', () => {
+  type Harness = Awaited<ReturnType<typeof setup>>
+  const theirs = (ceiling?: BotGrantLevel): FromSession => ({
+    ...from('x'),
+    outside: true,
+    ...(ceiling ? { ceiling } : {}),
+  })
+  const mine: FromSession = { ...from('x'), ceiling: null }
+  /** Work that was given `level`, if anything still says so, in the mode `mode`. */
+  const work = (
+    id: string,
+    mode: string,
+    level: BotGrantLevel | null,
+    over: Partial<SessionRecord> = {},
+  ) =>
+    record(id, mode, {
+      origin: 'bot_work',
+      bot: botRef('main'),
+      ...(level ? { botWorkPermission: { level } } : {}),
+      ...over,
+    })
+  const inProject = { bot: { ...botRef('main'), visibility: 'project' as const } }
+  /** What was said in the session so far. */
+  const heard = async (h: Harness, id: string) =>
+    ((await h.sessions.snapshot(id))?.entries ?? []).flatMap((entry) =>
+      entry.kind === 'user' ? entry.content.map((part) => (part as { text: string }).text) : [],
+    )
+
+  it('goes by what the work was given and the mode it is in, whichever is higher', async () => {
+    const lowered = { optionId: 'mode', value: FULL, applied: 'default' }
+    const records: [SessionRecord, BotGrantLevel][] = [
+      [work('given', 'default', 'write'), 'write'],
+      [work('planning', 'plan', 'commands'), 'commands'],
+      [work('raised', FULL, 'write'), 'full'],
+      [work('edits', 'acceptEdits', 'read'), 'write'],
+      [work('full', 'default', 'full'), 'full'],
+      [work('scoped', 'default', null, { botWorkScope: { level: 'edit', web: false } }), 'write'],
+      [
+        work('policy', 'default', null, {
+          permissionPolicy: { source: 'explicit', level: 'auto' },
+        }),
+        'commands',
+      ],
+      [work('lowered', 'default', 'write', { botTurnRestore: lowered }), 'full'],
+      [work('unknown', 'default', null), 'full'],
+      [work('unread', 'default', 'write', { config: {} }), 'full'],
+      [record('part', 'acceptEdits', { startedBy: 'given', parentId: 'given' }), 'write'],
+      [record('full-part', FULL, { startedBy: 'given', parentId: 'given' }), 'full'],
+    ]
+    const h = await setup(records.map(([item]) => item))
+    for (const [item, level] of records) {
+      expect(await h.sessions.workLevel(item.id), item.id).toBe(level)
+      // What its Bot hears on another computer.
+      expect((await h.sessions.toolInspectSession(item.id)).workLevel, item.id).toBe(level)
+    }
+    // The ledger of its Bot may know of more, and the user may pick another mode.
+    const again = await setup(
+      [work('given', 'default', 'write'), work('own', 'default', 'write', inProject)],
+      {},
+      {
+        botWorkPermission: (id) =>
+          id === 'given' ? { level: 'full', scopeLevel: 'commands' } : null,
+      },
+    )
+    expect(await again.sessions.workLevel('given')).toBe('full')
+    expect(await again.sessions.workLevel('own')).toBe('write')
+    await again.sessions.setConfigOption('own', 'mode', AUTO)
+    expect(await again.sessions.workLevel('own')).toBe('commands')
+
+    // Its stored thread knows the mode of one that is not open when its record does not.
+    const stored = (mode: string) => {
+      const config = [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', value: mode }]
+      const head = { agentId: 'claude-code', acpSessionId: 'acp-unsaid', session: { config } }
+      return { head: async () => head } as unknown as NonNullable<SessionManagerDeps['threads']>
+    }
+    for (const [mode, level] of [
+      ['default', 'write'],
+      [AUTO, 'commands'],
+    ] as const) {
+      const unsaid = work('unsaid', mode, 'write', { config: {} })
+      const kept = await setup([unsaid], {}, { threads: stored(mode) })
+      expect(await kept.sessions.workLevel('unsaid')).toBe(level)
+    }
+  })
+
+  const bot = { id: 'bot-1', name: 'Dev', level: 'full' as const }
+  const go = 'Go on'
+  it.each<[string, string, (h: Harness, sender: FromSession) => Promise<unknown>]>([
+    ['work', 'a message', (h, sender) => h.sessions.sendFromTool('work', go, sender, false)],
+    ['work', 'an urgent one', (h, sender) => h.sessions.sendFromTool('work', go, sender, true)],
+    [
+      'shared',
+      'one from its Bot, in the project',
+      (h, sender) => h.sessions.sendFromBot('shared', go, { ...sender, bot }),
+    ],
+    [
+      'part',
+      'one to a part of it',
+      (h, sender) => h.sessions.sendFromTool('part', go, sender, false),
+    ],
+    [
+      'work',
+      'another agent’s settings and a message',
+      (h, sender) =>
+        h.sessions.switchAgentFromTool('work', {
+          agentId: 'claude-code',
+          mode: 'default',
+          text: go,
+          from: sender,
+        }),
+    ],
+  ])('takes nothing into %s from such a turn: %s', async (id, _what, send) => {
+    const h = await setup([
+      work('work', FULL, 'write'),
+      work('shared', FULL, 'write', inProject),
+      record('part', FULL, { startedBy: 'work', parentId: 'work' }),
+      record('x', 'default', { origin: 'bot_main', bot: { ...botRef('channel'), role: 'main' } }),
+    ])
+    for (const sender of [theirs('commands'), theirs()]) {
+      await expect(send(h, sender)).rejects.toMatchObject({ code: 'forbidden' })
+    }
+    expect(await heard(h, id)).toEqual([])
+    expect(await h.sessions.workLevel(id)).toBe('full')
+    // What the user set off goes in as ever, though the chat it came from is in another turn by now.
+    await h.during(
+      id,
+      () => send(h, mine),
+      () => null,
+    )
+    expect(await heard(h, id)).toEqual([go])
+  })
+
+  it('leaves work it refuses archived, and goes by the mode work comes back in', async () => {
+    const h = await setup([work('work', FULL, 'write', { archivedAt: 50 })])
+    await expect(h.tell('work', theirs('commands'))).rejects.toMatchObject({ code: 'forbidden' })
+    expect(h.sessions.summary('work').archivedAt).toBe(50)
+
+    const changes = await setup([work('back', 'default', 'write')], {}, { nextMode: AUTO })
+    expect(await changes.sessions.workLevel('back')).toBe('write')
+    const late = changes.tell('back', theirs('write'))
+    await expect(late).rejects.toMatchObject({ code: 'forbidden' })
+    expect(await changes.sessions.workLevel('back')).toBe('commands')
+  })
+
+  it('takes what can do no more than that turn, as part of it', async () => {
+    const h = await setup([work('work', 'default', 'write')])
+    const seen = () => [h.sessions.turnOrigin('work'), h.sessions.turnCeiling('work')]
+    const tell = () => h.tell('work', theirs('write'))
+    expect(await h.during('work', tell, seen)).toEqual(['outside', 'write'])
+    await expect(h.tell('work', theirs('read'))).rejects.toMatchObject({ code: 'forbidden' })
+  })
+
+  it('holds a part that work starts for such a turn to that turn', async () => {
+    const h = await setup([
+      work('full', FULL, 'full', {
+        permissionPolicy: { source: 'explicit', level: 'full-access' },
+      }),
+      work('scoped', 'default', 'commands', { botWorkScope: { level: 'commands', web: false } }),
+    ])
+    for (const [id, own] of [
+      ['full', 'full'],
+      ['scoped', 'commands'],
+    ] as const) {
+      await h.tell(id, mine)
+      await h.started(id)
+      const start = async (ceiling?: BotGrantLevel) => {
+        const options = { ...(ceiling ? { ceiling } : {}), options: {}, report: false }
+        const part = await h.sessions.startFromTool(id, { prompt: go, ...options })
+        const { sessions } = h
+        return [
+          await sessions.workLevel(part),
+          sessions.turnOrigin(part),
+          sessions.turnCeiling(part),
+        ]
+      }
+      expect(await start('write')).toEqual(['write', 'outside', 'write'])
+      expect(await start()).toEqual([own, 'unattended', undefined])
+      await h.finish(id)
+    }
+  })
+
+  /** Writes in the session, as the user unless `sender` does. */
+  const write = (h: Harness, id: string, words: string, sender?: FromSession) =>
+    h.sessions.queue(id, [{ type: 'text', text: words }], undefined, undefined, undefined, {
+      ...(sender ? { from: sender } : {}),
+    })
+  /** What waits in the session's queue, and whether that is paused. */
+  const queued = async (h: Harness, id: string) => {
+    const { queue, queuePaused } = (await h.sessions.snapshot(id))!.session
+    return [queue.map((item) => (item.content[0] as { text: string }).text), queuePaused]
+  }
+
+  it('leaves what waited there to the user once they let it do more', async () => {
+    const h = await setup(
+      [work('work', 'default', 'write'), record('part', 'default', { startedBy: 'work' })],
+      {},
+      { steers: false },
+    )
+    await write(h, 'part', 'First')
+    await h.started('part')
+    const wait = (words: string, sender: FromSession) =>
+      h.sessions.sendFromTool('part', words, sender, false)
+    expect(await wait('Theirs', theirs('write'))).toEqual({ delivered: 'queued' })
+    expect(await wait('Mine', mine)).toEqual({ delivered: 'queued' })
+    await h.sessions.setConfigOption('part', 'mode', FULL)
+    h.end('part')
+    await h.started('part')
+    expect(await heard(h, 'part')).toEqual(['First', 'Mine'])
+    expect(h.sessions.pendingInterSessionOf('part')).toEqual([])
+    await h.finish('part')
+    expect(await queued(h, 'part')).toEqual([['Theirs'], true])
+
+    // They send it on, and it is still theirs.
+    await h.sessions.resumeQueue('part')
+    await h.started('part')
+    expect(await heard(h, 'part')).toEqual(['First', 'Mine', 'Theirs'])
+    const { sessions } = h
+    expect([sessions.turnOrigin('part'), sessions.turnCeiling('part')]).toEqual([
+      'outside',
+      'write',
+    ])
+    await h.finish('part')
+    expect(await queued(h, 'part')).toEqual([[], false])
+  })
+
+  it('holds nothing else up with what it leaves to them', async () => {
+    const h = await setup([work('work', 'default', 'write')], {}, { steers: false })
+    const goesOnWith = async (words: string) => {
+      h.end('work')
+      await h.started('work')
+      expect((await heard(h, 'work')).at(-1)).toBe(words)
+    }
+    await write(h, 'work', 'First')
+    await h.started('work')
+    await write(h, 'work', 'Theirs', theirs('write'))
+    await write(h, 'work', 'Second')
+    const { itemId } = await write(h, 'work', 'Theirs too', theirs('write'))
+    await h.sessions.setConfigOption('work', 'mode', FULL)
+    await goesOnWith('Second')
+    await h.finish('work')
+    expect(await queued(h, 'work')).toEqual([['Theirs', 'Theirs too'], true])
+
+    // What comes later goes in as ever, also while it works.
+    await write(h, 'work', 'Third')
+    await h.started('work')
+    await write(h, 'work', 'Fourth', mine)
+    expect(await queued(h, 'work')).toEqual([['Fourth', 'Theirs', 'Theirs too'], false])
+    await goesOnWith('Fourth')
+    await h.sessions.sendNow('work', itemId!)
+    await goesOnWith('Theirs too')
+    await h.finish('work')
+    expect(await queued(h, 'work')).toEqual([['Theirs'], true])
+  })
+
+  it('takes what they send now, also when the turn was about to end', async () => {
+    const h = await setup([work('work', 'default', 'write')], {}, { steers: 'late' })
+    await write(h, 'work', 'First')
+    await h.started('work')
+    for (const [words, send] of [
+      ['Theirs', 'sendNow'],
+      ['Theirs too', 'steer'],
+    ] as const) {
+      await h.sessions.setConfigOption('work', 'mode', 'default')
+      const { itemId } = await write(h, 'work', words, theirs('write'))
+      await h.sessions.setConfigOption('work', 'mode', FULL)
+      await h.sessions[send]('work', itemId!)
+      h.end('work')
+      await h.started('work')
+      expect((await heard(h, 'work')).at(-1)).toBe(words)
+    }
+    await h.finish('work')
+  })
+
+  it('leaves to them what waited since a stop too', async () => {
+    const h = await setup([work('work', 'default', 'write')], {}, { steers: false })
+    await write(h, 'work', 'First')
+    await h.started('work')
+    await h.sessions.sendFromTool('work', 'Theirs', theirs('write'), false)
+    await h.sessions.cancel('work')
+    h.end('work', 'cancelled')
+    await vi.waitFor(() => expect(h.sessions.summary('work').status).toBe('ready'))
+    await h.sessions.setConfigOption('work', 'mode', FULL)
+    await h.sessions.sendFromTool('work', 'Mine', mine, false)
+    await h.started('work')
+    expect(await heard(h, 'work')).toEqual(['First', 'Mine'])
+    await h.finish('work')
+    expect(await queued(h, 'work')).toEqual([['Theirs'], true])
+  })
+
+  it('sends none of that when it goes on by itself after a limit', async () => {
+    const [content, from] = [[{ type: 'text' as const, text: 'Theirs' }], theirs('write')]
+    const limited = work('work', FULL, 'write', {
+      queue: [{ id: 'theirs', content, at: 1, from }],
+      lastTurn: {
+        reason: 'limit',
+        endedAt: 1,
+        limit: { window: '5h', label: '5-hour', account: 'Agent', resetsAt: 1 },
+        continuesAt: 1,
+      },
+    })
+    // Its clock runs ahead, past the time it would wait.
+    let clock = Date.now()
+    const now = () => (clock += 20_000)
+    const h = await setup([limited], { continueAfterLimit: true }, { now })
+    await h.started('work')
+    expect(await heard(h, 'work')).toEqual([expect.stringMatching(/^The plan limit .* has reset/)])
+    await h.finish('work')
+    expect(await queued(h, 'work')).toEqual([['Theirs'], true])
+  })
+
+  /** The session's turn does nothing but wait for a task that runs in the background. */
+  const waits = (h: Harness, id: string) =>
+    h.target(id).apply({ patches: [], effects: [{ kind: 'waitingBackground', waiting: true }] })
+
+  it('goes past that while it waits on a background task too', async () => {
+    const h = await setup([work('work', 'default', 'write')])
+    await write(h, 'work', 'First')
+    await h.started('work')
+    await write(h, 'work', 'Theirs', theirs('write'))
+    await h.sessions.setConfigOption('work', 'mode', FULL)
+    waits(h, 'work')
+    expect(await heard(h, 'work')).toEqual(['First'])
+
+    await write(h, 'work', 'Second')
+    expect(await heard(h, 'work')).toEqual(['First', 'Second'])
+    waits(h, 'work')
+    h.target('work').send('Third')
+    await vi.waitFor(async () =>
+      expect(await heard(h, 'work')).toEqual(['First', 'Second', 'Third']),
+    )
+    waits(h, 'work')
+    expect(await h.sessions.sendFromKettu('work', 'Fourth')).toBe('steered')
+    expect(await queued(h, 'work')).toEqual([['Theirs'], false])
+    await h.finish('work')
+    expect(await queued(h, 'work')).toEqual([['Theirs'], true])
+  })
+
+  it.each<[string, (h: Harness) => Promise<unknown>]>([
+    ['its queue', (h) => write(h, 'work', 'Theirs', theirs('write'))],
+    ['line', (h) => h.sessions.sendFromTool('work', 'Theirs', theirs('write'), false)],
+  ])('tells the user of its reply though that waits in %s', async (_where, leave) => {
+    const attention = vi.fn()
+    const events = new Proxy({} as SessionEvents, {
+      get: (_events, name) => (name === 'attention' ? attention : () => {}),
+    })
+    const h = await setup([work('work', 'default', 'write')], {}, { events, steers: 'late' })
+    await write(h, 'work', 'First')
+    await h.started('work')
+    await leave(h)
+    await h.sessions.setConfigOption('work', 'mode', FULL)
+    const reply = {
+      kind: 'agent' as const,
+      id: 'reply',
+      markdown: 'So far',
+      attachments: [],
+      streaming: false,
+    }
+    h.target('work').apply({ patches: [{ op: 'entry.add', entry: reply }], effects: [] })
+    waits(h, 'work')
+    expect(attention).toHaveBeenCalledTimes(1)
+    expect(await queued(h, 'work')).toEqual([['Theirs'], false])
+    await h.finish('work')
+  })
+
+  it('makes no room in a full context for what does not go in', async () => {
+    const h = await setup([work('work', 'default', 'write')], {}, { steers: false })
+    await write(h, 'work', 'First')
+    await h.started('work')
+    await write(h, 'work', 'Theirs', theirs('write'))
+    await h.sessions.sendFromTool('work', 'Theirs too', theirs('write'), false)
+    await h.sessions.setConfigOption('work', 'mode', FULL)
+    const changes = {
+      commands: [{ name: 'compact', description: '' }],
+      usage: { used: 200, size: 200, cost: null, tokens: null },
+    }
+    h.target('work').apply({ patches: [{ op: 'session.update', changes }], effects: [] })
+    await h.finish('work')
+    expect(await queued(h, 'work')).toEqual([['Theirs', 'Theirs too'], true])
+  })
+
+  it('hears how what it started is doing, whoever set that off', async () => {
+    const h = await setup([work('work', FULL, 'full')], {}, { steers: false })
+    const ended = { agent: 'claude-code', stopReason: 'end_turn' as const }
+    const report = () => h.say('work', { kettu: true, from: { ...theirs('read'), ended } })
+    const event = { kind: 'work_stall' as const, minutes: 5 }
+    const tell = (text: string) =>
+      h.sessions.deliverBotReport('work', text, { ...theirs('read'), event })
+    await h.say('work')
+    await h.started('work')
+    await tell('It has gone quiet')
+    h.end('work')
+    await h.started('work')
+    expect(await heard(h, 'work')).toEqual([go, 'It has gone quiet'])
+    await report()
+    h.end('work')
+    await h.started('work')
+    expect(await heard(h, 'work')).toHaveLength(3)
+    await h.finish('work')
+    // It hears of that at once while it does nothing.
+    await report()
+    await h.started('work')
+    expect(await heard(h, 'work')).toHaveLength(4)
+    await h.finish('work')
+  })
+
+  it('leaves the chats of a Bot to take what they take', async () => {
+    const chat = record('chat', FULL, {
+      origin: 'bot_main',
+      bot: { ...botRef('main'), role: 'main' },
+    })
+    const h = await setup([chat])
+    await h.during(
+      'chat',
+      () => h.say('chat', { from: theirs('read') }),
+      () => null,
+    )
+    expect(await heard(h, 'chat')).toEqual([go])
+  })
+
+  it('takes an answer for such a turn on the same terms, and joins that turn', async () => {
+    const h = await setup([work('work', 'default', 'write')])
+    await h.tell('work', mine)
+    await h.started('work')
+    const requestId = await h.asks('work')
+    const answer = (sender?: FromSession) =>
+      h.sessions.respondFromBot('work', requestId, { optionId: 'allow' }, undefined, sender)
+    await expect(answer(theirs('read'))).rejects.toMatchObject({ code: 'forbidden' })
+    expect(h.sessions.pendingRequests('work')).toHaveLength(1)
+    expect(h.sessions.turnOrigin('work')).toBe('unattended')
+
+    expect(await answer(theirs('write'))).toMatchObject({ optionId: 'allow' })
+    expect(h.sessions.turnOrigin('work')).toBe('outside')
+    expect(h.sessions.turnCeiling('work')).toBe('write')
+    await h.finish('work')
   })
 })
 

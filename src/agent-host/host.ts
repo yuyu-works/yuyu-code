@@ -2389,6 +2389,7 @@ export class AgentHost {
           : this.bots.reportDelivery(sessionId, report),
       handoff: (params) => this.bots.handoff(params),
       turnOrigin: (sessionId) => this.bots.originOf(sessionId),
+      turnCeiling: (sessionId) => this.bots.ceilingOf(sessionId),
       canSeeBot: (sessionId, botId) => this.bots.canSeeBot(sessionId, botId),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
@@ -3427,6 +3428,7 @@ export class AgentHost {
         permission: (sessionId) => this.sessions.toolPermission(sessionId),
         botWorkPermission: (sessionId, hostId) =>
           this.bots?.workPermissionForSession(hostId ?? null, sessionId) ?? null,
+        workLevel: (hostId, sessionId) => this.bots.workLevel(hostId, sessionId),
         starterRank: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
         inheritanceScope: (callerId, target) => this.sessions.inheritanceScope(callerId, target),
@@ -4945,8 +4947,8 @@ export class AgentHost {
             workSessionId,
             workSessionTitle,
           ),
-        respondWorkPermission: (workSessionId, requestId, answer, device) =>
-          this.sessions.respondFromBot(workSessionId, requestId, answer, device),
+        respondWorkPermission: (workSessionId, requestId, answer, device, from) =>
+          this.sessions.respondFromBot(workSessionId, requestId, answer, device, from),
         pendingWorkPermissions: (workSessionId) =>
           this.sessions.pendingWorkPermissions(workSessionId),
         countBotWorkSessions: (botId) => this.sessions.countBotWorkSessions(botId),
@@ -4997,6 +4999,7 @@ export class AgentHost {
         turnOrigin: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.turnOrigin(sessionId) : undefined,
         turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
+        workLevel: (sessionId) => this.sessions.workLevel(sessionId),
         isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
         removeBotWorktree: (sessionId, why, options) =>
           this.sessions.removeBotWorktree(sessionId, why, options),
@@ -5020,6 +5023,8 @@ export class AgentHost {
         },
       },
       remote: (call) => this.botRemoteCall(call),
+      inspectRemoteSession: (hostId, sessionId) =>
+        this.dispatcher.inspectRemoteSession(hostId, sessionId),
       onRemoteEventsNeeded: (needed) =>
         this.options.send({ type: 'host:bot-remote-events', needed }),
       memoryCount: async (botId) =>
@@ -12691,7 +12696,7 @@ export class AgentHost {
           ...(params.botUserSession === true ? { botUserSession: true } : {}),
         }),
       'sessions.toolRespondPermission': async (
-        { sessionId, requestId, optionId, note, answers, values },
+        { sessionId, requestId, optionId, note, answers, values, from },
         { device },
       ) => ({
         permissionResult: await sessions.respondFromBot(
@@ -12703,6 +12708,9 @@ export class AgentHost {
               ? { values }
               : { optionId: optionId!, ...(note === undefined ? {} : { note }) },
           fromDevice(device),
+          from && device
+            ? { ...from, hostId: device.id, hostName: from.hostName || device.name }
+            : from,
         ),
       }),
       'sessions.copyBotWork': async ({ sessionId }) => ({

@@ -1130,11 +1130,13 @@ export interface BotToolsDeps {
   accessWaitMs?(sessionId: string): number
   workOf(botId: string): Promise<BotRequest[]>
   readWorkReply?(botId: string, requestId: string): Promise<string | null>
+  /** `sentBy` is the session that answers and the turn it is in, when that is known. */
   answerWorkRequest?(params: {
     botId: string
     workSessionId: string
     requestId: string
     answer: BotWorkPermissionAnswer
+    sentBy?: { sessionId: string; origin: TurnOrigin; ceiling: BotGrantLevel | undefined }
   }): Promise<{ message: string; data?: Record<string, unknown> }>
   escalateWorkRequest?(params: {
     botId: string
@@ -1160,6 +1162,8 @@ export interface BotToolsDeps {
   }>
   /** Who set off the turn a session is in, which a job it hands over keeps; undefined when unknown. */
   turnOrigin?(sessionId: string): TurnOrigin | undefined
+  /** The highest level what that turn sends out may get, when someone else set it off. */
+  turnCeiling?(sessionId: string): BotGrantLevel | undefined
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
   countSessions(botId: string): number
@@ -2828,6 +2832,8 @@ export class BotTools {
     if (!this.deps.answerWorkRequest) {
       throw new Refusal('Answering work session requests is unavailable in this session.')
     }
+    const origin = this.deps.turnOrigin?.(caller.sessionId)
+    const ceiling = this.deps.turnCeiling?.(caller.sessionId)
     const botId = this.resolveCallerBotId(caller, undefined)
     if (typeof o.sessionId !== 'string' || !o.sessionId.trim()) {
       throw new Refusal('sessionId is required.')
@@ -2889,6 +2895,7 @@ export class BotTools {
       workSessionId: o.sessionId.trim(),
       requestId: o.requestId.trim(),
       answer,
+      ...(origin ? { sentBy: { sessionId: caller.sessionId, origin, ceiling } } : {}),
     })
     return okResult(res.message, res.data)
   }

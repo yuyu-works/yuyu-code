@@ -265,6 +265,7 @@ import {
   sshGrantsAt,
   widerGrantIndices,
   workflowPermissionOfGrantLevel,
+  workLevelNow,
   type BotEntry,
   type BotGrantTarget,
 } from '@shared/bot-grants'
@@ -293,7 +294,11 @@ import {
   moveProviderRefs,
   providerEffortOptionId,
 } from '@shared/agent-providers'
-import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
+import {
+  resolveToolAgentStatus,
+  toHostTargetProject,
+  type RemoteSessionInspect,
+} from '@shared/host-dispatch'
 import type { PortErrorCode } from '@shared/port-rpc'
 import { holdingLimit, modelOptionForValue, NEAR_PERCENT } from '@shared/plan-limits'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
@@ -445,6 +450,17 @@ import {
 
 /** Harnesses that gate each tool call, so a main chat's automatic allows stay in the Bot's folder. */
 export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
+
+/**
+ * The level of the mode that approving a plan carries it out in, by the id of the option. Codex
+ * keeps the mode the session is in.
+ */
+const PLAN_APPROVAL_LEVELS: ReadonlyMap<string, BotGrantLevel> = new Map([
+  ['exit-plan-default', 'read'],
+  ['exit-plan-accept-edits', 'write'],
+  ['exit-plan-auto', 'commands'],
+  ['implement', 'read'],
+])
 
 /** How long a grant card waits for the owner's own work, and for work from someone else. */
 const OWNER_ACCESS_WAIT_MS = 10 * 60_000
@@ -1020,12 +1036,16 @@ export interface BotSessionBridge {
     workSessionId: string,
     workSessionTitle: string,
   ): Promise<string | null>
-  /** Answers a pending permission request on a local Bot work session. */
+  /**
+   * Answers a pending permission request on a local Bot work session. `from` is the Bot's chat when
+   * a turn of it that someone else set off answers.
+   */
   respondWorkPermission?(
     workSessionId: string,
     requestId: string,
     answer: BotWorkPermissionAnswer,
     device?: FromDevice,
+    from?: FromSession,
   ): Promise<NonNullable<ToolEntry['permissionResult']>>
   /** Lists currently pending permission snapshots on a local Bot work session. */
   pendingWorkPermissions?(workSessionId: string): BotWorkPermissionSnapshot[]
@@ -1090,6 +1110,8 @@ export interface BotSessionBridge {
    * off says: null when that was nobody else after all, undefined when nothing says.
    */
   turnCeiling?(sessionId: string): BotGrantLevel | null | undefined
+  /** The level a local session can work at now: Full access where that is not known. */
+  workLevel?(sessionId: string): Promise<BotGrantLevel>
   /** Read-only check for whether a local work session's worktree is cleanly merged. */
   isBotWorktreeMerged?(sessionId: string): Promise<boolean>
   /** Removes a local work session's worktree once merged, or when the user discarded it. */
@@ -1193,6 +1215,8 @@ export interface BotManagerDeps {
   /** What older channel plugin versions kept in their own settings, to hand to one Bot. */
   legacyChannelSettings?: LegacyChannelSettings
   remote?(call: BotRemoteCall): Promise<BotRemoteAnswer>
+  /** Reads a session on another computer; it throws when that computer does not answer. */
+  inspectRemoteSession?(hostId: string, sessionId: string): Promise<RemoteSessionInspect>
   /** Notifies the host process when local Bots start or stop needing remote host/session events. */
   onRemoteEventsNeeded?(needed: boolean): void
   memoryCount?(botId: string): Promise<number>
@@ -4440,6 +4464,32 @@ export class BotManager {
       scopeLevel,
       ...(request.requestedMode ? { requestedMode: request.requestedMode } : {}),
     }
+  }
+
+  /**
+   * The level a piece of work can do now, here or on another computer: the one it was given, or its
+   * session's where the user has let that do more since. Whatever is not known counts as Full
+   * access; it throws when the computer does not answer.
+   */
+  async workLevel(targetHostId: string | null, sessionId: string): Promise<BotGrantLevel> {
+    if (targetHostId === null) return (await this.deps.sessions.workLevel?.(sessionId)) ?? 'full'
+    const seen = await this.deps.inspectRemoteSession?.(targetHostId, sessionId)
+    if (!seen) return 'full'
+    const given =
+      this.workPermissionForSession(targetHostId, sessionId)?.level ?? seen.permission?.level
+    if (seen.workLevel !== undefined) {
+      return isBotGrantLevel(seen.workLevel) ? maxGrantLevel(seen.workLevel, given) : 'full'
+    }
+    // An earlier version tells only the mode, and that its own Pi has none.
+    const { agentId } = seen.summary
+    const mode = seen.mode?.id ?? (harnessOf(agentId) === 'pi' ? null : undefined)
+    return workLevelNow(agentId, given, mode)
+  }
+
+  /** `workLevel` of a request's work, or the level it is to start at. */
+  private async requestLevelNow(request: BotRequest): Promise<BotGrantLevel> {
+    if (!request.sessionId) return effectiveBotRequestLevel(request)
+    return this.workLevel(request.targetHostId, request.sessionId)
   }
 
   /** Cancels planned limit continuations on local work sessions already superseded before startup. */
@@ -8949,13 +8999,24 @@ export class BotManager {
     }
   }
 
-  /** Called by the Bot's `answer_work_request` MCP tool to answer or reject a pending work request. */
+  /**
+   * Called by the Bot's `answer_work_request` MCP tool to answer or reject a pending work request.
+   * `sentBy` is the chat that answers and the turn it is in.
+   */
   async answerWorkRequestFromBot(params: {
     botId: string
     workSessionId: string
     requestId: string
     answer: BotWorkPermissionAnswer
+    sentBy?: {
+      sessionId: string
+      origin: TurnOrigin | undefined
+      ceiling: BotGrantLevel | undefined
+    }
   }): Promise<{ message: string; data?: Record<string, unknown> }> {
+    const turn = params.sentBy?.origin === 'outside' ? params.sentBy : undefined
+    // Before the request counts as being answered, so that the user can still answer it meanwhile.
+    if (turn) await this.assertMayAnswer(params, turn.ceiling ?? 'read')
     if (this.answeringWorkPermissions.has(params.requestId)) {
       throw notFound(`Pending work request ${params.requestId} was not found for this Bot.`)
     }
@@ -9002,7 +9063,21 @@ export class BotManager {
         }
       }
 
-      await this.forwardAndSettleWorkPermissionAnswer(tracked, forwardedAnswer)
+      let from: FromSession | undefined
+      if (turn) {
+        const request = this.requests.get(tracked.botRequestId)
+        if (request) await this.capRemoteReports(request, turn.ceiling)
+        from = {
+          sessionId: turn.sessionId,
+          title:
+            cleanText(this.deps.sessions.sessionTitle?.(turn.sessionId)) ??
+            this.bots.get(params.botId)?.name ??
+            '',
+          report: false,
+          ...outsideMark('outside', turn.ceiling),
+        }
+      }
+      await this.forwardAndSettleWorkPermissionAnswer(tracked, forwardedAnswer, undefined, from)
       return {
         message: droppedRejectionNote
           ? `Rejected request ${params.requestId} in work session ${params.workSessionId} (note omitted because option ${'optionId' in forwardedAnswer ? forwardedAnswer.optionId : ''} takes no note; use send_message if you need to give extra guidance).`
@@ -9012,6 +9087,40 @@ export class BotManager {
     } finally {
       await this.finishAnsweringWorkPermission(params.requestId)
     }
+  }
+
+  /**
+   * Refuses an answer that a turn someone else set off gives for work that can do more than that
+   * turn, or that would in the mode a plan it approves is carried out in.
+   */
+  private async assertMayAnswer(
+    params: {
+      botId: string
+      workSessionId: string
+      requestId: string
+      answer: BotWorkPermissionAnswer
+    },
+    ceiling: BotGrantLevel,
+  ): Promise<void> {
+    await this.load()
+    const tracked = this.workPermissions.get(
+      workPermissionKey(params.workSessionId, params.requestId),
+    )
+    if (tracked?.botId !== params.botId) return
+    const { answer } = params
+    const { options, plan } = tracked.snapshot.permission
+    const picked =
+      plan && 'optionId' in answer ? options.find((o) => o.id === answer.optionId) : undefined
+    const approves = picked?.kind === 'allow_once' || picked?.kind === 'allow_always'
+    const level = maxGrantLevel(
+      await this.workLevel(tracked.targetHostId, tracked.workSessionId),
+      approves ? (PLAN_APPROVAL_LEVELS.get(picked.id) ?? 'full') : null,
+    )
+    if (grantLevelRank(level) <= grantLevelRank(ceiling)) return
+    throw new HostError(
+      'restricted',
+      'Only the user can give this answer: the work, or the mode it would go on in, may do more than this turn, which someone other than the user set off. Call escalate_work_request to show it to them.',
+    )
   }
 
   /** Called by the Bot's `escalate_work_request` MCP tool to show a work request card in main chat. */
@@ -9319,10 +9428,11 @@ export class BotManager {
     tracked: TrackedWorkPermission,
     answer: BotWorkPermissionAnswer,
     device?: FromDevice,
+    from?: FromSession,
   ): Promise<NonNullable<ToolEntry['permissionResult']>> {
     const requestId = tracked.snapshot.requestId
     const req = this.requests.get(tracked.botRequestId)
-    const reply = this.forwardWorkPermissionAnswer(tracked, answer, device)
+    const reply = this.forwardWorkPermissionAnswer(tracked, answer, device, from)
     if (tracked.targetHostId !== null) tracked.remoteAnswer = reply
     let result: NonNullable<ToolEntry['permissionResult']>
     try {
@@ -9776,6 +9886,7 @@ export class BotManager {
     tracked: TrackedWorkPermission,
     answer: BotWorkPermissionAnswer,
     device?: FromDevice,
+    from?: FromSession,
   ): Promise<NonNullable<ToolEntry['permissionResult']>> {
     if (tracked.targetHostId === null) {
       if (!this.deps.sessions.respondWorkPermission) {
@@ -9786,6 +9897,7 @@ export class BotManager {
         tracked.snapshot.requestId,
         answer,
         device,
+        ...(from ? ([from] as const) : []),
       )
     }
     const res = await this.callRemote({
@@ -9794,6 +9906,7 @@ export class BotManager {
       sessionId: tracked.workSessionId,
       requestId: tracked.snapshot.remoteRequestId ?? tracked.snapshot.requestId,
       answer,
+      ...(from ? { from } : {}),
     })
     if (!res.ok) {
       throw new HostError(res.code === 'not_found' ? 'not_found' : 'unavailable', res.message)
@@ -15095,6 +15208,9 @@ export class BotManager {
         if (!found.ok) return { ok: false, hostName, error: found.reason }
         folder = { path: found.path, name: found.name }
       }
+      // Nothing the user allows on the card would change this.
+      const refused = await this.redoRefusal(params)
+      if (refused) return { ok: false, hostName, error: refused.message, code: refused.code }
       const answer = await ask({
         hostId: params.targetHostId,
         projectPath: params.projectPath,
@@ -15138,6 +15254,8 @@ export class BotManager {
     if (!title || !prompt) throw invalidParams('Dispatch requires a non-empty title and prompt.')
     const retried =
       params.retryOf !== undefined ? this.retriedRequest(bot.id, params.retryOf) : null
+    const refused = await this.redoRefusal(params)
+    if (refused) throw refused
     let before = params.after !== undefined ? this.awaitedRequest(bot.id, params.after) : null
     this.assertNoDependencyCycle(retried, before)
 
@@ -15532,6 +15650,26 @@ export class BotManager {
       throw invalidParams(`retry_of names no work of this Bot: ${requestId}.`)
     }
     return request
+  }
+
+  /**
+   * Why a turn that someone else set off does not get to redo the work it names: a new attempt
+   * takes the place of the latest one, and one of them can do more than the turn.
+   */
+  private async redoRefusal(
+    params: Pick<DispatchParams, 'botId' | 'retryOf' | 'turnOrigin' | 'turnCeiling'>,
+  ): Promise<HostError | null> {
+    const named = params.retryOf === undefined ? undefined : this.requests.get(params.retryOf)
+    if (params.turnOrigin !== 'outside' || named?.botId !== params.botId) return null
+    for (const request of new Set([named, this.latestAttempt(named)])) {
+      const level = await this.requestLevelNow(request).catch(() => 'full' as const)
+      if (grantLevelRank(level) <= grantLevelRank(params.turnCeiling ?? 'read')) continue
+      return new HostError(
+        'forbidden',
+        `"${request.title}" (${request.id}) may do more than this turn, which someone other than the user set off, so this turn cannot redo it. Tell the user, who can have it done again themselves.`,
+      )
+    }
+    return null
   }
 
   /** The latest attempt of the task a request belongs to: the work that counts as its result. */
@@ -18250,10 +18388,8 @@ export class BotManager {
       const ref = this.deps.sessions.botRefOf(sessionId)
       if (!ref || ref.role !== 'work' || ref.botId !== request.botId) return null
     }
-    // Another computer does not say whose turn it reports on; a session here is asked for its own.
-    if (targetHostId !== null && options.sentBy?.origin === 'outside') {
-      request.reportCeiling = minGrantLevel(options.sentBy.ceiling ?? 'read', request.reportCeiling)
-      await this.persistRequests()
+    if (options.sentBy?.origin === 'outside') {
+      await this.capRemoteReports(request, options.sentBy.ceiling)
     }
     if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
       return null
@@ -18309,6 +18445,19 @@ export class BotManager {
         }
       },
     }
+  }
+
+  /**
+   * Holds what work on another computer reports to the ceiling of the turn that wrote to it: that
+   * computer does not say whose turn it reports on, while a session here is asked for its own.
+   */
+  private async capRemoteReports(
+    request: BotRequest,
+    ceiling: BotGrantLevel | undefined,
+  ): Promise<void> {
+    if (request.targetHostId === null) return
+    request.reportCeiling = minGrantLevel(ceiling ?? 'read', request.reportCeiling)
+    await this.persistRequests()
   }
 
   /** Only the executing computer can reopen its own failed request. Passive updates never do. */

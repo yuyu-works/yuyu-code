@@ -18,6 +18,7 @@ import { CONTROL_WAIT_MS } from '@shared/control'
 import type { TurnOrigin } from '../turn-origin'
 import { REPORT_DELIVERY } from './delivery'
 import {
+  ANSWER_WORK_REQUEST,
   BOT_AUTO_ALLOW_TOOLS,
   BOT_TOOLS,
   botToolsForRole,
@@ -2871,6 +2872,9 @@ describe('whose turn a call goes by', () => {
       botSessionId: 'work-1',
       entryId: 'entry-1',
     }))
+    const answerWorkRequest = vi.fn<NonNullable<BotToolsDeps['answerWorkRequest']>>(() =>
+      answers({ message: 'Answered.' }),
+    )
     const tools = new BotTools({
       ...h.deps,
       list: () => answers({ bots: [h.getBot()], requests: [], channels: [] }),
@@ -2879,8 +2883,10 @@ describe('whose turn a call goes by', () => {
         return handle === 'dev' ? h.getBot() : null
       },
       handoff,
+      answerWorkRequest,
       botIdOfSession: (id) => (id === 'main-1' ? 'bot-dev-1' : null),
       turnOrigin: () => turn,
+      turnCeiling: () => (turn === 'outside' ? 'write' : undefined),
       // The user's own turns need no card.
       canAutoApplyBotChange: () => turn === 'owner',
       canAutoApproveTargetAccess: () => turn === 'owner',
@@ -2915,9 +2921,9 @@ describe('whose turn a call goes by', () => {
       ask: asked,
       askTargetAccess: asked,
     })
-    const call = async (name: string, input: Record<string, unknown>) => {
+    const call = async (name: string, input: Record<string, unknown>, caller = h.caller) => {
       turn = atCall
-      const out = await tools.call(h.caller, name, input)
+      const out = await tools.call(caller, name, input)
       expect(turn).toBe(later)
       return out
     }
@@ -2932,12 +2938,19 @@ describe('whose turn a call goes by', () => {
       asked,
       applied,
       handoff,
+      answerWorkRequest,
       start,
       request: () =>
         call(REQUEST_BOT_TARGET_ACCESS, { ...access, hostId: null, projectPath: repo }),
       register: () => call(REGISTER_PROJECT, { ...access, path: repo }),
       update: () => call(UPDATE_BOT, { bot: '@dev', description: 'Looks into it' }),
       handOver: () => call(HANDOFF_TO_BOT, { bot: '@dev', text: 'Look into it' }),
+      answer: () =>
+        call(
+          ANSWER_WORK_REQUEST,
+          { sessionId: 'work-1', requestId: 'ask-1', optionId: 'allow' },
+          { ...h.caller, sessionId: 'main-1' },
+        ),
     }
   }
 
@@ -2970,5 +2983,15 @@ describe('whose turn a call goes by', () => {
     const h = harness('outside', 'owner')
     await h.handOver()
     expect(h.handoff).toHaveBeenCalledWith(expect.objectContaining({ turnOrigin: 'outside' }))
+  })
+
+  it.each([
+    ['outside', 'owner', 'write'],
+    ['owner', 'outside', undefined],
+  ] as const)('answers for work as a turn of %s', async (atCall, later, ceiling) => {
+    const h = harness(atCall, later)
+    await h.answer()
+    const sentBy = { sessionId: 'main-1', origin: atCall, ceiling }
+    expect(h.answerWorkRequest).toHaveBeenCalledWith(expect.objectContaining({ sentBy }))
   })
 })

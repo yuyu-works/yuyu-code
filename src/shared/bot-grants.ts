@@ -233,6 +233,27 @@ export function botWorkExecutionLevel(
   return configLevel
 }
 
+/**
+ * The level a piece of work can do now: the one it was given, or that of the mode its session is in
+ * where that goes further, such as one the user picked since. The given level is held in the mode
+ * Kettu sets for it or, for an agent it sets none for, in `ownMode`, the one the agent starts in
+ * itself. A `mode` of null says that the agent has none. Whatever is not known, the level of a mode
+ * included, counts as Full access.
+ */
+export function workLevelNow(
+  agentId: AgentId,
+  given: BotGrantLevel | null | undefined,
+  mode: string | null | undefined,
+  ownMode?: string | null,
+): BotGrantLevel {
+  if (!given || mode === undefined) return 'full'
+  if (mode === null || given === 'full') return given
+  const named = requestedModeGrantLevel(agentId, mode)
+  if (named === 'full') return 'full'
+  if (mode === (askingModeForScope(agentId, scopeLevelOf(given)) ?? ownMode)) return given
+  return maxGrantLevel(given, named ?? 'full')
+}
+
 /** Both ends of remote dispatch must agree on when a preset may replace the scope gate. */
 export function remoteBotPermissionMode(
   source: BotRequestSourceKind | undefined,

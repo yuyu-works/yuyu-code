@@ -1443,6 +1443,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         sessionId: 'work-1',
         requestId: 'perm-1',
         answer: { optionId: 'allow', note: 'ok' },
+        from: { sessionId: 'main-1', title: 'Bot', outside: true, ceiling: 'write' },
       },
       copy_work_session: { kind: 'copy_work_session', hostId: HOST_ID, sessionId: 'work-1' },
       session_state: { kind: 'session_state', hostId: HOST_ID, sessionId: 'work-1' },
@@ -1499,6 +1500,12 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       text: 'Please continue',
       from: { sessionId: 'main-1', title: 'Bot' },
       now: false,
+    })
+    expect(
+      rpcCalls.find((c) => c.method === 'sessions.toolRespondPermission')?.payload,
+    ).toMatchObject({
+      sessionId: 'work-1',
+      from: { sessionId: 'main-1', title: 'Bot', outside: true, ceiling: 'write' },
     })
     expect(rpcCalls.find((c) => c.method === 'sessions.botWorkDelivery')?.payload).toEqual({
       sessionId: 'work-1',

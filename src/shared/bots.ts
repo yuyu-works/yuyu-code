@@ -3412,6 +3412,8 @@ export type BotRemoteCall =
       sessionId: string
       requestId: string
       answer: BotWorkPermissionAnswer
+      /** The Bot's chat, when someone else set off the turn that answers; older hosts skip it. */
+      from?: FromSession
     }
   | { kind: 'copy_work_session'; hostId: string; sessionId: string }
   | { kind: 'session_state'; hostId: string; sessionId: string }

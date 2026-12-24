@@ -500,6 +500,11 @@ export interface RemoteSessionInspect {
   mode: RemoteToolOption | null
   /** Effective Bot work permission ceiling when enforced by Kettu; omitted/null otherwise. */
   permission?: RemoteSessionPermission | null
+  /**
+   * The level the session can work at now: the higher of what it was given and its mode, `full`
+   * where that is not known. Absent from hosts that do not say.
+   */
+  workLevel?: BotGrantLevel
   choices: {
     model: RemoteToolOption | null
     effort: RemoteToolOption | null

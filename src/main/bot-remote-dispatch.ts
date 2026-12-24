@@ -752,7 +752,10 @@ export async function respondRemoteBotPermission(params: {
     ...call.answer,
   }
   try {
-    const res = await callHost(call.hostId, 'sessions.toolRespondPermission', payload)
+    const res = await callHost(call.hostId, 'sessions.toolRespondPermission', {
+      ...payload,
+      ...(call.from ? { from: call.from } : {}),
+    })
     return { ok: true, data: res }
   } catch (error) {
     if (!isUnknownRemoteMethod(error)) throw error

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { BotRemoteCall, BotRequest } from '@shared/bots'
+import type { HostBridgeCall } from '@shared/host-dispatch'
 import type { FromSession } from '@shared/thread'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
@@ -56,27 +57,55 @@ async function callTool(
 /** A host with a Bot that holds Full access on another computer and, unless told otherwise, here. */
 async function setup({ here = true } = {}) {
   const sent: Extract<BotRemoteCall, { kind: 'dispatch_session' }>[] = []
+  /** What was said to sessions on the other computer. */
+  const said: Extract<HostBridgeCall, { kind: 'send_session' }>[] = []
   let held: { reached: () => void; answer: Promise<void> } | null = null
   const userDataPath = await tempFolder('kettu-bot-level-')
+  const devBox = {
+    hostId: FAR,
+    name: 'DevBox',
+    platform: process.platform,
+    online: true,
+    self: false,
+    projects: [{ path: '/srv/api', name: 'api' }],
+    agents: [{ id: 'fake-agent', name: 'Fake Agent', ready: true }],
+    load: null,
+  }
   const host = await startTestHost({
     userDataPath,
+    hostBridge: async (call) => {
+      switch (call.kind) {
+        case 'list_targets':
+          return { ok: true, data: [devBox] }
+        case 'inspect_session': {
+          const summary = {
+            id: call.sessionId,
+            title: 'Work there',
+            agentId: 'fake-agent',
+            origin: 'bot_work',
+            bot: { botId: bot.id, role: 'work' },
+            projectPath: '/srv/api',
+            status: 'ready',
+            createdAt: 1,
+            updatedAt: 1,
+          }
+          const now = { mode: { id: 'ask', name: 'Ask' }, workLevel: 'commands' }
+          return { ok: true, data: { summary, ...now, lastReply: null, choices: {}, held: false } }
+        }
+        case 'send_session':
+          said.push(call)
+          return { ok: true, data: { delivered: 'sent' } }
+        default:
+          return { ok: false, code: 'failed', message: `No answer for ${call.kind}` }
+      }
+    },
     onBotRemoteCall: async (call) => {
       if (call.kind === 'list_targets') {
         const wait = held
         held = null
         wait?.reached()
         await wait?.answer
-        const target = {
-          hostId: FAR,
-          name: 'DevBox',
-          platform: process.platform,
-          online: true,
-          self: false,
-          projects: [{ path: '/srv/api', name: 'api' }],
-          agents: [{ id: 'fake-agent', name: 'Fake Agent', ready: true }],
-          load: null,
-        }
-        return { ok: true, data: [target] }
+        return { ok: true, data: [devBox] }
       }
       if (call.kind === 'dispatch_session') {
         sent.push(call)
@@ -142,7 +171,11 @@ async function setup({ here = true } = {}) {
     const added = await window.request('projects.add', { path: folder })
     return { project: added.path, prompt: '/requests --hold 60000' }
   }
-  return { host, window, bot, main, sent, write, workOf, start, holdFar, goingOnHere, HERE, THERE }
+  return {
+    ...{ host, window, bot, main, sent, said, write, workOf, start, holdFar, goingOnHere },
+    HERE,
+    THERE,
+  }
 }
 
 /** Waits until who set off the chat's last turn is `origin` and that turn is over. */
@@ -264,4 +297,62 @@ it('goes by that turn as well once the user has answered its card', async () => 
   await theirs
   expect(await workOf('Theirs')).toMatchObject({ level: 'write', turnCeiling: 'write' })
   expect(await start(main, 'Mine', project)).toBe('full')
+})
+
+it('leaves work that can do more than the turn to the user, here and on another computer', async () => {
+  const { host, window, main, said, write, workOf, start, goingOnHere, THERE } = await setup()
+  expect(await start(main, 'Mine', await goingOnHere())).toBe('full')
+  expect(await start(main, 'Mine there', THERE)).toBe('full')
+  const here = { id: (await workOf('Mine')).sessionId! }
+  const there = { host: FAR, id: (await workOf('Mine there')).sessionId! }
+  const tell = (work: Record<string, unknown>) =>
+    callTool(host, main, 'send_message', { ...work, text: 'One more thing' })
+
+  await report(host, main, { outside: true, ceiling: 'commands' })
+  await afterTurn(host, window, main, 'outside')
+  for (const work of [here, { ...here, now: true }, there]) {
+    await expect(tell(work)).rejects.toThrow('Tell the user')
+  }
+  const other = { ...here, mode: 'ask', text: 'One more thing' }
+  await expect(callTool(host, main, 'switch_session_agent', other)).rejects.toThrow('Tell the user')
+  expect(said).toEqual([])
+  expect(host.host.sessions.turnOrigin(here.id)).toBe('unattended')
+  expect(await start(main, 'Theirs there', THERE)).toBe('commands')
+  await tell({ host: FAR, id: (await workOf('Theirs there')).sessionId! })
+  expect(said).toHaveLength(1)
+
+  await write('Tell them')
+  await afterTurn(host, window, main, 'owner')
+  expect(await tell(here)).toMatchObject(here)
+  expect(await tell(there)).toMatchObject({ id: there.id, delivered: 'sent' })
+  expect(said).toHaveLength(2)
+})
+
+it('answers for work as the turn that does, on another computer too', async () => {
+  const { host, window, bot, main, workOf, start } = await setup({ here: false })
+  const added = await window.request('projects.add', { path: await tempFolder('kettu-asking-') })
+  const grant = { kind: 'project', hostId: null, path: added.path, level: 'write' } as const
+  const grants = [...bot.grants, grant]
+  await window.request('bots.update', { botId: bot.id, changes: { grants } })
+  expect(await start(main, 'Mine', { project: added.path, prompt: '/permission' })).toBe('write')
+  const work = (await workOf('Mine')).sessionId!
+  const requestId = await vi.waitFor(() => {
+    const [asked] = host.host.sessions.pendingRequests(work)
+    expect(asked).toBeDefined()
+    return asked!.id
+  }, PATIENT)
+  const seen = () => [host.host.sessions.turnOrigin(work), host.host.sessions.turnCeiling(work)]
+
+  // The Bot's own computer says whose turn answers.
+  const devBox = host.connect({ id: 'c'.repeat(32), name: 'DevBox', hostId: FAR })
+  const from = { sessionId: 'chat', title: 'Chat', outside: true, ceiling: 'read' } as const
+  const declined = { sessionId: work, requestId, optionId: 'reject-once' }
+  const late = devBox.request('sessions.toolRespondPermission', { ...declined, from })
+  await expect(late).rejects.toThrow('Tell the user')
+  expect(seen()).toEqual(['unattended', undefined])
+
+  await report(host, main, { outside: true, ceiling: 'write' })
+  await afterTurn(host, window, main, 'outside')
+  await callTool(host, main, 'answer_work_request', declined)
+  expect(seen()).toEqual(['outside', 'write'])
 })
