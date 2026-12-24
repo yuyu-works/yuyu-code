@@ -198,6 +198,7 @@ function setup(overrides?: {
   onCancel?: (sessionId: string, manager: RoutinesManager) => Promise<void> | void
   onDeleteSession?: (sessionId: string) => Promise<void> | void
   summaryOf?: (sessionId: string) => SessionSummary | null
+  mayBeDamaged?: (sessionId: string) => boolean
   sessionSummary?: (
     params: Parameters<RoutineSessions['createRun']>[0],
     id: string,
@@ -264,6 +265,7 @@ function setup(overrides?: {
     },
     mustStay: async (sessionId) => held.has(sessionId),
     has: (sessionId) => live.has(sessionId),
+    mayBeDamaged: (sessionId) => overrides?.mayBeDamaged?.(sessionId) ?? false,
     summary: (sessionId) => overrides?.summaryOf?.(sessionId) ?? null,
   }
   const manager: RoutinesManager = new RoutinesManager({
@@ -1784,6 +1786,40 @@ describe('RoutinesManager', () => {
       agentId: 'opencode',
       options: { model: encodedGateway, effort: 'high' },
     })
+  })
+
+  it('keeps an old run linked to a session whose record did not read', async () => {
+    const latest = Array.from({ length: 10 }, (_, index) => `s-${index}`)
+    const h = setup({
+      live: new Set(latest),
+      mayBeDamaged: (id) => id === 's-damaged',
+      initialRoutines: [{ ...ROUTINE, keptRunSessions: 25 }],
+    })
+    const run: Omit<RoutineRun, 'id' | 'sessionId'> = {
+      routineId: ID,
+      trigger: 'schedule',
+      scheduledFor: null,
+      count: 1,
+      status: 'succeeded',
+      reason: null,
+      startedAt: 1,
+      endedAt: 2,
+      workingMs: 1,
+      stopReason: 'end_turn',
+      error: null,
+      output: null,
+      usage: null,
+      changedFiles: [],
+      seen: true,
+    }
+    for (const sessionId of ['s-gone', 's-damaged', ...latest]) {
+      h.store.runs.set(sessionId, { ...run, id: `run-${sessionId}`, sessionId })
+    }
+    await h.manager.load()
+    await h.manager.update(ID, { keptRunSessions: 10 })
+    const linked = [...h.store.runs.values()].map((item) => item.sessionId)
+    expect(linked).toEqual([null, 's-damaged', ...latest])
+    expect(h.deletedSessions).toEqual([])
   })
 
   it('orders the changes of a routine even when the clock stands still or goes back (#8763)', async () => {

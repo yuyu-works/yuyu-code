@@ -21,6 +21,7 @@ import type {
 } from './teams'
 import type { AgentsApi, HostMethod } from './agent-host'
 import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
+import type { ArtifactPlace } from './artifact-links'
 import type {
   ArtifactImportKind,
   ArtifactImportResult,
@@ -345,6 +346,8 @@ export type AppCommand =
   | { kind: 'open-routines' }
   | { kind: 'open-usage' }
   | { kind: 'open-artifacts' }
+  /** An artifact in its viewer, at a place in it, from a `yuyu://artifact/` deep link. */
+  | { kind: 'open-artifact'; artifactId: string; place: ArtifactPlace | null }
   | { kind: 'open-team-server-add'; initialUrl?: string }
   | { kind: 'open-team-invite'; initialLink?: string }
   | { kind: 'open-marketplace' }

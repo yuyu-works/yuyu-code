@@ -184,6 +184,12 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
           })
           return true
         }
+        if (navigation.target.kind === 'artifact') {
+          const { artifactId, place } = navigation.target
+          options.log.info('Received artifact navigation deep link', { url: safeUrl })
+          dispatch({ kind: 'open-artifact', artifactId, place })
+          return true
+        }
         options.log.info('Received project navigation deep link', {
           url: safeUrl,
           by: navigation.target.path ? 'path' : 'id',

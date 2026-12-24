@@ -449,14 +449,18 @@ function RemoteScreenWatch({
 
   // Keep viewer mode aligned with take-over / asks / hand-back transitions (including composer dock Done).
   const prevControlKindRef = useRef<ActiveControl['kind']>(control.kind)
+  // Once the host gave it, the control only goes because somebody took it or the user let it go.
+  // Asking again is then up to the user, or a "Read-only" pressed at the host would never hold.
+  const hadControlRef = useRef(false)
   useEffect(() => {
     const prev = prevControlKindRef.current
     prevControlKindRef.current = control.kind
+    if (prev !== control.kind) hadControlRef.current = false
     if (!session || session.phase !== 'live') return
     if (!readOnly && (control.kind === 'you' || control.kind === 'asks')) {
       if (session.mode !== 'control') {
-        void setRemoteDesktopMode(hostId, 'control')
-      }
+        if (!hadControlRef.current) void setRemoteDesktopMode(hostId, 'control')
+      } else if (session.viewerId) hadControlRef.current = true
     } else if (control.kind === 'agent' && prev !== 'agent' && session.mode === 'control') {
       void setRemoteDesktopMode(hostId, 'view')
     }
@@ -732,7 +736,9 @@ function RemoteScreenWatch({
 
   const phase = session?.phase ?? 'connecting'
   const showErrorState = phase === 'error' || phase === 'closed'
-  const showConnecting = !showErrorState && !session?.hasFirstFrame && !session?.lastFrameDataUrl
+  const awaitsFrame = !showErrorState && !session?.hasFirstFrame
+  const showReconnecting = awaitsFrame && session?.heldFrame === true
+  const showConnecting = awaitsFrame && !showReconnecting && !session?.lastFrameDataUrl
   const at =
     box && act && act.x !== null && act.y !== null
       ? { x: act.x * box.width, y: act.y * box.height }
@@ -803,6 +809,11 @@ function RemoteScreenWatch({
               if (interactiveRef.current) event.preventDefault()
             }}
           />
+          {showReconnecting && (
+            <p className="kp-cwin-line" role="status">
+              {trd('viewer.reconnecting')}
+            </p>
+          )}
           {showConnecting && (
             <div className="kp-cwin-overlay">
               <PaneEmpty
@@ -1129,7 +1140,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
           <p className="kp-cnote">
             <PaneIcon icon={ViewIcon} size={13} />
             {remoteHost
-              ? !readOnly && (activeControl?.kind === 'you' || activeControl?.kind === 'asks')
+              ? !readOnly && paused && rdSession?.mode === 'control'
                 ? t('computerPane.remoteInteractiveNote', { host: remoteHost.hostName })
                 : t('computerPane.remoteWatchNote', { host: remoteHost.hostName })
               : t('computerPane.note', { agent })}

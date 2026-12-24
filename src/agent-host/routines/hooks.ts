@@ -87,5 +87,7 @@ export interface RoutineSessions {
    */
   mustStay(sessionId: string): Promise<boolean>
   has(sessionId: string): boolean
+  /** Whether a session that is not listed may be one whose record did not read. */
+  mayBeDamaged?(sessionId: string): boolean
   summary(sessionId: string): SessionSummary | null
 }

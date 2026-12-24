@@ -58,6 +58,7 @@ export class RemoteDesktopTrackpadTouch {
   // a tap waits until it is clear whether it is one of two or begins a drag.
   counts = false;
   private phase: Phase = 'up';
+  private taps = true;
   // The last tap, as long as the next one can follow it.
   private tap?: Spot;
   private landing: Spot = { x: 0, y: 0, time: 0 };
@@ -78,10 +79,12 @@ export class RemoteDesktopTrackpadTouch {
     return (this.leftPlace() ? this.landing.time : this.still.time) + HOLD_TIME;
   }
 
-  down(point: TrackpadPoint, time: number): DesktopTrackpadAction[] {
+  // Without `taps` the finger does something else by coming down, so that it only ever slides.
+  down(point: TrackpadPoint, time: number, taps = true): DesktopTrackpadAction[] {
     const actions = this.wait(time);
     if (this.tap && distance(this.tap, point) > TAP_DISTANCE) actions.push(...this.settle());
     this.phase = 'resting';
+    this.taps = taps;
     this.landing = this.still = { x: point.x, y: point.y, time };
     this.way = [this.landing];
     return actions;
@@ -110,7 +113,7 @@ export class RemoteDesktopTrackpadTouch {
     } else if (time - this.landing.time > TAP_TIME) {
       // A finger that only rested asks for nothing, but the tap before it still does.
       actions = this.settle();
-    } else if (phase === 'resting') {
+    } else if (phase === 'resting' && this.taps) {
       actions = this.click();
     }
     this.phase = 'up';

@@ -978,6 +978,11 @@ data class BotDelivery(
     val cleanedAt: Double? = null,
     val empty: Boolean? = null,
     val stoppedAt: Double? = null,
+    /**
+     * When the user moved on in chat instead of picking an action on the card. An older computer never
+     * sends it.
+     */
+    val passedAt: Double? = null,
     val reportedAt: Double = 0.0,
 ) {
     /** True once the `merge` step has completed, even if worktree cleanup is still deferred. */
@@ -988,6 +993,10 @@ data class BotDelivery(
     val prNumber: Int?
         get() = steps.firstOrNull { it.kind == BotDeliveryStepKind.PR }?.pr
 
+    /** True when it records any delivery step: push, pull request, checks or merge. */
+    val hasSteps: Boolean
+        get() = steps.any { it.kind != BotDeliveryStepKind.CLEANUP }
+
     /**
      * First non-cleanup step that failed, or (once `stoppedAt` is set) remains unfinished while
      * not intentionally held at `merge`. Matches desktop `botDeliveryStuck`.
@@ -995,7 +1004,7 @@ data class BotDelivery(
     val stuck: BotDeliveryStuck?
         get() {
             if (empty == true || choice == BotDeliveryChoice.DISCARD) return null
-            if (cleanedAt != null || isMerged) return null
+            if (cleanedAt != null || passedAt != null || isMerged) return null
             val nonCleanup = steps.filter { it.kind != BotDeliveryStepKind.CLEANUP }
             val failed = nonCleanup.firstOrNull { it.state == BotDeliveryStepState.FAILED }
             if (failed != null) return BotDeliveryStuck(step = failed, failed = true)
@@ -1010,9 +1019,16 @@ data class BotDelivery(
     val isUnfinished: Boolean
         get() = stuck != null
 
-    /** True when no automatic delivery rule exists and the owner has not chosen or merged yet. */
+    /**
+     * True while the user still picks what happens to the change. The steps tell, not `rule`: a work
+     * session can push and open a pull request in a project whose role file says nothing.
+     */
     val awaitsChoice: Boolean
-        get() = !isMerged && rule == null && choice == null && empty != true && cleanedAt == null
+        get() = !hasSteps && choice == null && empty != true && cleanedAt == null && passedAt == null
+
+    /** True while the delivery waits for the user, by the computer's own rule (`botDeliveryWaits`). */
+    val waitsForUser: Boolean
+        get() = awaitsChoice || isUnfinished
 
     /**
      * Whether this delivery is waiting on a user decision (`Merge` / `Push & open PR` / `Discard` / `Continue`),
@@ -1021,11 +1037,9 @@ data class BotDelivery(
     val isPendingDecision: Boolean
         get() {
             if (empty == true) return false
-            if (cleanedAt != null || choice == BotDeliveryChoice.DISCARD) return false
+            if (cleanedAt != null || passedAt != null || choice == BotDeliveryChoice.DISCARD) return false
             if (isMerged) return false
-            if (held == true) return true
-            val awaitingChoice = choice == null && (rule == null || steps.isEmpty())
-            return awaitingChoice || stuck != null
+            return held == true || waitsForUser
         }
 
     /** True while an automatic delivery rule is progressing and can still be held. */
@@ -1035,6 +1049,7 @@ data class BotDelivery(
             held != true &&
             stoppedAt == null &&
             cleanedAt == null &&
+            passedAt == null &&
             empty != true &&
             steps.any { it.state == BotDeliveryStepState.TODO || it.state == BotDeliveryStepState.RUNNING }
 }

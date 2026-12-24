@@ -1346,7 +1346,7 @@ async function start(): Promise<void> {
       if (action === 'rd-read-only') {
         void remoteDesktopRef?.demoteActiveControllerToReadOnly()
       } else {
-        void remoteDesktopRef?.disconnectAll('host_disconnected')
+        void remoteDesktopRef?.disconnectByOwner()
       }
     },
     frame: () => agentHost.computerFrame(),

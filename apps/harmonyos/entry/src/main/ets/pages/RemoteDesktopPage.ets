@@ -18,13 +18,13 @@ import {
 } from '../entryability/EntryAbility';
 import {
   APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, APPEARANCE_KEY_DESKTOP_POINTER, APPEARANCE_KEY_DESKTOP_POINTER_SPEED,
-  loadStoredBooleanPref, loadStoredNumberPref, writeAppearancePref,
+  APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, loadStoredBooleanPref, loadStoredNumberPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
 import type { AppStore } from '../state/AppStore';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
 import { desktopHeight, desktopLayout, overlaps } from '../state/RemoteDesktopLayout';
-import type { DesktopLayout, DesktopRect } from '../state/RemoteDesktopLayout';
+import type { DesktopLayout, DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
 import { RemoteDesktopOrientation, RemoteDesktopStatusBar } from '../state/RemoteDesktopOrientation';
 import { toolbarIsMac, toolbarView } from '../state/RemoteDesktopToolbarInput';
 import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
@@ -144,7 +144,9 @@ struct DesktopStage {
   @State private info: DesktopViewState = new DesktopViewState();
   @State private trackpad: boolean = true;
   @State private pointerSpeed: number = 1;
-  @State private buttons: boolean = true;
+  // Whether the mouse buttons are on the screen. Pointer mode and direct touch each remember that.
+  @State private pointerButtons: boolean = true;
+  @State private touchButtons: boolean = false;
   @State private chrome: boolean = true;
   @State private ime: boolean = false;
   @State private panel: boolean = false;
@@ -158,8 +160,7 @@ struct DesktopStage {
   @State private zoom: number = 1;
   @State private zoomed: boolean = false;
   @State private shaded: boolean = false;
-  @State private videoWidth: number = 0;
-  @State private videoHeight: number = 0;
+  @State private videoSize: DesktopSize = { width: 0, height: 0 };
   @State private cursorX: number = -1;
   @State private cursorY: number = -1;
   @State private cursorVisible: boolean = true;
@@ -185,7 +186,8 @@ struct DesktopStage {
     this.visible = true;
     this.trackpad = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_POINTER, this.phone || this.windowWidth < 600);
     this.pointerSpeed = loadStoredNumberPref(APPEARANCE_KEY_DESKTOP_POINTER_SPEED, 1);
-    this.buttons = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, true);
+    this.pointerButtons = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, true);
+    this.touchButtons = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, false);
     this.areaWidth = this.windowWidth;
     this.areaHeight = this.windowHeight;
     this.arrange();
@@ -234,8 +236,7 @@ struct DesktopStage {
     this.video.onDecodeFailed = (): void => viewer.decodeFailed();
     this.video.onDecoderDrained = (): void => viewer.drained();
     this.video.onVideoSizeChanged = (width: number, height: number): void => {
-      this.videoWidth = width;
-      this.videoHeight = height;
+      this.videoSize = { width, height };
       this.arrange();
     };
     this.video.onHardwareDecoderUnavailable = (): void => {
@@ -275,7 +276,7 @@ struct DesktopStage {
       desktopHeight(this.areaHeight, this.windowHeight) : this.areaHeight;
     this.plan = desktopLayout({
       width: this.areaWidth, height: this.fullHeight, top: this.top, bottom: this.bottom, side: this.side,
-      aspect: this.videoHeight > 0 ? this.videoWidth / this.videoHeight : 0,
+      aspect: this.videoSize.height > 0 ? this.videoSize.width / this.videoSize.height : 0,
     });
   }
 
@@ -300,6 +301,8 @@ struct DesktopStage {
 
   private input(event: RemoteDesktopInputEvent, canvas: boolean): void {
     if (!this.canSendInput()) return;
+    // Typing ends a glide. The system keyboard does not tell of its touches.
+    if (!canvas) this.gestures?.stopGlide();
     if (canvas && this.sticky.attach(event)) this.stickyRevision++;
     this.viewer?.input(event);
   }
@@ -329,9 +332,13 @@ struct DesktopStage {
     writeAppearancePref(APPEARANCE_KEY_DESKTOP_POINTER_SPEED, speed);
   }
 
+  private buttons(): boolean { return this.trackpad ? this.pointerButtons : this.touchButtons; }
+
   private showButtons(shown: boolean): void {
-    this.buttons = shown;
-    writeAppearancePref(APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, shown);
+    if (this.trackpad) this.pointerButtons = shown;
+    else this.touchButtons = shown;
+    writeAppearancePref(
+      this.trackpad ? APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS : APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, shown);
   }
 
   private nextDisplay(): void {
@@ -366,7 +373,7 @@ struct DesktopStage {
     if (this.info.phase !== 'live') return [];
     const copy = this.copy();
     return [
-      { label: copy.codec, value: this.info.codec + '   ' + this.videoWidth + ' × ' + this.videoHeight },
+      { label: copy.codec, value: this.info.codec + '   ' + this.videoSize.width + ' × ' + this.videoSize.height },
       { label: copy.latency, value: this.info.rtt + ' ms' },
       { label: copy.frames, value: this.info.fps + ' FPS' },
       { label: copy.speed, value: (this.info.bitrate / 1000000).toFixed(1) + ' Mbps' },
@@ -589,7 +596,7 @@ struct DesktopStage {
       room: this.plan.panel.width, bottom: this.plan.sideways ? this.bottom : 0, motion: this.motion(),
       computer: this.store.hostById(this.hostId)?.name ?? this.copy().title,
       connection: this.connection(), facts: this.facts(), live: this.info.phase === 'live', holder: this.holder(),
-      control: this.info.control, pointer: this.trackpad, pointerSpeed: this.pointerSpeed, buttons: this.buttons,
+      control: this.info.control, pointer: this.trackpad, pointerSpeed: this.pointerSpeed, buttons: this.buttons(),
       quality: this.info.quality,
       zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
@@ -625,7 +632,7 @@ struct DesktopStage {
     } else {
       RemoteDesktopControls({
         palette: this.dark, language: this.language, plan: this.plan, ready: this.ready(),
-        buttons: this.buttons && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
+        buttons: this.buttons() && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
         panelOpen: this.panel, motion: this.motion(),
         onView: (view: ToolbarView): void => {
           if (!this.blocked()) this.input(toolbarView(this.platform(), view), false);
@@ -662,9 +669,10 @@ struct DesktopStage {
         this.StatusPanel();
       } else {
         RemoteDesktopCanvas({
-          controller: this.video, videoWidth: this.videoWidth, videoHeight: this.videoHeight, free: this.plan.free,
+          controller: this.video, videoSize: this.videoSize, free: this.plan.free,
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
-          canControl: this.canSendInput(), imeOpen: this.ime, buttons: this.buttons, mac: toolbarIsMac(this.platform()),
+          canControl: this.canSendInput(), imeOpen: this.ime, buttons: this.buttons(),
+          mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,
           cursorX: this.cursorX, cursorY: this.cursorY, rtt: this.info.rtt, controlling: this.info.control,
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, resetId: this.resetId,
           fullHeight: this.fullHeight, visibleHeight: this.areaHeight, motion: this.motion(),
@@ -689,6 +697,8 @@ struct DesktopStage {
       this.areaHeight = Number(next.height);
       this.arrange();
     })
+    // A touch anywhere ends a glide. The picture and the mouse buttons see to their own.
+    .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) this.gestures?.stopGlide(); })
     .width('100%').height('100%').backgroundColor(Color.Black);
   }
 }
