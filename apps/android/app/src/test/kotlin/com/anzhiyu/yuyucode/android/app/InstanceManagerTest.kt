@@ -46,6 +46,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -57,6 +58,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -94,14 +96,18 @@ class InstanceManagerTest {
 
         override fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore = secretStoreFor(layout)
 
+        override fun teamStoreFor(layout: InstanceStorageLayout): SecretStore =
+            byName.getOrPut(layout.teamVaultName) { MemorySecretStore() }
+
         override fun destroyVault(layout: InstanceStorageLayout) {
-            byName.remove(layout.secureVaultName)
+            byName -= setOf(layout.secureVaultName, layout.teamVaultName)
         }
     }
 
     private fun startApp(
         context: Context,
         vaults: Vaults,
+        hasTeams: Boolean = false,
         managedPolicy: () -> ManagedInstancePolicy? = { null },
     ) = InstanceManager(
         context = context,
@@ -114,6 +120,7 @@ class InstanceManagerTest {
         managedPolicyProvider = managedPolicy,
         clientVersionProvider = { "0.10.0" },
         vaultFactory = vaults,
+        hasTeams = hasTeams,
     )
 
     @Test
@@ -403,6 +410,8 @@ class InstanceManagerTest {
             vault.write(renewedSignIn(server), AccountStore.ITEM_KEY)
             vault.write("{}".toByteArray(), AccountStore.PENDING_KEY)
         }
+        val teamKeys = vaults.teamStoreFor(manager.layoutFor(servers.last().key))
+        teamKeys.write(byteArrayOf(1), "team")
         manager.registry.select(servers.first().key)
 
         // Which one is in use cannot be told from a list that is damaged there.
@@ -418,6 +427,8 @@ class InstanceManagerTest {
         assertNull(left.read(AccountStore.ITEM_KEY))
         // Its browser may still be open, for a sign-in that makes this server the one in use.
         assertNotNull(left.read(AccountStore.PENDING_KEY))
+        // Signing in again does not bring these back.
+        assertNotNull(teamKeys.read("team"))
     }
 
     @Test
@@ -614,6 +625,50 @@ class InstanceManagerTest {
     }
 
     @Test
+    fun `nothing about teams is asked or kept while the app has none`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val servers = listOf(ServerInstance.official(), company(InstancePolicyDocument()))
+        val without = startApp(context, vaults)
+        for (server in servers) {
+            assertNull(without.createScope(server).teams)
+            assertNull(without.teamsOf(server))
+        }
+        val with = startApp(context, vaults, hasTeams = true)
+        for (server in servers) {
+            val teams = checkNotNull(with.createScope(server).teams)
+            // A new connection to a server goes on with the same ones.
+            assertSame(teams, with.createScope(server).teams)
+            assertSame(teams, with.teamsOf(server))
+        }
+        assertNull(with.teamsOf(ServerInstance.recoveryBlocked()))
+    }
+
+    @Test
+    fun `teams bring nothing of a removed server back`(@TempDir root: File) = runBlocking {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val manager = startApp(context, vaults, hasTeams = true)
+        val (kept, removed) = listOf(1, 2).map { port ->
+            val server = manager.save(company(InstancePolicyDocument(), "http://127.0.0.1:$port"))
+            vaults.secretStoreFor(manager.layoutFor(server.key)).write(signIn(server, MEMBER_ID), AccountStore.ITEM_KEY)
+            manager.createScope(server)
+        }
+        manager.registry.remove(removed.instance.key)
+        manager.destroyCompanyInstanceStorage(removed.instance.key)
+
+        for (server in listOf(kept, removed)) {
+            val following = scope.launch { server.followTeams() }
+            withTimeout(10_000) { server.teams!!.directory.first { it != null } }
+            following.cancelAndJoin()
+        }
+
+        assertTrue(kept.layout.teamsDir.exists())
+        assertEquals(emptyList<File>(), foldersOf(removed.layout).filter { it.exists() })
+        assertFalse(removed.layout.teamVaultName in vaults.byName)
+    }
+
+    @Test
     fun `only a company sign-in that ran out leaves the account's shares waiting`() {
         val company = company(InstancePolicyDocument())
         val ranOut = setOf(SignedOutReason.EXPIRED, SignedOutReason.INVALID, SignedOutReason.REUSED)
@@ -660,11 +715,11 @@ class InstanceManagerTest {
         relays = listOf(Relay.MAIN),
     )
 
-    private fun signIn(server: ServerInstance): ByteArray {
+    private fun signIn(server: ServerInstance, account: String = "user-1"): ByteArray {
         val expiresAt = System.currentTimeMillis() + 600_000L
-        val profile = """{"id":"user-1","email":"me@corp.example"}"""
-        val account = """{"profile":$profile,"subscription":"none","instanceId":"${server.instanceId}"}"""
-        return """{"account":$account,"accessToken":"access-1","accessExpiresAtMs":$expiresAt}""".toByteArray()
+        val profile = """{"id":"$account","email":"me@corp.example"}"""
+        val saved = """{"profile":$profile,"subscription":"none","instanceId":"${server.instanceId}"}"""
+        return """{"account":$saved,"accessToken":"access-1","accessExpiresAtMs":$expiresAt}""".toByteArray()
     }
 
     /** One that its server renews, without access left. */
@@ -755,5 +810,6 @@ class InstanceManagerTest {
 
     private companion object {
         const val COMPANY_ID = "00000000-0000-4000-8000-000000000001"
+        const val MEMBER_ID = "00000000-0000-4000-8000-000000000002"
     }
 }

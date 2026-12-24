@@ -339,8 +339,6 @@ object YuyuInstanceStrings {
         "Unavailable on company server" to "公司服务器下不可用",
     )
 
-    private val PLACEHOLDER = Regex("%(?:(\\d+)\\$)?@")
-
     /** A list row states what the page of the same English title asks for. */
     val updateFirstStatus: String
         get() = if (YuyuStrings.isChinese()) "要先更新${YuyuBrand.CHINESE_NAME}" else "Update Yuyu Code first"
@@ -352,29 +350,33 @@ object YuyuInstanceStrings {
     fun t(key: String): String =
         if (YuyuStrings.isChinese()) zh[key] ?: key else key
 
-    /**
-     * Fills in the names and dates of [key]. In Chinese they stand next to the text without a space,
-     * except where a Latin letter or a digit meets a Chinese one.
-     */
-    fun tf(key: String, vararg args: Any?): String {
-        val template = t(key)
-        var next = 0
-        return PLACEHOLDER.replace(template) { place ->
-            val index = place.groupValues[1].toIntOrNull()?.minus(1) ?: next++
-            val value = args.getOrNull(index)?.toString().orEmpty()
-            val before = template.getOrNull(place.range.first - 1)
-            val after = template.getOrNull(place.range.last + 1)
-            buildString {
-                if (isChineseChar(before) && isLatinOrDigit(value.firstOrNull())) append(' ')
-                append(value)
-                if (isLatinOrDigit(value.lastOrNull()) && isChineseChar(after)) append(' ')
-            }
+    /** [t] with the names and dates of [key] filled in. */
+    fun tf(key: String, vararg args: Any?): String = fillPlaces(t(key), args)
+}
+
+private val PLACEHOLDER = Regex("%(?:(\\d+)\\$)?@")
+
+/**
+ * Puts [args] in the places of [template]. In Chinese they stand next to the text without a space,
+ * except where a Latin letter or a digit meets a Chinese one.
+ */
+internal fun fillPlaces(template: String, args: Array<out Any?>): String {
+    var next = 0
+    return PLACEHOLDER.replace(template) { place ->
+        val index = place.groupValues[1].toIntOrNull()?.minus(1) ?: next++
+        val value = args.getOrNull(index)?.toString().orEmpty()
+        val before = template.getOrNull(place.range.first - 1)
+        val after = template.getOrNull(place.range.last + 1)
+        buildString {
+            if (isChineseChar(before) && isLatinOrDigit(value.firstOrNull())) append(' ')
+            append(value)
+            if (isLatinOrDigit(value.lastOrNull()) && isChineseChar(after)) append(' ')
         }
     }
-
-    private fun isChineseChar(char: Char?): Boolean =
-        char != null && Character.UnicodeScript.of(char.code) == Character.UnicodeScript.HAN
-
-    private fun isLatinOrDigit(char: Char?): Boolean =
-        char != null && char.isLetterOrDigit() && !isChineseChar(char)
 }
+
+private fun isChineseChar(char: Char?): Boolean =
+    char != null && Character.UnicodeScript.of(char.code) == Character.UnicodeScript.HAN
+
+private fun isLatinOrDigit(char: Char?): Boolean =
+    char != null && char.isLetterOrDigit() && !isChineseChar(char)

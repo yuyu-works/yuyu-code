@@ -1,0 +1,135 @@
+package com.anzhiyu.yuyucode.android.ui.teams
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppTeams
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
+import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.android.ui.instances.ServerCondition
+import com.anzhiyu.yuyucode.android.ui.instances.activeServerCondition
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
+import com.anzhiyu.yuyucode.kit.teams.TeamProjectView
+import com.anzhiyu.yuyucode.kit.teams.TeamReach
+import com.anzhiyu.yuyucode.kit.teams.TeamView
+import com.anzhiyu.yuyucode.kit.teams.TeamsState
+import com.anzhiyu.yuyucode.kit.teams.WaitingDevice
+
+/** The teams on [server] as this phone knows them, or null where the app has none. */
+@Composable
+internal fun AppModel.teamsOn(server: ServerInstance): TeamsState? {
+    val teams = instanceManager.teamsOf(server) ?: return null
+    return key(teams) {
+        val directory by teams.directory.collectAsState()
+        val isKnown by teams.isKnown.collectAsState()
+        // A state of its own for each account, as the one before would stay for another frame.
+        key(directory) { directory?.state?.collectAsState()?.value ?: TeamsState(isLoaded = isKnown) }
+    }
+}
+
+/** What the home is about on the server in use. */
+internal sealed interface HomePlace {
+    /** The computers there, or how the server itself is. */
+    data object Computers : HomePlace
+
+    /** Most likely a team, once what is kept of it has been read. */
+    data object Loading : HomePlace
+
+    data class Team(val server: ServerInstance, val view: TeamView, val teams: TeamsState) : HomePlace
+}
+
+@Composable
+internal fun AppModel.homePlace(): HomePlace {
+    val server by state.collectSliceAsState { it.activeInstance }
+    val hasComputers by state.collectSliceAsState { it.hosts.isNotEmpty() }
+    val known = teamsOn(server) ?: return HomePlace.Computers
+    val open by teams.open.collectAsState()
+    val chosen = open[server.key]
+    val team = known.teams.firstOrNull { it.id == chosen }
+    return when {
+        team != null -> HomePlace.Team(server, team, known)
+        server.isOfficial -> if (known.isLoaded || chosen.isNullOrEmpty()) HomePlace.Computers else HomePlace.Loading
+        chosen == AppTeams.COMPUTERS && hasComputers -> HomePlace.Computers
+        !known.isLoaded -> HomePlace.Loading
+        else -> known.teams.firstOrNull { it.ending == null || chosen == null }
+            ?.let { HomePlace.Team(server, it, known) }
+            ?: HomePlace.Computers
+    }
+}
+
+/** A [device] that this phone can let into a team now. */
+internal data class DeviceToApprove(val team: TeamView, val device: WaitingDevice)
+
+/** What waits for the user in the teams on the server in use. */
+@Composable
+internal fun AppModel.devicesToApprove(nowMs: Long): List<DeviceToApprove> {
+    val server by state.collectSliceAsState { it.activeInstance }
+    return teamsOn(server)?.teams.orEmpty()
+        .flatMap { team -> team.devicesToApprove(nowMs).map { DeviceToApprove(team, it) } }
+}
+
+/** What stands between this phone and the server of a team. */
+internal enum class TeamLine {
+    /** Nothing that is known of. */
+    OPEN,
+    OFFLINE,
+    SIGN_IN,
+
+    /** Something about the server itself has to be settled first. */
+    BLOCKED,
+}
+
+internal fun teamLine(condition: ServerCondition, reach: TeamReach): TeamLine = when (condition) {
+    ServerCondition.Ready, ServerCondition.Connecting -> when (reach) {
+        TeamReach.UNREACHABLE -> TeamLine.OFFLINE
+        TeamReach.SIGN_IN -> TeamLine.SIGN_IN
+        TeamReach.UNKNOWN, TeamReach.ANSWERED -> TeamLine.OPEN
+    }
+    ServerCondition.DeviceOffline,
+    ServerCondition.Unreachable,
+    ServerCondition.Unconfirmed,
+    is ServerCondition.Failing,
+    -> TeamLine.OFFLINE
+    ServerCondition.SignedOut,
+    ServerCondition.SignInExpired,
+    ServerCondition.SignedOutForSafety,
+    ServerCondition.SignedOutElsewhere,
+    ServerCondition.SignedOutByAdmin,
+    -> TeamLine.SIGN_IN
+    else -> TeamLine.BLOCKED
+}
+
+/** The line to the server in use, for a page about one of its [teams]. */
+@Composable
+internal fun AppModel.activeTeamLine(teams: TeamsState): TeamLine {
+    val ui by state.collectAsState()
+    val status by account.status.collectAsState()
+    val renewal by account.renewal.collectAsState()
+    val watch by companyServerWatch.collectAsState()
+    return teamLine(ui.activeServerCondition(watch, status, renewal), teams.reach)
+}
+
+/**
+ * The same for a server that says all is well but has not said so about teams yet, as
+ * [ServerCondition.Ready] stands for a server without any.
+ */
+internal fun ServerCondition.beforeTeams(teams: TeamsState?): ServerCondition = when {
+    this != ServerCondition.Ready || teams == null -> this
+    teams.reach == TeamReach.ANSWERED -> this
+    teams.reach == TeamReach.UNREACHABLE -> ServerCondition.Failing()
+    else -> ServerCondition.Connecting
+}
+
+internal val TeamView.title: String get() = name.ifBlank { YuyuTeamStrings.t("Unnamed team") }
+
+internal val TeamProjectView.title: String get() = name ?: YuyuTeamStrings.t("Project")
+
+/** What a server is called next to a team. */
+internal val ServerInstance.nameForTeams: String
+    get() = if (isOfficial) YuyuInstanceStrings.t("Official service") else name
+
+/** The name of somebody of the company, whose account is never shown in its place. */
+internal fun personName(name: String?): String = name ?: YuyuTeamStrings.t("Company account")

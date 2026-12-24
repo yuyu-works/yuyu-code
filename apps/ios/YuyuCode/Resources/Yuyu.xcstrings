@@ -4402,6 +4402,50 @@
         }
       }
     },
+    "Merged #%@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已合并 #%@"
+          }
+        }
+      }
+    },
+    "PR #%@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PR #%@"
+          }
+        }
+      }
+    },
+    "Discard this change?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃这次改动？"
+          }
+        }
+      }
+    },
+    "This deletes its worktree and local branch on the computer, with anything not committed or pushed. This can’t be undone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑上的工作树和本地分支会被删掉，没提交、没推送的改动也一起删掉。无法恢复。"
+          }
+        }
+      }
+    },
     "Worktree and branch removed": {
       "extractionState": "manual",
       "localizations": {
@@ -9727,6 +9771,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "在已连接的电脑上未找到这个产物，部分电脑当前离线。"
+          }
+        }
+      }
+    },
+    "Artifact": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "产物"
           }
         }
       }

@@ -35,6 +35,7 @@ public final class AskingChannel: HostChannel {
     var watch: Task<Void, Never>?
     var isSlow = false
     var told: (@MainActor @Sendable (Bool) -> Void)?
+    var toldOfWait: (@MainActor @Sendable () -> Void)?
   }
 
   private let channel: any HostChannel
@@ -47,6 +48,14 @@ public final class AskingChannel: HostChannel {
   /// Hears whether the connection is slow each time that changes, as long as an answer is awaited.
   public func onSlow(_ told: @escaping @MainActor @Sendable (Bool) -> Void) {
     state.withLock { $0.told = told }
+  }
+
+  /// Whether the user waits for an answer.
+  public var isAwaited: Bool { state.withLock { $0.waiting > 0 } }
+
+  /// Hears each time `isAwaited` changes.
+  public func onWait(_ told: @escaping @MainActor @Sendable () -> Void) {
+    state.withLock { $0.toldOfWait = told }
   }
 
   public func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
@@ -70,6 +79,7 @@ public final class AskingChannel: HostChannel {
     follower?.began()
     state.withLock { state in
       state.waiting += 1
+      if state.waiting == 1 { Self.sayWaitChanged(state) }
       if state.watch == nil { state.watch = Task { [weak self] in await self?.watch() } }
     }
     return {
@@ -80,6 +90,7 @@ public final class AskingChannel: HostChannel {
         state.watch?.cancel()
         state.watch = nil
         Self.say(slow: false, &state)
+        Self.sayWaitChanged(state)
       }
     }
   }
@@ -104,6 +115,10 @@ public final class AskingChannel: HostChannel {
     guard slow != state.isSlow else { return }
     state.isSlow = slow
     if let told = state.told { Task { @MainActor in told(slow) } }
+  }
+
+  private static func sayWaitChanged(_ state: State) {
+    if let told = state.toldOfWait { Task { @MainActor in told() } }
   }
 
   /// Whether the ping is answered in time; a refusal is an answer too.

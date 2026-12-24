@@ -3,11 +3,12 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import { botDeliveryWaits } from '@shared/bot-delivery'
 import type { BotRemoteCall, BotRequest } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -15,11 +16,12 @@ import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PromptResult } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import { DamagedRecords } from '../damaged-records'
 import { createExec } from '../git/exec'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
-import { projectsFile, returnedFile, sessionsFile } from '../storage'
+import { projectsFile, returnedFile, sessionsFile, type SessionsFile } from '../storage'
 import { createWorktreeGit } from '../worktrees/git'
 import { WorktreeManager } from '../worktrees/manager'
 import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
@@ -142,6 +144,8 @@ async function startHost(dir: string, repo: string) {
     agentId: summary.agentId,
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
   })
+  const damaged = new DamagedRecords(dir, () => {})
+  await damaged.load()
   const sessions: SessionManager = new SessionManager({
     platform: PLATFORM,
     agents: {
@@ -165,7 +169,10 @@ async function startHost(dir: string, repo: string) {
     projects,
     scratch: { contains: () => false } as unknown as ScratchFolders,
     worktrees,
-    file: sessionsFile(dir, () => {}),
+    file: sessionsFile(dir, () => {}, {
+      onDamaged: (found) => damaged.note('sessions', found),
+    }),
+    damaged,
     returned: returnedFile(dir, () => {}),
     portOpen: () => true,
     threads: null,
@@ -348,6 +355,14 @@ async function cancelledWork(h: Host, repo: string) {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 600))
 
+/** Leaves the saved record of a session so that the next host does not read it. */
+async function damageSession(dir: string, sessionId: string): Promise<void> {
+  const list = path.join(dir, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(list, 'utf8')) as SessionsFile
+  const sessions = saved.sessions.map((s) => (s.id === sessionId ? { ...s, agentId: 7 } : s))
+  await writeFile(list, JSON.stringify({ ...saved, sessions }))
+}
+
 /** Waits until the session says once why its worktree stays, however long a busy machine takes. */
 const noticed = (h: Host, sessionId: string, about: string) =>
   vi.waitFor(async () => expect(await h.notices(sessionId, about)).toBe(1), 10_000)
@@ -478,6 +493,58 @@ describe('cleaning up a Bot work worktree (#9456)', { timeout: 30_000 }, () => {
     git(repo, 'commit', '-m', 'work (#1)')
     expect(await h.sessions.removeBotWorktree(work.sessionId, 'merged')).toBe('removed')
     expect(existsSync(folder)).toBe(false)
+  })
+
+  it('keeps a worktree that a session which did not read works in too', async () => {
+    const { dir, repo } = await makeRepo()
+    const before = await startHost(dir, repo)
+    const work = await startWork(before, repo)
+    const folder = before.folder(work.sessionId)
+    const other = await before.sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: { path: folder },
+    })
+    before.end()
+    await vi.waitFor(() => expect(before.reports).toHaveLength(1), 10_000)
+    await settle()
+    await before.stop()
+    await damageSession(dir, other.id)
+
+    const h = await startHost(dir, repo)
+    expect(h.sessions.has(other.id)).toBe(false)
+    expect(await h.sessions.removeBotWorktree(work.sessionId, 'merged')).toBe('merged_kept')
+    const file = path.join(folder, 'new.txt')
+    await writeFile(file, 'work\n')
+    expect(await h.sessions.removeBotWorktree(work.sessionId, 'discarded')).toBe('kept')
+    expect(existsSync(file)).toBe(true)
+  })
+
+  it('leaves a change to the user when the session that made it did not read', async () => {
+    const { dir, repo } = await makeRepo()
+    const before = await startHost(dir, repo)
+    const work = await startWork(before, repo)
+    const file = path.join(before.folder(work.sessionId), 'new.txt')
+    await writeFile(file, 'work\n')
+    await before.bots.reportDelivery(work.sessionId, {
+      summary: 'Fixed',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: null,
+      rule: null,
+      steps: [],
+    })
+    before.end()
+    await vi.waitFor(() => expect(before.reports).toHaveLength(1), 10_000)
+    await settle()
+    const { delivery } = await before.request(work.botId, work.id)
+    expect(botDeliveryWaits(delivery)).toBe(true)
+    await before.stop()
+    await damageSession(dir, work.sessionId)
+
+    const h = await startHost(dir, repo)
+    await (h.bots as unknown as { sweepDeliveries: () => Promise<void> }).sweepDeliveries()
+    expect((await h.request(work.botId, work.id)).delivery).toEqual(delivery)
+    expect(existsSync(file)).toBe(true)
   })
 
   it('keeps a folder it cannot check', async () => {

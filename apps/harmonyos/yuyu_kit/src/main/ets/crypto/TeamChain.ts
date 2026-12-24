@@ -141,6 +141,30 @@ export function cloneTeamState(state: TeamChainState): TeamChainState {
   };
 }
 
+/**
+ * Where a commit starts from. Its members, devices and publications are the ones of the state before: a commit puts new
+ * ones in their place and never changes one. Copying each of them made a record grow with the square of its length.
+ */
+function stateAfter(before: TeamChainState): TeamChainState {
+  return {
+    instance: before.instance,
+    team: before.team,
+    project: before.project,
+    mode: before.mode,
+    recovery: before.recovery,
+    owner: before.owner,
+    head: before.head,
+    teamHead: before.teamHead,
+    members: new Map<string, TeamMember>(before.members),
+    devices: new Map<string, TeamDevice>(before.devices),
+    recovering: before.recovering,
+    epoch: before.epoch,
+    check: before.check,
+    recipients: before.recipients,
+    publications: new Map<string, TeamPublication>(before.publications),
+  };
+}
+
 export function isActiveTeamMember(
   state: TeamChainState,
   team: TeamChainState,
@@ -320,6 +344,7 @@ async function checkTransferCommit(
   before: TeamChainState,
   commit: TeamCommit,
   signer: TeamDevice,
+  isReopened: boolean,
   primitives: CryptoPrimitives
 ): Promise<void> {
   teamCryptoCheck(matchesPattern(commit, [5, 7, 6, 8]), 'commit_forbidden');
@@ -352,6 +377,9 @@ async function checkTransferCommit(
       before.head !== undefined,
     'invalid_commit'
   );
+  if (isReopened) {
+    return;
+  }
   const acceptBody = TeamCborValue.fields([
     TeamCborValue.bytes(before.instance),
     TeamCborValue.bytes(before.team),
@@ -377,12 +405,13 @@ async function checkSpecialRules(
   commit: TeamCommit,
   signer: TeamDevice,
   empty: boolean,
+  isReopened: boolean,
   primitives: CryptoPrimitives
 ): Promise<void> {
   if (before.project === undefined) {
     for (let i = 0; i < commit.ops.length; i++) {
       if (commit.ops[i].code === 5) {
-        await checkTransferCommit(before, commit, signer, primitives);
+        await checkTransferCommit(before, commit, signer, isReopened, primitives);
         return;
       }
     }
@@ -507,7 +536,32 @@ export async function applyTeamCommit(
   team?: TeamChainState,
   primitives: CryptoPrimitives = currentCryptoPrimitives()
 ): Promise<TeamChainState> {
-  const commit = parseTeamCommit(record.body);
+  return applyCommit(before, record.body, record.signature, team, primitives);
+}
+
+/**
+ * Applies a commit whose signatures this device has checked before, which it can tell by the hash of the last commit.
+ * Every other rule is checked again.
+ */
+export async function reapplyTeamCommit(
+  before: TeamChainState,
+  body: Uint8Array,
+  team?: TeamChainState,
+  primitives: CryptoPrimitives = currentCryptoPrimitives()
+): Promise<TeamChainState> {
+  return applyCommit(before, body, null, team, primitives);
+}
+
+/** Without a `signature` it is a commit that was checked before. */
+async function applyCommit(
+  before: TeamChainState,
+  body: Uint8Array,
+  signature: Uint8Array | null,
+  team: TeamChainState | undefined,
+  primitives: CryptoPrimitives
+): Promise<TeamChainState> {
+  const isReopened = signature === null;
+  const commit = parseTeamCommit(body, isReopened);
   const isProject = before.project !== undefined;
   const teamState = isProject ? team : before;
 
@@ -537,15 +591,17 @@ export async function applyTeamCommit(
 
   const resolvedTeam = teamState as TeamChainState;
   const signer = await resolveCommitSigner(before, resolvedTeam, commit, primitives);
-  const validSig = await teamEd25519Verify(
-    signer.sign,
-    teamDomainMessage('commit', [record.body]),
-    record.signature,
-    primitives
-  );
-  teamCryptoCheck(validSig, 'invalid_signature');
+  if (signature !== null) {
+    const validSig = await teamEd25519Verify(
+      signer.sign,
+      teamDomainMessage('commit', [body]),
+      signature,
+      primitives
+    );
+    teamCryptoCheck(validSig, 'invalid_signature');
+  }
 
-  const next = cloneTeamState(before);
+  const next = stateAfter(before);
   next.teamHead = commit.teamHead !== undefined ? cloneHead(commit.teamHead) : undefined;
 
   const auto = commit.events.length > 0;
@@ -622,12 +678,12 @@ export async function applyTeamCommit(
   ) {
     next.head = {
       seq: commit.seq,
-      hash: await teamDomainDigest('commit-hash', [record.body], primitives),
+      hash: await teamDomainDigest('commit-hash', [body], primitives),
     };
     return next;
   }
 
-  await checkSpecialRules(before, resolvedTeam, commit, signer, empty, primitives);
+  await checkSpecialRules(before, resolvedTeam, commit, signer, empty, isReopened, primitives);
 
   const lastOpCode = commit.ops[commit.ops.length - 1].code;
   for (let i = 0; i < commit.ops.length; i++) {
@@ -980,7 +1036,7 @@ export async function applyTeamCommit(
   teamCryptoCheck(!rotate || rotated, 'stale_epoch');
   next.head = {
     seq: commit.seq,
-    hash: await teamDomainDigest('commit-hash', [record.body], primitives),
+    hash: await teamDomainDigest('commit-hash', [body], primitives),
   };
   return next;
 }

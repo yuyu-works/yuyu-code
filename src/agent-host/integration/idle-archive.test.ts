@@ -1,6 +1,6 @@
 // Archiving what was left alone, over a whole host: beside plain sessions, the chats next to a
 // Bot's main one and the workflow tasks that ended go too, each in its own list as well.
-import { writeFile } from 'node:fs/promises'
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest'
@@ -15,6 +15,7 @@ import {
   IDLE_DAY_MS,
   IdleArchiver,
 } from '../sessions/idle-archive'
+import type { SessionsFile } from '../storage'
 import {
   startTestHost,
   type TestHost,
@@ -424,23 +425,85 @@ it('leaves a task alone while a window or a phone has it open', async () => {
   expect((await taskOf(window, ended)).archivedAt).not.toBeNull()
 })
 
+/** Starts over the folder, waits past the days chosen, and tells which of these went. */
+async function goneAfterRestart(
+  userDataPath: string,
+  sessionIds: readonly string[],
+  taskIds: readonly string[] = [],
+): Promise<string[]> {
+  const { host, window } = await start({ userDataPath })
+  await window.request('bots.list', undefined)
+  await pass(8)
+  expect(await countOf(window)).toBe(0)
+  const gone: string[] = []
+  for (const sessionId of sessionIds) {
+    const { summary } = await window.request('sessions.summary', { sessionId })
+    if (summary?.archivedAt) gone.push(sessionId)
+  }
+  for (const taskId of taskIds) if ((await taskOf(window, taskId)).archivedAt) gone.push(taskId)
+  await host.stop()
+  return gone
+}
+
+/** Removes the copies of what did not read, as someone with no more use for them does. */
+async function removeCopies(userDataPath: string): Promise<void> {
+  const state = path.join(userDataPath, 'state')
+  const copies = (await readdir(state)).filter((name) => name.includes('.corrupt-'))
+  expect(copies).not.toEqual([])
+  for (const copy of copies) await rm(path.join(state, copy))
+}
+
+it('archives nothing while the work sent to other computers cannot be read', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+  // Copied only before it is written again, which sending more work does.
+  await writeFile(path.join(dir, 'state', 'dispatches.json'), '{ "version": 1, ')
+  expect(await goneAfterRestart(dir, [left])).toEqual([])
+  expect(await goneAfterRestart(dir, [left])).toEqual([])
+})
+
 it.each([
   'agent-inbox.json',
   'bots-handoffs.json',
   'bots-requests.json',
-  'dispatches.json',
+  'returned.json',
+  'threads.db',
   'workflow-suggestions.json',
-])('archives nothing while %s cannot be read', async (name) => {
+])('archives nothing while %s cannot be read, or a copy from then is there', async (name) => {
   const dir = await tempFolder('yuyu-idle-archive-')
-  const first = await start({ userDataPath: dir })
-  const left = await newSession(first.window, first.host.project)
-  await first.host.stop()
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
   await writeFile(path.join(dir, 'state', name), '{ "version": 1, ')
+  expect(await goneAfterRestart(dir, [left])).toEqual([])
+  // By now the file reads, without what it held.
+  expect(await goneAfterRestart(dir, [left])).toEqual([])
+  await removeCopies(dir)
+  expect(await goneAfterRestart(dir, [left])).toEqual([left])
+})
 
-  const { window } = await start({ userDataPath: dir })
-  await window.request('bots.list', undefined)
-  await pass(8)
-  expect(await countOf(window)).toBe(0)
-  const sessions = await window.request('sessions.list', {})
-  expect(sessions.map((item) => [item.id, item.archivedAt ?? null])).toEqual([[left, null]])
+it('leaves alone what a session that did not read is under, or a step of', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const parent = await newSession(window, host.project)
+  const child = await newSession(window, host.project)
+  const other = await newSession(window, host.project)
+  const task = await startTask(window, host.project, SHIP)
+  const [step] = await finish(host, window, task)
+  await window.request('tasks.update', { taskId: task, unread: false })
+  await host.stop()
+  const file = path.join(dir, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(file, 'utf8')) as SessionsFile
+  const sessions = saved.sessions.map((item) => {
+    if (item.id === child) return { ...item, parentId: parent, agentId: 7 }
+    return item.id === step ? { ...item, agentId: 7 } : item
+  })
+  await writeFile(file, JSON.stringify({ ...saved, sessions }))
+
+  expect(await goneAfterRestart(dir, [parent, other], [task])).toEqual([other])
+  expect(await goneAfterRestart(dir, [parent, other], [task])).toEqual([other])
+  await removeCopies(dir)
+  expect(await goneAfterRestart(dir, [parent, other], [task])).toEqual([parent, other, task])
 })

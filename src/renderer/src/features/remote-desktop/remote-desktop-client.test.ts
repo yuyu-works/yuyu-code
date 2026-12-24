@@ -6,9 +6,12 @@ import type { HostConnection } from '@shared/remote/hosts'
 import {
   REMOTE_DESKTOP_ERROR_REASONS,
   type RemoteDesktopBinaryViewerHandle,
+  type RemoteDesktopBinaryViewerOpenParams,
   type RemoteDesktopEvent,
   type RemoteDesktopHostStatus,
   type RemoteDesktopNoticeCode,
+  type RemoteDesktopRouteKind,
+  type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
@@ -1450,11 +1453,11 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(currentMode()).toBe(mode)
     })
 
-    it('keeps the mode on every automatic reconnect after a P2P drop', () => {
+    it('keeps the mode on every automatic reconnect after a drop', () => {
       const { opens, modes } = openLiveSession()
-      for (const [index, delay] of [1_500, 3_000, 6_000].entries()) {
-        opens[index]!.emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })
-        vi.advanceTimersByTime(delay)
+      for (const routeKind of ['p2p', 'rd-relay', 'lan-direct'] as const) {
+        opens.at(-1)!.emit({ type: 'closed', transportDropped: true, routeKind })
+        vi.advanceTimersByTime(10_000)
       }
       expect(modes).toEqual([other, mode, mode, mode])
       expect(currentMode()).toBe(mode)
@@ -1555,7 +1558,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     })
 
     it.each(['error', 'timeout', 'rpc-error'] as const)(
-      'closes the entry when an automatic reconnect ends in %s',
+      'keeps the entry open while automatic reconnects end in %s, until the user stops them',
       async (failure) => {
         const { opens, request } = openLiveSession(20_000)
         const id = activity()[0]!.id
@@ -1571,10 +1574,27 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
           opens[1]!.emit({ type: 'fallback-rpc', routeKind: 'lan-direct' })
           await vi.advanceTimersByTimeAsync(0)
         }
-        expect(useRemoteDesktopSessionsStore.getState().byKey['host-act']?.phase).toBe('error')
+        const phase = () => useRemoteDesktopSessionsStore.getState().byKey['host-act']?.phase
+        expect(phase()).toBe('reconnecting')
+        expect(activity()).toMatchObject([{ id, status: 'live', endedAt: null }])
+        disconnectRemoteDesktopSession('host-act')
+        expect(phase()).toBe('closed')
         expect(activity()).toMatchObject([{ id, status: 'closed', endedAt: fakeNow }])
       },
     )
+
+    it('closes the entry when an automatic reconnect is refused for good', () => {
+      const { opens } = openLiveSession()
+      const id = activity()[0]!.id
+      drop(opens[0]!)
+      vi.advanceTimersByTime(0)
+      opens[1]!.emit({ type: 'error', error: { code: 'forbidden', message: 'Not allowed' } })
+      expect(useRemoteDesktopSessionsStore.getState().byKey['host-act']).toMatchObject({
+        phase: 'error',
+        viewerError: { code: 'forbidden' },
+      })
+      expect(activity()).toMatchObject([{ id, status: 'closed', endedAt: fakeNow }])
+    })
 
     it('starts the duration of a manual reconnect when it goes live', () => {
       const { opens } = openLiveSession()
@@ -1676,6 +1696,246 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     // A second button pressed meanwhile has no pointerdown, and no pointerup would release it.
     expect(presses.mouseDown(1)).toBeNull()
     expect(presses.pointerUp()).toEqual({ action: 'up', clicks: 9 })
+  })
+
+  describe('a picture whose line broke (#1215, #1264)', () => {
+    type Opened = ReturnType<typeof createFakeBinaryHandle> & {
+      params?: RemoteDesktopBinaryViewerOpenParams
+    }
+
+    function watch() {
+      const opens: Opened[] = []
+      const sink = { drawFrame: vi.fn(), resizeCanvas: vi.fn() }
+      vi.stubGlobal(
+        'createImageBitmap',
+        vi.fn(async () => ({ width: 640, height: 480, close: () => {} })),
+      )
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: (_hostId, params) => {
+          const fake = createFakeBinaryHandle()
+          opens.push({ ...fake, params })
+          return fake.handle
+        },
+        request: vi.fn().mockResolvedValue(makeStatus()),
+        subscribe: () => () => {},
+        supportsWebCodecs: () => false,
+        now: () => fakeNow,
+        monotonicMs: () => fakeNow,
+        idleSuspendMs: 5 * 60_000,
+      })
+      attachRemoteDesktopViewer('host-1', 'Mac', sink)
+      const last = () => opens.at(-1)!
+      const pass = (ms: number) => {
+        fakeNow += ms
+        return vi.advanceTimersByTimeAsync(ms)
+      }
+      const picture = async () => {
+        const packet: RemoteDesktopVideoPacket = {
+          kind: 'jpeg',
+          displayIndex: 0,
+          cursorIncluded: true,
+          hardwareEncoded: false,
+          seq: 1,
+          timestampUs: 1,
+          width: 640,
+          height: 480,
+          payload: new Uint8Array([0xff, 0xd8]),
+        }
+        last().emit({ type: 'video', packet })
+        await flushMicrotasks()
+      }
+      const live = (routeKind: RemoteDesktopRouteKind) =>
+        last().emit({
+          type: 'phase',
+          phase: 'live',
+          routeKind,
+          viewerId: `rd_${opens.length}`,
+          ...(routeKind === 'rd-relay' ? { nodeName: 'Bluebird' } : {}),
+        })
+      const ready = (activeDisplayIndex = 0) =>
+        last().emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            viewerId: `rd_${opens.length}`,
+            displays: [],
+            activeDisplayIndex,
+            codec: 'jpeg',
+            hardware: false,
+            width: 1920,
+            height: 1080,
+          },
+        })
+      const drop = (routeKind: RemoteDesktopRouteKind) =>
+        last().emit({ type: 'closed', transportDropped: true, routeKind })
+      const session = () => useRemoteDesktopSessionsStore.getState().byKey['host-1']!
+      return { opens, sink, last, pass, picture, live, ready, drop, session }
+    }
+
+    it.each(['rd-relay', 'own-relay', 'relay', 'p2p', 'lan-direct'] as const)(
+      'comes back over %s at once, keeping its last frame until the next one',
+      async (route) => {
+        const t = watch()
+        t.ready(1)
+        t.live(route)
+        await t.picture()
+        expect(t.sink.resizeCanvas).toHaveBeenCalledTimes(1)
+        await t.pass(60_000)
+        t.drop(route)
+        expect(t.session()).toMatchObject({ phase: 'reconnecting', heldFrame: true })
+        await t.pass(0)
+        expect(t.opens).toHaveLength(2)
+        expect(t.last().params).toMatchObject({
+          bypassP2pBackoff: true,
+          lastRoute: route,
+          replaces: 'rd_1',
+          displayIndex: 1,
+        })
+        t.last().emit({ type: 'phase', phase: 'connecting' })
+        expect(t.session().phase).toBe('reconnecting')
+        t.ready(1)
+        t.live(route)
+        expect(t.session()).toMatchObject({ phase: 'live', heldFrame: true, hasFirstFrame: false })
+        await t.picture()
+        expect(t.session()).toMatchObject({ phase: 'live', heldFrame: false, hasFirstFrame: true })
+        // Sizing the canvas again would have cleared it.
+        expect(t.sink.resizeCanvas).toHaveBeenCalledTimes(1)
+      },
+    )
+
+    it('is tried for as long as it takes, whatever goes wrong meanwhile', async () => {
+      const t = watch()
+      t.live('rd-relay')
+      await t.picture()
+      t.drop('rd-relay')
+      for (let i = 0; i < 50; i++) {
+        await t.pass(10_000)
+        expect(t.opens).toHaveLength(i + 2)
+        if (i % 2) t.last().emit({ type: 'error', error: { code: 'host_offline', message: '' } })
+        else await t.pass(30_000)
+      }
+      await t.pass(10_000)
+      t.live('p2p')
+      // It opens, and yet no picture comes.
+      await t.pass(15_000)
+      expect(t.session()).toMatchObject({ phase: 'reconnecting', heldFrame: true })
+      await t.pass(10_000)
+      t.live('p2p')
+      await t.picture()
+      expect(t.session()).toMatchObject({ phase: 'live', heldFrame: false })
+    })
+
+    it.each<[string, (t: ReturnType<typeof watch>) => void, string]>([
+      ['the user closes it', () => disconnectRemoteDesktopSession('host-1'), 'closed'],
+      [
+        'the other computer ends it',
+        (t) =>
+          t.last().emit({
+            type: 'control',
+            message: { type: 'session.closed', viewerId: 'rd_1', reason: 'host_disconnected' },
+          }),
+        'closed',
+      ],
+      [
+        'it may not go on',
+        (t) => {
+          t.drop('rd-relay')
+          vi.advanceTimersByTime(0)
+          t.last().emit({
+            type: 'error',
+            error: { code: 'restricted', message: '', relayReason: 'forbidden' },
+          })
+        },
+        'error',
+      ],
+    ])('stays closed when %s', async (_name, end, phase) => {
+      const t = watch()
+      t.live('rd-relay')
+      await t.picture()
+      end(t)
+      const tries = t.opens.length
+      await t.pass(120_000)
+      expect(t.opens).toHaveLength(tries)
+      expect(t.session().phase).toBe(phase)
+    })
+
+    it('waits for the user when nobody watches it', async () => {
+      const t = watch()
+      t.live('rd-relay')
+      await t.picture()
+      detachRemoteDesktopViewer('host-1')
+      t.drop('rd-relay')
+      await t.pass(60_000)
+      expect(t.opens).toHaveLength(1)
+      attachRemoteDesktopViewer('host-1', 'Mac', t.sink)
+      expect(t.opens).toHaveLength(2)
+      expect(t.session()).toMatchObject({ phase: 'connecting', heldFrame: false })
+    })
+
+    it('asks for no picture while the window is hidden, and at once when it is back', async () => {
+      const t = watch()
+      t.live('p2p')
+      await t.picture()
+      setRemoteDesktopDocumentHidden('host-1', true)
+      t.drop('p2p')
+      await t.pass(0)
+      t.live('p2p')
+      expect(t.last().sent).toContainEqual({ type: 'video.pause', paused: true })
+      t.drop('p2p')
+      setRemoteDesktopDocumentHidden('host-1', false)
+      expect(t.opens).toHaveLength(3)
+    })
+
+    it('does not ask about a relay again that was refused', async () => {
+      const t = watch()
+      t.live('p2p')
+      await t.picture()
+      t.drop('p2p')
+      await t.pass(0)
+      const answerConsent = vi.fn()
+      Object.assign(t.last().handle, { answerConsent })
+      t.last().emit({ type: 'rd-consent', nodeName: 'Bluebird' })
+      t.session().relayConsent!.answer(false)
+      expect(answerConsent).toHaveBeenCalledWith(false)
+      t.last().emit({ type: 'error', error: { code: 'restricted', message: '' } })
+      await t.pass(1_000)
+      expect(t.last().params).toMatchObject({ nodeDeclined: true })
+    })
+
+    it('goes on as it was when it only moves to another route', async () => {
+      const t = watch()
+      t.live('rd-relay')
+      await t.picture()
+      await t.pass(10_000)
+      const said = t.last().sent.length
+      t.last().emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'rd_moved' })
+      expect(t.last().sent).toHaveLength(said)
+      expect(t.session()).toMatchObject({
+        phase: 'live',
+        routeKind: 'p2p',
+        nodeName: undefined,
+        hasFirstFrame: true,
+      })
+      t.drop('p2p')
+      await t.pass(0)
+      expect(t.last().params).toMatchObject({
+        replaces: 'rd_moved',
+        lastRoute: 'rd-relay',
+        avoidP2p: true,
+      })
+    })
+
+    it('stays open without a picture when the other computer says why', async () => {
+      const t = watch()
+      t.live('p2p')
+      t.last().emit({
+        type: 'control',
+        message: { type: 'notice', code: 'display_asleep', message: '' },
+      })
+      await t.pass(600_000)
+      expect(t.opens).toHaveLength(1)
+      expect(t.session()).toMatchObject({ phase: 'live', notice: { code: 'display_asleep' } })
+    })
   })
 
   it('tracks viewer keys and emits key-ups plus input.releaseAll on blur, visibility hide, display switch, mode switch, and disconnect', async () => {

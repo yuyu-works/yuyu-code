@@ -28,6 +28,8 @@ export class DesktopViewState {
   operator = false;
   screens: number[] = [];
   screen = 0;
+  /** How wide that screen is in its own points, or 0 if the computer did not say. */
+  screenWidth = 0;
   quality: RemoteDesktopQuality = 'auto';
   rtt = 0;
   fps = 0;
@@ -76,6 +78,15 @@ function display(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 15;
 }
 
+// Computers give the width in pixels, of which a Mac can have two for each point. What no screen can be is unknown.
+function pointsWide(row: DesktopEvent | undefined): number {
+  const pixels = row?.width;
+  const scale = row?.scaleFactor;
+  if (typeof pixels !== 'number') return 0;
+  const points = pixels / (typeof scale === 'number' && scale > 0 ? scale : 1);
+  return points >= 100 && points <= 32768 ? points : 0;
+}
+
 export function desktopSetup(status: DesktopEvent): DesktopIssue | undefined {
   if (status.supported !== true) return 'unsupported';
   if (status.installed !== true) return 'install';
@@ -121,6 +132,7 @@ export class RemoteDesktopViewer {
   private displayRevision = 0;
   private startupRecoveryRevision = 0;
   private selecting?: number;
+  private readonly widths = new Map<number, number>();
   private presentation?: () => void;
   private pictureQueued = false;
   private early: DesktopEvent[] = [];
@@ -141,6 +153,7 @@ export class RemoteDesktopViewer {
   }
 
   private publish(): void {
+    this.state.screenWidth = this.widths.get(this.state.screen) ?? 0;
     this.output.update({ ...this.state });
   }
 
@@ -337,9 +350,13 @@ export class RemoteDesktopViewer {
       if (!display(e.activeDisplayIndex)) { this.close('disconnected'); return; }
       const screens: number[] = [];
       if (Array.isArray(e.displays)) {
-        for (const row of e.displays) {
-          const index = record(row)?.index;
-          if (display(index) && !screens.includes(index)) screens.push(index);
+        this.widths.clear();
+        for (const item of e.displays) {
+          const row = record(item);
+          const index = row?.index;
+          if (!display(index) || screens.includes(index)) continue;
+          screens.push(index);
+          this.widths.set(index, pointsWide(row));
         }
       }
       if (!screens.includes(e.activeDisplayIndex)) screens.push(e.activeDisplayIndex);

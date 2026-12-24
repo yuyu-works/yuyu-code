@@ -1,0 +1,287 @@
+// The main page around a team: what the team takes the place of, what opens over it, and how one gets back.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { all, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { OFFICIAL, SHANQUE, soon } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
+import { has, hasNot, look, openTeam, press } from './team-pages.mjs';
+
+const PHONE = { windowWidthVp: 390, windowHeightVp: 840 };
+const TABLET = { windowWidthVp: 1200, windowHeightVp: 800 };
+const SESSION = 'macbook/s-1';
+
+/**
+ * The app's main page on 陈默's phone, or on a larger screen, with 支付组 open. `before` can change what there is before
+ * the page comes up.
+ */
+async function mainPage({ server = OFFICIAL, screen = PHONE, before = () => {} } = {}) {
+  const team = await openTeam(server);
+  const { app, pages, world } = team;
+  const store = {
+    ...pages.store, reduceMotion: true, activeSessionId: null, activeThread: { entries: [] }, newlyPairedHostId: '',
+    frontPairingRequest: null, pairing: { active: false }, requestSheetOpen: false, usage: null, usageLimitsBusy: false,
+    isPastFirstRun: false,
+    get showsOnboarding() { return !this.isPastFirstRun && this.hosts.length === 0; },
+    finishOnboarding() { this.isPastFirstRun = true; },
+    findSession: () => undefined, pickComputer(id) { this.selectedHostId = id; },
+    openSession(id) { this.activeSessionId = id; }, closeSession() { this.activeSessionId = null; },
+  };
+  // What the page only tells the store is of no interest here.
+  pages.store = new Proxy(store, { get: (known, name) => name in known ? known[name] : () => {} });
+  const choose = (id, teamId) => { void app.desk.choose(id, teamId); };
+  Object.assign(pages.parts, {
+    openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
+    backToMyComputers: () => { choose(OFFICIAL.id, ''); return true; },
+    AppStorage: { get() {}, setOrCreate() {} }, HdsTabsController: class { changeIndex() {} applyMiniBarStyle() {} },
+    themeStore: { attachUIContext() {}, initialize() {} }, deviceCache: () => null, botAvatarImageStore: null,
+    emptySecuritySnapshot: () => ({ locked: false }), stringsFor: (language) => ({ language }), $rawfile: () => '',
+    resolvePalette: pages.parts.resolveProtectedPalette, resolveLanguage: () => pages.language,
+    appUpdateStore: { checkForUpdates() {} }, $settingsSubPage: 'none', handleActiveCertVerifyBackPress: () => false,
+    artifactTitles: undefined,
+  });
+  Object.assign(pages.parts.instanceStore, { activePolicy: () => pages.instance.policy, prepareUpdateCheck() {} });
+  await before({ ...team, store });
+  pages.load('components/ComputerPicker.ets');
+  pages.load('components/TabTopBar.ets');
+  pages.load('components/BottomNavDock.ets');
+  pages.load('components/AdaptiveShellLayout.ets', 'AdaptiveShellLayout', 'dispatchHardwareKeyShortcut');
+  pages.load('pages/TeamMainView.ets');
+  pages.load('pages/Index.ets', 'Index');
+  const getUIContext = () => ({ setKeyboardAvoidMode() {}, getFont: () => ({ registerFont() {} }) });
+  const page = pages.open('Index', { ...screen, getUIContext });
+  pages.pass(100);
+  const says = () => look(pages, page).replace(/\s+/g, ' ');
+  return {
+    ...team, page, store, says,
+    /** How many of a component are on screen. */
+    count: (name) => { says(); return all(page, name).length; },
+    /** Presses a row of the switcher, which stands over everything else. */
+    async pick(words) {
+      press(page, 'chevron-down');
+      has(says(), '电脑和团队');
+      controls(page).findLast(({ label }) => label.includes(words)).press();
+      await soon();
+    },
+    isInTeam: () => { has(says(), '早上好，陈默', '这里没有需要你处理的', '成员与核准'); return true; },
+    teamId: world.teamId,
+  };
+}
+
+test('a team takes the place of the computers, whose tabs and search are away', async () => {
+  const { page, count, says, isInTeam, pick } = await mainPage();
+  assert.ok(isInTeam());
+  has(says(), 'users 支付组 官方服务 chevron-down overview');
+  hasNot(says(), 'search');
+  // What the computers ask for stays within reach.
+  assert.deepEqual([count('TeamHomePage'), count('HdsTabs'), count('RequestBar')], [1, 0, 1]);
+  await pick('Mac mini');
+  assert.deepEqual([count('TeamHomePage'), count('HdsTabs'), count('RequestBar')], [0, 1, 1]);
+  has(says(), 'chevron-down overview search');
+  assert.equal(page.store.selectedHostId, 'mini');
+});
+
+test('back closes a page of the team and never leaves the team', async () => {
+  const { page, says, isInTeam } = await mainPage();
+  press(page, '成员与核准');
+  has(says(), '邀请、改角色、停用和移出');
+  hasNot(says(), '早上好，陈默');
+  assert.equal(page.onBackPress(), true);
+  assert.ok(isInTeam());
+  // Then the system takes over, which leaves the app and not the team.
+  assert.equal(page.onBackPress(), false);
+  assert.ok(isInTeam());
+});
+
+test('the bar and the home of a team lead to what is about the app, and back is the team', async () => {
+  const { page, pages, count, isInTeam } = await mainPage({ server: SHANQUE });
+  const opens = async (name, act, levels = 1) => {
+    act();
+    await soon();
+    assert.equal(count(name), 1, name);
+    for (let level = 0; level < levels; level++) assert.equal(page.onBackPress(), true, name);
+    assert.equal(count('TeamHomePage'), 1, name);
+  };
+  await opens('OverviewPage', () => press(page, 'overview'));
+  // The user's picture has no words.
+  await opens('SettingsPage', () => controls(page).find(({ label }) => label === '').press());
+  assert.ok(isInTeam());
+  pages.instance = { ...pages.company, policy: { ...pages.company.policy, clientUpgradeRequired: true } };
+  // Within the settings, updates are on the page about the app.
+  await opens('SettingsPage', () => press(page, '检查更新'), 2);
+  // Another certificate is told of at once, and again whenever the user wants to check it.
+  pages.instance = { ...pages.company, certAlert: { recordId: 'shanque', detectedAtMs: 1 } };
+  await opens('InstanceCertVerifyPage', () => {});
+  assert.equal(count('InstanceCertVerifyPage'), 0);
+  await opens('InstanceCertVerifyPage', () => press(page, '核对'));
+});
+
+test('the way back to the team from one of its pages opens the team, whatever is in front', async () => {
+  const { app, page, says, world, chen, checkout, count, pick } = await mainPage();
+  await pick('全部电脑');
+  page.openTeamPage(world.teamId, 'project', checkout.project);
+  has(says(), '收银台');
+  await world.takeOut(checkout, chen);
+  await app.desk.refresh();
+  says();
+  press(page, '回到支付组');
+  await soon();
+  assert.deepEqual([count('TeamHomePage'), count('TeamPage')], [1, 0]);
+  assert.equal(page.onBackPress(), false);
+});
+
+test('a page goes once this phone may not look into its team any more, and what is over it stays', async () => {
+  const { app, page, says, world, chen, count } = await mainPage();
+  press(page, '成员与核准');
+  page.routeExternalDeepLink({ kind: 'overview' });
+  assert.equal(count('OverviewPage'), 1);
+  await app.desk.refresh();
+  says();
+  assert.deepEqual(page.navStack.map(({ kind }) => kind), ['team_page', 'overview']);
+  await world.remove(chen);
+  await app.desk.refresh();
+  assert.equal(count('OverviewPage'), 1);
+  assert.equal(page.onBackPress(), true);
+  has(says(), '你已被移出「支付组」');
+});
+
+test('in a team there is one column on every screen, also for what opens over it', async () => {
+  const { page, count, isInTeam, pick } = await mainPage({ screen: TABLET });
+  assert.ok(isInTeam());
+  assert.deepEqual([count('HomeSessionsTab'), count('HdsTabs')], [0, 0]);
+  page.openSessionInStack(SESSION);
+  assert.deepEqual([count('SessionDetailPage'), count('HomeSessionsTab')], [1, 0]);
+  assert.equal(page.onBackPress(), true);
+  assert.ok(isInTeam());
+  // The computers have their list beside what is open.
+  await pick('全部电脑');
+  assert.deepEqual([count('HomeSessionsTab'), count('HdsTabs')], [1, 0]);
+  page.openSessionInStack(SESSION);
+  assert.deepEqual([count('SessionDetailPage'), count('HomeSessionsTab')], [1, 1]);
+});
+
+test('a link to a section about computers leaves the team, and the way home from the settings does not', async () => {
+  const { page, count, isInTeam } = await mainPage();
+  page.openSettings();
+  assert.equal(count('SettingsPage'), 1);
+  page.selectSectionFromSidebar(0);
+  await soon();
+  assert.ok(isInTeam());
+  page.routeExternalDeepLink({ kind: 'usage' });
+  await soon();
+  assert.equal(count('HdsTabs'), 1);
+  assert.equal(page.currentTab, 3);
+});
+
+test('the inbox counts the devices that wait with everything else, wherever its button is', async () => {
+  const between = { windowWidthVp: 700, windowHeightVp: 900 };
+  for (const [screen, name] of [[PHONE, 'HdsTabs'], [between, 'HomeSessionsTab'], [TABLET, 'HomeSessionsTab']]) {
+    let overview;
+    const { app, world, chen, page, says, count, pick, store, teamId } = await mainPage({
+      screen, before: ({ pages }) => { pages.parts.OverviewPage = (props) => { overview = props; }; },
+    });
+    const inbox = () => /(?<=overview)(?: \d+)?/.exec(says())[0];
+    assert.equal(inbox(), '');
+    await askToJoin(world, chen, { kind: COMPUTER });
+    await app.desk.refresh();
+    assert.equal(inbox(), ' 1');
+    store.needs = [{ id: 'one' }, { id: 'two' }];
+    assert.equal(inbox(), ' 3');
+    await pick('全部电脑');
+    assert.equal(count(name), 1);
+    assert.equal(inbox(), ' 3');
+    // A device leads to the people of its team, and back is the inbox, with the computers in front all the while.
+    press(page, 'overview');
+    says();
+    overview.onOpenTeam(teamId);
+    has(says(), '你的新电脑', '邀请、改角色、停用和移出');
+    assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview', 'team_page']);
+    assert.equal(page.onBackPress(), true);
+    assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
+    assert.equal(page.onBackPress(), true);
+    assert.equal(count(name), 1);
+  }
+});
+
+test('whoever picks a team sees it, whatever was open beside the list of sessions', async () => {
+  const { page, store, count, isInTeam, pick } = await mainPage({ screen: TABLET });
+  await pick('全部电脑');
+  page.openSessionInStack(SESSION);
+  page.openProject('macbook', '/code');
+  assert.equal(count('ProjectPage'), 1);
+  await pick('支付组');
+  assert.ok(isInTeam());
+  // A session that nobody sees any more has to tell when it needs somebody.
+  assert.equal(store.activeSessionId, null);
+});
+
+for (const [screen, name, open] of [
+  [PHONE, 'a phone', (page) => page.openSessionInStack(SESSION)],
+  [TABLET, 'a tablet', (page) => page.openSessionInStack(SESSION)],
+  [TABLET, 'a tablet, from a notification', (page) => page.openSessionWithExternalPlan(SESSION)],
+  [TABLET, 'a tablet, for a Bot', (page) => page.openBot('macbook', 'bot-1')],
+]) {
+  test(`what is opened at a start before the last team is there stays on the screen: ${name}`, async () => {
+    const { app, chen, page, count, isInTeam } = await mainPage({
+      screen,
+      // Who is signed in is read first, and what is saved of the teams after that.
+      before: async (given) => {
+        given.app.start();
+        given.app.seat = null;
+        await given.app.desk.follow();
+      },
+    });
+    const shown = name.endsWith('Bot') ? 'BotPage' : 'SessionDetailPage';
+    assert.equal(count('TeamHomePage'), 0);
+    open(page);
+    assert.equal(count(shown), 1);
+    await app.use(OFFICIAL, chen);
+    await soon();
+    assert.equal(count(shown), 1);
+    // A phone has one page at a time, so there the team waits below.
+    if (screen === PHONE) {
+      page.onBackPress();
+      assert.ok(isInTeam());
+    }
+  });
+}
+
+test('whoever is in a team is not new here, also without a computer', async () => {
+  const withoutComputers = ({ store }) => { store.hosts = []; };
+  const { store, count, isInTeam } = await mainPage({ before: withoutComputers });
+  assert.ok(isInTeam());
+  assert.deepEqual([count('WelcomeView'), store.isPastFirstRun], [0, true]);
+  // Without a team the first run goes on, until one is open.
+  const { app, teamId, ...fresh } = await mainPage({
+    before: async (given) => {
+      withoutComputers(given);
+      await given.app.desk.choose(OFFICIAL.id, '');
+    },
+  });
+  assert.deepEqual([fresh.count('WelcomeView'), fresh.store.isPastFirstRun], [1, false]);
+  await app.desk.choose(OFFICIAL.id, teamId);
+  assert.equal(fresh.count('WelcomeView'), 0);
+  assert.ok(fresh.isInTeam());
+});
+
+test('on a company server its team is all there is, and the way back leads to the computers', async () => {
+  const { pages, count, isInTeam, says } = await mainPage({ server: SHANQUE });
+  assert.ok(isInTeam());
+  has(says(), 'users 支付组 山雀内网 chevron-down');
+  // Its team is still told of when another server is in use already.
+  pages.instance = pages.official;
+  assert.deepEqual([count('TeamHomePage'), count('HdsTabs')], [0, 1]);
+});
+
+test('with teams switched off the main page is as before', async () => {
+  const off = ({ app, pages }) => {
+    pages.app = null;
+    pages.parts.TEAM_INSTANCES = false;
+    app.desk.choose = () => assert.fail('There are no teams');
+  };
+  const phone = await mainPage({ before: off });
+  assert.deepEqual([phone.count('HdsTabs'), phone.count('TabTopBar'), phone.count('RequestBar')], [1, 1, 1]);
+  has(phone.says(), 'layers 全部 chevron-down overview search');
+  const tablet = await mainPage({ screen: TABLET, before: off });
+  assert.deepEqual([tablet.count('HomeSessionsTab'), tablet.count('HdsTabs')], [1, 0]);
+});

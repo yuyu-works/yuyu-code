@@ -10,6 +10,7 @@ import {
   closeUpProductName,
   OWN_NAMESPACE,
 } from './brand-text'
+import { parseProviderImportLink } from '../provider-links'
 import { MAC_CONTROL_NAMES } from './mac-permissions'
 import { YUYU_STRINGS } from './strings'
 
@@ -306,6 +307,17 @@ describe('the official relay', () => {
 })
 
 describe('YUYU_STRINGS', () => {
+  it('asks for an import link in the form the app takes', () => {
+    for (const locale of ['en', 'zh-CN'] as const) {
+      const settings = brandResources({
+        [locale]: { settings: upstream(locale, 'settings') },
+      } as Parameters<typeof brandResources>[0])[locale].settings
+      const prompt = String(at(settings, 'providers.add.importLink.placeholder'))
+      const link = /\w+:\/\/[\w/]+/.exec(prompt)?.[0]
+      expect(parseProviderImportLink(`${link}?preset=deepseek`)).toMatchObject({ ok: true })
+    }
+  })
+
   it('labels the HarmonyOS preview and points to the actual pairing controls', () => {
     for (const [locale, preview, keyword] of [
       ['en', 'community preview', 'harmonyos'],

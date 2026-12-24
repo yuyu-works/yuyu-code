@@ -9,6 +9,7 @@ import {
 } from '@shared/idle-archive'
 import type { AgentManager } from '../agents'
 import type { SessionTarget } from '../connection'
+import { DamagedRecords } from '../damaged-records'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -17,6 +18,7 @@ import {
   JsonFile,
   parseSessionsFile,
   returnedFile,
+  sessionsFile,
   type SessionRecord,
   type SessionsFile,
 } from '../storage'
@@ -473,6 +475,82 @@ describe('a session and its sub-sessions', () => {
     expect(await sessions.archiveInactive('p', WEEK)).toBe('pinned')
     expect(await sessions.archiveInactive('c', WEEK)).toBe('gone')
     expect(archived(sessions, 'p')).toBe(false)
+  })
+})
+
+// yuyu: What did not read was not deleted, so it may still be in use.
+describe('what did not read', () => {
+  /** A manager over a list in which `damaged` do not read, as they have no agent. */
+  async function hostWith(
+    records: readonly SessionRecord[],
+    damaged: readonly Partial<SessionRecord>[],
+    deps: Partial<SessionManagerDeps> = {},
+  ): Promise<SessionManager> {
+    const notes = new DamagedRecords(dir, () => {})
+    await notes.load()
+    const file = sessionsFile(dir, () => {}, {
+      onDamaged: (found) => notes.note('sessions', found),
+    })
+    return host([...records, ...(damaged as SessionRecord[])], { file, damaged: notes, ...deps })
+  }
+
+  it('keeps the sessions above it in the list, and no others', async () => {
+    const sessions = await hostWith(
+      [idle('p'), idle('c', { parentId: 'p' }), idle('other')],
+      [{ id: 'g', parentId: 'c' }],
+    )
+    expect(sessions.inactiveSessions(WEEK)).toEqual(['other'])
+    expect(await sessions.countInactive(WEEK)).toBe(1)
+    expect(await sessions.archiveInactive('p', WEEK)).toBe('in-use')
+    expect(archived(sessions, 'p')).toBe(false)
+  })
+
+  it('keeps every session when it does not tell what it is under', async () => {
+    expect((await hostWith([idle('a')], [{ id: 'g' }])).inactiveSessions(WEEK)).toEqual([])
+  })
+
+  it('holds its task back as a step, and stays linked to it', async () => {
+    const steps = [idle('s', { origin: 'task' }), idle('t', { origin: 'task' })]
+    const sessions = await hostWith(steps, [
+      { id: 'damaged', parentId: null },
+      { id: 'under', parentId: 't' },
+    ])
+    expect(sessions.inactiveStepHold('s', WEEK)).toBeNull()
+    expect(sessions.inactiveStepHold('damaged', WEEK)).toBe('in-use')
+    expect(sessions.inactiveStepHold('t', WEEK)).toBe('in-use')
+    expect(sessions.inactiveStepHold('deleted', WEEK)).toBe('gone')
+    await expect(sessions.restoreStep('damaged')).rejects.toMatchObject({ code: 'not_found' })
+    await sessions.restoreStep('deleted')
+  })
+
+  it('keeps a session with no message that it may be under', async () => {
+    const page = async (id: string) => {
+      return { head: { agentId: 'claude-code', acpSessionId: `acp-${id}` }, entries: [] }
+    }
+    const threads = { page, remove: async () => {} } as unknown as SessionManagerDeps['threads']
+    const records = ['p', 'other'].map((id) => idle(id, { title: null }))
+    const sessions = await hostWith(records, [{ id: 'c', parentId: 'p' }], { threads })
+    await sessions.removeEmptyOnce()
+    expect(['p', 'other'].filter((id) => sessions.has(id))).toEqual(['p'])
+  })
+
+  it("keeps the subagents under it with its project gone, as a routine's stay", async () => {
+    const under = (parentId: string) => idle(`under-${parentId}`, { origin: 'subagent', parentId })
+    const sessions = await hostWith(
+      [idle('s'), under('s'), under('damaged'), under('deleted')],
+      [{ id: 'damaged', parentId: null }],
+    )
+    await sessions.removeProject('/repo')
+    const ids = ['s', 'under-s', 'under-damaged', 'under-deleted']
+    expect(ids.filter((id) => sessions.has(id))).toEqual(['under-damaged'])
+  })
+
+  it('keeps every session while the messages given back cannot be told', async () => {
+    await mkdir(path.join(dir, 'state'), { recursive: true })
+    for (const text of ['{ "version": 1, ', '{ "version": 99 }']) {
+      await writeFile(path.join(dir, 'state', 'returned.json'), text)
+      expect(await outcome({})).toBe('in-use')
+    }
   })
 })
 

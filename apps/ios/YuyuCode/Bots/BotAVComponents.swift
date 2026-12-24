@@ -466,7 +466,7 @@ struct BotAVSegmentPreview: View {
       let previewItems = waitingPreviewItems(
         grants: grantAsks, replies: replyWaits, requests: current.needsYou, handed: handed.needsYou)
       previewGroupHeader(
-        title: Text("Waiting for you"),
+        title: Text("Waiting for you (board)"),
         count: totalWaiting,
         attention: true
       )

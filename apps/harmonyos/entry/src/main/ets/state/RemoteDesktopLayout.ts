@@ -1,8 +1,11 @@
-export interface DesktopRect {
-  x: number;
-  y: number;
+export interface DesktopSize {
   width: number;
   height: number;
+}
+
+export interface DesktopRect extends DesktopSize {
+  x: number;
+  y: number;
 }
 
 // Sizes are in vp. The insets are the system areas a finger cannot use.

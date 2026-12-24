@@ -4,7 +4,9 @@
 import type { ArtifactRecord } from '@shared/remote/host-admin'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { artifactHost } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -51,6 +53,22 @@ export function isArtifactPublishedNow(id: string): boolean {
       .useSharingStore.getState()
       .status?.published.some((page) => page.id === id) ?? false
   )
+}
+
+/**
+ * yuyu: the computers whose artifacts were not read, as while they are offline, any of which may
+ * have an artifact found nowhere; null when there are none, or when the artifact's own is known.
+ */
+export function useUnreadHosts(id: string): string | null {
+  const read = useArtifactsStore((s) => s.hostsRead)
+  const away = useArtifactsStore((s) => s.awayLists)
+  const hosts = useHostsStore((s) => s.status?.hosts)
+  if (artifactHost(id) !== null) return null
+  const names = (hosts ?? [])
+    .filter((h) => !h.removed && !read.includes(h.id) && !(h.id in away))
+    .map(hostDisplayName)
+  if (names.length === 0) return null
+  return new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(names)
 }
 
 /** Whether the artifact's host answers now: this computer's agent host, or the other host's session. */
