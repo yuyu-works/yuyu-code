@@ -653,6 +653,44 @@ class TeamDirectoryTest {
     }
 
     @Test
+    fun `a server that went back to a backup and does not say so takes no project from the phone`() = runTest {
+        settle()
+        val project = team.project("Checkout")
+        val backup = listOf(team.records, project.records).map { it to it.rows.size }
+        // This account came to the project after the backup, and then somebody else to the team.
+        project.place(tang)
+        val zhou = Person("Zhou Yuan")
+        team.admit(Gear(zhou))
+        phone.app.refresh()
+        val read = view
+        assertEquals(setOf("Settlement", "Checkout"), read.projects.map { it.name }.toSet())
+        fun kept() = phone.keys(team)!!.projects.mapValues { it.value.keys }
+        val keys = kept()
+        assertTrue(project.id in keys)
+
+        val bringBack = backup.map { (records, count) -> records.loseFrom(count) }
+        project.people.remove(tang.account)
+        team.people.remove(zhou.account)
+        repeat(2) {
+            phone.app.refresh()
+            assertEquals(TeamReach.ANSWERED, state.reach)
+            assertEquals(read, view)
+            assertEquals(keys, kept())
+            phone.restart()
+        }
+        assertTrue(world.alarms.isEmpty())
+
+        // Once all of it is there again, the phone goes on with the keys it has.
+        bringBack.forEach { it() }
+        project.people[tang.account] = tang
+        team.people[zhou.account] = zhou
+        project.rename("Checkout 2")
+        phone.app.refresh()
+        assertEquals("Checkout 2", viewOf(project).name)
+        assertEquals(keys, kept())
+    }
+
+    @Test
     fun `a project without any records yet holds up nothing`() = runTest {
         val project = settle()
         val empty = team.project("Checkout")
