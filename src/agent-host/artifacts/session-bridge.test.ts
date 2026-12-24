@@ -10,6 +10,7 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, expect, it, vi } from 'vitest'
+import { SLOW_CALL_MS } from '../mcp-router/session-line'
 import { LineTransport } from '../mcp-router/transports'
 import { SERVICE_BRIDGE_NAME, SERVICE_NAME } from '../service-name'
 import { ArtifactService, type AgentProcess, type ArtifactServiceDeps } from './service'
@@ -20,6 +21,7 @@ const services: ArtifactService[] = []
 const sockets: net.Socket[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   for (const socket of sockets.splice(0)) socket.destroy()
   await Promise.all(services.splice(0).map((service) => service.stop()))
 })
@@ -187,6 +189,38 @@ it('cancels what a bridge was waiting for when it goes away', async () => {
   expect(runs[0]!.signal.aborted).toBe(false)
   bridge.socket.destroy()
   await vi.waitFor(() => expect(runs[0]!.signal.aborted).toBe(true))
+})
+
+it('answers a slow call before its client gives up, each session with its own result', async () => {
+  const { ask, runs, service } = await startSlow()
+  const bridges = [await connect(service, 's1'), await connect(service, 's2')]
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const early = bridges.map(ask)
+  await vi.waitFor(() => expect(runs).toHaveLength(2))
+  await vi.advanceTimersByTimeAsync(SLOW_CALL_MS)
+  for (const { isError } of await Promise.all(early)) expect(isError).toBe(true)
+  const again = bridges.map(ask)
+  for (const { answer, sessionId } of runs) answer(`for ${sessionId}`)
+  expect(await Promise.all(again)).toEqual(
+    ['s1', 's2'].map((id) => ({ content: [{ type: 'text', text: `for ${id}` }] })),
+  )
+  expect(runs).toHaveLength(2)
+})
+
+it('cancels what a session runs as the user stops its turn, and no other', async () => {
+  const { ask, runs, service } = await startSlow()
+  const bridges = [await connect(service, 's1'), await connect(service, 's2')]
+  const [stopped, other] = bridges.map(ask)
+  await vi.waitFor(() => expect(runs).toHaveLength(2))
+  const signalOf = (id: string) => runs.find(({ sessionId }) => sessionId === id)!.signal
+  // As a turn ends by itself, which leaves a call its agent still waits for.
+  service.cancelCalls('s1', true)
+  service.cancelCalls('s1')
+  expect((await stopped)!.isError).toBe(true)
+  await vi.waitFor(() => expect(signalOf('s1').aborted).toBe(true))
+  expect(signalOf('s2').aborted).toBe(false)
+  runs.find(({ sessionId }) => sessionId === 's2')!.answer('yes')
+  expect((await other)!.isError).toBeUndefined()
 })
 
 it('refuses the calls of a session let go, and serves it again as the process opens it', async () => {

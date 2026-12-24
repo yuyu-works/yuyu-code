@@ -58,7 +58,7 @@ import {
   type Id,
   type Message,
 } from './jsonrpc'
-import { SessionLine } from './session-line'
+import { SessionLine, SLOW_CALL_MS } from './session-line'
 import { toolGuard, type ToolChanges } from './tool-changes'
 import { LineTransport, StatelessTransport } from './transports'
 
@@ -471,6 +471,7 @@ export class McpRouter {
     const transport = caller.kept
       ? new SessionLine(socket, {
           reaches: () => caller.servers.has(server.id),
+          slowMs: SLOW_CALL_MS,
         })
       : new LineTransport(socket)
     this.link(server, caller, transport)
@@ -925,6 +926,13 @@ export class McpRouter {
       if (kept) kept.cancel()
       else link.close()
       if (kept && own(link.instance)) void link.instance.stop('closed')
+    }
+  }
+
+  /** Cancels what the caller's kept bridges run; `left`: only what none waits for any more. */
+  cancelCalls(callerKey: string, left: boolean): void {
+    for (const { caller, kept } of this.links) {
+      if (caller.key === callerKey) kept?.cancel(left)
     }
   }
 

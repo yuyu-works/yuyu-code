@@ -4190,8 +4190,10 @@ export class AgentHost {
         builtinsOff: (sessionId) => this.artifactService.builtinsOff(sessionId),
         memoryDisabled: () => this.artifactService.isMemoryGroupDisabled(),
         memoryTools: (sessionId) => this.artifactService.memoryAccessFor(sessionId),
-        turnEnded: (sessionId) => {
+        turnStopped: (sessionId) => this.artifactService.cancelCalls(sessionId),
+        turnEnded: (sessionId, stopped) => {
           this.emitCliSessionEvent({ hostId: null, sessionId, kind: 'turn_ended' })
+          this.artifactService.cancelCalls(sessionId, !stopped)
           this.artifacts.stopUsing(sessionId)
           this.computer?.turnEnded(sessionId)
           this.computerRouter.turnEnded(sessionId)

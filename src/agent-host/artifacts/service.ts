@@ -61,7 +61,7 @@ import {
   McpRouter,
   type RouterCaller,
 } from '../mcp-router/router'
-import { SessionLine } from '../mcp-router/session-line'
+import { SessionLine, SLOW_CALL_MS } from '../mcp-router/session-line'
 import { LineTransport } from '../mcp-router/transports'
 import type { Duplex } from 'node:stream'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
@@ -576,7 +576,7 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   /** The Marketplace's servers, each under a path of its own; without it none. */
   router?: Pick<
     McpRouter,
-    'handle' | 'upgrade' | 'upgradeEmpty' | 'forget' | 'rest' | 'tools' | 'call'
+    'handle' | 'upgrade' | 'upgradeEmpty' | 'forget' | 'rest' | 'cancelCalls' | 'tools' | 'call'
   >
   /**
    * The bridges started from agents' own files in a terminal: the key of the connect file, which
@@ -2182,6 +2182,22 @@ export class ArtifactService {
     this.planTools.forget(sessionId)
   }
 
+  /**
+   * Cancels the calls the session's bridges run, since an agent may end a stopped turn only once
+   * they are over and not cancel them itself; `left`: only those it was told to make again and has
+   * not.
+   */
+  cancelCalls(sessionId: string, left = false): void {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    // A folder's bridge carries the calls of other sessions as well.
+    if (key === undefined || !grant || !('sessionId' in grant)) return
+    for (const bridge of this.grantBridges) {
+      if (bridge.grantKey === key) bridge.transport.cancel(left)
+    }
+    this.deps.router?.cancelCalls(key, left)
+  }
+
   private add(grant: Grant): string {
     const key = digest(grant.token)
     this.grants.set(key, grant)
@@ -2481,6 +2497,8 @@ export class ArtifactService {
         server: this.mcpServer(sdk, grant),
         transport: new SessionLine(socket, {
           reaches: () => grant.own,
+          // A folder's bridge may bring the same call from two sessions.
+          ...('sessionId' in grant ? { slowMs: SLOW_CALL_MS } : {}),
         }),
         socket,
       }

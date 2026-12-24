@@ -1395,7 +1395,10 @@ export interface SessionMcp {
    */
   hasConnected?(sessionId: string): boolean | null
   toolsChanged?(sessionId: string): void
-  turnEnded(sessionId: string): void
+  /** The user stopped the turn, which its agent may confirm only once the calls it made end. */
+  turnStopped?(sessionId: string): void
+  /** `stopped`: by the user. */
+  turnEnded(sessionId: string, stopped: boolean): void
   /**
    * The paragraph on where Kettu's tools are and when to use them, for an agent that takes it
    * ahead of its prompt rather than in instructions of its own; `suggests` selects tool, marker,
@@ -39950,7 +39953,7 @@ export class SessionManager {
     live.sendNextInterSession = false
     if (turn.attachments.length > 0) void this.deps.attachments?.release(turn.attachments)
     turn.attachments = []
-    this.deps.mcp?.turnEnded(live.id)
+    this.deps.mcp?.turnEnded(live.id, stopReason === 'cancelled')
     this.deps.diagnostics.turnEnded(live.record.agentId, [live.id, live.record.acpSessionId])
     this.reportTurn(live, turn, stopReason, failure)
     // A turn ended by an error has no stop reason; its failure sets the ending.
@@ -43389,6 +43392,7 @@ export class SessionManager {
     const cancelling = live.connection.cancel(live.record.acpSessionId).then(() => {
       cancelTrace.dispatchedAt = performance.now()
       cancelTrace.dispatchOutcome = 'sent'
+      this.deps.mcp?.turnStopped?.(live.id)
       if (!turn.ended) {
         this.deps.diagnostics.log('info', 'session cancel dispatched', {
           sessionId: live.id,

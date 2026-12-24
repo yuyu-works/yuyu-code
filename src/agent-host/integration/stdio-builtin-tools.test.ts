@@ -506,6 +506,23 @@ describe('an agent that keeps its sessions open until its process ends', () => {
     expect(await answers(gone, 'ping')).toBeNull()
     expect((await (await bridge(servers[2])).listTools()).tools).toEqual([])
   })
+
+  // It tells no server that the turn was stopped, and ends the turn only once each has answered.
+  it('ends what its servers run as the user stops the turn', async () => {
+    const { id, kept, scripted, window } = await openWithServers()
+    const answer = scripted.holdNext()
+    const content = [{ type: 'text' as const, text: 'go' }]
+    await window.request('sessions.prompt', { sessionId: id, content })
+    await window.untilStatus(id, 'running')
+    const call = kept.callTool({ name: 'never', arguments: {} })
+    // Read after the call, so the call was taken once this is answered.
+    await kept.listTools()
+    await window.request('sessions.cancel', { sessionId: id })
+    expect((await call).isError).toBe(true)
+    expect(window.summary(id)!.status).toBe('running')
+    answer()
+    await window.untilStatus(id, 'ready')
+  })
 })
 
 it('hands an agent that takes MCP over HTTP the same server as without a bridge', async () => {

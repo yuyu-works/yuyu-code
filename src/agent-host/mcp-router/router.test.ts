@@ -28,6 +28,7 @@ import {
   MODERN_VERSION,
   UNSUPPORTED_PROTOCOL_VERSION,
 } from './jsonrpc'
+import { SLOW_CALL_MS } from './session-line'
 import { ToolChanges } from './tool-changes'
 import {
   BRIDGE_UPGRADE,
@@ -267,7 +268,7 @@ function bridge(origin: string, name: string, headers: Record<string, string>) {
     }
     throw new Error(`No answer to ${id}`)
   }
-  return { head, send, answer }
+  return { head, send, answer, lines }
 }
 
 const echo: MarketServer = {
@@ -825,6 +826,24 @@ describe("the bridge of a session its agent's process keeps open", () => {
     expect(await line.answer(1)).toMatchObject(FAILED)
     line.send(call(3))
     expect(await line.answer(3)).not.toMatchObject(FAILED)
+  })
+
+  it('answers a slow call before the agent gives up, and cancels it as its turn ends', async () => {
+    const { calls, service, start } = await open()
+    const line = await start('echo')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      line.send(call(1, 'never'))
+      line.send(list(2))
+      await vi.waitFor(() => expect(line.lines).toMatchObject([{}, { id: 2 }]))
+      await vi.advanceTimersByTimeAsync(SLOW_CALL_MS)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(await line.answer(1)).toMatchObject(FAILED)
+    expect(calls).toEqual([])
+    service.cancelCalls('s1', true)
+    await vi.waitFor(() => expect(calls).toMatchObject([{ outcome: { tool: 'never' } }]))
   })
 })
 
