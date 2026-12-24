@@ -26,12 +26,17 @@ import {
   buildProjectMemberGrantOrRoleCommit,
   buildTeamAddMemberAndDeviceCommit,
   buildTeamAddOwnDeviceCommit,
+  buildTeamGenesisCommit,
   bytesToUuid,
   fromBase64,
   generateUuidV4,
+  restoreStep,
+  restoreWaitsFor,
+  rolledBackItems,
   toBase64,
   uuidToBytes,
   type SigningDevice,
+  type TeamRolledBackItem,
 } from '@shared/teams'
 import type { IdentityCipher } from '../remote-identity'
 import {
@@ -71,6 +76,10 @@ function rejectUnknownFields(body: Record<string, unknown>, allowed: readonly st
   return Object.keys(body).every((k) => set.has(k))
 }
 
+/** Whether what a commit publishes has the number that the server gives it. */
+const follows = (list: readonly unknown[], body: Uint8Array): boolean =>
+  parseCommit(body).ops.some((op) => 'version' in op && op.version === list.length + 1)
+
 type FakeTeam = NonNullable<ReturnType<FakeTeamServer['teams']['get']>>
 
 /**
@@ -91,6 +100,16 @@ class FakeTeamServer {
   envelopePageSize = 500
   inviteChainPageSize = 500
   failWithdrawalFetch = false
+  /** Its administrator is restoring it from a backup, so it takes records back and nothing else. */
+  restoring = false
+  /** How far computers have shown each record to go, and who has compared one to its end. */
+  private shown: Array<{
+    record: string
+    accountId: string
+    seq: number
+    hash: string
+    compared: boolean
+  }> = []
   rollbackResourceVersion: { resourceId: string; version: number } | null = null
   tamperSasChallengeNonce: string | null = null
   confirmOpenInviteCalls = 0
@@ -218,6 +237,137 @@ class FakeTeamServer {
     }
   }
 
+  /** Returns what puts the server back to how it is now. */
+  backUp(): () => void {
+    const kept = structuredClone([...this.teams])
+    return () => {
+      this.teams.clear()
+      for (const [id, team] of structuredClone(kept)) this.teams.set(id, team)
+    }
+  }
+
+  /** Goes back to a backup as the instructions say, with every team waiting for its records. */
+  restore(goBack: () => void): void {
+    goBack()
+    this.restoring = true
+    for (const team of this.teams.values()) team.restoreReplayMode = true
+  }
+
+  /** Ends the restore of a team, unless its records are not whole. Then it says which ones. */
+  exitRestore(teamId: string): string[] {
+    const team = this.teams.get(teamId)!
+    const open: string[] = []
+    for (const chain of [team, ...team.projects.values()]) {
+      const shown = this.shown.filter((s) => s.record === `${teamId}/${chain.id}`)
+      const last = chain.commits.length - 1
+      const name = chain === team ? 'team' : (chain as { code: string }).code
+      const came = new Set(shown.filter((s) => s.compared).map((s) => s.accountId))
+      const members = chain === team ? [] : [...(chain as { members: FakeTeam['members'] }).members]
+      const leads = members.filter(([, m]) => (m.role as string) === 'lead').map(([id]) => id)
+      const ownerIn = chain === team || members.some(([id]) => id === team.ownerId)
+      const missing = Math.max(last, ...shown.map((s) => s.seq)) - last
+      if (shown.some((s) => s.seq <= last && chain.commits[s.seq]!.hash !== s.hash)) {
+        open.push(`${name}: conflict`)
+      } else if (missing > 0) {
+        open.push(`${name}: ${missing} missing`)
+      } else if (
+        !(ownerIn && came.has(team.ownerId)) &&
+        (chain === team ||
+          (members.length > 0 && !(leads.length && leads.every((l) => came.has(l)))))
+      ) {
+        open.push(`${name}: not compared`)
+      }
+    }
+    if (open.length === 0) team.restoreReplayMode = false
+    return open
+  }
+
+  /** The team as its record had it after one of its commits. */
+  private teamAt(team: FakeTeam, seq: number): State {
+    const from = { instance: uuidToBytes(this.instanceId), team: uuidToBytes(team.id) }
+    return team.commits
+      .slice(0, seq + 1)
+      .reduce(
+        (state, { body, signature }) =>
+          apply(state, { body: fromBase64(body), signature: fromBase64(signature) }),
+        initial(from, 2),
+      )
+  }
+
+  /**
+   * Adds the commits that a record lacks, all of them or none. How far the record went is noted
+   * even when they are refused, and also which commit contradicts it.
+   */
+  private replay(
+    accountId: string,
+    team: FakeTeam,
+    projectId: string | undefined,
+    list: Array<{ body: string; signature: string; receipt: string }>,
+  ): Response {
+    if (!team.restoreReplayMode) return this.json(409, { error: 'not_in_restore_mode' })
+    if (list.length === 0 || list.length > 500) return this.json(400, { error: 'invalid_request' })
+    const project = projectId ? team.projects.get(projectId)! : undefined
+    const chain = project ?? team
+    const commits = [...chain.commits]
+    let { state } = chain
+    let refused = false
+    const rows = list.map((item) => {
+      const body = fromBase64(item.body)
+      const { seq, ops, teamHead } = parseCommit(body)
+      return { ...item, seq, ops, teamHead, hash: toBase64(digest('commit-hash', body)) }
+    })
+    if (
+      rows.some(
+        (r) => r.receipt !== this.signReceipt(team.id, projectId, r.seq, fromBase64(r.hash)),
+      )
+    ) {
+      return this.json(400, { error: 'invalid_commit' })
+    }
+    const added: typeof rows = []
+    const shown = [rows.at(-1)!]
+    for (const row of rows) {
+      const { seq, hash, body, signature, receipt, teamHead } = row
+      if (commits[seq]?.hash === hash) continue
+      if (commits[seq] || seq !== commits.length) {
+        if (commits[seq]) shown.push(row)
+        refused = true
+        break
+      }
+      const commit = { body: fromBase64(body), signature: fromBase64(signature) }
+      state = apply(state, commit, project && this.teamAt(team, teamHead![0]))
+      commits.push({ seq, hash, body, signature, receipt })
+      added.push(row)
+    }
+    const compared = !refused && list.length < 500
+    for (const { seq, hash } of shown) {
+      const record = `${team.id}/${chain.id}`
+      const whole = compared && seq === commits.length - 1
+      this.shown.push({ record, accountId, seq, hash, compared: whole })
+    }
+    if (refused) return this.json(409, { error: 'chain_conflict' })
+    chain.commits = commits
+    chain.state = state
+    for (const op of added.flatMap((row) => row.ops)) {
+      const id = 'target' in op && op.target ? bytesToUuid(op.target) : ''
+      if (op.code === 2) {
+        team.members.set(id, { accountId: id, role: 'member', status: 'active' })
+      } else if (op.code === 3) {
+        team.members.delete(id)
+        for (const { members } of team.projects.values()) members.delete(id)
+      } else if (op.code === 5) {
+        team.members.get(team.ownerId)!.role = 'member'
+        team.members.get(id)!.role = 'owner'
+        team.ownerId = id
+      } else if (op.code === 22) {
+        project!.members.set(id, { accountId: id, role: op.role === 1 ? 'lead' : 'member' })
+      } else if (op.code === 23) {
+        project!.members.delete(id)
+      }
+    }
+    const { seq, hash } = commits.at(-1)!
+    return this.json(200, { head: { seq, hash }, applied: added.length })
+  }
+
   signReceipt(
     teamId: string,
     projectId: string | undefined,
@@ -325,9 +475,18 @@ class FakeTeamServer {
             policyVersion: 1,
             role: t.members.get(accountId)?.role ?? 'member',
             generation: 1,
-            restoreReplayMode: t.restoreReplayMode,
+            restoreReplayMode: t.restoreReplayMode || this.restoring,
           }))
         return this.json(200, { teams: list })
+      }
+      const waiting = this.teams.get(path.split('/')[4] ?? '')?.restoreReplayMode
+      const writes = method !== 'GET' && !path.startsWith('/api/v1/team-invites/')
+      if (
+        writes &&
+        (this.restoring || waiting) &&
+        !/\/(?:chain\/replay|security-alarms)$/.test(path)
+      ) {
+        return this.json(409, { error: 'restore_replay_mode' })
       }
 
       // Create team (cloud teamInput: id, name, recovery, teamCommit, teamEnvelopes)
@@ -335,6 +494,7 @@ class FakeTeamServer {
         if (!rejectUnknownFields(body, ['id', 'name', 'recovery', 'teamCommit', 'teamEnvelopes'])) {
           return this.json(400, { error: 'invalid_request' })
         }
+        if (!body.id || !body.name) return this.json(400, { error: 'invalid_request' })
         const teamId = String(body.id)
         const name = String(body.name)
         const commitObj = body.teamCommit as { body: string; signature: string }
@@ -711,7 +871,6 @@ class FakeTeamServer {
       }
 
       if (method === 'POST' && sub === '/chain') {
-        if (team.restoreReplayMode) return this.json(409, { error: 'restore_replay_mode' })
         const commitObj = body.commit as { body: string; signature: string }
         const rawBody = fromBase64(commitObj.body)
         const rawSig = fromBase64(commitObj.signature)
@@ -762,27 +921,7 @@ class FakeTeamServer {
       }
 
       if (method === 'POST' && sub === '/chain/replay') {
-        if (!team.restoreReplayMode) return this.json(409, { error: 'not_in_restore_mode' })
-        const list =
-          (body.commits as Array<{ body: string; signature: string; receipt: string }>) ?? []
-        let applied = 0
-        for (const item of list) {
-          const rawBody = fromBase64(item.body)
-          const parsedC = parseCommit(rawBody)
-          if (parsedC.seq < team.commits.length) continue
-          const next = apply(team.state, { body: rawBody, signature: fromBase64(item.signature) })
-          team.state = next
-          team.commits.push({
-            seq: parsedC.seq,
-            hash: toBase64(digest('commit-hash', rawBody)),
-            body: item.body,
-            signature: item.signature,
-            receipt: item.receipt,
-          })
-          applied++
-        }
-        const head = team.commits[team.commits.length - 1]!
-        return this.json(200, { head: { seq: head.seq, hash: head.hash }, applied })
+        return this.replay(accountId, team, undefined, body.commits as never)
       }
 
       // Device enrollment & SAS commitment-reveal
@@ -846,7 +985,7 @@ class FakeTeamServer {
         if (method === 'GET' && action === '') {
           const revoked = (id: string) => team.state.devices.get(id.replace(/-/g, ''))?.revoked
           const challenges = req.challenges
-            .filter((c) => !revoked(c.approverDeviceId))
+            .filter((c) => req.status === 'approved' || !revoked(c.approverDeviceId))
             .map((c) => ({
               ...c,
               nonce: this.tamperSasChallengeNonce ?? c.nonce,
@@ -1169,6 +1308,7 @@ class FakeTeamServer {
           }
           const c = body.commit as { body: string; signature: string }
           const rawBody = fromBase64(c.body)
+          if (!follows(list, rawBody)) return this.json(409, { error: 'version_conflict' })
           const next = apply(team.state, { body: rawBody, signature: fromBase64(c.signature) })
           const hash = digest('commit-hash', rawBody)
           const receipt = this.signReceipt(team.id, undefined, next.head![0], hash)
@@ -1376,6 +1516,9 @@ class FakeTeamServer {
           })
         }
 
+        if (method === 'POST' && pSub === '/chain/replay') {
+          return this.replay(accountId, team, proj.id, body.commits as never)
+        }
         const mPChain = /^\/chain\/from\/(\d+)$/.exec(pSub)
         if (method === 'GET' && mPChain) {
           const from = Number(mPChain[1])
@@ -1566,6 +1709,7 @@ class FakeTeamServer {
             }
             const c = body.commit as { body: string; signature: string }
             const rawBody = fromBase64(c.body)
+            if (!follows(list, rawBody)) return this.json(409, { error: 'version_conflict' })
             const next = apply(
               proj.state,
               { body: rawBody, signature: fromBase64(c.signature) },
@@ -1613,6 +1757,7 @@ class FakeTeamServer {
             }
             const c = body.commit as { body: string; signature: string }
             const rawBody = fromBase64(c.body)
+            if (!follows(list, rawBody)) return this.json(409, { error: 'version_conflict' })
             const next = apply(
               proj.state,
               { body: rawBody, signature: fromBase64(c.signature) },
@@ -1775,6 +1920,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       wiped?: TeamManagerOptions['wiped']
       leftProject?: TeamManagerOptions['leftProject']
       wait?: TeamManagerOptions['wait']
+      replayBatch?: number
     },
   ): TeamManager {
     const receiptKeys = () => (opts?.omitReceiptPk ? {} : server.receiptKeys)
@@ -1825,6 +1971,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       wiped: opts?.wiped,
       leftProject: opts?.leftProject,
       wait: opts?.wait,
+      replayBatch: opts?.replayBatch,
       log: { info: logged, warn: logged, error: logged },
     })
     managers.push(manager)
@@ -2197,8 +2344,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(approved.ok).toBe(true)
     expect(server.confirmOpenInviteCalls).toBe(1)
 
-    // Member sees method-4 secondary confirmation, confirms it, and immediately unlocks the attached project!
-    await member.syncTeam(server.instanceId, teamId)
+    // Member confirms the code, then the team it leads to, and immediately unlocks the attached project!
+    expect((await member.answerSafetyCode(teamId, req.requestId, true)).ok).toBe(true)
     expect(member.snapshot().byTeamId[teamId]!.summary.myDeviceStatus).toBe('needs-method4-confirm')
     expect((await member.confirmMethod4Join(teamId, true)).ok).toBe(true)
     const memberSnap = member.snapshot().byTeamId[teamId]!
@@ -2454,7 +2601,10 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     server.rollbackResourceVersion = { resourceId: r1.data.resourceId, version: 1 }
     await owner.syncTeam(server.instanceId, teamId)
     expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.level).toBe('alarm')
-    expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.reasonCode).toBe('chain_conflict')
+    expect(owner.snapshot().byTeamId[teamId]!.summary.lockState).toMatchObject({
+      reasonCode: 'content_rolled_back',
+      rolledBack: [{ kind: 'resource', id: r1.data.resourceId, known: 2, found: 1 }],
+    })
 
     // Missing team withdrawal list raises alarm instead of silently skipping.
     const ownerB = makeManager(secondDevDir, ownerId)
@@ -2483,7 +2633,10 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     server.failWithdrawalFetch = true
     await ownerB.syncTeam(server.instanceId, teamB)
     expect(ownerB.snapshot().byTeamId[teamB]!.summary.lockState.level).toBe('alarm')
-    expect(ownerB.snapshot().byTeamId[teamB]!.summary.lockState.reasonCode).toBe('invalid_object')
+    expect(ownerB.snapshot().byTeamId[teamB]!.summary.lockState).toMatchObject({
+      reasonCode: 'content_rolled_back',
+      rolledBack: [{ kind: 'withdrawals', id: teamB, known: 1, found: 0 }],
+    })
     server.failWithdrawalFetch = false
 
     // Server changing SAS challenge nonce after lock fails safetyCode and triggers alarm.
@@ -3432,6 +3585,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     force(team, approval, teamId)
     team.members.set(memberId, { accountId: memberId, role: 'member', status: 'active' })
     await member.syncTeam(server.instanceId, teamId)
+    // The recovery is looked at once the user has confirmed the code.
+    if (reasonCode === 'preview_mismatch') await member.answerSafetyCode(teamId, requestId, true)
     expect(summaryOf(member, teamId)?.lockState).toMatchObject({ level: 'alarm', reasonCode })
     expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
     const { seq, hash } = team.commits.at(-1)!
@@ -3544,7 +3699,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       method: 'admin-sas',
       confirmedSafetyCodeGroups: shown.data.safetyCode.split(' '),
     })
-    await member.syncTeam(server.instanceId, teamId)
+    expect((await member.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
     expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('needs-method4-confirm')
     expect((await member.confirmMethod4Join(teamId, false)).ok).toBe(true)
     expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('pending-enroll')
@@ -3571,7 +3726,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         const approval = { teamId, requestId: request, method: 'admin-sas' } as const
         const done = await owner.approveDeviceRequest({ ...approval, confirmedSafetyCodeGroups })
         if (!done.ok) throw new Error(`approval failed: ${done.code}`)
-        await member.syncTeam(server.instanceId, teamId)
+        await member.answerSafetyCode(teamId, request, true)
       }
       if (how === 'the user declined') {
         await check(requestId)
@@ -3835,7 +3990,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   const requestsTo = (end: string) => sent.filter((request) => request.endsWith(end))
 
   /** Puts an approval on the record that the computer in `signerDir` signed for the one asking. */
-  async function approvedBy(signerDir: string, teamId: string) {
+  async function approvedBy(signerDir: string, teamId: string, method: 1 | 2 = 1) {
     const team = server.teams.get(teamId)!
     const asked = (await secretsOf(secondDevDir, ownerId, teamId))!.pendingEnrollment!
     const approval = buildTeamAddOwnDeviceCommit({
@@ -3844,29 +3999,79 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       accountId: ownerId,
       newDevice: { sign: fromBase64(asked.signB64), kem: fromBase64(asked.kemB64) },
       newDeviceKind: 1,
-      method: 1,
+      method,
       requestId: asked.requestId,
     })
     force(team, approval, teamId)
   }
 
-  /** Lets a computer of the owner in by its numbers, from asking to the end. */
-  async function letInByNumbers(owner: TeamManager, teamId: string, asking: TeamManager) {
-    const { requestId } = asking.snapshot().byTeamId[teamId]!.myPendingEnrollment!
+  const pendingOf = (manager: TeamManager, teamId: string) =>
+    manager.snapshot().byTeamId[teamId]!.myPendingEnrollment
+
+  /** Takes the check of a new computer up to the code it shows. `approve` is the owner's part. */
+  async function showCode(
+    owner: TeamManager,
+    teamId: string,
+    asking: TeamManager,
+    method: 'own-sas' | 'admin-sas' = 'own-sas',
+  ) {
+    const { requestId } = pendingOf(asking, teamId)!
     const started = await owner.startSasChallenge(teamId, requestId)
     if (!started.ok) throw new Error(`check failed: ${started.code}`)
     await asking.syncTeam(server.instanceId, teamId)
-    const [check] = asking.snapshot().byTeamId[teamId]!.myPendingEnrollment!.challenges
+    const [check] = pendingOf(asking, teamId)!.challenges
     const shown = await asking.lockAndRevealSas(teamId, check!.approverDeviceId)
     if (!shown.ok) throw new Error(`reveal failed: ${shown.code}`)
-    const approved = await owner.approveDeviceRequest({
+    const { safetyCode } = shown.data
+    const confirmedSafetyCodeGroups = safetyCode.split(' ')
+    const approve = async () => {
+      const approval = { teamId, requestId, method, confirmedSafetyCodeGroups }
+      const approved = await owner.approveDeviceRequest(approval)
+      if (!approved.ok) throw new Error(`approval failed: ${approved.code}`)
+    }
+    return { requestId, safetyCode, approve }
+  }
+
+  /** Lets a computer of the owner in by its numbers, from asking to the end. */
+  async function letInByNumbers(owner: TeamManager, teamId: string, asking: TeamManager) {
+    const { requestId, approve } = await showCode(owner, teamId, asking)
+    await approve()
+    const confirmed = await asking.answerSafetyCode(teamId, requestId, true)
+    if (!confirmed.ok) throw new Error(`answer failed: ${confirmed.code}`)
+  }
+
+  const NEW_COMPUTERS = ['my other one', 'from an open invite', 'from a complete invite'] as const
+
+  /** A new computer that shows its code, and what it takes to go on from there. */
+  async function newComputer(which: (typeof NEW_COMPUTERS)[number]) {
+    const owner = makeManager(ownerDir, ownerId)
+    const accountId = which === 'my other one' ? ownerId : memberId
+    const start = () => makeManager(memberDir, accountId)
+    const { teamId } = await bootstrapTeam(owner)
+    const computer = start()
+    if (which === 'my other one') {
+      await computer.startOwnDeviceEnrollment(teamId, server.instanceId)
+    } else {
+      const targetAccountId = which === 'from a complete invite' ? memberId : null
+      const invite = await owner.createInvite({ teamId, targetAccountId })
+      if (!invite.ok) throw new Error('invite failed')
+      await computer.joinAndEnrollFromInvite(invite.data.nativeLink ?? invite.data.webLink)
+    }
+    await owner.syncTeam(server.instanceId, teamId)
+    const method = which === 'my other one' ? 'own-sas' : 'admin-sas'
+    const check = await showCode(owner, teamId, computer, method)
+    return {
+      ...check,
+      owner,
+      computer,
       teamId,
-      requestId,
-      method: 'own-sas',
-      confirmedSafetyCodeGroups: shown.data.safetyCode.split(' '),
-    })
-    if (!approved.ok) throw new Error(`approval failed: ${approved.code}`)
-    await asking.syncTeam(server.instanceId, teamId)
+      /** The same computer after a restart. */
+      start,
+      secrets: () => secretsOf(memberDir, accountId, teamId),
+      keyFiles: () => keyFiles(memberDir, accountId, teamId),
+      /** Where a confirmed code leads to. Only an open invite leaves the team to be confirmed. */
+      next: which === 'from an open invite' ? 'needs-method4-confirm' : 'approved',
+    }
   }
 
   it('checks which computer approved it', async () => {
@@ -3904,8 +4109,388 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
   })
 
+  it.each(NEW_COMPUTERS)('confirms the code on the new computer too: %s', async (which) => {
+    const { computer, teamId, requestId, safetyCode, approve, secrets, next } =
+      await newComputer(which)
+    const asked = (await secrets())!.pendingEnrollment!
+    await approve()
+    sent = []
+    for (const later of [0, 11 * 60_000, 49 * 3_600_000]) {
+      clock = later
+      await computer.syncTeam(server.instanceId, teamId)
+      expect(computer.snapshot().byTeamId[teamId]).toMatchObject({
+        summary: { myDeviceStatus: 'waiting-approval', lockState: { level: 'none' } },
+        myPendingEnrollment: {
+          requestId,
+          safetyCode,
+          codeConfirmed: false,
+          expired: false,
+          sasTimedOut: false,
+        },
+      })
+    }
+    expect(sent.filter((request) => request.includes('/envelopes'))).toEqual([])
+    const { secretB64 } = asked
+    expect(await secrets()).toMatchObject({ device: null, pendingEnrollment: { secretB64 } })
+    expect((await secrets())!.teamKeys).toEqual({})
+
+    expect((await computer.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
+    expect(summaryOf(computer, teamId)?.myDeviceStatus).toBe(next)
+    if (next === 'needs-method4-confirm') {
+      expect((await secrets())!.teamKeys).toEqual({})
+      expect((await computer.confirmMethod4Join(teamId, true)).ok).toBe(true)
+    }
+    expect(computer.snapshot().byTeamId[teamId]).toMatchObject({
+      summary: { myDeviceStatus: 'approved', lockState: { level: 'none' } },
+      myPendingEnrollment: null,
+    })
+    expect(Object.keys((await secrets())!.teamKeys)).not.toEqual([])
+    expect(requestsTo('/security-alarms')).toEqual([])
+  })
+
+  it.each(NEW_COMPUTERS)('confirms the code before the approval comes: %s', async (which) => {
+    const { computer, teamId, requestId, safetyCode, approve, start, next } =
+      await newComputer(which)
+    expect((await computer.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
+    const restarted = start()
+    await restarted.syncAllTeams()
+    for (const manager of [computer, restarted]) {
+      expect(manager.snapshot().byTeamId[teamId]).toMatchObject({
+        summary: { myDeviceStatus: 'waiting-approval' },
+        myPendingEnrollment: { requestId, safetyCode, codeConfirmed: true },
+      })
+    }
+    await approve()
+    await restarted.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(restarted, teamId)?.myDeviceStatus).toBe(next)
+  })
+
+  it.each(NEW_COMPUTERS)('still asks about its code after a restart: %s', async (which) => {
+    const { computer, teamId, requestId, safetyCode, approve, start, next } =
+      await newComputer(which)
+    const [check] = pendingOf(computer, teamId)!.challenges
+    const offline = async (codeConfirmed: boolean) => {
+      drop = { path: /.*/, how: 'network' }
+      const restarted = start()
+      await restarted.syncAllTeams()
+      expect(restarted.snapshot().byTeamId[teamId]).toMatchObject({
+        summary: { connection: 'offline', myDeviceStatus: 'waiting-approval' },
+        myPendingEnrollment: {
+          requestId,
+          safetyCode,
+          codeConfirmed,
+          challenges: [check],
+          expired: false,
+          sasTimedOut: false,
+        },
+      })
+      return restarted
+    }
+    await offline(false)
+    drop = null
+    await approve()
+    await computer.syncTeam(server.instanceId, teamId)
+    for (const later of [0, 11 * 60_000, 49 * 3_600_000]) {
+      clock = later
+      const restarted = await offline(false)
+      drop = null
+      await restarted.syncAllTeams()
+      expect(pendingOf(restarted, teamId)).toMatchObject({ safetyCode, codeConfirmed: false })
+    }
+    // The answer needs no server either, and counts once there is one again.
+    const restarted = await offline(false)
+    expect((await restarted.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
+    expect(pendingOf(restarted, teamId)).toMatchObject({ safetyCode, codeConfirmed: true })
+    const again = await offline(true)
+    drop = null
+    await again.syncAllTeams()
+    expect(summaryOf(again, teamId)?.myDeviceStatus).toBe(next)
+  })
+
+  it.each(['before the approval', 'after the approval', 'without the server'] as const)(
+    'ends its request when the approver has another code: %s',
+    async (when) => {
+      const { computer, teamId, requestId, approve, start, keyFiles } =
+        await newComputer('my other one')
+      if (when === 'after the approval') {
+        await approve()
+        await computer.syncTeam(server.instanceId, teamId)
+      }
+      const { seq, hash } = server.teams.get(teamId)!.commits.at(-1)!
+      if (when === 'without the server') access = 'away'
+      expect((await computer.answerSafetyCode(teamId, requestId, false)).ok).toBe(true)
+      const ended = {
+        summary: {
+          myDeviceStatus: 'pending-enroll',
+          lockState: { level: 'alarm', reasonCode: 'code_mismatch' },
+        },
+        myPendingEnrollment: null,
+      }
+      expect(computer.snapshot().byTeamId[teamId]).toMatchObject(ended)
+      expect(keyFiles()).toEqual([])
+      const alarm = { reasonCode: 'invalid_signature', seq, hash }
+      const alarms = when === 'without the server' ? [] : [alarm]
+      await vi.waitFor(() => expect(server.alarms).toEqual(alarms))
+
+      // An approval that comes now is for nobody.
+      access = 'open'
+      if (when !== 'after the approval') await approve()
+      const restarted = start()
+      await restarted.syncAllTeams()
+      expect(restarted.snapshot().byTeamId[teamId]).toMatchObject(ended)
+      expect(keyFiles()).toEqual([])
+      expect((await restarted.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+      expect(restarted.snapshot().byTeamId[teamId]).toMatchObject({
+        summary: { myDeviceStatus: 'waiting-approval', lockState: { level: 'none' } },
+        myPendingEnrollment: { qrPayload: null, safetyCode: null, codeConfirmed: false },
+      })
+    },
+  )
+
+  it.each([true, false])(
+    'takes the answer about its code before the server answers (same code: %s)',
+    async (matches) => {
+      const { computer, teamId, requestId, keyFiles } = await newComputer('my other one')
+      let finish = () => {}
+      const held = new Promise<void>((resolve) => (finish = resolve))
+      between = async (_, forward) => held.then(forward)
+      const answered = computer.answerSafetyCode(teamId, requestId, matches)
+      await vi.waitFor(() =>
+        expect(computer.snapshot().byTeamId[teamId]).toMatchObject(
+          matches
+            ? { myPendingEnrollment: { codeConfirmed: true } }
+            : { summary: { lockState: { level: 'alarm' } }, myPendingEnrollment: null },
+        ),
+      )
+      expect(keyFiles()).toHaveLength(matches ? 1 : 0)
+      finish()
+      expect((await answered).ok).toBe(true)
+    },
+  )
+
+  it('does not call it a removal when the request that it ended runs out', async () => {
+    const { computer, teamId, requestId } = await newComputer('from an open invite')
+    expect((await computer.answerSafetyCode(teamId, requestId, false)).ok).toBe(true)
+    for (const invite of server.teams.get(teamId)!.invites.values()) invite.revoked = true
+    await computer.syncAllTeams()
+    expect(summaryOf(computer, teamId)).toMatchObject({
+      myDeviceStatus: 'pending-enroll',
+      lockState: { level: 'alarm', reasonCode: 'code_mismatch' },
+    })
+  })
+
+  it.each([false, true])(
+    'refuses an approval by another computer than the one with the code (confirmed: %s)',
+    async (confirmed) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const other = await askingComputer(teamId, memberDir)
+      expect((await readCode(owner, teamId, other)).ok).toBe(true)
+      await other.syncTeam(server.instanceId, teamId)
+      const second = await askingComputer(teamId)
+      const { requestId } = await showCode(owner, teamId, second)
+      if (confirmed) expect((await second.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
+      await approvedBy(memberDir, teamId, 2)
+      await second.syncTeam(server.instanceId, teamId)
+      expect(summaryOf(second, teamId)).toMatchObject({
+        myDeviceStatus: 'pending-enroll',
+        lockState: { level: 'alarm', reasonCode: 'invalid_signature' },
+      })
+      expect(keyFiles(secondDevDir, ownerId, teamId)).toEqual([])
+      await vi.waitFor(() => expect(server.alarms).toHaveLength(1))
+    },
+  )
+
+  it('joins nothing when the approver has another code', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const team = server.teams.get(teamId)!
+    // Each of the two computers gets a record of its own of this team.
+    const device = generateDevice()
+    const genesis = await buildTeamGenesisCommit({
+      instanceId: server.instanceId,
+      teamId,
+      mode: 2,
+      recoveryMode: 1,
+      ownerAccountId: ownerId,
+      ownerDevice: device,
+      ownerDeviceKind: 1,
+      teamRecoverySeed: randomBytes(32),
+    })
+    const other: FakeTeam = { ...team, commits: [], envelopes: [], requests: new Map() }
+    force(other, genesis, teamId)
+    server.teams.set(teamId, other)
+    const second = await askingComputer(teamId)
+    const { requestId } = pendingOf(second, teamId)!
+    const request = other.requests.get(requestId)!
+
+    const asked = { ...request, challenges: [] }
+    team.requests.set(requestId, asked)
+    server.teams.set(teamId, team)
+    expect((await owner.startSasChallenge(teamId, requestId)).ok).toBe(true)
+    const [check] = team.requests.get(requestId)!.challenges
+    const approverDeviceId = bytesToUuid(deviceID(device))
+    const keys = { signPk: toBase64(device.sign), kemPk: toBase64(device.kem) }
+    request.challenges = [
+      { ...check!, ...keys, approverDeviceId, nonce: toBase64(randomBytes(16)) },
+    ]
+    server.teams.set(teamId, other)
+    const shown = await second.lockAndRevealSas(teamId, approverDeviceId)
+    if (!shown.ok) throw new Error(`reveal failed: ${shown.code}`)
+    asked.revealedNonce = request.revealedNonce
+    server.teams.set(teamId, team)
+    const confirmedSafetyCodeGroups = shown.data.safetyCode.split(' ')
+    const approval = { teamId, requestId, method: 'own-sas', confirmedSafetyCodeGroups } as const
+    expect(await owner.approveDeviceRequest(approval)).toEqual({ ok: false, code: 'sas_mismatch' })
+
+    server.teams.set(teamId, other)
+    const { signB64, kemB64 } = (await secretsOf(secondDevDir, ownerId, teamId))!.pendingEnrollment!
+    const approved = buildTeamAddOwnDeviceCommit({
+      state: other.state,
+      signer: device,
+      accountId: ownerId,
+      newDevice: { sign: fromBase64(signB64), kem: fromBase64(kemB64) },
+      newDeviceKind: 1,
+      method: 2,
+      requestId,
+    })
+    force(other, approved, teamId)
+    request.status = 'approved'
+    await second.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(second, teamId)?.myDeviceStatus).toBe('waiting-approval')
+    expect((await second.answerSafetyCode(teamId, requestId, false)).ok).toBe(true)
+    expect(summaryOf(second, teamId)).toMatchObject({
+      myDeviceStatus: 'pending-enroll',
+      lockState: { level: 'alarm', reasonCode: 'code_mismatch' },
+    })
+    expect(keyFiles(secondDevDir, ownerId, teamId)).toEqual([])
+  })
+
+  it('keeps an approved request until its code is confirmed when asked to send another', async () => {
+    const { owner, computer, teamId, requestId, safetyCode, approve, next } =
+      await newComputer('from an open invite')
+    const invite = await owner.createInvite({ teamId })
+    if (!invite.ok) throw new Error('invite failed')
+    await approve()
+    // This computer has not heard of the approval yet.
+    expect(await computer.startOwnDeviceEnrollment(teamId, server.instanceId)).toEqual({
+      ok: true,
+      data: { requestId },
+    })
+    expect(await computer.joinAndEnrollFromInvite(invite.data.webLink)).toEqual({
+      ok: true,
+      data: { teamId, status: 'pending', requestId },
+    })
+    const { requests, invites } = server.teams.get(teamId)!
+    expect(requests.size).toBe(1)
+    expect(invites.get(invite.data.inviteId)?.claimedBy).toBeNull()
+    expect(pendingOf(computer, teamId)).toMatchObject({ safetyCode, codeConfirmed: false })
+    expect((await computer.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
+    expect(summaryOf(computer, teamId)?.myDeviceStatus).toBe(next)
+  })
+
+  it('confirms the code although the computer that approved it was revoked since', async () => {
+    const { owner, computer, teamId, requestId, safetyCode, approve } =
+      await newComputer('my other one')
+    await approve()
+    const { deviceId } = (await secretsOf(ownerDir, ownerId, teamId))!.device!
+    expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
+    await computer.syncTeam(server.instanceId, teamId)
+    expect(pendingOf(computer, teamId)).toMatchObject({ safetyCode, expired: false })
+    expect((await computer.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
+    expect(summaryOf(computer, teamId)?.myDeviceStatus).toBe('approved')
+  })
+
+  it('asks again when the approval was taken back before its code was confirmed', async () => {
+    const { owner, computer, teamId, requestId, approve } = await newComputer('my other one')
+    await approve()
+    await computer.syncTeam(server.instanceId, teamId)
+    const { deviceId } = pendingOf(computer, teamId)!
+    expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
+    await computer.syncTeam(server.instanceId, teamId)
+    expect(pendingOf(computer, teamId)).toMatchObject({ requestId, expired: true })
+    const again = await computer.startOwnDeviceEnrollment(teamId, server.instanceId)
+    if (!again.ok) throw new Error(`request failed: ${again.code}`)
+    expect(again.data.requestId).not.toBe(requestId)
+  })
+
+  it('shows its code for an approval that comes before the answer to /reveal', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const second = await askingComputer(teamId)
+    const { requestId } = pendingOf(second, teamId)!
+    expect((await owner.startSasChallenge(teamId, requestId)).ok).toBe(true)
+    await second.syncTeam(server.instanceId, teamId)
+    const [check] = pendingOf(second, teamId)!.challenges
+    let cut = false
+    between = async (path, forward) => {
+      if (!cut) {
+        const answer = await forward()
+        cut = path.endsWith('/reveal')
+        if (!cut) return answer
+      }
+      throw new TypeError('fetch failed')
+    }
+    const shown = await second.lockAndRevealSas(teamId, check!.approverDeviceId)
+    expect(shown).toMatchObject({ ok: false, code: 'network' })
+    between = null
+    await approvedBy(ownerDir, teamId, 2)
+    await second.syncTeam(server.instanceId, teamId)
+    expect(pendingOf(second, teamId)).toMatchObject({
+      safetyCode: expect.stringMatching(/^\d{5} \d{5} \d{5}$/),
+      codeConfirmed: false,
+    })
+    expect((await second.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
+    expect(summaryOf(second, teamId)?.myDeviceStatus).toBe('approved')
+  })
+
+  it.each([false, true])(
+    'starts over when nobody approved it in time (code confirmed: %s)',
+    async (confirmed) => {
+      const { computer, teamId, requestId } = await newComputer('my other one')
+      if (confirmed) await computer.answerSafetyCode(teamId, requestId, true)
+      clock = 11 * 60_000
+      await computer.syncTeam(server.instanceId, teamId)
+      expect(pendingOf(computer, teamId)).toMatchObject({ requestId, sasTimedOut: true })
+      const again = await computer.startOwnDeviceEnrollment(teamId, server.instanceId)
+      if (!again.ok) throw new Error(`request failed: ${again.code}`)
+      expect(again.data.requestId).not.toBe(requestId)
+      expect(pendingOf(computer, teamId)).toMatchObject({
+        requestId: again.data.requestId,
+        safetyCode: null,
+        codeConfirmed: false,
+        sasTimedOut: false,
+      })
+    },
+  )
+
+  it('takes an answer only about the code that it shows', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const second = await askingComputer(teamId)
+    const refused = async (requestId: string) => {
+      const before = await secretsOf(secondDevDir, ownerId, teamId)
+      for (const matches of [true, false]) {
+        const answered = await second.answerSafetyCode(teamId, requestId, matches)
+        expect(answered).toEqual({ ok: false, code: 'not_found' })
+      }
+      expect(await secretsOf(secondDevDir, ownerId, teamId)).toEqual(before)
+      expect(summaryOf(second, teamId)?.lockState.level).toBe('none')
+    }
+    const { requestId } = pendingOf(second, teamId)!
+    await refused(requestId)
+    await showCode(owner, teamId, second)
+    await refused(generateUuidV4())
+    expect(pendingOf(second, teamId)?.codeConfirmed).toBe(false)
+    expect((await second.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+    await letInByNumbers(owner, teamId, second)
+    expect(summaryOf(second, teamId)?.myDeviceStatus).toBe('approved')
+    await refused(requestId)
+  })
+
   it.each([
     'no answer',
+    'no answer from one that was revoked since',
     'another answer',
     'an answer for another signing key',
     'an answer for another encryption key',
@@ -3921,8 +4506,12 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const own = { sign: fromBase64(kept!.signPk), kem: fromBase64(kept!.kemPk) }
     const { sign, kem } = generateDevice()
     expect(kept!.nonce).toBe(toBase64(scanAnswer(code, secret, own)))
+    if (which === 'no answer from one that was revoked since') {
+      expect((await owner.revokeDevice(teamId, kept!.approverDeviceId)).ok).toBe(true)
+    }
     const answer = {
       'no answer': null,
+      'no answer from one that was revoked since': null,
       'another answer': randomBytes(16),
       'an answer for another signing key': scanAnswer(code, secret, { ...own, sign }),
       'an answer for another encryption key': scanAnswer(code, secret, { ...own, kem }),
@@ -3986,7 +4575,18 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(requestsTo('/security-alarms')).toEqual([])
   })
 
-  it('raises no alarm when the computer that approved it was revoked since', async () => {
+  it('lets a computer in when the one that read its code was revoked right after', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const second = await askingComputer(teamId)
+    expect((await readCode(owner, teamId, second)).ok).toBe(true)
+    const { deviceId } = (await secretsOf(ownerDir, ownerId, teamId))!.device!
+    expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
+    await second.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(second, teamId)?.myDeviceStatus).toBe('approved')
+  })
+
+  it('lets a computer in when another one revoked the one that approved it', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)
     const other = await askingComputer(teamId, memberDir)
@@ -3999,13 +4599,10 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
     await second.syncTeam(server.instanceId, teamId)
     expect(summaryOf(second, teamId)).toMatchObject({
-      myDeviceStatus: 'pending-enroll',
+      myDeviceStatus: 'approved',
       lockState: { level: 'none' },
     })
-    expect(keyFiles(secondDevDir, ownerId, teamId)).toEqual([])
     expect(requestsTo('/security-alarms')).toEqual([])
-    expect((await second.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
-    expect(codeOf(second, teamId)).toBeNull()
   })
 
   it('goes on with an approval by code that was cut off', async () => {
@@ -4072,7 +4669,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         confirmedSafetyCodeGroups: shown.data.safetyCode.split(' '),
       })
       expect(approved.ok).toBe(true)
-      await second.syncTeam(server.instanceId, teamId)
+      expect((await second.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
       expect(summaryOf(second, teamId)?.myDeviceStatus).toBe('approved')
     },
   )
@@ -4518,5 +5115,554 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     ])
     access = 'closed'
     expect(await earlier.runContent(teamId, projectId)).toBeNull()
+  })
+
+  describe('once the server went back to a backup', () => {
+    const DAY = 24 * 60 * 60_000
+
+    /** Takes the newest version of each record off the server. Returns what puts each one back. */
+    function lose(teamId: string, ...records: string[]) {
+      const { objects } = server.teams.get(teamId)!
+      return records.map((record) => {
+        const versions = objects.get(record)!
+        const newest = versions.pop()!
+        return () => void versions.push(newest)
+      })
+    }
+
+    /** Publishes one more version of a skill of the team, and has these projects use it. */
+    async function useNewVersion(
+      owner: TeamManager,
+      { teamId, resourceId }: { teamId: string; resourceId: string },
+      body: string,
+      ...projectIds: string[]
+    ) {
+      const made = await owner.publishResourceVersion({
+        ...{ teamId, scope: 'team', kind: 'skill', name: 'Review', body, resourceId },
+      })
+      if (!made.ok) throw new Error('publish failed')
+      const { version, digestHex } = made.data
+      const entries = [{ resourceId, scope: 'team' as const, version, digestHex }]
+      for (const projectId of projectIds) {
+        const activated = await owner.activateProjectResources({ teamId, projectId, entries })
+        if (!activated.ok) throw new Error('activation failed')
+      }
+    }
+
+    /** Agrees to go on with all that is older. */
+    const goOn = (manager: TeamManager, teamId: string) =>
+      manager.acceptRolledBack(teamId, rolledBackItems(manager.snapshot().byTeamId[teamId]!))
+
+    it('1 goes on with the older content that is left once the user agreed to all of it', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId, resourceId } = await teamWithContent(owner)
+      const goBack = server.backUp()
+      const publish = (name: string, body: string, id?: string) =>
+        owner.publishResourceVersion({
+          ...{ teamId, scope: 'team', kind: 'skill', name, body },
+          ...(id ? { resourceId: id } : {}),
+        })
+      const withdraw = (version: number) =>
+        owner.withdrawResourceVersion({
+          ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version },
+          ...{ reason: 'security', mode: 'security-stop' },
+        })
+      const newer = await publish('Review', 'v2', resourceId)
+      const added = await publish('Added', 'c')
+      if (!newer.ok || !added.ok) throw new Error('publish failed')
+      const { digestHex } = newer.data
+      const entries = [{ resourceId, scope: 'team' as const, version: 2, digestHex }]
+      const activate = () => owner.activateProjectResources({ teamId, projectId, entries })
+      for (const act of [activate, () => withdraw(1), () => withdraw(2)]) {
+        expect((await act()).ok).toBe(true)
+      }
+      server.restore(goBack)
+      await owner.syncTeam(server.instanceId, teamId)
+      const inTeam = { projectId: null }
+      const wentBack: TeamRolledBackItem[] = [
+        { ...inTeam, kind: 'withdrawals', id: teamId, known: 3, found: 1 },
+        { ...inTeam, kind: 'resource', id: added.data.resourceId, known: 1, found: 0 },
+        { ...inTeam, kind: 'resource', id: resourceId, known: 2, found: 1 },
+        { projectId, kind: 'activations', id: projectId, known: 2, found: 1 },
+      ]
+      const shown = () => owner.snapshot().byTeamId[teamId]!
+      expect(rolledBackItems(shown())).toEqual(wentBack)
+
+      // The records have to be whole first, and then it is up to the user.
+      const refused = (code: string) => ({ ok: false, code })
+      expect(await owner.acceptRolledBack(teamId, wentBack)).toEqual(refused('records_missing'))
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+      server.restoring = false
+      expect(await owner.resyncScope(teamId)).toEqual(refused('scope_locked'))
+      const some = wentBack.slice(1)
+      expect(await owner.acceptRolledBack(teamId, some)).toEqual(refused('rolled_back_changed'))
+      expect(rolledBackItems(shown())).toEqual(wentBack)
+      expect(await owner.acceptRolledBack(teamId, wentBack)).toEqual({ ok: true, data: undefined })
+
+      for (const manager of [owner, makeManager(ownerDir, ownerId)]) {
+        await manager.syncAllTeams()
+        const { summary, projects } = manager.snapshot().byTeamId[teamId]!
+        expect([summary, ...projects].map((s) => s.lockState.level)).toEqual(['none', 'none'])
+        // What is known to be withdrawn stays so, even if the server does not know it any more.
+        expect(contentOf(manager, teamId).resources).toEqual([
+          { name: 'S', version: 1, active: false, withdrawn: 'block-new' },
+          { name: 'Review', version: 1, active: false, withdrawn: 'security-stop' },
+        ])
+      }
+      expect(await owner.runContent(teamId, projectId)).toMatchObject({
+        latest: { activations: 1, teamWithdrawals: 1, projectWithdrawals: 0 },
+        resources: [{ resource: { version: 1 }, withdrawn: { mode: 'security-stop' } }],
+      })
+      // The new version 2 is another one than the one that was withdrawn.
+      expect(await publish('Review', 'again', resourceId)).toMatchObject({ data: { version: 2 } })
+      expect(contentOf(owner, teamId).resources?.[1]).toMatchObject({ version: 2, withdrawn: null })
+      expect(await withdraw(1)).toEqual(refused('list_rolled_back'))
+      expect(await activate()).toEqual(refused('list_rolled_back'))
+      expect(rolledBackItems(shown())).toEqual([])
+    })
+
+    it('1 shows no newer version once the user agreed, even if the older one does not open', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId, resourceId } = await teamWithContent(owner)
+      const goBack = server.backUp()
+      // The older version was wrapped before this member had any key.
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      const newer = await owner.publishResourceVersion({
+        ...{ teamId, scope: 'team', kind: 'skill', name: 'Review', body: 'v2', resourceId },
+      })
+      if (!newer.ok) throw new Error('publish failed')
+      const { digestHex } = newer.data
+      const entries = [{ resourceId, scope: 'team' as const, version: 2, digestHex }]
+      const activated = await owner.activateProjectResources({ teamId, projectId, entries })
+      expect(activated.ok).toBe(true)
+      await member.syncAllTeams()
+
+      server.restore(goBack)
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+      server.restoring = false
+      await member.syncAllTeams()
+      const reviews = () => contentOf(member, teamId).resources?.filter((r) => r.name === 'Review')
+      expect(reviews()).toMatchObject([{ version: 2 }])
+      const wentBack = rolledBackItems(member.snapshot().byTeamId[teamId]!)
+      expect(wentBack.map(({ kind, found }) => [kind, found])).toEqual([
+        ['resource', 1],
+        ['activations', 1],
+      ])
+      const done = { ok: true, data: undefined }
+      expect(await member.acceptRolledBack(teamId, wentBack)).toEqual(done)
+      expect(reviews()).toEqual([])
+      await member.syncAllTeams()
+      expect(reviews()).toEqual([])
+      expect(summaryOf(member, teamId)).toMatchObject({ connection: 'online' })
+    })
+
+    it('1 keeps a stopped version stopped when the server brings it back', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'bad', projectId)
+      const stopped = await owner.withdrawResourceVersion({
+        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 2 },
+        ...{ reason: 'security', mode: 'security-stop' },
+      })
+      expect(stopped.ok).toBe(true)
+
+      // The server has all three only as they were before, and then two of them again.
+      const lists = [`proj:${projectId}:4:${projectId}`, `team:5:${teamId}`]
+      const [version, table] = lose(teamId, `team:3:${resourceId}`, ...lists)
+      await owner.syncAllTeams()
+      expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
+      version!()
+      table!()
+      const loaded = async () => (await owner.runContent(teamId, projectId))!.resources
+      expect(await loaded()).toMatchObject([
+        { entry: { version: 2 }, withdrawn: { mode: 'security-stop', fromScope: 'team' } },
+      ])
+      const shown = { version: 2, active: false, withdrawn: 'security-stop' }
+      expect(contentOf(owner, teamId).resources?.[1]).toMatchObject(shown)
+
+      // The same text published again is a version of its own, which nobody has stopped.
+      await useNewVersion(owner, content, 'bad', projectId)
+      expect(await loaded()).toMatchObject([{ entry: { version: 3 }, withdrawn: null }])
+    })
+
+    it('1 tells a stopped version from the next one with its number, even once replaced', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'bad', projectId)
+      const stopped = await owner.withdrawResourceVersion({
+        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 2 },
+        ...{ reason: 'security', mode: 'security-stop' },
+      })
+      expect(stopped.ok).toBe(true)
+      await useNewVersion(owner, content, 'good', projectId)
+
+      const skill = `team:3:${resourceId}`
+      const table = `proj:${projectId}:4:${projectId}`
+      const stops = `team:5:${teamId}`
+      const goesBack = async (...records: string[]) => {
+        const giveBack = lose(teamId, ...records)
+        await owner.syncAllTeams()
+        expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
+        return giveBack
+      }
+      const [, stoppedOne, , itsTable] = await goesBack(skill, skill, table, table, stops)
+      await useNewVersion(owner, content, 'good')
+      const shown = { version: 2, withdrawn: null }
+      expect(contentOf(owner, teamId).resources?.[1]).toMatchObject(shown)
+
+      await goesBack(skill)
+      stoppedOne!()
+      itsTable!()
+      await goesBack()
+      expect((await owner.runContent(teamId, projectId))!.resources).toMatchObject([
+        { entry: { version: 2 }, withdrawn: { mode: 'security-stop' } },
+      ])
+    })
+
+    it('1 keeps to the project what was only stopped there, and a stop over a block', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      const made = await owner.createProject({ teamId, name: 'B', enableProjectRecovery: false })
+      if (!made.ok) throw new Error('create failed')
+      const other = made.data.projectId
+      await useNewVersion(owner, content, 'bad', projectId, other)
+      const version = { teamId, resourceId, resourceScope: 'team', version: 2 } as const
+      for (const list of [
+        { scope: 'project', projectId, reason: 'security', mode: 'security-stop' },
+        { scope: 'team', reason: 'superseded', mode: 'block-new' },
+      ] as const) {
+        expect((await owner.withdrawResourceVersion({ ...version, ...list })).ok).toBe(true)
+      }
+
+      const tables = [projectId, other].map((id) => `proj:${id}:4:${id}`)
+      const stops = [`team:5:${teamId}`, `proj:${projectId}:5:${projectId}`]
+      const giveBack = lose(teamId, `team:3:${resourceId}`, ...tables, ...stops)
+      await owner.syncAllTeams()
+      expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
+      for (const give of giveBack.slice(0, 3)) give()
+      for (const [id, withdrawn] of [
+        [projectId, { mode: 'security-stop', fromScope: 'project' }],
+        [other, { mode: 'block-new', fromScope: 'team' }],
+      ] as const) {
+        const content = await owner.runContent(teamId, id)
+        expect(content!.resources).toMatchObject([{ entry: { version: 2 }, withdrawn }])
+      }
+    })
+
+    it('1 goes by the newer lists again once the server has them', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'v2', projectId)
+      const withdrawn = await owner.withdrawResourceVersion({
+        ...{ teamId, scope: 'team', resourceId, resourceScope: 'team', version: 1 },
+        ...{ reason: 'superseded', mode: 'block-new' },
+      })
+      expect(withdrawn.ok).toBe(true)
+      const lists = [`proj:${projectId}:4:${projectId}`, `team:5:${teamId}`]
+      const giveBack = lose(teamId, `team:3:${resourceId}`, ...lists)
+      await owner.syncAllTeams()
+      expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
+      const goesBy = async (version: number) =>
+        expect(await owner.runContent(teamId, projectId)).toMatchObject({
+          table: version,
+          latest: { activations: version, teamWithdrawals: version },
+          resources: [{ resource: { version } }],
+        })
+      await goesBy(1)
+      for (const give of giveBack) give()
+      await goesBy(2)
+    })
+
+    it('1 signs nothing for a project while something of the team is older', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'v2')
+      server.teams.get(teamId)!.rekeyTasks.push({
+        ...{ id: generateUuidV4(), projectId, reason: 'wrap_limit' },
+        createdAt: new Date().toISOString(),
+      })
+      lose(teamId, `team:3:${resourceId}`)
+      const signed = () => sent.filter((line) => /^POST .*\/chain$/.test(line))
+      sent = []
+      await owner.syncAllTeams()
+      expect(summaryOf(owner, teamId)?.lockState.reasonCode).toBe('content_rolled_back')
+      expect(signed()).toEqual([])
+      expect(await goOn(owner, teamId)).toEqual({ ok: true, data: undefined })
+      expect(signed()).toEqual([`POST /api/v1/teams/${teamId}/projects/${projectId}/chain`])
+    })
+
+    it('2 brings back the team and every project that this computer is in', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const records = () => {
+        const { commits, projects } = server.teams.get(teamId)!
+        return structuredClone([commits, projects.get(projectId)!.commits])
+      }
+      const goBack = server.backUp()
+      await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'lead' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      const later = { teamId, name: 'Later', enableProjectRecovery: false }
+      const made = await owner.createProject(later)
+      if (!made.ok) throw new Error('create failed')
+      const whole = records()
+
+      server.restore(goBack)
+      expect(records()).not.toEqual(whole)
+      const left = [{ projectId: made.data.projectId, reason: 'absent' }]
+      expect(await owner.replayRestoreHistory(teamId)).toEqual({
+        ok: true,
+        data: { applied: 2, left },
+      })
+      expect(records()).toEqual(whole)
+      expect(server.exitRestore(teamId)).toEqual([])
+      expect(contentOf(owner, teamId).projects).toEqual(['Checkout', 'Later'])
+    })
+
+    it('2 says nothing of a project that was left before the backup', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const lead = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'lead' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      await lead.syncTeam(server.instanceId, teamId)
+      expect((await lead.removeProjectMember(teamId, projectId, ownerId)).ok).toBe(true)
+      await owner.syncTeam(server.instanceId, teamId)
+      expect(contentOf(owner, teamId).projects).toEqual([])
+      // Who led a project keeps its keys, and has no record of being taken out of it.
+      expect((await secretsOf(ownerDir, ownerId, teamId))!.projectKeys).toHaveProperty(projectId)
+
+      server.restore(server.backUp())
+      for (const manager of [owner, makeManager(ownerDir, ownerId)]) {
+        await manager.syncAllTeams()
+        const nothing = { ok: true, data: { applied: 0, left: [] } }
+        expect(await manager.replayRestoreHistory(teamId)).toEqual(nothing)
+      }
+    })
+
+    it('2 says nothing of a project when its record ends without this account', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const lead = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'lead' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      await lead.syncTeam(server.instanceId, teamId)
+      expect((await lead.removeProjectMember(teamId, projectId, ownerId)).ok).toBe(true)
+      // Only who runs the server gets to read that, here before the list of their projects.
+      server.administrators.add(ownerId)
+      const opened = await owner.openProject(teamId, projectId, true)
+      expect(opened).toMatchObject({ access: 'no_access' })
+
+      server.restore(server.backUp())
+      await owner.syncAllTeams()
+      expect(contentOf(owner, teamId).projects).toEqual(['Checkout'])
+      const nothing = { ok: true, data: { applied: 0, left: [] } }
+      expect(await owner.replayRestoreHistory(teamId)).toEqual(nothing)
+    })
+
+    it('3 compares the records of a server that lacks nothing', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await teamWithContent(owner)
+      server.restore(server.backUp())
+      await owner.syncTeam(server.instanceId, teamId)
+      expect(restoreStep(summaryOf(owner, teamId)!)).toBe('compare')
+      expect(server.exitRestore(teamId)).toEqual(['team: not compared', 'P-1: not compared'])
+      const nothing = { ok: true, data: { applied: 0, left: [] } }
+      expect(await owner.replayRestoreHistory(teamId)).toEqual(nothing)
+      expect(server.exitRestore(teamId)).toEqual([])
+      server.restoring = false
+      expect(await owner.replayRestoreHistory(teamId)).toEqual({ ok: false, code: 'restore_over' })
+    })
+
+    it('4 keeps the keys of someone who joined since until the records are back', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const goBack = server.backUp()
+      await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      const wiped = vi.fn()
+      const leftProject = vi.fn()
+      const member = makeManager(memberDir, memberId, { wiped, leftProject })
+      await member.syncAllTeams()
+      const online = contentOf(member, teamId)
+      const staysWith = async (summary: Record<string, unknown>) => {
+        await member.syncAllTeams()
+        expect(summaryOf(member, teamId)).toMatchObject({ myDeviceStatus: 'approved', ...summary })
+        expect(contentOf(member, teamId)).toEqual(online)
+        expect((await secretsOf(memberDir, memberId, teamId))!.projectKeys).toHaveProperty(
+          projectId,
+        )
+        expect([wiped, leftProject].flatMap((told) => told.mock.calls)).toEqual([])
+      }
+      server.restore(goBack)
+      // At first nobody can tell that the server is being restored.
+      between = async (path, forward) =>
+        path === '/api/v1/teams' && sent.at(-1)!.startsWith('POST')
+          ? Response.json({ error: 'rate_limited', retryAfter: 60 }, { status: 429 })
+          : forward()
+      await staysWith({ connection: 'offline' })
+      between = null
+      const waiting = { restoreReplayMode: true, missingInRestore: true, connection: 'partial' }
+      await staysWith(waiting)
+      expect(restoreStep(summaryOf(member, teamId)!)).toBe('wait')
+      // It takes changes again, but this team is not over yet, and it cannot say that here.
+      server.restoring = false
+      await staysWith(waiting)
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+      await staysWith({ connection: 'online', restoreReplayMode: false })
+      expect(restoreStep(summaryOf(member, teamId)!)).toBeNull()
+    })
+
+    it('4 believes in a removal again when the restore is a week ago', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      server.restore(goBack)
+      await member.syncAllTeams()
+      server.restoring = false
+      for (const [days, status] of [
+        [6, 'approved'],
+        [8, 'removed'],
+      ] as const) {
+        clock = days * DAY
+        await member.syncAllTeams()
+        expect(summaryOf(member, teamId)?.myDeviceStatus).toBe(status)
+      }
+      expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+    })
+
+    it('4 deletes no keys of a team that is missing while the server is being restored', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      server.teams.delete(teamId)
+      await owner.syncAllTeams()
+      expect(summaryOf(owner, teamId)?.lockState.reasonCode).toBe('team_missing')
+      server.restoring = true
+      const refused = { ok: false, code: 'restore_replay_mode' }
+      expect(await owner.dismissRemovedTeam(teamId)).toEqual(refused)
+      expect(keyFiles(ownerDir, ownerId, teamId)).toEqual(['secrets.enc.json'])
+    })
+
+    it('4 waits for no team that the server does not have after the restore', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const goBack = server.backUp()
+      const { teamId } = await bootstrapTeam(owner)
+      server.restore(goBack)
+      await owner.syncAllTeams()
+      expect(restoreStep(summaryOf(owner, teamId)!)).toBe('wait')
+      server.restoring = false
+      await owner.syncAllTeams()
+      expect(summaryOf(owner, teamId)?.lockState.reasonCode).toBe('team_missing')
+      expect(restoreStep(summaryOf(owner, teamId)!)).toBeNull()
+      expect(keyFiles(ownerDir, ownerId, teamId)).toEqual(['secrets.enc.json'])
+    })
+
+    it('4 keeps the keys of a project when the server went back without saying so', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      await addMember(owner, teamId, memberDir, memberId)
+      const goBack = server.backUp()
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      expect((await owner.rotateScopeKeys(teamId)).ok).toBe(true)
+      const leftProject = vi.fn()
+      const member = makeManager(memberDir, memberId, { leftProject })
+      await member.syncAllTeams()
+      goBack()
+      await member.syncAllTeams()
+      expect(summaryOf(member, teamId)?.restoreReplayMode).toBe(false)
+      expect(leftProject).not.toHaveBeenCalled()
+      expect((await secretsOf(memberDir, memberId, teamId))!.projectKeys).toHaveProperty(projectId)
+    })
+
+    it('5 waits for the owner of now, not for the one that the server has', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, ytrkCode } = await bootstrapTeam(owner)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const goBack = server.backUp()
+      const { recoveryDraftToken, confirmedGroups } = await newCode(member)
+      const accept = { teamId, recoveryDraftToken, confirmedGroups }
+      expect((await member.prepareTransferAccept(accept)).ok).toBe(true)
+      await owner.syncTeam(server.instanceId, teamId)
+      const transfer = { teamId, newOwnerAccountId: memberId, oldRecoveryCode: ytrkCode }
+      expect((await owner.executeOwnerTransfer(transfer)).ok).toBe(true)
+      await member.syncTeam(server.instanceId, teamId)
+
+      server.restore(goBack)
+      for (const manager of [owner, member]) {
+        await manager.syncTeam(server.instanceId, teamId)
+        const detail = manager.snapshot().byTeamId[teamId]!
+        expect(restoreWaitsFor(detail)).toEqual({ ownerId: memberId, others: [] })
+        expect(detail.members.filter((m) => m.role === 'owner')).toHaveLength(1)
+      }
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual(['team: not compared'])
+      expect((await member.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+    })
+
+    it('6 does not count as compared when it broke off half-way', async () => {
+      const waits: number[] = []
+      const wait = async (ms: number) => void waits.push(ms)
+      const owner = makeManager(ownerDir, ownerId, { replayBatch: 2, wait })
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      const onServer = () => server.teams.get(teamId)!.commits.length
+      while (onServer() < 5) await owner.rotateScopeKeys(teamId)
+      server.restore(goBack)
+      between = async (path, forward) => {
+        if (path.endsWith('/chain/replay') && onServer() > 1) throw new TypeError('fetch failed')
+        return forward()
+      }
+      expect(await owner.replayRestoreHistory(teamId)).toMatchObject({ ok: false, code: 'network' })
+      expect(server.exitRestore(teamId)).toEqual(['team: 3 missing'])
+
+      // The next time it goes on from there, and waits after too many requests.
+      sent = []
+      const replays = () => sent.filter((line) => line.endsWith('/chain/replay')).length
+      between = async (path, forward) =>
+        path.endsWith('/chain/replay') && replays() === 2
+          ? Response.json({ error: 'rate_limited', retryAfter: 40 }, { status: 429 })
+          : forward()
+      const all = { ok: true, data: { applied: 3, left: [] } }
+      expect(await owner.replayRestoreHistory(teamId)).toEqual(all)
+      expect(waits).toEqual([40_000])
+      // The end once more, and what is missing in two parts, of which the first is sent twice.
+      expect(replays()).toBe(4)
+      expect(server.exitRestore(teamId)).toEqual([])
+    })
+
+    it('6 does not count as compared when another computer brought back more meanwhile', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      expect((await owner.rotateScopeKeys(teamId)).ok).toBe(true)
+      const earlier = earlierCopy()
+      await earlier.syncAllTeams()
+      expect((await owner.rotateScopeKeys(teamId)).ok).toBe(true)
+      server.restore(goBack)
+      between = async (path, forward) => {
+        if (!path.endsWith('/chain/replay')) return forward()
+        between = null
+        await owner.replayRestoreHistory(teamId)
+        return forward()
+      }
+      const behind = { ok: false, code: 'chain_conflict' }
+      expect(await earlier.replayRestoreHistory(teamId)).toEqual(behind)
+      const nothing = { ok: true, data: { applied: 0, left: [] } }
+      expect(await earlier.replayRestoreHistory(teamId)).toEqual(nothing)
+    })
   })
 })

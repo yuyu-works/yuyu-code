@@ -327,6 +327,85 @@ test('the host sends the keys the phone shows, without swapping Ctrl and Command
   assert.equal(lane.meta.mapPrimaryModifier, false);
 });
 
+// What a computer names, and whether it takes the count of a click.
+const NAMED = [
+  [['input.clicks'], true],
+  [undefined, false],
+  [['input.other', 'input.clicks'], true],
+  [[], false],
+  [['input.clicks'], true],
+  ['input.clicks', false],
+  [['input.clicks'], true],
+  [{ 0: 'input.clicks', length: 1 }, false],
+  [[1, null, ['input.clicks'], 'Input.Clicks'], false],
+  [null, false],
+];
+const secondClick = { kind: 'mouseButton', button: 'left', action: 'click', x: 0.5, y: 0.5, clicks: 2 };
+
+test('a computer takes the count of a click only when it says so as the desktop opens', async t => {
+  for (const [capabilities, counts] of NAMED) {
+    const f = fixture(t);
+    f.answers.open = () => ({ ...opened, capabilities });
+    await f.start();
+    f.frame(1);
+    f.presented();
+    assert.equal(f.state.phase, 'live');
+    assert.equal(f.state.countsClicks, counts, JSON.stringify(capabilities));
+    f.viewer.input(secondClick);
+    assert.deepEqual(f.sent('input'), [{ viewerId, event: secondClick }]);
+  }
+});
+
+test('every ready message on the lane says anew whether the computer takes the count of a click', async t => {
+  const f = await binary(t);
+  assert.equal(f.state.countsClicks, false);
+  f.ready();
+  f.video(1);
+  f.presented();
+  // A computer sends another one when its plugin starts, which can be another version by then.
+  for (const [capabilities, counts] of NAMED) {
+    f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays, capabilities });
+    assert.equal(f.state.countsClicks, counts, JSON.stringify(capabilities));
+    // Nothing else says.
+    f.control('mode.changed', { mode: 'control' });
+    f.control('displays.changed', { activeDisplayIndex: 0, displays });
+    assert.equal(f.state.countsClicks, counts);
+  }
+  f.viewer.input(secondClick);
+  assert.deepEqual(f.messages.at(-1), { type: 'input', event: secondClick });
+});
+
+test('a reopened desktop goes by what the computer says then', async t => {
+  let choices;
+  for (const capabilities of [['input.clicks'], undefined, ['input.clicks']]) {
+    const f = fixture(t, 'direct', '1.1.1', choices);
+    f.answers.open = () => ({ ...opened, capabilities });
+    await f.start(!!choices);
+    assert.equal(f.state.countsClicks, !!capabilities);
+    choices = f.choices;
+    f.viewer.lose();
+  }
+});
+
+test('a viewer that only looks on sends no click to a computer that takes the count', async t => {
+  const legacy = fixture(t);
+  legacy.answers.open = () => ({ ...opened, mode: 'view', capabilities: ['input.clicks'] });
+  legacy.choices.viewOnly = true;
+  await legacy.start();
+  legacy.frame(1);
+  legacy.presented();
+  assert.equal(legacy.state.countsClicks, true);
+  legacy.viewer.input(secondClick);
+  assert.deepEqual(legacy.sent('input'), []);
+  const lane = await binary(t);
+  lane.control('session.ready', { mode: 'view', activeDisplayIndex: 0, displays, capabilities: ['input.clicks'] });
+  lane.video(1);
+  lane.presented();
+  assert.deepEqual([lane.state.phase, lane.state.countsClicks, lane.state.control], ['live', true, false]);
+  lane.viewer.input(secondClick);
+  assert.equal(lane.messages.some(m => m.type === 'input'), false);
+});
+
 test('a stalled binary viewer resumes video once without extending the first picture deadline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await binary(t);
@@ -685,6 +764,48 @@ test('binary selection and host display changes require a fresh presentation on 
   await setImmediate();
   assert.equal(f.messages.filter(m => m.type === 'input').length, 1);
   assert.equal(f.state.phase, 'live');
+});
+
+test('the screen that is shown is as wide as the computer says, in points', async t => {
+  const laptop = { index: 0, width: 3456, height: 2234, scaleFactor: 2 };
+  const beside = { index: 1, width: 2560, height: 1440, scaleFactor: 1 };
+  const f = await binary(t);
+  assert.equal(f.state.screenWidth, 0);
+  f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [laptop, beside] });
+  assert.equal(f.state.screenWidth, 1728);
+  f.video(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  assert.equal(f.state.screenWidth, 1728);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: [laptop, beside] });
+  assert.equal(f.state.screenWidth, 2560);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: [laptop, { ...beside, width: 1920 }] });
+  assert.equal(f.state.screenWidth, 1920);
+  // Pixels are points on a computer that does not say how many make one.
+  for (const scaleFactor of [undefined, null, 0, -2, '2']) {
+    f.control('displays.changed', { activeDisplayIndex: 1, displays: [{ ...beside, scaleFactor }] });
+    assert.equal(f.state.screenWidth, 2560, String(scaleFactor));
+  }
+  // It does not know the width, or says what no screen is.
+  for (const width of [undefined, null, 0, -1920, 1, 1e9, '1920']) {
+    f.control('displays.changed', { activeDisplayIndex: 1, displays: [laptop, { ...beside, width }] });
+    assert.equal(f.state.screenWidth, 0, String(width));
+  }
+  // Nor does it know any more once the screen is not in the list.
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: [laptop, beside] });
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: [laptop] });
+  assert.equal(f.state.screenWidth, 0);
+
+  // An older computer only names the screen it switched to.
+  const legacy = fixture(t);
+  legacy.answers.open = () => ({ ...opened, displays: [laptop, beside] });
+  await legacy.start();
+  assert.equal(legacy.state.screenWidth, 1728);
+  legacy.frame(1);
+  legacy.presented();
+  legacy.viewer.selectDisplay(1);
+  await setImmediate();
+  assert.deepEqual([legacy.state.screen, legacy.state.screenWidth], [1, 2560]);
 });
 
 test('approval timeout copy stays outside upstream string tables and covers both languages', () => {

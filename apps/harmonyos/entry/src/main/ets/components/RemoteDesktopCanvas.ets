@@ -1,7 +1,7 @@
 import { TrackpadViewport } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopMouseButton, TrackpadPoint } from '@yuyu/kit';
 import { RemoteDesktopGestures, showsDesktopPointer } from '../state/RemoteDesktopGestures';
-import type { DesktopRect } from '../state/RemoteDesktopLayout';
+import type { DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
 import { desktopHaptic } from './RemoteDesktopControls';
 import { RemoteDesktopVideoController, RemoteDesktopVideoSurface } from './RemoteDesktopVideoSurface';
 
@@ -16,20 +16,24 @@ function modifier(event: KeyEvent, name: string): boolean {
 @Component
 export struct RemoteDesktopCanvas {
   controller: RemoteDesktopVideoController = new RemoteDesktopVideoController();
-  @Prop @Watch('layoutVideo') videoWidth: number = 0;
-  @Prop @Watch('layoutVideo') videoHeight: number = 0;
+  // One property, since two would change one after the other and give the picture a wrong shape in between.
+  @Prop @Watch('layoutVideo') videoSize: DesktopSize;
   @Prop @Watch('layoutVideo') free: DesktopRect;
   @Prop @Watch('syncMode') trackpad: boolean = true;
   @Prop @Watch('syncMode') canControl: boolean = false;
   @Prop @Watch('syncMode') imeOpen: boolean = false;
   @Prop @Watch('syncMode') buttons: boolean = false;
   @Prop @Watch('syncMode') mac: boolean = false;
+  @Prop @Watch('syncMode') countsClicks: boolean = false;
+  @Prop @Watch('syncMode') pointerSpeed: number = 1;
+  @Prop @Watch('syncMode') screenWidth: number = 0;
   // The picture keeps its size under the system keyboard, which leaves less of it visible.
   @Prop fullHeight: number = 0;
   @Prop @Watch('syncKeyboard') visibleHeight: number = 0;
   @Prop motion: number = 0;
   @Prop @Watch('syncCursor') cursorX: number = -1;
   @Prop @Watch('syncCursor') cursorY: number = -1;
+  @Prop rtt: number = 0;
   // canControl also drops while the app is inactive, which must not flash the pointer.
   @Prop controlling: boolean = false;
   @Prop cursorIncluded: boolean = false;
@@ -65,7 +69,9 @@ export struct RemoteDesktopCanvas {
 
   aboutToAppear(): void {
     this.gestures.mac = this.mac;
-    this.gestures.mode(this.trackpad, this.canControl, this.imeOpen, this.buttons);
+    this.gestures.speed = this.pointerSpeed;
+    this.gestures.screenWidth = this.screenWidth;
+    this.gestures.mode(this.trackpad, this.canControl, this.imeOpen, this.buttons, this.countsClicks);
     this.syncCursor();
     this.onGestures(this.gestures);
   }
@@ -76,7 +82,7 @@ export struct RemoteDesktopCanvas {
   }
 
   private layoutVideo(): void {
-    this.gestures.layout(this.areaWidth, this.areaHeight, this.videoWidth, this.videoHeight, this.free);
+    this.gestures.layout(this.areaWidth, this.areaHeight, this.videoSize.width, this.videoSize.height, this.free);
     this.picture = this.gestures.picture;
   }
 
@@ -87,8 +93,10 @@ export struct RemoteDesktopCanvas {
 
   private syncMode(): void {
     this.gestures.mac = this.mac;
+    this.gestures.speed = this.pointerSpeed;
+    this.gestures.screenWidth = this.screenWidth;
     this.glide((): void => {
-      this.gestures.mode(this.trackpad, this.canControl, this.imeOpen, this.buttons);
+      this.gestures.mode(this.trackpad, this.canControl, this.imeOpen, this.buttons, this.countsClicks);
     });
   }
 
@@ -97,7 +105,7 @@ export struct RemoteDesktopCanvas {
   }
 
   private syncCursor(): void {
-    this.gestures.remote(this.cursorX, this.cursorY);
+    this.gestures.remote(this.cursorX, this.cursorY, this.rtt);
   }
 
   private resetView(): void {

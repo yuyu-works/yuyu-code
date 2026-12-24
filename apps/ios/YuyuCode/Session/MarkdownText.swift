@@ -56,7 +56,11 @@ struct MarkdownText: View {
     let context = ReferenceContext(
       table: references, repository: projectPath.flatMap { references?.repositories[$0] }, session: pr,
       enabled: references != nil)
-    let parsed = Self.linked(blocks ?? MarkdownBlock.text(markdown, keep: !streaming, streaming: streaming), context)
+    let linked = Self.linked(blocks ?? MarkdownBlock.text(markdown, keep: !streaming, streaming: streaming), context)
+    // Without a computer to open an artifact on, its address stays the text it is.
+    let titles = blocks != nil || ArtifactLink.isMentioned(in: markdown) ? artifactLinkHost?.artifactTitles : nil
+    let titled = titles.flatMap { Self.titled(linked, $0) }
+    let parsed = titled ?? linked
     let media = mediaUnder == nil ? [:] : Self.mediaByBlock(parsed, after: mediaBefore)
     let formulas = Self.formulaNumbers(parsed, after: formulasBefore)
     let inlineMath = Self.inlineFormulas(parsed)
@@ -119,6 +123,13 @@ struct MarkdownText: View {
       await BlockRenderer.shared.keepAlive(keys)
     }
     .task(id: repositoryOf) { if let repositoryOf { references?.needRepository(repositoryOf) } }
+    .task(id: titled != nil) {
+      // On screen until the row leaves it, which cancels this.
+      guard let titles, titled != nil else { return }
+      titles.show()
+      defer { titles.hide() }
+      while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+    }
     .task(id: named) {
       // On screen until the row leaves it, which cancels this.
       guard let references, !named.isEmpty else { return }
@@ -616,22 +627,21 @@ struct MarkdownText: View {
   /// The blocks with the references written in their prose made links.
   private static func linked(_ blocks: [MarkdownBlock], _ context: ReferenceContext) -> [MarkdownBlock] {
     guard context.enabled else { return blocks }
-    return blocks.map { block in
-      switch block.kind {
-      case .code, .rule: return block
-      case .table(let table):
-        var updated = table
-        updated.header = table.header.map { context.linkingMentions(in: $0) }
-        updated.rows = table.rows.map { $0.map { context.linkingMentions(in: $0) } }
-        var linked = MarkdownBlock(id: block.id, kind: .table(updated), text: block.text)
-        linked.listDepth = block.listDepth
-        return linked
-      default:
-        var linked = block
-        linked.text = context.linkingMentions(in: block.text)
-        return linked
+    return blocks.map { $0.changing(context.linkingMentions) }
+  }
+
+  /// The blocks with the artifacts' titles on the links to them that have only an address, those
+  /// written out in the text too; nil when there is none.
+  private static func titled(_ blocks: [MarkdownBlock], _ titles: ArtifactTitles) -> [MarkdownBlock]? {
+    var found = false
+    let titled = blocks.map { block in
+      block.changing { text in
+        guard let named = ArtifactLink.naming(text, titles.name) else { return text }
+        found = true
+        return named
       }
     }
+    return found ? titled : nil
   }
 
   /// Each pull request and issue the blocks name, once.
@@ -1158,6 +1168,24 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
 
   /// A formula on lines of its own, which the message numbers.
   var isFormula: Bool { if case .code(let fence) = kind { fence.language?.lowercased() == "math" } else { false } }
+
+  /// The block with its prose changed, each cell of a table on its own; code stays.
+  func changing(_ change: (AttributedString) -> AttributedString) -> MarkdownBlock {
+    switch kind {
+    case .code, .rule: return self
+    case .table(let table):
+      var updated = table
+      updated.header = table.header.map(change)
+      updated.rows = table.rows.map { $0.map(change) }
+      var changed = MarkdownBlock(id: id, kind: .table(updated), text: text)
+      changed.listDepth = listDepth
+      return changed
+    default:
+      var changed = self
+      changed.text = change(text)
+      return changed
+    }
+  }
 
   /// Every single line break kept as one, as the desktop keeps it: a hard break on each line that
   /// another line follows in the same block, fenced code aside.

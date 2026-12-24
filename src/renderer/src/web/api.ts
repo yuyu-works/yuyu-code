@@ -37,8 +37,13 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import {
+  READS_REPLACES_FEATURE,
+  remoteDesktopClosedFor,
+  remoteDesktopRefused,
+} from '@shared/remote-desktop-comeback'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
-import { PortRequestError } from '@shared/port-rpc'
+import { PortRequestError, type PortError } from '@shared/port-rpc'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { WebDataLane } from '@shared/remote/web-data-lane'
@@ -680,6 +685,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             startSasChallenge: (teamId, requestId) => teams.startSasChallenge(teamId, requestId),
             lockAndRevealSas: (teamId, approverDeviceId) =>
               teams.lockAndRevealSas(teamId, approverDeviceId),
+            answerSafetyCode: (teamId, requestId, matches) =>
+              teams.answerSafetyCode(teamId, requestId, matches),
             approveDeviceRequest: (params) => teams.approveDeviceRequest(params),
             confirmMethod4Join: (teamId, accept) => teams.confirmMethod4Join(teamId, accept),
             changeMemberRole: (teamId, accountId, newRole) =>
@@ -695,8 +702,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             prepareTransferAccept: (params) => teams.prepareTransferAccept(params),
             revokeTransferAccept: (teamId) => teams.revokeTransferAccept(teamId),
             executeOwnerTransfer: (params) => teams.executeOwnerTransfer(params),
-            replayRestoreHistory: (teamId, projectId) =>
-              teams.replayRestoreHistory(teamId, projectId),
+            replayRestoreHistory: (teamId) => teams.replayRestoreHistory(teamId),
             createProject: (input) => teams.createProject(input),
             setProjectMemberRole: (params) => teams.setProjectMemberRole(params),
             removeProjectMember: (teamId, projectId, accountId) =>
@@ -713,6 +719,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             activateProjectResources: (params) => teams.activateProjectResources(params),
             withdrawResourceVersion: (input) => teams.withdrawResourceVersion(input),
             resyncScope: (teamId, projectId) => teams.resyncScope(teamId, projectId),
+            acceptRolledBack: (teamId, shown) => teams.acceptRolledBack(teamId, shown),
             dismissRemovedTeam: (teamId) => teams.dismissRemovedTeam(teamId),
             onChanged: (listener) => teams.onChanged(listener),
           },
@@ -1733,6 +1740,10 @@ function openWebRemoteDesktopBinaryViewer(
       const state = link.state
       return state.kind === 'connected' && !state.welcome.features.includes(DATA_LANE_FEATURE)
     }
+    const readsReplaces = (): boolean => {
+      const state = link.state
+      return state.kind === 'connected' && state.welcome.features.includes(READS_REPLACES_FEATURE)
+    }
     const fallbackRoute = (): RemoteDesktopRouteKind =>
       dataLane.routeKind ?? dataLane.directRouteKind ?? 'direct'
 
@@ -1755,6 +1766,7 @@ function openWebRemoteDesktopBinaryViewer(
       viewerId,
       mode: params?.mode ?? 'control',
       ...(params?.takeOver === true ? { takeOver: true } : {}),
+      ...(params?.replaces ? { replaces: params.replaces } : {}),
       ...(params?.quality ? { quality: params.quality } : {}),
       ...(params?.codec ? { codec: params.codec } : {}),
       ...(typeof params?.displayIndex === 'number' ? { displayIndex: params.displayIndex } : {}),
@@ -1790,7 +1802,7 @@ function openWebRemoteDesktopBinaryViewer(
         cleanup()
         return
       }
-      emit({ type: 'error', error: webViewerErrorOf(error) })
+      emit(remoteDesktopRefused(webViewerErrorOf(error)))
       cleanup()
       return
     }
@@ -1813,19 +1825,32 @@ function openWebRemoteDesktopBinaryViewer(
         const msg = raw as RemoteDesktopHostToViewerControl
         if (msg.type === 'session.closed') receivedServerClose = true
         emit({ type: 'control', message: msg })
+        // The host has not noticed yet that this window's last viewer lost its line. A newer one
+        // hands the control over by itself, unless its owner only lets this window watch.
+        const holder = msg.type === 'session.ready' && msg.mode === 'view' && msg.activeController
+        if (
+          holder &&
+          controlMeta.mode === 'control' &&
+          holder.viewerId === params?.replaces &&
+          !readsReplaces()
+        ) {
+          writeControl({ type: 'session.takeOver' })
+        }
       }
     })
-    controlStream.onClose(() => {
+    const streamClosed = (error?: PortError): void => {
       if (closed) return
       if (!receivedServerClose) {
+        const reason = remoteDesktopClosedFor(error)
         emit({
           type: 'closed',
-          transportDropped: true,
+          ...(reason ? { reason } : { transportDropped: true }),
           ...(activeRoute ? { routeKind: activeRoute } : {}),
         })
       }
       cleanup()
-    })
+    }
+    controlStream.onClose(streamClosed)
 
     for (const queued of queuedOutbound.splice(0)) writeControl(queued)
 
@@ -1845,7 +1870,7 @@ function openWebRemoteDesktopBinaryViewer(
       videoStream = openedVideo.stream
     } catch (error) {
       if (closed || aborting.signal.aborted) return
-      emit({ type: 'error', error: webViewerErrorOf(error) })
+      emit(remoteDesktopRefused(webViewerErrorOf(error)))
       cleanup()
       return
     }
@@ -1864,19 +1889,9 @@ function openWebRemoteDesktopBinaryViewer(
         emit({ type: 'video', packet })
       }
     })
-    videoStream.onClose(() => {
-      if (closed) return
-      if (!receivedServerClose) {
-        emit({
-          type: 'closed',
-          transportDropped: true,
-          ...(activeRoute ? { routeKind: activeRoute } : {}),
-        })
-      }
-      cleanup()
-    })
+    videoStream.onClose(streamClosed)
 
-    emit({ type: 'phase', phase: 'live', routeKind: activeRoute })
+    emit({ type: 'phase', phase: 'live', routeKind: activeRoute, viewerId })
   })()
 
   return {

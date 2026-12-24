@@ -1133,7 +1133,7 @@ struct InboxDetailPage: View {
 
   @ViewBuilder private func reportText(_ text: String, host: HostModel?) -> some View {
     let font = Typography.scaled(16, relativeTo: .body)
-    if text.contains(ArtifactLink.prefix) {
+    if ArtifactLink.isMentioned(in: text) {
       MarkdownText(markdown: text, font: font)
         .environment(\.artifactLinkHost, host)
     } else {

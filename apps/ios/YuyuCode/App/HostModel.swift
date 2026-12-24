@@ -166,6 +166,8 @@ final class HostModel: Identifiable {
   }
   /// The pull requests and issues its replies name.
   @ObservationIgnored private(set) lazy var references = GitHubReferences(host: self)
+  /// The titles of the artifacts its replies link to by address alone.
+  @ObservationIgnored private(set) lazy var artifactTitles = ArtifactTitles(client: client)
   /// Its load, while something on screen follows it.
   @ObservationIgnored private(set) lazy var load = HostLoadModel(host: self)
 
@@ -199,6 +201,12 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var remoteDesktopFeeds: [UUID: AsyncStream<ChannelMessage>.Continuation] = [:]
   /// Where the lists and threads are saved; nil once the host is removed, so nothing is saved again.
   @ObservationIgnored private(set) var deviceCache: DeviceCache?
+  /// Saves the threads of the sessions likely to be opened next, while the user waits for nothing.
+  @ObservationIgnored private var readAhead: ThreadReadAhead?
+  /// The channel of `client`, which knows what the user waits for.
+  @ObservationIgnored private let asking: AskingChannel
+  /// The sessions the host deleted, which a screen may still show but no longer saves.
+  @ObservationIgnored private var deletedSessions: Set<String> = []
   /// Where its sessions' drafts are kept; nil once the host is removed, like the cache.
   @ObservationIgnored private var drafts: DraftStore?
   /// The lists went stale only because the connection dropped, so a resumed session makes them
@@ -304,6 +312,7 @@ final class HostModel: Identifiable {
         summaryById[id] = summaries[id]
         touched.insert(id)
         if HomeTreeIndex.moves(before[id], summaries[id]) { moved = true }
+        if let old = before[id], let new = summaries[id] { readAhead?.changed(from: old, to: new) }
       }
       if changed == nil {
         summaryMutationSeq += 1
@@ -316,6 +325,7 @@ final class HostModel: Identifiable {
       if !touched.isEmpty {
         for model in sessionModels.values { model.summaryChanged(summaries[model.id]) }
         countPermissions(touched, before: before, whole: moved)
+        readAhead?.update()
       }
     }
     if tasks != cache.tasks {
@@ -517,12 +527,14 @@ final class HostModel: Identifiable {
   ) {
     self.info = info
     let artifactCache = ArtifactCache(diskFolder: deviceCache != nil ? ArtifactCache.diskFolder(for: info.id) : nil)
+    let pictures = PictureCache(diskFolder: deviceCache != nil ? PictureCache.diskFolder(for: info.id) : nil)
     let asking = AskingChannel(channel)
-    client = HostClient(channel: asking, artifactCache: artifactCache)
+    client = HostClient(channel: asking, artifactCache: artifactCache, pictures: pictures)
     screens = SessionScreens(client: client)
     botScreens = BotScreens(client: client)
     deviceListWatcher = MobileDeviceListWatcher(devices: MobileDeviceClient(channel: channel))
     remote = channel as? RemoteChannel
+    self.asking = asking
     self.deviceName = deviceName
     self.deviceCache = deviceCache
     self.drafts = drafts
@@ -540,6 +552,19 @@ final class HostModel: Identifiable {
       self?.scheduleReleaseThreads()
     }
     asking.onSlow { [weak self] in self?.answersSlowly = $0 }
+    readAhead = threadReadAhead(over: channel)
+    asking.onWait { [weak self] in self?.app?.allHosts.forEach { $0.readAhead?.update() } }
+  }
+
+  /// Reads beside `client`, whose requests are what the user waits for.
+  private func threadReadAhead(over channel: any HostChannel) -> ThreadReadAhead? {
+    #if DEBUG
+      // The benches count what a host is asked and what the cache writes.
+      if SessionBench.isOn { return nil }
+    #endif
+    guard let deviceCache else { return nil }
+    let client = HostClient(channel: channel)
+    return ThreadReadAhead(of: id, into: deviceCache, for: self) { try await client.snapshot($0) }
   }
 
   /// The thread this device saved of a session, to draw while the host is not connected.
@@ -552,9 +577,20 @@ final class HostModel: Identifiable {
   }
 
   /// Saves the session's thread as it is when the cache writes, so a thread that changes with every
-  /// batch of patches is not copied for each.
+  /// batch of patches is not copied for each. One archived or deleted by then keeps no copy.
   func saveThread(of session: SessionModel) {
-    deviceCache?.save(threadOf: session.id, on: id) { [weak session] in session?.thread }
+    deviceCache?.save(threadOf: session.id, on: id) { [weak self, weak session] in
+      guard let self, let session, !isArchived(session.id),
+        !deletedSessions.contains(session.id) || summary(session.id) != nil
+      else { return nil }
+      return session.thread
+    }
+  }
+
+  /// Deletes what this device saved of the threads of sessions the host deleted.
+  private func deleteSavedThreads(of sessionIds: Set<String>) {
+    deletedSessions.formUnion(sessionIds)
+    deviceCache?.remove(sessionIds, on: id)
   }
 
   /// The session is about to let its thread go: a save still waiting is written as it is now.
@@ -567,12 +603,20 @@ final class HostModel: Identifiable {
   func deleteCache() {
     cache.resetSessionsRevision()
     hasLiveSessionSync = false
+    readAhead?.stop()
+    readAhead = nil
     deviceCache?.remove(id)
     deviceCache = nil
     drafts?.remove(host: id)
     drafts = nil
     botOrderUnsent = false
     client.artifactCache.clearAll()
+    client.pictures.clearAll()
+  }
+
+  /// Deletes the pictures that only sessions the computer deleted since it was heard used.
+  private func forgetPictures(ofSessionsDeletedSince before: [String: SessionSummary]) {
+    client.pictures.forget(sessions: cache.deletedSessions(since: before))
   }
 
   /// The session's draft as this device kept it.
@@ -890,8 +934,14 @@ final class HostModel: Identifiable {
       }
     }
     references.setForeground(foreground)
+    readAhead?.update()
     guard let remote else { return }
     Task { await remote.setForeground(foreground) }
+  }
+
+  /// This device's network changed, or only what it costs.
+  func networkChanged(costOnly: Bool) {
+    if costOnly { readAhead?.update() } else { readAhead?.networkChanged() }
   }
 
   /// Starts following the connection; once only, so starting a host already started does nothing.
@@ -913,6 +963,8 @@ final class HostModel: Identifiable {
   func stop() {
     task?.cancel()
     task = nil
+    readAhead?.stop()
+    readAhead = nil
     screens.disconnected()
     connectionRecovery.stop()
     reloadTask?.cancel()
@@ -1194,9 +1246,11 @@ final class HostModel: Identifiable {
   func settleDeleteSession(_ id: String, at token: Double, deleted: Bool, removedIds: Set<String>) {
     cache.deleteSettled(id, at: token, deleted: deleted)
     if deleted {
+      deleteSavedThreads(of: removedIds.union([id]))
       for sessionId in removedIds.union([id]) {
         drafts?.remove(sessionId, on: self.id)
       }
+      client.pictures.forget(sessions: removedIds.union([id]))
     }
   }
 
@@ -1318,11 +1372,11 @@ final class HostModel: Identifiable {
   }
 
   func refreshBots() async {
-    let startedAtEpoch = cache.botMutationEpoch
+    let askedAt = cache.botChatsTaken
     async let listTask = try? client.bots()
     async let targetsTask = try? client.botTargets()
     if let list = await listTask {
-      cache.load(bots: list, startedAtEpoch: startedAtEpoch)
+      cache.load(bots: list, askedAt: askedAt)
       saveLists()
       settleBotOrder()
     }
@@ -1425,10 +1479,10 @@ final class HostModel: Identifiable {
 
   /// 刷新单个 Bot 最新视图。
   func refreshBot(_ botId: String) async {
-    let startedAtEpoch = cache.botMutationEpoch
+    let askedAt = cache.botChatsTaken
     guard state.isConnected, var fresh = try? await client.bot(botId) else { return }
     if botScreens.isShowing(botId), fresh.unread { fresh.unread = false }
-    cache.applyBotSnapshot(fresh, startedAtEpoch: startedAtEpoch)
+    cache.applyBotSnapshot(fresh, askedAt: askedAt)
     saveLists()
   }
 
@@ -1475,7 +1529,7 @@ final class HostModel: Identifiable {
     } else {
       AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     }
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1501,85 +1555,43 @@ final class HostModel: Identifiable {
   ) async throws -> BotSendMainResult {
     let result = try await client.sendBotChat(
       botId: botId, chatId: chatId, text: text, content: content, start: start)
-    cache.applyBotMutation(result.bot)
+    cache.applyBotAnswer(result.bot)
     saveLists()
     return result
   }
 
-  /// Archives a Bot chat optimistically, reconciling with the host snapshot or rolling back on failure.
+  /// Archives a Bot chat, shown so before the host answers; a refusal brings that chat back.
   func archiveBotChat(botId: String, chatId: String) async throws -> BotView {
-    let previous = cache.bots[botId]
-    let optimistic = previous.flatMap { Self.optimisticBotChat($0, chatId: chatId, archived: true) }
-    if let optimistic {
-      cache.applyBotMutation(optimistic)
-    }
+    cache.markBotChat(chatId, of: botId, archived: true)
     do {
       let updated = try await client.archiveBotChat(botId: botId, chatId: chatId)
-      cache.applyBotMutation(updated)
+      cache.settleBotChat(chatId, of: botId, archived: true, answer: updated)
       saveLists()
       return updated
     } catch {
-      if let previous, let optimistic, cache.bots[botId] == optimistic {
-        cache.applyBotMutation(previous)
-      }
+      cache.settleBotChat(chatId, of: botId, archived: true, answer: nil)
       throw error
     }
   }
 
-  /// Restores an archived Bot chat optimistically, reconciling with the host snapshot or rolling back on failure.
+  /// Restores an archived Bot chat, shown so before the host answers; a refusal archives it again.
   func restoreBotChat(botId: String, chatId: String) async throws -> BotView {
-    let previous = cache.bots[botId]
-    let optimistic = previous.flatMap { Self.optimisticBotChat($0, chatId: chatId, archived: false) }
-    if let optimistic {
-      cache.applyBotMutation(optimistic)
-    }
+    cache.markBotChat(chatId, of: botId, archived: false)
     do {
       let updated = try await client.restoreBotChat(botId: botId, chatId: chatId)
-      cache.applyBotMutation(updated)
+      cache.settleBotChat(chatId, of: botId, archived: false, answer: updated)
       saveLists()
       return updated
     } catch {
-      if let previous, let optimistic, cache.bots[botId] == optimistic {
-        cache.applyBotMutation(previous)
-      }
+      cache.settleBotChat(chatId, of: botId, archived: false, answer: nil)
       throw error
     }
-  }
-
-  /// Applies a local archive/restore transition to a cached BotView before the host replies.
-  private static func optimisticBotChat(_ bot: BotView, chatId: String, archived: Bool) -> BotView? {
-    guard var chats = bot.chats, let index = chats.firstIndex(where: { $0.id == chatId }) else {
-      return nil
-    }
-    var next = bot
-    let target = chats[index]
-    if archived {
-      if target.sessionId == nil {
-        chats.remove(at: index)
-      } else {
-        chats[index].archived = true
-      }
-      next.chats = chats
-      if next.defaultChatId == chatId || (target.sessionId != nil && next.mainSessionId == target.sessionId) {
-        let nextDefault = chats.filter(\.isDefaultCandidate).max(by: { $0.updatedAt < $1.updatedAt })
-        next.defaultChatId = nextDefault?.id
-        next.mainSessionId = nextDefault?.sessionId
-      }
-    } else {
-      chats[index].archived = false
-      next.chats = chats
-      if next.defaultChatId == nil && chats[index].isDefaultCandidate {
-        next.defaultChatId = chatId
-        next.mainSessionId = chats[index].sessionId
-      }
-    }
-    return next == bot ? nil : next
   }
 
   /// 永久删除一条 Bot 对话及其底层会话。
   func deleteBotChat(botId: String, chatId: String) async throws -> BotView {
     let updated = try await client.deleteBotChat(botId: botId, chatId: chatId)
-    cache.applyBotMutation(updated)
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1587,7 +1599,7 @@ final class HostModel: Identifiable {
   /// 重命名指定 Bot 对话。
   func renameBotChat(botId: String, chatId: String, title: String) async throws -> BotView {
     let updated = try await client.renameBotChat(botId: botId, chatId: chatId, title: title)
-    cache.applyBotMutation(updated)
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1595,7 +1607,7 @@ final class HostModel: Identifiable {
   /// 将指定个人对话设为当前默认对话。
   func setBotDefaultChat(botId: String, chatId: String) async throws -> BotView {
     let updated = try await client.setBotDefaultChat(botId: botId, chatId: chatId)
-    cache.applyBotMutation(updated)
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1603,7 +1615,7 @@ final class HostModel: Identifiable {
   /// 单独设置某条对话的权限级别。
   func setBotChatLevel(botId: String, chatId: String, level: BotGrantLevel) async throws -> BotView {
     let updated = try await client.setBotChatLevel(botId: botId, chatId: chatId, level: level)
-    cache.applyBotMutation(updated)
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1675,7 +1687,7 @@ final class HostModel: Identifiable {
   ) async throws -> BotView {
     let updated = try await client.connectBotChannel(
       botId: botId, channelKey: channelKey, credentials: credentials)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     await refreshBotChannels()
     return updated
   }
@@ -1683,7 +1695,7 @@ final class HostModel: Identifiable {
   /// 断开并忘掉单个 Bot 在一对一外部渠道的凭据。
   func disconnectBotChannel(botId: String, channelKey: String) async throws -> BotView {
     let updated = try await client.disconnectBotChannel(botId: botId, channelKey: channelKey)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     await refreshBotChannels()
     return updated
   }
@@ -1712,7 +1724,7 @@ final class HostModel: Identifiable {
   ) async throws -> BotView {
     let updated = try await client.answerBotChannelReply(
       botId: botId, replyId: replyId, sendToChannel: sendToChannel, text: text)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1720,7 +1732,7 @@ final class HostModel: Identifiable {
   /// 新建 Webhook 入口并返回一次性签名密钥。
   func createBotWebhook(botId: String, webhook: BotWebhookInput) async throws -> BotWebhookSecretResult {
     let result = try await client.createBotWebhook(botId: botId, webhook: webhook)
-    cache.apply(.botChanged(result.bot))
+    cache.applyBotAnswer(result.bot)
     saveLists()
     return result
   }
@@ -1728,7 +1740,7 @@ final class HostModel: Identifiable {
   /// 更新已有 Webhook 入口。
   func updateBotWebhook(botId: String, webhookId: String, changes: BotWebhookInput) async throws -> BotView {
     let updated = try await client.updateBotWebhook(botId: botId, webhookId: webhookId, changes: changes)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1736,7 +1748,7 @@ final class HostModel: Identifiable {
   /// 轮换 Webhook 签名密钥并返回新的一次性密钥。
   func rotateBotWebhook(botId: String, webhookId: String) async throws -> BotWebhookSecretResult {
     let result = try await client.rotateBotWebhook(botId: botId, webhookId: webhookId)
-    cache.apply(.botChanged(result.bot))
+    cache.applyBotAnswer(result.bot)
     saveLists()
     return result
   }
@@ -1744,7 +1756,7 @@ final class HostModel: Identifiable {
   /// 删除指定 Webhook 入口。
   func removeBotWebhook(botId: String, webhookId: String) async throws -> BotView {
     let updated = try await client.removeBotWebhook(botId: botId, webhookId: webhookId)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1752,7 +1764,7 @@ final class HostModel: Identifiable {
   /// 在宿主机上创建新 Bot，并立即同步到本地缓存。
   func createBot(_ draft: BotDraft) async throws -> BotView {
     let created = try await client.createBot(draft)
-    cache.apply(.botChanged(created))
+    cache.applyBotAnswer(created)
     saveLists()
     return created
   }
@@ -1760,7 +1772,7 @@ final class HostModel: Identifiable {
   /// 增量更新 Bot 配置、受管项目、权限上限或 ROLE.md，并刷新本地状态。
   func updateBot(_ botId: String, changes: BotChanges) async throws -> BotView {
     let updated = try await client.updateBot(botId, changes: changes)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1777,7 +1789,7 @@ final class HostModel: Identifiable {
   /// 重置 Bot 的主对话线程并同步新状态。
   func resetBotMain(_ botId: String) async throws -> BotView {
     let updated = try await client.resetBotMain(botId)
-    cache.applyBotMutation(updated)
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1842,7 +1854,7 @@ final class HostModel: Identifiable {
 
   func bindBotChannel(botId: String, channelKey: String, binding: BotChannelBindingPatch) async throws -> BotView {
     let updated = try await client.bindBotChannel(botId: botId, channelKey: channelKey, binding: binding)
-    cache.apply(.botChanged(updated))
+    cache.applyBotAnswer(updated)
     saveLists()
     return updated
   }
@@ -1865,7 +1877,7 @@ final class HostModel: Identifiable {
   func setBotPaused(_ botId: String, paused: Bool) {
     run {
       let updated = try await self.client.setBotPaused(botId, paused: paused)
-      self.cache.apply(.botChanged(updated))
+      self.cache.applyBotAnswer(updated)
       self.saveLists()
     }
   }
@@ -1877,7 +1889,7 @@ final class HostModel: Identifiable {
     let result = try await client.sendBotMain(
       botId: botId, text: text, content: content,
       sourceSessionId: sourceSessionId, sourceHostId: sourceHostId, start: start)
-    cache.applyBotMutation(result.bot)
+    cache.applyBotAnswer(result.bot)
     saveLists()
     return result
   }
@@ -2081,6 +2093,7 @@ final class HostModel: Identifiable {
         browserTabs.clear()
         clearSshLeases()
         screens.disconnected()
+        readAhead?.disconnected()
         botScreens.disconnected()
         deviceListWatcher.disconnected()
         daemonBackfillTask?.cancel()
@@ -2102,6 +2115,8 @@ final class HostModel: Identifiable {
         removeUnusedAttachments()
         app?.pairingRequests.connected(self)
         if !resuming {
+          readAhead?.connected()
+          cache.reconnected()
           browserTabs.clear()
           clearSshLeases()
           client.invalidateArtifactLists()
@@ -2129,6 +2144,7 @@ final class HostModel: Identifiable {
             }
           }
         }
+        artifactTitles.changed()
         if let reloadGeneration {
           startReload(generation: reloadGeneration)
         } else {
@@ -2244,7 +2260,9 @@ final class HostModel: Identifiable {
         }
         if let artifactEvent = ArtifactEvent(json: json) {
           switch artifactEvent {
-          case .changed, .version: client.invalidateArtifactLists()
+          case .changed, .version:
+            client.invalidateArtifactLists()
+            artifactTitles.changed()
           case .activity, .comments: break
           }
         }
@@ -2278,10 +2296,14 @@ final class HostModel: Identifiable {
         // A task's page reads its whole view from the event, of which the list keeps the summary.
         switch event {
         case .taskChanged, .taskRemoved: listeners.values.forEach { $0.yield(json) }
+        case .sessionSummary(let summary, _):
+          if summary.archivedAt != nil { readAhead?.tidy() }
         case .sessionRemoved(let sessionId, _):
+          deleteSavedThreads(of: [sessionId])
           viewers[sessionId] = nil
           browserTabs.forget(sessionId)
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
+          client.pictures.forget(sessions: [sessionId])
         case .botRemoved(let botId):
           AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
           app?.prunePendingShares(forHost: id, botId: botId)
@@ -2496,14 +2518,18 @@ final class HostModel: Identifiable {
         cache.cancelSessionsSync(syncToken)
         return
       }
+      let before = cache.summaries
       if cache.finishSessionsSync(syncToken, sync: synced, clearPrepared: false) {
         hasLiveSessionSync = true
+        forgetPictures(ofSessionsDeletedSince: before)
         if synced.runState {
           reportsRunState = true
         } else if synced.delta?.full != false {
           reportsRunState = false
         }
         saveLists()
+        deleteSavedThreads(of: cache.deletedSessions(since: before))
+        readAhead?.synced()
       }
     } catch {
       cache.cancelSessionsSync(syncToken)
@@ -2550,8 +2576,10 @@ final class HostModel: Identifiable {
         await screensBack
         return
       }
+      let before = cache.summaries
       if cache.finishSessionsSync(syncToken, sync: lists.0, clearPrepared: true) {
         hasLiveSessionSync = true
+        forgetPictures(ofSessionsDeletedSince: before)
       }
       cache.loadMetadata(projects: lists.1, agents: lists.2, agentOptions: lists.3)
       if lists.0.runState {
@@ -2560,7 +2588,7 @@ final class HostModel: Identifiable {
         reportsRunState = false
       }
       // Apart, since older hosts have no tasks, Bots, or cloud setting fields.
-      let botsStartedAtEpoch = cache.botMutationEpoch
+      let botsAskedAt = cache.botChatsTaken
       async let tasksList = try? client.tasks()
       async let botsList = try? client.bots()
       async let targetsList = try? client.botTargets()
@@ -2578,9 +2606,13 @@ final class HostModel: Identifiable {
         await screensBack
         return
       }
-      if let tasks { cache.load(tasks: tasks) }
+      if let tasks {
+        let before = cache.summaries
+        cache.load(tasks: tasks)
+        forgetPictures(ofSessionsDeletedSince: before)
+      }
       if let bots {
-        cache.load(bots: bots, startedAtEpoch: botsStartedAtEpoch)
+        cache.load(bots: bots, askedAt: botsAskedAt)
         clearUnreadForVisibleBots()
         app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(bots.bots.map(\.id)))
       }
@@ -2593,6 +2625,8 @@ final class HostModel: Identifiable {
       cachedAt = nil
       listsDropped = false
       saveLists()
+      deleteSavedThreads(of: cache.deletedSessions(since: before))
+      readAhead?.synced()
       if bots != nil { settleBotOrder() }
       app?.flushOfflineBotShares(for: id)
     } catch {
@@ -2623,6 +2657,18 @@ final class HostModel: Identifiable {
       return Task { await model.reopened(snapshot) }
     }
     for task in tasks { await task.value }
+  }
+}
+
+extension HostModel: ThreadReadAheadSource {
+  var isInFront: Bool { app?.isInFront ?? false }
+  /// On any computer: they share this device's network.
+  var isAwaited: Bool { app?.allHosts.contains { $0.asking.isAwaited } ?? false }
+  var network: ThreadReadAhead.Network? { app?.networkCost }
+  func follows(_ sessionId: String) -> Bool { screens.isOnScreen(sessionId) || screens.isWatched(sessionId) }
+  /// Going back to one left before draws the thread in memory first, which is now the older one.
+  func didReadAhead(_ sessionId: String) {
+    if !follows(sessionId) { sessionModels[sessionId]?.releaseThread() }
   }
 }
 

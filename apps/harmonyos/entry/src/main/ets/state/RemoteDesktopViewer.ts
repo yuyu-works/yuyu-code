@@ -1,7 +1,7 @@
 import {
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
-  RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES, decodeBase64,
-  pluginSupportsRemoteDesktopInputReleaseAll,
+  RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
+  decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   DataLaneRoute, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
@@ -28,6 +28,8 @@ export class DesktopViewState {
   operator = false;
   screens: number[] = [];
   screen = 0;
+  /** How wide that screen is in its own points, or 0 if the computer did not say. */
+  screenWidth = 0;
   quality: RemoteDesktopQuality = 'auto';
   rtt = 0;
   fps = 0;
@@ -36,6 +38,8 @@ export class DesktopViewState {
   codec = '';
   notice = '';
   cursorIncluded = false;
+  /** The computer takes which click in a row one is, so that none has to wait for the next. */
+  countsClicks = false;
 }
 
 /** What the user chose on a desktop, for the one that replaces it. */
@@ -72,6 +76,15 @@ function name(value: unknown): string {
 
 function display(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 15;
+}
+
+// Computers give the width in pixels, of which a Mac can have two for each point. What no screen can be is unknown.
+function pointsWide(row: DesktopEvent | undefined): number {
+  const pixels = row?.width;
+  const scale = row?.scaleFactor;
+  if (typeof pixels !== 'number') return 0;
+  const points = pixels / (typeof scale === 'number' && scale > 0 ? scale : 1);
+  return points >= 100 && points <= 32768 ? points : 0;
 }
 
 export function desktopSetup(status: DesktopEvent): DesktopIssue | undefined {
@@ -119,6 +132,7 @@ export class RemoteDesktopViewer {
   private displayRevision = 0;
   private startupRecoveryRevision = 0;
   private selecting?: number;
+  private readonly widths = new Map<number, number>();
   private presentation?: () => void;
   private pictureQueued = false;
   private early: DesktopEvent[] = [];
@@ -139,6 +153,7 @@ export class RemoteDesktopViewer {
   }
 
   private publish(): void {
+    this.state.screenWidth = this.widths.get(this.state.screen) ?? 0;
     this.output.update({ ...this.state });
   }
 
@@ -335,9 +350,13 @@ export class RemoteDesktopViewer {
       if (!display(e.activeDisplayIndex)) { this.close('disconnected'); return; }
       const screens: number[] = [];
       if (Array.isArray(e.displays)) {
-        for (const row of e.displays) {
-          const index = record(row)?.index;
-          if (display(index) && !screens.includes(index)) screens.push(index);
+        this.widths.clear();
+        for (const item of e.displays) {
+          const row = record(item);
+          const index = row?.index;
+          if (!display(index) || screens.includes(index)) continue;
+          screens.push(index);
+          this.widths.set(index, pointsWide(row));
         }
       }
       if (!screens.includes(e.activeDisplayIndex)) screens.push(e.activeDisplayIndex);
@@ -355,6 +374,9 @@ export class RemoteDesktopViewer {
       } else {
         this.state.screen = e.activeDisplayIndex;
         this.id = String(e.viewerId);
+        // Older computers leave the list out, and one whose plugin changed names what the new one takes.
+        this.state.countsClicks = Array.isArray(e.capabilities) &&
+          e.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY);
         // Packets that never render would leave a blank screen with no deadline.
         if (!this.ready) this.awaitPicture();
         this.ready = true;

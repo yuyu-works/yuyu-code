@@ -18,7 +18,7 @@ import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
 import { parseShownSessions } from '@shared/front-sessions'
-import type { HostMethod, HostParams, HostResult } from '@shared/agent-host'
+import type { HostEvent, HostMethod, HostParams, HostResult } from '@shared/agent-host'
 import { errorAnswer, messageHeader } from '@shared/artifact-capabilities'
 import { isHtmlPath } from '@shared/artifact-files'
 import { ARTIFACT_ID } from '@shared/artifacts'
@@ -99,6 +99,7 @@ import {
   RESPONSE_STREAM_FEATURE,
   RESUME_MS,
   RESUME_VERSION,
+  ROUTINE_KEEP_ALL_RUNS_FEATURE,
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_EXISTING_WORKTREE_FEATURE,
   MANUAL_UNREAD_FEATURE,
@@ -136,6 +137,7 @@ import {
   type RdRelayBinding,
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
+import { REMOTE_DESKTOP_REPLACES_FEATURE } from '@shared/remote-desktop'
 import { WEB_PUSH_FEATURE, type NotificationsWithdrawn } from '@shared/remote/web-push'
 import { removalAt } from '@shared/remote/status'
 import {
@@ -218,6 +220,7 @@ import {
   type OutboxWriteTiming,
 } from './outbox'
 import type { PairingCode, PairingCodes } from './pairing'
+import { StatePacer } from './state-pacer'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
 
@@ -1918,6 +1921,16 @@ class DeviceSession {
   /** What the device last heard of the regions, and when; and the send held back meanwhile. */
   private regionsSent: { shape: string; rtts: string; at: number } | null = null
   private regionsTimer: ReturnType<typeof setTimeout> | null = null
+  /** Keeps the states of the host's sessions and Bots from filling the device's link. */
+  private readonly states = new StatePacer({
+    send: (message) => this.send(message),
+    open: (kind, id) =>
+      kind === 'bot'
+        ? this.foreground && this.shownBot?.botId === id
+        : this.showing(id) || (this.foreground && this.shownBot?.chatSessionId === id),
+    listing: () =>
+      [...this.pendingRequests.values()].some(({ method }) => method === 'sessions.list'),
+  })
   /** What the device last heard of the host's own relays and routing policy, plus deferred RTT timer. */
   private ownRelaySent: { key: string; rtts: string; at: number } | null = null
   private ownRelayTimer: ReturnType<typeof setTimeout> | null = null
@@ -2379,6 +2392,7 @@ class DeviceSession {
     this.regionsTimer = null
     if (this.ownRelayTimer) clearTimeout(this.ownRelayTimer)
     this.ownRelayTimer = null
+    this.states.close()
     this.server.forgetToken(this.token)
     this.token = null
     this.outbox.close()
@@ -2545,6 +2559,7 @@ class DeviceSession {
         MANUAL_UNREAD_FEATURE,
         QUEUE_REORDER_FEATURE,
         BOT_ROUTINE_FULL_ACCESS_FEATURE,
+        ROUTINE_KEEP_ALL_RUNS_FEATURE,
         BOT_MOVE_KEEPS_CHATS_FEATURE,
         ...(this.personalAgentV1Enabled() ? [PERSONAL_AGENT_V1_FEATURE] : []),
         RESPONSE_STREAM_FEATURE,
@@ -2553,6 +2568,7 @@ class DeviceSession {
         ...(this.server.options.prepareRdRelay && this.server.options.openRemoteDesktopLanePort
           ? [RD_RELAY_FEATURE]
           : []),
+        ...(this.server.options.openRemoteDesktopLanePort ? [REMOTE_DESKTOP_REPLACES_FEATURE] : []),
         FILE_TRANSFER_FEATURE,
         HOST_FS_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
@@ -2698,13 +2714,6 @@ class DeviceSession {
     const message = parseP2p(value)
     if (!message) return
     const { log } = this.server.options
-    // Only log fixed stages and parsed reasons. SDP and candidates contain network addresses.
-    if (message.type === 'p2p.offer') {
-      log('info', `Data lane: P2P offer received (direct=${this.server.addresses.length})`)
-    }
-    if (message.type === 'p2p.close') {
-      log('info', `Data lane: P2P peer closed (${message.reason ?? 'closed'})`)
-    }
     if (!this.offersP2p) return
     const system = this.server.peers()
     if (!system) {
@@ -2716,13 +2725,9 @@ class DeviceSession {
     }
     this.p2p ??= new PeerAnswers({
       system,
-      send: (answer) => {
-        if (answer.type === 'p2p.answer') log('info', 'Data lane: P2P answer sent')
-        if (answer.type === 'p2p.close') {
-          log('info', `Data lane: P2P failed (${answer.reason ?? 'closed'})`)
-        }
-        this.send(answer)
-      },
+      send: (answer) => this.send(answer),
+      // SDP and candidates contain network addresses, which the line leaves out.
+      log: (line) => log('info', `Data lane: P2P ${line}`),
       accept: (transport) => {
         log('info', 'Data lane: P2P channel opened')
         this.server.accept(transport, 'p2p')
@@ -2955,6 +2960,7 @@ class DeviceSession {
     this.devices?.setForeground(this.foreground)
     if (!this.port) return
     if (this.foreground) {
+      this.states.flush()
       if (force || (!this.hostShown && this.shown.size > 0)) {
         this.hostShown = this.shown.size > 0
         void this.ask('sessions.show', {
@@ -3462,6 +3468,10 @@ class DeviceSession {
   /** A message from the agent host on its way to the device, a result's binary values as streams. */
   private toDevice(data: unknown): void {
     const response = data as { type?: unknown; id?: unknown; result?: unknown }
+    if (response?.type === 'event') {
+      if (this.live) this.states.take(data as { event: HostEvent })
+      return
+    }
     const binary =
       typeof data === 'object' && data !== null && response.type === 'response'
         ? findPlaces(response as Record<string, unknown>, 'result', isBinary)
@@ -3525,7 +3535,9 @@ class DeviceSession {
     const { type, id, result } = data as Record<string, unknown>
     this.titles.received(data as Record<string, unknown>)
     if (type === 'response' && typeof id === 'number') {
-      const show = this.pendingRequests.get(id)?.show
+      const request = this.pendingRequests.get(id)
+      if (request) this.states.answering(request.method, result)
+      const show = request?.show
       if (show && show.order > this.confirmedShow) {
         this.confirmedShow = show.order
         const ids = [...new Set(show.sessionIds)]
@@ -3535,6 +3547,7 @@ class DeviceSession {
           ? ids.filter((id) => opened.includes(id) || this.openedAway.includes(id))
           : []
         this.shown = new Set(ids)
+        this.outbox.setFront(this.shown)
         this.shownFocused = show.focused
         if (show.order > this.showBeforeResume && isMobileApprovalDevice(this.device)) {
           this.outbox.showSessions(show.patchResync ? this.shown : null)

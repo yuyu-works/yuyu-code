@@ -12,6 +12,7 @@ import { openTeamDevices } from '@renderer/stores/view'
 import { useTeamWorkspaceText } from './team-i18n'
 import { Button, TeamIcon } from './team-parts'
 import { personName } from './team-status-format'
+import { restoreStep } from './team-ui-model'
 
 export function TeamPeopleNotices({ detail }: { detail: TeamDetailSnapshot }) {
   const { t } = useTeamWorkspaceText()
@@ -49,15 +50,30 @@ export function TeamPeopleNotices({ detail }: { detail: TeamDetailSnapshot }) {
   )
 }
 
-/** On a page whose actions a paused team refuses. Devices & security says why, and what to do. */
+/**
+ * On a page whose actions are refused while the team is paused or its server is being restored.
+ * Devices & security says why, and what to do.
+ */
 export function TeamPausedNotice({ summary }: { summary: TeamSummary }) {
   const { t } = useTeamWorkspaceText()
-  if (summary.lockState.level === 'none') return null
+  const step = restoreStep(summary)
+  const isPaused = summary.lockState.level !== 'none' && step !== 'wait'
+  if (!isPaused && !step) return null
   return (
-    <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
+    <div
+      className="yy-team-banner mb-4"
+      data-tone={isPaused ? 'bad' : 'warn'}
+      role={isPaused ? 'alert' : 'status'}
+    >
       <TeamIcon icon={Alert02Icon} size={16} />
       <div className="yy-team-banner__content">
-        <b>{t('teamWorkspace.devices.lockedTitle')}</b>
+        <b>
+          {isPaused
+            ? t('teamWorkspace.devices.lockedTitle')
+            : step === 'wait'
+              ? t('teamWorkspace.restore.waitTitle')
+              : t('teamWorkspace.restore.title')}
+        </b>
       </div>
       <Button size="sm" variant="secondary" onClick={() => openTeamDevices(summary.teamId)}>
         {t('teamWorkspace.nav.goToDevices')}

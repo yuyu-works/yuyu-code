@@ -3,7 +3,7 @@ import type { ChannelMessage } from '@shared/remote/channel'
 import { BYTES_PER_FRAME } from '@shared/remote/channel'
 import { bytesSource, Downloads, type DownloadSource } from './downloads'
 import { Outbox, OUTBOX_LIMITS } from './outbox'
-import { MAX_WINDOW, START_WINDOW } from './stream-window'
+import { MAX_WINDOW, RESUME_WINDOW, START_WINDOW } from './stream-window'
 
 const KB = 1024
 
@@ -245,7 +245,7 @@ describe('Downloads', () => {
     expect(outbox.highWater()).toBe(MAX_WINDOW)
 
     reconnect(20 * KB)
-    expect(outbox.highWater()).toBe(START_WINDOW)
+    expect(outbox.highWater()).toBe(RESUME_WINDOW)
   })
 
   it('goes on past a file that cannot be read and a picture that is cancelled', async () => {

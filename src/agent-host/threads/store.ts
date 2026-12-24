@@ -622,11 +622,14 @@ export class ThreadStore {
     return this.read({ op: 'titleEntries', sessionId }, sessionId)
   }
 
-  /** A session's entries of one kind, newest first, without the rest of the thread. */
+  /**
+   * A session's entries of one kind, newest first, without the rest of the thread; `damaged` when
+   * others of it are stored that do not read.
+   */
   byKind(
     sessionId: string,
     kind: ThreadEntry['kind'],
-  ): Promise<{ head: ThreadHead; entries: PositionedEntry[] } | null> {
+  ): Promise<{ head: ThreadHead; entries: PositionedEntry[]; damaged?: true } | null> {
     return this.read({ op: 'byKind', sessionId, kind }, sessionId)
   }
 

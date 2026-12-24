@@ -1,6 +1,7 @@
 // 1:1 port of Kettu for iOS MediaReferences.swift, BlockRenderPolicy.swift, MathMarkup,
 // SvgBackdrop, and MediaViewerState (PR #83 & PR #85).
 
+import { artifactLinkPrefixLength } from './ArtifactLink';
 import { isFileURI, safeDecodePercent } from './MarkdownLinks';
 import { hasGlobWildcard, isLocalFileTarget, mediaKindOfPath } from './LocalFileLink';
 import type { MediaKind } from './LocalFileLink';
@@ -1167,6 +1168,20 @@ function matchBracketMathBlock(
   return null;
 }
 
+/**
+ * The end of the bracketed name that starts at `start` when it names a link to an artifact, or -1.
+ * Brackets in the artifact's title are escaped there, and are no formula.
+ */
+function artifactLinkNameEnd(line: string, start: number): number {
+  let end = start + 1;
+  while (end < line.length && line[end] !== ']') {
+    // Another bracket opens, and is looked at on its own.
+    if (line[end] === '[') return -1;
+    end += line[end] === '\\' ? 2 : 1;
+  }
+  return line[end + 1] === '(' && artifactLinkPrefixLength(line, end + 2) > 0 ? end + 1 : -1;
+}
+
 function rewriteInlineMathLine(line: string): string {
   if (!line.includes('$') && !line.includes('\\(') && !line.includes('\\[')) return line;
   let out = '';
@@ -1187,6 +1202,15 @@ function rewriteInlineMathLine(line: string): string {
         i = tickEnd;
       }
       continue;
+    }
+
+    if (ch === '[') {
+      const nameEnd = artifactLinkNameEnd(line, i);
+      if (nameEnd >= 0) {
+        out += line.slice(i, nameEnd);
+        i = nameEnd;
+        continue;
+      }
     }
 
     if (ch === '\\' && i + 1 < line.length) {

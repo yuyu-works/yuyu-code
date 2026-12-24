@@ -1,30 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { RemoteDesktopStickyModifiers } from '@yuyu/kit';
 import { RemoteDesktopGestures, showsDesktopPointer } from '../main/ets/state/RemoteDesktopGestures.ts';
 
 const point = (x, y) => ({ x, y });
 const center = point(200, 200);
 const fingers = (radius, y = 200) => [point(200 - radius, y), point(200 + radius, y)];
 
-function setup(t, pad = true) {
+// `counts`: the computer takes which click in a row one is.
+function setup(t, pad = true, counts = false) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
   const events = [];
   const holds = { count: 0 };
+  const keys = new RemoteDesktopStickyModifiers();
   const g = new RemoteDesktopGestures({
-    input: e => events.push(e),
+    input: e => {
+      keys.attach(e);
+      events.push(e);
+    },
     release: () => events.push('release'),
     toggleChrome: () => events.push('chrome'),
     changed: () => {},
     held: () => { holds.count++; },
   });
   g.layout(400, 400, 1920, 1080);
-  g.mode(pad, true, false);
+  g.mode(pad, true, false, false, counts);
   events.length = 0;
   const tap = p => { g.touch([p], true); g.touch([], false); };
-  return { g, events, holds, tap, wait: ms => t.mock.timers.tick(ms) };
+  const wait = ms => t.mock.timers.tick(ms);
+  // Goes to the right by `length`, at `speed` vp a second, as a screen tells of it.
+  const slide = (from, length, speed) => {
+    const count = Math.max(1, Math.round(length / speed * 1000 / 16));
+    for (let i = 1; i <= count; i++) {
+      wait(16);
+      g.touch([point(from.x + length * i / count, from.y)], false);
+    }
+  };
+  return { g, events, holds, keys, tap, wait, slide };
 }
 
 const names = events => events.map(e => e.action ?? e.kind ?? e);
+
+// Each with which click in a row it says it is, and moves that follow each other as one.
+const heard = events => events
+  .map(e => e.kind === 'mouseButton' ? (e.button === 'left' ? '' : e.button + ' ') + e.action + (e.clicks ?? '') :
+    e.kind ?? e)
+  .filter((name, i, all) => !name.startsWith('mouseMove') || name !== all[i - 1]);
 
 test('direct input maps the fitted video, ignores the bars and separates taps and holds', t => {
   const { g, events, holds, tap, wait } = setup(t, false);
@@ -74,25 +95,318 @@ test('with the mouse buttons shown, direct touch leaves the pointer at the last 
   ]);
 });
 
-test('in pointer mode a long press holds the left button until the finger lifts', t => {
-  const { g, events, holds, wait } = setup(t);
+// What a hand does in pointer mode, what a computer that counts clicks hears, and what any other does.
+const HANDS = [
+  ['one tap', h => h.tap(center), ['click1'], ['click']],
+  ['two taps', h => {
+    h.tap(center);
+    h.wait(120);
+    h.tap(center);
+  }, ['click1', 'click2'], ['doubleClick']],
+  ['three taps', h => {
+    for (let i = 0; i < 3; i++) {
+      h.tap(center);
+      h.wait(120);
+    }
+  }, ['click1', 'click2', 'click3'], ['doubleClick', 'click']],
+  ['two taps too far apart in time', h => {
+    h.tap(center);
+    h.wait(330);
+    h.tap(center);
+  }, ['click1', 'click1'], ['click', 'click']],
+  ['a tap, then a touch that stays and slides', h => {
+    h.tap(center);
+    h.wait(100);
+    h.g.touch([center], true);
+    h.wait(200);
+    h.slide(center, 60, 200);
+    h.g.touch([], false);
+  }, ['click1', 'down1', 'mouseMoveRel', 'up1'], ['down', 'mouseMoveRel', 'up']],
+  ['a tap, then a slide at once', h => {
+    h.tap(center);
+    h.wait(100);
+    h.g.touch([center], true);
+    h.slide(center, 60, 300);
+    h.g.touch([], false);
+  }, ['click1', 'mouseMoveRel'], ['click', 'mouseMoveRel']],
+  ['a tap, then a slow slide', h => {
+    h.tap(center);
+    h.wait(200);
+    h.g.touch([center], true);
+    h.slide(center, 40, 20);
+    h.g.touch([], false);
+  }, ['click1', 'mouseMoveRel'], ['click', 'mouseMoveRel']],
+  ['a rest of half a second, then a slide', h => {
+    h.g.touch([center], true);
+    h.wait(500);
+    h.slide(center, 60, 300);
+    h.g.touch([], false);
+  }, ['mouseMoveRel'], ['mouseMoveRel']],
+  ['a rest of two seconds, then a slow slide', h => {
+    h.g.touch([center], true);
+    h.wait(2000);
+    h.slide(center, 40, 20);
+    h.g.touch([], false);
+  }, ['mouseMoveRel'], ['mouseMoveRel']],
+  ['a long touch', h => {
+    h.g.touch([center], true);
+    h.wait(600);
+    h.g.touch([], false);
+  }, [], []],
+  ['a tap, then two fingers one after the other', h => {
+    h.tap(center);
+    h.wait(100);
+    h.g.touch([center], true);
+    h.wait(30);
+    h.g.touch(fingers(40), true);
+    h.wait(50);
+    h.g.touch([], false);
+  }, ['click1', 'right click'], ['click', 'right click']],
+  ['a second finger on a drag', h => {
+    h.tap(center);
+    h.wait(100);
+    h.g.touch([center], true);
+    h.wait(200);
+    h.slide(center, 60, 300);
+    h.g.touch([point(260, 200), point(340, 200)], true);
+    h.wait(50);
+    h.g.touch([], false);
+  }, ['click1', 'down1', 'mouseMoveRel', 'up1'], ['down', 'mouseMoveRel', 'up']],
+];
+
+for (const counts of [true, false]) {
+  const computer = counts ? 'a computer that counts clicks' : 'one that does not';
+  for (const [name, play, counted, plain] of HANDS) {
+    test(`${name}, for ${computer}`, t => {
+      const h = setup(t, true, counts);
+      play(h);
+      h.wait(1000);
+      assert.deepEqual(heard(h.events), counts ? counted : plain);
+      assert.equal(h.g.dragging, false);
+      // Only a touch that takes hold of something is felt.
+      assert.equal(h.holds.count, (counts ? counted : plain).some(e => e.startsWith('down')) ? 1 : 0);
+    });
+  }
+}
+
+for (const pad of [true, false]) {
+  const mode = pad ? 'pointer mode' : 'direct touch';
+  test('a computer that counts clicks gets each one as the finger lifts, in ' + mode, t => {
+    const { g, events, tap, wait } = setup(t, pad, true);
+    for (let i = 1; i <= 11; i++) {
+      tap(center);
+      assert.deepEqual(events.filter(e => e.kind === 'mouseButton').at(-1),
+        { kind: 'mouseButton', button: 'left', action: 'click', x: 0.5, y: 0.5, clicks: Math.min(i, 9) });
+      assert.equal(events.filter(e => e.kind === 'mouseButton').length, i);
+      wait(200);
+    }
+    wait(120);
+    tap(center);
+    assert.equal(events.at(-1).clicks, 1);
+    // Any other computer still waits to see whether a second one follows.
+    g.mode(pad, true, false);
+    events.length = 0;
+    tap(center);
+    wait(319);
+    assert.deepEqual(events, []);
+    wait(1);
+    assert.deepEqual(heard(events), pad ? ['click'] : ['mouseMove', 'click']);
+  });
+
+  test('later clicks of a row go where the first one went, with the same modifiers, in ' + mode, t => {
+    const { g, events, keys, tap, wait } = setup(t, pad, true);
+    g.remote(0.5, 0.5);
+    keys.tap('meta', 0);
+    tap(center);
+    wait(60);
+    // The computer rounds the pointer to a pixel, and the finger comes down a little beside.
+    g.remote(0.5004, 0.4996);
+    tap(point(206, 195));
+    wait(60);
+    tap(point(195, 203));
+    const clicks = events.filter(e => e.kind === 'mouseButton');
+    assert.deepEqual(clicks.map(e => [e.clicks, e.x, e.y, e.modifiers]),
+      [1, 2, 3].map(i => [i, 0.5, 0.5, ['meta']]));
+    // The next row starts over.
+    wait(400);
+    tap(center);
+    assert.equal(events.at(-1).clicks, 1);
+    assert.equal(events.at(-1).modifiers, undefined);
+  });
+
+  test('a drag after a tap says it is a first click and keeps the modifiers of the tap, in ' + mode, t => {
+    const { g, events, keys, tap, wait, slide } = setup(t, pad, true);
+    keys.tap('alt', 0);
+    tap(center);
+    wait(100);
+    g.touch([center], true);
+    if (pad) wait(200);
+    slide(center, 100, 400);
+    g.touch([], false);
+    const move = pad ? 'mouseMoveRel' : 'mouseMove';
+    assert.deepEqual(heard(events).filter(name => name !== 'mouseMove'),
+      ['click1', 'down1', ...(pad ? [move] : []), 'up1']);
+    const buttons = events.filter(e => e.kind === 'mouseButton');
+    assert.deepEqual(buttons.map(e => e.modifiers), [['alt'], ['alt'], undefined]);
+    assert.ok(buttons[2].x > buttons[1].x);
+  });
+
+  test('the on-screen left button goes down and up at once, and says which click it is, in ' + mode, t => {
+    const { g, events, keys, wait } = setup(t, pad, true);
+    g.mode(pad, true, false, true, true);
+    g.remote(0.25, 0.75);
+    events.length = 0;
+    keys.tap('shift', 0);
+    for (let i = 1; i <= 3; i++) {
+      g.press('left', true);
+      assert.deepEqual(events.at(-1),
+        { kind: 'mouseButton', button: 'left', action: 'down', x: 0.25, y: 0.75, clicks: i, modifiers: ['shift'] });
+      wait(80);
+      g.press('left', false);
+      assert.deepEqual(events.at(-1), { kind: 'mouseButton', button: 'left', action: 'up', x: 0.25, y: 0.75, clicks: i });
+      wait(150);
+    }
+    // Slow presses follow each other too, as long as one goes down within half a second of the last.
+    for (const held of [300, 480, 600, 80]) {
+      g.press('left', true);
+      wait(held);
+      g.press('left', false);
+      wait(10);
+    }
+    wait(420);
+    g.press('left', true);
+    g.press('left', false);
+    assert.deepEqual(heard(events).slice(6),
+      ['down4', 'up4', 'down5', 'up5', 'down6', 'up6', 'down1', 'up1', 'down1', 'up1']);
+    // So does one after another button, or after a tap on the picture.
+    events.length = 0;
+    g.press('right', true);
+    g.press('right', false);
+    g.press('left', true);
+    g.press('left', false);
+    g.touch([center], true);
+    g.touch([], false);
+    g.press('left', true);
+    g.press('left', false);
+    assert.deepEqual(heard(events).filter(name => name !== 'mouseMove'),
+      ['right down', 'right up', 'down1', 'up1', 'click1', 'down1', 'up1']);
+  });
+
+  test('a pointer that moved between two presses of the on-screen left button starts over, in ' + mode, t => {
+    for (const counts of [true, false]) {
+      const { g, events, wait, slide } = setup(t, pad, counts);
+      g.mode(pad, true, false, true, counts);
+      g.remote(0.5, 0.5);
+      events.length = 0;
+      // The finger that steers stays on the picture.
+      g.press('left', true);
+      g.touch([center], true);
+      wait(60);
+      g.press('left', false);
+      slide(center, 40, 1000);
+      g.press('left', true);
+      wait(60);
+      g.press('left', false);
+      wait(500);
+      const move = pad ? 'mouseMoveRel' : 'mouseMove';
+      assert.deepEqual(heard(events), counts ? ['down1', 'up1', move, 'down1', 'up1'] : ['click', move, 'click']);
+      const [first, second] = events.filter(e => e.action === (counts ? 'down' : 'click'));
+      assert.equal(first.x, 0.5);
+      assert.ok(second.x > 0.55);
+      g.touch([], false);
+      t.mock.timers.reset();
+    }
+  });
+}
+
+test('a slide counts from where the finger came down, and a slip is still a tap', t => {
+  const { g, events, wait, slide } = setup(t);
   g.touch([center], true);
-  wait(430);
-  assert.equal(holds.count, 1);
-  assert.equal(g.dragging, true);
-  g.touch([point(260, 200)], false);
+  slide(center, 8, 100);
   g.touch([], false);
-  wait(500);
-  assert.deepEqual(names(events), ['down', 'mouseMoveRel', 'up']);
-  // A slide that starts at once only moves the pointer.
-  events.length = 0;
-  g.touch([center], true);
-  g.touch([point(150, 200)], false);
-  wait(500);
-  g.touch([], false);
-  wait(500);
-  assert.deepEqual(names(events), ['mouseMoveRel']);
+  wait(400);
+  assert.deepEqual(heard(events), ['click']);
+  // Slow enough for the pointer to go as far as the slowest gain takes it, from the first bit on.
+  const reach = length => {
+    events.length = 0;
+    g.touch([center], true);
+    slide(center, length, 50);
+    g.touch([], false);
+    return events.reduce((sum, e) => sum + e.dx, 0);
+  };
+  const short = reach(20);
+  assert.ok(short > 20 * 0.72 / 400 * 1920);
+  assert.ok(Math.abs(reach(40) / short - 2) < 0.02);
 });
+
+test('touches that come unevenly take the pointer as far as even ones', t => {
+  // One finger at one speed, told of after these times.
+  const reach = (speed, times) => {
+    const { g, events, wait } = setup(t);
+    g.touch([point(20, 200)], true);
+    let time = 0;
+    for (let i = 0; speed * time < 240000; i++) {
+      wait(times[i % times.length]);
+      time += times[i % times.length];
+      g.touch([point(20 + speed * time / 1000, 200)], false);
+    }
+    g.touch([], false);
+    t.mock.timers.reset();
+    return events.reduce((sum, e) => sum + e.dx, 0) / time / speed;
+  };
+  for (const speed of [100, 200, 400, 800]) {
+    const even = reach(speed, [16]);
+    for (const times of [[8], [4, 28], [2, 2, 44], [8, 25], [33]]) {
+      const ratio = reach(speed, times) / even;
+      assert.ok(Math.abs(ratio - 1) < 0.1, `${times} at ${speed}: ${ratio}`);
+    }
+  }
+});
+
+test('the pointer speed multiplies how far a finger takes the pointer in pointer mode only', t => {
+  const { g, events, slide } = setup(t);
+  const reach = speed => {
+    events.length = 0;
+    g.speed = speed;
+    g.touch([center], true);
+    slide(center, 80, 300);
+    g.touch([], false);
+    return events.reduce((sum, e) => sum + (e.dx ?? 0), 0);
+  };
+  const usual = reach(1);
+  assert.ok(Math.abs(reach(0.5) / usual - 0.5) < 1e-9);
+  assert.ok(Math.abs(reach(2) / usual - 2) < 1e-9);
+  g.mode(false, true, false);
+  assert.equal(reach(2), 0);
+  assert.equal(events.at(-1).x, 0.7);
+});
+
+// How long a message takes there and back, and for how long that is not to be believed.
+for (const [rtt, late] of [[0, 180], [40, 180], [300, 530], [5000, 1200]]) {
+  test(`a click right after a slide goes where the finger took the pointer, ${rtt} ms away`, t => {
+    const { g, events, tap, wait, slide } = setup(t, true, true);
+    g.remote(0.5, 0.5, rtt);
+    g.touch([center], true);
+    slide(center, 100, 500);
+    g.touch([], false);
+    const { cursorX } = g.viewport;
+    assert.ok(cursorX > 0.7);
+    // Word of where the pointer was a moment ago is still on its way.
+    g.remote(0.6, 0.5, rtt);
+    wait(late - 20);
+    g.remote(0.65, 0.5, rtt);
+    tap(center);
+    assert.deepEqual(events.at(-1),
+      { kind: 'mouseButton', button: 'left', action: 'click', x: cursorX, y: 0.5, clicks: 1 });
+    wait(19);
+    assert.equal(g.viewport.cursorX, cursorX);
+    // After that, what the computer said last counts.
+    wait(1);
+    assert.equal(g.viewport.cursorX, 0.65);
+    g.remote(0.1, 0.5, rtt);
+    assert.equal(g.viewport.cursorX, 0.1);
+  });
+}
 
 for (const pad of [true, false]) {
   const mode = pad ? 'pointer mode' : 'direct touch';
@@ -119,6 +433,44 @@ for (const pad of [true, false]) {
     assert.equal(events.at(-1).action, 'up');
     assert.ok(events.at(-1).x > 0.6);
     assert.equal(g.dragging, false);
+  });
+}
+
+for (const pad of [true, false]) {
+  const mode = pad ? 'pointer mode' : 'direct touch';
+  test('a finger beside a held on-screen button never clicks, in ' + mode, t => {
+    for (const counts of [true, false]) {
+      const { g, events, tap, wait } = setup(t, pad, counts);
+      // It is there first, or comes later.
+      g.touch([center], true);
+      wait(50);
+      g.press('left', true);
+      wait(50);
+      g.touch([], false);
+      wait(300);
+      tap(center);
+      wait(500);
+      g.press('left', false);
+      wait(1000);
+      assert.deepEqual(heard(events), counts ? ['down1', 'up1'] : ['down', 'up']);
+      t.mock.timers.reset();
+    }
+  });
+
+  test('an on-screen button acts where the finger just took the pointer, in ' + mode, t => {
+    const { g, events } = setup(t, pad, true);
+    g.remote(0.5, 0.5);
+    g.press('left', true);
+    g.touch([center], true);
+    g.touch([point(280, 200)], false);
+    g.touch([], false);
+    g.press('left', false);
+    const { cursorX } = g.viewport;
+    assert.ok(cursorX > 0.6);
+    g.remote(0.55, 0.5);
+    g.press('left', true);
+    assert.equal(events.at(-1).action, 'down');
+    assert.equal(events.at(-1).x, cursorX);
   });
 }
 
@@ -170,24 +522,29 @@ test('the on-screen left button clicks once, twice as a double click, and holds 
   assert.deepEqual(names(events), ['click', 'down', 'mouseMoveRel', 'up']);
 });
 
-test('a waiting tap goes out before another button, the keyboard or a tap by the on-screen button', t => {
-  const { g, events, tap, wait } = setup(t, false);
-  tap(point(100, 143.75));
-  g.press('middle', true);
-  g.press('middle', false);
-  assert.deepEqual(names(events), ['mouseMove', 'click', 'down', 'up']);
-  assert.equal(events[2].x, 0.25);
-  events.length = 0;
-  tap(center);
-  g.press('left', true);
-  g.press('left', false);
-  wait(300);
-  assert.deepEqual(names(events), ['mouseMove', 'click', 'click']);
-  events.length = 0;
-  tap(center);
-  g.mode(false, true, true);
-  assert.deepEqual(names(events), ['mouseMove', 'click', 'release']);
-});
+for (const pad of [true, false]) {
+  const mode = pad ? 'pointer mode' : 'direct touch';
+  test('a waiting tap goes out before another button, the keyboard or a tap by the on-screen button, in ' + mode, t => {
+    const { g, events, tap, wait } = setup(t, pad);
+    const move = pad ? [] : ['mouseMove'];
+    g.remote(0.25, 0.25);
+    tap(point(100, 143.75));
+    g.press('middle', true);
+    g.press('middle', false);
+    assert.deepEqual(names(events), [...move, 'click', 'down', 'up']);
+    assert.equal(events.at(-2).x, 0.25);
+    events.length = 0;
+    tap(center);
+    g.press('left', true);
+    g.press('left', false);
+    wait(300);
+    assert.deepEqual(names(events), [...move, 'click', 'click']);
+    events.length = 0;
+    tap(center);
+    g.mode(pad, true, true);
+    assert.deepEqual(names(events), [...move, 'click', 'release']);
+  });
+}
 
 test('losing control lets go of the on-screen buttons and ignores the late lift', t => {
   const { g, events, wait } = setup(t);
@@ -229,6 +586,8 @@ test('direct drag presses at its origin and releases before a pinch, ignoring th
   const { g, events, wait } = setup(t, false);
   g.touch([center], true);
   g.touch([point(300, 200)], false);
+  // Too late for the second finger to make it one of two from the start.
+  wait(100);
   g.touch(fingers(30), true);
   g.touch(fingers(60), false);
   g.touch([center], false);
@@ -237,22 +596,36 @@ test('direct drag presses at its origin and releases before a pinch, ignoring th
   assert.deepEqual(events.map(e => e.action ?? e.kind), ['mouseMove', 'down', 'mouseMove', 'up']);
   assert.equal(events[1].x, 0.5);
   assert.equal(events[3].x, 0.75);
-  assert.equal(g.viewport.zoom, 2);
+  // From 10 vp further apart, where it was clear that they pinch.
+  assert.equal(g.viewport.zoom, 120 / 70);
 });
 
-test('trackpad accelerates, follows edges, and a rapid second tap drags without a phantom click', t => {
-  const { g, events, tap, wait } = setup(t);
+for (const counts of [true, false]) {
+  test(`a tap still clicks when two fingers follow at once with direct touch (${counts})`, t => {
+    const { g, events, tap, wait } = setup(t, false, counts);
+    tap(center);
+    wait(100);
+    g.touch([center], true);
+    g.touch(fingers(40), true);
+    g.touch(fingers(40, 150), false);
+    g.touch([], false);
+    wait(1000);
+    assert.deepEqual(heard(events), ['mouseMove', counts ? 'click1' : 'click', 'wheel']);
+  });
+}
+
+test('trackpad accelerates and follows edges', t => {
+  const { g, events, wait } = setup(t);
   g.touch(fingers(30), true);
   g.touch(fingers(60), false);
   g.touch([], false);
-  tap(center);
-  wait(315);
   g.touch([center], true);
+  wait(16);
   g.touch([point(350, 200)], false);
   g.touch([], false);
   wait(500);
-  assert.deepEqual(events.map(e => e.action ?? e.kind), ['down', 'mouseMoveRel', 'up']);
-  assert.ok(events[1].dx > 150);
+  assert.deepEqual(names(events), ['mouseMoveRel']);
+  assert.ok(events[0].dx > 150 / 400 / 2 * 1920 * 2);
   assert.ok(g.viewport.panX > 0.5);
   assert.ok(g.cursor().x <= 400);
 });
@@ -295,23 +668,25 @@ test('trackpad drag presses and releases target the cursor, including cancellati
 
 test('the page follows two fingers, at the pointer or where they are with direct touch', t => {
   const { g, events } = setup(t);
-  const scroll = (from, to) => {
+  g.mac = true;
+  g.screenWidth = 1600;
+  const scroll = to => {
     events.length = 0;
-    g.touch(fingers(30, from), true);
+    g.touch(fingers(30), true);
     g.touch(fingers(30, to), false);
     g.touch([], false);
   };
   g.remote(0.125, 0.75);
   // Up shows what is further down, which a wheel counts as positive.
-  scroll(240, 200);
-  assert.deepEqual(events, [{ kind: 'wheel', deltaX: 0, deltaY: 54, x: 0.125, y: 0.75 }]);
+  scroll(160);
+  assert.deepEqual(events, [{ kind: 'wheel', deltaX: 0, deltaY: 120, x: 0.125, y: 0.75 }]);
   g.mode(false, true, false);
-  scroll(160, 200);
-  assert.deepEqual(events, [{ kind: 'wheel', deltaX: 0, deltaY: -54, x: 0.5, y: 0.5 }]);
+  scroll(240);
+  assert.deepEqual(events, [{ kind: 'wheel', deltaX: 0, deltaY: -120, x: 0.5, y: 0.5 }]);
 });
 
 test('the keyboard moves the picture up for the pointer, but not under the finger that points at it', t => {
-  const { g } = setup(t);
+  const { g, wait } = setup(t);
   const shown = () => g.cursor().y - g.lift;
   // The keyboard leaves 200 of 400, and its row of keys takes 56 of those.
   g.remote(0.5, 0);
@@ -324,6 +699,7 @@ test('the keyboard moves the picture up for the pointer, but not under the finge
   const { lift } = g;
   g.touch([point(200, 40)], true);
   g.touch([point(200, 90)], false);
+  wait(100);
   g.raise(200);
   assert.equal(g.lift, lift);
   assert.equal(shown(), 90);
@@ -350,6 +726,8 @@ test('a zoomed picture fills the screen, and each of its edges can be moved clea
   wait(330);
   const { x, y } = events.at(-1);
   assert.deepEqual([x, y.toFixed(4)], [0.5, '0.1889']);
+  // Without control two fingers move the picture instead of the page.
+  g.mode(false, false, false);
   const edges = to => {
     g.touch(fingers(30), true);
     g.touch(fingers(30, to), false);
@@ -398,34 +776,50 @@ test('two fingers distinguish right-click, wheel and gradual pinch, without clic
   for (let r = 51; r <= 80; r++) g.touch(fingers(r), false);
   g.touch([], false);
   wait(500);
-  assert.equal(g.viewport.zoom.toFixed(2), '1.60');
+  assert.equal(g.viewport.zoom.toFixed(2), '1.45');
   assert.deepEqual(events.map(e => e.button ?? e.kind), ['right', 'wheel']);
   assert.ok(events[1].deltaY < 0);
 });
 
-test('read only permits zoom and pan but never sends physical or touch input', t => {
-  const { g, events, tap, wait } = setup(t);
-  tap(center);
-  g.mode(true, false, false);
-  events.length = 0;
-  wait(500);
-  g.touch(fingers(10), true);
-  g.touch(fingers(90), false);
-  g.touch([], false);
-  assert.equal(g.viewport.zoom, 4);
-  g.touch([center], true);
-  g.touch([point(220, 200)], false);
-  g.touch([], false);
-  assert.ok(g.viewport.panX < 0.5);
-  g.mouse(center, 'left', true);
-  g.wheel(center, 0, 20);
-  assert.equal(g.key(2017, true, false, false, false, false), false);
-  assert.deepEqual(events, []);
-  tap(center);
-  assert.deepEqual(events, ['chrome']);
-  g.reset();
-  assert.equal(g.viewport.zoom, 1);
-});
+for (const counts of [false, true]) {
+  test(`read only permits zoom and pan but never sends physical or touch input (${counts})`, t => {
+    const { g, events, tap, wait } = setup(t, true, counts);
+    tap(center);
+    g.mode(true, false, false, true, counts);
+    events.length = 0;
+    wait(500);
+    g.touch(fingers(10), true);
+    g.touch(fingers(90), false);
+    g.touch([], false);
+    assert.equal(g.viewport.zoom, 4);
+    g.touch([center], true);
+    g.touch([point(220, 200)], false);
+    g.touch([], false);
+    assert.ok(g.viewport.panX < 0.5);
+    g.mouse(center, 'left', true);
+    g.wheel(center, 0, 20);
+    g.scroll(20);
+    g.press('left', true);
+    g.press('left', false);
+    assert.equal(g.key(2017, true, false, false, false, false), false);
+    assert.deepEqual(events, []);
+    for (const pad of [true, false]) {
+      g.mode(pad, false, false, true, counts);
+      events.length = 0;
+      tap(center);
+      wait(100);
+      tap(center);
+      wait(100);
+      g.touch([center], true);
+      wait(600);
+      g.touch([], false);
+      wait(500);
+      assert.deepEqual(events, ['chrome', 'chrome', 'chrome']);
+    }
+    g.reset();
+    assert.equal(g.viewport.zoom, 1);
+  });
+}
 
 test('blur cancels delayed taps, held buttons and key repeats and leaves IME input local', t => {
   const { g, events, tap, wait } = setup(t);
@@ -489,18 +883,21 @@ test('double-tap hold is released when control ends and three fingers toggle chr
   assert.deepEqual(events.map(e => e.action ?? e), ['down', 'up', 'release', 'chrome']);
 });
 
-test('resizing or cancelling with pending work prevents late input from the old target', t => {
-  const { g, events, tap, wait } = setup(t, false);
-  tap(center);
-  g.layout(500, 400, 1280, 720);
-  wait(500);
-  g.touch([center], true);
-  g.cancel();
-  g.touch([point(300, 200)], false);
-  g.touch([], false);
-  wait(500);
-  assert.deepEqual(events, ['release', 'release']);
-});
+for (const pad of [true, false]) {
+  const mode = pad ? 'pointer mode' : 'direct touch';
+  test('resizing or cancelling with pending work prevents late input from the old target, in ' + mode, t => {
+    const { g, events, tap, wait } = setup(t, pad);
+    tap(center);
+    g.layout(500, 400, 1280, 720);
+    wait(500);
+    g.touch([center], true);
+    g.cancel();
+    g.touch([point(300, 200)], false);
+    g.touch([], false);
+    wait(500);
+    assert.deepEqual(events, ['release', 'release']);
+  });
+}
 
 test('direct taps land under the finger before and after the phone turns', t => {
   const { g, events, tap, wait } = setup(t, false);

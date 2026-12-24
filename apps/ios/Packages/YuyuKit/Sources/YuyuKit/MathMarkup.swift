@@ -547,6 +547,13 @@ public enum MathMarkup {
         continue
       }
 
+      // yuyu: A title's brackets are escaped in the name of a link to an artifact, and are no formula.
+      if ch == "[", let nameEnd = artifactLinkNameEnd(chars, from: i) {
+        out.append(contentsOf: chars[i..<nameEnd])
+        i = nameEnd
+        continue
+      }
+
       // 2. 反斜杠：优先处理 `\(...\)`、`\[...\]`，以及 `\\`、`\$` 转义保护。
       if ch == "\\" && i + 1 < count {
         let next = chars[i + 1]
@@ -629,6 +636,19 @@ public enum MathMarkup {
     }
 
     return out
+  }
+
+  /// The end of the bracketed name that starts at `start`, when it names a link to an artifact.
+  private static func artifactLinkNameEnd(_ chars: [Character], from start: Int) -> Int? {
+    var end = start + 1
+    while end < chars.count, chars[end] != "]" {
+      // Another bracket opens, and is looked at on its own.
+      if chars[end] == "[" { return nil }
+      end += chars[end] == "\\" ? 2 : 1
+    }
+    guard end < chars.count, ArtifactLink.prefixes.contains(where: { chars[(end + 1)...].starts(with: "(" + $0) })
+    else { return nil }
+    return end + 1
   }
 
   /// 查找 CommonMark 同长度反引号闭合位置，返回闭合后的下一个索引。

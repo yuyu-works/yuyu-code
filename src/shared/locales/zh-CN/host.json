@@ -14,6 +14,7 @@
     "startedModeFailed": "{{agent}} 没能切到不超过开它的会话的权限模式",
     "openFirst": "请先打开这个会话",
     "removedWhileStarting": "会话在启动前已被移除",
+    "recordDamaged": "会话的记录没读出来",
     "noTurn": "当前没有进行中的对话",
     "noBackgroundTasks": "{{agent}} 不提供后台任务",
     "noBackgroundTask": "这个后台任务不在会话中",

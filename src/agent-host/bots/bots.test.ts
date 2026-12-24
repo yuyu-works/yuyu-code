@@ -6570,6 +6570,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         cancel: async () => {},
         delete: async () => {},
         has: () => false,
+        mustStay: async () => false,
         summary: () => null,
       },
       agents: {
@@ -11292,10 +11293,12 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     options: {
       remote?: BotManagerDeps['remote']
       log?: BotManagerDeps['log']
+      damaged?: BotManagerDeps['damaged']
     } = {},
   ): BotManager {
     const manager = new BotManager({
       userDataPath: tmpDir,
+      ...(options.damaged ? { damaged: options.damaged } : {}),
       platform: 'darwin',
       hostName: () => 'Studio Mac',
       settings: () => makeHostSettings({ bots: { maxConcurrent: 4, allowAgentHandoff: true } }),
@@ -11499,6 +11502,84 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       expect(cut?.error).toContain('Session transport closed')
       expect(next?.status).toBe('running')
     })
+  })
+
+  it('keeps what hangs on a session or a request that did not read', async () => {
+    const sessions = makeFakeSessionBridge()
+    sessions.bridge.workState = () => null
+    sessions.bridge.mayBeDamaged = (id) => id === 'work-damaged'
+    const setup = makeRecoveryManager(sessions)
+    const bot = await setup.create({
+      name: 'Ops',
+      handle: 'ops-damaged',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const storage = new BotStorage(tmpDir, () => {})
+    const job = (id: string, sessionId: string): BotRequest => ({
+      id,
+      botId: bot.id,
+      title: id,
+      prompt: id,
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Studio Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: false,
+      branch: null,
+      sessionId,
+      status: 'running',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: clock - 60_000,
+      updatedAt: clock - 60_000,
+      startedAt: clock - 55_000,
+      endedAt: null,
+      archivedAt: null,
+    })
+    await storage.saveRequests([job('req-1', 'work-damaged'), job('req-2', 'work-gone')])
+    const outcome = { id: 'c1', botId: bot.id, title: 'Child', status: 'completed', summary: null }
+    const children = { 'req-damaged': [outcome], 'req-gone': [outcome] } as const
+    await storage.saveHandoffs([], [], structuredClone(children) as never)
+    await setup.dispose()
+
+    const manager = makeRecoveryManager(sessions, {
+      damaged: {
+        note: async () => true,
+        mayBe: (kind, id) =>
+          kind === 'bot-requests' && (id === 'req-damaged' || id === 'work-archived'),
+        mayUse: () => false,
+        names: () => false,
+      },
+    })
+    await manager.load()
+    await vi.waitFor(async () => {
+      const { requests } = await manager.list()
+      expect(requests.find((r) => r.id === 'req-1')).toMatchObject({
+        status: 'failed',
+        sessionId: 'work-damaged',
+        errorCode: 'bot_session_damaged',
+      })
+      expect(requests.find((r) => r.id === 'req-2')).toMatchObject({
+        status: 'failed',
+        sessionId: null,
+        errorCode: 'bot_session_gone',
+      })
+    })
+    expect(manager.isWorkSessionProtectedForRetention('work-archived')).toBe(true)
+    expect(manager.isWorkSessionProtectedForRetention('work-other')).toBe(false)
+    const { requestChildHandoffs } = await storage.loadHandoffLedger()
+    expect(Object.keys(requestChildHandoffs)).toEqual(['req-damaged'])
+    const again = await manager.retryPending('req-1')
+    expect(again).toMatchObject({ status: 'running', error: null })
+    expect(again.sessionId).toBeTruthy()
+    expect(again.sessionId).not.toBe('work-damaged')
   })
 
   it('启动自愈未拉起会话的僵尸任务、本机删除会话与远端 not_found 自动结算，且未结束 turn 即 closed 判为 failed', async () => {

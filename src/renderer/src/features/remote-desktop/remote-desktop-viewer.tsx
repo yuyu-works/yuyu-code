@@ -23,6 +23,7 @@ import {
   Alert02Icon,
   ArrowLeft01Icon,
   ComputerIcon,
+  DashboardSpeed01Icon,
   EyeIcon,
   InformationCircleIcon,
   KeyboardIcon,
@@ -83,6 +84,7 @@ import {
   reconnectRemoteDesktopSession,
   releaseRemoteDesktopInputs,
   remoteDesktopSessionKey,
+  remoteDesktopTakesClicks,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
   sendRemoteDesktopKeyEvent,
@@ -93,6 +95,7 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { openRemoteDesktopHub } from '@renderer/stores/view'
+import { RemoteDesktopMousePresses, type RemoteDesktopPress } from './mouse-presses'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
 import { useViewerBarFold } from './viewer-bar-fold'
 import './remote-desktop-viewer.css'
@@ -333,6 +336,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
   const hudWrapRef = useRef<HTMLDivElement | null>(null)
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null)
+  const pressesRef = useRef(new RemoteDesktopMousePresses())
   const moveRafRef = useRef<number | null>(null)
   const pendingWheelRef = useRef<{ deltaX: number; deltaY: number; x: number; y: number } | null>(
     null,
@@ -350,6 +354,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const activeController = session?.activeController ?? null
   const agentOperator = session?.agentOperator ?? null
   const hasFirstFrame = session?.hasFirstFrame ?? false
+  const heldFrame = session?.heldFrame ?? false
   const cursorIncluded = session?.cursorIncluded ?? true
   const cursor = session?.cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' as const }
   const notice = session?.notice ?? null
@@ -580,68 +585,66 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
     [cursorIncluded, hostId, updateLocalCursorPos],
   )
 
-  const handlePointerDown = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
+  const sendPress = useCallback(
+    (event: MouseEvent<HTMLCanvasElement>, press: RemoteDesktopPress) => {
       const canvas = canvasRef.current
       if (!canvas) return
-      focusInputSink()
-      if (modeRef.current !== 'control') return
       event.preventDefault()
       flushPendingPointerMove()
       reconcileRemoteDesktopModifiers(hostId, event)
       const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-      if (!cursorIncluded) updateLocalCursorPos(coords.x, coords.y)
+      if (!cursorIncluded && press.action !== 'doubleClick') {
+        updateLocalCursorPos(coords.x, coords.y)
+      }
       sendRemoteDesktopInput(hostId, {
         kind: 'mouseButton',
         button: mouseButtonOf(event.button),
-        action: 'down',
         x: coords.x,
         y: coords.y,
         modifiers: modifiersOf(event),
-      })
-    },
-    [cursorIncluded, flushPendingPointerMove, focusInputSink, hostId, updateLocalCursorPos],
-  )
-
-  const handlePointerUp = useCallback(
-    (event: PointerEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current
-      if (!canvas || modeRef.current !== 'control') return
-      event.preventDefault()
-      flushPendingPointerMove()
-      reconcileRemoteDesktopModifiers(hostId, event)
-      const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-      if (!cursorIncluded) updateLocalCursorPos(coords.x, coords.y)
-      sendRemoteDesktopInput(hostId, {
-        kind: 'mouseButton',
-        button: mouseButtonOf(event.button),
-        action: 'up',
-        x: coords.x,
-        y: coords.y,
-        modifiers: modifiersOf(event),
+        ...press,
       })
     },
     [cursorIncluded, flushPendingPointerMove, hostId, updateLocalCursorPos],
   )
 
+  const handlePointerDown = useCallback(
+    (event: PointerEvent<HTMLCanvasElement>) => {
+      focusInputSink()
+      if (modeRef.current !== 'control') return
+      const press = pressesRef.current.pointerDown(
+        event.pointerType,
+        remoteDesktopTakesClicks(hostId),
+      )
+      if (press) sendPress(event, press)
+    },
+    [focusInputSink, hostId, sendPress],
+  )
+
+  const handleMouseDown = useCallback(
+    (event: MouseEvent<HTMLCanvasElement>) => {
+      if (modeRef.current !== 'control') return
+      const press = pressesRef.current.mouseDown(event.detail)
+      if (press) sendPress(event, press)
+    },
+    [sendPress],
+  )
+
+  const handlePointerUp = useCallback(
+    (event: PointerEvent<HTMLCanvasElement>) => {
+      if (modeRef.current !== 'control') return
+      sendPress(event, pressesRef.current.pointerUp())
+    },
+    [sendPress],
+  )
+
   const handleDoubleClick = useCallback(
     (event: MouseEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current
-      if (!canvas || modeRef.current !== 'control') return
-      event.preventDefault()
-      flushPendingPointerMove()
-      reconcileRemoteDesktopModifiers(hostId, event)
-      const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-      sendRemoteDesktopInput(hostId, {
-        kind: 'mouseButton',
-        button: mouseButtonOf(event.button),
-        action: 'doubleClick',
-        x: coords.x,
-        y: coords.y,
-        modifiers: modifiersOf(event),
-      })
+      if (modeRef.current !== 'control') return
+      const press = pressesRef.current.doubleClick()
+      if (press) sendPress(event, press)
     },
-    [flushPendingPointerMove, hostId],
+    [sendPress],
   )
 
   const handleWheel = useCallback(
@@ -819,7 +822,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       : null
 
   const effectiveRouteKind = session?.routeKind ?? fallbackRouteKind
-  const viaNode = phase === 'live' && effectiveRouteKind === 'rd-relay' && session?.nodeName
+  const viaNode =
+    (phase === 'live' || phase === 'reconnecting') &&
+    effectiveRouteKind === 'rd-relay' &&
+    session?.nodeName
   const routeLabel = viaNode
     ? t('viewer.relay.via', { node: viaNode })
     : t(`viewer.route.${effectiveRouteKind}`)
@@ -906,13 +912,18 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
     (viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted')
 
   const connectingMessage =
-    phase === 'reconnecting-p2p'
-      ? t('viewer.reconnectingP2p')
+    phase === 'reconnecting'
+      ? t('viewer.reconnecting')
       : phase === 'p2p'
         ? t('viewer.connectingP2p', { host: displayName })
         : phase === 'connecting'
           ? t('viewer.connecting', { host: displayName })
           : t('viewer.waitingFrame')
+  // Nothing to look at yet, and nothing on screen that says why.
+  const waiting =
+    ((phase === 'connecting' || phase === 'p2p') && !consent) ||
+    phase === 'reconnecting' ||
+    (phase === 'live' && !hasFirstFrame && !noActiveDisplay && !displayAsleep && !screenSaver)
 
   return (
     <div data-kettu-region="remote-desktop" className="k-rd-page">
@@ -948,12 +959,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
               title={t('viewer.hud.buttonTitle')}
               onClick={() => setHudOpen((open) => !open)}
             >
-              <span
-                className="k-rd-stats__dot"
-                data-live={phase === 'live'}
-                data-reconnecting={phase === 'p2p' || phase === 'reconnecting-p2p'}
-                aria-hidden
-              />
+              <Icon icon={DashboardSpeed01Icon} size={13} />
               <span>{statsLabel}</span>
             </button>
             {hudOpen && (
@@ -1228,6 +1234,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
             data-hide-cursor={showLocalCursor && mode === 'control'}
             onPointerMove={handlePointerMove}
             onPointerDown={handlePointerDown}
+            onMouseDown={handleMouseDown}
             onPointerUp={handlePointerUp}
             onDoubleClick={handleDoubleClick}
             onWheel={handleWheel}
@@ -1265,14 +1272,12 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
             </AlertDialogContent>
           </AlertDialog>
         )}
-        {((phase === 'connecting' && !consent) ||
-          phase === 'p2p' ||
-          phase === 'reconnecting-p2p' ||
-          (phase === 'live' &&
-            !hasFirstFrame &&
-            !noActiveDisplay &&
-            !displayAsleep &&
-            !screenSaver)) && (
+        {waiting && heldFrame && (
+          <p className="k-rd-reconnecting" role="status">
+            {t('viewer.reconnecting')}
+          </p>
+        )}
+        {waiting && !heldFrame && (
           <div className="k-rd-overlay" role="status" aria-live="polite">
             <div className="k-rd-empty">
               <LoadingDots decorative className="size-4 text-(--accent)" />

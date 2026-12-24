@@ -4,6 +4,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
@@ -64,10 +65,14 @@ type Timing struct {
 	Distrust time.Duration
 	// Alone is how long a node takes new clients without hearing from the service.
 	Alone time.Duration
-	// Leave is how long clients have to move once the node was removed.
+	// Leave is how long clients have to move once the node was removed, or before it switches to
+	// another version.
 	Leave time.Duration
 	// Tick is how often the meter is read, and Save how often it is kept on disk.
 	Tick, Save time.Duration
+	// UpdateRetry is the wait before a version that could not be had is tried again. It doubles with
+	// each try.
+	UpdateRetry time.Duration
 }
 
 func (t Timing) withDefaults() Timing {
@@ -85,6 +90,7 @@ func (t Timing) withDefaults() Timing {
 		{&t.Leave, time.Minute},
 		{&t.Tick, time.Second},
 		{&t.Save, 10 * time.Second},
+		{&t.UpdateRetry, 5 * time.Minute},
 	} {
 		if *d.value <= 0 {
 			*d.value = d.fallback
@@ -103,9 +109,13 @@ type Options struct {
 	Port       int
 	Version    string
 	Logf       func(string, ...any)
-	// Relay holds the limits; the node fills in the rest.
+	// Relay holds the limits its owner set; the node fills in the rest.
 	Relay  relay.Options
 	Timing Timing
+	// Updates lets the node update itself.
+	Updates Updates
+	// MemoryLimit is told how much memory the node may use, whenever that changes; nil for nobody.
+	MemoryLimit func(bytes int64)
 	// Now is the computer's clock; nil for time.Now.
 	Now func() time.Time
 }
@@ -123,6 +133,8 @@ type Node struct {
 	relay    *relay.Relay
 	verifier *tokencheck.Verifier
 	meter    *meter
+	// updates is nil for a node that does not update itself.
+	updates *updater
 
 	// unanswered counts the heartbeats since the last one taken that got no answer. Only live uses it.
 	unanswered int
@@ -144,6 +156,8 @@ type Node struct {
 	rd           *rdListener
 	lastRD       rdPolicy
 	stopping     bool
+	// leaving is set while clients move before a switch to another version.
+	leaving bool
 }
 
 // mode is what the node does for clients.
@@ -183,14 +197,19 @@ func New(opts Options) (*Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("self-signed certificate: %w", err)
 	}
+	updates := newUpdater(opts)
 	state, err := s.load()
 	if err != nil {
-		return nil, err
+		var ok bool
+		if state, ok = updates.before(); !ok {
+			return nil, err
+		}
+		opts.Logf("going on from the state before the last switch, since the one after it cannot be read: %v", err)
 	}
 	n := &Node{
 		opts: opts, store: s, key: key, cert: cert, pin: pin,
 		bootID: relay.NewToken()[:22], started: time.Now(), client: newClient(),
-		state: state, meter: newMeter(state.Usage),
+		state: state, meter: newMeter(state.Usage), updates: updates,
 	}
 	n.throughput.at = n.started
 	n.verifier = tokencheck.NewNodeVerifier(n.now)
@@ -203,10 +222,12 @@ func New(opts Options) (*Node, error) {
 	core.Features = func() []string { return []string{relay.FeatureRelayTokens, relay.FeatureDrain} }
 	core.Version = opts.Version
 	core.QueuedMessages = queuedMessages
+	core.MaxConnections = cmp.Or(core.MaxConnections, defaultConnections)
 	if n.relay, err = relay.New(core); err != nil {
 		return nil, err
 	}
 	n.applyRole()
+	n.applyLimits(nil)
 	return n, nil
 }
 
@@ -344,12 +365,14 @@ func (n *Node) Run(ctx context.Context) error {
 	results := make(chan error, 2)
 	go func() { results <- server.ServeTLS(listener, "", "") }()
 	go func() { results <- n.live(ctx, code) }()
+	n.updates.sweep()
 	watched := make(chan struct{})
 	go func() { n.watch(ctx); close(watched) }()
 	n.opts.Logf("yuyu-relay %s node listening on %s, pin %s", n.opts.Version, n.opts.Listen, n.pin)
 
 	err = <-results
 	cancel()
+	n.updates.close()
 	<-watched
 	stop, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()
@@ -385,6 +408,13 @@ func (n *Node) live(ctx context.Context, code string) error {
 			stun.Close()
 			stun = nil
 			return n.leave(ctx)
+		}
+		if n.updates.due() && n.relay.EndIdleRD() {
+			stun.Close()
+			stun = nil
+			if n.handOver(ctx) {
+				return nil
+			}
 		}
 		if n.opts.STUNListen != "" {
 			n.mu.Lock()
@@ -444,7 +474,7 @@ func (n *Node) refresh() {
 		next = closed
 	case left == full:
 		next = cut
-	case n.state.Removed, n.distrusted, now.Sub(time.UnixMilli(n.state.LastContact)) >= n.opts.Timing.Alone:
+	case n.state.Removed, n.leaving, n.distrusted, now.Sub(time.UnixMilli(n.state.LastContact)) >= n.opts.Timing.Alone:
 		next = closed
 	case left == yielding:
 		next = moving
@@ -709,6 +739,7 @@ func (n *Node) report(ctx context.Context, stun *stunserver.Server) error {
 		BootID: n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
 		Computers: st.Hosts, Devices: st.Devices, Uptime: int64(time.Since(n.started).Seconds()),
 		TCPConnections: st.Sockets, UDPConnections: udp, UDPPort: port, MeasuredMbps: peak,
+		Updater: n.updates.report(),
 	})
 	if err != nil {
 		return err
@@ -759,6 +790,8 @@ func (n *Node) report(ctx context.Context, stun *stunserver.Server) error {
 	}
 	n.refresh()
 	n.applyRD(answer, started, revocationsOK)
+	n.applyLimits(answer.Tuning)
+	n.updates.take(answer.Update)
 	if back {
 		n.status("state=online", "address="+address, "port="+strconv.Itoa(n.opts.Port))
 	}
@@ -781,6 +814,34 @@ func (n *Node) leave(ctx context.Context) error {
 	}
 	n.relay.CloseAll()
 	return ErrStopped
+}
+
+// handOver gives clients time to move and puts the version that is ready in place of this one. It
+// reports whether the program is to end now, for the launcher to start that one; when it cannot be
+// put there, the node goes on as it was.
+func (n *Node) handOver(ctx context.Context) bool {
+	n.opts.Logf("switching to another version once clients had time to move")
+	n.mu.Lock()
+	n.leaving = true
+	n.mu.Unlock()
+	n.refresh()
+	for until := time.Now().Add(n.opts.Timing.Leave); n.relay.Sockets() > 0 && time.Now().Before(until); {
+		if !sleep(ctx, n.opts.Timing.Tick) {
+			return false
+		}
+	}
+	err := n.updates.commit(n.save)
+	if err == nil {
+		// Whoever stayed so long holds nothing up any more.
+		n.relay.CloseAll()
+		return true
+	}
+	n.opts.Logf("staying with this version: %v", err)
+	n.mu.Lock()
+	n.leaving = false
+	n.mu.Unlock()
+	n.refresh()
+	return false
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {

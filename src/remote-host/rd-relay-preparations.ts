@@ -272,6 +272,9 @@ export class RdRelayPreparations {
       rdSessionId: randomUUID(),
       signal: offer.abort.signal,
       active: opened,
+      leaving: () => {
+        offer.end ??= 'by this computer (canceled here)'
+      },
       release: (by) =>
         release(
           by === 'device' ? 'by the device (stream closed)' : 'by this computer (canceled here)',

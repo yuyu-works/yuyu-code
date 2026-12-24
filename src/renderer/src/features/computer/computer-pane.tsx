@@ -50,6 +50,10 @@ import {
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useAppIcon } from '@renderer/features/session/app-icon'
 import { useSessionView } from '@renderer/features/session/use-thread'
+import {
+  RemoteDesktopMousePresses,
+  type RemoteDesktopPress,
+} from '@renderer/features/remote-desktop/mouse-presses'
 import { formatRemoteDesktopViewerError } from '@renderer/features/remote-desktop/viewer-error'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -61,6 +65,7 @@ import {
   reconnectRemoteDesktopSession,
   releaseRemoteDesktopInputs,
   remoteDesktopSessionKey,
+  remoteDesktopTakesClicks,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
   sendRemoteDesktopKeyEvent,
@@ -305,6 +310,7 @@ function RemoteScreenWatch({
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null)
+  const pressesRef = useRef(new RemoteDesktopMousePresses())
   const moveRafRef = useRef<number | null>(null)
   const pendingWheelRef = useRef<{ deltaX: number; deltaY: number; x: number; y: number } | null>(
     null,
@@ -443,14 +449,18 @@ function RemoteScreenWatch({
 
   // Keep viewer mode aligned with take-over / asks / hand-back transitions (including composer dock Done).
   const prevControlKindRef = useRef<ActiveControl['kind']>(control.kind)
+  // Once the host gave it, the control only goes because somebody took it or the user let it go.
+  // Asking again is then up to the user, or a "Read-only" pressed at the host would never hold.
+  const hadControlRef = useRef(false)
   useEffect(() => {
     const prev = prevControlKindRef.current
     prevControlKindRef.current = control.kind
+    if (prev !== control.kind) hadControlRef.current = false
     if (!session || session.phase !== 'live') return
     if (!readOnly && (control.kind === 'you' || control.kind === 'asks')) {
       if (session.mode !== 'control') {
-        void setRemoteDesktopMode(hostId, 'control')
-      }
+        if (!hadControlRef.current) void setRemoteDesktopMode(hostId, 'control')
+      } else if (session.viewerId) hadControlRef.current = true
     } else if (control.kind === 'agent' && prev !== 'agent' && session.mode === 'control') {
       void setRemoteDesktopMode(hostId, 'view')
     }
@@ -529,81 +539,71 @@ function RemoteScreenWatch({
     [hostId],
   )
 
+  const sendPress = useCallback(
+    (event: MouseEvent<HTMLCanvasElement>, press: RemoteDesktopPress) => {
+      const canvas = canvasRef.current
+      if (!canvas) return
+      event.preventDefault()
+      flushPendingMove()
+      reconcileRemoteDesktopModifiers(hostId, event)
+      const coords = normalizeRemoteDesktopCoords(
+        canvas.getBoundingClientRect(),
+        event.clientX,
+        event.clientY,
+      )
+      sendRemoteDesktopInput(hostId, {
+        kind: 'mouseButton',
+        button: mouseButtonOf(event.button),
+        x: coords.x,
+        y: coords.y,
+        modifiers: modifiersOf(event),
+        ...press,
+      })
+    },
+    [flushPendingMove, hostId],
+  )
+
   const handlePointerDown = useCallback(
     (event: PointerEvent<HTMLCanvasElement>) => {
       if (controlKindRef.current === 'agent') {
         onNudge()
         return
       }
-      const canvas = canvasRef.current
-      if (!canvas || !interactiveRef.current) return
+      if (!interactiveRef.current) return
       imeRef.current?.focus({ preventScroll: true })
-      event.preventDefault()
-      flushPendingMove()
-      reconcileRemoteDesktopModifiers(hostId, event)
-      const coords = normalizeRemoteDesktopCoords(
-        canvas.getBoundingClientRect(),
-        event.clientX,
-        event.clientY,
+      const press = pressesRef.current.pointerDown(
+        event.pointerType,
+        remoteDesktopTakesClicks(hostId),
       )
-      sendRemoteDesktopInput(hostId, {
-        kind: 'mouseButton',
-        button: mouseButtonOf(event.button),
-        action: 'down',
-        x: coords.x,
-        y: coords.y,
-        modifiers: modifiersOf(event),
-      })
+      if (press) sendPress(event, press)
     },
-    [flushPendingMove, hostId, onNudge],
+    [hostId, onNudge, sendPress],
+  )
+
+  const handleMouseDown = useCallback(
+    (event: MouseEvent<HTMLCanvasElement>) => {
+      if (!interactiveRef.current) return
+      const press = pressesRef.current.mouseDown(event.detail)
+      if (press) sendPress(event, press)
+    },
+    [sendPress],
   )
 
   const handlePointerUp = useCallback(
     (event: PointerEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current
-      if (!canvas || !interactiveRef.current) return
-      event.preventDefault()
-      flushPendingMove()
-      reconcileRemoteDesktopModifiers(hostId, event)
-      const coords = normalizeRemoteDesktopCoords(
-        canvas.getBoundingClientRect(),
-        event.clientX,
-        event.clientY,
-      )
-      sendRemoteDesktopInput(hostId, {
-        kind: 'mouseButton',
-        button: mouseButtonOf(event.button),
-        action: 'up',
-        x: coords.x,
-        y: coords.y,
-        modifiers: modifiersOf(event),
-      })
+      if (!interactiveRef.current) return
+      sendPress(event, pressesRef.current.pointerUp())
     },
-    [flushPendingMove, hostId],
+    [sendPress],
   )
 
   const handleDoubleClick = useCallback(
     (event: MouseEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current
-      if (!canvas || !interactiveRef.current) return
-      event.preventDefault()
-      flushPendingMove()
-      reconcileRemoteDesktopModifiers(hostId, event)
-      const coords = normalizeRemoteDesktopCoords(
-        canvas.getBoundingClientRect(),
-        event.clientX,
-        event.clientY,
-      )
-      sendRemoteDesktopInput(hostId, {
-        kind: 'mouseButton',
-        button: mouseButtonOf(event.button),
-        action: 'doubleClick',
-        x: coords.x,
-        y: coords.y,
-        modifiers: modifiersOf(event),
-      })
+      if (!interactiveRef.current) return
+      const press = pressesRef.current.doubleClick()
+      if (press) sendPress(event, press)
     },
-    [flushPendingMove, hostId],
+    [sendPress],
   )
 
   const handleWheel = useCallback(
@@ -736,7 +736,9 @@ function RemoteScreenWatch({
 
   const phase = session?.phase ?? 'connecting'
   const showErrorState = phase === 'error' || phase === 'closed'
-  const showConnecting = !showErrorState && !session?.hasFirstFrame && !session?.lastFrameDataUrl
+  const awaitsFrame = !showErrorState && !session?.hasFirstFrame
+  const showReconnecting = awaitsFrame && session?.heldFrame === true
+  const showConnecting = awaitsFrame && !showReconnecting && !session?.lastFrameDataUrl
   const at =
     box && act && act.x !== null && act.y !== null
       ? { x: act.x * box.width, y: act.y * box.height }
@@ -799,6 +801,7 @@ function RemoteScreenWatch({
             style={{ borderRadius: box?.radius ?? WINDOW_RADIUS }}
             onPointerMove={handlePointerMove}
             onPointerDown={handlePointerDown}
+            onMouseDown={handleMouseDown}
             onPointerUp={handlePointerUp}
             onDoubleClick={handleDoubleClick}
             onWheel={handleWheel}
@@ -806,6 +809,11 @@ function RemoteScreenWatch({
               if (interactiveRef.current) event.preventDefault()
             }}
           />
+          {showReconnecting && (
+            <p className="kp-cwin-line" role="status">
+              {trd('viewer.reconnecting')}
+            </p>
+          )}
           {showConnecting && (
             <div className="kp-cwin-overlay">
               <PaneEmpty
@@ -1132,7 +1140,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
           <p className="kp-cnote">
             <PaneIcon icon={ViewIcon} size={13} />
             {remoteHost
-              ? !readOnly && (activeControl?.kind === 'you' || activeControl?.kind === 'asks')
+              ? !readOnly && paused && rdSession?.mode === 'control'
                 ? t('computerPane.remoteInteractiveNote', { host: remoteHost.hostName })
                 : t('computerPane.remoteWatchNote', { host: remoteHost.hostName })
               : t('computerPane.note', { agent })}

@@ -1796,8 +1796,7 @@ fun PersonalAgentDeliverablesCard(
         liveDelivery.steps.isNotEmpty() ||
             liveDelivery.checks.isNotEmpty() ||
             (liveDelivery.files ?: 0) > 0 ||
-            liveDelivery.awaitsChoice ||
-            liveDelivery.isUnfinished
+            liveDelivery.waitsForUser
         )
 
     val replyWords = remember(reply) { stripMarkdownToPlainText(reply?.text.orEmpty()).takeIf { it.isNotBlank() } }

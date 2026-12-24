@@ -13,6 +13,7 @@ import type {
   TeamResourceScope,
   TeamResourceWithdrawalMode,
   TeamResourceWithdrawalReason,
+  TeamRolledBackItem,
   TeamsApi,
   WithdrawResourceInput,
 } from '@shared/teams'
@@ -516,4 +517,40 @@ export function parseWithdrawResourceInput(raw: unknown): WithdrawResourceInput 
     reason: reason as TeamResourceWithdrawalReason,
     mode: mode as TeamResourceWithdrawalMode,
   }
+}
+
+const ROLLED_BACK_KINDS = [
+  'project-info',
+  'repo',
+  'resource',
+  'activations',
+  'withdrawals',
+] as const
+
+/** Every record of a team and its projects can go back, so the list may be a long one. */
+export function parseRolledBackItems(raw: unknown): TeamRolledBackItem[] {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 10_000) {
+    throw new TypeError('acceptRolledBack.shown must be an array of 1 to 10000 items')
+  }
+  return raw.map((value: unknown, idx) => {
+    const label = `acceptRolledBack.shown[${idx}]`
+    const item = asPlainObject(value, label)
+    const kind = ROLLED_BACK_KINDS.find((known) => known === item.kind)
+    if (!kind) throw new TypeError(`${label}.kind is invalid`)
+    const { known, found } = item
+    if (!Number.isSafeInteger(known) || !Number.isSafeInteger(found)) {
+      throw new TypeError(`${label} must name two versions`)
+    }
+    if (!((found as number) >= 0 && (found as number) < (known as number))) {
+      throw new TypeError(`${label}.found must be an older version`)
+    }
+    return {
+      kind,
+      id: parseUuidField(item.id, `${label}.id`),
+      projectId:
+        item.projectId === null ? null : parseUuidField(item.projectId, `${label}.projectId`),
+      known: known as number,
+      found: found as number,
+    }
+  })
 }

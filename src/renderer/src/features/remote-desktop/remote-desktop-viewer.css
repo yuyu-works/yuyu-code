@@ -130,20 +130,14 @@
   color: var(--text-primary);
 }
 
-.k-rd-stats__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--text-tertiary);
+/* Stands in for the words where the bar has no room for them. */
+.k-rd-stats > svg {
+  display: none;
   flex: none;
 }
 
-.k-rd-stats__dot[data-live='true'] {
-  background: var(--success);
-}
-
-.k-rd-stats__dot[data-reconnecting='true'] {
-  background: var(--warning);
+.k-rd-header[data-fold~='status'] .k-rd-stats > svg {
+  display: block;
 }
 
 .k-rd-hud-popover {
@@ -283,7 +277,7 @@
 
 .k-rd-header[data-fold~='shortcuts'] .k-rd-bar-shortcuts,
 .k-rd-header[data-fold~='status'] .k-rd-back-pill > span,
-.k-rd-header[data-fold~='status'] .k-rd-stats > span:not(.k-rd-stats__dot),
+.k-rd-header[data-fold~='status'] .k-rd-stats > span,
 .k-rd-header[data-fold~='words'] .k-rd-crumb-sep,
 .k-rd-header[data-fold~='words'] :is(.k-rd-toggle-btn, .k-rd-disconnect) > span {
   display: none;
@@ -413,6 +407,23 @@
   justify-content: center;
   padding: 24px;
   background: color-mix(in srgb, var(--bg-app) 88%, transparent);
+}
+
+/* One line on the last picture, which stays until the next one comes. */
+.k-rd-reconnecting {
+  position: absolute;
+  top: var(--space-4);
+  left: 50%;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  box-shadow: var(--card-shadow);
+  font-size: var(--text-small);
+  color: var(--text-primary);
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
 }
 
 /* Moving the mouse over the message still reaches the computer. */

@@ -75,7 +75,8 @@ export function TeamConnectionNotice({
   const clientVersion = useInstancesStore((s) => s.snapshot?.clientVersion ?? '')
   const signingIn = (official ? ownStatus : session)?.state === 'signing-in'
 
-  if (connection === 'online') {
+  // Why nothing of the team came has a notice of its own.
+  if (connection === 'online' || summary.missingInRestore) {
     return <SignInEndsSoon className="mb-4" instanceId={instanceId} server={server} />
   }
 
