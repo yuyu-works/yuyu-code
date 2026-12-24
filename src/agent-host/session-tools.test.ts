@@ -13268,6 +13268,19 @@ describe('the turn that what a Bot sends goes by', () => {
     const workLevel = vi.fn<NonNullable<SessionToolsDeps['workLevel']>>(
       async (_hostId, id) => levels[id] ?? 'full',
     )
+    const inspectRemoteSession = vi.fn<SessionDispatcher['inspectRemoteSession']>(
+      async (_hostId, id) => ({
+        summary:
+          id === 'far-shared'
+            ? { ...summary, id, bot: { ...summary.bot!, visibility: 'project' } }
+            : summary,
+        lastReply: null,
+        mode: null,
+        choices: { model: null, effort: null },
+        held: false,
+      }),
+    )
+    const listRemoteSessions = vi.fn<SessionDispatcher['listRemoteSessions']>(async () => [])
     const { switchRemote, sendRemoteFromTool, archiveRemote, ...bridge } = spies
     const t = new SessionTools({
       info: (id: string) => sessions.find((item) => item.id === id) ?? null,
@@ -13305,14 +13318,8 @@ describe('the turn that what a Bot sends goes by', () => {
         },
         listTargets: async () => [here],
         resolveProject: () => ({ path: '/granted', name: 'granted' }),
-        inspectRemoteSession: async (_hostId: string, id: string) => ({
-          summary:
-            id === 'far-shared'
-              ? { ...summary, id, bot: { ...summary.bot, visibility: 'project' } }
-              : summary,
-          mode: null,
-          choices: { model: null, effort: null },
-        }),
+        inspectRemoteSession,
+        listRemoteSessions,
         listRemoteAgents: async () => ({
           agents: [{ id: 'codex', name: 'Codex', status: 'ready', models: null, modes: null }],
         }),
@@ -13335,7 +13342,8 @@ describe('the turn that what a Bot sends goes by', () => {
       Object.entries(spies).flatMap(([name, spy]) =>
         name !== 'handoffFollowUp' && spy.mock.calls.length > 0 ? [name] : [],
       )
-    return { ...spies, starterRank, workLevel, levels, call, did }
+    const reads = { inspectRemoteSession, listRemoteSessions, workLevel }
+    return { ...spies, ...reads, starterRank, levels, call, did }
   }
 
   const theirs = { origin: 'outside', ceiling: 'write' } as const
@@ -13453,6 +13461,7 @@ describe('the turn that what a Bot sends goes by', () => {
     ],
     // From a session of the user's own that is in such a turn.
     ['send_message', { host: 'here', id: 'shared', ...go }, 'send', 'user-a'],
+    ['send_message', { host: 'devbox', id: 'far-shared', ...go }, 'sendRemoteFromTool', 'user-a'],
     ['switch_session_agent', { host: 'here', id: 'shared', ...codex }, 'switchAgent', 'user-a'],
     [
       'switch_session_agent',
@@ -13496,6 +13505,75 @@ describe('the turn that what a Bot sends goes by', () => {
       const out = await h.call('send_message', { host, id, text: 'Go on' })
       expect(out.isError, id).toBe(true)
     }
+    expect(h.did()).toEqual([])
+  })
+
+  /** One of the user's own sessions writes to a session on the other computer. */
+  const writes = (h: ReturnType<typeof harness>, id: string) =>
+    h.call('send_message', { host: 'devbox', id, ...go }, { sessionId: 'user-a' })
+
+  it('sends what the user set off to work there as it is, with no look at it first', async () => {
+    const h = harness(mine, mine)
+    h.levels['far-shared'] = 'full'
+    const out = await writes(h, 'far-shared')
+    expect(out.structuredContent, text(out)).toEqual({ id: 'far-shared', delivered: 'sent' })
+    expect(h.sendRemoteFromTool.mock.lastCall![0]).toMatchObject({
+      targetSessionId: 'far-shared',
+      text: 'Go on',
+      mark: { ceiling: null },
+    })
+    expect(h.inspectRemoteSession).not.toHaveBeenCalled()
+    expect(h.workLevel).not.toHaveBeenCalled()
+    expect(h.did()).toEqual(['rearmBotWork', 'sendRemoteFromTool'])
+  })
+
+  it.each([
+    ['only its agent knows by it', []],
+    ['has it since the one that had it went away', ['acp-far']],
+  ] as const)('checks the session a message ends up in: one that %s', async (_which, before) => {
+    const h = harness(theirs, theirs)
+    const seen = await h.inspectRemoteSession('devbox', 'far-shared')
+    h.listRemoteSessions.mockResolvedValue([{ ...seen.summary, acpSessionId: 'acp-far' }])
+    const own = { ...seen.summary, id: 'acp-far', origin: 'user' as const, bot: null }
+    const answer = h.inspectRemoteSession.getMockImplementation()!
+    const gone = new HostError('not_found', 'No session acp-far')
+    h.inspectRemoteSession.mockImplementation(async (hostId, id) => {
+      if (id !== 'acp-far') return answer(hostId, id)
+      if (before.length === 0) throw gone
+      return { ...seen, summary: own }
+    })
+    const sent = h.sendRemoteFromTool.getMockImplementation()!
+    h.sendRemoteFromTool.mockImplementation(async (message) => {
+      if (message.targetSessionId === 'acp-far') throw gone
+      return sent(message)
+    })
+    const sentTo = () => h.sendRemoteFromTool.mock.calls.map(([to]) => to.targetSessionId)
+    const reopened = () => h.rearmBotWork.mock.calls.map(([, id]) => id)
+
+    h.levels['far-shared'] = 'commands'
+    const refused = await writes(h, 'acp-far')
+    expect(refused.structuredContent, text(refused)).toMatchObject({ code: 'not_allowed' })
+    expect([sentTo(), reopened()]).toEqual([before, before])
+
+    h.levels['far-shared'] = 'write'
+    const out = await writes(h, 'acp-far')
+    expect(out.structuredContent, text(out)).toEqual({ id: 'far-shared', delivered: 'sent' })
+    expect(h.workLevel.mock.lastCall).toEqual(['devbox', 'far-shared'])
+    expect(sentTo()).toEqual([...before, ...before, 'far-shared'])
+  })
+
+  it('sends nothing to a session there that cannot be read, or does not say what it is', async () => {
+    const h = harness({ origin: 'outside', ceiling: 'commands' }, theirs)
+    const { summary, ...seen } = await h.inspectRemoteSession('devbox', 'far-shared')
+    h.inspectRemoteSession.mockRejectedValueOnce(new HostError('timeout', 'DevBox is busy'))
+    const unread = await writes(h, 'far-shared')
+    expect(unread.structuredContent, text(unread)).toMatchObject({ code: 'unavailable' })
+
+    h.levels['far-shared'] = 'full'
+    const untold = { ...summary, origin: undefined } as unknown as SessionSummary
+    h.inspectRemoteSession.mockResolvedValueOnce({ ...seen, summary: untold })
+    const unsaid = await writes(h, 'far-shared')
+    expect(unsaid.structuredContent, text(unsaid)).toMatchObject({ code: 'not_allowed' })
     expect(h.did()).toEqual([])
   })
 

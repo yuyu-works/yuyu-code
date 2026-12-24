@@ -3493,6 +3493,21 @@ export class SessionTools {
     )
   }
 
+  /**
+   * `checkWorkLevel` for the session on another computer that a message from a session of the
+   * user's own goes to, by the very ID it goes to. One that does not say what it is may be a Bot's.
+   */
+  private async checkRemoteWork(
+    id: string,
+    remoteHost: HostBridgeTarget,
+    turnCeiling: BotGrantLevel | undefined,
+  ): Promise<void> {
+    if (!turnCeiling) return
+    const { summary } = await this.deps.dispatcher!.inspectRemoteSession(remoteHost.hostId!, id)
+    if (summary.origin && summary.origin !== 'bot_work') return
+    await this.checkWorkLevel({ id, title: summary.title }, remoteHost, turnCeiling)
+  }
+
   /** `checkWorkLevel` for the sessions `replaces` names that the caller may archive. */
   private async checkReplaced(
     ownerId: string,
@@ -6736,6 +6751,7 @@ export class SessionTools {
       const shouldRearm =
         !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
       const sendTo = async (sid: string, activeBot?: FromBot): Promise<ToolDelivery> => {
+        if (!botId) await this.checkRemoteWork(sid, remoteHost, turnCeiling)
         const rearmed = shouldRearm
           ? await this.deps.rearmBotWork?.(remoteHost.hostId, sid, turnOrigin, turnCeiling)
           : null
