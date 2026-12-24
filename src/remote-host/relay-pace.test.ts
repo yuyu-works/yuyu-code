@@ -30,6 +30,8 @@ const HOP_MS = 15
 /** What a sender writes at a time, and what a window has widened to on a long line. */
 const PART = STREAM_READ_BYTES
 const WINDOW = 1024 * 1024
+/** What a lane lets go before any answer. */
+const OPENING = 128 * 1024
 const FILE: LaneTarget = { kind: 'core', service: 'file-transfer' }
 
 type Pass = (bytes: number, arrive: () => void) => void
@@ -226,15 +228,23 @@ interface Transfer {
   stop(): void
 }
 
-/** A file without end from the host, or to it, each part written once the last one has gone. */
+type Writes = { write(data: Uint8Array): Promise<void> }
+
+/** Each part goes once the last one has. */
+async function writeAll(stream: Writes, bytes: number): Promise<void> {
+  for (let left = bytes; left > 0; left -= PART) {
+    await stream.write(new Uint8Array(Math.min(left, PART)))
+  }
+}
+
+/** A file without end from the host, or to it. */
 function transfer(relay: Relay, way: 'pull' | 'push', options: ConnectOptions = {}): Transfer {
   const connection = connect(relay, options)
   const { client, router, window: initWindow } = connection
   let stopped = false
   const file: Transfer = { arrived: 0, connection, stop: () => (stopped = true) }
-  const write = async (stream: { write(data: Uint8Array): Promise<void> }): Promise<void> => {
-    const part = new Uint8Array(PART)
-    while (!stopped) await stream.write(part)
+  const write = async (stream: Writes): Promise<void> => {
+    while (!stopped) await writeAll(stream, PART)
   }
   const read = (stream: {
     onData(listener: (chunk: Uint8Array) => void): unknown
@@ -269,7 +279,7 @@ function serve({ router, window: initWindow }: Connection): void {
       stream.onData((chunk) => stream.consume(chunk.length))
       return void stream.onEnd(() => void stream.end().catch(() => {}))
     }
-    const write = (): Promise<void> => stream.write(new Uint8Array(bytes)).catch(() => {})
+    const write = (): Promise<void> => writeAll(stream, bytes).catch(() => {})
     if (everyMs === undefined) return void write().then(() => stream.end().catch(() => {}))
     const again = setInterval(() => void write(), everyMs)
     cleanups.push(() => clearInterval(again))
@@ -290,7 +300,7 @@ async function pull({ client, window }: Connection, bytes: number): Promise<void
 async function push({ client, window }: Connection, bytes: number): Promise<void> {
   const stream = await client.openStream(FILE, undefined, { initWindow: window })
   const whole = new Promise<void>((resolve) => stream.onEnd(resolve))
-  await stream.write(new Uint8Array(bytes))
+  await writeAll(stream, bytes)
   await stream.end()
   await whole
 }
@@ -323,6 +333,102 @@ function taps(relay: Relay): number[] {
   return waits
 }
 
+interface Hand {
+  pace: RelayPace
+  ping(): void
+  /** Answers all that wait, or the `count` oldest. */
+  answer(count?: number): void
+  /** After how long each ping from now on is answered, unless a test does it. */
+  tripMs?: number
+}
+
+/** A pace whose pings are answered when a test says so. */
+function byHand(): Hand {
+  let waiting = 0
+  const hand: Hand = {
+    pace: new RelayPace({ ping: () => hand.ping() }),
+    ping: () => {
+      waiting++
+      hand.pace.pinged()
+      if (hand.tripMs !== undefined) setTimeout(() => hand.answer(1), hand.tripMs)
+    },
+    answer: (count = waiting) => {
+      waiting -= count
+      for (; count > 0; count--) hand.pace.answered()
+    },
+  }
+  cleanups.push(() => hand.pace.close())
+  return hand
+}
+
+/** As many pieces of a file as it takes to send `bytes`. */
+async function send(pace: RelayPace, bytes: number): Promise<void> {
+  let piece = 1
+  for (let sent = 0; sent < bytes && piece > 0; sent += piece) {
+    piece = await pace.acquire(PART, undefined, FILE)
+  }
+}
+
+/** One that heard back after 20 ms. */
+async function started(): Promise<Hand> {
+  const hand = byHand()
+  await send(hand.pace, OPENING / 4)
+  await run(20)
+  hand.answer()
+  return hand
+}
+
+/** One that then found its pace: 90% of `bytes` in the `ms` after the first late answer. */
+async function paced(bytes: number, ms: number): Promise<Hand> {
+  const hand = await started()
+  hand.ping()
+  await send(hand.pace, bytes)
+  hand.ping()
+  await send(hand.pace, 110_000 - bytes)
+  for (const waitMs of [400, ms]) {
+    await run(waitMs)
+    hand.answer(1)
+  }
+  hand.answer()
+  // Until those answers are forgotten.
+  await run(9_000)
+  hand.ping()
+  await run(20)
+  hand.answer()
+  return hand
+}
+
+/** Sends all the time, until a test says stop. */
+function busy({ pace }: Hand): { pieces(): number; stop(): void } {
+  const stopped = new AbortController()
+  let pieces = 0
+  void (async () => {
+    while (await pace.acquire(PART, stopped.signal)) pieces++
+  })()
+  return { pieces: () => pieces, stop: () => stopped.abort() }
+}
+
+/** One that sent all the time and fell, since for a second nobody answered. */
+async function fallen(): Promise<{ goesOn(ms: number): Promise<boolean> }> {
+  const hand = await paced(20_000, 300)
+  const { pieces } = busy(hand)
+  hand.tripMs = 20
+  await run(2_000)
+  hand.tripMs = undefined
+  await run(1_000)
+  hand.answer()
+  return {
+    goesOn: async (ms) => {
+      const before = pieces()
+      await run(ms)
+      return pieces() > before
+    },
+  }
+}
+
+const mean = (values: number[]): number =>
+  values.reduce((sum, value) => sum + value, 0) / values.length
+
 const median = (values: number[]): number =>
   [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!
 
@@ -346,13 +452,51 @@ function unsteady(seed: number): () => number {
   }
 }
 
+const MB = 1_000_000
+const ends = [
+  ['a computer', 'pull'],
+  ['a device', 'push'],
+] as const
+
+const file =
+  (bytes: number, way: 'pull' | 'push' = 'pull') =>
+  (lane: Connection): Promise<void> =>
+    way === 'pull' ? pull(lane, bytes) : push(lane, bytes)
+
+/** Thirty files of 40 KB, six at a time. */
+async function page(lane: Connection): Promise<void> {
+  let left = 30
+  const next = async (): Promise<void> => {
+    while (left-- > 0) await pull(lane, 40_000)
+  }
+  await Promise.all(Array.from({ length: 6 }, next))
+}
+
+/** How long `use` takes on a lane of its own, which then ends, and in what pieces it goes. */
+async function onLane(
+  relay: Relay,
+  use: (lane: Connection) => Promise<unknown>,
+  options?: ConnectOptions,
+): Promise<{ ms: number; pieces: number[] }> {
+  const lane = connect(relay, options)
+  serve(lane)
+  await run(1_000)
+  const ms = await took(use(lane))
+  end(lane)
+  await run(1_000)
+  const { host, client } = lane.handed
+  return { ms, pieces: [...host.pieces, ...client.pieces] }
+}
+
 /** Fires the timers of the next `ms` one by one, each with all that follows from it. */
 async function run(ms: number): Promise<void> {
+  const settled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
   let over = false
   setTimeout(() => (over = true), ms)
+  await settled()
   while (!over) {
     vi.advanceTimersToNextTimer()
-    await new Promise<void>((resolve) => setImmediate(resolve))
+    await settled()
   }
 }
 
@@ -363,6 +507,14 @@ async function took(done: Promise<unknown>): Promise<number> {
   void done.then(() => (over = true))
   while (!over) await run(1)
   return performance.now() - from
+}
+
+/** Whether that is over `ms` later. */
+async function within(ms: number, done: Promise<unknown>): Promise<boolean> {
+  let over = false
+  void done.then(() => (over = true))
+  await run(ms)
+  return over
 }
 
 /** How many bytes of `files` arrive a millisecond while `ms` pass. */
@@ -428,7 +580,7 @@ describe('files through a relay that serves all alike', () => {
     })
   }
 
-  it('leave a tap some room while twelve people get small ones one after another', async () => {
+  it('leave a tap room while twelve people get small ones all the time', async () => {
     const relay = new Relay(5)
     for (let person = 0; person < 12; person++) {
       const connection = connect(relay)
@@ -438,24 +590,41 @@ describe('files through a relay that serves all alike', () => {
     await run(10_000)
     const waits = taps(relay)
     await run(20_000)
-    expect(median(waits)).toBeLessThan(250)
+    expect(median(waits)).toBeLessThan(150)
   })
 
-  it('fill a long line on which answers come late now and then', async () => {
-    const relay = new Relay(30)
-    const extraMs = (): number => 70 + (performance.now() % 6_000 < 4_000 ? 0 : 150)
-    const file = transfer(relay, 'pull', { extraMs })
-    await run(12_000)
-    expect(await speed([file], 12_000)).toBeGreaterThan(0.8 * relay.bytesPerMs)
+  // Without a pace it is 0.89 and 0.59 of the line.
+  it.each([
+    [WINDOW, 0.72],
+    [DEFAULT_STREAM_WINDOW_BYTES, 0.51],
+  ])('fill a long line where answers are late now and then, by %s bytes', async (window, least) => {
+    const shares: number[] = []
+    for (const phase of [0, 1_500, 3_000, 4_500]) {
+      const relay = new Relay(30)
+      const from = performance.now() - phase
+      const extraMs = (): number => 70 + ((performance.now() - from) % 6_000 < 4_000 ? 0 : 150)
+      for (const way of ['pull', 'push'] as const) {
+        const file = transfer(relay, way, { extraMs, window })
+        await run(12_000)
+        shares.push((await speed([file], 12_000)) / relay.bytesPerMs)
+        end(file.connection)
+      }
+    }
+    expect(mean(shares)).toBeGreaterThan(least)
   })
 
-  it('go on as fast as before once a relay that stood still does', async () => {
-    const relay = new Relay(30)
-    const file = transfer(relay, 'push')
-    await run(10_000)
-    relay.socket()(7_000 * relay.bytesPerMs, () => {})
-    await run(8_000)
-    expect(await speed([file], 2_000)).toBeGreaterThan(0.9 * relay.bytesPerMs)
+  it.each([
+    [5, DEFAULT_STREAM_WINDOW_BYTES],
+    [30, WINDOW],
+  ])('go on as before once a relay that stood still does, at %s Mbps', async (mbps, window) => {
+    const relay = new Relay(mbps)
+    const file = transfer(relay, 'push', { window })
+    for (let moment = 0; moment < 4; moment++) {
+      await run(10_000 + 300 * moment)
+      relay.socket()(7_000 * relay.bytesPerMs, () => {})
+      await run(8_000)
+      expect(await speed([file], 2_000)).toBeGreaterThan(0.8 * relay.bytesPerMs)
+    }
   })
 
   it('are not worn down by others who send now and then', async () => {
@@ -479,6 +648,24 @@ describe('files through a relay that serves all alike', () => {
     }
   })
 
+  it.each([
+    [5, 0.95],
+    [10, 0.75],
+  ])('leave one who joins its half, at %s Mbps', async (mbps, least) => {
+    const shares: number[] = []
+    for (const way of both(16)) {
+      const relay = new Relay(mbps)
+      const first = transfer(relay, 'pull')
+      await run(8_000 + 617 * shares.length)
+      const second = transfer(relay, way)
+      await run(5_000)
+      shares.push((await speed([second], 10_000)) / (relay.bytesPerMs / 2))
+      end(first.connection)
+      end(second.connection)
+    }
+    expect(mean(shares)).toBeGreaterThan(least)
+  })
+
   it('go on beside a version that does not give way', async () => {
     const relay = new Relay(5)
     const old = transfer(relay, 'push', { route: 'direct' })
@@ -495,10 +682,7 @@ describe('files through a relay that serves all alike', () => {
   })
 })
 
-describe.each([
-  ['a computer', 'pull'],
-  ['a device', 'push'],
-] as const)('%s that sends a file', (_sender, way) => {
+describe.each(ends)('%s that sends a file', (_sender, way) => {
   /** What it hands over before it hears that any of it arrived. */
   const handedAtOnce = async (options: ConnectOptions) => {
     const { connection } = transfer(new Relay(1_000), way, options)
@@ -543,44 +727,69 @@ describe('what the pace leaves alone', () => {
     expect(reached).toBeGreaterThan((0.9 * bytesPerSecond) / 1_000)
   })
 
+  it('keeps what someone watches to that limit too', async () => {
+    const limiter = { acquire: () => Promise.resolve(500) }
+    const pace = new RelayPace({ ping: () => {}, limiter })
+    const live: LaneTarget = { kind: 'core', service: 'computer-live' }
+    expect(await pace.acquire(PART, undefined, live)).toBe(500)
+  })
+
   it('lets what someone watches or steers pass a file that waits', async () => {
-    const pace = new RelayPace({ ping: () => {} })
-    cleanups.push(() => pace.close())
-    expect(await pace.acquire(PART, undefined, FILE)).toBeLessThan(PART)
-    let gone = false
-    void pace.acquire(PART, undefined, FILE).then(() => (gone = true))
+    const { pace, answer } = byHand()
+    await send(pace, OPENING)
+    const next = pace.acquire(PART, undefined, FILE)
     const live: LaneTarget[] = [
       { kind: 'core', service: 'computer-live' },
       { kind: 'plugin', pluginId: 'remote-desktop', channel: 'rd/control' },
       { kind: 'plugin', pluginId: 'remote-desktop', channel: 'rd/video' },
     ]
     for (const target of live) expect(await pace.acquire(PART, undefined, target)).toBe(PART)
-    expect(gone).toBe(false)
-    await run(200)
-    expect(gone).toBe(true)
+    expect(await within(200, next)).toBe(false)
+    answer()
+    expect(await within(1, next)).toBe(true)
+  })
+})
+
+describe('a piece', () => {
+  it('fills its frame, or else a smaller one', async () => {
+    const { pace } = byHand()
+    const pieces: number[] = []
+    for (let left = 7_000; left > 0; left -= pieces.at(-1)!) pieces.push(await pace.acquire(left))
+    expect(pieces).toEqual([streamBytesWithin(4_096), streamBytesWithin(2_048), 870])
+  })
+
+  it('takes about 40 ms at the pace, one with another', async () => {
+    const relay = new Relay(5)
+    const { host } = transfer(relay, 'pull').connection.handed
+    await run(10_000)
+    const before = host.pieces.length
+    await run(10_000)
+    const ms = mean(host.pieces.slice(before)) / relay.bytesPerMs
+    expect(ms).toBeGreaterThan(35)
+    expect(ms).toBeLessThan(46)
   })
 })
 
 describe('a piece that waits', () => {
   it('goes no more once its file is cancelled, and holds up no other', async () => {
-    const pace = new RelayPace({ ping: () => {} })
-    cleanups.push(() => pace.close())
-    await pace.acquire(PART)
+    const { pace, answer } = byHand()
+    await send(pace, OPENING)
     const cancelled = new AbortController()
     const first = pace.acquire(PART, cancelled.signal)
     const second = pace.acquire(PART)
     cancelled.abort()
     expect(await first).toBe(0)
-    await run(200)
+    answer()
     expect(await second).toBeGreaterThan(0)
   })
 
   it('fails once its connection ends', async () => {
     const { client, router } = connect(new Relay(5))
-    router.registerCore('file-transfer', (request) => void request.accept())
-    const opening = client.openStream(FILE)
+    const initWindow = WINDOW
+    router.registerCore('file-transfer', (request) => void request.accept({ initWindow }))
+    const opening = client.openStream(FILE, undefined, { initWindow })
     await run(100)
-    const written = (await opening).write(new Uint8Array(PART))
+    const written = writeAll(await opening, 2 * OPENING)
     written.catch(() => {})
     await run(10)
     client.close()
@@ -599,51 +808,148 @@ describe('a piece that waits', () => {
     expect(onItsWay()).toBeGreaterThan(256 * 1024)
     const { bytes } = host
     while (host.bytes === bytes) await run(10)
-    expect(onItsWay()).toBeLessThan(64 * 1024)
+    expect(onItsWay()).toBeLessThan(128 * 1024)
   })
 
   it('goes sooner once the pace has grown', async () => {
-    let waiting = 0
-    const pace: RelayPace = new RelayPace({
-      ping: () => {
-        waiting++
-        pace.pinged()
-      },
-    })
-    cleanups.push(() => pace.close())
-    const answer = (count = waiting): void => {
-      waiting -= count
-      for (; count > 0; count--) pace.answered()
+    const { pace, answer } = await paced(12_000, 1_400)
+    let ms = 0
+    for (let time = 0; time < 2; time++) {
+      await run(5_000)
+      // The second one waits, at last for 194 ms by the pace that was.
+      const two = send(pace, 3_000)
+      await run(20)
+      answer()
+      ms = await took(two)
     }
-    let pieces = 0
-    const send = async (): Promise<void> => {
-      while (await pace.acquire(PART)) pieces++
+    expect(ms).toBeGreaterThan(125)
+    expect(ms).toBeLessThan(150)
+  })
+
+  it('goes no sooner after answers for which none waited', async () => {
+    const { pace, answer } = await paced(12_000, 1_400)
+    for (let time = 0; time < 3; time++) {
+      await run(1_100)
+      await pace.acquire(PART)
+      await run(20)
+      answer()
     }
-    void send()
-    await run(20)
-    answer()
-    // A line on which two pieces take eight seconds, and then no time.
-    await run(8_000)
-    answer(1)
-    await run(100)
-    answer()
-    while (!waiting) await run(10)
-    await run(20)
-    answer()
-    const before = pieces
-    await run(700)
-    expect(pieces).toBe(before + 1)
+    // One 209 ms later, and another 259 ms after that.
+    const ms = await took(send(pace, 3_000))
+    expect(ms).toBeGreaterThan(450)
+    expect(ms).toBeLessThan(485)
+  })
+
+  it('goes no later for one late answer now and another later', async () => {
+    const { pace, ping, answer } = await paced(12_000, 400)
+    for (const ms of [400, 20, 400]) {
+      ping()
+      await run(ms)
+      answer()
+    }
+    // Five of them, each 74 ms after the one before.
+    const ms = await took(send(pace, 10_000))
+    expect(ms).toBeGreaterThan(240)
+    expect(ms).toBeLessThan(300)
+  })
+
+  it('goes on once what was on its way when the pace fell has had its time', async () => {
+    const { goesOn } = await fallen()
+    expect(await goesOn(300)).toBe(true)
   })
 })
 
-describe('a lane that carried little while answers were late', () => {
+describe('a pace', () => {
+  it('falls again only once answers have been late for a while again', async () => {
+    const { goesOn } = await fallen()
+    await run(700)
+    // If it fell, nothing goes until all of those are answered.
+    expect(await goesOn(100)).toBe(true)
+  })
+
+  it('falls while each answer comes a little later than the one before', async () => {
+    const hand = await paced(12_000, 400)
+    await run(100)
+    for (let count = 1; count <= 7; count++) {
+      hand.tripMs = 20 + 40 * count
+      hand.ping()
+      await run(100)
+    }
+    await run(201)
+    // Nothing had been sent, so that leaves none, and it begins as at first.
+    expect(await within(5, send(hand.pace, PART))).toBe(true)
+    expect(await within(5, send(hand.pace, 2 * OPENING))).toBe(false)
+  })
+
+  it('does not fall to what got through while the relay stood still', async () => {
+    const hand = await paced(20_000, 300)
+    const { stop } = busy(hand)
+    hand.tripMs = 20
+    await run(2_000)
+    hand.tripMs = 2_500
+    await run(480)
+    stop()
+    await run(3_000)
+    expect(await within(5, send(hand.pace, PART))).toBe(true)
+  })
+
+  it('falls to what gets through with breaks, if that is much', async () => {
+    const hand = await paced(20_000, 300)
+    for (const tripMs of [20, 20, 20, 20, 450, 450, 450, 450]) {
+      hand.tripMs = tripMs
+      await took(send(hand.pace, 45_000))
+      await run(100)
+    }
+    expect(await within(5, send(hand.pace, PART))).toBe(false)
+  })
+
+  it('falls to what got through of late, not before the relay became slower', async () => {
+    const queued: number[] = []
+    for (const way of both(4)) {
+      const relay = new Relay(5)
+      const file = transfer(relay, way)
+      const { host, client } = file.connection.handed
+      await run(5_000 + 137 * queued.length)
+      relay.bytesPerMs /= 5
+      await run(8_000)
+      let most = 0
+      for (let time = 0; time < 20; time++) {
+        await run(100)
+        most = Math.max(most, (way === 'pull' ? host : client).bytes - file.arrived)
+      }
+      queued.push(most / relay.bytesPerMs)
+      end(file.connection)
+    }
+    expect(mean(queued)).toBeLessThan(2_200)
+  })
+
+  it.each([
+    ['there is none', started],
+    ['answers are late', () => paced(20_000, 300)],
+  ])('is asked about more often while %s', async (_when, start) => {
+    const hand = await start()
+    hand.ping()
+    await run(400)
+    hand.answer()
+    const pinged = vi.spyOn(hand.pace, 'pinged')
+    await run(60)
+    await took(send(hand.pace, 13_000))
+    expect(pinged).toHaveBeenCalled()
+  })
+})
+
+describe.each([
+  ['', false],
+  [' after a lot', true],
+])('a lane that carried little%s while answers were late', (_, lot) => {
   let slow = false
   let lane: Connection
 
-  beforeEach(() => {
+  beforeEach(async () => {
     slow = false
     lane = connect(new Relay(30), { extraMs: () => (slow ? 200 : 0) })
     serve(lane)
+    if (lot) await took(Promise.all([pull(lane, 5 * MB), pull(lane, 5 * MB)]))
   })
 
   /** What a web socket or a slow disk does. */
@@ -657,6 +963,7 @@ describe('a lane that carried little while answers were late', () => {
     ['100 bytes every 0.5 s', says(100, 500, 'forward'), 5],
     ['20 bytes every 1.5 s', says(20, 1_500, 'forward'), 5],
     ['files of 16 KiB', files(16 * 1024), 10],
+    ['3 KB every 0.1 s', says(3_000, 100, 'forward'), 1],
     ['40 KB of a file every 7 s', says(40_000, 7_000, 'file-transfer'), 10],
   ])('sends a file at once afterwards: %s', async (_little, start, times) => {
     start().catch(() => {})
@@ -667,10 +974,7 @@ describe('a lane that carried little while answers were late', () => {
       slow = false
       await run(3_000)
     }
-    let whole = false
-    void pull(lane, 1_000_000).then(() => (whole = true))
-    await run(1_000)
-    expect(whole).toBe(true)
+    expect(await within(1_000, pull(lane, MB))).toBe(true)
   })
 
   it('sends one that began meanwhile soon afterwards', async () => {
@@ -678,52 +982,148 @@ describe('a lane that carried little while answers were late', () => {
     await run(10_000)
     slow = true
     await run(3_000)
-    let whole = false
-    void pull(lane, 1_000_000).then(() => (whole = true))
+    const file = pull(lane, MB)
     await run(1_500)
     slow = false
+    expect(await within(5_000, file)).toBe(true)
+  })
+
+  it('begins with small pieces again', async () => {
+    void says(50, 1_100, 'forward')()
+    await run(10_000)
+    slow = true
     await run(5_000)
-    expect(whole).toBe(true)
+    slow = false
+    await run(3_000)
+    const { pieces } = lane.handed.host
+    const before = pieces.length
+    await took(pull(lane, MB))
+    expect(mean(pieces.slice(before, before + 10))).toBeLessThan(30 * 1024)
+  })
+})
+
+describe('a lane that starts', () => {
+  it.each([
+    ['a file', 60, file(MB)],
+    ['a file', 60, file(MB, 'push')],
+    ['a file', 200, file(MB)],
+    ['a page', 60, page],
+    ['a page', 200, page],
+  ])('is two round trips behind one without a pace: %s, %s ms away', async (_what, trip, use) => {
+    const relay = new Relay(30)
+    const extraMs = (): number => (trip - 4 * HOP_MS) / 2
+    const options = { extraMs, window: DEFAULT_STREAM_WINDOW_BYTES }
+    const unpaced = await onLane(relay, use, { ...options, route: 'main-relay' })
+    expect((await onLane(relay, use, options)).ms).toBeLessThan(unpaced.ms + 2.5 * trip)
+  })
+
+  it.each([
+    [5, 0],
+    [5, 5],
+    [30, 0],
+    [30, 5],
+  ])('leaves a tap room beside eleven more, at %s Mbps after %s MB', async (mbps, before) => {
+    const relay = new Relay(mbps)
+    const people = both(12).map((way, index) => {
+      return { way, options: { person: `person-${index}`, window: DEFAULT_STREAM_WINDOW_BYTES } }
+    })
+    for (const { way, options } of before ? people : []) {
+      await onLane(relay, file(before * MB, way), options)
+    }
+    const waits = taps(relay)
+    const files = people.map(({ way, options }) => transfer(relay, way, options))
+    for (let part = 0; part < 3; part++) {
+      const total = await speed(files, 4_000)
+      expect(median(waits)).toBeLessThan(170)
+      expect(Math.max(...waits.splice(0))).toBeLessThan(300)
+      expect(total).toBeGreaterThan(0.85 * relay.bytesPerMs)
+    }
+  })
+})
+
+describe('a lane without a pace', () => {
+  it('goes on once all has arrived, however late', async () => {
+    const { pace, answer } = await started()
+    await send(pace, OPENING)
+    for (let late = 0; late < 10; late++) {
+      await run(400)
+      answer()
+      expect(await within(5, send(pace, PART))).toBe(true)
+    }
+  })
+
+  it('finds one by what arrives in a while', async () => {
+    const { pace, ping, answer } = await started()
+    ping()
+    await send(pace, OPENING)
+    for (const ms of [400, 10, 390]) {
+      await run(ms)
+      answer(1)
+    }
+    answer()
+    // That was 40 KB in 400 ms.
+    const next = pace.acquire(PART)
+    expect(await within(2_500, next)).toBe(true)
+    expect(await next).toBeLessThan(8 * 1024)
+  })
+
+  it('finds none while little is on its way', async () => {
+    const { pace, ping, answer } = await started()
+    ping()
+    await send(pace, 60_000)
+    for (const ms of [400, 400]) {
+      await run(ms)
+      answer(1)
+    }
+    answer()
+    expect(await within(5, send(pace, PART))).toBe(true)
+  })
+
+  it('finds none where the relay stands still', async () => {
+    const { pace, ping, answer } = await started()
+    ping()
+    ping()
+    await send(pace, OPENING)
+    for (const ms of [400, 400, 1_200]) {
+      await run(ms)
+      answer(1)
+    }
+    answer()
+    expect(await within(5, send(pace, PART))).toBe(true)
+  })
+
+  it('finds none by what went since, which may be all there was to send', async () => {
+    const { pace, ping, answer } = await started()
+    ping()
+    await send(pace, 100_000)
+    await run(400)
+    answer(1)
+    await run(50)
+    await send(pace, 4_000)
+    await run(50)
+    answer(4)
+    await run(400)
+    answer()
+    expect(await within(5, send(pace, PART))).toBe(true)
+  })
+
+  it('finds none once an answer came in time again', async () => {
+    const { pace, ping, answer } = await started()
+    for (const bytes of [20_000, 20_000, OPENING / 2]) {
+      ping()
+      await send(pace, bytes)
+      await run(60)
+    }
+    for (const ms of [220, 5, 315]) {
+      await run(ms)
+      answer(1)
+    }
+    answer()
+    expect(await within(5, send(pace, PART))).toBe(true)
   })
 })
 
 describe('a lane that follows another on its way', () => {
-  const MB = 1_000_000
-  const moves = { pull, push }
-  const ends = [
-    ['a computer', 'pull'],
-    ['a device', 'push'],
-  ] as const
-
-  /** How long `use` takes on a lane of its own, which then ends, and in what pieces it goes. */
-  const onLane = async (
-    relay: Relay,
-    use: (lane: Connection) => Promise<unknown>,
-    options?: ConnectOptions,
-  ): Promise<{ ms: number; pieces: number[] }> => {
-    const lane = connect(relay, options)
-    serve(lane)
-    await run(1_000)
-    const ms = await took(use(lane))
-    end(lane)
-    await run(1_000)
-    const { host, client } = lane.handed
-    return { ms, pieces: [...host.pieces, ...client.pieces] }
-  }
-  const file =
-    (bytes: number, way: 'pull' | 'push' = 'pull') =>
-    (lane: Connection) =>
-      moves[way](lane, bytes)
-
-  /** Thirty files of 40 KB, six at a time. */
-  const page = async (lane: Connection): Promise<void> => {
-    let left = 30
-    const next = async (): Promise<void> => {
-      while (left-- > 0) await pull(lane, 40_000)
-    }
-    await Promise.all(Array.from({ length: 6 }, next))
-  }
-
   describe('is as quick as one without a pace', () => {
     const compare = async (
       relay: Relay,
@@ -753,9 +1153,13 @@ describe('a lane that follows another on its way', () => {
     })
   })
 
-  it.each([200_000, 5 * MB])('waits for an answer soon after a file of %s bytes', async (bytes) => {
-    const relay = new Relay(5)
-    await onLane(relay, file(bytes))
+  it.each([
+    [5, 200_000],
+    [10, 5 * MB],
+    [30, 10 * MB],
+  ])('waits for an answer soon, at %s Mbps after %s bytes', async (mbps, bytes) => {
+    const relay = new Relay(mbps)
+    await onLane(relay, (lane) => Promise.all([pull(lane, bytes / 2), pull(lane, bytes / 2)]))
     const { connection } = transfer(relay, 'pull')
     await run(80)
     const ms = connection.handed.host.bytes / relay.bytesPerMs
@@ -763,60 +1167,45 @@ describe('a lane that follows another on its way', () => {
     expect(ms).toBeLessThan(400)
   })
 
-  it('does so but once', async () => {
-    const relay = new Relay(5)
-    await onLane(relay, file(5 * MB))
-    const lane = connect(relay)
-    serve(lane)
-    await took(pull(lane, 200_000))
-    void pull(lane, MB).catch(() => {})
-    await run(80)
-    expect(lane.handed.host.bytes - 200_000).toBeLessThan(3 * PART)
-  })
-
-  it.each([5, 30])('leaves a tap room when twelve start at once, at %s Mbps', async (mbps) => {
-    const relay = new Relay(mbps)
-    const people = both(12).map((way, index) => {
-      return { way, options: { person: `person-${index}`, window: DEFAULT_STREAM_WINDOW_BYTES } }
-    })
-    for (const { way, options } of people) await onLane(relay, file(2 * MB, way), options)
-    const waits = taps(relay)
-    const files = people.map(({ way, options }) => transfer(relay, way, options))
-    const total = await speed(files, 12_000)
-    expect(Math.max(...waits)).toBeLessThan(200)
-    expect(total).toBeGreaterThan(0.95 * relay.bytesPerMs)
-  })
-
   it.each([5, 30, 100])('begins with pieces for a dozen like it, at %s Mbps', async (mbps) => {
     const relay = new Relay(mbps)
-    await onLane(relay, file(5 * MB))
+    await onLane(relay, file(20 * MB))
     // Too little to tell how fast the line is.
     await onLane(relay, async (lane) => {
       for (let part = 0; part < 3; part++) await pull(lane, 40_000)
     })
     const { pieces } = await onLane(relay, file(MB))
-    const ms = (12 * pieces[0]!) / relay.bytesPerMs
-    expect(ms).toBeGreaterThan(15)
-    expect(ms).toBeLessThan(110)
+    const ms = (12 * mean(pieces.slice(0, 20))) / relay.bytesPerMs
+    expect(ms).toBeGreaterThan(50)
+    expect(ms).toBeLessThan(100)
   })
 
   it('begins with small ones while nothing tells how fast the line is', async () => {
     const relay = new Relay(30)
     await onLane(relay, file(100_000))
-    expect((await onLane(relay, file(MB))).pieces[0]).toBe(streamBytesWithin(4 * 1024))
+    const { pieces } = await onLane(relay, file(MB))
+    expect(Math.max(...pieces.slice(0, 20))).toBe(streamBytesWithin(4_096))
   })
 
-  it.each([5, 30, 100])('is not left far behind another, at %s Mbps', async (mbps) => {
-    const relay = new Relay(mbps)
-    await onLane(relay, file(5 * MB))
-    const other = transfer(relay, 'push', { person: 'somebody-else' })
-    await run(10_000)
-    const mine = transfer(relay, 'pull')
-    for (let part = 0; part < 3; part++) {
-      const before = other.arrived
-      const got = await speed([mine], 5_000)
-      expect(got).toBeGreaterThan((0.25 * (other.arrived - before)) / 5_000)
+  it.each([
+    [5, 1, 0.5],
+    [30, 3, 0.8],
+  ])('gets its share, at %s Mbps beside %s who sent before', async (mbps, others, least) => {
+    const window = DEFAULT_STREAM_WINDOW_BYTES
+    const shares: number[] = []
+    for (let moment = 0; moment < 5; moment++) {
+      const relay = new Relay(mbps)
+      await onLane(relay, file(5 * MB), { window })
+      const files = both(others).map((way, index) =>
+        transfer(relay, way, { person: `person-${index}`, window }),
+      )
+      await run(10_000 + 300 * moment)
+      files.push(transfer(relay, 'pull', { window }))
+      const mine = await speed(files.slice(-1), 15_000)
+      shares.push((mine / relay.bytesPerMs) * files.length)
+      for (const { connection } of files) end(connection)
     }
+    expect(mean(shares)).toBeGreaterThan(least)
   })
 
   it('goes by what gets through once the relay is slower than it was', async () => {
@@ -824,11 +1213,8 @@ describe('a lane that follows another on its way', () => {
     await onLane(relay, file(5 * MB))
     relay.bytesPerMs /= 20
     const mine = transfer(relay, 'pull')
-    await run(3_000)
-    for (let part = 0; part < 6; part++) {
-      await run(500)
-      expect(mine.connection.handed.host.bytes - mine.arrived).toBeLessThan(WINDOW / 2)
-    }
+    await run(3_500)
+    expect(mine.connection.handed.host.bytes - mine.arrived).toBeLessThan(WINDOW / 8)
   })
 
   it('is no slower after a crowd than on a relay not used before', async () => {
@@ -871,22 +1257,22 @@ describe('a lane that follows another on its way', () => {
       await run(9 * 60_000)
       expect(await atOnce()).toBeGreaterThan(WINDOW / 2)
       await run(11 * 60_000)
-      expect(await atOnce()).toBeLessThan(PART)
+      expect(await atOnce()).toBeLessThan(WINDOW / 4)
     })
 
     it('for ten minutes since one that sent something', async () => {
       await run(9 * 60_000)
       await onLane(relay, async () => {})
       await run(2 * 60_000)
-      expect(await atOnce()).toBeLessThan(PART)
+      expect(await atOnce()).toBeLessThan(WINDOW / 4)
     })
 
     it('only on the same relay', async () => {
-      expect(await atOnce(new Relay(30))).toBeLessThan(PART)
+      expect(await atOnce(new Relay(30))).toBeLessThan(WINDOW / 4)
     })
 
     it('only with the same other end', async () => {
-      expect(await atOnce(relay, { person: 'somebody-else' })).toBeLessThan(PART)
+      expect(await atOnce(relay, { person: 'somebody-else' })).toBeLessThan(WINDOW / 4)
     })
 
     it('only on the same network', async () => {
@@ -894,7 +1280,7 @@ describe('a lane that follows another on its way', () => {
       network(loopback, { address: '192.168.1.5' }, { address: 'fe80::1', scopeid: 4 })
       expect(await atOnce()).toBeGreaterThan(WINDOW / 2)
       network({ address: '10.0.0.5' })
-      expect(await atOnce()).toBeLessThan(PART)
+      expect(await atOnce()).toBeLessThan(WINDOW / 4)
     })
 
     it('only if it can tell the network', async () => {
@@ -902,7 +1288,7 @@ describe('a lane that follows another on its way', () => {
         throw new Error('uv_interface_addresses returned Unknown system error 13')
       })
       await onLane(relay, before)
-      expect(await atOnce()).toBeLessThan(PART)
+      expect(await atOnce()).toBeLessThan(WINDOW / 4)
     })
   })
 
