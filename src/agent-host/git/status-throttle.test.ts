@@ -1,5 +1,6 @@
 import type { ChildProcess, ExecFileException } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProcessControl } from '../process-tree'
@@ -295,6 +296,76 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
     expect(order[2]).toBe('fg-urgent')
     expect(order.slice(3)).toEqual(['bg-1', 'bg-2'])
 
+    await runner.killAll()
+  })
+
+  it('resets an idle timeout on output from either stream and kills a silent child', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    let finish: ((error: ExecFileException | null, stdout: string, stderr: string) => void) | null =
+      null
+    let killed = false
+    const pid = 60_001
+    const control: ProcessControl = {
+      platform: 'darwin',
+      async list() {
+        return []
+      },
+      kill() {
+        killed = true
+        finish?.(Object.assign(new Error('killed'), { killed: true }) as ExecFileException, '', '')
+      },
+      async taskkill() {},
+      async delay() {},
+    }
+    const runner = createExec(() => ({}), {
+      platform: 'darwin',
+      control,
+      runFile: (_file, _args, _options, callback) => {
+        finish = callback
+        return { pid, stdout, stderr, stdin: null, kill: () => true } as unknown as ChildProcess
+      },
+    })
+
+    const running = runner.exec('git', ['fetch'], {
+      timeoutMs: 100,
+      idleTimeoutMs: 100,
+      queueTimeoutMs: 1_000,
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(finish).not.toBeNull()
+    stdout.write('receiving')
+    await vi.advanceTimersByTimeAsync(80)
+    stderr.write(' objects')
+    await vi.advanceTimersByTimeAsync(80)
+    expect(killed).toBe(false)
+    await vi.advanceTimersByTimeAsync(101)
+    const result = await running
+    expect(killed).toBe(true)
+    expect(result.failure).toBe('timeout')
+    expect(result.message).toContain('no output for 100 ms')
+    await runner.killAll()
+    stdout.destroy()
+    stderr.destroy()
+  })
+
+  it('drops git progress before buffering while preserving porcelain and remote messages', async () => {
+    const runner = createExec(() => ({}), { platform: 'darwin' })
+    const result = await runner.exec(
+      process.execPath,
+      [
+        '-e',
+        "process.stdout.write('porcelain\\n'); process.stderr.write('Receiving objects: 100% (100/100), done.\\r'); process.stderr.write('remote: rejected by policy\\n')",
+      ],
+      { timeoutMs: 3_000, idleTimeoutMs: 3_000, maxBuffer: 64 },
+    )
+    expect(result.failure).toBeNull()
+    expect(result.stdout).toContain('porcelain')
+    expect(result.stderr).toContain('remote: rejected by policy')
+    expect(result.stderr).not.toContain('Receiving objects')
     await runner.killAll()
   })
 

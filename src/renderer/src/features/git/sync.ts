@@ -192,7 +192,7 @@ export type FailureKind =
   | 'other'
 
 const FAILURES: [FailureKind, RegExp][] = [
-  ['timeout', /timed out after/i],
+  ['timeout', /(?:timed out after|no output for)\s+\d+\s*s?/i],
   [
     'atomicUnsupported',
     /(?:receiving end|remote|server)?\s*does not support (?:--)?atomic(?:\s+push)?|atomic(?:\s+push)?\s+(?:is\s+)?not supported/i,

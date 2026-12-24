@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createExec, type Exec } from './exec'
-import { commitFiles, discardFiles, resolveChangeTargets } from './operations'
+import { commitFiles, discardFiles, pull, push, resolveChangeTargets } from './operations'
 import { parsePorcelainFiles } from './parse'
 import { createGitService } from './service'
 
@@ -30,6 +30,40 @@ const ENV = {
   GIT_CONFIG_NOSYSTEM: '1',
   LC_ALL: 'C',
 }
+
+describe('network sync progress timeouts', () => {
+  it('uses progress output and inactivity timeouts for pull and push', async () => {
+    const calls: Array<{ args: readonly string[]; options: Parameters<Exec>[2] }> = []
+    const exec: Exec = async (_file, args, options) => {
+      calls.push({ args: [...args], options })
+      return { code: 0, stdout: '', stderr: '', failure: null, message: '' }
+    }
+
+    await pull(exec, '/repo')
+    await push(exec, '/repo', 'main', {
+      remote: 'origin',
+      branch: 'main',
+      setUpstream: false,
+    })
+
+    expect(calls.map(({ args }) => args)).toEqual([
+      ['pull', '--progress', '--ff-only', '--no-rebase'],
+      ['push', '--porcelain', '--progress', '--', 'origin', 'refs/heads/main:refs/heads/main'],
+    ])
+    expect(calls.map(({ options }) => options)).toEqual([
+      expect.objectContaining({
+        timeoutMs: 60_000,
+        idleTimeoutMs: 60_000,
+        queueTimeoutMs: 600_000,
+      }),
+      expect.objectContaining({
+        timeoutMs: 60_000,
+        idleTimeoutMs: 60_000,
+        queueTimeoutMs: 600_000,
+      }),
+    ])
+  })
+})
 
 function gitSync(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, env: ENV, encoding: 'utf8' }).trim()

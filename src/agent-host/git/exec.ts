@@ -1,7 +1,8 @@
 // Runs git and gh as child processes: never through a shell, always with a timeout.
 
-import { execFile, type ChildProcess, type ExecFileException } from 'node:child_process'
+import { spawn, type ChildProcess, type ExecFileException } from 'node:child_process'
 import { stat } from 'node:fs/promises'
+import { StringDecoder } from 'node:string_decoder'
 import type { Platform } from '@shared/platform'
 import { t, tEnglish } from '../i18n'
 import {
@@ -32,6 +33,8 @@ export type ExecPriority = 'normal' | 'low'
 export interface ExecOptions {
   cwd?: string
   timeoutMs: number
+  /** Optional inactivity limit, reset whenever either output stream receives data. */
+  idleTimeoutMs?: number
   /** Optional wait limit in the pool queue; when set (or for `gh` / `git status`), kept separate from `timeoutMs`. */
   queueTimeoutMs?: number
   /** Queue scheduling priority; `'normal'` runs ahead of queued `'low'` background tasks. */
@@ -127,11 +130,107 @@ export type ExecFileFn = (
     cwd: string | undefined
     env: NodeJS.ProcessEnv
     maxBuffer: number
+    filterProgress: boolean
     windowsHide: boolean
     encoding: 'utf8'
   },
   callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
 ) => ChildProcess
+
+function runStreamingFile(
+  file: string,
+  args: readonly string[],
+  options: Parameters<ExecFileFn>[2],
+  callback: Parameters<ExecFileFn>[3],
+): ChildProcess {
+  const child = spawn(file, [...args], {
+    cwd: options.cwd,
+    env: options.env,
+    windowsHide: options.windowsHide,
+    stdio: 'pipe',
+  })
+  let stdout = ''
+  let stderr = ''
+  let stdoutPending = ''
+  let stderrPending = ''
+  const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') }
+  let bytes = 0
+  let overflow = false
+  let settled = false
+  const finish = (error: ExecFileException | null): void => {
+    if (settled) return
+    settled = true
+    callback(error, stdout, stderr)
+  }
+  const progressLine =
+    /^(?:Enumerating|Counting|Compressing|Writing|Receiving|Resolving|Updating|Total) objects:/i
+  const consume = (target: 'stdout' | 'stderr', chunk: Buffer): void => {
+    const pending = target === 'stdout' ? stdoutPending : stderrPending
+    const input = pending + decoders[target].write(chunk)
+    const lines = input.split(/[\r\n]/)
+    const tail = lines.pop() ?? ''
+    if (target === 'stdout') stdoutPending = tail
+    else stderrPending = tail
+    let kept = ''
+    for (const line of lines) {
+      if (
+        options.filterProgress &&
+        target === 'stderr' &&
+        !line.startsWith('remote:') &&
+        progressLine.test(line)
+      )
+        continue
+      kept += `${line}\n`
+    }
+    if (!kept) return
+    bytes += Buffer.byteLength(kept)
+    if (bytes > options.maxBuffer) {
+      overflow = true
+      child.kill()
+      return
+    }
+    if (target === 'stdout') stdout += kept
+    else stderr += kept
+  }
+  child.stdout?.on('data', (chunk: Buffer) => consume('stdout', chunk))
+  child.stderr?.on('data', (chunk: Buffer) => consume('stderr', chunk))
+  child.once('error', (error) => finish(error as ExecFileException))
+  child.once('close', (code, signal) => {
+    for (const target of ['stdout', 'stderr'] as const) {
+      const pending = target === 'stdout' ? stdoutPending : stderrPending
+      const tail = pending + decoders[target].end()
+      if (
+        tail &&
+        !(
+          options.filterProgress &&
+          target === 'stderr' &&
+          !tail.startsWith('remote:') &&
+          progressLine.test(tail)
+        )
+      ) {
+        bytes += Buffer.byteLength(tail)
+        if (bytes <= options.maxBuffer) {
+          if (target === 'stdout') stdout += tail
+          else stderr += tail
+        } else overflow = true
+      }
+    }
+    if (overflow) {
+      finish(
+        Object.assign(new Error('maxBuffer exceeded'), {
+          code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+        }) as ExecFileException,
+      )
+    } else if (code === 0) finish(null)
+    else
+      finish(
+        Object.assign(new Error(`Command failed: ${file}`), {
+          code: code ?? signal,
+        }) as ExecFileException,
+      )
+  })
+  return child
+}
 
 export interface CreateExecOptions {
   platform?: NodeJS.Platform
@@ -193,7 +292,7 @@ export function createExec(
     platform = process.platform,
     find = findWindowsExecutable,
     control = processControl(platform as Platform),
-    runFile = (command, args, opts, cb) => execFile(command, args, opts, cb),
+    runFile = runStreamingFile,
     maxConcurrency,
   }: CreateExecOptions = {},
 ): ExecRunner {
@@ -394,6 +493,7 @@ export function createExec(
           Math.min(options.timeoutMs, Math.ceil(options.timeoutMs * 0.5)),
         )
       }
+      const idleTimeoutMs = options.idleTimeoutMs
 
       const execStartedAt = Date.now()
       return await new Promise<ExecResult>((resolve) => {
@@ -401,6 +501,7 @@ export function createExec(
         let child: ChildProcess
         let timer: ReturnType<typeof setTimeout> | undefined
         let timedOut = false
+        let timeoutReasonMs = execTimeoutMs
         let aborted = false
         const onAbort = (): void => {
           aborted = true
@@ -418,6 +519,7 @@ export function createExec(
               cwd: options.cwd,
               env,
               maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
+              filterProgress: options.idleTimeoutMs !== undefined,
               windowsHide: true,
               encoding: 'utf8',
             },
@@ -453,7 +555,10 @@ export function createExec(
                 return
               }
               if (timedOut) {
-                const message = `timed out after ${options.timeoutMs} ms`
+                const message =
+                  idleTimeoutMs !== undefined
+                    ? `no output for ${timeoutReasonMs} ms`
+                    : `timed out after ${options.timeoutMs} ms`
                 resolve({ code: null, stdout, stderr, failure: 'timeout', message, durationMs })
                 return
               }
@@ -492,11 +597,25 @@ export function createExec(
             options.signal.addEventListener('abort', onAbort, { once: true })
           }
         }
-        if (pid !== undefined) {
+        const armTimeout = (targetPid: number, timeoutMs: number): void => {
+          if (timer !== undefined) clearTimeout(timer)
+          timeoutReasonMs = timeoutMs
           timer = setTimeout(() => {
             timedOut = true
-            void stopTree(control, pid)
-          }, execTimeoutMs)
+            void stopTree(control, targetPid)
+          }, timeoutMs)
+        }
+        if (pid !== undefined) {
+          if (idleTimeoutMs !== undefined) {
+            const output = child.stdout
+            const errorOutput = child.stderr
+            const onOutput = (): void => armTimeout(pid, idleTimeoutMs!)
+            output?.on('data', onOutput)
+            errorOutput?.on('data', onOutput)
+            armTimeout(pid, idleTimeoutMs)
+          } else {
+            armTimeout(pid, execTimeoutMs)
+          }
         }
         // Nothing here reads input; a closed stdin makes a stray prompt fail instead of hang.
         child.stdin?.on('error', () => {})
