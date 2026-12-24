@@ -173,6 +173,10 @@ internal data class RemoteDesktopSessionUiState(
 
     val takesClicks: Boolean
         get() = REMOTE_DESKTOP_CLICKS_CAPABILITY in capabilities
+
+    /** The one that is in the picture, or null when the computer has not told of it. */
+    val activeDisplay: RemoteDesktopDisplay?
+        get() = displays.firstOrNull { it.index == activeDisplayIndex }
 }
 
 /** Minimal binary viewer session boundary so [RemoteDesktopSessionController] can be unit-tested on JVM. */
