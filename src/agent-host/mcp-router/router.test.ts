@@ -147,6 +147,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     ] } })
   } else if (message.method === 'tools/call' && message.params.name === 'erase') {
     process.stderr.write('erased\\n')
+    if (message.params.arguments.exit) process.exit()
     send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'erased' }] } })
   } else if (message.method === 'tools/call') {
     send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text',
@@ -163,7 +164,7 @@ async function setup(
   given: readonly MarketServer[] = servers,
   tools?: ToolChanges,
   answers: Answers = new Answers(null),
-  keys: Partial<Pick<RouterDeps, 'headers' | 'mask'>> = {},
+  own: Partial<Pick<RouterDeps, 'headers' | 'mask' | 'log'>> = {},
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-'))
   closers.push(() => rm(dir, { recursive: true, force: true }))
@@ -179,7 +180,8 @@ async function setup(
       refused.push(used)
       return tokens.renewed ?? null
     },
-    ...keys,
+    log: () => {},
+    ...own,
   }
   const router = new McpRouter({
     ...deps,
@@ -194,7 +196,6 @@ async function setup(
     ...(tools ? { tools } : {}),
     appVersion: '0.0.0',
     home: dir,
-    log: () => {},
     processes: { platform: process.platform as Platform },
   })
   closers.push(() => router.close())
@@ -378,6 +379,17 @@ describe('what an agent may use of a server', () => {
     key = 'another'
     router.serversChanged(new Set([echo.id]))
     await vi.waitFor(() => expect(router.logsOf(echo.id)[0]?.text).toBe('[key]\n'))
+  })
+
+  it('masks them in the line it logs once a process ended by itself', async () => {
+    const logged: string[] = []
+    const { access } = await setup([echo], {}, [echo], undefined, undefined, {
+      mask: () => (text) => text.replaceAll('erased', '[key]'),
+      log: (_, message) => void logged.push(message),
+    })
+    const client = await agentClient(`${access.origin}${serverPath(echo.id)}`, access.token)
+    await client.callTool({ name: 'erase', arguments: { exit: true } }).catch(() => {})
+    await vi.waitFor(() => expect(logged).toEqual([`${echo.name} exited: [key]`]))
   })
 })
 

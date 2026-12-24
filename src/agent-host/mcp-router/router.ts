@@ -126,7 +126,7 @@ export interface RouterDeps {
   command(server: MarketServer): ServerCommand | string
   /** A remote server's fixed headers and filled inputs, or why no request may go to it. */
   headers(server: MarketServer): Record<string, string> | string
-  /** Masks the keys a server has now in what its process prints, also once it has others. */
+  /** Masks the keys a server has now in what it says or prints, also once it has others. */
   mask?(server: MarketServer): (text: string) => string
   /** Whether requests to it carry the user's sign-in, rather than none for an open server. */
   signsIn(server: MarketServer): boolean
@@ -653,7 +653,7 @@ export class McpRouter {
         }
       },
       client: { name: 'kettu', version: this.deps.appVersion },
-      log: this.deps.log,
+      log: (level, message) => this.deps.log(level, log.mask?.(message) ?? message),
       status: (error) => {
         if (error === null) this.failures.delete(server.id)
         else this.failures.set(server.id, { reason: error, at: Date.now() })
@@ -695,6 +695,7 @@ export class McpRouter {
     const server = this.deps.servers().find((item) => item.id === serverId)
     if (!server) throw new Error('The server was removed')
     if (!server.on) throw new Error('The server stopped')
+    log.mask = this.deps.mask?.(server)
     if (server.spec.type === 'stdio') {
       const command = this.deps.command(server)
       if (typeof command === 'string') throw new Error(command)
@@ -702,7 +703,6 @@ export class McpRouter {
       if (this.closing || signal?.aborted) throw new Error('The server stopped')
       if (!where?.isDirectory()) throw new Error(`The folder ${folder} does not exist`)
       let tail = ''
-      log.mask = this.deps.mask?.(server)
       if (!this.logs.includes(log)) this.logs.push(log)
       const transport = await startCommand(
         server.name,
