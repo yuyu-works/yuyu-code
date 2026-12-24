@@ -825,7 +825,7 @@ describe("the bridge of a session its agent's process keeps open", () => {
     await router.reconnect('s1', echo.id)
     expect(await line.answer(1)).toMatchObject(FAILED)
     line.send(call(3))
-    expect(await line.answer(3)).not.toMatchObject(FAILED)
+    expect(await line.answer(3)).toMatchObject({ result: { content: [{ type: 'text' }] } })
   })
 
   it('answers a slow call before the agent gives up, and cancels it as its turn ends', async () => {
