@@ -383,6 +383,7 @@ export function RoutineRow({
       <ContextMenuTrigger
         role="listitem"
         className="k-rl__row"
+        data-routine={routine.id}
         data-off={!routine.enabled || undefined}
         data-need={calls ? need.kind : undefined}
         data-brief={main === null || undefined}

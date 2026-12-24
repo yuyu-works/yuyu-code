@@ -51,13 +51,40 @@ import { ROUTINE_EXAMPLES, routineExample, type RoutineExampleId } from './examp
 import { Notice, SettingsStyles } from './kit'
 import { clockTime, pausePercentsText, routineUnseenKind } from './model'
 import { RoutineRow, RowGroup } from './routine-row'
+import { takeVisit } from './routine-visit'
 import { groupRoutines, listSummary, plainWords, unseenTotal } from './rows-model'
 import { RunAnnouncements } from './run-history'
+import { focusIsLost, useKeptFocus } from './use-kept-focus'
 import { useRoutineBots } from './use-routine-bots'
 import { useWindowRoutines } from './window-routines'
 
 /** Where the list was scrolled to, for coming back to it from a routine or another page. */
 let listTop = 0
+
+/** The rows in order, for finding the place of one now gone. */
+let listRows: readonly string[] = []
+
+const ROW_CONTROLS = ['.k-rl__open', '.k-rl__go', '.k-rl__more', '[role=switch]']
+
+/** Where the keyboard goes on in the list from a row: there, or in the one that took its place. */
+function rowControl(
+  list: HTMLElement | null,
+  id: string | null,
+  selector = '[data-routine-row]',
+): HTMLElement | null {
+  if (!list) return null
+  const rows = [...list.querySelectorAll<HTMLElement>('[data-routine]')]
+  const row = rows.find(({ dataset }) => dataset.routine === id)
+  if (row) {
+    return (
+      row.querySelector<HTMLElement>(`${selector}:not(:disabled)`) ??
+      row.querySelector<HTMLElement>('[data-routine-row]')
+    )
+  }
+  const at = id === null ? 0 : Math.max(0, listRows.indexOf(id))
+  // With the last routine gone, the examples are what the list has.
+  return (rows[Math.min(at, rows.length - 1)] ?? list).querySelector('[data-routine-row]')
+}
 
 /** The rows are one Tab stop: the arrow keys, Home and End move between them, across the groups. */
 const moveRowFocus = (event: KeyboardEvent<HTMLElement>): void =>
@@ -127,6 +154,23 @@ export default function RoutineRowsPage() {
   const groups = useMemo(() => groupRoutines(shown, offline), [shown, offline])
   const all = [...groups.need, ...groups.usual, ...groups.off]
   const tabStop = all.some((routine) => routine.id === active) ? active : all[0]?.id
+  const kept = useKeptFocus((gone) =>
+    rowControl(
+      scroller.current,
+      gone.closest<HTMLElement>('[data-routine]')?.dataset.routine ?? null,
+      ROW_CONTROLS.find((selector) => gone.matches(selector)),
+    ),
+  )
+  // Back from a routine, the keyboard goes on from its row.
+  useLayoutEffect(() => {
+    if (!loaded) return
+    const visited = takeVisit()
+    if (visited === null || !returnedTo({ kind: 'routines' }) || !focusIsLost()) return
+    rowControl(scroller.current, visited)?.focus({ preventScroll: true })
+  }, [loaded])
+  useLayoutEffect(() => {
+    listRows = all.map((routine) => routine.id)
+  })
   const target = useRoutinesStore((s) => (deleting ? s.byId[deleting] : undefined))
 
   const listed = loaded && routines.length > 0
@@ -250,6 +294,7 @@ export default function RoutineRowsPage() {
       <div
         ref={scroller}
         className="k-scroll"
+        {...kept}
         onScroll={(event) => {
           listTop = event.currentTarget.scrollTop
         }}

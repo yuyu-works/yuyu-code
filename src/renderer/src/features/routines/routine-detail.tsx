@@ -70,9 +70,10 @@ import { RoutineMenuItems } from './routine-menu'
 import { ResultBones, RoutineResults } from './routine-results'
 import { OwnerMark } from './routine-row'
 import { RoutineSettings } from './routine-settings'
-import { leaveRoutine, useBackOnEscape, useKeptScroll } from './routine-visit'
+import { leaveRoutine, useBackOnEscape, useKeptScroll, useVisit } from './routine-visit'
 import { stateSentences } from './rows-model'
 import { RunAnnouncements } from './run-history'
+import { useKeptFocus } from './use-kept-focus'
 import { useRoutineActions, type RoutineActions } from './use-routine-actions'
 import { useRoutineBots } from './use-routine-bots'
 import { useRoutineEdits, type RoutineEdits } from './use-routine-edits'
@@ -90,6 +91,7 @@ export default function RoutineDetail({ routineId }: { routineId: string }) {
   const unseen = routine ? routine.unseen.ended + routine.unseen.failed : 0
 
   useBackOnEscape()
+  useVisit(routineId)
   useEffect(() => {
     loadRoutinePage(routineId)
   }, [routineId])
@@ -253,8 +255,11 @@ function Acts({
   const { activeRun: active } = routine
   const { stopping } = actions
   const renaming = useRef(false)
+  const acts = useRef<HTMLSpanElement>(null)
+  // Run now and Stop take each other's place.
+  const kept = useKeptFocus(() => acts.current?.querySelector<HTMLElement>('[data-run]'))
   return (
-    <span inert={away} className={cn('k-routine__acts', away && 'opacity-50')}>
+    <span ref={acts} inert={away} className={cn('k-routine__acts', away && 'opacity-50')} {...kept}>
       {active ? (
         <>
           {(active.status !== 'queued' || active.sessionId) && (
@@ -273,6 +278,7 @@ function Acts({
             size="sm"
             variant="secondary"
             className="k-routine-stop"
+            data-run=""
             icon={
               stopping ? (
                 <TurnDots phase="working" className="text-current" />
@@ -291,6 +297,7 @@ function Acts({
         <Button
           size="sm"
           variant="secondary"
+          data-run=""
           icon={<Icon icon={PlayIcon} size={13} />}
           aria-label={t('routine.runNow')}
           onClick={actions.runNow}

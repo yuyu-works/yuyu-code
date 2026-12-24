@@ -221,6 +221,7 @@ button.k-ro__run {
   vertical-align: top;
 }
 .k-ro__how {
+  display: inline-block; /* A word of its own in the row's name too. */
   margin-right: 6px;
   font-size: 12px;
   color: var(--faint);

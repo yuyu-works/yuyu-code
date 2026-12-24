@@ -1,5 +1,5 @@
 // The Routines pages behind the list that app.render.test.tsx opens: each routine, the empty list,
-// and the two settings that hold one permission between them.
+// the two settings that hold one permission between them, and the keyboard's way through them.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
@@ -127,5 +127,112 @@ describe.each([
     delete after.permissionMode
     await act(async () => answer(after))
     expect(shown()).toEqual([text.read, text.follow])
+  })
+})
+
+describe.each([
+  {
+    locale: 'en',
+    project: 'Project',
+    agent: 'Agent and model',
+    permissions: /^Permissions/,
+    hint: 'What its runs may do without asking',
+  },
+  {
+    locale: 'zh-CN',
+    project: '项目',
+    agent: '智能体和模型',
+    permissions: /^权限/,
+    hint: '它的运行可以不询问就做什么',
+  },
+] as const)('Routines by keyboard ($locale)', (text) => {
+  const [first, running, off] = ['r-000000000001', 'r-000000000002', 'r-000000000003'] as const
+  const change = (id: string, changes: Partial<RoutineView>) =>
+    act(() =>
+      useRoutinesStore.setState((s) => ({
+        byId: { ...s.byId, [id]: { ...s.byId[id]!, ...changes } },
+      })),
+    )
+  const inRow = (id: string, control: string) =>
+    document.querySelector<HTMLElement>(`[data-routine="${id}"] ${control}`)!
+  const focus = (element: HTMLElement) => {
+    act(() => element.focus())
+    expect(document.activeElement).toBe(element)
+  }
+  const show = async (open: () => void) => {
+    act(open)
+    render(<Root />)
+    await settle()
+  }
+
+  beforeEach(() => seed(text.locale))
+
+  it('names the settings that open a list to search, and says what a menu is for', async () => {
+    await show(() => openRoutine(off))
+    for (const name of [text.project, text.agent]) {
+      const line = document.querySelector(`.k-set__line[aria-label="${name}"]`)
+      expect(line?.getAttribute('role'), name).toBe('combobox')
+    }
+    const said = screen.getByRole('button', { name: text.permissions })
+    const [hint, rest] = said.getAttribute('aria-describedby')!.split(' ')
+    expect(document.getElementById(hint!)?.textContent).toBe(text.hint)
+    expect(document.getElementById(rest!)?.textContent).toBeTruthy()
+  })
+
+  it('stays on a switch whose row moves to another group', async () => {
+    await show(() => openRoutines({ toList: true }))
+    const before = inRow(off, '[role=switch]')
+    focus(before)
+    change(off, { enabled: true, state: 'on', nextRunAt: Date.now() + 3_600_000 })
+    await settle()
+    expect(before.isConnected).toBe(false)
+    expect(document.activeElement).toBe(inRow(off, '[role=switch]'))
+  })
+
+  it('goes on from the next row when one is deleted', async () => {
+    await show(() => openRoutines({ toList: true }))
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-routine]')]
+    const [gone, next] = rows.map(({ dataset }) => dataset.routine!)
+    focus(inRow(gone!, '.k-rl__more'))
+    act(() => useRoutinesStore.getState().removed(gone!))
+    await settle()
+    expect(document.activeElement).toBe(inRow(next!, '[data-routine-row]'))
+  })
+
+  it('goes between Run now and Stop as they take turns', async () => {
+    await show(() => openRoutine(running))
+    const { activeRun } = useRoutinesStore.getState().byId[running]!
+    const stop = document.querySelector<HTMLElement>('.k-routine-stop')!
+    focus(stop)
+    change(running, { activeRun: null })
+    await settle()
+    expect(stop.isConnected).toBe(false)
+    const run = document.querySelector('.k-routine__acts [data-run]')
+    expect(run).not.toBeNull()
+    expect(document.activeElement).toBe(run)
+    change(running, { activeRun })
+    await settle()
+    expect(document.activeElement).toBe(document.querySelector('.k-routine-stop'))
+  })
+
+  it('returns to the row of the routine, or to its place once deleted', async () => {
+    await show(() => openRoutines({ toList: true }))
+    const opened = inRow(first, '[data-routine-row]')
+    focus(opened)
+    fireEvent.click(opened)
+    await settle()
+    fireEvent.click(document.querySelector('.k-back')!)
+    await settle()
+    expect(document.activeElement).toBe(inRow(first, '[data-routine-row]'))
+
+    const next = document.querySelectorAll<HTMLElement>('[data-routine]')[1]!.dataset.routine!
+    act(() => openRoutine(first))
+    await settle()
+    act(() => {
+      useRoutinesStore.getState().removed(first)
+      openRoutines({ toList: true, restoreScroll: true })
+    })
+    await settle()
+    expect(document.activeElement).toBe(inRow(next, '[data-routine-row]'))
   })
 })
