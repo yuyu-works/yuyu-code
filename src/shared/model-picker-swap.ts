@@ -85,7 +85,7 @@ export function resolveVisibleOutgoingSwap<T>(
  *   captions truncate cleanly without crowding or overlapping the right-side key hints.
  */
 export const MODEL_PICKER_SWAP_CSS = `
-.ui-mdpc__foot { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 36px; padding: 6px 8px 6px 12px; border-top: 0.5px solid var(--ui-mdpc-line); }
+.ui-mdpc__foot { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 36px; padding: 6px 10px 6px 12px; border-top: 0.5px solid var(--ui-mdpc-line); }
 .ui-mdpc__caption { flex: 1 1 0%; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-mdpc-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ui-mdpc__dot { color: var(--ui-mdpc-faint); }
 .ui-mdpc__swap { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
@@ -94,8 +94,12 @@ export const MODEL_PICKER_SWAP_CSS = `
 /* The caption may take two lines - a price or a long description is never cut off on one */
 .ui-mdpc__caption .ui-mdpc__swap-item { display: -webkit-box; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .ui-mdpc__caption .ui-mdpc__swap-item[data-out] { display: none; opacity: 0; pointer-events: none; }
-.ui-mdpc__keys { display: flex; flex: none; flex-shrink: 0; gap: 2px; }
-.ui-mdpc__keys kbd { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: var(--aui-radius-sm, 5px); box-shadow: inset 0 0 0 0.5px var(--ui-mdpc-line-strong); font-family: inherit; font-size: 11px; font-weight: 500; line-height: 16px; color: var(--ui-mdpc-muted); }
+.ui-mdpc__keys { display: flex; align-items: center; flex: none; flex-shrink: 0; gap: 10px; white-space: nowrap; }
+.ui-mdpc__key-hint { display: flex; flex: none; align-items: center; gap: 5px; color: var(--ui-mdpc-muted); font-size: 11.5px; font-weight: 400; line-height: 16px; white-space: nowrap; }
+.ui-mdpc__key-group { display: flex; align-items: center; flex: none; gap: 3px; }
+.ui-mdpc__key { display: grid; place-items: center; flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 5px; background: color-mix(in srgb, var(--ui-mdpc-strong) 7%, transparent); box-shadow: none; color: var(--ui-mdpc-text); font-family: inherit; font-size: 0; line-height: 0; }
+.ui-mdpc__key svg { display: block; width: 12px; height: 12px; stroke-linecap: round; stroke-linejoin: round; }
+@container (width < 340px) { .ui-mdpc__key-label { display: none; } }
 
 @keyframes ui-mdpc-swap-in { from { opacity: 0; filter: blur(2px); } }
 @keyframes ui-mdpc-swap-out { from { opacity: 1; } to { opacity: 0; filter: blur(2px); } }
