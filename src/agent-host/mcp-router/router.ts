@@ -654,6 +654,7 @@ export class McpRouter {
       },
       client: { name: 'kettu', version: this.deps.appVersion },
       log: (level, message) => this.deps.log(level, log.mask?.(message) ?? message),
+      mask: (text) => log.mask?.(text) ?? text,
       status: (error) => {
         if (error === null) this.failures.delete(server.id)
         else this.failures.set(server.id, { reason: error, at: Date.now() })

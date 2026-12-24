@@ -120,6 +120,8 @@ export interface InstanceOptions {
   answers: Answers
   client: { name: string; version: string }
   log(level: 'info' | 'warn' | 'error', message: string): void
+  /** Masks the server's keys in what it printed or answered, before that is a reason. */
+  mask?(text: string): string
   /** The server listed tools: a list's first page, or a later one, for `link`. */
   listed?(tools: readonly unknown[], first: boolean, link: Link): void
   /** It started (null) or failed to start or ended on its own, with the reason. */
@@ -524,10 +526,19 @@ export class Instance {
     }
   }
 
+  private masked(text: string): string {
+    return this.options.mask?.(text) ?? text
+  }
+
+  /** What the process printed last. Its keys are masked first, since a cut one is not known. */
+  private lastWords(upstream: Upstream): string {
+    return lastLine(this.masked(upstream.stderr?.() ?? ''))
+  }
+
   private reason(error: unknown, upstream: Upstream): string {
-    const message = text(error)
+    const message = this.masked(text(error))
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return `Command not found: ${message}`
-    const line = lastLine(upstream.stderr?.() ?? '')
+    const line = this.lastWords(upstream)
     return line ? `${message}: ${line}` : message
   }
 
@@ -994,7 +1005,7 @@ export class Instance {
 
   /** The process ended or the connection closed on its own. */
   private closed(upstream: Upstream): void {
-    const line = lastLine(upstream.stderr?.() ?? '')
+    const line = this.lastWords(upstream)
     this.upstream = null
     this.startedAt = null
     const reason = line ? `The server exited: ${line}` : 'The server exited'

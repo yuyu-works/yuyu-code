@@ -14,7 +14,7 @@ import type { NodeRuntime } from '@shared/host-control'
 import { findCommand, isExecutableFile, type Env } from '../find-command'
 import { allowsLocalMcpFetch, assertMcpUrl, createPublicFetch } from './mcp-fetch'
 
-import { heldCheck, resolveMcpReference, type ServerKeys } from './servers'
+import { heldCheck, resolveMcpReference, serverMasker, type ServerKeys } from './servers'
 
 interface CheckOptions {
   env: Env
@@ -209,7 +209,8 @@ export async function checkMcp(
     if (stdio) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT')
         return resultError('command-not-found')
-      let line = stderr.trimEnd().split(/\r?\n/).at(-1) ?? ''
+      const mask = serverMasker(server, new Map([[server.id, keys]]), undefined, options)
+      let line = mask(stderr).trimEnd().split(/\r?\n/).at(-1) ?? ''
       for (const secret of [...sensitive].sort((a, b) => b.length - a.length)) {
         if (secret) line = line.split(secret).join(REDACTED)
       }

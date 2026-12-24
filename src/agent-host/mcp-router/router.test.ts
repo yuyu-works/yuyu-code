@@ -381,15 +381,17 @@ describe('what an agent may use of a server', () => {
     await vi.waitFor(() => expect(router.logsOf(echo.id)[0]?.text).toBe('[key]\n'))
   })
 
-  it('masks them in the line it logs once a process ended by itself', async () => {
+  it('masks them in the last line of a process that ended by itself, wherever it goes', async () => {
     const logged: string[] = []
-    const { access } = await setup([echo], {}, [echo], undefined, undefined, {
+    const { access, router } = await setup([echo], {}, [echo], undefined, undefined, {
       mask: () => (text) => text.replaceAll('erased', '[key]'),
       log: (_, message) => void logged.push(message),
     })
     const client = await agentClient(`${access.origin}${serverPath(echo.id)}`, access.token)
-    await client.callTool({ name: 'erase', arguments: { exit: true } }).catch(() => {})
+    const answer = client.callTool({ name: 'erase', arguments: { exit: true } })
+    await expect(answer).rejects.toThrow('The server exited: [key]')
     await vi.waitFor(() => expect(logged).toEqual([`${echo.name} exited: [key]`]))
+    expect(router.state(echo)).toMatchObject({ reason: 'The server exited: [key]' })
   })
 })
 
