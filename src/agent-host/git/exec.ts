@@ -7,7 +7,9 @@ import { t, tEnglish } from '../i18n'
 import {
   descendantsOf,
   processControl,
+  stopTrees,
   type ProcessControl,
+  type TreeRoot,
   type ToolOptions,
 } from '../process-tree'
 import { findWindowsExecutable } from './executable'
@@ -32,6 +34,8 @@ export type ExecPriority = 'normal' | 'low'
 export interface ExecOptions {
   cwd?: string
   timeoutMs: number
+  /** Optional inactivity limit, reset whenever either output stream receives data. */
+  idleTimeoutMs?: number
   /** Optional wait limit in the pool queue; when set (or for `gh` / `git status`), kept separate from `timeoutMs`. */
   queueTimeoutMs?: number
   /** Queue scheduling priority; `'normal'` runs ahead of queued `'low'` background tasks. */
@@ -70,6 +74,21 @@ export const CHILD_ENV: NodeJS.ProcessEnv = {
 }
 
 const DEFAULT_MAX_BUFFER = 32 * 1024 * 1024
+const GIT_PROGRESS_LINE =
+  /^(?:remote:\s*(?:Enumerating objects:|Counting objects:|Compressing objects:|Writing objects:|Receiving objects:|Resolving deltas:|Updating files:).*$|remote:\s*(?:Total\s+\d+\s+\(delta\s+\d+\)|Delta compression using up to \d+ threads).*$|Total\s+\d+\s+\(delta\s+\d+\).*$|Delta compression using up to \d+ threads.*$|(?!remote:\s*)[^:\r\n]+:\s*(?:\d+%\s+\(\d+\/\d+\).*|\d+,\s*done\.))$/i
+
+/** Removes Git progress redraws and rows while preserving other stderr, including remote errors. */
+export function stripGitProgress(output: string): string {
+  return output
+    .split('\n')
+    .map((rawLine) => {
+      const refreshed = rawLine.split('\r')
+      return refreshed.at(-1) === '' ? (refreshed.at(-2) ?? '') : (refreshed.at(-1) ?? '')
+    })
+    .filter((line) => !GIT_PROGRESS_LINE.test(line))
+    .join('\n')
+}
+
 /** Default concurrency fallback when a single shared pool is requested. */
 export const DEFAULT_EXEC_MAX_CONCURRENCY = 8
 export const LOCAL_GIT_POOL_LIMIT = 6
@@ -95,7 +114,7 @@ const NETWORK_GIT_SUBCOMMANDS = new Set(['fetch', 'pull', 'push', 'ls-remote', '
 
 export type ExecPoolKind = 'local' | 'status' | 'network' | 'gh'
 
-function gitSubcommand(args: readonly string[]): string | null {
+export function gitSubcommand(args: readonly string[]): string | null {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
     if (GIT_GLOBAL_VALUE_FLAGS.has(arg)) {
@@ -193,7 +212,7 @@ export function createExec(
     platform = process.platform,
     find = findWindowsExecutable,
     control = processControl(platform as Platform),
-    runFile = (command, args, opts, cb) => execFile(command, args, opts, cb),
+    runFile = (command, args, opts, callback) => execFile(command, args, opts, callback),
     maxConcurrency,
   }: CreateExecOptions = {},
 ): ExecRunner {
@@ -394,6 +413,7 @@ export function createExec(
           Math.min(options.timeoutMs, Math.ceil(options.timeoutMs * 0.5)),
         )
       }
+      const idleTimeoutMs = options.idleTimeoutMs
 
       const execStartedAt = Date.now()
       return await new Promise<ExecResult>((resolve) => {
@@ -401,11 +421,21 @@ export function createExec(
         let child: ChildProcess
         let timer: ReturnType<typeof setTimeout> | undefined
         let timedOut = false
+        let timeoutReasonMs = execTimeoutMs
         let aborted = false
         const onAbort = (): void => {
           aborted = true
           if (child?.pid !== undefined) {
-            void stopTree(control, child.pid)
+            if (control.platform === 'win32') {
+              void stopTree(control, child.pid)
+            } else {
+              const root: TreeRoot = { pid: child.pid, startedAt: execStartedAt }
+              void stopTrees(control, [root], 2_000)
+                .then(({ members }) => {
+                  if (members.length === 0) child?.kill()
+                })
+                .catch(() => child?.kill())
+            }
           } else {
             child?.kill()
           }
@@ -453,7 +483,10 @@ export function createExec(
                 return
               }
               if (timedOut) {
-                const message = `timed out after ${options.timeoutMs} ms`
+                const message =
+                  idleTimeoutMs !== undefined
+                    ? `timed out after ${timeoutReasonMs / 1000} s without output`
+                    : `timed out after ${options.timeoutMs} ms`
                 resolve({ code: null, stdout, stderr, failure: 'timeout', message, durationMs })
                 return
               }
@@ -492,11 +525,25 @@ export function createExec(
             options.signal.addEventListener('abort', onAbort, { once: true })
           }
         }
-        if (pid !== undefined) {
+        const armTimeout = (targetPid: number, timeoutMs: number): void => {
+          if (timer !== undefined) clearTimeout(timer)
+          timeoutReasonMs = timeoutMs
           timer = setTimeout(() => {
             timedOut = true
-            void stopTree(control, pid)
-          }, execTimeoutMs)
+            void stopTree(control, targetPid)
+          }, timeoutMs)
+        }
+        if (pid !== undefined) {
+          if (idleTimeoutMs !== undefined) {
+            const output = child.stdout
+            const errorOutput = child.stderr
+            const onOutput = (): void => armTimeout(pid, idleTimeoutMs!)
+            output?.on('data', onOutput)
+            errorOutput?.on('data', onOutput)
+            armTimeout(pid, idleTimeoutMs)
+          } else {
+            armTimeout(pid, execTimeoutMs)
+          }
         }
         // Nothing here reads input; a closed stdin makes a stray prompt fail instead of hang.
         child.stdin?.on('error', () => {})
