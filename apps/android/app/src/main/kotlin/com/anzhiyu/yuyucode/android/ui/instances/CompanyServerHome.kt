@@ -262,6 +262,7 @@ internal fun ServerActionPage(
                 app.switchInstance(ServerInstance.OFFICIAL_KEY)
                 onLeave()
             }
+            ServerAction.JoinTeam -> onNavigate(AppRoute.JoinTeam)
             ServerAction.CheckForUpdates -> Unit
         }
     }
@@ -467,12 +468,13 @@ private fun ServerPageSkeleton(serverName: String, modifier: Modifier = Modifier
 @Composable
 internal fun RemoveServerDialog(app: AppModel, server: ServerInstance, onDismiss: () -> Unit) {
     val colors = Palette.colors
+    val isBusy = app.serverBeingRemoved.collectAsState().value == server.key
     LaunchedEffect(server.key) { app.instanceManager.teamsOf(server)?.load() }
     // As long as it was not read what is kept, there may be keys.
     val hasKeys = app.teamsOn(server)
         ?.let { known -> !known.isLoaded || known.teams.any { it.standing == TeamStanding.APPROVED } } == true
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isBusy) onDismiss() },
         title = {
             Text(
                 text = YuyuInstanceStrings.tf("Remove %@?", server.name),
@@ -497,16 +499,18 @@ internal fun RemoveServerDialog(app: AppModel, server: ServerInstance, onDismiss
         },
         confirmButton = {
             TextButton(
-                onClick = {
-                    onDismiss()
-                    app.removeCompanyServer(server.key)
-                },
+                enabled = !isBusy,
+                onClick = { app.removeCompanyServer(server.key, onRemoved = onDismiss) },
             ) {
-                Text(YuyuInstanceStrings.t("Remove"), style = YuyuType.button, color = colors.dangerStrong)
+                Text(
+                    text = if (isBusy) YuyuStrings.t("Removing…") else YuyuInstanceStrings.t("Remove"),
+                    style = YuyuType.button,
+                    color = colors.dangerStrong,
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !isBusy) {
                 Text(YuyuInstanceStrings.t("Cancel"), style = YuyuType.button, color = colors.ink2)
             }
         },

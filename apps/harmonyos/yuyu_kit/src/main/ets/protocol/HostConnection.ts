@@ -44,8 +44,8 @@ export const DIRECT_WAITING_ANSWER_MS = 3000;
 export const RELAY_WAITING_QUIET_MS = 3000;
 /** Relay waiting-for-request-answer delay after ping before non-destructive early compare (+2s; 5s total). */
 export const RELAY_WAITING_EARLY_COMPARE_MS = 2000;
-/** Relay waiting-for-request-answer answer timeout after ping before hard disconnect (+6s; 9s total). */
-export const RELAY_WAITING_ANSWER_MS = 6000;
+/** Relay waiting-for-request-answer answer timeout after ping before hard disconnect (+12s; 15s total). */
+export const RELAY_WAITING_ANSWER_MS = 12000;
 /** How long a host hears nothing from a device before it gives the connection up (15s, then 5s for an answer). */
 export const HOST_SILENCE_MS = 20000;
 

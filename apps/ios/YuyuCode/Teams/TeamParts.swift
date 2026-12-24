@@ -99,23 +99,28 @@ struct TeamLine<Words: View, Trail: View>: View {
 }
 
 /// A row on a team's home: its mark, a title and a line under it. Both wrap rather than end in an ellipsis at once.
-struct TeamRow<Lead: View>: View {
+struct TeamRow<Lead: View, Trail: View>: View {
   let title: String
   var note: String?
   /// A chevron, for a row that opens a page.
   var opens = false
   @ViewBuilder var lead: Lead
+  /// What can be done about it.
+  @ViewBuilder var trail: Trail
   @Environment(\.dynamicTypeSize) private var textSize
 
   var body: some View {
     HStack(spacing: 12) {
       lead
-      VStack(alignment: .leading, spacing: 2) {
-        Text(verbatim: title).font(Typography.body).fontWeight(.medium).foregroundStyle(Palette.ink)
-        if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3) }
+      TeamLine {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(verbatim: title).font(Typography.body).fontWeight(.medium).foregroundStyle(Palette.ink)
+          if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3) }
+        }
+        .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+      } trail: {
+        trail
       }
-      .lineLimit(textSize.isAccessibilitySize ? nil : 2)
-      .frame(maxWidth: .infinity, alignment: .leading)
       if opens {
         Image(icon: .chevronRight).font(Typography.icon(14, .semibold)).foregroundStyle(Palette.faint)
           .accessibilityHidden(true)
@@ -125,6 +130,29 @@ struct TeamRow<Lead: View>: View {
     .padding(.vertical, 9)
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
+  }
+}
+
+extension TeamRow where Trail == EmptyView {
+  init(title: String, note: String? = nil, opens: Bool = false, @ViewBuilder lead: () -> Lead) {
+    self.init(title: title, note: note, opens: opens, lead: lead, trail: { EmptyView() })
+  }
+}
+
+/// Starts letting in a device that waits: by the code that one of the user's own shows, by digits for somebody else's.
+struct TeamApproveButton: View {
+  let team: TeamDetail
+  let device: TeamWaitingDevice
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    Button {
+      app.approve(device, in: team.id)
+    } label: {
+      Text(verbatim: device.isMine && device.check == nil ? yuyuText("Scan") : yuyuText("Check"))
+    }
+    .buttonStyle(.primary(.small, pill: true))
+    .disabled(team.holdup != nil)
   }
 }
 
@@ -156,7 +184,7 @@ struct TeamCard<Actions: View>: View {
   let icon: ImageResource
   var tone: Tone?
   let title: String
-  let text: String
+  let text: String?
   @ViewBuilder var actions: Actions
 
   var body: some View {
@@ -166,12 +194,17 @@ struct TeamCard<Actions: View>: View {
         VStack(alignment: .leading, spacing: 3) {
           Text(verbatim: title).font(Typography.body).fontWeight(.semibold).foregroundStyle(Palette.ink)
             .accessibilityAddTraits(.isHeader)
-          Text(verbatim: text).font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink2)
+          if let text {
+            Text(verbatim: text).font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink2)
+          }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: text == nil ? 40 : nil)
       }
       if Actions.self != EmptyView.self { VStack(spacing: 10) { actions } }
     }
+    // A row of a list is measured first, and its buttons would give way in the largest type.
+    .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(16)
     .background {
@@ -199,7 +232,7 @@ struct TeamCard<Actions: View>: View {
 }
 
 extension TeamCard where Actions == EmptyView {
-  init(icon: ImageResource, tone: Tone? = nil, title: String, text: String) {
+  init(icon: ImageResource, tone: Tone? = nil, title: String, text: String?) {
     self.init(icon: icon, tone: tone, title: title, text: text) { EmptyView() }
   }
 }
@@ -248,6 +281,14 @@ struct TeamUpdateRemark: View {
 extension TeamDetail {
   /// Whether what is not known of it is on its way, so that a page may say it is loading.
   var isComing: Bool { reach == .current && pause == nil && ending == nil }
+
+  /// Why nothing of it can be changed for now, for the pages with buttons that would.
+  var holdup: TeamTrouble? {
+    if let pause {
+      return pause.isDamagedKey ? .damagedKey : TeamObstacle.paused.trouble(in: title)
+    }
+    return isRestoring ? TeamObstacle.restoring.trouble(in: title) : nil
+  }
 
   /// What helps to get a key that is not here: a computer of the user's own that has it, or else somebody else's
   /// device.

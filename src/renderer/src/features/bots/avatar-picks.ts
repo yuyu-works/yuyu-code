@@ -9,12 +9,12 @@ import {
   type BotAvatarSet,
 } from '@shared/bots'
 
-/** A preset's set and outfit as stored, ids only a newer app draws included, so a save keeps them. */
-export interface Look {
-  set?: string
-  outfit?: string
-}
+export type PresetAvatar = Extract<BotAvatar, { kind: 'preset' }>
 
+/** The character a Bot that never had one starts from. */
+export const FIRST_CHARACTER: PresetAvatar = { kind: 'preset', preset: 'fox', palette: 'fox' }
+
+/** What a pick changes: a character comes with its set, a color comes alone. */
 export interface PresetPick {
   preset?: BotAvatarPreset
   palette?: BotAvatarPalette
@@ -58,43 +58,21 @@ export function showAvatar(picks: Picks, shown: BotAvatar): Picks {
   }
 }
 
-/** The character, color and look `avatar` has, or what a pick of a character starts from. */
-export function presetBase(avatar: BotAvatar, kept: Look) {
-  return {
-    preset: (avatar.kind === 'preset' && botAvatarPreset(avatar.preset)) || 'fox',
-    palette: avatar.kind === 'image' ? 'fox' : (avatar.palette ?? 'fox'),
-    look: avatar.kind === 'preset' ? { set: avatar.set, outfit: avatar.outfit } : kept,
-  } satisfies { preset: BotAvatarPreset; palette: BotAvatarPalette; look: Look }
+/**
+ * The character `avatar` shows, or `kept` while it shows none. A monogram is drawn in one of the
+ * same colors, so its color stays.
+ */
+export function presetBase(avatar: BotAvatar, kept: PresetAvatar): PresetAvatar {
+  if (avatar.kind === 'preset') {
+    return { ...avatar, preset: botAvatarPreset(avatar.preset) ?? FIRST_CHARACTER.preset }
+  }
+  return avatar.kind === 'monogram' ? { ...kept, palette: avatar.palette } : kept
 }
 
 /**
- * The avatar a pick in the characters tab makes from the current one. No outfit is drawn any more,
- * but a pick keeps the stored one: plush blobs store none, so trying them puts it away in `worn`,
- * and back with the monsters it is stored again.
+ * The avatar a pick in the characters tab makes. What the pick does not name stays as stored: an
+ * outfit, which no app draws any more, and a set only a newer app draws.
  */
-export function pickPreset(
-  current: BotAvatar,
-  kept: Look,
-  worn: string | undefined,
-  pick: PresetPick,
-): { avatar: Extract<BotAvatar, { kind: 'preset' }>; worn: string | undefined } {
-  const { preset, palette, look } = presetBase(current, kept)
-  let outfit = look.outfit ?? 'none'
-  let nextWorn = worn
-  if (pick.set === 'blob') {
-    nextWorn = look.outfit
-    outfit = 'none'
-  } else if (pick.set === 'geo') {
-    outfit = worn ?? 'none'
-  }
-  return {
-    avatar: {
-      kind: 'preset',
-      preset: pick.preset ?? preset,
-      palette: pick.palette ?? palette,
-      set: pick.set ?? look.set ?? 'geo',
-      outfit,
-    },
-    worn: nextWorn,
-  }
+export function pickPreset(current: BotAvatar, kept: PresetAvatar, pick: PresetPick): PresetAvatar {
+  return { ...presetBase(current, kept), ...pick }
 }

@@ -11,10 +11,10 @@ export interface YuyuText {
 export const YUYU_AVATAR_TAB: YuyuText = { en: "Characters", zh: "角色" };
 export const YUYU_AVATAR_SET_LABEL: YuyuText = { en: "Set", zh: "套装" };
 export const YUYU_AVATAR_OUTFIT_LABEL: YuyuText = { en: "Outfit", zh: "装扮" };
-export const YUYU_AVATAR_NO_OUTFIT: YuyuText = { en: "Only monsters wear an outfit", zh: "只有几何小怪能戴装扮" };
+export const YUYU_AVATAR_NO_OUTFIT: YuyuText = { en: "Only geometric monsters wear an outfit", zh: "只有几何小怪能戴装扮" };
 export const YUYU_AVATAR_SET_NAMES: Map<string, YuyuText> = new Map<string, YuyuText>([
-  ["geo", { en: "Monsters", zh: "几何小怪" }],
-  ["blob", { en: "Plush", zh: "毛绒萌团" }],
+  ["geo", { en: "Geometric monsters", zh: "几何小怪" }],
+  ["blob", { en: "Plush monsters", zh: "毛绒小怪" }],
 ]);
 export const YUYU_AVATAR_OUTFIT_NAMES: Map<string, YuyuText> = new Map<string, YuyuText>([
   ["none", { en: "None", zh: "不戴" }],

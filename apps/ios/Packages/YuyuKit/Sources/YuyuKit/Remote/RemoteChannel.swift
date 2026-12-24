@@ -151,10 +151,10 @@ public actor RemoteChannel: HostChannel {
     public var waitingAnswer: Duration = .seconds(3)
     /// Two-tier waiting-for-request-answer keepalive on relay sessions: ping after 3s quiet,
     /// trigger a non-destructive background path compare at +2s (5s total), and hard disconnect at
-    /// +6s (9s total).
+    /// +12s (15s total): a line that loses packets mostly comes back by itself within that.
     public var relayWaitingQuiet: Duration = .seconds(3)
     public var relayWaitingEarlyCompare: Duration = .seconds(2)
-    public var relayWaitingAnswer: Duration = .seconds(6)
+    public var relayWaitingAnswer: Duration = .seconds(12)
     /// How long a host of version 3 hears nothing from the device before it gives the connection
     /// up: its quiet spell, 15 s, and the answer it then waits for.
     public var hostSilence: Duration = .seconds(20)

@@ -442,6 +442,7 @@ fun AddCompanyServerScreen(app: AppModel, onBack: () -> Unit, initialOrigin: Str
         val keyToCheck = checkingKey
         when {
             isScanning -> ServerSetupScanner(
+                app = app,
                 onRead = { text, source ->
                     val isRead = if (flow.step == AddStep.Fingerprint) {
                         flow.takeFingerprint(text, source)

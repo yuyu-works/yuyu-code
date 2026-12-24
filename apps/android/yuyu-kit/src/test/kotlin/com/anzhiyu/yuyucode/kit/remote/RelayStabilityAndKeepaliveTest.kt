@@ -848,11 +848,11 @@ class RelayStabilityAndKeepaliveTest {
     }
 
     // ------------------------------------------------------------------------
-    // 6. Two-tier relay request keepalive (3s ping -> +2s early compare -> +6s hard drop)
+    // 6. Two-tier relay request keepalive (3s ping -> +2s early compare -> +12s hard drop)
     // ------------------------------------------------------------------------
 
     @Test
-    fun `RemoteChannel default keepalive timings match direct 2s+3s, idle 10s+5s, and relay 3s+2s+6s tiers`() {
+    fun `RemoteChannel default keepalive timings match direct 2s+3s, idle 10s+5s, and relay 3s+2s+12s tiers`() {
         val timing = RemoteChannel.Timing()
         assertEquals(10_000L, timing.quietMs)
         assertEquals(5_000L, timing.answerMs)
@@ -860,7 +860,7 @@ class RelayStabilityAndKeepaliveTest {
         assertEquals(3_000L, timing.waitingAnswerMs)
         assertEquals(3_000L, timing.relayWaitingQuietMs)
         assertEquals(2_000L, timing.relayWaitingEarlyCompareMs)
-        assertEquals(6_000L, timing.relayWaitingAnswerMs)
+        assertEquals(12_000L, timing.relayWaitingAnswerMs)
     }
 
     @Test
@@ -1080,6 +1080,97 @@ class RelayStabilityAndKeepaliveTest {
                 assertEquals(1, connections.get())
                 assertEquals(ConnectionState.Online, channel.connectionState.value)
                 pending.cancel()
+            } finally {
+                channel.stop()
+            }
+        }
+    }
+
+    @Test
+    fun `a stall of 12s on the only relay, 20 times as fast, shows no drop`() = runBlocking {
+        withHostScope { hostScope, makePair ->
+            val hostKey = NoiseKeyPair.generate()
+            val deviceKey = NoiseKeyPair.generate()
+            val main = Relay.MAIN
+            val hostRelay = HostRelay(id = Relay.hostId(hostKey.publicKey), urls = listOf(main))
+            val known = KnownHost(name = "StalledLineMac", publicKey = hostKey.publicKey, relay = hostRelay)
+
+            val connections = AtomicInteger(0)
+            // A packet lost several times in a row holds up all behind it; then everything comes, in order.
+            val stallNext = AtomicBoolean(false)
+            val usual = RemoteChannel.Timing()
+
+            val channel = RemoteChannel(
+                host = known,
+                client = testClient,
+                deviceKey = { deviceKey },
+                relay = RemoteChannel.RelayAccess(
+                    main = main,
+                    token = { "tok" },
+                    open = { _, _ ->
+                        connections.incrementAndGet()
+                        val (devEnd, hostEnd) = makePair()
+                        hostScope.launch {
+                            try {
+                                val hs = NoiseHandshake(
+                                    pattern = NoisePattern.IK,
+                                    role = NoiseHandshake.Role.Responder { true },
+                                    staticKey = hostKey,
+                                )
+                                hs.readMessage(hostEnd.receive())
+                                hostEnd.send(hs.writeMessage())
+                                val ch = NoiseChannel(hs.split())
+                                fun sendJson(obj: JsonObject) {
+                                    for (f in ch.seal(NoiseChannel.Message.Json(obj))) hostEnd.send(f)
+                                }
+                                ch.open(hostEnd.receive())
+                                sendJson(
+                                    jsonObj(
+                                        "type" to "welcome",
+                                        "protocol" to PROTOCOL_VERSION,
+                                        "host" to jsonObj("name" to "StalledLineMac", "platform" to "darwin", "version" to "0.3.0"),
+                                        "features" to JsonArray(emptyList()),
+                                        "terminal" to false,
+                                        "addresses" to JsonArray(emptyList()),
+                                        "relay" to jsonObj("id" to hostRelay.id, "urls" to JsonArray(listOf(JsonPrimitive(main)))),
+                                        "resume" to "tok_stalled_line",
+                                    ),
+                                )
+                                while (true) {
+                                    val m = ch.open(hostEnd.receive()) as? NoiseChannel.Message.Json ?: continue
+                                    if (stallNext.getAndSet(false)) delay(600L)
+                                    when (m.value.str("type")) {
+                                        "ping" -> sendJson(pongMessage())
+                                        "request" -> {
+                                            val id = m.value.int("id")!!
+                                            sendJson(jsonObj("type" to "response", "id" to id, "result" to jsonObj("ok" to true)))
+                                        }
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        BridgedRelaySocket(devEnd)
+                    },
+                ),
+                timing = RemoteChannel.Timing(
+                    attemptMs = 3_000L,
+                    backoffMs = 30L,
+                    quietMs = usual.quietMs / 20,
+                    answerMs = usual.answerMs / 20,
+                    compareAfterMs = 60_000L,
+                    relayWaitingQuietMs = usual.relayWaitingQuietMs / 20,
+                    relayWaitingEarlyCompareMs = usual.relayWaitingEarlyCompareMs / 20,
+                    relayWaitingAnswerMs = usual.relayWaitingAnswerMs / 20,
+                ),
+            )
+            try {
+                channel.start()
+                withTimeout(5_000L) { channel.connectionState.first { it is ConnectionState.Online } }
+                stallNext.set(true)
+                withTimeout(5_000L) { channel.request("echo", jsonObj("k" to "v")) }
+                assertEquals(1, connections.get())
+                assertEquals(ConnectionState.Online, channel.connectionState.value)
             } finally {
                 channel.stop()
             }
