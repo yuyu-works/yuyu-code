@@ -1,0 +1,1145 @@
+// One pass over a team: its record first, then those of its projects, the keys this device lacks, and last what they
+// open. What does not come stays as it was before.
+//
+// A scope is paused when the server gave something that cannot be right: from then on nothing more is opened there, and
+// what was read before stays. That nobody answers, or somebody other than the server does, is never a reason for it.
+
+import { encodeHex } from '../crypto/BaseEncoding';
+import { TeamCryptoError, teamCryptoCheck } from '../crypto/TeamCbor';
+import { isActiveTeamMember, teamObjectKey } from '../crypto/TeamChain';
+import type { TeamPublication } from '../crypto/TeamChain';
+import { openTeamEnvelope } from '../crypto/TeamHpke';
+import type { TeamEnvelopeContext, TeamScope } from '../crypto/TeamHpke';
+import { checkTeamVersion, evaluateTeamEffective, requiredTeamVersions } from '../crypto/TeamLocal';
+import type { TeamEffectiveState, TeamVersionRef } from '../crypto/TeamLocal';
+import type { TeamChainHead } from '../crypto/TeamSuite';
+import type { ServerSigner } from '../protocol/AccountClient';
+import {
+  emptyTeamLists, teamDevicesOf, teamHandledDevices, teamHex, teamNoticesOf, teamPeople, teamProjectPeople,
+  teamWaitingDevices,
+} from './TeamContent';
+import type {
+  TeamContent, TeamHandledDevice, TeamKeyState, TeamLists, TeamProject, TeamResource, TeamSavedContent,
+  TeamWaitingDevice,
+} from './TeamContent';
+import { cleanTeamName, cleanTeamText, TeamRequestError } from './TeamHttp';
+import type {
+  TeamApi, TeamChainRow, TeamListing, TeamObjectRow, TeamPersonRow, TeamProjectRow, TeamRekeyRow, TeamResourceRow,
+} from './TeamHttp';
+import {
+  openTeamObject, TEAM_ACTIVATIONS, TEAM_PROJECT_INFO, TEAM_REPOSITORY, TEAM_RESOURCE, TEAM_WITHDRAWALS, teamVersionOf,
+} from './TeamObjects';
+import type { TeamListEntry, TeamObjectScope, TeamOpenedObject, TeamRepository } from './TeamObjects';
+import { emptyTeamRecord, extendTeamRecord, holdsTeamHead, pullTeamChain, reopenTeamRecord } from './TeamRecord';
+import type { TeamRecord, TeamRecordCheck } from './TeamRecord';
+import { checkTeamRequests } from './TeamRequests';
+import type { TeamCheckedRequest } from './TeamRequests';
+import { isTeamAwaited, TeamSecret, teamIdBytes, teamIdText, teamScopeKeys } from './TeamStore';
+import type { TeamFarewellReason, TeamOwnDevice, TeamSaved } from './TeamStore';
+
+/** An account on a server. */
+export interface TeamPlace {
+  /** Whether that is the official service, which has rules of its own. */
+  isHosted: boolean;
+  accountId: string;
+}
+
+/** What this device knows of a team between two passes. */
+export interface TeamWork {
+  teamId: string;
+  saved: TeamSaved;
+  content: TeamSavedContent | null;
+  /** The records that are open, by scope. */
+  records: Map<string, TeamRecord>;
+  /** What the server was told since the app runs. */
+  told: Set<string>;
+}
+
+export type TeamConnection = 'waiting' | 'online' | 'offline' | 'signed-out';
+
+export interface TeamPassEnd {
+  connection: TeamConnection;
+  /** Why this device has to destroy what it has of the team, or null. */
+  leaves: TeamFarewellReason | null;
+  /** What people read from now on, or null when nothing new came. */
+  content: TeamSavedContent | null;
+  haveRowsChanged: boolean;
+  haveKeysChanged: boolean;
+  /** Something referred to commits that did not come. They may have been written meanwhile. */
+  isBehind: boolean;
+}
+
+export interface TeamPassOptions {
+  /** The team in the account's own list, or null when that was read without it. */
+  listing: TeamListing | null;
+  /** Whether that list says that the server is being restored from a backup, whichever team it says it of. */
+  isServerRestoring: boolean;
+  /** Checks everything from the start and trusts nothing that was read before, also where the team is paused. */
+  isChecking: boolean;
+  /** Whatever refers to commits that do not come in this pass either is paused. */
+  isLast: boolean;
+  /** In milliseconds. */
+  now: number;
+}
+
+/** Who signs the receipts of a server, asked as seldom as that goes. */
+export class TeamSigner {
+  private readonly read: () => Promise<ServerSigner>;
+  private signer: ServerSigner | null = null;
+  private reading: Promise<boolean> | null = null;
+
+  constructor(read: () => Promise<ServerSigner>) {
+    this.read = read;
+  }
+
+  /** Null when the server could not be asked, so that nothing it says can be checked now. */
+  async current(): Promise<ServerSigner | null> {
+    if (this.signer === null) {
+      await this.renew();
+    }
+    return this.signer;
+  }
+
+  /** The keys after `used`, which were not enough: `used` again when the server has no others, null if it is silent. */
+  async after(used: ServerSigner): Promise<ServerSigner | null> {
+    return this.signer !== used || await this.renew() ? this.signer : null;
+  }
+
+  /** Whether the server answered. Everybody who asks meanwhile shares the answer. */
+  private renew(): Promise<boolean> {
+    this.reading = this.reading ?? this.readAgain();
+    return this.reading;
+  }
+
+  private async readAgain(): Promise<boolean> {
+    try {
+      const signer = await this.read();
+      const known = new Set((this.signer?.receiptKeys ?? []).map(encodeHex));
+      if (signer.receiptKeys.some((key: Uint8Array): boolean => !known.has(encodeHex(key)))) {
+        this.signer = signer;
+      }
+      return signer.receiptKeys.length > 0;
+    } catch {
+      return false;
+    } finally {
+      this.reading = null;
+    }
+  }
+}
+
+/** A scope whose record was read, on the way to what lies in it. */
+interface Reading {
+  /** '' for the team. */
+  id: string;
+  scope: TeamObjectScope;
+  /** Which versions count in a project. In a team it is always the newest. */
+  effective: TeamEffectiveState | null;
+}
+
+interface ProjectReading {
+  project: TeamProject;
+  resources: TeamResource[];
+}
+
+const COMPANY = 2;
+const LEAD = 1;
+/** Why a team is paused that its server no longer knows, or whose record does not have this device. */
+const MISSING = 'team_missing';
+const DEVICE_MISSING = 'device_missing';
+const BEHIND = 'sync_required';
+/** Pauses for what is missing. The server is not told of them, since nothing that it gave failed a check. */
+const UNTOLD = [MISSING, DEVICE_MISSING, BEHIND];
+/** The reasons in a record for taking out somebody who may come back. */
+const SUSPENSIONS = [2, 3];
+const HOUR_MS = 60 * 60 * 1000;
+
+function resourceKey(projectId: string, resourceId: string, version: number): string {
+  return `${projectId}/${resourceId}/${version}`;
+}
+
+function entryKey(entry: TeamListEntry): string {
+  return `${entry.isOfTeam}/${entry.resourceId}/${entry.version}`;
+}
+
+/** What several versions of a list say together. */
+function entriesOf(objects: TeamOpenedObject[]): TeamListEntry[] {
+  return objects.reduce((all: TeamListEntry[], { entries }: TeamOpenedObject): TeamListEntry[] =>
+    all.concat(entries ?? []), []);
+}
+
+function newest(objects: TeamOpenedObject[]): TeamOpenedObject | undefined {
+  return objects[objects.length - 1];
+}
+
+export class TeamPass {
+  private readonly place: TeamPlace;
+  private readonly api: TeamApi;
+  private readonly signer: TeamSigner;
+  private readonly work: TeamWork;
+  private readonly options: TeamPassOptions;
+  private readonly before: TeamContent | null;
+  private readonly lists: TeamLists;
+  private readonly names: Record<string, string>;
+  private readonly opened: Record<string, TeamOpenedObject>;
+  /** What this pass opened, or found open. */
+  private readonly used = new Set<string>();
+  private readonly resources = new Map<string, Promise<TeamResource | null>>();
+  /** Why requests got no answer. */
+  private readonly troubles: TeamRequestError[] = [];
+  /** Where something that should be there did not come. */
+  private readonly unread = new Set<string>();
+  /** Where something that was published could not be shown, for want of an answer or of a key. */
+  private readonly partial = new Set<string>();
+  /** What this pass found wrong, by scope. */
+  private readonly found = new Map<string, string>();
+  private readonly rejected = new Set<string>();
+  /** What refers to commits that are not here. */
+  private readonly behind = new Set<string>();
+  /** The records that were read anew in this pass. */
+  private readonly renewed = new Set<string>();
+  /** The projects that are here and were left out of the list, and those of them that the account is out of. */
+  private readonly unlisted = new Set<string>();
+  private readonly left = new Set<string>();
+  private instance: Uint8Array = new Uint8Array(0);
+  private wasRefused = false;
+  private isFilling = false;
+  private haveRowsChanged = false;
+  private haveKeysChanged = false;
+
+  constructor(place: TeamPlace, api: TeamApi, signer: TeamSigner, work: TeamWork, options: TeamPassOptions) {
+    this.place = place;
+    this.api = api;
+    this.signer = signer;
+    this.work = work;
+    this.options = options;
+    this.before = work.content?.view ?? null;
+    this.lists = { ...(work.content?.lists ?? emptyTeamLists()) };
+    this.lists.active = { ...this.lists.active };
+    this.lists.withdrawn = { ...this.lists.withdrawn };
+    this.names = { ...work.content?.view.names };
+    this.opened = { ...work.content?.opened };
+  }
+
+  async run(): Promise<TeamPassEnd> {
+    const { saved, teamId } = this.work;
+    const signer = await this.signer.current();
+    if (signer === null) {
+      this.miss('', new TeamRequestError('offline', 'network'));
+      return this.end(null, null);
+    }
+    this.instance = teamIdBytes(signer.instanceId);
+    if (this.options.listing !== null) {
+      this.missAt(0);
+    }
+    const team = await this.readRecord('', null);
+    if (team === null) {
+      return this.end(null, await this.isOut() ? 'removed' : null);
+    }
+    const { device } = saved.keys;
+    const own = device === null ? undefined : team.state.devices.get(teamHex(device.id));
+    if (own?.revoked === true) {
+      return this.end(null, this.farewellIn(team));
+    }
+    if (device !== null && own === undefined) {
+      // Its keys prove that the record had it once, and they may be the last ones.
+      if (!this.isRestoring) {
+        this.pause('', DEVICE_MISSING);
+      }
+      return this.end(null, null);
+    }
+    if (saved.keys.scopes.get('')?.fault === MISSING) {
+      // The server has the team again, with everything that was checked here.
+      this.release('');
+    }
+    if (this.isPaused('')) {
+      return this.end(null, null);
+    }
+    await Promise.all([this.readLists(team), this.readRequests()]);
+    const reading: Reading = {
+      id: '', scope: { record: team, team, keys: teamScopeKeys(saved.keys, '').keys }, effective: null,
+    };
+    let keyState: TeamKeyState = 'unknown';
+    let resources = this.knownResources('');
+    let isPartial = this.before?.isPartial ?? true;
+    if (own !== undefined) {
+      keyState = await this.readKeys('', team);
+      const [withdrawn, texts] = await Promise.all([
+        this.readPublished(reading, TEAM_WITHDRAWALS, teamId), this.readResources(reading),
+      ]);
+      this.lists.withdrawn[''] = withdrawn === null ? this.lists.withdrawn[''] ?? [] : entriesOf(withdrawn);
+      resources = texts;
+      isPartial = this.partial.has('');
+    }
+    const readings = await Promise.all(this.lists.projects.map((row: TeamProjectRow): Promise<ProjectReading> =>
+      this.readProject(row, reading, own !== undefined)));
+    if (this.found.has('')) {
+      return this.end(null, null);
+    }
+    for (const id of this.left) {
+      await this.dropProject(id, team);
+    }
+    const projects = readings.filter(({ project }): boolean => !this.left.has(project.id));
+    for (const project of projects) {
+      resources = resources.concat(project.resources);
+    }
+    if (this.options.isChecking) {
+      this.releaseWhatPassed();
+    }
+    this.prune();
+    const devices = await teamDevicesOf(team, this.place.accountId, this.lists.devices);
+    const waiting = teamWaitingDevices(team, this.place.accountId, this.lists.requests, this.names);
+    const [handled, gone] = this.followUp(team, waiting);
+    return this.end({
+      view: {
+        savedAt: this.isWhole() ? this.options.now : this.before?.savedAt ?? this.options.now,
+        name: this.options.listing?.name ?? this.before?.name ?? '',
+        isRecoverable: team.state.recovery === COMPANY,
+        people: teamPeople(team, this.lists.people, this.names),
+        names: this.names,
+        projects: projects.map(({ project }): TeamProject => project),
+        resources: this.arrange(resources),
+        devices,
+        waiting,
+        handled,
+        notices: teamNoticesOf(team, this.place.accountId, this.work.content?.dismissed ?? []),
+        keyState,
+        isPartial,
+        updatingSince: this.updatingSince(''),
+        isFilling: this.isFilling,
+        rejected: this.rejected.size,
+      },
+      lists: this.lists,
+      gone,
+      opened: this.opened,
+      dismissed: this.work.content?.dismissed ?? [],
+    }, null);
+  }
+
+  private get me(): string {
+    return teamHex(this.place.accountId);
+  }
+
+  /** Whether the server is being restored from a backup, so that much may still be missing there. */
+  private get isRestoring(): boolean {
+    return this.options.listing?.isRestoring === true;
+  }
+
+  private end(content: TeamSavedContent | null, leaves: TeamFarewellReason | null): TeamPassEnd {
+    const has = (trouble: string): boolean =>
+      this.troubles.some((error: TeamRequestError): boolean => error.trouble === trouble);
+    return {
+      connection: has('signed-out') ? 'signed-out' : has('offline') ? 'offline' : 'online', leaves, content,
+      haveRowsChanged: this.haveRowsChanged, haveKeysChanged: this.haveKeysChanged, isBehind: this.behind.size > 0,
+    };
+  }
+
+  private isWhole(): boolean {
+    return this.troubles.length === 0 && this.unread.size === 0 && this.found.size === 0 && this.behind.size === 0;
+  }
+
+  /** What the record says of this account, whose device it took the rights from. */
+  private farewellIn(team: TeamRecord): TeamFarewellReason {
+    if (team.state.members.has(this.me)) {
+      return 'revoked';
+    }
+    let last = 0;
+    for (const { commit } of team.commits) {
+      for (const { code, target, reason } of commit.ops) {
+        if (code === 3 && target !== undefined && encodeHex(target) === this.me) {
+          last = reason ?? 0;
+        }
+      }
+    }
+    return SUSPENSIONS.includes(last) ? 'suspended' : 'removed';
+  }
+
+  private async attempt<T>(run: () => Promise<T>): Promise<T | TeamRequestError> {
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof TeamRequestError) {
+        return error;
+      }
+      throw error;
+    }
+  }
+
+  /** The answer to a request, or null after taking down that something of a scope did not come. */
+  private async ask<T>(scope: string, run: () => Promise<T>): Promise<T | null> {
+    const answer = await this.attempt(run);
+    if (answer instanceof TeamRequestError) {
+      this.miss(scope, answer);
+      return null;
+    }
+    return answer;
+  }
+
+  private miss(scope: string, error: TeamRequestError): void {
+    this.troubles.push(error);
+    this.unread.add(scope);
+  }
+
+  /**
+   * Whether this account is no longer in the team: the server itself refused its record, and the account's own list
+   * was read without it. A refusal alone says nothing, since much else can stand in front of a server. Nor does a
+   * server that is being restored: whoever came after the backup is only there again once somebody brings that back.
+   */
+  private async isOut(): Promise<boolean> {
+    if (!this.wasRefused || this.options.listing !== null) {
+      return false;
+    }
+    const isRestoring = this.options.isServerRestoring || await this.ask('', () => this.api.isRestoring());
+    if (isRestoring === null) {
+      return false;
+    }
+    if (isRestoring) {
+      this.missAt(this.options.now);
+      return false;
+    }
+    const { keys, rows } = this.work.saved;
+    const record = await this.knownRecord('', null);
+    if (record === null ? keys.device === null : record.state.owner !== this.me) {
+      return !isTeamAwaited(rows, this.options.now);
+    }
+    // Nobody can remove an owner. The team is gone, or the server went back to before it, and then the keys here may
+    // be the last ones.
+    this.missAt(0);
+    this.pause('', MISSING);
+    return false;
+  }
+
+  /** Remembers when the server did not know the account in the team, to the hour. 0 is for one that does again. */
+  private missAt(time: number): void {
+    const { rows } = this.work.saved;
+    if (Math.abs(time - rows.missedAt) >= HOUR_MS) {
+      rows.missedAt = time;
+      this.haveRowsChanged = true;
+    }
+  }
+
+  /** The record as this device checked it before, or null when it has none that it could go on from. */
+  private async knownRecord(scope: string, team: TeamRecord | null): Promise<TeamRecord | null> {
+    const { records, saved } = this.work;
+    const open = records.get(scope);
+    if (open !== undefined) {
+      return open;
+    }
+    const rows = saved.rows.scopes.get(scope) ?? [];
+    if (rows.length === 0) {
+      return null;
+    }
+    const { head } = teamScopeKeys(saved.keys, scope);
+    let record = head === null ? null : await reopenTeamRecord(this.idsOf(scope), this.mode, rows, head, team);
+    if (record === null) {
+      // Nothing proves that these were checked, so they are now.
+      const check = await this.extend(emptyTeamRecord(this.idsOf(scope), this.mode), rows, team);
+      record = check !== null && check.fault.length === 0 ? check.record : null;
+    }
+    if (record !== null) {
+      records.set(scope, record);
+    }
+    return record;
+  }
+
+  /** Brings the record of a scope up to date. Null when it did not come whole, or cannot be right. */
+  private async readRecord(scope: string, team: TeamRecord | null): Promise<TeamRecord | null> {
+    const { records, saved, teamId } = this.work;
+    const known = this.options.isChecking ? null : await this.knownRecord(scope, team);
+    const before = known ?? emptyTeamRecord(this.idsOf(scope), this.mode);
+    const pull = await this.attempt(() => pullTeamChain(this.api, teamId, scope, before.rows));
+    if (pull instanceof TeamRequestError) {
+      if (pull.code === 'not_initialized' && this.hasRecord(scope)) {
+        return this.waitFor(scope);
+      }
+      if (pull.code === 'not_initialized' && scope.length === 0) {
+        // Somebody is just setting the team up.
+        return before;
+      }
+      if (pull.isDenial && this.unlisted.has(scope)) {
+        this.leave(scope);
+        return null;
+      }
+      this.miss(scope, pull);
+      this.wasRefused = this.wasRefused || (scope.length === 0 && pull.isDenial);
+      return null;
+    }
+    if (pull.found === 'shorter' || pull.found === 'other') {
+      return pull.found === 'shorter' ? this.waitFor(scope) : this.differs(scope, team);
+    }
+    const check = await this.extend(before, pull.rows, team);
+    if (check === null) {
+      this.miss(scope, new TeamRequestError('offline', 'network'));
+      return null;
+    }
+    const { record, fault } = check;
+    const { length } = record.rows;
+    const isWhole = fault.length === 0 && pull.found === 'whole';
+    const keys = teamScopeKeys(saved.keys, scope);
+    const { head } = keys;
+    const isCut = head !== null && length <= head.seq;
+    if (head !== null && !isCut && !holdsTeamHead(record, head)) {
+      return this.differs(scope, team);
+    }
+    if (isCut && isWhole) {
+      const last = await this.knownRecord(scope, team);
+      const isSame = last === null || holdsTeamHead(last, record.state.head as TeamChainHead);
+      return isSame ? this.waitFor(scope) : this.differs(scope, team);
+    }
+    if (!isCut && length > 0) {
+      records.set(scope, record);
+      if (head === null || length > head.seq + 1 || saved.rows.scopes.get(scope)?.length !== length) {
+        saved.rows.scopes.set(scope, record.rows);
+        keys.head = record.state.head ?? null;
+        this.haveRowsChanged = true;
+        this.haveKeysChanged = true;
+      }
+    }
+    if (fault === BEHIND) {
+      return this.fallBehind(scope);
+    }
+    if (fault.length > 0) {
+      return fault === 'chain_conflict' ? this.differs(scope, team) : this.pause(scope, fault);
+    }
+    return isWhole ? record : this.waitFor(scope);
+  }
+
+  /** Whether any commit of a scope was checked before. */
+  private hasRecord(scope: string): boolean {
+    const { keys, rows } = this.work.saved;
+    return (keys.scopes.get(scope)?.head ?? null) !== null || (rows.scopes.get(scope)?.length ?? 0) > 0;
+  }
+
+  /** The server has only a part of a record. The rest may come later, and until then all stays the way it was. */
+  private waitFor(scope: string): null {
+    this.unread.add(scope);
+    return null;
+  }
+
+  /** Null when the server may have another key by now and cannot be asked for it. */
+  private async extend(
+    before: TeamRecord, rows: TeamChainRow[], team: TeamRecord | null
+  ): Promise<TeamRecordCheck | null> {
+    const signer = await this.signer.current() as ServerSigner;
+    const check = await extendTeamRecord(before, rows, signer.receiptKeys, team);
+    if (check.fault !== 'invalid_receipt') {
+      return check;
+    }
+    const next = await this.signer.after(signer);
+    if (next === null || next === signer) {
+      return next === null ? null : check;
+    }
+    const rest = rows.slice(check.record.rows.length - before.rows.length);
+    return extendTeamRecord(check.record, rest, next.receiptKeys, team);
+  }
+
+  /** The server has another commit in the place of one that was checked. */
+  private async differs(scope: string, team: TeamRecord | null): Promise<TeamRecord | null> {
+    const { records, saved } = this.work;
+    if (saved.keys.device === null && saved.rows.scopes.has(scope) && !this.renewed.has(scope)) {
+      // Nothing in the team depends on this device yet, so it starts anew.
+      this.renewed.add(scope);
+      records.delete(scope);
+      saved.rows.scopes.delete(scope);
+      saved.keys.scopes.delete(scope);
+      this.haveRowsChanged = true;
+      this.haveKeysChanged = true;
+      return this.readRecord(scope, team);
+    }
+    return this.pause(scope, 'chain_conflict');
+  }
+
+  private pause(scope: string, reason: string): null {
+    this.found.set(scope, reason);
+    const keys = teamScopeKeys(this.work.saved.keys, scope);
+    if (keys.fault !== reason) {
+      keys.fault = reason;
+      keys.faultAt = this.options.now;
+      this.haveKeysChanged = true;
+      if (!UNTOLD.includes(reason)) {
+        this.tell(scope, reason);
+      }
+    }
+    return null;
+  }
+
+  /** Something in a scope refers to a commit that is not here. If it was written meanwhile, the next pass has it. */
+  private fallBehind(scope: string): null {
+    this.behind.add(scope);
+    return this.options.isLast && !this.isRestoring ? this.pause(scope, BEHIND) : null;
+  }
+
+  /** The server may be what is wrong, so nothing waits for it to take the note. */
+  private tell(scope: string, reason: string): void {
+    const { head } = teamScopeKeys(this.work.saved.keys, scope);
+    void this.attempt(() => this.api.alarm(this.work.teamId, scope, reason, head));
+  }
+
+  /** Whether nothing may be opened in a scope. A check from the start is how it gets out of there. */
+  private isPaused(scope: string): boolean {
+    return this.found.has(scope) ||
+      (!this.options.isChecking && (this.work.saved.keys.scopes.get(scope)?.fault ?? '').length > 0);
+  }
+
+  private isAnythingPaused(): boolean {
+    return [...this.work.saved.keys.scopes.keys()].some((scope: string): boolean => this.isPaused(scope));
+  }
+
+  private release(scope: string): void {
+    const keys = teamScopeKeys(this.work.saved.keys, scope);
+    if (keys.fault.length > 0) {
+      keys.fault = '';
+      keys.faultAt = 0;
+      this.haveKeysChanged = true;
+    }
+  }
+
+  /** Lets go of the scopes that came whole and passed from their first commit on. */
+  private releaseWhatPassed(): void {
+    for (const scope of ['', ...this.lists.projects.map(({ id }: TeamProjectRow): string => id)]) {
+      if (!this.found.has(scope) && !this.unread.has(scope) && !this.behind.has(scope)) {
+        this.release(scope);
+      }
+    }
+  }
+
+  /** What a failed check means for a scope. Whatever else went wrong is no finding. */
+  private refuse(scope: string, error: unknown): null {
+    if (!(error instanceof TeamCryptoError)) {
+      throw error;
+    }
+    return this.pause(scope, error.code === BEHIND ? 'invalid_object' : error.code);
+  }
+
+  private get mode(): 1 | 2 {
+    return this.place.isHosted ? 1 : 2;
+  }
+
+  private idsOf(scope: string): TeamScope {
+    return {
+      instance: this.instance, team: teamIdBytes(this.work.teamId),
+      project: scope.length > 0 ? teamIdBytes(scope) : undefined,
+    };
+  }
+
+  /** Reads the lists that say what there is. One that does not come stays as it was. */
+  private async readLists(team: TeamRecord): Promise<void> {
+    const { api, lists } = this;
+    const { teamId } = this.work;
+    const [people, projects, devices, rekeys] = await Promise.all([
+      this.ask('', () => api.members(teamId)), this.ask('', () => api.projects(teamId)),
+      this.ask('', () => api.devices(teamId)), this.ask('', () => api.rekeys(teamId)),
+    ]);
+    lists.people = people ?? lists.people;
+    lists.projects = projects === null ? lists.projects : projects.concat(await this.projectsNotIn(projects, team));
+    lists.devices = devices ?? lists.devices;
+    lists.rekeys = rekeys ?? lists.rekeys;
+    lists.people.forEach(({ accountId, name }: TeamPersonRow): void => {
+      if (name.length > 0) {
+        this.names[accountId] = name;
+      }
+    });
+  }
+
+  /**
+   * The projects that are here and that a new list leaves out. That alone does not take anybody out of one, so their
+   * records are asked as well.
+   */
+  private async projectsNotIn(listed: TeamProjectRow[], team: TeamRecord): Promise<TeamProjectRow[]> {
+    const { rows, keys } = this.work.saved;
+    const known = new Map(this.lists.projects.map((row: TeamProjectRow): [string, TeamProjectRow] => [row.id, row]));
+    for (const id of new Set([...rows.scopes.keys(), ...keys.scopes.keys()])) {
+      if (id.length > 0 && !known.has(id) && !await this.isLeftBehind(id, team)) {
+        known.set(id, { id, code: '' });
+      }
+    }
+    for (const { id } of listed) {
+      known.delete(id);
+    }
+    if (this.options.listing !== null) {
+      known.forEach((_: TeamProjectRow, id: string): void => {
+        this.unlisted.add(id);
+      });
+    }
+    return [...known.values()];
+  }
+
+  /** Whether all there is of a project are the keys that somebody keeps who led it. */
+  private async isLeftBehind(id: string, team: TeamRecord): Promise<boolean> {
+    const record = await this.knownRecord(id, team);
+    const hasKeys = (this.work.saved.keys.scopes.get(id)?.keys.size ?? 0) > 0;
+    return hasKeys && (record === null || record.state.members.get(this.me)?.role === LEAD);
+  }
+
+  /** Takes down that the account is out of a project, unless there is a reason not to rely on that yet. */
+  private leave(id: string): void {
+    if (this.isRestoring) {
+      this.unread.add(id);
+    } else if (!this.isPaused(id)) {
+      this.left.add(id);
+    }
+  }
+
+  private async readRequests(): Promise<void> {
+    const rows = await this.ask('', () => this.api.requests(this.work.teamId));
+    if (rows === null) {
+      return;
+    }
+    this.lists.requests = await checkTeamRequests(rows, this.lists.requests, this.idsOf(''));
+    for (const { requestId } of rows) {
+      if (!this.lists.requests.some((row: TeamCheckedRequest): boolean => row.requestId === requestId)) {
+        this.rejected.add(requestId);
+      }
+    }
+  }
+
+  /** Takes in the keys that others sealed for this device, and says whether the newest one is there. */
+  private async readKeys(scope: string, record: TeamRecord): Promise<TeamKeyState> {
+    const { saved, teamId, told } = this.work;
+    const device = saved.keys.device as TeamOwnDevice;
+    const { keys } = teamScopeKeys(saved.keys, scope);
+    const { epoch, members } = record.state;
+    // Keys from before somebody came in are not for them.
+    const first = members.get(this.me)?.epoch ?? 1;
+    const lacks = (): number[] => {
+      const epochs: number[] = [];
+      for (let next = first; next <= epoch; next++) {
+        if (!keys.has(next)) {
+          epochs.push(next);
+        }
+      }
+      return epochs;
+    };
+    const broken = new Set<number>();
+    let from: number | undefined = lacks()[0];
+    while (from !== undefined) {
+      const asked: number = from;
+      const page = await this.attempt(() => this.api.envelopes(teamId, scope, device.id, asked));
+      if (page instanceof TeamRequestError) {
+        if (page.trouble !== 'refused') {
+          this.miss(scope, page);
+        }
+        break;
+      }
+      for (const row of page.envelopes) {
+        const check = record.keyChecks.get(row.epoch);
+        if (check === undefined || keys.has(row.epoch)) {
+          continue;
+        }
+        const context: TeamEnvelopeContext = {
+          ...record.scope, epoch: row.epoch, recipient: teamIdBytes(device.id), check,
+        };
+        try {
+          keys.set(row.epoch, new TeamSecret(await openTeamEnvelope(context, device.kemSecret.bytes(), row.sealed)));
+          this.haveKeysChanged = true;
+          broken.delete(row.epoch);
+        } catch (error) {
+          if (!(error instanceof TeamCryptoError)) {
+            throw error;
+          }
+          broken.add(row.epoch);
+        }
+      }
+      from = page.nextEpoch !== null && page.nextEpoch > asked ? page.nextEpoch : undefined;
+    }
+    broken.forEach((bad: number): void => {
+      if (!told.has(`${scope}/${bad}`)) {
+        told.add(`${scope}/${bad}`);
+        this.tell(scope, 'invalid_envelope');
+      }
+    });
+    if (!keys.has(epoch)) {
+      return broken.has(epoch) ? 'broken' : 'waiting';
+    }
+    this.isFilling = this.isFilling || lacks().length > 0;
+    return 'open';
+  }
+
+  /**
+   * The versions in force of something the record names, the oldest first. None when there are none, and null when not
+   * all of them could be read. The newest one is read in any case, because the server has to have it.
+   */
+  private async readPublished(reading: Reading, type: number, id: string): Promise<TeamOpenedObject[] | null> {
+    const objects = await this.readVersions(reading, type, id);
+    if (objects === null) {
+      this.partial.add(reading.id);
+    }
+    return objects;
+  }
+
+  private async readVersions(reading: Reading, type: number, id: string): Promise<TeamOpenedObject[] | null> {
+    const key = teamObjectKey(type, teamIdBytes(id));
+    const versions = reading.scope.record.published.get(key);
+    if (versions === undefined) {
+      return [];
+    }
+    const latest = Math.max(...versions.keys());
+    const inForce = reading.effective === null ? [latest] : reading.effective.versions.get(key) ?? [];
+    const objects = await Promise.all(requiredTeamVersions(inForce, latest).map((version: number) =>
+      this.readPublication(reading, type, id, versions.get(version))));
+    const out: TeamOpenedObject[] = [];
+    for (const version of inForce) {
+      const object = objects.find((other: TeamOpenedObject | null): boolean => other?.version === version);
+      if (object === undefined || object === null) {
+        return null;
+      }
+      out.push(object);
+    }
+    return out;
+  }
+
+  private async readPublication(
+    reading: Reading, type: number, id: string, publication: TeamPublication | undefined
+  ): Promise<TeamOpenedObject | null> {
+    const scope = reading.id;
+    if (publication === undefined || this.isPaused(scope)) {
+      return null;
+    }
+    const key = `${scope}/${encodeHex(publication.digest)}`;
+    const known = this.options.isChecking ? undefined : this.opened[key];
+    if (known !== undefined) {
+      this.used.add(key);
+      return known;
+    }
+    const row = await this.attempt(() => this.fetch(scope, type, id, publication.version));
+    if (row instanceof TeamRequestError) {
+      if (row.trouble === 'refused' && row.code === 'not_found' && await this.isStillIn(reading)) {
+        return this.pause(scope, 'invalid_object');
+      }
+      this.miss(scope, row);
+      return null;
+    }
+    try {
+      const object = await openTeamObject(reading.scope, type, teamIdBytes(id), row, publication);
+      if (object !== null) {
+        this.opened[key] = object;
+        this.used.add(key);
+      }
+      return object;
+    } catch (error) {
+      return this.refuse(scope, error);
+    }
+  }
+
+  private fetch(scope: string, type: number, id: string, version: number): Promise<TeamObjectRow> {
+    const { teamId } = this.work;
+    switch (type) {
+      case TEAM_PROJECT_INFO:
+        return this.api.projectInfo(teamId, scope, version);
+      case TEAM_REPOSITORY:
+        return this.api.repository(teamId, scope, id, version);
+      case TEAM_ACTIVATIONS:
+        return this.api.activations(teamId, scope, version);
+      case TEAM_WITHDRAWALS:
+        return this.api.withdrawals(teamId, scope, version);
+      default:
+        return this.api.resource(teamId, scope, id, version);
+    }
+  }
+
+  /** Whoever has just lost a project is told that nothing is there, and then that goes for its record too. */
+  private async isStillIn(reading: Reading): Promise<boolean> {
+    const { length } = reading.scope.record.rows;
+    const answer = await this.attempt(() => this.api.chain(this.work.teamId, reading.id, length));
+    return !(answer instanceof TeamRequestError);
+  }
+
+  /** What was read of a scope's skills and prompts before. */
+  private knownResources(scope: string): TeamResource[] {
+    return this.before?.resources.filter(({ projectId }: TeamResource): boolean => projectId === scope) ?? [];
+  }
+
+  /** The skills and prompts of a scope, each in the newest version that this device can read. */
+  private async readResources(reading: Reading): Promise<TeamResource[]> {
+    const scope = reading.id;
+    const known = this.knownResources(scope);
+    const list = (): Promise<TeamResourceRow[] | null> =>
+      this.ask(scope, () => this.api.resources(this.work.teamId, scope));
+    const { seen } = teamScopeKeys(this.work.saved.keys, scope);
+    const isOld = (rows: TeamResourceRow[]): boolean =>
+      rows.some(({ id, version }: TeamResourceRow): boolean => version < (seen.get(id)?.version ?? 0));
+    let rows = await list();
+    if (rows !== null && isOld(rows)) {
+      // Something on the way may have kept an old answer.
+      rows = await list();
+      if (rows !== null && isOld(rows)) {
+        this.pause(scope, 'chain_conflict');
+      }
+    }
+    if (rows === null || this.isPaused(scope)) {
+      this.partial.add(scope);
+      return known;
+    }
+    const texts = await Promise.all(rows.map(async ({ id, version }: TeamResourceRow): Promise<TeamResource | null> => {
+      const text = await this.readResource(reading, id, version);
+      if (text === null) {
+        this.partial.add(scope);
+      }
+      const last = known.filter((other: TeamResource): boolean => other.id === id)
+        .sort((a: TeamResource, b: TeamResource): number => b.version - a.version);
+      return text ?? last[0] ?? null;
+    }));
+    return texts.filter((text: TeamResource | null): text is TeamResource => text !== null);
+  }
+
+  /** One version of a skill or prompt, or null when it cannot be read now. */
+  private readResource(reading: Reading, id: string, version: number): Promise<TeamResource | null> {
+    const key = resourceKey(reading.id, id, version);
+    const known = this.resources.get(key) ?? this.openResource(reading, key, id, version);
+    this.resources.set(key, known);
+    return known;
+  }
+
+  private async openResource(
+    reading: Reading, key: string, id: string, version: number
+  ): Promise<TeamResource | null> {
+    const scope = reading.id;
+    const known = this.options.isChecking
+      ? undefined
+      : this.before?.resources.find((other: TeamResource): boolean => other.key === key);
+    if (known !== undefined) {
+      return known;
+    }
+    const row = await this.ask(scope, () => this.fetch(scope, TEAM_RESOURCE, id, version));
+    if (row === null || this.isPaused(scope)) {
+      return null;
+    }
+    try {
+      teamCryptoCheck(row.version === version, 'invalid_object');
+      const at = teamVersionOf(row);
+      if (!this.hasCommitsOf(reading, at)) {
+        return null;
+      }
+      const object = await openTeamObject(reading.scope, TEAM_RESOURCE, teamIdBytes(id), row);
+      this.see(scope, id, at);
+      const text = object?.text;
+      return object === null || text === undefined ? null : {
+        key, id, projectId: scope, version, digest: object.digest, isNewest: false, isWithdrawn: false, kind: text.kind,
+        name: cleanTeamName(text.name), summary: cleanTeamText(text.summary), body: text.body,
+      };
+    } catch (error) {
+      return this.refuse(scope, error);
+    }
+  }
+
+  /** Whether the commits that something was written after are here. If not, the next pass has to bring them. */
+  private hasCommitsOf(reading: Reading, at: TeamVersionRef): boolean {
+    const { record, team } = reading.scope;
+    const isHere = at.team.seq < team.rows.length && (at.project?.seq ?? -1) < record.rows.length;
+    if (!isHere) {
+      this.fallBehind(reading.id);
+    }
+    return isHere;
+  }
+
+  /** Remembers the newest version of a skill or prompt, and refuses one that does not fit the others. */
+  private see(scope: string, id: string, at: TeamVersionRef): void {
+    const { seen } = teamScopeKeys(this.work.saved.keys, scope);
+    const known = seen.get(id);
+    if (known !== undefined) {
+      if (at.version < known.version) {
+        checkTeamVersion(at, known);
+        return;
+      }
+      checkTeamVersion(known, at);
+      if (at.version === known.version) {
+        return;
+      }
+    }
+    seen.set(id, at);
+    this.haveKeysChanged = true;
+  }
+
+  private async readProject(row: TeamProjectRow, team: Reading, isOpen: boolean): Promise<ProjectReading> {
+    const known: TeamProject = {
+      ...(this.before?.projects.find(({ id }: TeamProject): boolean => id === row.id) ?? {
+        id: row.id, name: '', about: '', people: [], repository: null, active: [], inUse: 0, keyState: 'unknown',
+        isPartial: true,
+      }),
+      code: row.code, updatingSince: this.updatingSince(row.id),
+    };
+    const asBefore = (): ProjectReading => ({
+      project: known,
+      resources: this.before?.resources.filter(({ key, projectId }: TeamResource): boolean =>
+        projectId === row.id || known.active.includes(key)) ?? [],
+    });
+    const record = await this.readRecord(row.id, team.scope.team);
+    const effective = record === null ? null : this.effectiveOf(row.id, record, team.scope.team);
+    if (record === null || effective === null) {
+      return asBefore();
+    }
+    if (this.unlisted.has(row.id) && !isActiveTeamMember(record.state, team.scope.team.state, this.me)) {
+      this.leave(row.id);
+    }
+    const people = teamProjectPeople(record, team.scope.team);
+    if (!isOpen || this.isPaused(row.id) || this.isPaused('')) {
+      const { project, resources } = asBefore();
+      return { project: { ...project, people }, resources };
+    }
+    const reading: Reading = {
+      id: row.id,
+      scope: { record, team: team.scope.team, keys: teamScopeKeys(this.work.saved.keys, row.id).keys },
+      effective,
+    };
+    const keyState = await this.readKeys(row.id, record);
+    const [info, repository, active, withdrawn, resources] = await Promise.all([
+      this.readPublished(reading, TEAM_PROJECT_INFO, row.id), this.readRepository(reading),
+      this.readPublished(reading, TEAM_ACTIVATIONS, row.id), this.readPublished(reading, TEAM_WITHDRAWALS, row.id),
+      this.readResources(reading),
+    ]);
+    if (this.isPaused(row.id)) {
+      return asBefore();
+    }
+    const { lists } = this;
+    lists.active[row.id] = active === null ? lists.active[row.id] ?? [] : entriesOf(active);
+    lists.withdrawn[row.id] = withdrawn === null ? lists.withdrawn[row.id] ?? [] : entriesOf(withdrawn);
+    const inUse = await this.readInUse(reading, team);
+    if (this.isPaused(row.id)) {
+      return asBefore();
+    }
+    const about = info === null ? undefined : newest(info)?.info;
+    return {
+      project: {
+        ...known, people, keyState,
+        name: info === null ? known.name : cleanTeamName(about?.name ?? ''),
+        about: info === null ? known.about : cleanTeamText(about?.about ?? ''),
+        repository: repository === undefined ? known.repository : repository,
+        active: inUse.map(({ key }: TeamResource): string => key),
+        inUse: this.entriesInUse(row.id).length,
+        isPartial: this.partial.has(row.id),
+      },
+      resources: resources.concat(inUse),
+    };
+  }
+
+  /** Which versions count in a project now, or null when that cannot be told. */
+  private effectiveOf(scope: string, record: TeamRecord, team: TeamRecord): TeamEffectiveState | null {
+    const id = teamHex(scope);
+    let last = -1;
+    for (const { commit } of team.commits) {
+      for (const { project, head } of commit.anchors) {
+        last = encodeHex(project) === id ? Math.max(last, head.seq) : last;
+      }
+    }
+    if (last >= record.rows.length) {
+      return this.fallBehind(scope);
+    }
+    try {
+      return evaluateTeamEffective(record.commits, team.commits);
+    } catch (error) {
+      return this.refuse(scope, error);
+    }
+  }
+
+  /** The repository of a project, null when it has none, and undefined when that cannot be told now. */
+  private async readRepository(reading: Reading): Promise<TeamRepository | null | undefined> {
+    const publications = [...reading.scope.record.state.publications.values()];
+    const publication = publications.find(({ type }: TeamPublication): boolean => type === TEAM_REPOSITORY);
+    if (publication === undefined) {
+      return null;
+    }
+    const versions = await this.readPublished(reading, TEAM_REPOSITORY, teamIdText(publication.id));
+    if (versions === null) {
+      return undefined;
+    }
+    const repository = newest(versions)?.repository;
+    return repository === undefined ? null : {
+      host: repository.host, url: cleanTeamName(repository.url), branch: cleanTeamName(repository.branch),
+      name: cleanTeamName(repository.name),
+    };
+  }
+
+  /** What a project uses. What was taken back is not in use. */
+  private entriesInUse(projectId: string): TeamListEntry[] {
+    const { active, withdrawn } = this.lists;
+    const gone = new Set([...withdrawn[''] ?? [], ...withdrawn[projectId] ?? []].map(entryKey));
+    return (active[projectId] ?? []).filter((entry: TeamListEntry): boolean => !gone.has(entryKey(entry)));
+  }
+
+  /** The skills and prompts that a project uses, in the versions it names. */
+  private async readInUse(project: Reading, team: Reading): Promise<TeamResource[]> {
+    const entries = this.entriesInUse(project.id);
+    const texts = await Promise.all(entries.map(async (entry: TeamListEntry): Promise<TeamResource | null> => {
+      const text = await this.readResource(entry.isOfTeam ? team : project, entry.resourceId, entry.version);
+      if (text !== null && text.digest === entry.digest) {
+        return text;
+      }
+      if (text !== null) {
+        this.rejected.add(text.key);
+      }
+      this.partial.add(project.id);
+      return null;
+    }));
+    return texts.filter((text: TeamResource | null): text is TeamResource => text !== null);
+  }
+
+  /** Every version once, and what is to be said of it now. */
+  private arrange(all: TeamResource[]): TeamResource[] {
+    const { withdrawn } = this.lists;
+    const isGone = ({ id, projectId, version }: TeamResource): boolean =>
+      [...withdrawn[''] ?? [], ...withdrawn[projectId] ?? []].some((entry: TeamListEntry): boolean =>
+        entry.resourceId === id && entry.version === version && entry.isOfTeam === (projectId.length === 0));
+    const top = new Map<string, number>();
+    const out = new Map<string, TeamResource>();
+    for (const resource of all) {
+      const { id, key, version } = resource;
+      const isWithdrawn = isGone(resource);
+      if (!isWithdrawn) {
+        top.set(id, Math.max(version, top.get(id) ?? 0));
+      }
+      out.set(key, { ...resource, isWithdrawn });
+    }
+    return [...out.values()].map((resource: TeamResource): TeamResource =>
+      ({ ...resource, isNewest: resource.version === top.get(resource.id) }));
+  }
+
+  /** What became of the devices that waited here before, and those of which nobody knows it yet. */
+  private followUp(team: TeamRecord, waiting: TeamWaitingDevice[]): [TeamHandledDevice[], TeamWaitingDevice[]] {
+    const { before, work } = this;
+    const still = new Set(waiting.map(({ requestId }: TeamWaitingDevice): string => requestId));
+    const gone = (work.content?.gone ?? []).concat(before?.waiting ?? []).filter((device: TeamWaitingDevice): boolean =>
+      !still.has(device.requestId) && device.expiresAt > this.options.now);
+    const handled = teamHandledDevices(team, gone, before?.handled ?? []);
+    const isOpen = ({ requestId }: TeamWaitingDevice): boolean => !team.approvals.has(teamHex(requestId));
+    return [handled, gone.filter(isOpen)];
+  }
+
+  /** Since when a scope waits for new keys, in milliseconds, or 0. */
+  private updatingSince(scope: string): number {
+    const times = this.lists.rekeys.filter(({ projectId }: TeamRekeyRow): boolean => projectId === scope)
+      .map(({ createdAt }: TeamRekeyRow): number => Math.max(1, createdAt));
+    return times.length > 0 ? Math.min(...times) : 0;
+  }
+
+  /** Takes a project off this device that the account is no longer in. */
+  private async dropProject(id: string, team: TeamRecord): Promise<void> {
+    const { records, saved } = this.work;
+    const { active, projects, withdrawn } = this.lists;
+    this.lists.projects = projects.filter((row: TeamProjectRow): boolean => row.id !== id);
+    delete active[id];
+    delete withdrawn[id];
+    for (const key of Object.keys(this.opened)) {
+      if (key.startsWith(`${id}/`)) {
+        delete this.opened[key];
+      }
+    }
+    if (await this.isLeftBehind(id, team)) {
+      // They may be the last ones, and nothing here proves that the server is right.
+      return;
+    }
+    records.delete(id);
+    this.haveRowsChanged = saved.rows.scopes.delete(id) || this.haveRowsChanged;
+    this.haveKeysChanged = saved.keys.scopes.delete(id) || this.haveKeysChanged;
+  }
+
+  /** Forgets versions that nothing uses any more, once it is sure that nothing does. */
+  private prune(): void {
+    if (!this.isWhole() || this.isAnythingPaused()) {
+      return;
+    }
+    for (const key of Object.keys(this.opened)) {
+      if (!this.used.has(key)) {
+        delete this.opened[key];
+      }
+    }
+  }
+}

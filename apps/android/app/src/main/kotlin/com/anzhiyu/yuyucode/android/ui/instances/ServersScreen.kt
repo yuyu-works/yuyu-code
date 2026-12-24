@@ -53,6 +53,8 @@ import com.anzhiyu.yuyucode.android.ui.settings.SettingsGroupSection
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsItemRow
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsLazyPage
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsRowDivider
+import com.anzhiyu.yuyucode.android.ui.teams.beforeTeams
+import com.anzhiyu.yuyucode.android.ui.teams.teamsOn
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 
 /**
@@ -146,12 +148,14 @@ fun ServersScreen(
                 } else {
                     companyServers.forEachIndexed { index, server ->
                         if (index > 0) SettingsRowDivider(startIndent = 16.dp)
-                        val (status, isProblem) = ui
-                            .conditionOf(server, app.instanceManager, watch, account, renewal)
-                            .rowStatus(server)
+                        val teams = app.teamsOn(server)
+                        val state = ui.conditionOf(server, app.instanceManager, watch, account, renewal)
+                            .let { if (server.key == active.key) it.beforeTeams(teams) else it }
+                        val (status, isProblem) = state.rowStatus(server)
+                        val hasTeams = state == ServerCondition.Ready && teams?.teams?.isNotEmpty() == true
                         ServerChoiceCardRow(
                             title = server.name,
-                            subtitle = "${server.hostLabel} · $status",
+                            subtitle = if (hasTeams) server.hostLabel else "${server.hostLabel} · $status",
                             subtitleIsError = isProblem,
                             icon = YuyuIcon.ServerStack,
                             selected = server.key == active.key,
