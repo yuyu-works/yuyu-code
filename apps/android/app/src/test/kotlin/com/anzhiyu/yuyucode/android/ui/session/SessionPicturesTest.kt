@@ -6,6 +6,7 @@ import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.ui.composer.loadHostComposerAttachmentBytes
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.PictureStore
+import com.anzhiyu.yuyucode.kit.client.SessionListDelta
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.Attachment
@@ -18,6 +19,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import com.anzhiyu.yuyucode.kit.remote.SESSION_LIST_DELTA_FEATURE
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
@@ -42,6 +44,7 @@ class SessionPicturesTest {
     private val hash = MessageDigest.getInstance("SHA-256").digest(photo).joinToString("") { "%02x".format(it) }
     private val downloads = mutableListOf<String>()
     private var sessions = listOf(summary("s1"), summary("s2"))
+    private var sessionDelta: SessionListDelta? = null
     private val drafts by lazy { DraftStore(File(folder, "drafts"), delayMillis = 0L) }
 
     private fun summary(id: String) = SessionSummary(
@@ -55,13 +58,17 @@ class SessionPicturesTest {
     )
 
     private fun channel(): FixtureChannel {
-        val channel = FixtureChannel()
+        val channel = FixtureChannel(features = setOf("load", "image-refs", "tool-digests", SESSION_LIST_DELTA_FEATURE))
             .handle("attachments.add") {
                 YuyuJson.encodeToJsonElement(
                     Attachment(id = "att-1", type = "image", name = "photo.jpg", mimeType = "image/jpeg"),
                 )
             }
-            .handle("sessions.list") { YuyuJson.encodeToJsonElement(sessions) }
+            .handle("sessions.list") {
+                YuyuJson.encodeToJsonElement(
+                    sessionDelta ?: SessionListDelta(revision = 1L, full = true, changed = sessions, removed = emptyList()),
+                )
+            }
             .handle("sessions.queue") { JsonObject(emptyMap()) }
             .handle("sessions.delete") { JsonNull }
             .handle("projects.noProject") { JsonNull }
@@ -140,7 +147,7 @@ class SessionPicturesTest {
         first.deleteSession("s1")
         assertArrayEquals(photo, first.client.pictures.bytes(hash, "s2"))
 
-        // The computer lists s2 no more.
+        // The computer lists s2 no more while the app is away.
         sessions = emptyList()
         first.refreshAll()
         assertNull(first.client.pictures.bytes(hash, "s2"))
@@ -176,10 +183,48 @@ class SessionPicturesTest {
         assertNull(first.client.pictures.bytes(local.id))
         assertArrayEquals(remotePhoto, first.client.pictures.bytes(remote.id))
 
-        sessions = emptyList()
+        sessionDelta = SessionListDelta(revision = 2L, full = false, changed = emptyList(), removed = listOf("s2"))
         first.refreshAll()
         assertNull(first.client.pictures.bytes(remote.id))
         assertNull(drafts.read(first.id, "s1"))
         assertNull(drafts.read(first.id, "s2"))
     }
+
+    @Test
+    fun `a full session list missing a session keeps its draft and forgets sent pictures`() = runBlocking {
+        val first = host()
+        first.refreshAll()
+        val sent = takePhoto(first)
+        first.client.queue("s1", listOf(UserContent.Ref(ContentRef.AttachmentRef(sent))))
+
+        val draftPhoto = photo.copyOf().also { it[0] = 3 }
+        val draftAttachment = Attachment(
+            id = "draft-picture",
+            type = "image",
+            name = "Draft",
+            mimeType = "image/jpeg",
+        )
+        first.client.pictures.keep(draftPhoto, draftAttachment.id, since = first.client.pictures.clearing)
+        val draft = SessionDraft(
+            text = "Keep this text",
+            attachments = listOf(draftAttachment),
+            unsent = listOf(
+                UnsentMessage(
+                    text = "Keep this queued message",
+                    content = listOf(UserContent.Ref(ContentRef.AttachmentRef(draftAttachment))),
+                    createdAt = 2L,
+                ),
+            ),
+        )
+        first.saveDraft("s1", draft)
+        drafts.flushNow()
+
+        sessionDelta = SessionListDelta(revision = 2L, full = true, changed = listOf(summary("s2")), removed = emptyList())
+        first.refreshAll()
+
+        assertEquals(draft, drafts.read(first.id, "s1"))
+        assertNull(first.client.pictures.bytes(sent.id))
+        assertArrayEquals(draftPhoto, first.client.pictures.bytes(draftAttachment.id))
+    }
+
 }

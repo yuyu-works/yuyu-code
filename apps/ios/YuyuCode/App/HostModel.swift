@@ -615,10 +615,10 @@ final class HostModel: Identifiable {
   }
 
   /// Deletes the pictures that only sessions the computer deleted since it was heard used.
-  private func forgetPictures(ofSessionsDeletedSince before: [String: SessionSummary]) {
-    let deleted = cache.deletedSessions(since: before)
-    discardDrafts(of: deleted)
-    client.pictures.forget(sessions: deleted)
+  private func forgetPictures(
+    ofSessionsDeletedSince before: [String: SessionSummary], explicitlyRemoved: Set<String> = []
+  ) {
+    client.pictures.forget(sessions: cache.deletedSessions(since: before).union(explicitlyRemoved))
   }
 
   /// Removes a deleted session's unsent pictures before its saved draft is discarded.
@@ -2531,7 +2531,9 @@ final class HostModel: Identifiable {
       let before = cache.summaries
       if cache.finishSessionsSync(syncToken, sync: synced, clearPrepared: false) {
         hasLiveSessionSync = true
-        forgetPictures(ofSessionsDeletedSince: before)
+        let removed = synced.explicitlyRemovedSessionIds
+        discardDrafts(of: removed)
+        forgetPictures(ofSessionsDeletedSince: before, explicitlyRemoved: removed)
         if synced.runState {
           reportsRunState = true
         } else if synced.delta?.full != false {
@@ -2589,7 +2591,9 @@ final class HostModel: Identifiable {
       let before = cache.summaries
       if cache.finishSessionsSync(syncToken, sync: lists.0, clearPrepared: true) {
         hasLiveSessionSync = true
-        forgetPictures(ofSessionsDeletedSince: before)
+        let removed = lists.0.explicitlyRemovedSessionIds
+        discardDrafts(of: removed)
+        forgetPictures(ofSessionsDeletedSince: before, explicitlyRemoved: removed)
       }
       cache.loadMetadata(projects: lists.1, agents: lists.2, agentOptions: lists.3)
       if lists.0.runState {
@@ -2619,7 +2623,7 @@ final class HostModel: Identifiable {
       if let tasks {
         let before = cache.summaries
         cache.load(tasks: tasks)
-        forgetPictures(ofSessionsDeletedSince: before)
+        client.pictures.forget(sessions: cache.deletedSessions(since: before))
       }
       if let bots {
         cache.load(bots: bots, askedAt: botsAskedAt)

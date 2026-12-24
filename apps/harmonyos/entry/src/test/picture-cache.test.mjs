@@ -45,7 +45,10 @@ const THUMB = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
 
 /** A computer: it keeps what it is sent and notes every request. */
 function computer(origin) {
-  const it = { asked: [], blobs: new Map(), attachments: new Map(), sessions: ['s1'], next: 0, held: undefined };
+  const it = {
+    asked: [], blobs: new Map(), attachments: new Map(), sessions: ['s1'], next: 0, held: undefined,
+    nextSessionsList: undefined,
+  };
   const summary = (id) => ({
     id, agentId: 'claude', projectPath: '/work/app', title: id, status: 'ready',
     ...(origin === undefined ? {} : { origin }), createdAt: 1, updatedAt: 2,
@@ -69,7 +72,14 @@ function computer(origin) {
       it.sessions.push('s-copy');
       return { session: summary('s-copy'), hostId: null };
     }
-    if (method === 'sessions.list') return it.sessions.map(summary);
+    if (method === 'sessions.list') {
+      if (it.nextSessionsList !== undefined) {
+        const result = it.nextSessionsList;
+        it.nextSessionsList = undefined;
+        return result;
+      }
+      return it.sessions.map(summary);
+    }
     if (method === 'sessions.delete') it.sessions = it.sessions.filter((id) => id !== params.sessionId);
     return null;
   };
@@ -116,7 +126,11 @@ async function start(root, computers, limitBytes) {
     await app.call(id, app.wire(id).queueText(sessionId, 'look', [record]));
     return record;
   };
-  app.sessionsNow = async (id) => { await app.call(id, app.wire(id).listSessions()); await settled(); };
+  app.sessionsNow = async (id, since) => {
+    const update = await app.call(id, app.wire(id).listSessions(since));
+    await settled();
+    return update;
+  };
   app.stored = async () => (await readdir(join(root, 'pictures'), { recursive: true }).catch(nothingThere) ?? [])
     .map((path) => path.split('/').pop()).filter((name) => /^[0-9a-f]{64}$/.test(name));
   return app;
@@ -372,10 +386,37 @@ test('deleting sessions removes their unsent draft pictures, including after rec
   await settled();
   assert.deepEqual(await app.stored(), [hashOf(picture(2))]);
 
-  mac.sessions = [];
-  await app.sessionsNow('h1');
-  await settled();
+  mac.nextSessionsList = { revision: 2, full: false, changed: [], removed: ['s2'] };
+  const update = await app.sessionsNow('h1', 1);
+  assert.deepEqual(update.sessionListRemovedIds, ['s2']);
   assert.deepEqual(await app.stored(), []);
+  assert.equal(app.store.drafts.get('h1/s1'), undefined);
+  assert.equal(app.store.drafts.get('h1/s2'), undefined);
+});
+
+test('a full list omission keeps the draft while forgetting pictures already sent', async (t) => {
+  const root = await place(t);
+  const mac = computer('user');
+  mac.sessions = ['s1', 's2'];
+  const app = await start(root, { h1: mac });
+  await app.sessionsNow('h1');
+
+  await app.send('h1', 's1', picture(3));
+  const draftPicture = await app.attach('h1', picture(4));
+  const draft = {
+    text: 'Keep this text',
+    held: [{ id: 'held-s1', text: 'Keep this queued message', attachments: [draftPicture] }],
+    attachments: [draftPicture],
+    attachmentHost: 'h1',
+  };
+  app.store.drafts.set('h1/s1', draft);
+  await settled();
+
+  mac.sessions = ['s2'];
+  await app.sessionsNow('h1');
+
+  assert.deepEqual(app.store.drafts.get('h1/s1'), draft);
+  assert.deepEqual(await app.stored(), [hashOf(picture(4))]);
 });
 
 // MARK: On screen

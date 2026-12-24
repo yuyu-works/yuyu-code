@@ -125,7 +125,7 @@ public final class PictureCache: Sendable {
 
   /// The host took a message holding these attachments: their pictures are the session's from now on.
   func sent(_ attachments: [String], to sessionId: String) {
-      guard !self.isDeleted(sessionId) else { return }
+    guard !self.isDeleted(sessionId) else { return }
     change { index in
       for id in attachments {
         guard let hash = index.attachments[id] else { continue }
@@ -137,7 +137,7 @@ public final class PictureCache: Sendable {
 
   /// Another session began with what this one holds, its pictures included.
   func copied(_ sessionId: String, to other: String) {
-      guard !self.isDeleted(sessionId), !self.isDeleted(other) else { return }
+    guard !self.isDeleted(sessionId), !self.isDeleted(other) else { return }
     change { index in
       for (hash, picture) in index.pictures where picture.sessions.contains(sessionId) {
         index.pictures[hash]?.sessions.insert(other)

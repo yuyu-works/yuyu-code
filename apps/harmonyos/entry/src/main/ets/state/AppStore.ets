@@ -8635,19 +8635,13 @@ export class AppStore {
   }
 
   private receiveUpdate(hostId: string, update: LiveSessionUpdate): void {
-    if (update.listedSessionIds !== undefined) {
+    if (update.sessionListRemovedIds !== undefined) {
+      for (const sessionId of update.sessionListRemovedIds) this.discardSessionDraft(hostId + '/' + sessionId);
+      this.deviceCache?.pictures?.of(hostId).forget(update.sessionListRemovedIds);
+    } else if (update.listedSessionIds !== undefined) {
       const known = this.allHostSessions(hostId)
         .concat(this.archivedSessions.filter((s: SessionSummary): boolean => s.hostId === hostId));
-      const listed = new Set<string>(update.listedSessionIds);
-      const deleted: string[] = [];
-      for (const session of known) {
-        const id = session.id.substring(session.id.indexOf('/') + 1);
-        if (session.origin !== 'task' && session.origin !== 'routine' && session.origin !== 'unknown' &&
-          !listed.has(id)) deleted.push(session.id);
-      }
-      for (const sessionId of deleted) this.discardSessionDraft(sessionId);
-      this.deviceCache?.pictures?.of(hostId).forget(deleted.map((id: string): string =>
-        id.substring(id.indexOf('/') + 1)));
+      this.deviceCache?.pictures?.of(hostId).forgetMissing(known, update.listedSessionIds);
     }
     if (update.publishedMarks !== undefined) {
       const marks = new Map(this.publishedArtifacts);

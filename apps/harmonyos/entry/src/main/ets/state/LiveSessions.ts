@@ -597,6 +597,8 @@ export interface LiveSessionUpdate {
   removedSessionId?: string;
   /** The sessions this event or answer says are deleted for good. */
   removedSessionIds?: string[];
+  /** Sessions explicitly removed by an incremental `sessions.list` response. */
+  sessionListRemovedIds?: string[];
   /** Every session in the host's list, those no list here shows included. */
   listedSessionIds?: string[];
   ack?: LiveSessionAck;
@@ -5406,6 +5408,8 @@ export class LiveSessions {
       this.summaries = summaries;
       this.latestListId = request.id;
       const lists = this.partitionedLists();
+      const sessionListRemovedIds = !Array.isArray(result) && !object(result).full
+        ? array(object(result).removed ?? []).map(identifier) : undefined;
       return {
         sessions: lists.topLevel,
         subSessions: lists.subSessions,
@@ -5413,6 +5417,7 @@ export class LiveSessions {
         botSessions: lists.botSessions,
         taskSessions: lists.taskSessions,
         listedSessionIds: Array.from(summaries.keys()),
+        ...(sessionListRemovedIds === undefined ? {} : { sessionListRemovedIds }),
       };
     }
     if (request.method === 'agents.list') {

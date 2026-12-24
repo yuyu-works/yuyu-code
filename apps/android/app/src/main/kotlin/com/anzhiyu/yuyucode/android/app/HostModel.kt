@@ -2062,6 +2062,7 @@ class HostModel(
                     if (shownSessionIds.remove(parsed.sessionId)) {
                         syncShownSessions()
                     }
+                    discardSessionDrafts(setOf(parsed.sessionId))
                     forgetDeletedSessionPictures(setOf(parsed.sessionId))
                     app?.notifications?.cancelForSession(id, parsed.sessionId)
                 }
@@ -2673,10 +2674,10 @@ class HostModel(
                 if (!delta.full && delta.removed.isNotEmpty()) {
                     var shownChanged = false
                     sessionOutputsCache.removeAll(delta.removed)
+                    discardSessionDrafts(removedSet)
                     for (removedId in delta.removed) {
                         removeSessionModel(removedId)
                         if (shownSessionIds.remove(removedId)) shownChanged = true
-                        saveDraft(removedId, SessionDraft())
                         app?.notifications?.cancelForSession(id, removedId)
                     }
                     if (shownChanged) syncShownSessions()
@@ -3206,7 +3207,6 @@ class HostModel(
     }
 
     private fun forgetDeletedSessionPictures(sessionIds: Set<String>) {
-        discardSessionDrafts(sessionIds)
         client.pictures.forget(sessionIds)
     }
 
@@ -3472,6 +3472,7 @@ class HostModel(
         val pendingDraftIds = consumePendingDeleteDrafts(sessionId, token)
         if (deleted && pendingDraftIds != null) {
             for (sid in pendingDraftIds) removeSessionModel(sid)
+            discardSessionDrafts(pendingDraftIds)
             forgetDeletedSessionPictures(pendingDraftIds)
         }
         publishCache()

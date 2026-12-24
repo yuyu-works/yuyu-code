@@ -374,6 +374,67 @@ struct PictureCacheTests {
     #expect(device.holds(Self.picture(3)))
   }
 
+  @Test func aFullListOmissionKeepsDraftTextQueueAndPicturesButForgetsSentPictures() async throws {
+    let device = Device()
+    let pictures = device.pictures()
+    let client = HostClient(channel: PictureHost(), pictures: pictures)
+    let sentPicture = Self.picture(1)
+    let sent = try await Self.upload(sentPicture, to: client)
+    _ = try await client.queue("s1", content: [.text("Sent"), .ref(.attachment(sent))])
+
+    let draftPicture = Self.picture(2)
+    let queuedPicture = Self.picture(3)
+    let draftAttachment = try await Self.upload(draftPicture, to: client)
+    let queuedAttachment = try await Self.upload(queuedPicture, to: client)
+    let draft = SessionDraft(
+      text: "Keep this text", items: [.init(attachment: draftAttachment)],
+      held: [.init(text: "Keep this queued message", items: [.init(attachment: queuedAttachment)])])
+    let drafts = DraftStore(folder: device.root.appending(path: "drafts", directoryHint: .isDirectory), delay: 0)
+    await drafts.saveAndFlush(draft, for: "s1", on: "host-1")
+
+    let sync = SessionListSync(
+      delta: SessionListDelta(revision: 2, full: true, changed: [], removed: ["s1"]),
+      sessions: [], runState: false)
+    let missing = Set(["s1"])
+    pictures.forget(sessions: missing.union(sync.explicitlyRemovedSessionIds))
+    for sessionId in sync.explicitlyRemovedSessionIds {
+      if let saved = drafts.draft(sessionId, on: "host-1") { pictures.removed(draft: saved) }
+      drafts.remove(sessionId, on: "host-1")
+    }
+    await drafts.flushAndWait()
+    pictures.flushDiskNow()
+
+    #expect(drafts.draft("s1", on: "host-1") == draft)
+    #expect(!device.holds(sentPicture))
+    #expect(device.holds(draftPicture))
+    #expect(device.holds(queuedPicture))
+  }
+
+  @Test func anIncrementalRemovedSessionDiscardsItsDraftAndPictures() async throws {
+    let device = Device()
+    let pictures = device.pictures()
+    let client = HostClient(channel: PictureHost(), pictures: pictures)
+    let draftPicture = Self.picture(4)
+    let attachment = try await Self.upload(draftPicture, to: client)
+    let draft = SessionDraft(text: "Remove this", held: [.init(text: "Queued", items: [.init(attachment: attachment)])])
+    let drafts = DraftStore(folder: device.root.appending(path: "drafts", directoryHint: .isDirectory), delay: 0)
+    await drafts.saveAndFlush(draft, for: "s1", on: "host-1")
+
+    let sync = SessionListSync(
+      delta: SessionListDelta(revision: 2, full: false, changed: [], removed: ["s1"]),
+      sessions: [], runState: false)
+    for sessionId in sync.explicitlyRemovedSessionIds {
+      if let saved = drafts.draft(sessionId, on: "host-1") { pictures.removed(draft: saved) }
+      drafts.remove(sessionId, on: "host-1")
+    }
+    pictures.forget(sessions: sync.explicitlyRemovedSessionIds)
+    await drafts.flushAndWait()
+    pictures.flushDiskNow()
+
+    #expect(drafts.draft("s1", on: "host-1") == nil)
+    #expect(!device.holds(draftPicture))
+  }
+
   @Test @MainActor func aThumbnailInAPicturesPlaceIsNotToBeSaved() async throws {
     let client = HostClient(channel: PictureHost())
     let thumb = "data:image/jpeg;base64," + Self.picture(9).base64EncodedString()
