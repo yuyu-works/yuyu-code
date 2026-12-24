@@ -702,3 +702,20 @@ it('keeps the routine while that could not be stored', async () => {
   const stored = await threads.head(sessionId)
   expect(stored?.session.config.find(({ category }) => category === 'mode')?.value).toBe('agent')
 })
+
+it('leaves a session it made one of the user when the routine is deleted here after all', async () => {
+  const started = await start({})
+  const { host, window } = started
+  const routineId = await createRoutine(window)
+  const { run, kept } = runsOf(started, routineId)
+  const sessionId = await run('pinned')
+  await window.request('sessions.pin', { sessionId, pinned: true })
+  vi.spyOn(host.host.sessions, 'flushIndex').mockResolvedValueOnce(false)
+  await expect(deleteElsewhere(started, routineId)).rejects.toThrow('could not be saved')
+  expect((await window.request('routines.list', undefined)).routines).toHaveLength(1)
+
+  await window.request('sessions.pin', { sessionId, pinned: false })
+  await window.request('routines.delete', { routineId })
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
+  expect(kept()).toEqual(['pinned'])
+})
