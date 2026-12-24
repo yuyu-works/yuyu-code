@@ -18,10 +18,11 @@ import {
   isKeyName,
   isKeyValue,
   keysIn,
+  urlKeys,
   withoutKeysIn,
 } from './mcp-keys'
 
-/** What each key was given for, by the name of its input, header, variable or argument. */
+/** What each key was given for, by the name of its input or of where else its server holds it. */
 export type KeyTargets = Record<string, string[]>
 
 /** The value of an input, and what its user gave it for. */
@@ -272,7 +273,7 @@ export function shownTarget(
   return [...new Set([...lines, ...variables])]
 }
 
-/** The keys a spec itself holds, such as a header typed with its token. */
+/** The keys a spec itself holds, such as a header typed with its token or one in its address. */
 export function fixedKeysOf(spec: McpSpec): { name: string; value: string }[] {
   const items = spec.type === 'http' ? spec.headers : spec.env
   const own = items.flatMap((item) => {
@@ -287,7 +288,7 @@ export function fixedKeysOf(spec: McpSpec): { name: string; value: string }[] {
       value: key,
     }))
   })
-  return spec.type === 'http' ? own : [...own, ...argKeys(spec.args)]
+  return [...own, ...(spec.type === 'http' ? urlKeys(spec.url) : argKeys(spec.args))]
 }
 
 /**

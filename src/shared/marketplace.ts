@@ -202,7 +202,7 @@ export type MarketKeyState = Record<string, string[]>
  * as after a sync. They go nowhere until their user confirms them on the host or types them again.
  */
 export interface HeldMarketKeys {
-  /** The names of their inputs, headers, variables or arguments. */
+  /** The names of their inputs, headers, variables, arguments or parameters of the address. */
   names: string[]
   /**
    * What the server is now, line by line as its user reads it, which a confirmation repeats. Only

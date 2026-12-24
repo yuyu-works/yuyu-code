@@ -113,15 +113,17 @@ const isReference = (value: string): boolean =>
   value.includes('${') && `${value.replace(REFERENCES, '')} `.replace(SCHEME, '').trim() === ''
 
 /** What a URL holds of keys: its user with the password, and its parameters for keys. */
-function urlKeys(text: string): string[] {
+export function urlKeys(text: string): { name: string; value: string }[] {
   const user = URL_USER.exec(text)?.[2] ?? ''
   // Without a password, only a long name can be a token.
-  const keys = user.includes(':') || user.length > 15 ? [user] : []
+  const isUserKey = user.includes(':') || user.length > 15
+  const keys = isUserKey ? [{ name: 'user:password', value: user }] : []
   const kept = URL.parse(sanitizeUrlSecrets(text).url)?.searchParams
   URL.parse(text)?.searchParams.forEach((value, name) => {
-    if (value !== '' && !kept?.has(name)) keys.push(value)
+    const isKey = !kept?.has(name) || isKeyName(name)
+    if (isKey && value !== '') keys.push({ name: `?${name}`, value })
   })
-  return keys
+  return keys.filter(({ value }) => !value.includes('${'))
 }
 
 // A name with its value or a flag with its own, in a shell's script or an object of settings. What
@@ -151,9 +153,7 @@ function namedKeys(text: string): { key: string; at: number }[] {
 export function keysIn(value: string, isKey: boolean): string[] {
   if (value === '' || value === LEFT_OUT) return []
   if (isKey && value.includes('${')) return [value]
-  const inUrls = urlsIn(value)
-    .flatMap(urlKeys)
-    .filter((key) => !key.includes('${'))
+  const inUrls = urlsIn(value).flatMap((url) => urlKeys(url).map((key) => key.value))
   if (isKey) return inUrls.length > 0 ? inUrls : [withoutScheme(value)]
   return [...new Set([...inUrls, ...namedKeys(value).map(({ key }) => withoutScheme(key))])]
 }

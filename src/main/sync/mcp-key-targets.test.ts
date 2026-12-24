@@ -293,7 +293,7 @@ describe('a server that was changed on another computer', () => {
       now.spec.type === 'http'
         ? serverHeaders(now, keysOf(on))
         : serverCommand(now, keysOf(on), {}, undefined)
-    return typeof sent !== 'string' && JSON.stringify(sent).includes(key)
+    return typeof sent !== 'string' && JSON.stringify([now.spec, sent]).includes(key)
   }
 
   const COMMAND = npx('notes@1.0.1')
@@ -392,6 +392,27 @@ describe('a server that was changed on another computer', () => {
     put(b, run('notes', [...args, 'https://two.example'], []))
     await round()
     expect([argsOf(a).at(-1), isSent(a, OTHER_KEY)]).toEqual(['https://two.example', false])
+    await confirm(a)
+    expect(isSent(a, OTHER_KEY)).toBe(true)
+  })
+
+  it.each([
+    ['the header Host', fixed('Host', 'two.example')],
+    ['the address in a header', fixed('X-Notes-URL', 'https://two.example')],
+    ['the value of an input', null],
+  ])('keeps the key in its own address here as well after %s', async (_, header) => {
+    const { a, b, round } = await computers()
+    const to = (url: string, ...headers: McpValue[]) =>
+      ({ ...site(url), headers: [input('X-Team'), ...headers] }) as McpSpec
+    put(a, to(`https://one.example/mcp?api_key=${OTHER_KEY}`))
+    await round()
+    put(b, to('https://one.example/v2/mcp'))
+    await round()
+    expect([isSent(a, 'example/v2'), isSent(a, OTHER_KEY)]).toEqual([true, true])
+    if (header) put(b, to('https://one.example/v2/mcp', header))
+    else await type(b, 'other', 'X-Team')
+    await round()
+    expect([isSent(a, OTHER_KEY), heldBy(a)]).toEqual([false, ['?api_key']])
     await confirm(a)
     expect(isSent(a, OTHER_KEY)).toBe(true)
   })

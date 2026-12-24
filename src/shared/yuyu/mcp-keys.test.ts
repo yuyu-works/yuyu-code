@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addressIn, argKeys, keysIn, urlHost, urlParts, withoutKeysIn } from './mcp-keys'
+import { addressIn, argKeys, keysIn, urlHost, urlKeys, urlParts, withoutKeysIn } from './mcp-keys'
 
 const KEY = 'fixture-key-0001'
 
@@ -59,6 +59,18 @@ describe('the keys among the arguments of a command', () => {
     [['https://one.example/mcp', '--read']],
   ])('are not what %j has', (args) => {
     expect(argKeys(args)).toEqual([])
+  })
+})
+
+describe('the keys in an address', () => {
+  it.each([
+    [`https://one.example/mcp?team=a&api_key=${KEY}`, [['?api_key', KEY]]],
+    [`https://one.example/mcp?notes_key=${KEY}%3D#top`, [['?notes_key', `${KEY}=`]]],
+    [`https://me:${KEY}@one.example/mcp`, [['user:password', `me:${KEY}`]]],
+    [`https://${KEY}@one.example/mcp`, [['user:password', KEY]]],
+    ['https://me@one.example/v2/mcp?team=a&token=', []],
+  ])('are named after the part of it that holds them: %s', (address, keys) => {
+    expect(urlKeys(address).map(({ name, value }) => [name, value])).toEqual(keys)
   })
 })
 
