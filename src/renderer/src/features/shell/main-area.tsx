@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, type ReactNode } from 'react'
-import { ROUTINE_ROWS, TEAM_TASKS } from '@shared/yuyu/features'
+import { TEAM_TASKS } from '@shared/yuyu/features'
 import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -42,8 +42,7 @@ import { useSessionFolder } from '@renderer/lib/session-folder'
 
 const OverviewPage = lazy(() => import('@renderer/features/overview/overview-page'))
 const UsagePage = lazy(() => import('@renderer/features/usage/usage-page'))
-const RoutinesPage = lazy(() => import('@renderer/features/routines/routines-page'))
-const RoutineRowsPage = lazy(() => import('@renderer/features/routines/rows-page'))
+const RoutinesPage = lazy(() => import('@renderer/features/routines/rows-page'))
 const RoutinePage = lazy(() => import('@renderer/features/routines/routine-page'))
 const RoutineDetail = lazy(() => import('@renderer/features/routines/routine-detail'))
 const BotWorkbench = lazy(() => import('@renderer/features/bots/bot-workbench'))
@@ -313,12 +312,14 @@ function MainAreaContent() {
   if (main.kind === 'routines') {
     return (
       <PageSheet>
-        <Suspense fallback={null}>{ROUTINE_ROWS ? <RoutineRowsPage /> : <RoutinesPage />}</Suspense>
+        <Suspense fallback={null}>
+          <RoutinesPage />
+        </Suspense>
       </PageSheet>
     )
   }
   if (main.kind === 'routine') {
-    if (ROUTINE_ROWS && main.routineId !== null) {
+    if (main.routineId !== null) {
       return (
         <PageSheet>
           <Suspense fallback={null}>
@@ -331,11 +332,7 @@ function MainAreaContent() {
       <PageSheet>
         <Suspense fallback={null}>
           <RoutinePage
-            key={
-              main.routineId ??
-              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}:${main.projectPath ?? ''}`
-            }
-            routineId={main.routineId}
+            key={`new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}:${main.projectPath ?? ''}`}
             example={main.example ?? null}
             duplicate={main.duplicate ?? null}
             botId={main.botId ?? null}

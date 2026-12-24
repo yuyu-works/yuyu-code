@@ -1,8 +1,7 @@
-// The Routines pages that ROUTINE_ROWS keeps off, which app.render.test.tsx mounts only once it is on.
+// The Routines pages behind the list that app.render.test.tsx opens: each routine and the empty list.
 
 import { act, cleanup, render } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as features from '@shared/yuyu/features'
+import { afterEach, describe, expect, it } from 'vitest'
 import { Root } from '@renderer/app/root'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -10,21 +9,19 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { openRoutine, openRoutines } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
-beforeEach(() => {
-  vi.spyOn(features, 'ROUTINE_ROWS', 'get').mockReturnValue(true)
-})
-afterEach(() => {
-  cleanup()
-  vi.restoreAllMocks()
-})
+function seed(locale: 'en' | 'zh-CN'): void {
+  applyLanguage(locale)
+  seedStores()
+  useSettingsStore.setState((s) => ({
+    settings: { ...s.settings, onboarding: { ...s.settings.onboarding, done: true } },
+  }))
+}
 
-describe.each(['en', 'zh-CN'] as const)('Routines as rows mount (%s)', (locale) => {
+afterEach(cleanup)
+
+describe.each(['en', 'zh-CN'] as const)('Routines mount (%s)', (locale) => {
   it('opens the list, each routine and the empty list without a crash', async () => {
-    applyLanguage(locale)
-    seedStores()
-    useSettingsStore.setState((s) => ({
-      settings: { ...s.settings, onboarding: { ...s.settings.onboarding, done: true } },
-    }))
+    seed(locale)
     const guard = mountGuard()
     const shows = async (where: string, selector: string) => {
       await settle()
