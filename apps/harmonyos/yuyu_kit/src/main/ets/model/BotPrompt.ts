@@ -105,6 +105,8 @@ const CONTEXT_RULE: CompiledBotPromptRule | undefined = COMPILED_RULES.find(
 export const LEGACY_BOT_CONTEXT: string = '<' + (CONTEXT_RULE?.rule.tag ?? 'kettu-bot-context') + '>';
 
 const HIDDEN_IN_TITLE: RegExp = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+/** What a run's header has in place of the name of its Routine, which is the session's title. */
+const ROUTINE_ID: RegExp = /^r-[0-9a-f]{12}$/;
 const OUTLINE_LINE_CHARS: number = 120;
 
 /** Strips ASCII/C1 control and bidirectional formatting characters from Bot titles and labels. */
@@ -156,7 +158,8 @@ function matchPromptHeader(
     const bot = cleanBotLabel(rawBot);
     const handle = cleanBotLabel(rawHandle);
     const name = bot.length > 0 ? bot : (handle.length > 0 ? `@${handle}` : '');
-    return { compiled, title, name, length: match[0].length };
+    const isId = rule.source === 'routine' && ROUTINE_ID.test(title);
+    return { compiled, title: isId ? '' : title, name, length: match[0].length };
   }
   return null;
 }
@@ -184,8 +187,7 @@ function splitPrompt(
 /** Old session titles can contain just the routine header line without a closing tag. */
 export function botRoutineTitle(text: string): string | null {
   const header = matchPromptHeader(text, 'routine', 'routine');
-  if (header === null) return null;
-  return header.name.length > 0 ? `${header.name} · ${header.title}` : header.title;
+  return header !== null ? formatOwnerAndTitle(header.name, header.title) : null;
 }
 
 /** Splits a host-authored `<kettu-bot-routine>` prompt into routine name and user-facing body. */
@@ -210,7 +212,7 @@ function resolveDisplayOwnerName(
 }
 
 function formatOwnerAndTitle(name: string, title: string): string {
-  return name.length > 0 ? `${name} · ${title}` : title;
+  return name.length > 0 && title.length > 0 ? `${name} · ${title}` : name + title;
 }
 
 /**

@@ -390,7 +390,7 @@ import type {
   ChannelReplyTarget,
   ChannelSendResult,
 } from './channels/types'
-import { channelReplyText, replyQuoteId, type ChatTurnOrigin } from './channel-chats'
+import { attribute, channelReplyText, replyQuoteId, type ChatTurnOrigin } from './channel-chats'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -19507,9 +19507,10 @@ export class BotManager {
     const timeLimitMinutes =
       botTimeLimitMinutes !== null ? Math.min(routineLimit, botTimeLimitMinutes) : routineLimit
     const role = (await this.refreshRole(bot.id)).markdown.trim()
-    // The run's session gets the Bot's memory index with its memory, as a work session does.
+    // The run's session gets the Bot's memory index with its memory, as a work session does. The
+    // Routine goes by its id, since a change of its name leaves its Full access on.
     const header = [
-      `<kettu-bot-routine bot="${bot.name}" handle="@${bot.handle}" routine="${routine.name}">`,
+      `<kettu-bot-routine bot="${attribute(bot.name)}" handle="@${bot.handle}" routine="${routine.id}">`,
       role ? `Role instructions:\n${role}` : '',
       isWorkspace && routine.allowSubsessions === true
         ? 'Workspace mode: This scheduled run executes in this Bot’s own workspace without a project worktree. Use `list_targets` and `start_session` to dispatch isolated project work sessions within this Bot’s grants.'
