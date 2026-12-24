@@ -1131,7 +1131,7 @@ export interface BotToolsDeps {
   accessWaitMs?(sessionId: string): number
   workOf(botId: string): Promise<BotRequest[]>
   readWorkReply?(botId: string, requestId: string): Promise<string | null>
-  /** `sentBy` is the session that answers and the turn it is in. */
+  /** `sentBy` is the session that answers and the turn it is in, when that is known. */
   answerWorkRequest?(params: {
     botId: string
     workSessionId: string
@@ -2917,7 +2917,7 @@ export class BotTools {
       workSessionId: o.sessionId.trim(),
       requestId: o.requestId.trim(),
       answer,
-      sentBy: { sessionId: caller.sessionId, origin, ceiling },
+      ...(origin || ceiling ? { sentBy: { sessionId: caller.sessionId, origin, ceiling } } : {}),
     })
     return okResult(res.message, res.data)
   }
