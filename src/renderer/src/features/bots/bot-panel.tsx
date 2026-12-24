@@ -1776,7 +1776,7 @@ function CompactBranchPill({ branch }: { branch: string }) {
 }
 
 /** A single task item: attention card when waiting/offline-host, or 2A dual-row tile otherwise. */
-function TaskRow({
+export function TaskRow({
   bot,
   request,
   now,
@@ -2161,18 +2161,6 @@ function TaskRow({
             <span>{t('tasks.copyShort')}</span>
           </button>
         )}
-        {!offline && (
-          <button
-            type="button"
-            className="kbp-q2a"
-            data-tone="danger"
-            disabled={busy}
-            onClick={() => actions.cancel(request)}
-          >
-            <SolidStopIcon size={10} />
-            <span>{t('tasks.stopShort')}</span>
-          </button>
-        )}
       </>
     )
   } else if (status === 'queued') {
@@ -2203,18 +2191,6 @@ function TaskRow({
           >
             <Glyph icon={ArrowUpDoubleIcon} size={11.5} />
             <span>{t('tasks.moveToFront')}</span>
-          </button>
-        )}
-        {!offline && (
-          <button
-            type="button"
-            className="kbp-q2a"
-            data-tone="danger"
-            disabled={busy}
-            onClick={() => actions.cancel(request)}
-          >
-            <Glyph icon={Cancel01Icon} size={11.5} />
-            <span>{t('work.cancel')}</span>
           </button>
         )}
       </>

@@ -4111,11 +4111,6 @@ button.kbs-crumb:hover {
   background: var(--bg-hover);
   color: var(--fill-ink);
 }
-.kbp-q2a[data-tone='danger']:hover:not(:disabled) {
-  border-color: var(--danger-border);
-  background: var(--danger-tint);
-  color: var(--danger);
-}
 .kbp-q2a:disabled {
   opacity: 0.45;
   cursor: not-allowed;
