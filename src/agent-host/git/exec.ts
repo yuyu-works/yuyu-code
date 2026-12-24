@@ -75,7 +75,7 @@ export const CHILD_ENV: NodeJS.ProcessEnv = {
 
 const DEFAULT_MAX_BUFFER = 32 * 1024 * 1024
 const GIT_PROGRESS_LINE =
-  /^(?:remote:\s*(?:Enumerating objects:|Counting objects:|Compressing objects:|Writing objects:|Receiving objects:|Resolving deltas:|Updating files:).*$|remote:\s*(?:Total\s+\d+\s+\(delta\s+\d+\)|Delta compression using up to \d+ threads).*$|Total\s+\d+\s+\(delta\s+\d+\).*$|Delta compression using up to \d+ threads.*$|(?!remote:\s*)[^:\r\n]+:\s*(?:\d+%.*|\d+,\s*done\.))$/i
+  /^(?:remote:\s*(?:Enumerating objects:|Counting objects:|Compressing objects:|Writing objects:|Receiving objects:|Resolving deltas:|Updating files:).*$|remote:\s*(?:Total\s+\d+\s+\(delta\s+\d+\)|Delta compression using up to \d+ threads).*$|Total\s+\d+\s+\(delta\s+\d+\).*$|Delta compression using up to \d+ threads.*$|(?!remote:\s*)[^:\r\n]+:\s*(?:\d+%\s+\(\d+\/\d+\).*|\d+,\s*done\.))$/i
 
 /** Removes Git progress redraws and rows while preserving other stderr, including remote errors. */
 export function stripGitProgress(output: string): string {

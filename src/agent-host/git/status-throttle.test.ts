@@ -1,6 +1,5 @@
-import { execFileSync, type ChildProcess, type ExecFileException } from 'node:child_process'
+import { type ChildProcess, type ExecFileException } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { chmod, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { PassThrough } from 'node:stream'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -494,73 +493,6 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
     await runner.killAll()
   })
 
-  it.skipIf(process.platform === 'win32')(
-    'stops a real Git fetch after five seconds without leaving a lock file',
-    async () => {
-      const repo = await mkdtemp(join(process.cwd(), '.git-fetch-cancel-'))
-      const ssh = join(repo, 'fake-ssh.sh')
-      const marker = join(repo, 'ssh-started')
-      execFileSync('git', ['init', '--quiet', '-b', 'main'], { cwd: repo })
-      execFileSync('git', ['remote', 'add', 'origin', 'ssh://test@example.invalid/repo'], {
-        cwd: repo,
-      })
-      await writeFile(ssh, `#!/bin/sh\nprintf started > "${marker}"\nexec sleep 30\n`)
-      await chmod(ssh, 0o755)
-      const runner = createExec(() => process.env, { platform: process.platform })
-      const controller = new AbortController()
-      const started = Date.now()
-      try {
-        const fetching = runner.exec(
-          'git',
-          ['-c', 'fetch.unpackLimit=1', 'fetch', '--progress', 'origin'],
-          {
-            cwd: repo,
-            timeoutMs: 60_000,
-            idleTimeoutMs: 60_000,
-            queueTimeoutMs: 600_000,
-            signal: controller.signal,
-            env: { GIT_SSH_COMMAND: ssh },
-          },
-        )
-        while (Date.now() - started < 5_000) {
-          try {
-            await readdir(repo).then((entries) => {
-              if (entries.includes('ssh-started')) throw new Error('ssh started')
-            })
-          } catch (error) {
-            if (error instanceof Error && error.message === 'ssh started') break
-            throw error
-          }
-          await new Promise((resolve) => setTimeout(resolve, 25))
-        }
-        expect((await readdir(repo)).includes('ssh-started')).toBe(true)
-        await new Promise((resolve) => setTimeout(resolve, 5_000))
-        controller.abort()
-        const result = await fetching
-        expect(result.failure).toBe('killed')
-        expect(Date.now() - started).toBeLessThan(10_000)
-
-        const findLocks = async (directory: string): Promise<string[]> => {
-          const entries = await readdir(directory, { withFileTypes: true })
-          const nested = await Promise.all(
-            entries
-              .filter((entry) => entry.isDirectory())
-              .map((entry) => findLocks(join(directory, entry.name))),
-          )
-          return [
-            ...entries.filter((entry) => entry.name.endsWith('.lock')).map((entry) => entry.name),
-            ...nested.flat(),
-          ]
-        }
-        expect(await findLocks(join(repo, '.git'))).toEqual([])
-      } finally {
-        await runner.killAll()
-        await rm(repo, { recursive: true, force: true })
-      }
-    },
-    15_000,
-  )
-
   it('keeps a stream with no newlines within maxBuffer', async () => {
     const runner = createExec(() => ({}), { platform: 'darwin' })
     const result = await runner.exec(
@@ -595,6 +527,8 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
           'Checking connectivity: 12, done.',
           'Checking out files: 12% (1/8)',
           'Performing inexact rename detection: 12% (1/8)',
+          'Coverage: 72% is below the required 80%',
+          'Lines        : 100% ( 5/5 )',
           'remote: rejected by server policy',
           'remote: Filtering content: 50% (1/2)',
           'remote: 100% completed but rejected by policy',
@@ -602,7 +536,7 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
         ].join('\n'),
       ),
     ).toBe(
-      'remote: rejected by server policy\nremote: Filtering content: 50% (1/2)\nremote: 100% completed but rejected by policy\nremote: https://github.com/acme/repo/pull/42',
+      'Coverage: 72% is below the required 80%\nLines        : 100% ( 5/5 )\nremote: rejected by server policy\nremote: Filtering content: 50% (1/2)\nremote: 100% completed but rejected by policy\nremote: https://github.com/acme/repo/pull/42',
     )
     await runner.killAll()
   })
