@@ -643,6 +643,7 @@ import {
   parseMcpDiscoveryResult,
   parseMcpInsights,
   parseMcpInstances,
+  parseMcpHeldKeysMap,
   parseMcpKeysMap,
   parseMcpLibraryServersFromSettings,
   parseMcpLogs,
@@ -13278,6 +13279,12 @@ export class AppStore {
   async fetchMcpKeys(hostId: string): Promise<Record<string, string[]>> {
     const raw = await this.requestHost(hostId, 'market.keys', null);
     return parseMcpKeysMap(raw);
+  }
+
+  /** The saved keys the computer asks about before it uses them; not in fetchMcpKeys. Older computers have no such call. */
+  async fetchMcpHeldKeys(hostId: string): Promise<Record<string, string[]>> {
+    const raw = await this.requestHost(hostId, 'market.heldKeys', null);
+    return parseMcpHeldKeysMap(raw);
   }
 
   async setMcpKeys(hostId: string, serverId: string, values: Record<string, string | null>): Promise<void> {

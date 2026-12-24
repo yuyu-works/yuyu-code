@@ -190,9 +190,8 @@
 .mx-state-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   min-height: 28px;
-  padding: 4px 10px 4px 8px;
+  padding: 4px 10px;
   border-radius: 14px;
   background: var(--bg-subtle);
   font-size: 12.5px;
@@ -208,26 +207,6 @@
 .mx-state-pill[data-tone='bad'] {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, transparent);
-}
-
-.mx-state-pill__dot {
-  width: 7px;
-  height: 7px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--success);
-}
-
-.mx-state-pill[data-tone='warn'] .mx-state-pill__dot {
-  background: var(--attention);
-}
-
-.mx-state-pill[data-tone='bad'] .mx-state-pill__dot {
-  background: var(--danger);
-}
-
-.mx-state-pill[data-tone='off'] .mx-state-pill__dot {
-  background: var(--thread-faint);
 }
 
 /* ── Facts strip: a 4 x 2 grid of what the listing is ──────────────── */

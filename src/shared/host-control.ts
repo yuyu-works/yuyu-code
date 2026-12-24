@@ -36,6 +36,7 @@ import type { RemoteDesktopBinaryViewerOpenParams } from './remote-desktop'
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { PortError } from './port-rpc'
 import type { ProtocolBridgeFailureCode } from './protocol-bridge'
+import type { KeyTargets } from './yuyu/mcp-key-targets'
 import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { ComputerLiveReason } from './remote/computer-live'
 import type { ComputerLiveBinding } from './remote/computer-live-port'
@@ -218,11 +219,12 @@ export type MainToHost =
   | { type: 'host:settings'; settings: HostSettings }
   // The values of the Marketplace servers' inputs, by server id and input name, all of them each
   // time: right after host:init at every start, and whenever they change.
-  // The key store, whole: input values by server id, then input name; and each OAuth server's
-  // sign-in, an opaque JSON text only the agent host reads, by server id.
+  // The key store, whole: input values by server id, then input name, and what each was given for;
+  // and each OAuth server's sign-in, an opaque JSON text only the agent host reads, by server id.
   | {
       type: 'host:market-keys'
       values: Record<string, Record<string, string>>
+      keyTargets?: Record<string, KeyTargets>
       oauth?: Record<string, string>
       agentEnv?: Record<string, Record<string, string>>
       // The secrets the plugins declare, by plugin id then key; read by the plugin's own script only.

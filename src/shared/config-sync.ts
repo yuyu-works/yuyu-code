@@ -506,6 +506,8 @@ export interface SyncStorageBackend {
     keyId?: string
     canWrite?: () => boolean
     signal?: AbortSignal
+    /** Called when a try got no clear answer and another follows: the first may have arrived. */
+    onUnanswered?: () => void
   }): Promise<SyncPutResult>
   delete(params: {
     domain: ConfigSyncDomain

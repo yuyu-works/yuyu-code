@@ -416,7 +416,9 @@ export interface HostAdminDeps {
   themes: AdminThemes
   /** The Marketplace's keys, which check an untrusted patch themselves. */
   marketKeys: {
-    set(patch: unknown): Promise<MarketKeyState>
+    set(patch: unknown, from: string): Promise<MarketKeyState>
+    /** Makes a change of the settings for a device, which then knows where servers went by it. */
+    editedBy<T>(from: string, edit: () => T): T
     setAgentEnv(agentId: string, variable: string, value: string | null): Promise<void>
   }
   /** Host-local Managed SSH Servers vault; optional for hosts or tests without it. */
@@ -854,7 +856,7 @@ export class HostAdmin {
         await assertSafeScratchSettingsOnDisk(merged, validated, {
           userDataPath: settings.dataPath,
         })
-        settings.update(record)
+        this.deps.marketKeys.editedBy(deviceId, () => settings.update(record))
         return this.hostPart()
       }
       case 'settings.addAgent': {
@@ -903,7 +905,7 @@ export class HostAdmin {
         return this.hostPart()
       }
       case 'marketplace.setKeys':
-        return this.deps.marketKeys.set(fields(params).patch)
+        return this.deps.marketKeys.set(fields(params).patch, deviceId)
       case 'marketplace.setAgentEnv': {
         const { agentId, variable, value } = fields(params)
         if (

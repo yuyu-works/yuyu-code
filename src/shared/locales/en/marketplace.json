@@ -183,6 +183,7 @@
     },
     "input": {
       "set": "Set",
+      "held": "Not confirmed",
       "notSet": "Not set",
       "notSetRequired": "Not set · required",
       "asked": "Asked for when you install",
@@ -264,6 +265,7 @@
       "title": "Keys for {{name}}",
       "description": "Type a value to replace the one kept on this computer. Kettu never shows a secret again.",
       "replace": "Set · type to replace",
+      "held": "Not confirmed · type to replace",
       "notSet": "Not set",
       "cleared": "Cleared when you save",
       "clear": "Clear",
@@ -1994,6 +1996,26 @@
       "http": "Check the server address and its credentials in Settings.",
       "cannot-connect": "Check the address and that this computer can reach it.",
       "missing-variable": "Set the value in the login shell or in Settings."
+    },
+    "heldKeys": {
+      "pill": "Keys not confirmed",
+      "note": "Agents can’t use it until you confirm its saved keys for the address or command it has now",
+      "title": {
+        "address": "The address or its headers changed, so the saved keys are not used",
+        "command": "The command changed, so the saved keys are not used",
+        "unknown": "The keys are not confirmed, so they are not used"
+      },
+      "address": "Use the keys ({{names}}) only if they belong to the address below. {{otherwise}}",
+      "address_web": "If the keys ({{names}}) belong to the address below, confirm them in Kettu on {{host}}. {{otherwise}}",
+      "addressDaemon": "To use the address below, enter the keys ({{names}}) again.",
+      "command": "Use the keys ({{names}}) only if the command below may have them. {{otherwise}}",
+      "command_web": "If the command below may have the keys ({{names}}), confirm them in Kettu on {{host}}. {{otherwise}}",
+      "commandDaemon": "To use the command below, enter the keys ({{names}}) again.",
+      "change": "Otherwise change them.",
+      "uninstall": "Otherwise uninstall the server.",
+      "ownDaemon": "These keys are written in the server’s settings: remove them there and save, then add them again.",
+      "given": "They were given for {{given}}",
+      "confirm": "Use saved keys"
     },
     "page": {
       "running": "Running",

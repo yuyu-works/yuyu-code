@@ -40,6 +40,7 @@ import { McpToolReviewSheet } from './McpToolReviewSheet';
 import { SiteIconBadge } from './SiteIconBadge';
 import { TurnDots } from './TurnDots';
 import { UsageFormat, usageText } from './UsageFormat';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 interface ContextRpcParams {
   sessionId: string;
@@ -411,13 +412,21 @@ export struct ContextSheet {
       case 'starting': return { label: this.t('Starting…', '正在启动…'), dot: this.palette.control, ink: this.palette.primaryInk };
       case 'needs-sign-in': return { label: this.t('Needs sign-in', '需要登录'), dot: this.palette.limitWarn, ink: this.palette.warning };
       case 'by-agent': return { label: this.t('Run by the agent', '由智能体运行'), dot: this.palette.faint, ink: this.palette.ink3 };
-      case 'error': return { label: server.state.reason || this.t('Error', '错误'), dot: this.palette.limitBad, ink: this.palette.danger };
+      case 'error':
+        if (server.state.held === true) {
+          return { label: yuyuUiCopy(this.strings.language).mcpKeysHeld, dot: this.palette.limitWarn, ink: this.palette.warning };
+        }
+        return { label: server.state.reason || this.t('Error', '错误'), dot: this.palette.limitBad, ink: this.palette.danger };
       default: return null;
     }
   }
 
   private mcpRestText(server: SessionMcpServer): string {
     const parts: string[] = [];
+    if (server.state.held === true) {
+      parts.push(yuyuUiCopy(this.strings.language).mcpKeysHeldWhere
+        .replace('{computer}', this.store.hostById(this.hostId())?.name ?? this.t('the computer', '电脑')));
+    }
     if (server.tools !== undefined) {
       parts.push(this.t(`${server.tools} tools`, `${server.tools} 个工具`));
     }
@@ -1085,7 +1094,7 @@ export struct ContextSheet {
                   .width('100%')
                   .constraintSize({ minHeight: 52 })
                   .alignItems(VerticalAlign.Center);
-                }, (server: SessionMcpServer): string => `${server.serverId}:${server.state.kind}:${server.off}:${server.tools}:${server.tokens}`);
+                }, (server: SessionMcpServer): string => `${server.serverId}:${server.state.kind}:${server.state.held === true}:${server.off}:${server.tools}:${server.tokens}`);
 
                 if ((this.store.activeThread.mcpChanged?.length ?? 0) > 0) {
                   Row({ space: 9 }) {

@@ -17,6 +17,7 @@ import {
   mcpToolChangesCount,
   mcpToolChangesHeld,
   shownMcpCheck,
+  buildInstalledSummary,
   isDiscoveryRowListedAsFound,
   isValidMcpServerName,
   mcpToolDiffDescriptionLines,
@@ -54,6 +55,8 @@ import {
   buildMcpConnectParams,
   buildMcpOpenConnectParams,
   parseMcpCallsResponse,
+  parseMcpCheck,
+  parseMcpHeldKeysMap,
   parseMcpConnectStart,
   parseMcpOpenConnectResult,
   parseMcpToolChangesList,
@@ -63,6 +66,8 @@ import {
   buildMarketplaceSetKeysParams,
   parseMarketWireEvent,
 } from '../../../entry/src/main/ets/state/McpProtocol.ts';
+
+import { parseSessionMcpServers } from '../../../entry/src/main/ets/state/SessionInfoModel.ts';
 import { buildNewMcpServerEntry } from '../../../entry/src/main/ets/state/MarketplaceProtocol.ts';
 
 test('Vt100Emulator handles ANSI SGR, cursor movement, alt screen, DECCKM, scrollback & KeyBar encoding', () => {
@@ -419,4 +424,40 @@ test('HM-7 bilingual string tables have matching non-empty EN & zh-CN keys', () 
       assert.ok(typeof zh[k] === 'string' && zh[k].trim().length > 0, `${t.fn} zh.${k} non-empty`);
     }
   }
+});
+
+test('an MCP server whose saved keys wait to be confirmed is told from one that fails', () => {
+  const waits = { state: 'error', reason: 'missing-variable', detail: 'NOTES_TOKEN', held: true };
+  const fails = { state: 'error', reason: 'missing-variable', detail: 'NOTES_TOKEN' };
+  assert.equal(parseMcpCheck(waits).held, true);
+  assert.equal(parseMcpCheck(fails).held, undefined);
+  assert.equal(shownMcpCheck(parseMcpCheck(waits), true, { state: 'disconnected' })?.held, true);
+  assert.deepEqual(parseMcpHeldKeysMap({ notes: { names: ['NOTES_TOKEN'], now: 'https://b.test' }, other: {} }), {
+    notes: ['NOTES_TOKEN'],
+  });
+
+  const [waiting, failing] = parseSessionMcpServers([
+    { serverId: 'a', name: 'a', state: waits },
+    { serverId: 'b', name: 'b', state: fails },
+  ]);
+  assert.equal(waiting.state.held, true);
+  assert.equal(failing.state.held, undefined);
+
+  const spec = { type: 'http', url: 'https://a.test' };
+  const summary = buildInstalledSummary({
+    settings: {
+      marketplace: {
+        mcp: [
+          { id: 'a', name: 'a', title: 'A', on: true, spec },
+          { id: 'b', name: 'b', title: 'B', on: true, spec },
+        ],
+      },
+    },
+    mcpChecks: { a: waits, b: fails },
+  });
+  const byId = new Map(summary.items.map((it) => [it.id, it]));
+  assert.equal(byId.get('a')?.attentionKind, 'keys_held');
+  assert.equal(byId.get('b')?.status, 'error');
+  assert.equal(summary.attentionCounts.mcpKeys, 1);
+  assert.equal(summary.attentionCounts.mcpError, 1);
 });

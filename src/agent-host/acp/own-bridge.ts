@@ -4,6 +4,7 @@
 import { createRedactor } from '@shared/log/redact'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { AgentRequestError, type McpServer, type SessionOptions } from '../connection'
+import { writtenKeys } from '../marketplace/servers'
 import { INVALID_PARAMS, isRecord } from '../mcp-router/jsonrpc'
 import { SERVICE_BRIDGE_NAME, SERVICE_NAME } from '../service-name'
 
@@ -51,8 +52,9 @@ export class OwnBridge {
       if (!why || givenUp?.()) throw error
       const opened = await send(rest)
       if (why === 'refused') this.refusedOnce = true
-      // An agent may quote what it refused, which holds the session's token.
-      const mask = createRedactor({ secrets: () => own.env.map(({ value }) => value) })
+      // An agent may quote its servers: their environment holds the session's token, and the keys
+      // of those it runs itself.
+      const mask = createRedactor({ secrets: () => all.flatMap((server) => writtenKeys(server)) })
       this.log(
         'warn',
         why === 'refused'

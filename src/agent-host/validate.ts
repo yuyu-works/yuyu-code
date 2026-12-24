@@ -4115,6 +4115,7 @@ export function createValidators(
       return { query: trimmed }
     },
     'market.keys': none,
+    'market.heldKeys': none,
     'market.discoverMcp': none,
     'market.mcpTerminal': none,
     'market.mcpTerminalPlan': (params) => ({ target: terminalTarget(fields(params)) }),

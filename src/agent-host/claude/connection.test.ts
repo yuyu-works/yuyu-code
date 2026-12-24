@@ -28,7 +28,7 @@ import {
   type SteerReceipt,
 } from '../connection'
 import type { HostedContext, HostedSpawnOptions } from '../driver'
-import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
+import { keysFor, libraryServers, type OwnServer } from '../marketplace/servers'
 import { askSmallModelWithModel } from '../outline-titles'
 import { planMarkdown } from '../plan-revision'
 import {
@@ -834,6 +834,16 @@ describe('the Claude Agent SDK driver', () => {
         endpoint: { type: 'stdio', command: 'node', args: ['agent-tool.js'] },
       },
     ]
+    const agentTool = makeServer(
+      'agent-tool',
+      {
+        type: 'stdio',
+        command: 'node',
+        args: ['agent-tool.js'],
+        env: [{ name: 'TOOL_KEY', input: true, secret: true, required: true }],
+      },
+      { mode: 'agent' },
+    )
     const servers = libraryServers(
       [
         makeServer('github', {
@@ -848,16 +858,7 @@ describe('the Claude Agent SDK driver', () => {
           args: ['-y', '@upstash/context7-mcp@4.6.0'],
           env: [],
         }),
-        makeServer(
-          'agent-tool',
-          {
-            type: 'stdio',
-            command: 'node',
-            args: ['agent-tool.js'],
-            env: [{ name: 'TOOL_KEY', input: true, secret: true, required: true }],
-          },
-          { mode: 'agent' },
-        ),
+        agentTool,
         // Disabled library server must not shadow Claude Code's own configuration.
         {
           ...makeServer('custom-own', {
@@ -869,7 +870,7 @@ describe('the Claude Agent SDK driver', () => {
           on: false,
         },
       ],
-      parseMarketKeys({ 'manual:agent-tool': { TOOL_KEY: 'agent-secret' } })!,
+      new Map([[agentTool.id, keysFor(agentTool, { TOOL_KEY: 'agent-secret' })]]),
       'claude-code',
       init.capabilities,
       {

@@ -94,6 +94,16 @@ suspend fun HostClient.marketSearch(query: String): MarketSearch =
 
 suspend fun HostClient.marketKeys(): Map<String, List<String>> = call("market.keys")
 
+@Serializable
+private data class HeldKeys(val names: List<String> = emptyList())
+
+/**
+ * The names of the saved keys that wait to be confirmed on the host, by server id. An older host
+ * answers `unknown_method`.
+ */
+suspend fun HostClient.marketHeldKeys(): Map<String, List<String>> =
+    call<Map<String, HeldKeys>>("market.heldKeys").mapValues { it.value.names }
+
 suspend fun HostClient.marketConnections(): Map<String, MarketConnection> = call("market.connections")
 
 suspend fun HostClient.marketSkills(refresh: Boolean = false): MarketSkills =

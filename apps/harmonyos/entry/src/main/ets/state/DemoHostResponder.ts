@@ -610,6 +610,8 @@ export class DemoHostResponder {
         return this.marketCatalog();
       case 'market.mcpChecks':
         return { 'mcp-kettu': { ok: true, toolCount: 18, checkedAt: this.baseNow }, 'mcp-github': { ok: true, toolCount: 24, checkedAt: this.baseNow } };
+      case 'market.heldKeys':
+        return {};
       case 'market.connections':
         return { 'mcp-kettu': { state: 'connected' }, 'mcp-github': { state: 'connected' } };
       case 'market.mcpToolChanges':

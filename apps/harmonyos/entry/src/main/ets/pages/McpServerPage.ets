@@ -52,6 +52,7 @@ import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 type InspectorTab = 'overview' | 'tools' | 'calls' | 'logs' | 'settings';
 type ToolFilter = 'all' | 'on' | 'off' | 'held';
@@ -122,6 +123,8 @@ export struct McpServerPage {
   @State private instances: McpInstanceInfo[] = [];
   @State private toolChanges: McpToolChangesFull | null = null;
   @State private configuredKeys: string[] = [];
+  /** Saved keys the computer asks about before it uses them; not in configuredKeys. */
+  @State private heldKeys: string[] = [];
   @State private terminalRows: McpTerminalRow[] = [];
   @State private lastCallAt: number = 0;
   @State private showAllTools: boolean = false;
@@ -257,6 +260,7 @@ export struct McpServerPage {
         this.store.fetchMcpTerminalRows(this.hostId).catch((): McpTerminalRow[] => []),
         this.store.fetchMcpCalls(this.hostId, this.serverId, false, Date.now() - 7 * 24 * 3600 * 1000, '')
           .catch((): McpCallRecord[] => []),
+        this.store.fetchMcpHeldKeys(this.hostId).catch((): Record<string, string[]> | null => null),
       ]);
       if (!this.alive) return;
       const servers = results[0];
@@ -276,6 +280,8 @@ export struct McpServerPage {
         if (recentCalls[i].at > latest) latest = recentCalls[i].at;
       }
       this.lastCallAt = latest;
+      const held = results[9];
+      if (held !== null) this.heldKeys = held[this.serverId] ?? [];
     } catch (err) {
       if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
@@ -298,6 +304,8 @@ export struct McpServerPage {
     try {
       const map = await this.store.fetchMcpKeys(this.hostId);
       if (this.alive) this.configuredKeys = map[this.serverId] ?? [];
+      const held = await this.store.fetchMcpHeldKeys(this.hostId);
+      if (this.alive) this.heldKeys = held[this.serverId] ?? [];
     } catch {
       // Ignore transient refresh failure.
     }
@@ -567,9 +575,15 @@ export struct McpServerPage {
     return shownMcpCheck(this.check, hasOAuth, this.connection);
   }
 
+  /** Its saved keys wait to be confirmed on the computer. */
+  private waitsForKeys(): boolean {
+    return this.effectiveCheck()?.held === true;
+  }
+
   private checkStatusText(): string {
     const c = this.effectiveCheck();
     if (c === undefined) return '—';
+    if (c.held === true) return yuyuUiCopy(this.strings.language).mcpKeysHeld;
     if (c.state === 'checking') return this.ms().checking;
     if (c.state === 'connected') return this.ms().connectedTools.replace('{n}', String(c.tools ?? 0));
     if (c.state === 'needs-sign-in') return this.ms().needsSignIn;
@@ -581,7 +595,7 @@ export struct McpServerPage {
     const c = this.effectiveCheck();
     if (c === undefined) return this.palette.ink3;
     if (c.state === 'connected') return this.palette.success;
-    if (c.state === 'needs-sign-in') return this.palette.warning;
+    if (c.state === 'needs-sign-in' || c.held === true) return this.palette.warning;
     if (c.state === 'error') return this.palette.danger;
     return this.palette.control;
   }
@@ -651,6 +665,7 @@ export struct McpServerPage {
         hostId: this.hostId,
         server: this.server,
         configuredKeys: this.configuredKeys,
+        heldKeys: this.heldKeys,
         palette: this.palette,
         lang: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
@@ -852,6 +867,7 @@ export struct McpServerPage {
   private summaryStatusLabel(srv: McpLibraryServer): string {
     const mks = this.mks();
     if (!srv.on) return mks.installedStatusOff;
+    if (this.waitsForKeys()) return yuyuUiCopy(this.strings.language).mcpKeysHeld;
     if (mcpToolChangesHeld(this.toolChanges)) return mks.installedStatusNeedsReview;
     const c = this.effectiveCheck();
     if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') {
@@ -866,7 +882,7 @@ export struct McpServerPage {
 
   private summaryStatusFg(srv: McpLibraryServer): string {
     if (!srv.on) return this.palette.ink3;
-    if (mcpToolChangesHeld(this.toolChanges)) return this.palette.att;
+    if (this.waitsForKeys() || mcpToolChangesHeld(this.toolChanges)) return this.palette.att;
     const c = this.effectiveCheck();
     if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.att;
     if (c?.state === 'error' || this.connection?.state === 'error') return this.palette.danger;
@@ -875,7 +891,7 @@ export struct McpServerPage {
 
   private summaryStatusBg(srv: McpLibraryServer): string {
     if (!srv.on) return this.palette.subtle;
-    if (mcpToolChangesHeld(this.toolChanges)) return this.palette.attTint;
+    if (this.waitsForKeys() || mcpToolChangesHeld(this.toolChanges)) return this.palette.attTint;
     const c = this.effectiveCheck();
     if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.attTint;
     if (c?.state === 'error' || this.connection?.state === 'error') return this.palette.dangerTint;
@@ -939,7 +955,12 @@ export struct McpServerPage {
         }
         .width('100%');
 
-        if (mcpToolChangesHeld(this.toolChanges)) {
+        if (srv.on && this.waitsForKeys()) {
+          Text(yuyuUiCopy(this.strings.language).mcpKeysHeldNote.replace('{computer}', this.hostName()))
+            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .width('100%');
+        } else if (mcpToolChangesHeld(this.toolChanges)) {
           MarketWarnTag({
             text: this.mks().mcpToolsChangedBanner.replace('{n}', String(mcpToolChangesCount(this.toolChanges))),
             palette: this.palette,
@@ -1806,6 +1827,11 @@ export struct McpServerPage {
             Text(this.ms().keysConfiguredCount.replace('{n}', String(this.configuredKeys.length)))
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.success);
+          }
+          if (this.heldKeys.length > 0) {
+            Text(yuyuUiCopy(this.strings.language).mcpKeysHeld)
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontColor(this.palette.warning);
           }
         }
         .width('100%');

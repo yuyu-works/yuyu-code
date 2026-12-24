@@ -885,6 +885,7 @@ private fun InstalledMcpCardRow(
     val changeCount = toolChanges?.count ?: 0
     val shownCheck = McpCheck.shown(check = check, oauth = server.spec.oauthFlow != null, connection = connection)
     val warningText = when {
+        server.on && shownCheck is McpCheck.KeysHeld -> YuyuStrings.t("Keys not confirmed")
         needsSignIn -> if (connection is MarketConnection.NeedsReconnect) {
             YuyuStrings.t("Sign-in expired")
         } else {

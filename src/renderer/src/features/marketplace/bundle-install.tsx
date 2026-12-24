@@ -411,6 +411,7 @@ export function BundleUpdateButton({ kept, version }: { kept: MarketServer; vers
   const scope = useHostScope()
   const offline = useHostAway(scope.hostId) !== null
   const keys = scope.useMarketplaceStore((s) => s.keys?.[kept.id] ?? EMPTY_BUNDLE_KEYS)
+  const held = scope.useMarketplaceStore((s) => s.heldKeys[kept.id]?.names ?? EMPTY_BUNDLE_KEYS)
   const listingId = kept.id.slice('kettu:'.length)
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<BundlePlan | null>(null)
@@ -438,7 +439,7 @@ export function BundleUpdateButton({ kept, version }: { kept: MarketServer; vers
     const values = { ...staged.previous }
     const asks = staged.inputs.some((input) =>
       input.env
-        ? input.required && !keys.includes(input.env)
+        ? input.required && !keys.includes(input.env) && !held.includes(input.env)
         : input.required && !values[input.key]?.trim() && !input.default,
     )
     if (asks) setPlan(staged)
