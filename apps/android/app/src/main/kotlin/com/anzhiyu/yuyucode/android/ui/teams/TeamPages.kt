@@ -1,0 +1,697 @@
+package com.anzhiyu.yuyucode.android.ui.teams
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
+import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
+import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.ui.common.AccountAvatar
+import com.anzhiyu.yuyucode.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
+import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
+import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
+import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
+import com.anzhiyu.yuyucode.android.ui.settings.SettingsGroupSection
+import com.anzhiyu.yuyucode.android.ui.settings.SettingsItemRow
+import com.anzhiyu.yuyucode.android.ui.settings.SettingsLazyPage
+import com.anzhiyu.yuyucode.android.ui.settings.SettingsRowDivider
+import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
+import com.anzhiyu.yuyucode.kit.teams.TeamAccess
+import com.anzhiyu.yuyucode.kit.teams.TeamDeviceView
+import com.anzhiyu.yuyucode.kit.teams.TeamMemberView
+import com.anzhiyu.yuyucode.kit.teams.TeamProjectView
+import com.anzhiyu.yuyucode.kit.teams.TeamRepositoryView
+import com.anzhiyu.yuyucode.kit.teams.TeamResourceKind
+import com.anzhiyu.yuyucode.kit.teams.TeamResourceView
+import com.anzhiyu.yuyucode.kit.teams.TeamRole
+import com.anzhiyu.yuyucode.kit.teams.TeamStanding
+import com.anzhiyu.yuyucode.kit.teams.TeamView
+
+/** The page for [route], which is about a team on the server in use. */
+@Composable
+internal fun TeamRoute(app: AppModel, route: AppRoute, onBack: () -> Unit, onNavigate: (AppRoute) -> Unit) {
+    val id = when (route) {
+        is AppRoute.TeamProject -> route.team
+        is AppRoute.TeamMembers -> route.team
+        is AppRoute.TeamResources -> route.team
+        is AppRoute.TeamResource -> route.team
+        is AppRoute.TeamDevices -> route.team
+        else -> return
+    }
+    val server by app.state.collectSliceAsState { it.activeInstance }
+    val known = app.teamsOn(server)
+    // Its home says what became of a team that is over, or of a phone that was not let in.
+    val view = known?.teams?.firstOrNull { it.id == id }
+        ?.takeIf { it.ending == null && it.standing == TeamStanding.APPROVED }
+    if (view == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Palette.colors.desk),
+        )
+        if (known == null || known.isLoaded) LaunchedEffect(Unit) { onBack() }
+        return
+    }
+    val isReached = app.activeTeamLine(known) == TeamLine.OPEN
+    when (route) {
+        is AppRoute.TeamProject -> ProjectScreen(app, view, route.project, isReached, onBack, onNavigate)
+        is AppRoute.TeamMembers -> MembersScreen(app, view, onBack)
+        is AppRoute.TeamResources -> ResourcesScreen(app, view, server, isReached, onBack, onNavigate)
+        is AppRoute.TeamResource -> ResourceScreen(app, view, route, onBack)
+        is AppRoute.TeamDevices -> DevicesScreen(app, view, onBack)
+        else -> Unit
+    }
+}
+
+@Composable
+private fun ProjectScreen(
+    app: AppModel,
+    view: TeamView,
+    id: String,
+    isReached: Boolean,
+    onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
+    val project = view.projects.firstOrNull { it.id == id }
+    when {
+        project == null -> NoticeScreen(
+            title = view.title,
+            icon = YuyuIcon.Folder,
+            heading = YuyuTeamStrings.t("You’re no longer in this project"),
+            text = YuyuTeamStrings.t("Its content was cleared from this phone."),
+            button = TeamPageButton(
+                YuyuTeamStrings.tf("Back to %@", view.title),
+                YuyuButtonStyle.Primary,
+                onBack,
+            ),
+            onBack = onBack,
+        )
+        project.name == null && project.stop == null -> NoticeScreen(
+            title = view.title,
+            icon = YuyuIcon.Key,
+            heading = YuyuTeamStrings.t(project.keyTitle),
+            text = YuyuTeamStrings.t(view.keyText(project)),
+            button = TeamPageButton(YuyuTeamStrings.t("Try again"), YuyuButtonStyle.Primary, app.teams::readSoon),
+            onBack = onBack,
+        )
+        else -> ProjectPage(app, view, project, isReached, onBack, onNavigate)
+    }
+}
+
+private val TeamProjectView.keyTitle: String
+    get() = if (access == TeamAccess.BROKEN) "The key we received doesn’t work" else "This project’s key hasn’t arrived"
+
+/** Who can hand over the key to [project]: a computer of the user's own, or else anybody in it. */
+private fun TeamView.keyText(project: TeamProjectView): String = when {
+    project.access == TeamAccess.BROKEN -> "Updating the team’s keys fixes it, and nobody’s work is interrupted."
+    devices.any { !it.isThisPhone } -> "Open a computer you’ve already approved. It hands the key over on its own."
+    else -> "It arrives once any teammate on this project is online."
+}
+
+@Composable
+private fun ProjectPage(
+    app: AppModel,
+    view: TeamView,
+    project: TeamProjectView,
+    isReached: Boolean,
+    onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
+    val stop = project.stop
+    // What was not read is shown as still to come while it can, and otherwise not at all.
+    val isComing = isReached && view.stop == null && !view.isRestoring && stop == null && project.access == TeamAccess.READY
+    val showsRepository = project.isRepositoryRead || project.repository != null || isComing
+    val showsResources = project.areResourcesRead || project.resources.isNotEmpty() || isComing
+    val note = YuyuTeamStrings.t("Change members, the repository or resources on a computer.")
+    SettingsLazyPage(
+        title = project.title,
+        subtitle = listOfNotNull(view.title, YuyuTeamStrings.t("You’re the lead").takeIf { project.isLedByMe })
+            .joinToString(" · "),
+        onBack = onBack,
+        onRefresh = app::readTeams,
+    ) {
+        if (stop != null) {
+            item(key = "stop") { StopCard(app, view, stop) }
+        } else if (project.access != TeamAccess.READY) {
+            item(key = "key") {
+                SettingsGroupSection {
+                    SettingsItemRow(
+                        title = YuyuTeamStrings.t(project.keyTitle),
+                        subtitle = YuyuTeamStrings.t(view.keyText(project)),
+                        icon = YuyuIcon.Key,
+                    )
+                }
+            }
+        }
+        // Whoever sees a project is in it, so nobody means that its records were not read.
+        if (project.members.isNotEmpty()) {
+            if (project.leads.isEmpty()) {
+                item(key = "no_lead") {
+                    PageNote("This project has no lead right now, so it’s read-only. The team owner can choose one.")
+                }
+            }
+            item(key = "members") {
+                SettingsGroupSection(
+                    header = countedTitle("Project members", project.members.size),
+                    footer = note.takeIf { !showsRepository && !showsResources },
+                ) {
+                    project.members.forEachIndexed { index, member ->
+                        if (index > 0) SettingsRowDivider(PERSON_INDENT)
+                        PersonRow(
+                            name = member.name,
+                            detail = YuyuTeamStrings.t("You").takeIf { member.isMe },
+                            tag = YuyuTeamStrings.t("Lead").takeIf { member.isLead },
+                        )
+                    }
+                }
+            }
+        }
+        if (showsRepository) {
+            item(key = "repository") {
+                SettingsGroupSection(
+                    header = YuyuTeamStrings.t("Project repository"),
+                    footer = note.takeIf { !showsResources },
+                ) {
+                    val repository = project.repository
+                    if (repository != null) {
+                        SettingsItemRow(
+                            title = repository.title,
+                            subtitle = repository.branch?.let { YuyuTeamStrings.tf("Main branch %@", it) },
+                            icon = YuyuIcon.Branch,
+                        )
+                    } else if (project.isRepositoryRead) {
+                        EmptyRow("No repository registered yet.")
+                    } else {
+                        GreyRow()
+                    }
+                }
+            }
+        }
+        if (showsResources) {
+            item(key = "resources") {
+                SettingsGroupSection(
+                    header = countedTitle("Active project resources", project.resources.size),
+                    footer = note,
+                ) {
+                    project.resources.forEachIndexed { index, resource ->
+                        if (index > 0) SettingsRowDivider()
+                        ResourceRow(resource, namesPlace = false) { onNavigate(resource.routeIn(view)) }
+                    }
+                    if (project.lacksTexts) {
+                        if (project.resources.isNotEmpty()) SettingsRowDivider()
+                        EmptyRow("This text isn’t on this phone yet.")
+                    } else if (project.resources.isEmpty()) {
+                        if (project.areResourcesRead) {
+                            EmptyRow("No active skills or prompts on this project yet.")
+                        } else {
+                            GreyRow()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** What people call a repository: the end of its address, unless it was given a name. */
+private val TeamRepositoryView.title: String
+    get() = name ?: address.substringAfter("://").trimEnd('/').removeSuffix(".git").split('/')
+        .drop(1).takeLast(2).joinToString(" / ").ifEmpty { address }
+
+@Composable
+private fun MembersScreen(app: AppModel, view: TeamView, onBack: () -> Unit) {
+    val now = rememberNow()
+    SettingsLazyPage(
+        title = YuyuTeamStrings.t("Members & approvals"),
+        subtitle = view.title,
+        onBack = onBack,
+        onRefresh = app::readTeams,
+    ) {
+        if (view.waiting.isNotEmpty()) {
+            item(key = "waiting") {
+                SettingsGroupSection(header = countedTitle("Waiting for device approval", view.waiting.size)) {
+                    view.waiting.forEachIndexed { index, device ->
+                        if (index > 0) SettingsRowDivider(PERSON_INDENT)
+                        MarkedRow(title = device.title, detail = device.detail(now)) { WaitingDeviceMark(device) }
+                    }
+                }
+            }
+        }
+        item(key = "members") {
+            SettingsGroupSection(
+                header = countedTitle("Team members", view.members.size),
+                footer = YuyuTeamStrings.t("Invite people, change roles, suspend or remove on a computer or on the web."),
+            ) {
+                view.members.forEachIndexed { index, member ->
+                    if (index > 0) SettingsRowDivider(PERSON_INDENT)
+                    PersonRow(name = member.name, detail = member.detail, tag = member.role.label)
+                }
+            }
+        }
+    }
+}
+
+private val TeamMemberView.detail: String
+    get() {
+        val state = when {
+            isSuspended -> YuyuTeamStrings.t("Suspended")
+            deviceCount == 0 -> YuyuTeamStrings.t("Needs device check")
+            else -> YuyuTeamStrings.count(deviceCount, "%@ device", "%@ devices")
+        }
+        return if (isMe) "${YuyuTeamStrings.t("You")} · $state" else state
+    }
+
+private val TeamRole.label: String?
+    get() = when (this) {
+        TeamRole.OWNER -> YuyuTeamStrings.t("Owner")
+        TeamRole.ADMIN -> YuyuTeamStrings.t("Admin")
+        TeamRole.MEMBER -> null
+    }
+
+@Composable
+private fun ResourcesScreen(
+    app: AppModel,
+    view: TeamView,
+    server: ServerInstance,
+    isReached: Boolean,
+    onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
+    SettingsLazyPage(
+        title = YuyuTeamStrings.t("Team resources"),
+        subtitle = view.title,
+        onBack = onBack,
+        onRefresh = app::readTeams,
+    ) {
+        item(key = "resources") {
+            SettingsGroupSection {
+                if (view.resources.isEmpty()) {
+                    when {
+                        view.areResourcesRead -> EmptyRow("No resources published in this scope yet.")
+                        !isReached -> Remark(YuyuInstanceStrings.tf("Can’t connect to %@", server.nameForTeams))
+                        else -> view.resourcesTrouble?.let { EmptyRow(it) } ?: GreyRow()
+                    }
+                }
+                view.resources.forEachIndexed { index, resource ->
+                    if (index > 0) SettingsRowDivider()
+                    ResourceRow(resource, namesPlace = true) { onNavigate(resource.routeIn(view)) }
+                }
+            }
+        }
+    }
+}
+
+/** Why resources that are there cannot be listed, or null while they are on their way. */
+private val TeamView.resourcesTrouble: String?
+    get() = access.trouble ?: when {
+        stop != null || projects.any { it.stop != null } -> "Paused for safety"
+        isRestoring -> "Your company is restoring the server"
+        else -> projects.firstNotNullOfOrNull { it.access.trouble } ?: "Older content is still filling in".takeIf { isFilling }
+    }
+
+private fun TeamResourceView.routeIn(view: TeamView) = AppRoute.TeamResource(view.id, id, version)
+
+private fun TeamResourceView.detail(namesPlace: Boolean): String = listOfNotNull(
+    YuyuTeamStrings.t(if (kind == TeamResourceKind.SKILL) "Skill" else "Prompt"),
+    "v$version",
+    YuyuTeamStrings.t(if (project == null) "Team shared" else "Project only").takeIf { namesPlace },
+).joinToString(" · ")
+
+@Composable
+private fun ResourceRow(resource: TeamResourceView, namesPlace: Boolean, onClick: () -> Unit) {
+    SettingsItemRow(
+        title = resource.name,
+        subtitle = resource.detail(namesPlace),
+        icon = if (resource.kind == TeamResourceKind.SKILL) YuyuIcon.Magic else YuyuIcon.Text,
+        showChevron = true,
+        onClick = onClick,
+    )
+}
+
+/** The text of a skill or prompt, as it was written: nothing in it is followed or run. */
+@Composable
+private fun ResourceScreen(app: AppModel, view: TeamView, route: AppRoute.TeamResource, onBack: () -> Unit) {
+    val all = view.resources + view.projects.flatMap { it.resources }
+    val versions = all.filter { it.id == route.resource }
+    val resource = versions.firstOrNull { it.version == route.version } ?: versions.maxByOrNull { it.version }
+    if (resource == null) {
+        LaunchedEffect(Unit) { onBack() }
+        return
+    }
+    val clipboard = LocalClipboardManager.current
+    var text by remember(view.id, resource.id, resource.version) { mutableStateOf<String?>(null) }
+    var isRead by remember(view.id, resource.id, resource.version) { mutableStateOf(false) }
+    LaunchedEffect(view.id, resource.id, resource.version, view.savedAtMs) {
+        text = app.teams.text(view.id, resource)
+        isRead = true
+    }
+    val parts = remember(text) { text?.inParts().orEmpty() }
+    SettingsLazyPage(
+        title = resource.name,
+        subtitle = resource.detail(namesPlace = true),
+        onBack = onBack,
+        trailing = if (text == null) {
+            null
+        } else {
+            {
+                YuyuGlassIconButton(
+                    icon = YuyuIcon.Copy,
+                    contentDescription = YuyuStrings.t("Copy"),
+                    onClick = {
+                        clipboard.setText(AnnotatedString(text.orEmpty()))
+                        app.showToast(YuyuStrings.t("Copied"))
+                    },
+                )
+            }
+        },
+        horizontalPadding = 20.dp,
+        itemSpacing = 0.dp,
+    ) {
+        resource.summary?.let { summary ->
+            item(key = "summary") {
+                Text(
+                    text = summary,
+                    style = YuyuType.facts,
+                    color = Palette.colors.ink3,
+                    modifier = Modifier.padding(bottom = 14.dp),
+                )
+            }
+        }
+        if (isRead && text == null) {
+            item(key = "none") { PageNote("This text isn’t on this phone yet.") }
+        }
+        itemsIndexed(parts) { _, part ->
+            SelectionContainer {
+                Text(
+                    text = part,
+                    style = YuyuType.body.copy(fontSize = 15.sp, lineHeight = 23.sp),
+                    color = Palette.colors.ink,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+/** Cuts a long text at the ends of lines, so that only what is on the screen is laid out. */
+private fun String.inParts(): List<String> = lineSequence().chunked(LINES_AT_ONCE) { it.joinToString("\n") }.toList()
+
+@Composable
+private fun DevicesScreen(app: AppModel, view: TeamView, onBack: () -> Unit) {
+    val mine = view.devices.firstOrNull { it.isThisPhone }
+    val others = view.devices.filterNot { it.isThisPhone }
+    val notices = view.notices.filter { it.isRead }
+    var openDevice by rememberSaveable { mutableStateOf<String?>(null) }
+    fun toggle(device: TeamDeviceView) {
+        openDevice = device.id.takeIf { it != openDevice }
+    }
+    SettingsLazyPage(
+        title = YuyuTeamStrings.t("Devices & security"),
+        subtitle = view.title,
+        onBack = onBack,
+        onRefresh = app::readTeams,
+    ) {
+        if (mine != null) {
+            item(key = "this_phone") {
+                SettingsGroupSection(header = YuyuTeamStrings.t("This phone")) {
+                    ThisPhoneRow(mine)
+                    SettingsRowDivider()
+                    val isOpen = openDevice == mine.id
+                    SettingsItemRow(
+                        title = YuyuTeamStrings.t("Device fingerprint"),
+                        subtitle = if (isOpen) null else mine.fingerprint.split(' ').take(3).joinToString(" ") + "…",
+                        icon = YuyuIcon.Fingerprint,
+                        showChevron = !isOpen,
+                        onClick = { toggle(mine) },
+                    )
+                    AnimatedVisibility(visible = isOpen) { DeviceDetails(mine) }
+                }
+            }
+        }
+        item(key = "others") {
+            SettingsGroupSection(
+                header = countedTitle("My other devices", others.size),
+                footer = YuyuTeamStrings.t("Use a computer for recovery codes and ownership transfer."),
+            ) {
+                if (others.isEmpty()) {
+                    SettingsItemRow(
+                        title = YuyuTeamStrings.t("No other devices"),
+                        subtitle = YuyuTeamStrings.t("Approve one more, so losing this phone won’t lock you out."),
+                        icon = YuyuIcon.Devices,
+                    )
+                }
+                others.forEachIndexed { index, device ->
+                    if (index > 0) SettingsRowDivider()
+                    val isOpen = openDevice == device.id
+                    SettingsItemRow(
+                        title = device.kind.label,
+                        subtitle = listOfNotNull(
+                            device.model,
+                            YuyuTeamStrings.tf("Approved %@", dayText(device.approvedAtMs)),
+                        ).joinToString(" · "),
+                        icon = device.kind.icon,
+                        showChevron = !isOpen,
+                        onClick = { toggle(device) },
+                    )
+                    AnimatedVisibility(visible = isOpen) { DeviceDetails(device) }
+                }
+            }
+        }
+        if (notices.isNotEmpty()) {
+            item(key = "notices") {
+                SettingsGroupSection(header = YuyuTeamStrings.t("Earlier notices")) {
+                    notices.forEachIndexed { index, notice ->
+                        if (index > 0) SettingsRowDivider(14.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(text = notice.title, style = YuyuType.rowTitle, color = Palette.colors.ink)
+                            Text(text = notice.text, style = YuyuType.facts, color = Palette.colors.ink2)
+                            Text(text = dayText(notice.atMs), style = YuyuType.facts, color = Palette.colors.ink3)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The tag goes below the rest where there is no room for it at the end. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ThisPhoneRow(phone: TeamDeviceView) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        YuyuIconView(icon = YuyuIcon.Phone, size = 20.dp, tint = colors.iconInk, modifier = Modifier.padding(start = 2.dp))
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(text = YuyuTeamStrings.t("This phone"), style = YuyuType.rowTitle, color = colors.ink)
+                Text(
+                    text = YuyuTeamStrings.tf("Approved %@", dayText(phone.approvedAtMs)),
+                    style = YuyuType.facts,
+                    color = colors.ink3,
+                )
+            }
+            YuyuTag(
+                text = YuyuTeamStrings.t("Approved device"),
+                color = colors.success,
+                background = colors.successTint,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+        }
+    }
+}
+
+/** All of a device's fingerprint, to compare it with the one on the device, and who let it in. */
+@Composable
+private fun DeviceDetails(device: TeamDeviceView) {
+    val colors = Palette.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 50.dp, end = 14.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        SelectionContainer {
+            Text(
+                text = device.fingerprint.split(' ').chunked(3).joinToString("\n") { it.joinToString("  ") },
+                style = YuyuType.mono,
+                color = colors.ink,
+            )
+        }
+        device.approvedBy?.let {
+            Text(text = YuyuTeamStrings.tf("Approved by %@", it), style = YuyuType.facts, color = colors.ink3)
+        }
+    }
+}
+
+private fun countedTitle(title: String, count: Int): String =
+    if (count == 0) YuyuTeamStrings.t(title) else "${YuyuTeamStrings.t(title)}  $count"
+
+@Composable
+private fun PersonRow(name: String?, detail: String?, tag: String?) {
+    val colors = Palette.colors
+    MarkedRow(
+        title = personName(name),
+        detail = detail,
+        trailing = if (tag == null) {
+            null
+        } else {
+            { YuyuTag(text = tag, color = colors.ink2, background = colors.subtle) }
+        },
+    ) { AccountAvatar(name = name, avatarUrl = null, size = AVATAR_SIZE) }
+}
+
+/** A row of a card with a mark as big as an avatar. */
+@Composable
+private fun MarkedRow(
+    title: String,
+    detail: String?,
+    trailing: (@Composable () -> Unit)? = null,
+    mark: @Composable () -> Unit,
+) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        mark()
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = title,
+                style = YuyuType.rowTitle,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (detail != null) {
+                Text(
+                    text = detail,
+                    style = YuyuType.facts,
+                    color = colors.ink3,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        trailing?.invoke()
+    }
+}
+
+@Composable
+private fun EmptyRow(text: String) = Remark(YuyuTeamStrings.t(text))
+
+@Composable
+private fun Remark(text: String) {
+    Text(
+        text = text,
+        style = YuyuType.facts.copy(fontSize = 14.sp, lineHeight = 20.sp),
+        color = Palette.colors.ink3,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+    )
+}
+
+@Composable
+private fun PageNote(text: String) {
+    Text(
+        text = YuyuTeamStrings.t(text),
+        style = YuyuType.facts.copy(fontSize = 14.sp, lineHeight = 20.sp),
+        color = Palette.colors.ink2,
+        modifier = Modifier.padding(horizontal = 6.dp),
+    )
+}
+
+/** A page of its own that has only one thing to say. */
+@Composable
+private fun NoticeScreen(
+    title: String,
+    icon: YuyuIcon,
+    heading: String,
+    text: String,
+    button: TeamPageButton,
+    onBack: () -> Unit,
+) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Palette.colors.desk),
+    ) {
+        val top = rememberTopSafeInsetDp() + PHONE_TOP_BAR_HEIGHT_DP.dp
+        val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val pageHeight = (maxHeight - top - bottom).coerceAtLeast(0.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(top = top, bottom = bottom),
+        ) {
+            TeamPage(icon = icon, title = heading, text = text, buttons = listOf(button), minHeight = pageHeight)
+        }
+        SettingsTopBar(title = title, onBack = onBack, overlaid = true)
+    }
+}
+
+/** Where the text of a row with an avatar begins. */
+private val PERSON_INDENT = 14.dp + AVATAR_SIZE + 12.dp
+private const val LINES_AT_ONCE = 40

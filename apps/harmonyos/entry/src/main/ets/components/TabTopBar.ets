@@ -38,6 +38,8 @@ export struct TabTopBar {
   @Prop compact: boolean = false;
   @Prop showSidebarToggle: boolean = false;
   @Prop showNewSessionButton: boolean = false;
+  /** Search is about computers, so a team has none. */
+  @Prop isInTeam: boolean = false;
   onOpenSettings: () => void = () => {};
   onOpenComputerSheet: () => void = () => {};
   onPickHost: (hostId: string | null) => void = () => {};
@@ -50,9 +52,23 @@ export struct TabTopBar {
   onRefreshUsage: () => void = () => {};
   onToggleSidebar: () => void = () => {};
   onNewSession: () => void = () => {};
+  @State private barWidth: number = 0;
 
   private buttonSize(): number {
     return this.compact ? 32 : 36;
+  }
+
+  private sideSpace(): number {
+    return this.compact ? 12 : 16;
+  }
+
+  private gap(): number {
+    return this.compact ? 8 : 11;
+  }
+
+  /** What the face and the button leave for the name of a team. */
+  private scopeRoom(): number {
+    return Math.max(0, this.barWidth - 2 * (this.sideSpace() + this.buttonSize() + this.gap()));
   }
 
   private glassBorder(): string {
@@ -197,8 +213,24 @@ export struct TabTopBar {
     .onClick((): void => this.onOpenOverview());
   }
 
+  @Builder
+  private Scope() {
+    ComputerScopeCapsule({
+      store: this.store,
+      palette: this.palette,
+      lang: this.lang,
+      textSizeIndex: this.textSizeIndex,
+      isDark: this.isDark,
+      room: this.scopeRoom(),
+      onOpenSheet: (): void => this.onOpenComputerSheet(),
+      onPickHost: (id: string | null): void => this.onPickHost(id),
+      onAddComputer: (): void => this.onAddComputer(),
+      onManageComputers: (): void => this.onManageComputers(),
+    });
+  }
+
   build() {
-    Row({ space: this.compact ? 8 : 11 }) {
+    Row({ space: this.gap() }) {
       if (this.showSidebarToggle) {
         this.RoundGlassButton(
           'sidebar',
@@ -234,22 +266,14 @@ export struct TabTopBar {
       .onClick((): void => this.onOpenSettings());
 
       // Computer Scope Capsule beside Account avatar
-      ComputerScopeCapsule({
-        store: this.store,
-        palette: this.palette,
-        lang: this.lang,
-        textSizeIndex: this.textSizeIndex,
-        isDark: this.isDark,
-        onOpenSheet: (): void => this.onOpenComputerSheet(),
-        onPickHost: (id: string | null): void => this.onPickHost(id),
-        onAddComputer: (): void => this.onAddComputer(),
-        onManageComputers: (): void => this.onManageComputers(),
-      });
+      this.Scope();
 
       Blank();
 
       // Tab-specific trailing glass action buttons (0: Sessions, 1: Artifacts, 2: Routines, 3: Usage)
-      if (this.currentTab === 0) {
+      if (this.isInTeam) {
+        this.OverviewGlassButton();
+      } else if (this.currentTab === 0) {
         this.OverviewGlassButton();
         this.RoundGlassButton(
           'search',
@@ -310,12 +334,15 @@ export struct TabTopBar {
     }
     .width('100%')
     .padding({
-      left: this.compact ? 12 : 16,
-      right: this.compact ? 12 : 16,
+      left: this.sideSpace(),
+      right: this.sideSpace(),
       top: Math.max(0, this.topInset) + (this.compact ? 6 : 8),
       bottom: this.compact ? 8 : 10,
     })
     .alignItems(VerticalAlign.Center)
+    .onAreaChange((_old: Area, now: Area): void => {
+      this.barWidth = typeof now.width === 'number' ? now.width : 0;
+    })
     .backgroundBlurStyle(this.scrolled ? BlurStyle.COMPONENT_ULTRA_THICK : BlurStyle.NONE, {
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
       colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,

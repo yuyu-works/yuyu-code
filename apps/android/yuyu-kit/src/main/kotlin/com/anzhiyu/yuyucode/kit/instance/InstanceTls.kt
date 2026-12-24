@@ -353,15 +353,21 @@ object InstanceTlsClientFactory {
 }
 
 /**
- * Fetches and validates `GET /api/v1/instance` of a company server without credentials and without following
- * redirects. Only the service that came with the app is hosted, so a server that says so is not understood.
+ * Fetches and validates `GET /api/v1/instance` without credentials and without following redirects. Only the
+ * service that came with the app is hosted, and an answer that says it of another server is not understood.
  */
 object InstanceDiscoveryClient {
     const val DISCOVERY_PATH: String = "/api/v1/instance"
     private val strictJson = Json { ignoreUnknownKeys = true; isLenient = false }
 
+    /** Asks a company server. */
+    suspend fun fetch(origin: String, fetcher: AccountHttpFetcher): InstanceDiscoveryResult =
+        fetch(origin, InstanceMode.SELF_HOSTED, fetcher)
+
+    /** Asks the server at [origin], which has to say that it is [mode]. */
     suspend fun fetch(
         origin: String,
+        mode: InstanceMode,
         fetcher: AccountHttpFetcher,
     ): InstanceDiscoveryResult {
         val canonicalOrigin = InstanceOrigin.canonicalize(origin, allowLoopbackHttp = true)
@@ -398,8 +404,8 @@ object InstanceDiscoveryClient {
 
         return when (val result = InstanceDiscovery.parse(parsed, expectedOrigin = canonicalOrigin)) {
             is DiscoveryParseResult.Success -> when (result.discovery.mode) {
-                InstanceMode.SELF_HOSTED -> InstanceDiscoveryResult.Success(result.discovery)
-                InstanceMode.HOSTED -> InstanceDiscoveryResult.InvalidDocument(DiscoveryError.INVALID_RESPONSE)
+                mode -> InstanceDiscoveryResult.Success(result.discovery)
+                else -> InstanceDiscoveryResult.InvalidDocument(DiscoveryError.INVALID_RESPONSE)
             }
             is DiscoveryParseResult.Failure -> InstanceDiscoveryResult.InvalidDocument(result.error)
         }

@@ -123,7 +123,7 @@ struct TabletSidebar: View {
   }
 
   private var topBar: some View {
-    let badge = OverviewBadgeState.resolve(waitingCount: app.requests.items(in: app).count)
+    let badge = OverviewBadgeState.resolve(waitingCount: app.requests.items(in: app).count + app.teams.waiting.count)
     let badgeCount = badge.count
     let overviewTrailingPad: CGFloat = badgeCount > 99 ? 9 : badgeCount >= 10 ? 7 : badgeCount > 0 ? 4 : 0
     return HStack(spacing: 0) {

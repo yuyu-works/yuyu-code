@@ -10,7 +10,7 @@ import { HostClosedError } from '../protocol/RelayDial';
 import type { RdGrant } from '../protocol/RdCatalog';
 import { sameRdRoute, validRdGrant } from '../protocol/RdCatalog';
 import { connectMessage, connectSocketPath, isRelayDrainMessage, isRelayHostId, MAX_RELAY_MESSAGE, parseRelayInfo, RELAY_URL, relayInfoPath, relayRefusal, relaySocketUrl, relayTokenNode, trustedRelay } from '../protocol/Relay';
-import { buildPinnedGetRequest, buildPinnedHttpRequest, certificateMatchesPin, decodeChunkedBody, isValidPin, isWebSocketUpgrade, literalAddress, parsePinnedHttpHead, parsePinnedHttpResponseHead, pinnedTarget, PinnedTarget } from '../protocol/RelayPin';
+import { buildPinnedGetRequest, buildPinnedHttpRequest, certificateMatchesPin, decodeChunkedBody, isValidPin, isWebSocketUpgrade, literalAddress, parsePinnedHttpHead, parsePinnedHttpResponseHead, PinnedAnswerReader, pinnedTarget, PinnedTarget } from '../protocol/RelayPin';
 import { inspectCertificateDer, verifyObservedCertificateAgainstTrust } from '../yuyu/CertificateVerification';
 import type { CertificateRuntimeMatchFail, ParsedCertificate, TrustedCertificateRecord } from '../yuyu/CertificateVerification';
 import { executeSingleConnectionInstanceProbe } from '../yuyu/InstanceProbe';
@@ -383,64 +383,25 @@ export class PinnedCertificateError extends Error {
   }
 }
 
-async function readHttpResponseFromStream(stream: PinnedSocket): Promise<PinnedHttpResponse> {
-  let buffer = new Uint8Array(0);
+/** How long an answer may get, unless what was asked for takes more. */
+const MAX_ANSWER_BYTES = 64 * 1024;
+
+async function readHttpResponseFromStream(
+  stream: PinnedSocket,
+  maxAnswerBytes: number = MAX_ANSWER_BYTES,
+): Promise<PinnedHttpResponse> {
+  const answer = new PinnedAnswerReader(maxAnswerBytes);
   for (;;) {
-    const head = parsePinnedHttpResponseHead(buffer);
-    if (head !== null) {
-      if (head.bodyStart > 16 * 1024) {
-        throw new Error('pinned relay header too large');
-      }
-      if (head.chunked) {
-        for (;;) {
-          const bodyBytes = decodeChunkedBody(buffer.subarray(head.bodyStart), 64 * 1024);
-          if (bodyBytes !== null) {
-            return { status: head.status, body: utf8Decode(bodyBytes), headers: head.headers };
-          }
-          if (buffer.length - head.bodyStart > 128 * 1024) {
-            throw new Error('pinned relay chunked body too large');
-          }
-          const more = await stream.read();
-          if (more.length === 0) {
-            throw new Error('pinned relay closed mid-chunked-response');
-          }
-          buffer = concatBytes([buffer, more]);
-        }
-      }
-      if (head.contentLength !== null) {
-        if (head.contentLength > 64 * 1024) {
-          throw new Error('pinned relay answer too large');
-        }
-        while (buffer.length < head.bodyStart + head.contentLength) {
-          const more = await stream.read();
-          if (more.length === 0) {
-            throw new Error('pinned relay closed mid-response');
-          }
-          buffer = concatBytes([buffer, more]);
-        }
-        const bodyBytes = buffer.subarray(head.bodyStart, head.bodyStart + head.contentLength);
-        return { status: head.status, body: utf8Decode(bodyBytes), headers: head.headers };
-      }
-      for (;;) {
-        if (buffer.length - head.bodyStart > 64 * 1024) {
-          throw new Error('pinned relay answer too large');
-        }
-        const more = await stream.read();
-        if (more.length === 0) {
-          return { status: head.status, body: utf8Decode(buffer.subarray(head.bodyStart)), headers: head.headers };
-        }
-        buffer = concatBytes([buffer, more]);
-      }
+    const piece = await stream.read();
+    if (piece.length === 0) {
+      answer.end();
+      break;
     }
-    if (buffer.length > 16 * 1024) {
-      throw new Error('pinned relay answer unreadable');
+    if (answer.take(piece)) {
+      break;
     }
-    const more = await stream.read();
-    if (more.length === 0) {
-      throw new Error('pinned relay closed before headers');
-    }
-    buffer = concatBytes([buffer, more]);
   }
+  return { status: answer.status(), body: answer.body(), headers: answer.headers() };
 }
 
 function createSingleConnectionSession(
@@ -539,6 +500,7 @@ export async function pinnedInstanceHttpRequest(
   body: string = '',
   timeoutMs: number = 15000,
   lockedCertificateSha256: string | null = null,
+  maxAnswerBytes: number = MAX_ANSWER_BYTES,
 ): Promise<PinnedHttpResponse> {
   const target = pinnedTarget(origin);
   if (target === null) {
@@ -566,7 +528,7 @@ export async function pinnedInstanceHttpRequest(
         throw new PinnedCertificateError(fail.reason, observed);
       }
       await stream.write(requestBytes);
-      return await readHttpResponseFromStream(stream);
+      return await readHttpResponseFromStream(stream, maxAnswerBytes);
     });
   } finally {
     stream.close();

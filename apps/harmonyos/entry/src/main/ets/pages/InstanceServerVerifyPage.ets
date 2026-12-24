@@ -57,6 +57,7 @@ import {
   InstanceViewSnapshot,
   RuntimeCertificateAlert,
 } from '../state/InstanceStore';
+import { backToMyComputers } from '../state/TeamState';
 import { canScanQr, scanRawQrDetailed } from '../state/PairingScanner';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -961,7 +962,7 @@ export struct InstanceCertVerifyPage {
 
   private leaveForMyComputer(): void {
     this.clearSignInTimers();
-    instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+    backToMyComputers();
     this.onFinished('personal');
   }
 
