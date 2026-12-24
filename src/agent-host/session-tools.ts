@@ -144,6 +144,15 @@ export interface ToolMode {
   name: string
 }
 
+/**
+ * The permission mode a session is in now, and the one it keeps after a Bot's turn has lowered it:
+ * empty for an agent that has no modes, null when unknown.
+ */
+export interface MessageMode {
+  now: string | null
+  kept: string | null
+}
+
 /** Effective Bot work permission ceiling enforced on a session alongside its native harness mode. */
 export type ToolSessionPermission = RemoteSessionPermission
 
@@ -306,7 +315,17 @@ export interface SessionToolsDeps {
    * Prompts a target session, or queues the prompt while it works; with `now`, sends
    * a queued prompt on at once as Send now does.
    */
-  send(sessionId: string, text: string, from: FromSession, now: boolean): Promise<ToolDelivery>
+  send(
+    sessionId: string,
+    text: string,
+    from: FromSession,
+    now: boolean,
+    /**
+     * Throws to refuse the message, called once the target is loaded and in the same tick as the
+     * delivery. With it an archived session stays archived and refuses the message.
+     */
+    check?: () => void,
+  ): Promise<ToolDelivery>
   /**
    * Switches an idle local session's agent, model, effort, speed tier, or permission mode in place,
    * preserving its session ID, history, worktree, and parent-child link, and optionally sending a
@@ -378,6 +397,8 @@ export interface SessionToolsDeps {
   botWorkPermission?(sessionId: string, hostId?: string | null): ToolSessionPermission | null
   /** The rank the caller's mode holds the sessions it starts to; null when Kettu cannot rank it. */
   starterRank(sessionId: string): ModeRank | null
+  /** The permission mode of a loaded session, for a message between two sessions. */
+  messageMode?(sessionId: string): MessageMode
   /**
    * Server-authoritative inheritance scope between `callerId` and the target project/host.
    */
@@ -1633,6 +1654,18 @@ const START_DETACHED_ONLY: Tool = (() => {
   }
 })()
 
+const SEND_TO_RELATED: Tool = (() => {
+  const tool = SESSION_TOOLS.find((item) => item.name === 'send_message')!
+  return {
+    ...tool,
+    description:
+      'Sends a message to the session that started this one, or to another session it started ' +
+      '(this computer only). Joins its running turn or queues, never interrupts; check delivered. ' +
+      'No report back.',
+    inputSchema: object({ id: ID, text: TEXT }, ['id', 'text']),
+  }
+})()
+
 /** The self-management tools a non-user leaf derived sub-session may use. */
 const CHILD_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
   'get_session',
@@ -1644,13 +1677,15 @@ const CHILD_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 /**
  * Session tools exposed to a derived user session: self-management plus read-only target/agent
- * lookup and detached-only `start_session` (enforced on direct user-prompt turns only).
+ * lookup, detached-only `start_session` (enforced on direct user-prompt turns only) and
+ * `send_message` to its parent and siblings (enforced by `sendToRelated`).
  */
 const DERIVED_USER_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...CHILD_SESSION_TOOL_NAMES,
   LIST_TARGETS_TOOL,
   'list_agents',
   'start_session',
+  'send_message',
 ])
 
 export function isSessionToolName(name: string): boolean {
@@ -1682,10 +1717,16 @@ export function sessionToolsForRole(params: {
   const personalAgentV1 = params.personalAgentV1 ?? PERSONAL_AGENT_V1
   const startForBots = personalAgentV1 ? START_FOR_BOTS : START_FOR_BOTS_WITHOUT_ROUTING_REASON
   // Derived user sessions keep depth-1 child dispatch closed, exposing self-management, read-only
-  // target/agent lookup, and detached-only `start_session` (enforced on direct user turns only).
+  // target/agent lookup, detached-only `start_session` (enforced on direct user turns only) and
+  // `send_message` to the parent and siblings.
   if (isDerived && origin === 'user') {
     return SESSION_TOOLS.filter((tool) => DERIVED_USER_SESSION_TOOL_NAMES.has(tool.name)).map(
-      (tool) => (tool.name === 'start_session' ? START_DETACHED_ONLY : tool),
+      (tool) =>
+        tool.name === 'start_session'
+          ? START_DETACHED_ONLY
+          : tool.name === 'send_message'
+            ? SEND_TO_RELATED
+            : tool,
     )
   }
   // Other leaf derived sub-sessions only expose self-management tools to prevent nested spawning.
@@ -1742,9 +1783,10 @@ export function sessionRoleRestrictionNote(params: {
   if (isDerived && origin === 'user') {
     return (
       'Session scope: this session was started by another session (max nesting depth is 1), so ' +
-      'nested child dispatch and coordination tools (`send_message`, `switch_session_agent`, `stop_session`, ' +
+      'nested child dispatch and coordination tools (`switch_session_agent`, `stop_session`, ' +
       '`archive_completed_subsessions`, `unarchive_session`, `mark_session_read`) are ' +
-      'intentionally unavailable here. Only during a direct human user-prompt turn may you call ' +
+      'intentionally unavailable here. `send_message` reaches only the session that started this ' +
+      'one and the other sessions it started. Only during a direct human user-prompt turn may you call ' +
       '`start_session` with `detach: true` to create an independent top-level session with no ' +
       'parent or report link.'
     )
@@ -6552,7 +6594,111 @@ export class SessionTools {
     return result(text, { total_turns: total, turns, more_before: moreBefore })
   }
 
+  /** Whether the caller is a user session another session started, held to its parent and siblings. */
+  private isDerivedUser(caller: Caller): boolean {
+    if (caller.external) return false
+    const own = this.deps.info(caller.sessionId)
+    return own !== null && (own.origin ?? 'user') === 'user' && own.startedBy != null
+  }
+
+  /**
+   * The parent or sibling a derived user session writes to; throws for every other session. Both
+   * it and the parent must be the user's ordinary sessions on this computer.
+   */
+  private relatedTarget(caller: Caller, targetId: string): { own: ToolSession; to: ToolSession } {
+    const own = this.deps.info(caller.sessionId)
+    if (!own) throw notFound(caller.sessionId)
+    const to = this.deps.info(targetId)
+    if (!to) throw notFound(targetId)
+    if (to.id === own.id) throw notAllowed('You cannot send a message to your own session.')
+    const plain = (session: ToolSession | null) =>
+      session !== null && (session.origin ?? 'user') === 'user' && !session.botId
+    const parentId = own.startedBy
+    const related = parentId !== null && (to.id === parentId || to.startedBy === parentId)
+    if (!related || !plain(own) || !plain(to) || !plain(this.deps.info(parentId))) {
+      throw notAllowed(
+        'A session started by another session can message only the session that started it and ' +
+          'the other sessions that one started.',
+      )
+    }
+    if (to.archived) {
+      throw notAllowed(`"${titleOf(to)}" is archived, and a message from here cannot restore it.`)
+    }
+    return { own, to }
+  }
+
+  /** Refuses a message to a sibling that may do more than the sender, or may for all we know. */
+  private checkSiblingRank(own: ToolSession, to: ToolSession): void {
+    const harness = harnessOf(to.agentId)
+    const ownRank = this.deps.starterRank(own.id)
+    const ownMode = this.deps.messageMode?.(own.id).now ?? null
+    const mode = this.deps.messageMode?.(to.id).kept ?? null
+    const same =
+      harnessOf(own.agentId) === harness &&
+      ownMode !== null &&
+      ownMode === mode &&
+      ownRank === this.deps.starterRank(to.id)
+    if (same) return
+    // Planning ends in a mode not known yet, so it counts as the widest, like an unknown mode.
+    const rank = !isRanked(harness)
+      ? null
+      : mode === null || mode === 'plan'
+        ? FULL_ACCESS_RANK
+        : (modeRank(harness, mode) ?? FULL_ACCESS_RANK)
+    if (rank !== null && ownRank !== null && rank <= ownRank) return
+    throw notAllowed(
+      `"${titleOf(to)}" may have wider permissions than this session, so it cannot be messaged ` +
+        `from here. Send it to the session that started you (id: ${own.startedBy}) instead.`,
+    )
+  }
+
+  /** `send_message` of a derived user session, whatever arguments its declaration leaves out. */
+  private async sendToRelated(caller: Caller, o: Args): Promise<CallToolResult> {
+    const value = text(o, 'text')
+    if (o.host !== undefined && o.host !== null) {
+      throw notAllowed('This session can message only sessions on this computer; omit host.')
+    }
+    if (now(o)) throw notAllowed('This session cannot interrupt another session; omit now.')
+    if (o.report !== undefined && o.report !== null && report(o)) {
+      throw notAllowed('This session cannot ask another session for a report; omit report.')
+    }
+    const targetId = this.localTarget(caller, id(o, true)).id
+    const { to } = this.relatedTarget(caller, targetId)
+    let delivery: ToolDelivery
+    try {
+      delivery = await this.deps.send(
+        targetId,
+        value,
+        {
+          sessionId: caller.sessionId,
+          title: this.deps.name(caller.sessionId),
+          report: false,
+        },
+        false,
+        () => {
+          const { own, to: latest } = this.relatedTarget(caller, targetId)
+          if (latest.id !== own.startedBy) this.checkSiblingRank(own, latest)
+        },
+      )
+    } catch (error) {
+      mapHostError(error, {
+        worktreeGone: to.worktreeGone === true,
+        sessionError: to.error ?? null,
+      })
+    }
+    const { delivered, reason } = delivery
+    const label = `"${titleOf(to)}" (id: ${targetId})`
+    const message =
+      delivered === 'sent'
+        ? `Sent to ${label}.`
+        : delivered === 'queued'
+          ? `Queued for ${label}; it goes when its turn ends.`
+          : `Sent into the running turn of ${label}.`
+    return result(message, { id: targetId, delivered, ...(reason ? { reason } : {}) })
+  }
+
   private async send(caller: Caller, o: Args): Promise<CallToolResult> {
+    if (this.isDerivedUser(caller)) return this.sendToRelated(caller, o)
     const ownerId = this.ownerId(caller)
     const external = caller.external !== undefined
     const value = text(o, 'text')

@@ -3400,8 +3400,9 @@ export class AgentHost {
             : this.agents.readFirstOptions(agentId),
         choices: (sessionId) => this.sessions.toolChoices(sessionId),
         held: (sessionId) => this.sessions.firstHeld(sessionId),
-        send: (sessionId, text, from, now) =>
-          this.sessions.sendFromTool(sessionId, text, from, now),
+        send: (sessionId, text, from, now, check) =>
+          this.sessions.sendFromTool(sessionId, text, from, now, check),
+        messageMode: (sessionId) => this.sessions.messageMode(sessionId),
         switchAgent: (sessionId, params) => this.sessions.switchAgentFromTool(sessionId, params),
         stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
         beginStop: (params) => this.bots.beginSessionStop(params),
