@@ -323,6 +323,7 @@ export class TeamLetInFlow extends TeamRevoker {
   private async lookUp(): Promise<void> {
     await this.run(async (desk: TeamDesk): Promise<TeamObstacle | null> => {
       const scan = await desk.readCode(this.text);
+      if (this.isClosed) return null;
       if (scan instanceof TeamObstacle) {
         return scan;
       }

@@ -28,17 +28,39 @@ export struct TeamStepPage {
   }
 
   private activeDigitGroup: number = -1;
+  private mountedDigitGroups: Set<number> = new Set<number>();
+  private digitFocusTimer: number = -1;
+
+  aboutToDisappear(): void {
+    clearTimeout(this.digitFocusTimer);
+    this.mountedDigitGroups.clear();
+    this.activeDigitGroup = -1;
+  }
 
   focusDigits(): void {
+    clearTimeout(this.digitFocusTimer);
     const entry = this.view.entry;
-    if (entry === null || entry.isOff) {
+    if (entry === null || entry.isOff || this.view.question !== null) {
       this.activeDigitGroup = -1;
       return;
     }
-    if (this.activeDigitGroup !== entry.active) {
-      this.activeDigitGroup = entry.active;
-      this.getUIContext().getFocusController().requestFocus(`team-digits-${entry.active}`);
+    const index = entry.active;
+    if (this.activeDigitGroup === index || !this.mountedDigitGroups.has(index)) {
+      return;
     }
+    // Let ArkUI apply the input's enabled state before moving focus.
+    this.digitFocusTimer = setTimeout((): void => {
+      if (!this.mountedDigitGroups.has(index) || this.view.entry?.active !== index ||
+        this.view.entry?.isOff !== false || this.view.question !== null) {
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().requestFocus(`team-digits-${index}`);
+        this.activeDigitGroup = index;
+      } catch {
+        // A later view update can retry if the input was not ready.
+      }
+    }, 0);
   }
 
   private changeDigits(index: number, text: string): void {
@@ -100,7 +122,12 @@ export struct TeamStepPage {
           .backgroundColor(this.view.entry?.results[index] === 'wrong' ? this.palette.dangerTint : this.palette.subtle)
           .layoutWeight(1)
           .onAppear((): void => {
+            this.mountedDigitGroups.add(index);
             if (this.view.entry?.active === index) this.focusDigits();
+          })
+          .onDisAppear((): void => {
+            this.mountedDigitGroups.delete(index);
+            if (this.activeDigitGroup === index) this.activeDigitGroup = -1;
           })
           .onFocus((): void => this.onGroup(index))
           .onChange((text: string): void => this.changeDigits(index, text));

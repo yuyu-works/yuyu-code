@@ -150,6 +150,7 @@ export interface YuyuTeamCopy {
   suspendedBody: string;
   revokedTitle: string;
   revokedBody: string;
+  approvePhoneAgain: string;
 
   overviewGroup: string;
   overviewTag: string;
@@ -305,6 +306,7 @@ const ZH: YuyuTeamCopy = {
   suspendedBody: '这台手机上的团队密钥已经清掉。问问所有者或管理员。恢复以后，要重新核准这台手机。',
   revokedTitle: '这台手机被注销了',
   revokedBody: '团队密钥已经清掉。还要用，就重新核准一次。',
+  approvePhoneAgain: '重新核准这台手机',
 
   overviewGroup: '团队',
   overviewTag: '设备',
@@ -460,6 +462,7 @@ const EN: YuyuTeamCopy = {
   suspendedBody: 'This phone’s team keys were cleared. Ask the owner or an admin. Once you’re back, approve this phone again.',
   revokedTitle: 'This phone was revoked',
   revokedBody: 'Its team keys were cleared. To use it again, approve it once more.',
+  approvePhoneAgain: 'Approve this phone again',
 
   overviewGroup: 'Teams',
   overviewTag: 'Device',

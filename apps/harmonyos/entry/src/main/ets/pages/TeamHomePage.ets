@@ -634,12 +634,14 @@ export struct TeamHomePage {
           icon: 'lock',
           title: this.words().revokedTitle,
           message: this.words().revokedBody,
-          action: this.instanceState.personalAllowed ? this.serverWords().actionBackToMyComputer : '',
+          action: this.words().approvePhoneAgain,
+          second: this.instanceState.personalAllowed ? this.serverWords().actionBackToMyComputer : '',
           topSpace: this.topSpace,
           bottomInset: this.footSpace(),
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
-          onAction: (): void => { backToMyComputers(); },
+          onAction: (): void => this.onJoinAction(this.team()?.teamId ?? '', 'again'),
+          onSecond: (): void => { backToMyComputers(); },
         });
       } else if (this.face() === 'stopped') {
         TeamFullNote({

@@ -191,14 +191,19 @@ test('somebody whose access was suspended reads whom to ask, and the team stays 
 
 test('a phone that was revoked reads so, and stays in the list', async () => {
   const { app, world, device, pages, page } = await chensHome();
+  page.onJoinAction = (...args) => pages.did.push(args);
   await world.revoke(device);
   await app.desk.refresh();
   has(look(pages, page), '这台手机被注销了', '团队密钥已经清掉。还要用，就重新核准一次。');
-  assert.deepEqual(labels(page), ['回到我的电脑']);
+  assert.deepEqual(labels(page), ['重新核准这台手机', '回到我的电脑']);
+  press(page, '重新核准这台手机');
+  press(page, '回到我的电脑');
+  assert.deepEqual(pages.did, [[world.teamId, 'again'], 'back to my computers']);
   // Where IT allows no computers of one's own there is no way back to them.
   pages.instance = { ...pages.instance, personalAllowed: false };
-  pages.update(page);
-  assert.deepEqual(labels(page), []);
+  pages.language = 'en';
+  has(look(pages, page), 'This phone was revoked', 'Its team keys were cleared. To use it again, approve it once more.');
+  assert.deepEqual(labels(page), ['Approve this phone again']);
 });
 
 test('what the computers ask for covers no button of a page about the team', async () => {

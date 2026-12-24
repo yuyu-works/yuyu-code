@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { all, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { OFFICIAL, SHANQUE, soon } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { OFFICIAL, SHANQUE, soon, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
 import { has, hasNot, look, openTeam, press } from './team-pages.mjs';
 import { readTeamInvitation } from '../../../yuyu_kit/src/main/ets/index.ts';
@@ -297,6 +297,18 @@ test('a device in the team home opens approval for that request', async () => {
   assert.equal(page.teamStep?.id, `device ${requestId}`);
   assert.equal(page.onBackPress(), true);
   assert.equal(page.teamStep, null);
+});
+
+test('a revoked phone starts a fresh request from the team home', async () => {
+  const { app, world, device, page, says } = await mainPage();
+  await world.revoke(device);
+  await app.desk.refresh();
+  has(says(), '这台手机被注销了');
+  assert.equal(world.requests.length, 0);
+  press(page, '重新核准这台手机');
+  await until(() => page.teamStep?.id === 'start');
+  assert.equal(world.requests.length, 1);
+  assert.equal(app.team(OFFICIAL).asking.requestId, world.requests[0].requestId);
 });
 
 test('an incoming invite opens its preview and joins only after the page action', async () => {

@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DAY, MINUTE, reply, SECOND } from '../../../yuyu_kit/src/test/company-server.mjs';
 import { appOf, SHANQUE } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { all } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { hexOf, idBytes } from '../../../yuyu_kit/src/test/team-ids.mjs';
 import { newcomer } from '../../../yuyu_kit/src/test/team-phone.mjs';
 import {
@@ -14,6 +15,7 @@ import { TeamDigitEntry } from '../main/ets/yuyu/YuyuTeamDigits.ts';
 import { TeamLetInFlow } from '../main/ets/yuyu/YuyuTeamLetIn.ts';
 import { teamDay, teamTime } from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { calm, membership, screenOf } from './team-flows.mjs';
+import { Pages } from './team-pages.mjs';
 
 const NEAR = 2 * SECOND;
 const LOOK = 4 * SECOND;
@@ -86,6 +88,64 @@ async function comparingOwn(kind = COMPUTER) {
 const foot = ({ lines }, count) => lines.filter((line) => !line.startsWith('says ')).slice(-count);
 /** A device that is none of the four that the code or the digits belong to. */
 const OTHER = ['00000', '11111', '22222'];
+
+test('the approver focuses mounted security code fields and tolerates a failed focus request', async () => {
+  const { device, groups, next, pass, screen, tap, world } = await forTang();
+  tap('开始安全码核对');
+  await screen.shows('await');
+  const pages = new Pages();
+  const mounted = new Set();
+  const attempts = [];
+  let failOnce = false;
+  const page = pages.open('TeamStepPage', {
+    view: screen.view,
+    onType: (text) => screen.flows.type(text),
+    onGroup: (index) => screen.flows.goToGroup(index),
+    getUIContext: () => ({
+      getFocusController: () => ({
+        requestFocus(id) {
+          attempts.push(id);
+          assert.ok(mounted.has(id), `${id} is not mounted`);
+          if (failOnce) {
+            failOnce = false;
+            throw new Error('The system rejected focus');
+          }
+        },
+      }),
+    }),
+  });
+  assert.deepEqual(all(page, 'TextInput'), []);
+  await next.check();
+  await next.sync.pick(world.teamId, device.id);
+  await pass(LOOK);
+  await screen.shows('enter');
+  page.view = screen.view;
+  const inputs = all(page, 'TextInput');
+  assert.deepEqual(attempts, []);
+  for (const { id: [id] } of inputs) mounted.add(id);
+  pages.pass(0);
+  assert.deepEqual(attempts, ['team-digits-0']);
+
+  inputs[0].onChange[0](groups()[0]);
+  page.view = screen.view;
+  assert.deepEqual(all(page, 'TextInput').map(({ enabled }) => enabled[0]), [true, true, false]);
+  failOnce = true;
+  pages.pass(0);
+  assert.deepEqual(attempts, ['team-digits-0', 'team-digits-1']);
+  assert.equal(failOnce, false);
+
+  page.view = { ...screen.view };
+  all(page, 'TextInput');
+  pages.pass(0);
+  assert.deepEqual(attempts, ['team-digits-0', 'team-digits-1', 'team-digits-1']);
+
+  inputs[1].onChange[0](groups()[1]);
+  page.view = screen.view;
+  all(page, 'TextInput');
+  page.aboutToDisappear();
+  pages.pass(0);
+  assert.deepEqual(attempts, ['team-digits-0', 'team-digits-1', 'team-digits-1']);
+});
 
 test('the code of a new phone lets it in, and the user is asked about the one before', async () => {
   const { app, flows, isIn, lin, open, screen, tap, world } = await approving();
@@ -369,6 +429,26 @@ test('a phone that is not in that team itself goes to its home', async () => {
   await screen.shows('lookup');
   await screen.shows('');
   assert.deepEqual(screen.did, ['scan', `open ${other.teamId}`, `open ${other.teamId}`]);
+});
+
+test('a late code lookup cannot close a newer flow or switch its team', async () => {
+  const { app, flows, lin, open, other, scanned, screen } = await withMembership(false);
+  const next = await newcomer(other, lin);
+  const answer = await app.desk.readCode(next.code);
+  assert.equal(answer.result, 'not-in');
+  const reply = Promise.withResolvers();
+  app.desk.readCode = () => reply.promise;
+  scanned(next.code);
+  await screen.shows('lookup');
+
+  flows.close();
+  screen.hasCamera = false;
+  await open();
+  assert.equal(screen.view?.id, 'choose');
+  reply.resolve(answer);
+  await calm();
+  assert.equal(screen.view?.id, 'choose');
+  assert.deepEqual(screen.did, []);
 });
 
 test('a code that was read somewhere else in the app leads to the same page', async () => {
