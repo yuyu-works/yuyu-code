@@ -773,6 +773,28 @@ it('does not give it back once the turn of a Bot there ends', async () => {
   }
 })
 
+it('does not give it back once a plan of Grok ends', async () => {
+  const started = await start({
+    settings: { ...SETTINGS, agents: { grok: { enabled: true } } },
+    fakeAs: ['grok'],
+    agentEnv: { FAKE_AGENT_EXTRA_MODES: 'default' },
+  })
+  const { window } = started
+  const routineId = await createRoutine(window, { ...FULL_ACCESS, agentId: 'grok' })
+  const sessionId = await runsOf(started, routineId).run('pinned')
+  await window.request('sessions.pin', { sessionId, pinned: true })
+  await window.open(sessionId)
+  expect(modeOf(window, sessionId)).toBe('bypassPermissions')
+  await window.request('sessions.setConfigOption', { sessionId, optionId: 'mode', value: 'plan' })
+  await until(window, () => modeOf(window, sessionId) === 'plan')
+  await deleteElsewhere(started, routineId)
+  await write(window, sessionId, 'Go on')
+  expect(modeOf(window, sessionId)).toBe('plan')
+  // This one has the agent leave its mode on its own.
+  await write(window, sessionId, '/all-updates')
+  expect(modeOf(window, sessionId)).toBe('default')
+})
+
 it('has the lower access on disk before the routine goes', async () => {
   const userDataPath = await tempFolder('yuyu-kept-runs-')
   const options = { ...CODEX, userDataPath }

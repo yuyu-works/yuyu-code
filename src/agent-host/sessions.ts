@@ -13987,8 +13987,17 @@ export class SessionManager {
           `Could not lower the mode of session ${record.id}: ${(error as Error).message}`,
         )
       })
-      // An agent that does not take it now lets go of the session, to come back in that mode.
-      if (wide()) await this.closeAll([...this.descendants(record.id, 'subagent'), record], true)
+    }
+    const open = this.live.get(record.id)
+    // Grok ends a plan in the mode it had before that, until the session is opened again.
+    const planning =
+      harness === 'grok' &&
+      limit < FULL_ACCESS_RANK &&
+      open?.connection &&
+      effectiveModeOf(agentId, open.thread.session.config)?.planning
+    // An agent that does not take it now lets go of the session, to come back in that mode.
+    if (planning || (attached && wide())) {
+      await this.closeAll([...this.descendants(record.id, 'subagent'), record], true)
     }
     const known = this.knownOptionsOf(agentId)
     const lowered = (values: Record<string, string | boolean>) => {
