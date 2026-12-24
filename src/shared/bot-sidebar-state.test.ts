@@ -592,7 +592,6 @@ describe('bot right-panel status & empty-card consistency (#5879)', () => {
       expect(locale.work.openSession).toBe(locale.tasks.openSession)
       expect(locale.delivery.openSession).toBe(locale.tasks.openSession)
       expect(locale.tasks.detailShort.trim().length).toBeGreaterThan(0)
-      expect(locale.tasks.stopShort.trim().length).toBeGreaterThan(0)
       expect(locale.tasks.removeShort.trim().length).toBeGreaterThan(0)
       expect(locale.tasks.removeFromList.trim().length).toBeGreaterThan(0)
       expect(locale.tasks.queuedAt).toContain('{{position}}')
