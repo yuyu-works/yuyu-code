@@ -46,7 +46,7 @@ const URL_TEXT = /[a-z][a-z\d+.-]{0,30}:\/\/[^\s"'`<>\\]+/gi
 // A web address can have one slash after its scheme or none, and a backslash for each.
 const URL_USER = /^([^:\\/?#]*:[\\/]*)([^/?#]*)@/
 const URL_START = /^[^:\\/?#]*:[\\/]*[^\\/?#]*/
-const URL_PARAM = /[?&]([^=&#]*=([^&#]+))/g
+const URL_PARAM = /[?&]([^=&#?]*=([^&#]+))/g
 const WEB_URL = /^(?:https?|wss?):/i
 // Another one in its path or its parameters. A proxy can take two slashes there as one.
 const INNER_HOST = /(?<![a-z\d+.-])(?:[a-z\d+.-]+:\/{2,}|(?:https?|wss?):[\\/]+)[^\s\\/?#&"'<>]+/gi
@@ -368,9 +368,11 @@ function headerIn(text: string, nameAt: number, at: number): string | null {
 }
 
 // A name with its value, a flag with its own, or a flag with a name and a value, in a shell's script
-// or an object of settings. What follows the name is only looked at, since it can be another name.
-const NAMED =
-  /(?<![\w.-])([\w.-]+)\\*["']?(\s*[:=]\s*)(?!\/\/)(?=(\\{0,9}(["']))(.*?)\\{0,9}\4|((?:(?:bearer|basic|token)[ \t]+)?[^\s"',;&|(){}\\]+))/gi
+// or an object of settings. What follows is only looked at, since it can be another name. The value
+// of a name is read apart, once the name is one for a key or a login: a text can be all names.
+const NAMED = /(?<![\w.-])([\w.-]+)\\*["']?(\s*[:=]\s*)(?!\/\/)/gi
+const NAMED_VALUE =
+  /(\\{0,9}(["']))(.*?)\\{0,9}\2|((?:(?:bearer|basic|token)[ \t]+)?[^\s"',;&|(){}\\]+)/iy
 const FLAGGED = /(?<!\S)(--?[a-z][\w-]*)(\s+)(?=(\\{0,9}(["']))(.*?)\\{0,9}\4|([^\s"'-][^\s"']*))/gi
 const PAIRED =
   /(?<!\S)(?:-H|--headers?|-e|--env)\s+([A-Za-z_][\w-]*)(\s+)(?=(\\{0,9}(["']))(.*?)\\{0,9}\4|([^\s"'-][^\s"']*))/g
@@ -400,18 +402,23 @@ function namedKeys(text: string): NamedKey[] {
   if (!/[\s"'`{,;&?#]/.test(text)) return []
   const found = [NAMED, FLAGGED, PAIRED].flatMap((re) =>
     Array.from(text.matchAll(re)).flatMap((match): NamedKey[] => {
-      const { 0: before, 1: name = '', 2: gap = '', 3: open = '', 5: quoted, 6: word = '' } = match
+      const { 0: before, 1: name = '', 2: gap = '' } = match
+      const isLogin = TAKES_LOGIN.test(name)
+      const isNamed = re === FLAGGED ? isKeyFlag(name) : isKeyName(name)
+      if (!isLogin && !isNamed) return []
+      NAMED_VALUE.lastIndex = match.index + before.length
+      const read = re === NAMED ? NAMED_VALUE.exec(text) : match.slice(2)
+      if (!read) return []
+      const [, open = '', , quoted, word = ''] = read
       const start = match.index + before.length + open.length
       const isPair = re === PAIRED
-      const isLogin = TAKES_LOGIN.test(name)
       const isInContainer = (isPair || isLogin) && CONTAINER.test(text.slice(0, match.index))
       if (isPair && isInContainer && /^-?-e/.test(before)) return []
       const isHeader = quoted === undefined && MANY_WORDS.test(before)
       const value = quoted ?? ((isHeader ? headerIn(text, match.index, start) : null) || word)
       const login = isLogin ? loginIn(value, isInContainer) : null
       const { key: part, at } = login ?? { key: value, at: 0 }
-      const isKey = login !== null || (re === FLAGGED ? isKeyFlag(name) : isKeyName(name))
-      if (!isKey || part === '' || part === LEFT_OUT) return []
+      if ((login === null && !isNamed) || part === '' || part === LEFT_OUT) return []
       const scheme = isHeader ? HEADER_SCHEME : SCHEME
       const key = part.trim().replace(scheme, '')
       if (key.startsWith('$')) return []

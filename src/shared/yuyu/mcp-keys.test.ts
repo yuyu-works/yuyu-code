@@ -13,6 +13,12 @@ import {
 const KEY = 'fixture-key-0001'
 /** One that looks like a key without a name. */
 const ROW = 'fixtureKey00010002'
+/** How many milliseconds it takes. */
+const timeOf = (read: () => unknown): number => {
+  const start = performance.now()
+  read()
+  return performance.now() - start
+}
 
 describe('the keys among the arguments of a command', () => {
   it.each([
@@ -191,6 +197,12 @@ describe('the keys in an address', () => {
   ])('are named after the part of it that holds them: %s', (address, keys) => {
     expect(urlKeys(address).map(({ name, value }) => [name, value])).toEqual(keys)
   })
+
+  it('are found in less than a second in one of 200 KB', () => {
+    const address = `https://one.example/mcp${'?'.repeat(200_000)}`
+    expect(timeOf(() => urlKeys(address))).toBeLessThan(1000)
+    expect(urlKeys(`${address}token=${KEY}`)).toMatchObject([{ name: '?token', value: KEY }])
+  })
 })
 
 describe('a text with a key in it', () => {
@@ -263,6 +275,12 @@ describe('a text with a key in it', () => {
     expect(toldText(address, asItIs)).toBe(
       'postgres://one.example/notes?notes_key=<REDACTED>&a=(b)',
     )
+  })
+
+  it('is read in less than a second when it has 200 KB', () => {
+    const text = `notes ${'a='.repeat(100_000)}`
+    expect(timeOf(() => withoutKeysIn(text))).toBeLessThan(1000)
+    expect(withoutKeysIn(`${text}; NOTES_KEY=${KEY}`)).toBe(`${text}; NOTES_KEY=<REDACTED>`)
   })
 
   it('has only the key taken for one', () => {
