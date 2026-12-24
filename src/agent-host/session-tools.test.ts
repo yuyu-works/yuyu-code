@@ -137,6 +137,220 @@ describe('send_message now', () => {
   })
 })
 
+describe('send_message from a session another session started', () => {
+  type Permission = { rank: ModeRank | null; now: string | null; next?: string[] }
+
+  function related(
+    permissions: Record<string, Permission> = {},
+    more: Partial<SessionToolsDeps> = {},
+  ) {
+    const all: ToolSession[] = [
+      { ...session('a', null), origin: 'user' },
+      { ...session('b', 'a'), origin: 'user' },
+      { ...session('c', 'a'), origin: 'user', acpSessionId: 'native-c' },
+      { ...session('stranger', null), origin: 'user', acpSessionId: 'native-stranger' },
+      { ...session('cousin', 'stranger'), origin: 'user' },
+      { ...session('below', 'b'), origin: 'user' },
+      { ...session('gone', 'a'), origin: 'user', archived: true },
+      { ...session('bot-main', 'a'), origin: 'bot_main', botId: 'bot' },
+      { ...session('bot-work', 'a'), origin: 'bot_work', botId: 'bot' },
+      { ...session('of-bot', 'a'), origin: 'user', botId: 'bot' },
+      { ...session('step', 'a'), origin: 'task' },
+      { ...session('run', 'a'), origin: 'routine' },
+      { ...session('subagent', 'a'), origin: 'subagent' },
+      { ...session('bot-child', 'bot-work'), origin: 'user' },
+      { ...session('bot-child-2', 'bot-work'), origin: 'user' },
+      { ...session('remote-child', 'remote:h:a'), origin: 'user' },
+      { ...session('remote-child-2', 'remote:h:a'), origin: 'user' },
+    ]
+    const of = (id: string): Permission => permissions[id] ?? { rank: 2, now: 'workspace-write' }
+    const delivered: string[] = []
+    const send = vi.fn<SessionToolsDeps['send']>(async (id, _text, _from, _now, check) => {
+      check?.()
+      delivered.push(id)
+      return { delivered: 'sent' }
+    })
+    const handoffFollowUp = vi.fn()
+    const t = new SessionTools({
+      info: (id: string) => all.find((item) => item.id === id) ?? null,
+      listAll: () => all,
+      name: (id: string) => id,
+      starterRank: (id: string) => of(id).rank,
+      messageMode: (id: string) => ({ now: of(id).now, next: of(id).next ?? [] }),
+      send,
+      handoffFollowUp,
+      ...more,
+    } as unknown as SessionToolsDeps)
+    const from = (sessionId: string, input: Record<string, unknown>) =>
+      t.call({ sessionId, project: '/repo' }, 'send_message', { text: 'hi', ...input })
+    return { all, from, send, delivered, handoffFollowUp }
+  }
+
+  it('reaches its parent and siblings without interrupting or asking for a report', async () => {
+    const { from, send, delivered } = related()
+    for (const id of ['a', 'c', 'native-c']) {
+      const out = await from('b', { id })
+      expect(out.isError).toBeUndefined()
+    }
+    expect(delivered).toEqual(['a', 'c', 'c'])
+    for (const call of send.mock.calls) {
+      expect(call[2]).toEqual({ sessionId: 'b', title: 'b', report: false })
+      expect(call[3]).toBe(false)
+    }
+    expect((await from('b', { id: 'a', now: false, report: false })).isError).toBeUndefined()
+  })
+
+  it.each([
+    'b',
+    'stranger',
+    'native-stranger',
+    'cousin',
+    'below',
+    'gone',
+    'bot-main',
+    'bot-work',
+    'of-bot',
+    'step',
+    'run',
+    'subagent',
+    'missing',
+  ])('refuses to write to %s', async (id) => {
+    const { from, send, handoffFollowUp } = related()
+    const out = await from('b', { id })
+    expect(out.isError).toBe(true)
+    expect(send).not.toHaveBeenCalled()
+    expect(handoffFollowUp).not.toHaveBeenCalled()
+  })
+
+  it("refuses both parent and sibling when the parent is not the user's session here", async () => {
+    const { from, send } = related()
+    for (const [own, id] of [
+      ['bot-child', 'bot-work'],
+      ['bot-child', 'bot-child-2'],
+      ['remote-child', 'remote-child-2'],
+      ['remote-child', 'remote:h:a'],
+    ] as const) {
+      expect((await from(own, { id })).isError).toBe(true)
+    }
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it.each([{ host: 'h' }, { host: '' }, { now: true }, { report: true }])(
+    'refuses %j',
+    async (extra) => {
+      const { from, send } = related()
+      for (const id of ['a', 'c']) expect((await from('b', { id, ...extra })).isError).toBe(true)
+      expect(send).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each<[string, Permission, Permission, boolean]>([
+    ['wider', { rank: 1, now: 'read-only' }, { rank: 4, now: 'agent-full-access' }, false],
+    ['narrower', { rank: 3, now: 'agent' }, { rank: 1, now: 'read-only' }, true],
+    ['unknown', { rank: 3, now: 'agent' }, { rank: 1, now: null }, false],
+    ['unknown to Full access', { rank: 4, now: 'agent-full-access' }, { rank: 1, now: null }, true],
+    ['planning', { rank: 3, now: 'agent' }, { rank: 1, now: 'plan' }, false],
+    [
+      'planning in a wider mode',
+      { rank: 2, now: 'workspace-write' },
+      { rank: 1, now: 'agent-full-access' },
+      false,
+    ],
+    [
+      'the same mode while the sender plans',
+      { rank: 1, now: 'agent-full-access' },
+      { rank: 4, now: 'agent-full-access' },
+      false,
+    ],
+    [
+      "lowered for a Bot's turn",
+      { rank: 1, now: 'read-only' },
+      { rank: 1, now: 'read-only', next: ['agent-full-access'] },
+      false,
+    ],
+    [
+      'switching to Full access',
+      { rank: 2, now: 'workspace-write' },
+      { rank: 4, now: 'read-only', next: ['agent-full-access'] },
+      false,
+    ],
+    [
+      'in the same mode but switching to a wider one',
+      { rank: 1, now: 'read-only' },
+      { rank: 1, now: 'read-only', next: ['agent'] },
+      false,
+    ],
+    [
+      'as wide as the mode the sender is only switching to',
+      { rank: 4, now: 'read-only', next: ['agent-full-access'] },
+      { rank: 3, now: 'agent' },
+      false,
+    ],
+  ])('compares with a sibling that is %s', async (_name, b, c, allowed) => {
+    const { from, delivered } = related({ b, c })
+    const out = await from('b', { id: 'c' })
+    expect(out.isError === true).toBe(!allowed)
+    expect(delivered).toEqual(allowed ? ['c'] : [])
+    expect((await from('b', { id: 'a' })).isError).toBeUndefined()
+  })
+
+  it('lets siblings without a comparable mode write only within one agent and mode', async () => {
+    const unranked = (now: string | null): Permission => ({ rank: null, now })
+    for (const [own, theirs, agentId, allowed] of [
+      ['build', 'build', 'opencode', true],
+      ['', '', 'opencode', true],
+      ['ask', 'build', 'opencode', false],
+      [null, null, 'opencode', false],
+      ['build', 'build', 'cline', false],
+    ] as const) {
+      const { all, from, delivered } = related({ b: unranked(own), c: unranked(theirs) })
+      all.find((item) => item.id === 'b')!.agentId = 'opencode'
+      all.find((item) => item.id === 'c')!.agentId = agentId
+      await from('b', { id: 'c' })
+      expect(delivered).toEqual(allowed ? ['c'] : [])
+    }
+  })
+
+  it('says when someone other than the user set off its turn, and what that allows', async () => {
+    const { from, send } = related({}, { turnOrigin: () => 'outside', turnCeiling: () => 'write' })
+    await from('b', { id: 'c' })
+    expect(send.mock.calls[0]![2]).toEqual({
+      sessionId: 'b',
+      title: 'b',
+      report: false,
+      outside: true,
+      ceiling: 'write',
+    })
+  })
+
+  it('words its receipt as what happened to the message', async () => {
+    const { from, send } = related()
+    for (const [delivered, words] of [
+      ['sent', 'Sent to'],
+      ['queued', 'Queued for'],
+      ['steered', 'Sent into the running turn'],
+      ['interrupted', 'Ended the wait'],
+    ] as const) {
+      send.mockImplementationOnce(async () => ({ delivered }))
+      const out = await from('b', { id: 'c' })
+      expect(out.structuredContent).toEqual({ id: 'c', delivered })
+      expect(out.content[0]).toMatchObject({ text: expect.stringContaining(words) as string })
+    }
+  })
+
+  it('checks again as the message goes in', async () => {
+    const { all, from, send, delivered } = related()
+    send.mockImplementationOnce(async (id, _text, _from, _now, check) => {
+      all.find((item) => item.id === id)!.archived = true
+      check?.()
+      delivered.push(id)
+      return { delivered: 'sent' }
+    })
+    expect((await from('b', { id: 'c' })).isError).toBe(true)
+    expect(delivered).toEqual([])
+  })
+})
+
 describe("send_message to a Bot's job", () => {
   it('passes a follow-up to the job the caller handed over, and only that one', async () => {
     const sessions: ToolSession[] = [
@@ -7070,7 +7284,8 @@ describe('acpSessionId fallback resolution (#5232)', () => {
         'start_session',
       ]),
     )
-    expect(derivedNames).not.toContain('send_message')
+    const derivedSend = derivedTools.find((tool) => tool.name === 'send_message')
+    expect(Object.keys(derivedSend?.inputSchema.properties ?? {})).toEqual(['id', 'text'])
     expect(derivedNames).not.toContain('switch_session_agent')
     expect(derivedNames).not.toContain('stop_session')
     expect(derivedNames).not.toContain('archive_completed_subsessions')
@@ -7090,6 +7305,7 @@ describe('acpSessionId fallback resolution (#5232)', () => {
       (tool) => tool.name,
     )
     expect(derivedTaskNames).not.toContain('start_session')
+    expect(derivedTaskNames).not.toContain('send_message')
     expect(derivedTaskNames).not.toContain('list_targets')
     expect(derivedTaskNames).not.toContain('list_agents')
     const derivedTaskNote = sessionRoleRestrictionNote({ origin: 'task', isDerived: true })
