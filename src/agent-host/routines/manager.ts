@@ -240,6 +240,12 @@ interface LiveRun {
   workingSince: number | null
   timer: ReturnType<typeof setTimeout> | null
   intent: 'timed_out' | 'cancelled' | null
+  /** Its session is being created, which only the start itself can settle. */
+  creating?: boolean
+  /** The routine it ran for, once a delete from another computer took that away. */
+  deletedElsewhere?: Routine
+  /** It ended, maybe before its start was over, and its record has its session. */
+  ended?: boolean
 }
 
 type RunEnd = {
@@ -265,6 +271,8 @@ export class RoutinesManager {
   private readonly reading = new Map<AgentId, Promise<void>>()
   private readonly writes = new Set<Promise<unknown>>()
   private readonly deleting = new Map<string, Promise<void>>()
+  /** The sessions being asked about after a delete elsewhere, and then deleted or kept. */
+  private readonly leaving = new Map<string, Promise<void>>()
   /** Monotonic schedule generation per routine, incremented whenever its trigger changes. */
   private readonly scheduleGenerations = new Map<string, number>()
   /** Serializes prepareRun -> createRun -> recordRun per Bot so maxConcurrent cannot race. */
@@ -622,7 +630,16 @@ export class RoutinesManager {
     if (!this.loaded) await this.load()
     if (!this.routines.has(routineId)) return false
     if (this.deps.threads) {
-      await this.delete(routineId)
+      try {
+        await this.deleteOnce(routineId, true)
+      } catch (error) {
+        // The routine stays until the next try, without the run that was stopped for it.
+        if (this.activeOf(routineId)?.deletedElsewhere) this.clearRunsOf(routineId)
+        this.setWorking()
+        void this.publish(routineId)
+        this.startNext()
+        throw error
+      }
       return true
     }
     const existing = this.routineOf(routineId)
@@ -856,11 +873,16 @@ export class RoutinesManager {
 
   async delete(routineId: string): Promise<void> {
     if (!this.loaded) await this.load()
+    return this.deleteOnce(routineId, false)
+  }
+
+  /** `elsewhere` when another computer deleted it, which cannot tell what the sessions here hold. */
+  private deleteOnce(routineId: string, elsewhere: boolean): Promise<void> {
     const inFlight = this.deleting.get(routineId)
     if (inFlight) return inFlight
     this.routineOf(routineId)
     const deleting = Promise.resolve()
-      .then(() => this.deleteInner(routineId))
+      .then(() => this.deleteInner(routineId, elsewhere))
       .finally(() => {
         if (this.deleting.get(routineId) === deleting) {
           this.deleting.delete(routineId)
@@ -870,8 +892,10 @@ export class RoutinesManager {
     return deleting
   }
 
-  private async deleteInner(routineId: string): Promise<void> {
-    await this.stopRevokedWork(this.routineOf(routineId))
+  private async deleteInner(routineId: string, elsewhere: boolean): Promise<void> {
+    const routine = this.routineOf(routineId)
+    if (elsewhere) await this.stopRun(routine)
+    else await this.stopRevokedWork(routine)
     const sessions = new Set<string>()
     let before: number | null = null
     for (;;) {
@@ -890,10 +914,16 @@ export class RoutinesManager {
       }
     }
     for (const sessionId of sessions) {
-      if (!this.deps.sessions.has(sessionId)) continue
-      await this.deps.sessions.delete(sessionId).catch((error: unknown) => {
-        this.deps.log('warn', `Could not delete the session of a run: ${messageOf(error)}`)
-      })
+      if (elsewhere) await this.letGo(sessionId, routine)
+      else if (this.deps.sessions.has(sessionId)) await this.deleteSession(sessionId)
+    }
+    if (elsewhere) {
+      // Only what its runs handed on is left by now, not a turn of the user's in a kept session.
+      await this.stopRevokedWork(routine)
+      // Were the routine to go first, a restart would leave the kept sessions listed nowhere.
+      if (!(await this.deps.sessions.flush())) {
+        throw new Error('The sessions of its runs could not be saved')
+      }
     }
     this.clearRunsOf(routineId)
     await this.call('remove', { routineId })
@@ -902,16 +932,80 @@ export class RoutinesManager {
     this.lastViews.delete(routineId)
     this.lastSkips.delete(routineId)
     this.save()
+    if (elsewhere) await this.deps.file.flush()
     this.setWorking()
     this.deps.events.removed(routineId)
     this.scheduler.refresh()
     this.startNext()
   }
 
+  /** Resolves with whether the session went. */
+  private async deleteSession(sessionId: string, accessRevoked = false): Promise<boolean> {
+    try {
+      await this.deps.sessions.delete(sessionId, accessRevoked)
+      return true
+    } catch (error) {
+      this.deps.log('warn', `Could not delete the session of a run: ${messageOf(error)}`)
+      return false
+    }
+  }
+
+  /**
+   * Stops the run of a routine that another computer deleted, before its session is asked about.
+   * Its Bot is told now, since it holds on to the session of a run it takes for working.
+   */
+  private async stopRun(routine: Routine): Promise<void> {
+    const live = this.activeOf(routine.id)
+    if (!live) return
+    live.deletedElsewhere = routine
+    live.intent ??= 'cancelled'
+    this.stopClock(live)
+    const { sessionId } = live.run
+    if (sessionId) {
+      await this.deps.sessions.stop(sessionId).catch((error: unknown) => {
+        this.deps.log('warn', `Could not stop the run's turn: ${messageOf(error)}`)
+      })
+    } else live.abort?.abort()
+    const run: RoutineRun = { ...live.run, status: 'cancelled', endedAt: this.now() }
+    this.persist(run)
+    this.emit(run)
+    await live.botRecordPromise
+    if (routine.botId) {
+      await this.deps.bots?.notifyRunEnded(routine.botId, routine, run).catch(() => {})
+    }
+  }
+
+  /**
+   * Deletes the session of a run whose routine another computer deleted, unless the user may still
+   * need it here: then it stays as one of their own. So does one that could not be deleted, since
+   * nothing would list it any more.
+   */
+  private async letGo(sessionId: string, routine: Routine): Promise<void> {
+    const { sessions } = this.deps
+    const before = this.leaving.get(sessionId)
+    const asked = (async () => {
+      await before?.catch(() => {})
+      if (!sessions.has(sessionId)) return
+      if (!(await sessions.mustStay(sessionId)) && (await this.deleteSession(sessionId, true))) {
+        return
+      }
+      const live = this.activeOf(routine.id)
+      // It cannot change while it is still being created; `discard` asks again once that is over.
+      if (live?.creating && live.run.sessionId === sessionId) return
+      await sessions.keep(sessionId, routine.name)
+    })()
+    this.leaving.set(sessionId, asked)
+    try {
+      await asked
+    } finally {
+      if (this.leaving.get(sessionId) === asked) this.leaving.delete(sessionId)
+    }
+  }
+
   private clearRunsOf(routineId: string): void {
     for (const [runId, live] of [...this.runs]) {
       if (live.run.routineId !== routineId) continue
-      live.abort?.abort()
+      if (!live.deletedElsewhere) live.abort?.abort()
       this.stopClock(live)
       this.runs.delete(runId)
       if (live.run.sessionId && this.bySession.get(live.run.sessionId) === runId) {
@@ -1652,6 +1746,7 @@ export class RoutinesManager {
         // ceiling (computed in prepareRun; fails closed to null without a Bot bridge) and never
         // bypass Bot grants via routine-level readRoots.
         const effectiveReadRoots = routine.botId ? [] : (routine.readRoots ?? [])
+        live.creating = true
         summary = await this.deps.sessions.createRun({
           agentId: effectiveAgent,
           projectPath: folder,
@@ -1681,6 +1776,7 @@ export class RoutinesManager {
           ...(live.abort ? { signal: live.abort.signal } : {}),
         })
       } catch (error) {
+        live.creating = false
         if (!this.isPresent(routine.id)) {
           this.discard(live)
           return
@@ -1697,6 +1793,7 @@ export class RoutinesManager {
         this.finish(live, 'failed', { error: { message: messageOf(error) } })
         return
       }
+      live.creating = false
       // The routine went or is being deleted while its session started: the session goes with it.
       if (!this.isPresent(routine.id)) {
         live.run.sessionId = summary.id
@@ -1907,6 +2004,7 @@ export class RoutinesManager {
     }
     this.dequeue(run.id)
     this.runs.delete(run.id)
+    live.ended = true
     if (run.sessionId && this.bySession.get(run.sessionId) === run.id) {
       this.bySession.delete(run.sessionId)
     }
@@ -1933,18 +2031,21 @@ export class RoutinesManager {
    * no notification, and its session goes with the routine.
    */
   private discard(live: LiveRun): void {
-    live.abort?.abort()
+    // The delete finds the session of one that had ended by its record, and may have to keep it.
+    if (live.ended) return
+    const { deletedElsewhere } = live
+    if (!deletedElsewhere) live.abort?.abort()
     this.stopClock(live)
     this.dequeue(live.run.id)
     if (this.runs.get(live.run.id) === live) this.runs.delete(live.run.id)
     const sessionId = live.run.sessionId
     if (sessionId) {
       if (this.bySession.get(sessionId) === live.run.id) this.bySession.delete(sessionId)
-      if (this.deps.sessions.has(sessionId)) {
-        void this.deps.sessions.delete(sessionId).catch((error: unknown) => {
-          this.deps.log('warn', `Could not delete the session of a run: ${messageOf(error)}`)
+      if (deletedElsewhere) {
+        void this.letGo(sessionId, deletedElsewhere).catch((error: unknown) => {
+          this.deps.log('warn', `Could not keep the session of a run: ${messageOf(error)}`)
         })
-      }
+      } else if (this.deps.sessions.has(sessionId)) void this.deleteSession(sessionId)
     }
     this.setWorking()
     this.startNext()
