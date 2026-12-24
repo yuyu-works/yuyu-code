@@ -988,6 +988,7 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
 
   it('answers its work with who set off the turn, read as the call comes in (#1087)', async () => {
     let turn: TurnOrigin | undefined
+    let ceiling: BotGrantLevel | undefined
     const answerWorkRequest = vi.fn<(params: unknown) => Promise<{ message: string }>>()
     answerWorkRequest.mockResolvedValue({ message: 'Answered.' })
     const tools = new BotTools({
@@ -1001,6 +1002,7 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
       handoff: vi.fn(),
       answerWorkRequest,
       turnOrigin: () => turn,
+      turnCeiling: () => ceiling,
       countSessions: () => 0,
       allowAgentHandoff: () => true,
       botIdOfSession: () => 'bot-coord-1',
@@ -1026,9 +1028,10 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
       requestId: 'question-1',
       sentBy: { sessionId: 'chat-1', origin: 'outside' },
     })
-    // An unknown one is told as such, as nobody's own turn.
+    expect(await answerIn(undefined)).not.toHaveProperty('sentBy')
+    ceiling = 'write'
     expect(await answerIn(undefined)).toMatchObject({
-      sentBy: { sessionId: 'chat-1', origin: undefined },
+      sentBy: { sessionId: 'chat-1', ceiling: 'write' },
     })
   })
 
