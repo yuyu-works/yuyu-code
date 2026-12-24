@@ -3604,6 +3604,7 @@ export class AgentHost {
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
       adaptersDir,
       sessionRouterPath: options.sessionRouterPath ?? null,
+      ownBridge: () => this.mcpBridge !== null,
       clineHostPath: options.clineHostPath ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
       providerRunsDir: privateRunsFolder(options.userDataPath),

@@ -10,6 +10,7 @@ import {
 } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/agents'
+import { takesOwnServer } from '@shared/own-server'
 import type { HostSettings } from '@shared/settings'
 import { inProcessTransport } from '../acp/connection'
 import type { ExitInfo } from '../agent-process'
@@ -29,6 +30,13 @@ interface Asked {
   servers: McpServer[]
 }
 
+interface ScriptedOptions {
+  /** Whether it takes MCP servers over HTTP. */
+  http?: boolean
+  /** Throws to refuse a session for its servers. */
+  refuses?(servers: McpServer[]): void
+}
+
 /** An agent that records what its sessions are handed, and may refuse them for it. */
 class ScriptedAgent {
   readonly asked: Asked[] = []
@@ -39,7 +47,7 @@ class ScriptedAgent {
 
   constructor(
     private readonly agentId: AgentId,
-    private readonly takes: { http?: boolean; refuses?: (servers: McpServer[]) => void },
+    private readonly takes: ScriptedOptions,
   ) {}
 
   readonly launcher: AgentLauncher = {
@@ -128,10 +136,7 @@ interface StartOptions {
   mcpBridgePath?: string
 }
 
-async function start(
-  takes: ConstructorParameters<typeof ScriptedAgent>[1] = {},
-  options: StartOptions = {},
-) {
+async function start(takes: ScriptedOptions = {}, options: StartOptions = {}) {
   const { agentId = 'doubao', off = false, ...rest } = options
   const scripted = new ScriptedAgent(agentId, takes)
   const host = await startTestHost({
@@ -249,12 +254,12 @@ it.each<[string, StartOptions]>([
   expect(scripted.asked).toEqual([{ method: 'new', servers: [] }])
 })
 
+const refuses = (servers: McpServer[]): void => {
+  if (servers.length > 0) throw RequestError.invalidParams({ mcpServers: servers })
+}
+
 it('opens a session without the bridge for an agent that refuses it, and says why', async () => {
-  const { chat, host, reopen, scripted } = await start({
-    refuses: (servers) => {
-      if (servers.length > 0) throw RequestError.invalidParams({ mcpServers: servers })
-    },
-  })
+  const { chat, host, reopen, scripted } = await start({ refuses })
   expect(await chat('hello')).not.toMatch(GUIDE)
   await reopen()
   await chat('again')
@@ -279,4 +284,20 @@ it('opens a session once for an agent that asks for a sign-in', async () => {
   })
   await window.untilStatus(id, 'auth_required')
   expect(scripted.asked).toHaveLength(1)
+})
+
+// The app offers the switch that turns the tools off for an agent by what its status says.
+it.each<[string, ScriptedOptions, StartOptions, boolean]>([
+  ['gets them through the bridge', {}, {}, true],
+  ['gets them through the bridge once they are on', {}, { off: true }, true],
+  ['takes MCP over HTTP', { http: true }, {}, true],
+  ['refused the bridge', { refuses }, {}, false],
+  ['has no bridge in this build', {}, { mcpBridgePath: undefined }, false],
+])('reports whether an agent that %s takes the tools', async (_what, takes, options, able) => {
+  const { window } = await start(takes, options)
+  const status = (await window.request('agents.list', undefined)).find(({ id }) => id === 'doubao')!
+  expect(takesOwnServer(status)).toBe(able)
+  expect(status.kettuServer.runs).toBe(!options.off)
+  // Clients from before the bridge go by this alone.
+  expect(status.capabilities.mcpHttp).toBe(takes.http === true)
 })

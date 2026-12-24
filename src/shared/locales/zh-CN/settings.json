@@ -2565,7 +2565,7 @@
         "acpNoForkAtMessage": "仅支持整会话分叉；ACP 协议不支持指定消息分叉点",
         "acpNoRewind": "ACP 协议未提供会话回退接口",
         "acpStdioAlwaysHttpDepends": "始终支持 stdio；HTTP MCP 取决于适配器声明",
-        "acpStdioOnlyNoHttp": "仅支持 stdio；适配器未声明 HTTP MCP",
+        "acpStdioOnlyNoHttp": "仅支持 stdio；内置工具和 MCP 服务器通过本机桥接程序接入",
         "agyForkHistoryFallback": "支持原生整会话分叉（agy 1.5.23+）；历史消息点分叉自动降级为上下文延续",
         "agyForkMinVersion": "需要 Antigravity CLI 1.5.23 或更高版本",
         "agyRewindMinVersion": "需要 Antigravity CLI 1.5.28 或更高版本（通过原生按轮次分叉实现）",

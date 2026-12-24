@@ -22172,7 +22172,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
     await sessions.load()
 
     const step = {
-      agentId: 'gemini',
+      agentId: 'gemini' as const,
       projectPath: repo,
       worktree: null,
       prepare: false,

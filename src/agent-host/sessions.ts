@@ -341,7 +341,6 @@ import type {
 } from './ssh/tools'
 import type { SshSessionMode } from './ssh/policy'
 import { SERVICE_NAME } from './service-name'
-import { ownServerRoute, type OwnServerRoute } from './own-server'
 import { sliceTextAsTaskLog } from './acp/agy-task-log'
 import { SSH_APPROVAL_WAIT_MS, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import {
@@ -1069,6 +1068,7 @@ import {
   type TurnUsage,
 } from '@shared/turn-usage'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { ownServerRoute, reachesOwnServer, type OwnServerRoute } from '@shared/own-server'
 import { defaultProviderModel } from '@shared/yuyu/model-order'
 import {
   evaluateArchivedBotWorkRetention,
@@ -17280,7 +17280,9 @@ export class SessionManager {
     const reached = own.length > 0
     if (record.origin === 'task') {
       const live = this.live.get(sessionId)
-      const structured = Boolean(this.deps.mcp && runtime && !this.ownServerRoute(runtime))
+      const structured = Boolean(
+        this.deps.mcp && runtime && !this.ownServerRoute(record.agentId, runtime),
+      )
       if (live) {
         live.stepStructuredReport = structured
         if (structured && live.stepFallbackPrompt !== null && live.first) {
@@ -18898,10 +18900,10 @@ export class SessionManager {
   }
 
   /** How the agent's process reaches Kettu's own server, null while it does not. */
-  private ownServerRoute(runtime: AgentRuntime): OwnServerRoute | null {
+  private ownServerRoute(agentId: AgentId, runtime: AgentRuntime): OwnServerRoute | null {
     if (!runtime.kettu) return null
     const bridge = this.deps.mcp?.bridged?.() === true && !runtime.connection.refusesOwnBridge
-    return ownServerRoute(runtime.agentId, runtime.init.capabilities, bridge)
+    return ownServerRoute(agentId, runtime.init.capabilities, bridge)
   }
 
   /** The artifacts service, for an agent that reaches it while Kettu's server is on for it. */
@@ -18912,7 +18914,7 @@ export class SessionManager {
     freshPrefix = false,
   ): McpServer[] {
     if (!this.deps.mcp || !runtime) return []
-    const route = this.ownServerRoute(runtime)
+    const route = this.ownServerRoute(record.agentId, runtime)
     return route
       ? this.deps.mcp.servers(
           sessionId,
@@ -19237,7 +19239,7 @@ export class SessionManager {
     if (targets.length === 0) return null
     const allowAgentHandoff = this.deps.settings().bots?.allowAgentHandoff !== false
     const runtime = this.deps.agents.runtime(live.record.agentId)
-    const mcpAvailable = runtime ? this.ownServerRoute(runtime) !== null : true
+    const mcpAvailable = runtime ? this.ownServerRoute(live.record.agentId, runtime) !== null : true
     const mode: BotMentionGuidanceMode = !allowAgentHandoff
       ? 'disabled_by_setting'
       : mcpAvailable
@@ -19669,7 +19671,7 @@ export class SessionManager {
         return fallback()
       }
 
-      const reached = Boolean(this.deps.mcp && this.ownServerRoute(runtime))
+      const reached = Boolean(this.deps.mcp && this.ownServerRoute(agentId, runtime))
       const skills = (await this.deps.skills?.(draftRecord, reached)) ?? {}
       const harness = harnessOf(agentId)
       let officialProviderIsolation: boolean | undefined
@@ -22155,7 +22157,7 @@ export class SessionManager {
     const record = this.records.get(sessionId)
     if (!record || !this.deps.mcp) return false
     const status = this.deps.agents.status(record.agentId)
-    return status.kettuServer?.runs === false || status.capabilities?.mcpHttp === false
+    return !reachesOwnServer(status)
   }
 
   /**
@@ -34071,9 +34073,7 @@ export class SessionManager {
     // The bridge's entry, unlike one over HTTP, does not carry it.
     const carried = record.instructionsAhead && servers.every((server) => server.type !== 'stdio')
     const text = carried
-      ? servers
-          .flatMap((server) => (server.type === 'stdio' ? [] : (server.prompt ?? [])))
-          .join('\n\n')
+      ? servers.flatMap((server) => server.prompt ?? []).join('\n\n')
       : (this.deps.mcp?.guide(
           record.agentId,
           this.suggestModeFor(record, runtime),

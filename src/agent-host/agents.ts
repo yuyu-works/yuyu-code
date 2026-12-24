@@ -436,6 +436,7 @@ import { watchSettings } from './prepared'
 import { processControl, QUIT_REASON, type ProcessControl, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
 import { isTransientOrProxyNetworkError, type ProxyHealthMonitor } from './proxy-health'
+import { ownServerRoute } from '@shared/own-server'
 import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { shellKindForPath } from '@shared/windows-shell'
 import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
@@ -712,6 +713,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   adaptersDir: string
   /** The session router a per-session agent launches through; null without one. */
   sessionRouterPath?: string | null
+  /** Whether this build has the stdio bridge to Kettu's own server. */
+  ownBridge?(): boolean
   /** The bundle of the process that runs Cline's SDK; null without one. */
   clineHostPath?: string | null
   /** Where Claude Code's flag settings are written for its processes. */
@@ -14803,6 +14806,12 @@ export class AgentManager {
       (slot.def.id === 'zcode' && (resolvedVersion ?? slot.initRecord?.version ?? null) !== null
         ? supportsZCodeMcp(resolvedVersion ?? slot.initRecord?.version ?? null)
         : (capabilities?.mcpHttp ?? null))
+    const bridged =
+      ownServerRoute(
+        slot.id,
+        { mcpHttp, mcpStdio: init?.capabilities.mcpStdio ?? capabilities?.mcpStdio },
+        this.deps.ownBridge?.() === true && !slot.runtime?.connection.refusesOwnBridge,
+      ) === 'bridge'
     return {
       id: slot.id,
       name: slot.name,
@@ -14966,12 +14975,13 @@ export class AgentManager {
       kettuServer: {
         runs: this.kettuOn(slot.id),
         active: this.running(slot) ? (slot.runtime?.kettu ?? null) : null,
+        ...(bridged ? { bridged: true as const } : {}),
       },
       skills: takesSkills(slot.id, this.kettuOn(slot.id)),
       // A running process keeps the server it started with; the setting is for the next start.
       followsTerminals:
         ((this.running(slot) ? slot.runtime?.kettu : null) ?? this.kettuOn(slot.id)) &&
-        mcpHttp !== false &&
+        (mcpHttp !== false || bridged) &&
         offersTerminalFollow(this.deps.settings().mcp.kettu),
       capabilities: {
         loadSession: capabilities?.loadSession ?? false,

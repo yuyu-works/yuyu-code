@@ -96,11 +96,19 @@ describe('OwnBridge', () => {
 
 /** An agent of either protocol that opens no session with an MCP server, however it opens one. */
 function refusing(version: 'v1' | 'v2') {
-  const asked: string[][] = []
-  const take = (servers: readonly { name: string }[] | undefined): { sessionId: string } => {
-    asked.push((servers ?? []).map(({ name }) => name))
-    if (servers?.length) throw v1.RequestError.invalidParams({ mcpServers: 'not supported' })
+  /** How many servers each request named. */
+  const asked: number[] = []
+  const take = ({ mcpServers = [] }: { mcpServers?: readonly unknown[] }): void => {
+    asked.push(mcpServers.length)
+    if (mcpServers.length > 0) throw v1.RequestError.invalidParams({ mcpServers: 'not supported' })
+  }
+  const open = (params: Parameters<typeof take>[0]): { sessionId: string } => {
+    take(params)
     return { sessionId: 'opened' }
+  }
+  const reopen = (params: Parameters<typeof take>[0]): Record<string, never> => {
+    take(params)
+    return {}
   }
   const hooks: AcpHooks = {
     agentId: 'doubao',
@@ -118,9 +126,9 @@ function refusing(version: 'v1' | 'v2') {
         info: { name: 'refusing', version: '1.0.0' },
         capabilities: { session: { fork: {}, mcp: { stdio: {} } } },
       }))
-      .onRequest(session.new, ({ params }) => take(params.mcpServers))
-      .onRequest(session.resume, ({ params }) => take(params.mcpServers))
-      .onRequest(session.fork, ({ params }) => take(params.mcpServers))
+      .onRequest(session.new, ({ params }) => open(params))
+      .onRequest(session.resume, ({ params }) => reopen(params))
+      .onRequest(session.fork, ({ params }) => open(params))
     return { asked, connection: AcpV2Connection.connect(inProcessTransport(app), hooks) }
   }
   const { session, initialize } = v1.methods.agent
@@ -130,10 +138,10 @@ function refusing(version: 'v1' | 'v2') {
       protocolVersion: 1,
       agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, fork: {} } },
     }))
-    .onRequest(session.new, ({ params }) => take(params.mcpServers))
-    .onRequest(session.load, ({ params }) => take(params.mcpServers))
-    .onRequest(session.resume, ({ params }) => take(params.mcpServers))
-    .onRequest(session.fork, ({ params }) => take(params.mcpServers))
+    .onRequest(session.new, ({ params }) => open(params))
+    .onRequest(session.load, ({ params }) => reopen(params))
+    .onRequest(session.resume, ({ params }) => reopen(params))
+    .onRequest(session.fork, ({ params }) => open(params))
   return { asked, connection: AcpConnection.connect(inProcessTransport(app), hooks) }
 }
 
@@ -149,7 +157,7 @@ describe.each(['v1', 'v2'] as const)('a session over ACP %s', (version) => {
         if (how === 'load') await connection.loadSession('kept', '/repo', options)
         if (how === 'resume') await connection.resumeSession('kept', '/repo', options)
         if (how === 'fork') await connection.forkSession('kept', '/repo', options)
-        expect(asked).toEqual([['kettu'], []])
+        expect(asked).toEqual([1, 0])
         expect(connection.refusesOwnBridge).toBe(true)
       } finally {
         connection.close()
