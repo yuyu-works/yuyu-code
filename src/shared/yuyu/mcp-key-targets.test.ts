@@ -715,6 +715,13 @@ describe('the keys in a server that changes', () => {
       false,
     )
     expect(isShownByCommand(at(one), undefined)).toBe(false)
+    for (const item of [
+      { ...secret, prefix: 'https://two.example/?key=' },
+      { name: 'NOTES_URL', value: 'https://two.example/?token=fixture-one' },
+      { name: 'NOTES_SETTINGS', value: 'to=two token="fixture-one"' },
+    ]) {
+      expect(isShownByCommand(at(item), undefined)).toBe(false)
+    }
     expect(isShownByCommand(at(one, secret), at(one, token))).toBe(true)
     expect(isShownByCommand(at(two), at(one))).toBe(false)
     expect(isShownByCommand(at(), at(one))).toBe(false)

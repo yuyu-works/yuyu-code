@@ -281,7 +281,7 @@ export function isShownByCommand(spec: McpSpec, before: McpSpec | undefined): bo
     return had.join('\n') === variables.join('\n')
   }
   // Nothing went to a server that is new, so what its keys are called is no news.
-  return variables.every((variable) => variable.endsWith(`=${LEFT_OUT}`))
+  return variables.every((variable) => variable.replace(/^[^=]*=/, '') === LEFT_OUT)
 }
 
 /** A target as its user reads it. */
