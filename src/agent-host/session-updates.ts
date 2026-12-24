@@ -137,7 +137,8 @@ export type MapperEffect =
   | { kind: 'background' }
   // Whether that work still runs, for an agent that says when it ends. `listed`: the agent sent its
   // full list of background tasks, background subagents among them, so that list alone decides.
-  | { kind: 'backgroundRunning'; running: boolean; listed: boolean }
+  // `unnamed`: more runs than the tasks and subagents the host was told of.
+  | { kind: 'backgroundRunning'; running: boolean; listed: boolean; unnamed?: boolean }
   // How many jobs the agent scheduled to wake the session later, such as cron and /loop wakeups.
   // `recurring`: those of them that repeat, for an agent that tells them apart.
   | { kind: 'scheduled'; jobs: number; recurring?: number }

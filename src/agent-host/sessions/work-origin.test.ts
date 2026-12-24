@@ -18,6 +18,8 @@ import type { ScratchFolders } from '../scratch'
 import type { MapperEffect } from '../session-updates'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
+import { inThreadWorker } from '../testing/thread-worker'
+import { ThreadStore } from '../threads/store'
 import { isOwnOrigin, mayReadOwnWork, type TurnOrigin, type TurnSource } from '../turn-origin'
 
 vi.setConfig({ testTimeout: 30_000 })
@@ -27,6 +29,7 @@ const GROUP: FromChannel = { channelKey: 'plugin:chat:main', title: 'Chat', chat
 let dir: string
 let repo: string
 let open: SessionManager | null = null
+let threads: ThreadStore | null = null
 
 async function close(): Promise<void> {
   open?.shutdown()
@@ -42,6 +45,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await close()
+  await threads?.close()
+  threads = null
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -92,7 +97,7 @@ type Deps = ConstructorParameters<typeof SessionManager>[0]
 /** A manager over `records`, or over what the last one left; its agent answers once told to. */
 async function setup(
   records: readonly SessionRecord[],
-  over: Partial<Pick<Deps, 'outside' | 'botWorkReceived'>> = {},
+  over: Partial<Pick<Deps, 'outside' | 'botWorkReceived' | 'threads'>> = {},
 ) {
   await close()
   if (records.length > 0) {
@@ -110,7 +115,10 @@ async function setup(
     got.push({ text, saved: { workOrigin, received } })
   }
   const reopened = async () => ({ config: [], commands: [] })
+  /** Whether the agent may have left a subagent running that it does not tell of. */
+  const untold = { may: false }
   const connection = {
+    mayRunUntoldSubagents: () => untold.may,
     isClosed: false,
     closed: new Promise<void>(() => {}),
     register: (acpId: string, target: SessionTarget) => targets.set(acpId, target),
@@ -206,7 +214,14 @@ async function setup(
   }
   const effect = (id: string, ...effects: MapperEffect[]) =>
     targets.get(`acp-${id}`)!.apply({ patches: [], effects })
-  return { sessions, file, got, running, say, tell, started, end, ended, turn, effect }
+  return { sessions, file, got, running, untold, say, tell, started, end, ended, turn, effect }
+}
+
+/** The agent ends the turn it began by itself. */
+const OWN_TURN_ENDS: MapperEffect = {
+  kind: 'agentTurn',
+  phase: 'ended',
+  result: { stopReason: 'end_turn', tokens: null, models: [] },
 }
 
 describe('what a session sends out', () => {
@@ -293,15 +308,73 @@ describe('what a session sends out', () => {
     },
   )
 
-  it('counts for no more than the turn before once that one goes on in it', async () => {
+  it("is nobody's own in a turn the agent began by itself, whatever woke it", async () => {
     const h = await setup([record('own')])
     await h.turn('own', () => h.tell('own', from()))
+    // Nothing told that the turn before had left a command running.
+    await h.turn('own', () => h.say('own', 'user', 'Thanks'))
+    expect(h.sessions.workOrigin('own')).toBe('owner')
+    h.effect('own', { kind: 'agentTurn', phase: 'started' })
+    expect(h.sessions.summary('own').status).toBe('running')
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+    h.effect('own', OWN_TURN_ENDS)
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+    await h.turn('own', () => h.say('own', 'user'))
+    expect(h.sessions.workOrigin('own')).toBe('owner')
+  })
+
+  it.each(['started', 'joined'] as const)(
+    "is not the user's own any more once a turn of the agent's has %s in theirs",
+    async (phase) => {
+      const h = await setup([record('own')])
+      for (let turns = 0; turns < 2; turns++) await h.turn('own', () => h.say('own', 'user'))
+      await h.say('own', 'user')
+      await h.started('own')
+      expect(h.sessions.workOrigin('own')).toBe('owner')
+      h.effect('own', { kind: 'agentTurn', phase })
+      expect(h.sessions.workOrigin('own')).toBe('unattended')
+      if (phase === 'started') h.effect('own', OWN_TURN_ENDS)
+      await h.ended('own')
+      await h.turn('own', () => h.say('own', 'user'))
+      expect(h.sessions.workOrigin('own')).toBe('owner')
+    },
+  )
+
+  it('counts for no more than the turns before while a subagent of theirs may run untold', async () => {
+    threads = new ThreadStore({
+      file: path.join(dir, 'state', 'threads.db'),
+      createWorker: inThreadWorker,
+      log: () => {},
+    })
+    const h = await setup([record('own')], { threads })
+    await h.turn('own', () => h.say('own', 'user'))
+    h.untold.may = true
+    await h.turn('own', () => h.say('own', 'user'))
+    expect(h.sessions.workOrigin('own')).toBe('owner')
+    await h.turn('own', () => h.tell('own', from()))
+    for (let turns = 0; turns < 2; turns++) {
+      await h.turn('own', () => h.say('own', 'user', 'Thanks'))
+      expect(h.sessions.workOrigin('own')).toBe('unattended')
+    }
+    // The agent runs on once the session is closed, which comes back without a connection to it.
+    await h.sessions.close('own')
+    await h.turn('own', () => h.say('own', 'user'))
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+    // The agent runs as another process by now.
+    h.untold.may = false
+    await h.turn('own', () => h.say('own', 'user'))
+    expect(h.sessions.workOrigin('own')).toBe('owner')
+  })
+
+  it('counts for no more than the turn before once that one goes on in it', async () => {
+    const h = await setup([record('own')])
+    await h.turn('own', () => h.tell('own', { ...from(), outside: true }))
     await h.say('own', 'user')
     await h.started('own')
     expect(h.sessions.workOrigin('own')).toBe('owner')
     // The agent had begun a turn of its own as the message came.
     h.effect('own', { kind: 'agentTurn', phase: 'joined' })
-    expect(h.sessions.workOrigin('own')).toBe('unattended')
+    expect(h.sessions.workOrigin('own')).toBe('outside')
     await h.ended('own')
     await h.turn('own', () => h.say('own', 'user'))
     expect(h.sessions.workOrigin('own')).toBe('owner')
@@ -352,8 +425,8 @@ describe("what a Bot's work has received", () => {
       await h.turn('work', () => h.say('work', source))
       if (isOwnOrigin(h.sessions.workReceived('work'))) own.push(source)
     }
-    // To work that asked, an answer and a resume bring nothing new.
-    expect(own).toEqual(['user', 'routine', 'resume', 'late_resume', 'answer'])
+    // To work that asked, an answer and what goes on by itself bring nothing new.
+    expect(own).toEqual(['user', 'routine', 'resume', 'late_resume', 'agent', 'answer'])
 
     const sent: (TurnOrigin | undefined)[] = []
     for (const origin of ['owner', 'routine', 'report', 'unattended', undefined] as const) {

@@ -1210,6 +1210,9 @@ const FORK_CARRY_PREFIX = '__fork_carry__:'
 /** What a turn begins with that goes on with the session's last one and brings no message. */
 const CARRIED_ON: TurnPrompt = { kettu: true, own: false, source: 'resume' }
 
+/** What a turn begins with that the session's agent starts by itself. */
+const BY_AGENT: TurnPrompt = { kettu: true, own: false, source: 'agent' }
+
 const isForkCarry = (carry: PendingCarry | undefined): carry is PendingCarry =>
   carry !== undefined && carry.entryId.startsWith(FORK_CARRY_PREFIX)
 
@@ -13938,8 +13941,15 @@ export class SessionManager {
       waitingBackground === true ||
       this.hasRealBackgroundWork(live) ||
       (swarm?.members.some(({ role, state }) => role !== 'coordinator' && state === 'working') ??
-        false)
+        false) ||
+      this.mayRunUntoldSubagents(live)
     )
+  }
+
+  /** Whether a subagent runs that its agent does not tell of; it may run on without the session. */
+  private mayRunUntoldSubagents({ connection, record }: Live): boolean {
+    const running = connection ?? this.deps.agents.runtime(record.agentId)?.connection
+    return running?.mayRunUntoldSubagents?.(record.acpSessionId) === true
   }
 
   /** The record of the session a subagent works in; any other session's own. */
@@ -36324,6 +36334,7 @@ export class SessionManager {
       live.agentTurn = effect.phase === 'started'
       const { turn } = live
       if (turn && !turn.byAgent && !turn.ended) {
+        this.noteWorkOrigin(live, [BY_AGENT], { joins: true })
         // One the agent began before it got the prompt goes on with what the turn before left.
         if (effect.phase === 'joined' || !turn.promptDispatched) this.joinTurnBefore(live)
       }
@@ -36357,7 +36368,7 @@ export class SessionManager {
    */
   private followAgentTurn(live: Live): void {
     if (!live.agentTurn || live.turn || live.closing) return
-    this.openTurn(live, [CARRIED_ON], this.now(), [], null, null, true)
+    this.openTurn(live, [BY_AGENT], this.now(), [], null, null, true)
   }
 
   /**

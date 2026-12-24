@@ -926,6 +926,12 @@ export interface AgentConnection {
   /** Whether the agent starts a turn of its own to report once its background work ends. */
   readonly reportsBack?: boolean
   /**
+   * Whether a subagent of the session's earlier prompts may still run without the host having heard
+   * of it, which holds until the agent's process exits. Absent where the host hears of every one
+   * that outlives its turn.
+   */
+  mayRunUntoldSubagents?(sessionId: string): boolean
+  /**
    * Explicitly reports whether this live connection supports native `/compact` (false overrides
    * version-based assumptions when a runtime rejects the underlying RPC method).
    */

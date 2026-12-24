@@ -113,6 +113,8 @@ export const SOURCE_ORIGINS: Record<
   routine: { turn: 'routine', work: 'routine' },
   resume: { turn: 'kept', work: 'kept' },
   late_resume: { turn: 'unattended', work: 'kept' },
+  // What woke it may be left from any turn before, also from one that was not the user's.
+  agent: { turn: 'unattended', work: 'kept' },
   // The words are the agent's, maybe of an earlier turn that was not the user's. The user picked
   // among them, so to the work that asked they bring nothing new.
   answer: { turn: 'unattended', work: 'kept' },

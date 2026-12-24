@@ -106,6 +106,7 @@ const NAMED_IN: Record<TurnSource, string[]> = {
   ],
   // Only the queue makes it, of a `resume` that waits.
   late_resume: [],
+  agent: ['sessions.ts BY_AGENT'],
   answer: [
     'host.ts runReplyCommand',
     'sessions.ts commitDecisionAnswer',
@@ -230,7 +231,9 @@ function readFeeds() {
     if (ts.isCallExpression(node) && feedOf(node)) {
       const spelled = node.arguments.flatMap(sourcesIn)
       add(node, spelled)
-      const says = node.arguments.some((arg) => /\bsource\b|\bCARRIED_ON\b/.test(arg.getText()))
+      const says = node.arguments.some((arg) =>
+        /\bsource\b|\bCARRIED_ON\b|\bBY_AGENT\b/.test(arg.getText()),
+      )
       if (spelled.length === 0 && !says) passedOn.add(placeOf(node))
     } else if (
       (ts.isPropertyAssignment(node) || ts.isVariableDeclaration(node) || ts.isParameter(node)) &&
@@ -289,11 +292,11 @@ describe('what starts a turn or joins one', () => {
   it("is the user's own only as their message in the app or a Routine's start", () => {
     expect(ownAfter(undefined, 'owner')).toEqual({ turn: ['user', 'routine'], work: [] })
     expect(ownAfter('outside', 'owner')).toEqual({ turn: ['user', 'routine'], work: [] })
-    // What goes on with a turn of theirs is theirs too, and to work so is what the user answered
-    // it and what another session was told in a turn of theirs.
+    // What Kettu goes on with after a turn of theirs is theirs too, and to work so is what its
+    // agent goes on with, what the user answered it and what a turn of theirs told it.
     expect(ownAfter('owner')).toEqual({
       turn: ['user', 'routine', 'resume'],
-      work: ['user', 'routine', 'resume', 'late_resume', 'answer'],
+      work: ['user', 'routine', 'resume', 'late_resume', 'agent', 'answer'],
     })
     for (const sender of TURN_ORIGINS) {
       expect(ownAfter('owner', sender).work.includes('session')).toBe(isOwnOrigin(sender))
@@ -319,7 +322,8 @@ describe('what starts a turn or joins one', () => {
     expect(queuedSource(undefined)).toBeUndefined()
   })
 
-  it('is written down here with the code that names it', () => {
+  // Parsing the largest files of the host takes seconds on a busy computer.
+  it('is written down here with the code that names it', { timeout: 60_000 }, () => {
     const { named, passedOn } = readFeeds()
     expect(named).toEqual(NAMED_IN)
     expect(passedOn).toEqual(PASSED_ON_IN)

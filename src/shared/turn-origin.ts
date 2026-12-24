@@ -36,10 +36,12 @@ export const TURN_SOURCES = [
   'user',
   /** A Routine starts its run. */
   'routine',
-  /** The session's last turn goes on: a retry, a resume, a compaction, or its agent by itself. */
+  /** Kettu goes on with the session's last turn: a retry, a resume or a compaction. */
   'resume',
   /** The same behind other messages, where the last turn may be another one by then. */
   'late_resume',
+  /** The session's agent goes on by itself, as when a command it left running ended. */
+  'agent',
   /** The user answered a card, whose words the session's agent wrote. */
   'answer',
   /** Kettu reports a Bot's work, having found in the ledger that all of it is the user's own. */
