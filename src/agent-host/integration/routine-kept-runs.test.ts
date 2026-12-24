@@ -450,6 +450,7 @@ it('stops a run at work for that, and keeps its session once someone wrote in it
   ]
   for (const way of ways) {
     const written = await cutShort(way)
+    expect(host.host.sessions.has(written)).toBe(true)
     await untilStatus(window, written, 'ready')
     // What they wrote is still there, and waits for them now that the turn before it was stopped.
     const { session } = await window.open(written)
