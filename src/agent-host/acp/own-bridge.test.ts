@@ -30,8 +30,11 @@ function setup(answers: (Error | string)[]) {
   const log = vi.fn()
   const bridge = new OwnBridge(log)
   const sent: (readonly McpServer[])[] = []
-  const open = (servers: readonly McpServer[] = [OWN, NAMESAKE]): Promise<string> =>
-    bridge.open(servers, async (asked) => {
+  const open = (
+    mcpServers: readonly McpServer[] = [OWN, NAMESAKE],
+    givenUp?: () => boolean,
+  ): Promise<string> =>
+    bridge.open({ mcpServers, givenUp }, async (asked) => {
       sent.push(asked)
       const answer = answers.shift()!
       if (answer instanceof Error) throw answer
@@ -81,6 +84,14 @@ describe('OwnBridge', () => {
     expect(sent).toEqual([[OWN, NAMESAKE], [NAMESAKE], [OWN, NAMESAKE]])
     expect(bridge.refused).toBe(false)
     expect(log).toHaveBeenCalledTimes(1)
+  })
+
+  it('blames no bridge of a session given up as it opened, whose token ended then', async () => {
+    const failed = startFailed([{ name: SERVICE_NAME }])
+    const { bridge, open, sent } = setup([failed, 'a session nobody wants'])
+    await expect(open(undefined, () => true)).rejects.toBe(failed)
+    expect(sent).toHaveLength(1)
+    expect(bridge.refused).toBe(false)
   })
 
   it('blames the bridge only for a refusal that ends without it', async () => {

@@ -3,7 +3,7 @@
 
 import { createRedactor } from '@shared/log/redact'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { AgentRequestError, type McpServer } from '../connection'
+import { AgentRequestError, type McpServer, type SessionOptions } from '../connection'
 import { INVALID_PARAMS, isRecord } from '../mcp-router/jsonrpc'
 import { SERVICE_BRIDGE_NAME, SERVICE_NAME } from '../service-name'
 
@@ -36,10 +36,9 @@ export class OwnBridge {
 
   /** Opens a session by `send`, once more without the bridge when that may be what failed it. */
   async open<T>(
-    servers: readonly McpServer[] | undefined,
+    { mcpServers: all = [], givenUp }: Pick<SessionOptions, 'mcpServers' | 'givenUp'>,
     send: (servers: readonly McpServer[]) => Promise<T>,
   ): Promise<T> {
-    const all = servers ?? []
     const own = all.find(isOwnBridge)
     if (!own) return send(all)
     const rest = all.filter((server) => server !== own)
@@ -49,7 +48,7 @@ export class OwnBridge {
     } catch (error) {
       if (!(error instanceof AgentRequestError)) throw error
       const why = turnedDown(error)
-      if (!why) throw error
+      if (!why || givenUp?.()) throw error
       const opened = await send(rest)
       if (why === 'refused') this.refusedOnce = true
       // An agent may quote what it refused, which holds the session's token.

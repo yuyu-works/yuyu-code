@@ -42,8 +42,8 @@ interface Asked {
 interface ScriptedOptions {
   /** Whether it takes MCP servers over HTTP. */
   http?: boolean
-  /** Throws to refuse a session for its servers. */
-  refuses?(servers: McpServer[]): void
+  /** Throws, or rejects, to refuse a session for its servers. */
+  refuses?(servers: McpServer[]): void | Promise<void>
   /** Whether its process keeps each session open until it ends, and loads none it has open. */
   keeps?: boolean
 }
@@ -108,9 +108,13 @@ class ScriptedAgent {
   private serve() {
     this.processes++
     const open = new Set<string>()
-    const take = (method: Asked['method'], sessionId: string, servers: McpServer[]): void => {
+    const take = async (
+      method: Asked['method'],
+      sessionId: string,
+      servers: McpServer[],
+    ): Promise<void> => {
       this.asked.push({ method, servers })
-      this.takes.refuses?.(servers)
+      await this.takes.refuses?.(servers)
       if (this.takes.keeps && open.has(sessionId)) {
         const data = { reason: 'session_already_open' }
         throw new RequestError(-32901, 'The session is busy.', data)
@@ -128,13 +132,13 @@ class ScriptedAgent {
         },
         authMethods: [],
       }))
-      .onRequest(methods.agent.session.new, (ctx) => {
+      .onRequest(methods.agent.session.new, async (ctx) => {
         const sessionId = `scripted-${++this.sessions}`
-        take('new', sessionId, ctx.params.mcpServers)
+        await take('new', sessionId, ctx.params.mcpServers)
         return { sessionId }
       })
-      .onRequest(methods.agent.session.load, (ctx) => {
-        take('load', ctx.params.sessionId, ctx.params.mcpServers)
+      .onRequest(methods.agent.session.load, async (ctx) => {
+        await take('load', ctx.params.sessionId, ctx.params.mcpServers)
         return {}
       })
       .onRequest(methods.agent.session.prompt, async (ctx) => {
@@ -241,7 +245,9 @@ async function start(takes: ScriptedOptions = {}, options: StartOptions = {}) {
     }
     return { chat, id, release, reopen }
   }
-  const prepare = async (): Promise<string> => (await window.request('sessions.prepare', target)).id
+  /** A draft, `replace` rather than one that opens. */
+  const prepare = async (replace = false): Promise<string> =>
+    (await window.request('sessions.prepare', { ...target, replace })).id
   return { ...(await open()), host, open, prepare, scripted, turnOff, update, window }
 }
 
@@ -612,6 +618,38 @@ it('opens a session without the bridge for an agent that refuses it, and says wh
     expect.stringMatching(/own MCP server.*Invalid params/),
   ])
   expect(log.join('\n')).not.toContain(tokenOf(scripted.asked[0]!))
+})
+
+// New session drops its draft for another as the user picks another folder, and the draft's token
+// ends with it.
+it('hands the bridge to the next session after a draft that was dropped as it opened', async () => {
+  let refuses: ScriptedOptions['refuses']
+  const { chat, open, prepare, scripted } = await start({
+    refuses: (servers) => refuses?.(servers),
+  })
+  await chat('hello')
+  let connect!: () => void
+  const dropped = new Promise<void>((resolve) => (connect = resolve))
+  refuses = async ([server]) => {
+    refuses = undefined
+    await dropped
+    if ((await dial(server)).status === 101) return
+    // As Doubao CLI does when a server does not start.
+    const data = {
+      reason: 'mcp_server_start_failed',
+      servers: [{ name: 'kettu', state: 'failed' }],
+    }
+    throw new RequestError(-32603, 'MCP servers failed to start', data)
+  }
+  const first = expect(prepare()).rejects.toThrow()
+  await vi.waitFor(() => expect(scripted.asked).toHaveLength(2))
+  await prepare(true)
+  connect()
+  await first
+  expect(await (await open()).chat('hi')).toMatch(GUIDE)
+  expect(scripted.asked).toEqual(
+    Array.from({ length: 4 }, () => ({ method: 'new', servers: [bridged('doubao')] })),
+  )
 })
 
 it('opens a session once for an agent that asks for a sign-in', async () => {

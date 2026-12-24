@@ -2101,7 +2101,7 @@ export class AcpV2Connection implements AgentConnection {
     options: SessionOptions,
     send: (servers: AcpV2McpServer[]) => Promise<T>,
   ): Promise<T> {
-    return this.ownBridge.open(options.mcpServers, (servers) =>
+    return this.ownBridge.open(options, (servers) =>
       this.withCrowMcpDiagnostic(() =>
         this.call(() => send(v2McpServers(servers, this.mcpSupport))),
       ),

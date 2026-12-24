@@ -3163,7 +3163,7 @@ export class AcpConnection implements AgentConnection {
     options: SessionOptions,
     send: (servers: AcpMcpServer[]) => Promise<T>,
   ): Promise<T> {
-    return this.ownBridge.open(options.mcpServers, (servers) =>
+    return this.ownBridge.open(options, (servers) =>
       this.withCrowMcpDiagnostic(() => this.call(() => send(mcpServers(servers)))),
     )
   }

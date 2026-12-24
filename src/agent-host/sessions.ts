@@ -17260,6 +17260,7 @@ export class SessionManager {
     options?: { freshPrefix?: boolean },
   ): Promise<SessionOptions> {
     const freshPrefix = options?.freshPrefix === true
+    const opening = this.live.get(sessionId)
     if (
       (freshPrefix || record.acpSessionId === '') &&
       (harnessOf(record.agentId) === 'antigravity' || harnessOf(record.agentId) === 'codex') &&
@@ -17444,6 +17445,9 @@ export class SessionManager {
           : undefined
     return {
       mcpServers: [...own, ...library],
+      ...(opening && own[0]?.type === 'stdio'
+        ? { givenUp: () => this.live.get(sessionId) !== opening }
+        : {}),
       ...(record.imported && record.scratch && harness === 'claude-code'
         ? { searchAllProjects: true }
         : {}),

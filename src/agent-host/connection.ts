@@ -723,6 +723,11 @@ export interface SessionOptions {
   /** An imported Claude transcript has no usable original working directory. */
   searchAllProjects?: true
   mcpServers?: readonly McpServer[]
+  /**
+   * Whether Kettu gave the session up as it opened, for one handed the bridge to Kettu's own server.
+   * The bridge's token ended then, so that it failed says nothing of what the agent takes.
+   */
+  givenUp?(): boolean
   /** Folders whose subfolders are skills Kettu adds, for an agent that takes extra skill roots. */
   skillRoots?: readonly string[]
   /** Plugin folders Kettu adds, for an agent that loads local plugins. */
