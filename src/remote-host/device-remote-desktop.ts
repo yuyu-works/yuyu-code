@@ -288,10 +288,11 @@ export function bridgeRemoteDesktopDataLane(
     rdSessionId: string
     signal: AbortSignal
     active(): void
-    /** This computer began to end the viewer, and `release` follows within FAREWELL_MS. */
+    /** This computer began to end the viewer: `release` or `rejected` follows in FAREWELL_MS. */
     leaving(): void
     /** A stream ended, by the device or by this computer's own side of the viewer. */
     release(by: 'device' | 'here'): void
+    /** A stream was refused FAREWELL_MS ago. */
     rejected(): void
   },
 ): () => void {
@@ -307,6 +308,12 @@ export function bridgeRemoteDesktopDataLane(
     leaving.abort()
     dedicated.leaving()
     setTimeout(() => dedicated.release('here'), FAREWELL_MS).unref?.()
+  }
+  // A refusal needs the same time as a goodbye, or the device sees a lost line and tries again.
+  const refused = (): void => {
+    if (!dedicated) return
+    dedicated.leaving()
+    setTimeout(() => dedicated.rejected(), FAREWELL_MS).unref?.()
   }
   const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
     const stage = `Data lane: ${request.acceptVia ?? request.via} ${channel}`
@@ -347,7 +354,7 @@ export function bridgeRemoteDesktopDataLane(
     if (!port) {
       log('info', `${stage} unavailable`)
       request.reject(unavailable())
-      dedicated?.rejected()
+      refused()
       return
     }
 
@@ -385,7 +392,7 @@ export function bridgeRemoteDesktopDataLane(
         if (settled) return
         settled = true
         dedicated?.signal.removeEventListener('abort', aborted)
-        if (!stream && !dedicated?.signal.aborted) dedicated?.rejected()
+        if (!stream && !dedicated?.signal.aborted) refused()
         resolve()
       }
       dedicated?.signal.addEventListener('abort', aborted, { once: true })

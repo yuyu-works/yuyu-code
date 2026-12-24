@@ -135,6 +135,10 @@
     "en": "You may only control your own Remote Desktop viewer session.",
     "zh-CN": "你只能控制自己的远程桌面查看会话。"
   },
+  "rd_owner_disconnected": {
+    "en": "Someone at that computer disconnected this session. Open Remote Desktop again to reconnect.",
+    "zh-CN": "那台电脑上的人断开了这次连接。要继续使用，请重新打开远程桌面。"
+  },
   "rd_viewer_not_active": {
     "en": "The Remote Desktop viewer is not active.",
     "zh-CN": "远程桌面查看器未处于活动状态。"
