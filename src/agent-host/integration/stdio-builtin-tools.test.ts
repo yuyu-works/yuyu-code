@@ -333,7 +333,10 @@ it('hands no tools from the next session on once they are off, a prepared one in
     })
     expect(GUIDE.test(told)).toBe(!off)
     const agents = await window.request('agents.list', undefined)
-    expect(agents.find(({ id }) => id === 'doubao')!.followsTerminals).toBe(!off)
+    const status = agents.find(({ id }) => id === 'doubao')!
+    // The Marketplace says a change waits for the next start while the two differ.
+    expect(status.kettuServer).toEqual({ runs: !off, active: !off, bridged: true })
+    expect(status.followsTerminals).toBe(!off)
   }
   expect(scripted.processes).toBe(1)
 })

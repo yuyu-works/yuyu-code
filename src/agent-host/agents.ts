@@ -14830,6 +14830,10 @@ export class AgentManager {
         { mcpHttp, mcpStdio: init?.capabilities.mcpStdio ?? capabilities?.mcpStdio },
         this.deps.ownBridge?.() === true && !slot.runtime?.connection.refusesOwnBridge,
       ) === 'bridge'
+    // A running process keeps the server it started with; the setting is for the next start, or
+    // over the bridge for the next session once it is off.
+    const started = this.running(slot) ? (slot.runtime?.kettu ?? null) : null
+    const kettuActive = bridged ? started && this.kettuOn(slot.id) : started
     return {
       id: slot.id,
       name: slot.name,
@@ -14992,15 +14996,13 @@ export class AgentManager {
         : null,
       kettuServer: {
         runs: this.kettuOn(slot.id),
-        active: this.running(slot) ? (slot.runtime?.kettu ?? null) : null,
+        active: kettuActive,
         ...(bridged ? { bridged: true as const } : {}),
       },
       skills: takesSkills(slot.id, this.kettuOn(slot.id)),
-      // A running process keeps the server it started with; the setting is for the next start, or
-      // over the bridge for the next session once it is off.
       followsTerminals:
-        ((this.running(slot) ? slot.runtime?.kettu : null) ?? this.kettuOn(slot.id)) &&
-        (bridged ? this.kettuOn(slot.id) : mcpHttp !== false) &&
+        (kettuActive ?? this.kettuOn(slot.id)) &&
+        (mcpHttp !== false || bridged) &&
         offersTerminalFollow(this.deps.settings().mcp.kettu),
       capabilities: {
         loadSession: capabilities?.loadSession ?? false,
