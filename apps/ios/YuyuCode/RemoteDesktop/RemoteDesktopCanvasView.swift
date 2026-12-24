@@ -246,7 +246,8 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
       needsRelayout = true
     }
     let countsChanged = self.countsClicks != countsClicks
-    if modeChanged || countsChanged {
+    let controlLost = self.canControl && !canControl
+    if modeChanged || countsChanged || controlLost {
       self.countsClicks = countsClicks
       taps.end()
     }

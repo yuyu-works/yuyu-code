@@ -128,6 +128,22 @@ import Testing
     #expect(places == [0.4, 0.4, 0.41])
   }
 
+  @Test func losingControlEndsTheClickRow() {
+    var phone = Phone(counts: true)
+    phone.sticky.tap(.meta, at: 0)
+    phone.send(.click)
+
+    phone.canControl = false
+    phone.send(.click, .next)
+
+    phone.canControl = true
+    phone.pointer = Point(x: 0.8, y: 0.2)
+    phone.send(.click, .next)
+
+    #expect(Self.brief(phone.sent) == ["meta+click 1", "click 1"])
+    #expect(phone.sent.last?.json["x"]?.numberValue == 0.8)
+  }
+
   @Test func onlyLeftClicksMakeARow() {
     var phone = Phone(counts: true)
     phone.send(.click)
