@@ -6,11 +6,12 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { describe, expect, it, type TestContext } from 'vitest'
+import { describe, expect, it, vi, type TestContext } from 'vitest'
 import type { PortChannel } from '@shared/port-channel'
 import {
   BEAT_MS,
   DEVICE_KEEPALIVE,
+  DEVICE_RELAY_KEEPALIVE,
   HOST_KEEPALIVE,
   type KeepaliveTimings,
 } from '@shared/remote/keepalive'
@@ -22,7 +23,7 @@ import { HostClient } from './client'
 import { DeviceStore } from './devices'
 import { HostStore } from './hosts'
 import { PairingCodes } from './pairing'
-import { RemoteServer } from './server'
+import { RemoteServer, type AcceptVia } from './server'
 import { clearUploads } from './uploads'
 import { memoryPorts, memoryTransports } from './testing/memory'
 import { shaped } from './testing/shaped'
@@ -155,6 +156,7 @@ async function connect(
   make: (options: ClientOptions) => Promise<Client>,
   answer: (agent: PortChannel, request: { id: number; params: unknown }) => void = () => {},
   line = SLOW,
+  via: AcceptVia = 'direct',
 ) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'yuyu-slow-line-'))
   onTestFinished(() => rm(dir, { recursive: true, force: true }))
@@ -200,7 +202,7 @@ async function connect(
     connect: async () => {
       connections++
       const [deviceEnd, hostEnd] = memoryTransports()
-      server.accept(shaped(hostEnd, line), 'direct')
+      server.accept(shaped(hostEnd, line), via)
       return shaped(deviceEnd, line)
     },
   })
@@ -329,4 +331,53 @@ describe.each([
       expect(connections()).toBe(1)
     },
   )
+})
+
+/** What is left of a line of 350 ms and 15 to 20% loss: a full frame takes it 13 s. */
+const LOSSY = { bytesPerSec: 5 * 1024 * FASTER }
+
+/** The browser's link with the waits that the phones and it have on a relay. */
+const phone =
+  (waits: KeepaliveTimings) =>
+  async ({ expect, key, hostKey, connect }: ClientOptions): Promise<Client> => {
+    const link: HostLink = new HostLink({
+      dial: connect,
+      routes: () => [{ key: 'the only relay', relay: true, dial: connect }],
+      hostKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'Chrome' }),
+      keepalive: faster(waits),
+    })
+    return {
+      events: [],
+      start: async () => {
+        link.start()
+        await expect.poll(() => link.state.kind).toBe('connected')
+      },
+      stop: () => link.stop(),
+      request: (method, params) => link.request(method, params),
+    }
+  }
+
+describe.each([
+  { name: 'a phone', waits: DEVICE_RELAY_KEEPALIVE },
+  // Up to 0.2.9 it gave up 9 s after the last whole frame, so only shorter frames help it.
+  { name: 'an older phone', waits: { ...DEVICE_RELAY_KEEPALIVE, waitingAnswerMs: 6_000 } },
+])('$name on the only relay it has', ({ waits }) => {
+  it('stays while a session of 33 KB comes in', { timeout: 20_000 }, async (context) => {
+    const text = base64(randomBytes(33 * 1024))
+    const { client, connections } = await connect(
+      context,
+      phone(waits),
+      (agent, { id }) => agent.send({ type: 'response', id, result: { text } }),
+      LOSSY,
+      'own-relay',
+    )
+    const answer = client.request('sessions.open', { sessionId: 's' })
+    answer.catch(() => {})
+    // The answer, or a second connection, which has to carry the same frame again.
+    await Promise.race([answer, vi.waitUntil(() => connections() > 1, { timeout: 15_000 })])
+    expect(connections()).toBe(1)
+    await expect(answer).resolves.toEqual({ text })
+  })
 })

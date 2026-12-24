@@ -684,6 +684,7 @@ export async function archiveRemoteBotSession(params: {
     await callHost(call.hostId, 'sessions.toolArchive', {
       sessionId: call.sessionId,
       subSessions: true,
+      ...(call.ifUnused ? { ifUnused: true } : {}),
     })
   } catch (error) {
     if (!isUnknownRemoteMethod(error)) throw error
@@ -752,7 +753,10 @@ export async function respondRemoteBotPermission(params: {
     ...call.answer,
   }
   try {
-    const res = await callHost(call.hostId, 'sessions.toolRespondPermission', payload)
+    const res = await callHost(call.hostId, 'sessions.toolRespondPermission', {
+      ...payload,
+      ...(call.from ? { from: call.from } : {}),
+    })
     return { ok: true, data: res }
   } catch (error) {
     if (!isUnknownRemoteMethod(error)) throw error
@@ -806,6 +810,7 @@ function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
     lastTurnReason: summary.lastTurn?.reason ?? null,
     workPending: summary.workPending === true,
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+    ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
   }
 }

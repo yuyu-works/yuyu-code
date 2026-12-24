@@ -22,7 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,6 +62,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -324,7 +324,7 @@ internal fun RecordingContent(
             if (recording) {
                 Box(Modifier.size(7.dp).background(colors.dangerStrong, CircleShape))
             } else {
-                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = colors.control)
+                DotMatrix(size = 12.dp, color = colors.control)
             }
             Text(when {
                 phase == VoicePhase.FINALIZING -> label("Finishing recognition…", "正在完成识别…")

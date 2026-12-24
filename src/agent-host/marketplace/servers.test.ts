@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { MarketServer, McpSpec, McpValue } from '@shared/marketplace'
 import { heldKeys, mcpTargetOf, withConfirmedKeys } from '@shared/yuyu/mcp-key-targets'
+import { SERVICE_BRIDGE_NAME, SERVICE_NAME } from '../service-name'
 import {
   ALL_TRANSPORTS,
+  bridgeEntry,
   heldKeyState,
   keysFor,
   keyState,
@@ -262,4 +264,33 @@ describe('the keys of a server whose address or command changed', () => {
     expect(line).not.toContain('fixture-key-0002')
     expect(line).toMatch(/^sent .* to one\.example$/)
   })
+})
+
+it.each([
+  ['win32', [{ name: 'SystemRoot', value: 'C:\\WINDOWS' }]],
+  ['darwin', []],
+] as const)('starts every bridge of a session with the same variables on %s', (platform, more) => {
+  const access = { origin: 'http://127.0.0.1:4100', token: 'session-token', allow: () => {} }
+  const own = { SYSTEMROOT: 'C:\\WINDOWS', PATH: '/bin', OPENAI_API_KEY: 'sk-users-own' }
+  const options = { bridge: '/app/kettu-mcp-bridge', platform, env: own }
+  const bridgeTo = (server: string) => ({
+    type: 'stdio',
+    command: '/app/kettu-mcp-bridge',
+    args: ['mcp', 'connect', server, '--agent', 'doubao'],
+    env: [
+      { name: 'KETTU_MCP_URL', value: 'http://127.0.0.1:4100' },
+      { name: 'KETTU_MCP_TOKEN', value: 'session-token' },
+      ...more,
+    ],
+    secret: true,
+  })
+
+  const notes = server({ type: 'stdio', command: 'notes-server', args: [], env: [] })
+  const transports = { mcpHttp: false, mcpSse: false, mcpStdio: true }
+  expect(
+    libraryServers([notes], new Map(), 'doubao', transports, { ...options, router: access }),
+  ).toEqual([{ name: 'notes', ...bridgeTo('notes') }])
+  expect(
+    bridgeEntry({ name: SERVICE_NAME }, SERVICE_BRIDGE_NAME, 'doubao', access, options),
+  ).toEqual({ name: 'kettu', ...bridgeTo('kettu:session') })
 })

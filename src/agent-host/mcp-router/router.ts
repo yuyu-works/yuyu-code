@@ -58,6 +58,7 @@ import {
   type Id,
   type Message,
 } from './jsonrpc'
+import { SessionLine, SLOW_CALL_MS } from './session-line'
 import { toolGuard, type ToolChanges } from './tool-changes'
 import { LineTransport, StatelessTransport } from './transports'
 
@@ -99,6 +100,11 @@ export interface RouterCaller {
   servers: ReadonlySet<string>
   /** For a token a folder's sessions share: those sessions, else absent. */
   sessions?: ReadonlySet<string>
+  /**
+   * The agent's process keeps the session open until it exits, with the bridges it started, and
+   * takes one that ends, or refuses to start again, for the end of the conversation.
+   */
+  kept?: true
   /** A bridge started from an agent's or app's own file, with no session behind it. */
   terminal?: { agentId: AgentId | null; app?: McpTerminalApp }
 }
@@ -228,6 +234,8 @@ interface Linked {
   link: Link
   caller: RouterCaller
   serverId: string
+  /** What it runs over, for a bridge of a session the agent's process keeps open. */
+  kept?: SessionLine
 }
 
 /** The stderr of one instance, kept past its end until newer ones push it out. */
@@ -445,23 +453,30 @@ export class McpRouter {
   /**
    * The bridge's upgrade, its token already checked: lines of JSON-RPC from here on. A terminal's
    * bridge for a server its agent or folder does not get answers as a server with no tools, as an
-   * entry left in a file after its takeover was turned off does.
+   * entry left in a file after its takeover was turned off does, and as a kept session's does that
+   * starts again after the server was taken away.
    */
   upgrade(socket: Duplex, head: Buffer, caller: RouterCaller, name: string): void {
     if (this.closing) return refuseUpgrade(socket, 503, 'The router is closed')
     const server = this.deps.servers().find((item) => item.name === name && item.on)
-    if (!server && caller.terminal) return this.upgradeEmpty(socket, head, name)
+    const quiet = caller.terminal !== undefined || caller.kept === true
+    if (!server && quiet) return this.upgradeEmpty(socket, head, name)
     if (!server)
       return refuseUpgrade(socket, 404, `${PRODUCT_NAME} has no MCP server named ${name}`)
     if (!caller.servers.has(server.id)) {
-      if (caller.terminal) return this.upgradeEmpty(socket, head, name)
+      if (quiet) return this.upgradeEmpty(socket, head, name)
       return refuseUpgrade(socket, 403, `${name} was not given to this session`)
     }
     if (caller.terminal) socket.once('close', () => this.forget(caller.key))
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${BRIDGE_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`,
     )
-    const transport = new LineTransport(socket)
+    const transport = caller.kept
+      ? new SessionLine(socket, {
+          reaches: () => caller.servers.has(server.id),
+          slowMs: SLOW_CALL_MS,
+        })
+      : new LineTransport(socket)
     this.link(server, caller, transport)
     void transport.start()
     transport.push(head)
@@ -553,7 +568,12 @@ export class McpRouter {
     closed?: () => void,
   ): Link {
     const instance = this.instanceFor(server, caller)
-    const linked: Linked = { link: null as never, caller, serverId: server.id }
+    const linked: Linked = {
+      link: null as never,
+      caller,
+      serverId: server.id,
+      ...(down instanceof SessionLine ? { kept: down } : {}),
+    }
     linked.link = new Link(
       instance,
       down,
@@ -900,8 +920,32 @@ export class McpRouter {
   }
 
   /**
+   * The caller's session closed and may open again: what runs for it ends as when its token does,
+   * but its kept bridges stay, and refuse what they get while the token does not reach the server.
+   */
+  rest(callerKey: string): void {
+    for (const [key, entry] of [...this.clients]) {
+      if (entry.callerKey === callerKey) this.clients.delete(key)
+    }
+    for (const { caller, kept, link } of [...this.links]) {
+      if (caller.key !== callerKey) continue
+      if (kept) kept.cancel()
+      else link.close()
+      if (kept && own(link.instance)) void link.instance.stop('closed')
+    }
+  }
+
+  /** Cancels what the caller's kept bridges run; `left`: only what none waits for any more. */
+  cancelCalls(callerKey: string, left: boolean): void {
+    for (const { caller, kept } of this.links) {
+      if (caller.key === callerKey) kept?.cancel(left)
+    }
+  }
+
+  /**
    * The library changed: a server removed, or one whose command, keys or run settings changed,
-   * has its processes stopped and its connections closed, which agents open again.
+   * has its processes stopped and its connections closed, which agents open again. A kept bridge
+   * is refused instead, until its agent starts it again.
    */
   serversChanged(changed: ReadonlySet<string> = new Set()): void {
     const servers = new Map(this.deps.servers().map((server) => [server.id, server]))
@@ -926,7 +970,11 @@ export class McpRouter {
         specDigest(server.spec) === instance.options.spec &&
         sharingOf(server) === instance.sharing
       if (same) continue
-      for (const link of [...instance.links]) link.close()
+      for (const { kept, link } of [...this.links]) {
+        if (link.instance !== instance) continue
+        if (kept) kept.end()
+        else link.close()
+      }
       void instance.stop('removed')
       this.instances.delete(key)
     }
@@ -991,11 +1039,15 @@ export class McpRouter {
     for (const linked of [...this.links]) {
       if (linked.serverId !== serverId || !mine(linked.caller, sessionId)) continue
       const { instance } = linked.link
-      if (instance.sharing === 'session' || instance.sharing === 'link') stops.add(instance)
-      linked.link.close()
+      if (own(instance)) stops.add(instance)
+      if (linked.kept) linked.kept.cancel()
+      else linked.link.close()
     }
     this.failures.delete(serverId)
-    await Promise.all([...stops].map((instance) => instance.stop('removed')))
+    await Promise.all(
+      // The next request over a kept bridge starts it again.
+      [...stops].map((instance) => instance.stop(instance.links.size > 0 ? 'closed' : 'removed')),
+    )
   }
 
   /** Stops one instance by its id; its links stay and the next request starts it again. */
@@ -1089,6 +1141,11 @@ export class McpRouter {
  */
 function signInNeeded(name: string): string {
   return `${name} needs sign-in; sign in to it in ${PRODUCT_NAME}'s Marketplace`
+}
+
+/** Whether an instance runs for one session alone. */
+function own({ sharing }: Instance): boolean {
+  return sharing === 'session' || sharing === 'link'
 }
 
 /** Whether a caller is, or takes in, the session. */

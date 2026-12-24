@@ -1655,14 +1655,14 @@ test('turning sponsor nodes off leaves the session and the standby through one a
   assert.equal(late.through(sponsor).length, 1);
 });
 
-test('default keepalive timings preserve direct 2s+3s, idle 10s+5s, and two-tier relay 3s/5s/9s', () => {
+test('default keepalive timings preserve direct 2s+3s, idle 10s+5s, and two-tier relay 3s/5s/15s', () => {
   assert.equal(IDLE_KEEPALIVE_QUIET_MS, 10000);
   assert.equal(IDLE_KEEPALIVE_ANSWER_MS, 5000);
   assert.equal(DIRECT_WAITING_QUIET_MS, 2000);
   assert.equal(DIRECT_WAITING_ANSWER_MS, 3000);
   assert.equal(RELAY_WAITING_QUIET_MS, 3000);
   assert.equal(RELAY_WAITING_EARLY_COMPARE_MS, 2000);
-  assert.equal(RELAY_WAITING_ANSWER_MS, 6000);
+  assert.equal(RELAY_WAITING_ANSWER_MS, 12000);
   assert.deepEqual(DEFAULT_HOST_KEEPALIVE_TIMINGS, {
     quietMs: 10000,
     answerMs: 5000,
@@ -1670,7 +1670,7 @@ test('default keepalive timings preserve direct 2s+3s, idle 10s+5s, and two-tier
     waitingAnswerMs: 3000,
     relayWaitingQuietMs: 3000,
     relayWaitingEarlyCompareMs: 2000,
-    relayWaitingAnswerMs: 6000,
+    relayWaitingAnswerMs: 12000,
   });
 });
 
@@ -1783,6 +1783,39 @@ test('traffic arriving between relay early compare and answer deadline cancels h
   assert.equal(f.states.includes('reconnecting'), false);
   await f.publish({ type: 'response', id: 1, result: 'ok' });
   await pending;
+});
+
+// A packet lost several times in a row holds up all behind it; then everything comes, in order.
+test('a stall of 12s on the only relay, 20 times as fast, shows no drop', async t => {
+  const usual = DEFAULT_HOST_KEEPALIVE_TIMINGS;
+  let stalled = null;
+  const f = await fixture(t, {
+    available: [RELAY_URL],
+    // Without holding up the send, or the ping would count as still going out.
+    onPing: async round => {
+      void Promise.resolve(stalled).then(() => round.closed ? undefined : round.send({ type: 'pong' }));
+    },
+    linkOptions: {
+      keepaliveTimings: {
+        quietMs: usual.quietMs / 20,
+        answerMs: usual.answerMs / 20,
+        relayWaitingQuietMs: usual.relayWaitingQuietMs / 20,
+        relayWaitingEarlyCompareMs: usual.relayWaitingEarlyCompareMs / 20,
+        relayWaitingAnswerMs: usual.relayWaitingAnswerMs / 20,
+      },
+    },
+  });
+  const first = f.current;
+  stalled = delay(600);
+  const pending = f.request(909);
+  await stalled;
+  await until(() => f.read.length === 1);
+  await f.publish({ type: 'response', id: f.read[0].id, result: 'held up' });
+  await pending;
+  assert.equal(f.received.at(-1).result, 'held up');
+  assert.equal(first.closed, false);
+  assert.equal(f.rounds.length, 1);
+  assert.equal(f.states.includes('reconnecting'), false);
 });
 
 test('stalled relay request hard disconnects after relayWaitingQuiet + relayWaitingAnswer and reports failure', async t => {

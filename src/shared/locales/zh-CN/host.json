@@ -941,6 +941,7 @@
     "outOfReach": "找不到放工作树的文件夹 {{path}}。盘没接上就先接上；是你删掉的，建回这个文件夹再试",
     "notLinkedBack": "{{path}} 没能接回项目，里面的文件都没动：{{reason}}",
     "branchElsewhere": "分支 {{branch}} 已在 {{path}} 检出",
+    "listedElsewhere": "Git 登记的位置是 {{path}}，检出的是别的分支，那里可能是另一个工作树。它在别的盘上，就先接上那块盘；是这个文件夹以前的位置，就在这个文件夹里运行 `git worktree repair`。然后重试",
     "otherFiles": "里面有分支 {{branch}} 上没有的文件，例如 {{file}}。把这个文件夹挪走，就能重建工作树",
     "filesUnknown": "无法确定 {{path}} 里有没有未提交的文件。请检查这个文件夹，再重试",
     "includeProblem": {

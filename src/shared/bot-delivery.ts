@@ -232,6 +232,11 @@ export function botDeliveryPr(delivery: BotDelivery | null | undefined): number 
   return delivery?.steps.find((step) => step.kind === 'pr')?.pr ?? null
 }
 
+/** The branch a delivery says its change merges into, in its work session's own words. */
+export function botDeliveryInto(delivery: BotDelivery | null | undefined): string | undefined {
+  return delivery?.steps.find((step) => step.kind === 'merge')?.into
+}
+
 /** Whether a delivery is behind the work: its change was thrown away, or merged and cleaned up. */
 export function botDeliveryOver(delivery: BotDelivery): boolean {
   return delivery.cleanedAt !== undefined || delivery.choice === 'discard'

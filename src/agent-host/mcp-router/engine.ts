@@ -83,7 +83,7 @@ export interface LinkPolicy {
 const OPEN_POLICY: LinkPolicy = { toolOff: () => false, serverOff: () => false }
 
 /** What each list answers with while the server is turned off for a session. */
-const EMPTY_LISTS: Record<string, Record<string, unknown>> = {
+export const EMPTY_LISTS: Record<string, Record<string, unknown>> = {
   'tools/list': { tools: [] },
   'prompts/list': { prompts: [] },
   'resources/list': { resources: [] },

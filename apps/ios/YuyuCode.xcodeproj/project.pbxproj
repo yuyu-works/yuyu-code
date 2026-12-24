@@ -112,6 +112,8 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				App/ShownStrings.swift,
+				Common/DotMatrix.swift,
+				Common/DotsProgressStyle.swift,
 				Theme/AgentMark.swift,
 				Theme/AgentMarkArt.swift,
 				Theme/HostIcon.swift,

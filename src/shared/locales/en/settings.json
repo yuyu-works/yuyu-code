@@ -2584,7 +2584,7 @@
         "acpNoForkAtMessage": "Full-session fork only; ACP does not carry a message fork point",
         "acpNoRewind": "ACP does not provide a session rewind method",
         "acpStdioAlwaysHttpDepends": "Stdio always works; HTTP MCP depends on the ACP adapter",
-        "acpStdioOnlyNoHttp": "Stdio only; adapter does not advertise HTTP MCP",
+        "acpStdioOnlyNoHttp": "Stdio only; built-in tools and MCP servers connect through a local bridge",
         "agyForkHistoryFallback": "Native fork at session end (agy 1.5.23+); earlier-message fork carries truncated context",
         "agyForkMinVersion": "Requires Antigravity CLI 1.5.23 or later",
         "agyRewindMinVersion": "Requires Antigravity CLI 1.5.28 or later (native per-turn forking)",

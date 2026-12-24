@@ -1,6 +1,8 @@
 // Who set off a session's turn, the one judgment Kettu's own confirmations follow. It belongs to
 // the turn, not to the session: the same session can answer its owner and then someone else.
 
+import { lowestGrantLevel } from '@shared/bot-grants'
+import type { BotGrantLevel } from '@shared/bots'
 import type { FromSession, QueuedPrompt } from '@shared/thread'
 import type { SessionRecord } from './storage'
 
@@ -21,6 +23,18 @@ export function isTurnOrigin(value: unknown): value is TurnOrigin {
 /** A prompt as its origin is read from it; `own` when the user wrote it in this session. */
 export interface TurnPrompt extends Pick<QueuedPrompt, 'from' | 'channel' | 'approval' | 'kettu'> {
   own: boolean
+}
+
+/** What a message says of the turn that sent it; empty when that is not known. */
+export type OutsideMark = Pick<FromSession, 'ceiling' | 'outside'>
+
+export function outsideMark(
+  origin: TurnOrigin | undefined,
+  ceiling: BotGrantLevel | undefined,
+): OutsideMark {
+  if (origin === undefined) return {}
+  if (origin !== 'outside') return { ceiling: null }
+  return { ...(ceiling ? { ceiling } : {}), outside: true }
 }
 
 type OriginRecord = Pick<
@@ -59,6 +73,34 @@ export function turnOriginOf(record: OriginRecord): TurnOrigin {
 function carriesOn({ from, approval, kettu }: TurnPrompt): boolean {
   if (from) return from.sessionId === '' && from.event !== undefined
   return approval === true || kettu === true
+}
+
+/**
+ * The highest level work sent out in the turn that `prompts` start, or join, may get: the lowest of
+ * what each one that is `outside` allows. Undefined when none is, or when one does not say; null
+ * when each says that nobody else was behind it, so that only its session's later turn was.
+ * `sender` tells both of a sending session's turn.
+ */
+export function ceilingOfPrompts(
+  record: OriginRecord & Pick<SessionRecord, 'turnCeiling'>,
+  prompts: readonly TurnPrompt[],
+  sender: {
+    outside: (from: FromSession) => boolean
+    ceiling: (from: FromSession) => BotGrantLevel | null | undefined
+  },
+  options?: { joins?: boolean },
+): BotGrantLevel | null | undefined {
+  const allowed = prompts
+    .filter((prompt) => originOfPrompt(record, prompt, sender.outside) === 'outside')
+    .map((prompt) => {
+      if (carriesOn(prompt)) return record.turnCeiling
+      const ceiling = prompt.from && sender.ceiling(prompt.from)
+      // Such a session answers someone else, whoever writes to it.
+      return ceiling === null && holdsOutsideText(record) ? undefined : ceiling
+    })
+  if (options?.joins && turnOriginOf(record) === 'outside') allowed.push(record.turnCeiling)
+  if (allowed.length === 0 || allowed.includes(undefined)) return undefined
+  return lowestGrantLevel(...allowed) ?? null
 }
 
 /**

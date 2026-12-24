@@ -92,13 +92,12 @@ struct SessionMcpSection: View {
         Task { await apply() }
       } label: {
         if applying {
-          ProgressView().controlSize(.small)
+          ProgressView().controlSize(.small).loadingInk(Palette.primaryInk)
         } else {
           Text("Use now").foregroundStyle(Palette.primaryInk)
         }
       }
       .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
-      .tint(Palette.primaryInk)
       .foregroundStyle(Palette.primaryInk)
       .disabled(applying || !idle || !host.state.isConnected)
     }

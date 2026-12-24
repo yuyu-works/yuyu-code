@@ -262,6 +262,7 @@ import {
 } from './artifacts/runtime/sample-capability'
 import { buildGenUiStandaloneArtifactHtml, type GenUiState } from '@shared/genui'
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
+import { SERVICE_BRIDGE_NAME } from './service-name'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { DamagedRecords } from './damaged-records'
@@ -406,6 +407,7 @@ import {
 } from './settings/tools'
 import {
   ALL_TRANSPORTS,
+  bridgeEntry,
   heldCheck,
   heldKeyState,
   keysFor,
@@ -2394,6 +2396,8 @@ export class AgentHost {
           ? this.sessions.reportRemoteBotDelivery(sessionId, report)
           : this.bots.reportDelivery(sessionId, report),
       handoff: (params) => this.bots.handoff(params),
+      turnOrigin: (sessionId) => this.bots.originOf(sessionId),
+      turnCeiling: (sessionId) => this.bots.ceilingOf(sessionId),
       canSeeBot: (sessionId, botId) => this.bots.canSeeBot(sessionId, botId),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
@@ -3030,6 +3034,7 @@ export class AgentHost {
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
       isOwnerDelegationSource: (sessionId) => this.sessions.isOwnerDelegationSource(sessionId),
       turnFromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
+      turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create(params),
@@ -3138,6 +3143,7 @@ export class AgentHost {
         isStep: (sessionId) =>
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
           this.sessions.isTaskStepSession(sessionId),
+        reportsAsText: (sessionId) => this.sessions.usesStructuredReport(sessionId),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         approvesWorkflows: (sessionId) => this.sessions.gatePasses(sessionId, 'workflow.approve'),
         saveApproved: async (sessionId, text) => {
@@ -3356,6 +3362,10 @@ export class AgentHost {
       libraryServer: (serverId) =>
         this.settings.marketplace.mcp.find((server) => server.id === serverId) ?? null,
       builtinFilter: () => this.settings.mcp.kettu,
+      turnedOff: (sessionId) => {
+        const agentId = this.sessions.sessionAgent(sessionId)
+        return agentId !== null && this.settings.mcp.kettu.off.includes(agentId)
+      },
       disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills,
       cliAgents: {
         permissionCount: (sessionId) => this.sessions.permissionCount(sessionId),
@@ -3410,8 +3420,9 @@ export class AgentHost {
             : this.agents.readFirstOptions(agentId),
         choices: (sessionId) => this.sessions.toolChoices(sessionId),
         held: (sessionId) => this.sessions.firstHeld(sessionId),
-        send: (sessionId, text, from, now) =>
-          this.sessions.sendFromTool(sessionId, text, from, now),
+        send: (sessionId, text, from, now, check) =>
+          this.sessions.sendFromTool(sessionId, text, from, now, check),
+        messageMode: (sessionId) => this.sessions.messageMode(sessionId),
         switchAgent: (sessionId, params) => this.sessions.switchAgentFromTool(sessionId, params),
         stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
         beginStop: (params) => this.bots.beginSessionStop(params),
@@ -3435,6 +3446,7 @@ export class AgentHost {
         permission: (sessionId) => this.sessions.toolPermission(sessionId),
         botWorkPermission: (sessionId, hostId) =>
           this.bots?.workPermissionForSession(hostId ?? null, sessionId) ?? null,
+        workLevel: (hostId, sessionId) => this.bots.workLevel(hostId, sessionId),
         starterRank: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
         inheritanceScope: (callerId, target) => this.sessions.inheritanceScope(callerId, target),
@@ -3453,7 +3465,7 @@ export class AgentHost {
         },
         botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
         botFolderWorkLevel: (sessionId, botId) => this.bots.folderWorkLevel(sessionId, botId),
-        botUserSessionLevel: (callerId, target) => {
+        botUserSessionLevel: (callerId, target, turnCeiling) => {
           const botId =
             this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
           if (!botId) return null
@@ -3462,12 +3474,21 @@ export class AgentHost {
             callerId,
             this.sessions.botRefOf(callerId),
             target,
+            turnCeiling,
           )
         },
-        requestBotGrant: async (callerId, target, level, reason) => {
+        turnOrigin: (sessionId) => this.bots.originOf(sessionId),
+        turnCeiling: (sessionId) => this.bots.ceilingOf(sessionId),
+        requestBotGrant: async (callerId, target, level, reason, turnOrigin) => {
           const answer = await this.botTools.requestForDispatch(
             { sessionId: callerId, project: '' },
-            { hostId: target.hostId, projectPath: target.projectPath, level, reason },
+            {
+              hostId: target.hostId,
+              projectPath: target.projectPath,
+              level,
+              reason,
+              ...(turnOrigin ? { turnOrigin } : {}),
+            },
           )
           if (answer.kind === 'granted') return null
           return answer.waiting
@@ -3477,10 +3498,10 @@ export class AgentHost {
         botSender: (botId) => this.bots.senderOf(botId),
         sendFromBot: (sessionId, text, from, options) =>
           this.sessions.sendFromBot(sessionId, text, from, options),
-        handoffFollowUp: (callerSessionId, targetSessionId, text, now) =>
-          this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now),
-        rearmBotWork: (targetHostId, sessionId) =>
-          this.bots.rearmForRework(targetHostId, sessionId),
+        handoffFollowUp: (callerSessionId, targetSessionId, text, now, origin) =>
+          this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now, origin),
+        rearmBotWork: (targetHostId, sessionId, origin, ceiling) =>
+          this.bots.rearmForRework(targetHostId, sessionId, { sentBy: { origin, ceiling } }),
         botReportsWorkTo: (targetHostId, sessionId, callerSessionId) =>
           this.bots.reportsWorkSessionTo(targetHostId, sessionId, callerSessionId),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
@@ -3507,6 +3528,8 @@ export class AgentHost {
               ...(params.routingReason ? { routingReason: params.routingReason } : {}),
               ...(params.retryOf ? { retryOf: params.retryOf } : {}),
               ...(params.after ? { after: params.after } : {}),
+              ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
+              ...(params.turnCeiling ? { turnCeiling: params.turnCeiling } : {}),
               ...(params.fromFolderWork
                 ? { parentSessionId: params.sourceSessionId }
                 : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
@@ -3518,9 +3541,14 @@ export class AgentHost {
                 {
                   ...ask,
                   level: params.fromFolderWork
-                    ? this.bots.folderDispatchLevel(params.sourceSessionId)
-                    : this.bots.mainDispatchLevel(params.botId, params.sourceSessionId),
+                    ? this.bots.folderDispatchLevel(params.sourceSessionId, params.turnCeiling)
+                    : this.bots.mainDispatchLevel(
+                        params.botId,
+                        params.sourceSessionId,
+                        params.turnCeiling,
+                      ),
                   reason: t('bot.work.startAsk', { title: params.title }),
+                  ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
                 },
               ),
           )
@@ -3612,6 +3640,7 @@ export class AgentHost {
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
       adaptersDir,
       sessionRouterPath: options.sessionRouterPath ?? null,
+      ownBridge: () => this.mcpBridge !== null,
       clineHostPath: options.clineHostPath ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
       providerRunsDir: privateRunsFolder(options.userDataPath),
@@ -4004,7 +4033,8 @@ export class AgentHost {
         stopped: (sessionId) => this.fileAccessTools.stopped(sessionId),
       },
       mcp: {
-        servers: (sessionId, record, connection, suggests, plan = true) => {
+        bridged: () => this.mcpBridge !== null,
+        servers: (sessionId, record, connection, suggests, plan = true, route = 'http') => {
           // Third-party custom providers on Claude Code often do not support Anthropic's Tool
           // Search `defer_loading` beta and fall back to eagerly declaring every MCP tool schema
           // on every turn. Use Kettu's compact `core` gateway listing for them so only core tools
@@ -4019,7 +4049,8 @@ export class AgentHost {
                 : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
-          return this.agents.mcpServersByName(record.agentId)
+          const keeper = connection.keptOpen ? connection : null
+          const own = this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
                 connection,
                 record.projectPath,
@@ -4038,7 +4069,19 @@ export class AgentHost {
                 plan,
                 skills,
                 geminiSchema,
+                keeper,
               )
+          if (route === 'http') return own
+          const access = this.artifactService.bridgeAccess(sessionId)
+          return own.length > 0 && access && this.mcpBridge
+            ? [
+                bridgeEntry({ name: SERVICE_NAME }, SERVICE_BRIDGE_NAME, record.agentId, access, {
+                  bridge: this.mcpBridge,
+                  platform,
+                  env: this.env.agentEnv(),
+                }),
+              ]
+            : []
         },
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
         library: async (sessionId, record, connection, transports, taken, project = []) => {
@@ -4108,6 +4151,7 @@ export class AgentHost {
               sessionId,
               record.projectPath,
               this.agents.mcpServersByName(record.agentId) ? connection : null,
+              connection.keptOpen ? connection : null,
             ),
             bridge: this.mcpBridge,
             ...(this.agents.toolGateway(record.agentId)
@@ -4143,8 +4187,9 @@ export class AgentHost {
             ]),
           )
         },
-        detached: (sessionId) => {
-          this.artifactService.revoke(sessionId)
+        detached: (sessionId, stays) => {
+          if (stays) this.artifactService.rest(sessionId)
+          else this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
           this.computer?.forget(sessionId)
           this.computerRouter.forget(sessionId)
@@ -4176,8 +4221,10 @@ export class AgentHost {
         builtinsOff: (sessionId) => this.artifactService.builtinsOff(sessionId),
         memoryDisabled: () => this.artifactService.isMemoryGroupDisabled(),
         memoryTools: (sessionId) => this.artifactService.memoryAccessFor(sessionId),
-        turnEnded: (sessionId) => {
+        turnStopped: (sessionId) => this.artifactService.cancelCalls(sessionId),
+        turnEnded: (sessionId, stopped) => {
           this.emitCliSessionEvent({ hostId: null, sessionId, kind: 'turn_ended' })
+          this.artifactService.cancelCalls(sessionId, !stopped)
           this.artifacts.stopUsing(sessionId)
           this.computer?.turnEnded(sessionId)
           this.computerRouter.turnEnded(sessionId)
@@ -4937,8 +4984,8 @@ export class AgentHost {
             workSessionId,
             workSessionTitle,
           ),
-        respondWorkPermission: (workSessionId, requestId, answer, device) =>
-          this.sessions.respondFromBot(workSessionId, requestId, answer, device),
+        respondWorkPermission: (workSessionId, requestId, answer, device, from) =>
+          this.sessions.respondFromBot(workSessionId, requestId, answer, device, from),
         pendingWorkPermissions: (workSessionId) =>
           this.sessions.pendingWorkPermissions(workSessionId),
         countBotWorkSessions: (botId) => this.sessions.countBotWorkSessions(botId),
@@ -4971,9 +5018,11 @@ export class AgentHost {
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
             ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
+            restoredAt: this.sessions.restoredAt(sessionId),
           }
         },
         isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
+        workHeldOpen: (sessionId) => this.sessions.workHeldOpen(sessionId),
         shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
         markRead: (sessionId) => this.sessions.noteSeen(sessionId),
         opened: (sessionId) => this.sessions.noteOpened(sessionId),
@@ -4986,7 +5035,12 @@ export class AgentHost {
         pendingTargetAsks: (botId) => this.sessions.pendingBotTargetAsks(botId),
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
-        isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
+        turnOrigin: (sessionId) =>
+          this.sessions.has(sessionId) ? this.sessions.turnOrigin(sessionId) : undefined,
+        turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
+        workLevel: (sessionId) => this.sessions.workLevel(sessionId),
+        isBotWorktreeMerged: (sessionId, deliveredInto) =>
+          this.sessions.isBotWorktreeMerged(sessionId, deliveredInto),
         removeBotWorktree: (sessionId, why, options) =>
           this.sessions.removeBotWorktree(sessionId, why, options),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),
@@ -5009,6 +5063,8 @@ export class AgentHost {
         },
       },
       remote: (call) => this.botRemoteCall(call),
+      inspectRemoteSession: (hostId, sessionId) =>
+        this.dispatcher.inspectRemoteSession(hostId, sessionId),
       onRemoteEventsNeeded: (needed) =>
         this.options.send({ type: 'host:bot-remote-events', needed }),
       memoryCount: async (botId) =>
@@ -8557,7 +8613,7 @@ export class AgentHost {
     }
     this.diagnostics.log(
       'warn',
-      `The MCP bridge is not in this build${file ? ` (${file})` : ''}; agents that speak only stdio get commands to run themselves`,
+      `The MCP bridge is not in this build${file ? ` (${file})` : ''}; agents that speak only stdio get commands to run themselves, and none of ${PRODUCT_NAME}'s own tools`,
     )
   }
 
@@ -12704,8 +12760,8 @@ export class AgentHost {
         }
         return outcome
       },
-      'sessions.toolArchive': ({ sessionId, subSessions }) =>
-        sessions.archiveFromTool(sessionId, subSessions ?? true),
+      'sessions.toolArchive': ({ sessionId, subSessions, ifUnused }) =>
+        sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused),
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
         sessions.markReadFromTool(sessionId, { allowBotMain: false }),
@@ -12732,7 +12788,7 @@ export class AgentHost {
           ...(params.botUserSession === true ? { botUserSession: true } : {}),
         }),
       'sessions.toolRespondPermission': async (
-        { sessionId, requestId, optionId, note, answers, values },
+        { sessionId, requestId, optionId, note, answers, values, from },
         { device },
       ) => ({
         permissionResult: await sessions.respondFromBot(
@@ -12744,6 +12800,9 @@ export class AgentHost {
               ? { values }
               : { optionId: optionId!, ...(note === undefined ? {} : { note }) },
           fromDevice(device),
+          from && device
+            ? { ...from, hostId: device.id, hostName: from.hostName || device.name }
+            : from,
         ),
       }),
       'sessions.copyBotWork': async ({ sessionId }) => ({

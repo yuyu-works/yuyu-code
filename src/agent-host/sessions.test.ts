@@ -22074,7 +22074,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
         targets.delete(acpId)
       },
       reopen: () => {},
-      newSession: vi.fn(async () => ({ sessionId: 'gem-step-1', config: [] })),
+      newSession: vi.fn(async () => ({ sessionId: `gem-step-${targets.size + 1}`, config: [] })),
       setMode: vi.fn(async () => {}),
       setConfigOption: vi.fn(async () => []),
       loadSession: async () => ({ config: [] }),
@@ -22102,7 +22102,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
     }
     const runtime = {
       agentId: 'gemini' as const,
-      kettu: false,
+      kettu: true,
       init: {
         name: 'gemini',
         version: '1.0.0',
@@ -22145,8 +22145,14 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       ensureReady: async () => runtime,
       toolListing: () => 'all',
     }
+    let bridged = false
+    const plans: boolean[] = []
     const mcp = {
-      servers: () => [],
+      bridged: () => bridged,
+      servers: (...given: unknown[]) => {
+        plans.push(given[4] as boolean)
+        return []
+      },
       library: () => [],
       detached: () => {},
       turnEnded: () => {},
@@ -22165,11 +22171,12 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
         working: () => false,
       },
     }
-    const { sessions } = manager({}, { agents, options: optionsStore, mcp, task })
+    const settings = { mcp: { kettu: { off: [] } } }
+    const { sessions } = manager({}, { agents, options: optionsStore, mcp, settings, task })
     await sessions.load()
 
-    const summary = await sessions.createStep({
-      agentId: 'gemini',
+    const step = {
+      agentId: 'gemini' as const,
       projectPath: repo,
       worktree: null,
       prepare: false,
@@ -22178,7 +22185,8 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       fallbackPrompt: 'Structured fallback prompt with kettu-step-report',
       title: 'Design',
       task: { taskId: 't-1', stepId: 'design', roundId: 'r-1' },
-    })
+    }
+    const summary = await sessions.createStep(step)
 
     await vi.waitFor(() => expect(turnEnded).toHaveBeenCalledTimes(1))
     expect(sessions.usesStructuredReport(summary.id)).toBe(true)
@@ -22191,6 +22199,15 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
         structuredReport: true,
       }),
     )
+
+    // On the bridge too: the agent may ask the user for each call, and the step would wait for it.
+    bridged = true
+    const onBridge = await sessions.createStep({ ...step, task: { ...step.task, roundId: 'r-2' } })
+    await vi.waitFor(() => expect(turnEnded).toHaveBeenCalledTimes(2))
+    expect(sessions.usesStructuredReport(onBridge.id)).toBe(true)
+    expect(sentPrompts[1]).toBe('Structured fallback prompt with kettu-step-report')
+    // Nor is it handed the plan tool.
+    expect([...new Set(plans)]).toEqual([false])
 
     await sessions.flush()
     await optionsStore.flush()

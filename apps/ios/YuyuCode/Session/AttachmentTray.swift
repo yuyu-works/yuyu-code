@@ -148,7 +148,7 @@ private struct AttachmentTile: View {
         switch attachment.status {
         case .adding:
           RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(0.25))
-            .overlay { ProgressView().tint(.white) }
+            .overlay { ProgressView().loadingInk(.white) }
         case .failed:
           Image(icon: .alertCircle).font(Typography.icon(16)).accessibilityHidden(
             true

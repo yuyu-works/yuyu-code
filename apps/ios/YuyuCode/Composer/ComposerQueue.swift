@@ -1051,6 +1051,7 @@ private struct QueueStackCard: View {
     Button(action: run) {
       AskingIcon { Image(icon: icon).font(Typography.icon(15)) }
         .foregroundStyle(primary ? Palette.primaryInk : Palette.ink2)
+        .loadingInk(primary ? Palette.primaryInk : Palette.ink2)
         .frame(width: 28, height: 28)
         .background(primary ? Palette.primaryBg : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle().inset(by: -8))
