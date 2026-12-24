@@ -81,6 +81,7 @@ import {
   type SessionUsage,
   type StopReason,
 } from '@shared/thread'
+import { reachesOwnServer } from '@shared/own-server'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { folded, type Caller } from './artifacts/tools'
 import { formatHistoryTurn, HISTORY_TOOL, type HistoryPage } from './carried-context'
@@ -3667,7 +3668,7 @@ export class SessionTools {
             harnessName: status.harnessName,
             ready: state === 'ready',
             status: state,
-            mcp: status.kettuServer?.runs !== false && status.capabilities?.mcpHttp !== false,
+            mcp: reachesOwnServer(status),
           },
         ]
       })

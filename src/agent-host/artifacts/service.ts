@@ -61,6 +61,7 @@ import {
   McpRouter,
   type RouterCaller,
 } from '../mcp-router/router'
+import { SessionLine, SLOW_CALL_MS } from '../mcp-router/session-line'
 import { LineTransport } from '../mcp-router/transports'
 import type { Duplex } from 'node:stream'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
@@ -81,7 +82,7 @@ import {
   type MarketTools,
 } from '../marketplace/publish-tools'
 import { isGeminiSchemaClient, toGeminiCompatibleTool } from '../mcp-schema'
-import { SERVICE_NAME } from '../service-name'
+import { SERVICE_BRIDGE_NAME, SERVICE_NAME } from '../service-name'
 import {
   CORE_TOOLS,
   declared,
@@ -573,7 +574,10 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   /** The skills behind the skill tools, which only an agent that loads no skill folders gets. */
   skills?: SkillToolsDeps
   /** The Marketplace's servers, each under a path of its own; without it none. */
-  router?: Pick<McpRouter, 'handle' | 'upgrade' | 'upgradeEmpty' | 'forget' | 'tools' | 'call'>
+  router?: Pick<
+    McpRouter,
+    'handle' | 'upgrade' | 'upgradeEmpty' | 'forget' | 'rest' | 'cancelCalls' | 'tools' | 'call'
+  >
   /**
    * The bridges started from agents' own files in a terminal: the key of the connect file, which
    * reaches the library's servers over the bridge alone, never Kettu's own tools; and who such a
@@ -594,6 +598,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   }
   /** 主机全局的内置 MCP 裁剪配置（按能力组与按单工具关闭）。 */
   builtinFilter?(): BuiltinMcpFilter | undefined
+  /** Whether the user has this server off for the session's agent. */
+  turnedOff?(sessionId: string): boolean
   /** 用户在 Marketplace 中单独关闭的内置 `kettu-*` 技能名称列表（同步裁剪系统提示词）。 */
   disabledBuiltinSkills?(): readonly string[] | undefined
   /** Optional hooks supporting local `kettu agents` CLI wait and turn accounting. */
@@ -618,11 +624,13 @@ interface SessionGrant {
   token: string
   project: string
   sessionId: string
+  /** The process that keeps the session open until it exits, and the token with it, if one does. */
+  keeper: AgentProcess | null
   /** Tool-list revision bumped when this session's exposed tools change (e.g. step binding). */
   toolsRevision: number
   /** Reaches Kettu's own server too, not only the library's: Kettu's server is on for its agent. */
   own: boolean
-  /** Whether the agent process has made at least one authenticated HTTP request to `/mcp`. */
+  /** Whether the agent process has reached the server with it: a request to `/mcp`, or a bridge. */
   connected: boolean
   /** Lists the core tools and the gateway to the rest, for an agent that drops tools. */
   gateway: boolean
@@ -684,6 +692,14 @@ interface McpHttpSession {
   at: number
   /** 当前在途 POST 响应及其取消控制器，供会话关闭/淘汰时中止工具并兜底回包。 */
   inFlight: Map<http.ServerResponse, AbortController>
+}
+
+/** The stdio bridge of an agent that takes no MCP over HTTP, open under a session's token. */
+interface GrantBridge {
+  grantKey: string
+  server: Server
+  transport: SessionLine
+  socket: Duplex
 }
 
 interface ExternalHttpSession {
@@ -864,6 +880,8 @@ export class ArtifactService {
   private readonly folders = new Map<AgentProcess, Map<string, string>>()
   /** Live stateful MCP sessions by `mcp-session-id`, for server-initiated notifications. */
   private readonly mcpSessions = new Map<string, McpHttpSession>()
+  /** The open stdio bridges under a session's token, the oldest first. */
+  private readonly grantBridges = new Set<GrantBridge>()
   /** 对外开放 Kettu MCP 配置、独立 HTTP 服务与连接状态。 */
   private externalConfig: ExternalMcpSettings = { ...DEFAULT_EXTERNAL_MCP_SETTINGS }
   private externalToken: string | null = null
@@ -1047,6 +1065,7 @@ export class ArtifactService {
     const live = [...this.mcpSessions.values()]
     this.mcpSessions.clear()
     await Promise.allSettled(live.map((session) => this.closeMcpSession(session)))
+    for (const bridge of [...this.grantBridges]) this.closeGrantBridge(bridge)
     this.grants.clear()
     this.revokedGrants.clear()
     this.sessions.clear()
@@ -1211,7 +1230,7 @@ export class ArtifactService {
    * running sessions or failing if a client did not open an SSE stream.
    */
   async notifyToolsChanged(): Promise<void> {
-    await this.notifyMcpSessions([...this.mcpSessions.values()])
+    await this.notifyMcpSessions([...this.mcpSessions.values(), ...this.grantBridges])
     const externalServers = [
       ...[...this.externalHttpSessions.values()].map((session) => session.server),
       ...[...this.externalBridges.values()].map((conn) => conn.server),
@@ -1260,13 +1279,13 @@ export class ArtifactService {
   }
 
   private async notifyGrantToolsChanged(grantKey: string): Promise<void> {
-    const targets = [...this.mcpSessions.values()].filter(
+    const targets = [...this.mcpSessions.values(), ...this.grantBridges].filter(
       (session) => session.grantKey === grantKey,
     )
     await this.notifyMcpSessions(targets)
   }
 
-  private async notifyMcpSessions(live: readonly McpHttpSession[]): Promise<void> {
+  private async notifyMcpSessions(live: readonly { server: Server }[]): Promise<void> {
     if (live.length === 0) return
     await Promise.allSettled(
       live.map(async (session) => {
@@ -1871,10 +1890,11 @@ export class ArtifactService {
     plan = true,
     skills = false,
     geminiSchema = false,
+    keeper: AgentProcess | null = null,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
-    const grant = this.sessionGrant(sessionId, project, true)
+    const grant = this.sessionGrant(sessionId, project, true, keeper)
     return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema)
   }
 
@@ -1934,6 +1954,17 @@ export class ArtifactService {
   }
 
   /**
+   * Where the session's stdio bridge connects, and its token, once `servers` or `folderServers` has
+   * given it one. It only reads: `routerAccess` would take the session's other servers away.
+   */
+  bridgeAccess(sessionId: string): { origin: string; token: string } | null {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    if (this.port === null || !grant?.own) return null
+    return { origin: `http://127.0.0.1:${this.port}`, token: grant.token }
+  }
+
+  /**
    * How an attach of the session reaches the library's servers: the same token as for the service
    * itself, from `process` and its folder for an agent that keeps one server of a name per folder.
    * A token made here alone reaches only the servers it is handed. An attach hands a session its
@@ -1944,6 +1975,7 @@ export class ArtifactService {
     sessionId: string,
     project: string,
     process: AgentProcess | null,
+    keeper: AgentProcess | null = null,
   ): {
     origin: string
     token: string
@@ -1953,7 +1985,7 @@ export class ArtifactService {
     if (this.port === null) return null
     const grant = process
       ? this.folderGrant(process, project, sessionId, false)
-      : this.sessionGrant(sessionId, project, false)
+      : this.sessionGrant(sessionId, project, false, keeper)
     if (!process) {
       grant.servers = new Set()
       grant.gated = new Set()
@@ -1973,12 +2005,22 @@ export class ArtifactService {
     }
   }
 
-  private sessionGrant(sessionId: string, project: string, own: boolean): SessionGrant {
+  /**
+   * The session's token. One a `keeper` was given ends with that process and is no other's: the
+   * process may still use it when the session goes on elsewhere.
+   */
+  private sessionGrant(
+    sessionId: string,
+    project: string,
+    own: boolean,
+    keeper: AgentProcess | null,
+  ): SessionGrant {
     const held = this.sessions.get(sessionId)
     let grant = held === undefined ? undefined : this.grants.get(held)
     if (
       !grant ||
       !('sessionId' in grant) ||
+      grant.keeper !== keeper ||
       this.folderKey(grant.project) !== this.folderKey(project)
     ) {
       this.revoke(sessionId)
@@ -1986,6 +2028,7 @@ export class ArtifactService {
         token: newToken(),
         sessionId,
         project,
+        keeper,
         toolsRevision: 0,
         own,
         connected: false,
@@ -1999,7 +2042,12 @@ export class ArtifactService {
         servers: new Set(),
         gated: new Set(),
       }
-      this.sessions.set(sessionId, this.add(grant))
+      const key = this.add(grant)
+      this.sessions.set(sessionId, key)
+      const exited = (): void => {
+        if (this.sessions.get(sessionId) === key) this.leave(sessionId)
+      }
+      void keeper?.closed.then(exited, exited)
     }
     if (own) grant.own = true
     return grant
@@ -2104,12 +2152,50 @@ export class ArtifactService {
     return grant.connected
   }
 
-  /** The session left memory: it closed, was released or was deleted. */
+  /** Ends the session's token: it was closed or deleted, or goes on with another agent. */
   revoke(sessionId: string): void {
+    this.forgetSession(sessionId)
+    this.leave(sessionId)
+  }
+
+  /**
+   * The session closed and may open again. A process that keeps it open goes on then with the
+   * connections it has, so their token stays until that exits, and reaches nothing meanwhile.
+   */
+  rest(sessionId: string): void {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    if (key === undefined || !grant || !('sessionId' in grant) || !grant.keeper) {
+      return this.revoke(sessionId)
+    }
+    this.forgetSession(sessionId)
+    grant.own = false
+    grant.servers = new Set()
+    grant.gated = new Set()
+    this.closeGrantSessions(key, true)
+    this.deps.router?.rest(key)
+  }
+
+  private forgetSession(sessionId: string): void {
     this.tools.forget(sessionId)
     this.dataTools?.forget(sessionId)
     this.planTools.forget(sessionId)
-    this.leave(sessionId)
+  }
+
+  /**
+   * Cancels the calls the session's bridges run, since an agent may end a stopped turn only once
+   * they are over and not cancel them itself; `left`: only those it was told to make again and has
+   * not.
+   */
+  cancelCalls(sessionId: string, left = false): void {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    // A folder's bridge carries the calls of other sessions as well.
+    if (key === undefined || !grant || !('sessionId' in grant)) return
+    for (const bridge of this.grantBridges) {
+      if (bridge.grantKey === key) bridge.transport.cancel(left)
+    }
+    this.deps.router?.cancelCalls(key, left)
   }
 
   private add(grant: Grant): string {
@@ -2182,13 +2268,28 @@ export class ArtifactService {
     await Promise.allSettled([session.transport.close(), session.server.close()])
   }
 
-  /** Closes and removes every stateful MCP session bound to `grantKey`. */
-  private closeGrantSessions(grantKey: string): void {
+  /**
+   * Closes and removes every stateful MCP session and stdio bridge bound to `grantKey`; `resting`
+   * leaves the bridges open, without the calls they wait for.
+   */
+  private closeGrantSessions(grantKey: string, resting = false): void {
     for (const [id, session] of [...this.mcpSessions]) {
       if (session.grantKey !== grantKey) continue
       this.mcpSessions.delete(id)
       void this.closeMcpSession(session)
     }
+    for (const bridge of [...this.grantBridges]) {
+      if (bridge.grantKey !== grantKey) continue
+      if (resting) bridge.transport.cancel()
+      else this.closeGrantBridge(bridge)
+    }
+  }
+
+  /** Ends a bridge both ways at once: the calls it waits for are cancelled, and it sends no more. */
+  private closeGrantBridge(bridge: GrantBridge): void {
+    this.grantBridges.delete(bridge)
+    void bridge.transport.close()
+    bridge.socket.destroy()
   }
 
   /** Who a call is from: the token's session, or the session a folder token's call names. */
@@ -2270,8 +2371,12 @@ export class ArtifactService {
       key: digest(grant.token),
       sessionId,
       folder: (sessionId && this.deps.sessionFolder?.(sessionId)) || grant.project,
-      servers: grant.servers,
+      // Read anew each time, since a connection may outlast the set its session was handed.
+      get servers() {
+        return grant.servers
+      },
       ...('sessions' in grant ? { sessions: grant.sessions } : {}),
+      ...('sessionId' in grant && grant.keeper ? { kept: true } : {}),
     }
   }
 
@@ -2341,11 +2446,79 @@ export class ArtifactService {
       if (!caller) return router.upgradeEmpty(socket, head, name)
       return router.upgrade(socket, head, caller, name)
     }
+    // Ahead of the router, so no server a project's file declares answers in place of Kettu's own.
+    if (name === SERVICE_BRIDGE_NAME) {
+      const entry = this.grantEntryOf(req.headers.authorization)
+      if (!entry) return deny(401, `${PRODUCT_NAME} does not know this token; reconnect the server`)
+      const { key, grant } = entry
+      const sessions = 'sessionId' in grant ? [grant.sessionId] : [...grant.sessions]
+      // The user may have turned it off since the session was given its token. An agent that
+      // connects its servers again then fails each message over one that refuses it.
+      if (!grant.own || sessions.some((id) => this.deps.turnedOff?.(id))) {
+        if (this.deps.router) return this.deps.router.upgradeEmpty(socket, head, SERVICE_NAME)
+        return deny(403, `${PRODUCT_NAME}'s own server is off for this agent`)
+      }
+      grant.connected = true
+      void this.upgradeGrantBridge(socket, head, key, grant)
+      return
+    }
     const router = this.deps.router
     if (!router) return deny(404, 'Not found')
     const caller = this.routerCaller(req.headers.authorization)
     if (!caller) return deny(401, `${PRODUCT_NAME} does not know this token; reconnect the server`)
     router.upgrade(socket, head, caller, name)
+  }
+
+  /** Serves a session's stdio bridge what `handle()` serves its token over HTTP. */
+  private async upgradeGrantBridge(
+    socket: Duplex,
+    head: Buffer,
+    grantKey: string,
+    grant: Grant,
+  ): Promise<void> {
+    let bridge: GrantBridge | null = null
+    try {
+      this.sdk ??= loadSdk().catch((error: unknown) => {
+        this.sdk = null
+        throw error
+      })
+      const sdk = await this.sdk
+      // The session may have ended, or the client gone, while the SDK loaded.
+      if (socket.destroyed || this.grants.get(grantKey) !== grant) {
+        socket.destroy()
+        return
+      }
+      const mine = [...this.grantBridges].filter((held) => held.grantKey === grantKey)
+      for (const held of mine.slice(0, Math.max(0, mine.length - SESSIONS_PER_GRANT + 1))) {
+        this.closeGrantBridge(held)
+      }
+      const opened: GrantBridge = {
+        grantKey,
+        server: this.mcpServer(sdk, grant),
+        transport: new SessionLine(socket, {
+          reaches: () => grant.own,
+          // A folder's bridge may bring the same call from two sessions.
+          ...('sessionId' in grant ? { slowMs: SLOW_CALL_MS } : {}),
+        }),
+        socket,
+      }
+      bridge = opened
+      this.grantBridges.add(opened)
+      // The SDK cancels the calls still running as its transport closes.
+      opened.transport.onclose = () => this.grantBridges.delete(opened)
+      opened.transport.onerror = (error) => {
+        this.deps.log('warn', `A session's MCP bridge: ${error.message}`)
+      }
+      await opened.server.connect(opened.transport)
+      socket.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${BRIDGE_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`,
+      )
+      opened.transport.push(head)
+    } catch (error) {
+      if (bridge) this.closeGrantBridge(bridge)
+      this.deps.log('error', `A session's MCP bridge failed: ${(error as Error).message}`)
+      socket.destroy()
+    }
   }
 
   /** 将 `/bridge/kettu` 升级为基于 `LineTransport` 的外部内置 MCP 连接，断连自动回收资源。 */

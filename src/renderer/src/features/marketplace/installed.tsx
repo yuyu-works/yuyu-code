@@ -27,6 +27,7 @@ import {
   type NativePluginRecord,
 } from '@shared/native-plugins'
 import { missingSettings, pluginState, type InstalledYuyuPlugin } from '@shared/plugins'
+import { takesOwnServer } from '@shared/own-server'
 import type { InstalledTheme } from '@shared/themes'
 import type { AgentId } from '@shared/thread'
 import type { WireWorkflowEntry } from '@shared/workflow'
@@ -146,7 +147,7 @@ export function AgentSwitchRow({
   const name = status?.name ?? agentId
   const active = status?.kettuServer.active ?? null
   const runs = status?.kettuServer.runs ?? !off
-  const takesNone = status?.capabilities.mcpHttp === false
+  const takesNone = status !== undefined && !takesOwnServer(status)
   const note = takesNone
     ? t('kettu.agent.takesNone', { name })
     : active !== null && active !== runs

@@ -51,6 +51,7 @@ import {
   summarizeBuiltinContext,
 } from '@shared/marketplace-installed'
 import { tokensOf } from '@shared/mcp-insight'
+import { takesOwnServer } from '@shared/own-server'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -531,7 +532,7 @@ function WhoCanUseRail({
           const off = offAgents.includes(agent.id)
           const active = status?.kettuServer.active ?? null
           const runs = status?.kettuServer.runs ?? !off
-          const takesNone = status?.capabilities.mcpHttp === false
+          const takesNone = status !== undefined && !takesOwnServer(status)
           const note = takesNone
             ? t('kettu.agent.takesNone', { name })
             : active !== null && active !== runs

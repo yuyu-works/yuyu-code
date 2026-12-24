@@ -39,6 +39,7 @@ import {
   type ReportPendingWork,
 } from '@shared/host-dispatch'
 import type { ModeRank, WorkflowPermissionMode } from '@shared/permission-modes'
+import { reachesOwnServer } from '@shared/own-server'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, type PortErrorCode } from '@shared/port-rpc'
 import type { SessionEndedFailure, SessionFailureReason } from '@shared/session-failure'
@@ -488,7 +489,7 @@ export class SessionDispatcher {
           harnessName: agent.harnessName,
           ready: status === 'ready',
           status,
-          mcp: agent.kettuServer?.runs !== false && agent.capabilities?.mcpHttp !== false,
+          mcp: reachesOwnServer(agent),
         },
       ]
     })

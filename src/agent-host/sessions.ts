@@ -1075,6 +1075,7 @@ import {
   type TurnUsage,
 } from '@shared/turn-usage'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { ownServerRoute, reachesOwnServer, type OwnServerRoute } from '@shared/own-server'
 import { defaultProviderModel } from '@shared/yuyu/model-order'
 import {
   evaluateArchivedBotWorkRetention,
@@ -1355,7 +1356,8 @@ export interface SessionMcp {
   /**
    * What an attach of the session through `connection` passes in `mcpServers`; `suggests` selects
    * tool, marker, or disabled next-message suggestions, and `plan` controls whether Kettu's
-   * `set_plan` tool and prompt are exposed.
+   * `set_plan` tool and prompt are exposed. `route` says how the agent reaches it, HTTP unless
+   * given.
    */
   servers(
     sessionId: string,
@@ -1363,7 +1365,10 @@ export interface SessionMcp {
     connection: AgentConnection,
     suggests: ServiceSuggestMode,
     plan?: boolean,
+    route?: OwnServerRoute,
   ): McpServer[]
+  /** Whether this build has the bridge that takes an agent without MCP over HTTP there. */
+  bridged?(): boolean
   /**
    * Resolves the session's upfront direct MCP tool names (e.g. for Pi deferred-exposure sync
    * with `#4435` empty-memory deferring). Optional for tests and non-deferred hosts.
@@ -1387,15 +1392,21 @@ export interface SessionMcp {
    * runs, to tell what changed since a session attached.
    */
   libraryPrint?(record: SessionRecord): Record<string, string>
-  /** The session left memory, closed, released or deleted: its token ends. */
-  detached(sessionId: string): void
+  /**
+   * The session left memory or its agent: its token ends. One that `stays` may open again, so for
+   * an agent whose process keeps it open the token only reaches nothing until then.
+   */
+  detached(sessionId: string, stays?: boolean): void
   /**
    * Whether the session's current Kettu HTTP MCP grant has received at least one authenticated
    * request from its agent; `null` when the session has no active own-server grant.
    */
   hasConnected?(sessionId: string): boolean | null
   toolsChanged?(sessionId: string): void
-  turnEnded(sessionId: string): void
+  /** The user stopped the turn, which its agent may confirm only once the calls it made end. */
+  turnStopped?(sessionId: string): void
+  /** `stopped`: by the user. */
+  turnEnded(sessionId: string, stopped: boolean): void
   /**
    * The paragraph on where Kettu's tools are and when to use them, for an agent that takes it
    * ahead of its prompt rather than in instructions of its own; `suggests` selects tool, marker,
@@ -17390,8 +17401,8 @@ export class SessionManager {
   /**
    * What an attach of the session hands its agent: the Marketplace's skills, Kettu's own with them
    * while the session reaches Kettu's server, the MCP servers, the artifacts service to an agent
-   * that takes MCP over HTTP while Kettu's server is on for it, then the Marketplace's servers
-   * meant for its agent, and Kettu's memory while it is on. An agent that adds to its system
+   * that reaches it while Kettu's server is on for it, then the Marketplace's servers meant for
+   * its agent, and Kettu's memory while it is on. An agent that adds to its system
    * prompt when a session starts gets the guide, memory and role as one text.
    */
   private async attachOptions(
@@ -17401,6 +17412,7 @@ export class SessionManager {
     options?: { freshPrefix?: boolean },
   ): Promise<SessionOptions> {
     const freshPrefix = options?.freshPrefix === true
+    const opening = this.live.get(sessionId)
     if (
       (freshPrefix || record.acpSessionId === '') &&
       (harnessOf(record.agentId) === 'antigravity' || harnessOf(record.agentId) === 'codex') &&
@@ -17423,8 +17435,9 @@ export class SessionManager {
     const reached = own.length > 0
     if (record.origin === 'task') {
       const live = this.live.get(sessionId)
+      // An agent on the bridge may ask the user for each call, and a step would wait on that card.
       const structured = Boolean(
-        this.deps.mcp && runtime && (!runtime.init.capabilities.mcpHttp || !runtime.kettu),
+        this.deps.mcp && runtime && this.ownServerRoute(record.agentId, runtime) !== 'http',
       )
       if (live) {
         live.stepStructuredReport = structured
@@ -17584,6 +17597,9 @@ export class SessionManager {
           : undefined
     return {
       mcpServers: [...own, ...library],
+      ...(opening && own[0]?.type === 'stdio'
+        ? { givenUp: () => this.live.get(sessionId) !== opening }
+        : {}),
       ...(record.imported && record.scratch && harness === 'claude-code'
         ? { searchAllProjects: true }
         : {}),
@@ -19042,7 +19058,17 @@ export class SessionManager {
     )
   }
 
-  /** The artifacts service, for an agent that takes MCP over HTTP while Kettu's server is on for it. */
+  /** How the agent's process reaches Kettu's own server, null while it does not. */
+  private ownServerRoute(agentId: AgentId, runtime: AgentRuntime): OwnServerRoute | null {
+    if (!runtime.kettu) return null
+    const bridge = this.deps.mcp?.bridged?.() === true && !runtime.connection.refusesOwnBridge
+    const route = ownServerRoute(agentId, runtime.init.capabilities, bridge)
+    // Each session starts its own bridge, so turning the tools off need not wait for a new process.
+    const off = route === 'bridge' && this.deps.settings().mcp.kettu.off.includes(agentId)
+    return off ? null : route
+  }
+
+  /** The artifacts service, for an agent that reaches it while Kettu's server is on for it. */
   private kettuServers(
     sessionId: string,
     record: SessionRecord,
@@ -19050,19 +19076,23 @@ export class SessionManager {
     freshPrefix = false,
   ): McpServer[] {
     if (!this.deps.mcp || !runtime) return []
-    return runtime.init.capabilities.mcpHttp && runtime.kettu
+    const route = this.ownServerRoute(record.agentId, runtime)
+    return route
       ? this.deps.mcp.servers(
           sessionId,
           record,
           runtime.connection,
           this.suggestModeFor(record, runtime, freshPrefix),
           this.usesPlanTool(record, runtime),
+          route,
         )
       : []
   }
 
   /** Whether Kettu's `set_plan` MCP tool and prompt are exposed for this session. */
   private usesPlanTool(record: SessionRecord, runtime: AgentRuntime | null | undefined): boolean {
+    // An agent on the bridge may ask the user for each call, which a plan is not worth.
+    if (runtime && this.ownServerRoute(record.agentId, runtime) === 'bridge') return false
     return !usesBuiltInPlan(record.agentId, runtime?.init.version)
   }
 
@@ -19373,9 +19403,7 @@ export class SessionManager {
     if (targets.length === 0) return null
     const allowAgentHandoff = this.deps.settings().bots?.allowAgentHandoff !== false
     const runtime = this.deps.agents.runtime(live.record.agentId)
-    const mcpAvailable = runtime
-      ? runtime.init.capabilities.mcpHttp !== false && runtime.kettu !== false
-      : true
+    const mcpAvailable = runtime ? this.ownServerRoute(live.record.agentId, runtime) !== null : true
     const mode: BotMentionGuidanceMode = !allowAgentHandoff
       ? 'disabled_by_setting'
       : mcpAvailable
@@ -19419,7 +19447,7 @@ export class SessionManager {
     }
     live.connection?.unregister(live.record.acpSessionId, live.target, options)
     this.releaseLiveBridgeLease(live)
-    this.deps.mcp?.detached(live.id)
+    this.deps.mcp?.detached(live.id, live.saved && !live.removing)
     this.seqs.set(live.id, live.seq)
     this.live.delete(live.id)
     this.unindexRecordLinks(live.id)
@@ -19807,7 +19835,7 @@ export class SessionManager {
         return fallback()
       }
 
-      const reached = Boolean(this.deps.mcp && runtime.init.capabilities.mcpHttp && runtime.kettu)
+      const reached = Boolean(this.deps.mcp && this.ownServerRoute(agentId, runtime))
       const skills = (await this.deps.skills?.(draftRecord, reached)) ?? {}
       const harness = harnessOf(agentId)
       let officialProviderIsolation: boolean | undefined
@@ -22289,14 +22317,14 @@ export class SessionManager {
     return this.summary(live.id)
   }
 
-  /** Whether a workflow step session lacks Kettu MCP and reports via structured text. */
+  /** Whether a workflow step session reports via structured text: it lacks Kettu MCP over HTTP. */
   usesStructuredReport(sessionId: string): boolean {
     const live = this.live.get(sessionId)
     if (live) return live.stepStructuredReport
     const record = this.records.get(sessionId)
     if (!record || !this.deps.mcp) return false
     const status = this.deps.agents.status(record.agentId)
-    return status.kettuServer?.runs === false || status.capabilities?.mcpHttp === false
+    return !reachesOwnServer(status) || status.kettuServer.bridged === true
   }
 
   /**
@@ -30748,7 +30776,7 @@ export class SessionManager {
     const next = this.live.get(live.id)
     if (next && next !== live && (next.attaching || next.connection)) return
     // Its token was made for this attach, which may have outlived the session's going.
-    if (next !== live) this.deps.mcp?.detached(live.id)
+    if (next !== live) this.deps.mcp?.detached(live.id, this.records.has(live.id))
     const { connection } = runtime
     const { acpSessionId } = live.record
     connection.unregister(acpSessionId)
@@ -33679,6 +33707,8 @@ export class SessionManager {
       // Cross-protocol, provider, and role handoffs always start a fresh native session.
       // An earlier native session may only resume when it ran under the same provider; legacy
       // entries without a recorded provider resume only when the target is the agent's default.
+      // One its process still has open would go on there with MCP servers that ended as it was left.
+      const open = this.deps.agents.runtime(agentId)?.connection.keptOpen
       const back =
         isProviderHandoff || isRoleHandoff
           ? undefined
@@ -33686,6 +33716,7 @@ export class SessionManager {
               (item) =>
                 item.agentId === agentId &&
                 item.acpSessionId !== '' &&
+                !open?.has(item.acpSessionId) &&
                 (item.provider === undefined
                   ? targetProviderId === defaultProviderId
                   : (item.provider?.providerId ?? null) === targetProviderId),
@@ -34049,7 +34080,7 @@ export class SessionManager {
     live.connection = null
     live.connectionAgentId = null
     this.syncIdleRelease()
-    this.deps.mcp?.detached(live.id)
+    this.deps.mcp?.detached(live.id, live.saved)
     const runtime = this.deps.agents.runtime(agentId)
     try {
       if (acpSessionId && runtime?.init.capabilities.closeSession && !connection.isClosed) {
@@ -34212,10 +34243,10 @@ export class SessionManager {
     const tools = servers.length > 0
     const openclaw = harnessOf(record.agentId) === 'openclaw'
     // What the session's own instructions would hold, the plan paragraph with the guide.
-    const text = record.instructionsAhead
-      ? servers
-          .flatMap((server) => (server.type === 'stdio' ? [] : (server.prompt ?? [])))
-          .join('\n\n')
+    // The bridge's entry, unlike one over HTTP, does not carry it.
+    const carried = record.instructionsAhead && servers.every((server) => server.type !== 'stdio')
+    const text = carried
+      ? servers.flatMap((server) => server.prompt ?? []).join('\n\n')
       : (this.deps.mcp?.guide(
           record.agentId,
           this.suggestModeFor(record, runtime),
@@ -40138,7 +40169,7 @@ export class SessionManager {
     live.sendNextInterSession = false
     if (turn.attachments.length > 0) void this.deps.attachments?.release(turn.attachments)
     turn.attachments = []
-    this.deps.mcp?.turnEnded(live.id)
+    this.deps.mcp?.turnEnded(live.id, stopReason === 'cancelled')
     this.deps.diagnostics.turnEnded(live.record.agentId, [live.id, live.record.acpSessionId])
     this.reportTurn(live, turn, stopReason, failure)
     // A turn ended by an error has no stop reason; its failure sets the ending.
@@ -43578,6 +43609,7 @@ export class SessionManager {
     const cancelling = live.connection.cancel(live.record.acpSessionId).then(() => {
       cancelTrace.dispatchedAt = performance.now()
       cancelTrace.dispatchOutcome = 'sent'
+      this.deps.mcp?.turnStopped?.(live.id)
       if (!turn.ended) {
         this.deps.diagnostics.log('info', 'session cancel dispatched', {
           sessionId: live.id,
@@ -53583,6 +53615,8 @@ export class SessionManager {
     if (live.connection) {
       await this.letGo(live)
     }
+    // A token left at rest would have the Marketplace's servers start in the old folder.
+    this.deps.mcp?.detached(live.id)
     const oldPath = previous.path
     const oldKey = pathKey(oldPath, this.deps.platform)
 
@@ -55440,6 +55474,8 @@ export class SessionManager {
 
   private forget(sessionId: string, portIds?: readonly string[]): void {
     this.endSide([sessionId], true)
+    // One not in memory may have left its token with its agent's process.
+    this.deps.mcp?.detached(sessionId)
     void this.discardHeldUnqueued(sessionId)
     this.discardHeldEdit(sessionId)
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
