@@ -4018,6 +4018,7 @@ export class AgentHost {
                 : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
+          const keeper = connection.keptOpen ? connection : null
           const own = this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
                 connection,
@@ -4037,6 +4038,7 @@ export class AgentHost {
                 plan,
                 skills,
                 geminiSchema,
+                keeper,
               )
           if (route === 'http') return own
           const access = this.artifactService.bridgeAccess(sessionId)
@@ -4118,6 +4120,7 @@ export class AgentHost {
               sessionId,
               record.projectPath,
               this.agents.mcpServersByName(record.agentId) ? connection : null,
+              connection.keptOpen ? connection : null,
             ),
             bridge: this.mcpBridge,
             ...(this.agents.toolGateway(record.agentId)
@@ -4153,8 +4156,9 @@ export class AgentHost {
             ]),
           )
         },
-        detached: (sessionId) => {
-          this.artifactService.revoke(sessionId)
+        detached: (sessionId, stays) => {
+          if (stays) this.artifactService.rest(sessionId)
+          else this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
           this.computer?.forget(sessionId)
           this.computerRouter.forget(sessionId)

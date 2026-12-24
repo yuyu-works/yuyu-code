@@ -677,10 +677,9 @@ export interface AgentSessionHooks {
   /**
    * Detaches the sessions of `agentId` from its process, which is about to be replaced; false,
    * with none detached, while one attached to it is busy. One still waiting for a process, such as
-   * the session being retried, is not attached. For `reopens`, a session of the agent's own to open
-   * again, the process is left only when it serves no other.
+   * the session being retried, is not attached.
    */
-  leaveProcess?(agentId: AgentId, reopens?: string): boolean
+  leaveProcess?(agentId: AgentId): boolean
   /** The agent's configuration folder was changed in Settings; it applies from its next start. */
   configChanged(agentId: AgentId): void
 }
@@ -2659,12 +2658,8 @@ export class AgentManager {
     if (changed) this.emit(slot)
   }
 
-  /**
-   * Starts the agent if needed; rejects with `agent_unavailable` when it cannot run. `reopens` is
-   * the agent's own session about to be opened again: a process that would go on with its ended
-   * bridges is replaced when it serves no other session.
-   */
-  async ensureReady(agentId: AgentId, reopens?: string): Promise<AgentRuntime> {
+  /** Starts the agent if needed; rejects with `agent_unavailable` when it cannot run. */
+  async ensureReady(agentId: AgentId): Promise<AgentRuntime> {
     // A session keeps its agent, which may have been removed since.
     const slot = this.registeredSlot(agentId)
     this.assertEnabled(agentId)
@@ -2674,12 +2669,7 @@ export class AgentManager {
     if (h.installing) await h.installing.catch(() => {})
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
-    const ended =
-      reopens !== undefined && slot.runtime?.connection.keepsEndedBridges?.(reopens) === true
-    if (
-      (this.keepsRefusal(agentId) && this.hooks.leaveProcess?.(agentId)) ||
-      (ended && this.hooks.leaveProcess?.(agentId, reopens))
-    ) {
+    if (this.keepsRefusal(agentId) && this.hooks.leaveProcess?.(agentId)) {
       await this.stopProcess(slot)
       this.registeredSlot(agentId)
       this.assertEnabled(agentId)

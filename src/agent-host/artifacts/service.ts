@@ -61,6 +61,7 @@ import {
   McpRouter,
   type RouterCaller,
 } from '../mcp-router/router'
+import { SessionLine } from '../mcp-router/session-line'
 import { LineTransport } from '../mcp-router/transports'
 import type { Duplex } from 'node:stream'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
@@ -573,7 +574,10 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   /** The skills behind the skill tools, which only an agent that loads no skill folders gets. */
   skills?: SkillToolsDeps
   /** The Marketplace's servers, each under a path of its own; without it none. */
-  router?: Pick<McpRouter, 'handle' | 'upgrade' | 'upgradeEmpty' | 'forget' | 'tools' | 'call'>
+  router?: Pick<
+    McpRouter,
+    'handle' | 'upgrade' | 'upgradeEmpty' | 'forget' | 'rest' | 'tools' | 'call'
+  >
   /**
    * The bridges started from agents' own files in a terminal: the key of the connect file, which
    * reaches the library's servers over the bridge alone, never Kettu's own tools; and who such a
@@ -620,6 +624,8 @@ interface SessionGrant {
   token: string
   project: string
   sessionId: string
+  /** The process that keeps the session open until it exits, and the token with it, if one does. */
+  keeper: AgentProcess | null
   /** Tool-list revision bumped when this session's exposed tools change (e.g. step binding). */
   toolsRevision: number
   /** Reaches Kettu's own server too, not only the library's: Kettu's server is on for its agent. */
@@ -692,7 +698,7 @@ interface McpHttpSession {
 interface GrantBridge {
   grantKey: string
   server: Server
-  transport: LineTransport
+  transport: SessionLine
   socket: Duplex
 }
 
@@ -1884,10 +1890,11 @@ export class ArtifactService {
     plan = true,
     skills = false,
     geminiSchema = false,
+    keeper: AgentProcess | null = null,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
-    const grant = this.sessionGrant(sessionId, project, true)
+    const grant = this.sessionGrant(sessionId, project, true, keeper)
     return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema)
   }
 
@@ -1968,6 +1975,7 @@ export class ArtifactService {
     sessionId: string,
     project: string,
     process: AgentProcess | null,
+    keeper: AgentProcess | null = null,
   ): {
     origin: string
     token: string
@@ -1977,7 +1985,7 @@ export class ArtifactService {
     if (this.port === null) return null
     const grant = process
       ? this.folderGrant(process, project, sessionId, false)
-      : this.sessionGrant(sessionId, project, false)
+      : this.sessionGrant(sessionId, project, false, keeper)
     if (!process) {
       grant.servers = new Set()
       grant.gated = new Set()
@@ -1997,12 +2005,22 @@ export class ArtifactService {
     }
   }
 
-  private sessionGrant(sessionId: string, project: string, own: boolean): SessionGrant {
+  /**
+   * The session's token. One a `keeper` was given ends with that process and is no other's: the
+   * process may still use it when the session goes on elsewhere.
+   */
+  private sessionGrant(
+    sessionId: string,
+    project: string,
+    own: boolean,
+    keeper: AgentProcess | null,
+  ): SessionGrant {
     const held = this.sessions.get(sessionId)
     let grant = held === undefined ? undefined : this.grants.get(held)
     if (
       !grant ||
       !('sessionId' in grant) ||
+      grant.keeper !== keeper ||
       this.folderKey(grant.project) !== this.folderKey(project)
     ) {
       this.revoke(sessionId)
@@ -2010,6 +2028,7 @@ export class ArtifactService {
         token: newToken(),
         sessionId,
         project,
+        keeper,
         toolsRevision: 0,
         own,
         connected: false,
@@ -2023,7 +2042,12 @@ export class ArtifactService {
         servers: new Set(),
         gated: new Set(),
       }
-      this.sessions.set(sessionId, this.add(grant))
+      const key = this.add(grant)
+      this.sessions.set(sessionId, key)
+      const exited = (): void => {
+        if (this.sessions.get(sessionId) === key) this.leave(sessionId)
+      }
+      void keeper?.closed.then(exited, exited)
     }
     if (own) grant.own = true
     return grant
@@ -2128,12 +2152,34 @@ export class ArtifactService {
     return grant.connected
   }
 
-  /** The session left memory: it closed, was released or was deleted. */
+  /** Ends the session's token: it was closed or deleted, or goes on with another agent. */
   revoke(sessionId: string): void {
+    this.forgetSession(sessionId)
+    this.leave(sessionId)
+  }
+
+  /**
+   * The session closed and may open again. A process that keeps it open goes on then with the
+   * connections it has, so their token stays until that exits, and reaches nothing meanwhile.
+   */
+  rest(sessionId: string): void {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    if (key === undefined || !grant || !('sessionId' in grant) || !grant.keeper) {
+      return this.revoke(sessionId)
+    }
+    this.forgetSession(sessionId)
+    grant.own = false
+    grant.servers = new Set()
+    grant.gated = new Set()
+    this.closeGrantSessions(key, true)
+    this.deps.router?.rest(key)
+  }
+
+  private forgetSession(sessionId: string): void {
     this.tools.forget(sessionId)
     this.dataTools?.forget(sessionId)
     this.planTools.forget(sessionId)
-    this.leave(sessionId)
   }
 
   private add(grant: Grant): string {
@@ -2206,15 +2252,20 @@ export class ArtifactService {
     await Promise.allSettled([session.transport.close(), session.server.close()])
   }
 
-  /** Closes and removes every stateful MCP session and stdio bridge bound to `grantKey`. */
-  private closeGrantSessions(grantKey: string): void {
+  /**
+   * Closes and removes every stateful MCP session and stdio bridge bound to `grantKey`; `resting`
+   * leaves the bridges open, without the calls they wait for.
+   */
+  private closeGrantSessions(grantKey: string, resting = false): void {
     for (const [id, session] of [...this.mcpSessions]) {
       if (session.grantKey !== grantKey) continue
       this.mcpSessions.delete(id)
       void this.closeMcpSession(session)
     }
     for (const bridge of [...this.grantBridges]) {
-      if (bridge.grantKey === grantKey) this.closeGrantBridge(bridge)
+      if (bridge.grantKey !== grantKey) continue
+      if (resting) bridge.transport.cancel()
+      else this.closeGrantBridge(bridge)
     }
   }
 
@@ -2304,8 +2355,12 @@ export class ArtifactService {
       key: digest(grant.token),
       sessionId,
       folder: (sessionId && this.deps.sessionFolder?.(sessionId)) || grant.project,
-      servers: grant.servers,
+      // Read anew each time, since a connection may outlast the set its session was handed.
+      get servers() {
+        return grant.servers
+      },
       ...('sessions' in grant ? { sessions: grant.sessions } : {}),
+      ...('sessionId' in grant && grant.keeper ? { kept: true } : {}),
     }
   }
 
@@ -2381,8 +2436,10 @@ export class ArtifactService {
       if (!entry) return deny(401, `${PRODUCT_NAME} does not know this token; reconnect the server`)
       const { key, grant } = entry
       const sessions = 'sessionId' in grant ? [grant.sessionId] : [...grant.sessions]
-      // The user may have turned it off since the session was given its token.
+      // The user may have turned it off since the session was given its token. An agent that
+      // connects its servers again then fails each message over one that refuses it.
       if (!grant.own || sessions.some((id) => this.deps.turnedOff?.(id))) {
+        if (this.deps.router) return this.deps.router.upgradeEmpty(socket, head, SERVICE_NAME)
         return deny(403, `${PRODUCT_NAME}'s own server is off for this agent`)
       }
       grant.connected = true
@@ -2422,7 +2479,9 @@ export class ArtifactService {
       const opened: GrantBridge = {
         grantKey,
         server: this.mcpServer(sdk, grant),
-        transport: new LineTransport(socket),
+        transport: new SessionLine(socket, {
+          reaches: () => grant.own,
+        }),
         socket,
       }
       bridge = opened

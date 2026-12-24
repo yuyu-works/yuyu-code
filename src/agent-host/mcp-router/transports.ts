@@ -70,7 +70,11 @@ export class LineTransport implements Transport {
       this.onerror?.(new Error('A line is not JSON'))
       return
     }
-    if (readMessage(value)) this.onmessage?.(value as JSONRPCMessage)
+    if (readMessage(value)) this.received(value as JSONRPCMessage)
+  }
+
+  protected received(message: JSONRPCMessage): void {
+    this.onmessage?.(message)
   }
 
   async send(message: JSONRPCMessage): Promise<void> {
@@ -83,7 +87,7 @@ export class LineTransport implements Transport {
     this.finish()
   }
 
-  private finish(): void {
+  protected finish(): void {
     if (this.ended) return
     this.ended = true
     this.onclose?.()

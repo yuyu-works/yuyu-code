@@ -1384,8 +1384,11 @@ export interface SessionMcp {
    * runs, to tell what changed since a session attached.
    */
   libraryPrint?(record: SessionRecord): Record<string, string>
-  /** The session left memory, closed, released or deleted: its token ends. */
-  detached(sessionId: string): void
+  /**
+   * The session left memory or its agent: its token ends. One that `stays` may open again, so for
+   * an agent whose process keeps it open the token only reaches nothing until then.
+   */
+  detached(sessionId: string, stays?: boolean): void
   /**
    * Whether the session's current Kettu HTTP MCP grant has received at least one authenticated
    * request from its agent; `null` when the session has no active own-server grant.
@@ -4446,7 +4449,7 @@ export class SessionManager {
         this.propagateFreshModels(agentId, folder, config, null)
       },
       dropPrepared: (agentId) => this.dropPreparedFor(agentId),
-      leaveProcess: (agentId, reopens) => this.leaveProcess(agentId, reopens),
+      leaveProcess: (agentId) => this.leaveProcess(agentId),
       configChanged: (agentId) => this.configChanged(agentId),
     }
     const watchFile = (file: { onWrite?: JsonFile<unknown>['onWrite'] } | undefined): void => {
@@ -19285,7 +19288,7 @@ export class SessionManager {
     }
     live.connection?.unregister(live.record.acpSessionId, live.target, options)
     this.releaseLiveBridgeLease(live)
-    this.deps.mcp?.detached(live.id)
+    this.deps.mcp?.detached(live.id, live.saved && !live.removing)
     this.seqs.set(live.id, live.seq)
     this.live.delete(live.id)
     this.unindexRecordLinks(live.id)
@@ -27482,24 +27485,13 @@ export class SessionManager {
     if (waits.length > 0) await Promise.all(waits)
   }
 
-  /**
-   * Takes the idle sessions of `agentId` off its process, unless one attached to it is busy. For
-   * `reopens` none but a draft may be there: what the others left running ends with the process.
-   */
-  private leaveProcess(agentId: AgentId, reopens?: string): boolean {
-    const own = [...this.live.values()].filter(
-      (live) => live.record.agentId === agentId && live.record.origin !== 'subagent',
+  /** Takes the idle sessions of `agentId` off its process, unless one attached to it is busy. */
+  private leaveProcess(agentId: AgentId): boolean {
+    const attached = [...this.live.values()].filter(
+      (live) =>
+        live.record.agentId === agentId && live.record.origin !== 'subagent' && live.connection,
     )
-    const attached = own.filter((live) => live.connection)
     if (attached.some((live) => this.isSessionBusy(live))) return false
-    const served = (live: Live): boolean =>
-      live.prepared ? !live.connection : live.connection !== null || this.isSessionBusy(live)
-    if (
-      reopens !== undefined &&
-      own.some((live) => live.record.acpSessionId !== reopens && served(live))
-    ) {
-      return false
-    }
     for (const live of attached) {
       // Nothing was sent to a draft, so the next process may not know it: New session gets another.
       if (live.prepared) void this.dropPrepared(live, { agentGone: true })
@@ -29885,10 +29877,7 @@ export class SessionManager {
     let own = live.thread.session.config
     await this.deps.agentProviders?.ensureAddedAgentConfig?.(record.agentId)
     await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(record.agentId, record.provider)
-    const runtime = await this.deps.agents.ensureReady(
-      record.agentId,
-      record.acpSessionId || undefined,
-    )
+    const runtime = await this.deps.agents.ensureReady(record.agentId)
     const caps = runtime.init.capabilities
     const { connection } = runtime
     // 先校验并按需重建工作树（用户主动续聊已删分支工作树时会在此基于最新默认分支新建工作树并置空旧 acpSessionId）。
@@ -30622,7 +30611,7 @@ export class SessionManager {
     const next = this.live.get(live.id)
     if (next && next !== live && (next.attaching || next.connection)) return
     // Its token was made for this attach, which may have outlived the session's going.
-    if (next !== live) this.deps.mcp?.detached(live.id)
+    if (next !== live) this.deps.mcp?.detached(live.id, this.records.has(live.id))
     const { connection } = runtime
     const { acpSessionId } = live.record
     connection.unregister(acpSessionId)
@@ -33553,6 +33542,8 @@ export class SessionManager {
       // Cross-protocol, provider, and role handoffs always start a fresh native session.
       // An earlier native session may only resume when it ran under the same provider; legacy
       // entries without a recorded provider resume only when the target is the agent's default.
+      // One its process still has open would go on there with MCP servers that ended as it was left.
+      const open = this.deps.agents.runtime(agentId)?.connection.keptOpen
       const back =
         isProviderHandoff || isRoleHandoff
           ? undefined
@@ -33560,6 +33551,7 @@ export class SessionManager {
               (item) =>
                 item.agentId === agentId &&
                 item.acpSessionId !== '' &&
+                !open?.has(item.acpSessionId) &&
                 (item.provider === undefined
                   ? targetProviderId === defaultProviderId
                   : (item.provider?.providerId ?? null) === targetProviderId),
@@ -33923,7 +33915,7 @@ export class SessionManager {
     live.connection = null
     live.connectionAgentId = null
     this.syncIdleRelease()
-    this.deps.mcp?.detached(live.id)
+    this.deps.mcp?.detached(live.id, live.saved)
     const runtime = this.deps.agents.runtime(agentId)
     try {
       if (acpSessionId && runtime?.init.capabilities.closeSession && !connection.isClosed) {
@@ -55093,6 +55085,8 @@ export class SessionManager {
 
   private forget(sessionId: string, portIds?: readonly string[]): void {
     this.endSide([sessionId], true)
+    // One not in memory may have left its token with its agent's process.
+    this.deps.mcp?.detached(sessionId)
     void this.discardHeldUnqueued(sessionId)
     this.discardHeldEdit(sessionId)
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)

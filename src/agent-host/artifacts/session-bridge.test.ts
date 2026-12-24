@@ -12,7 +12,7 @@ import {
 import { afterEach, expect, it, vi } from 'vitest'
 import { LineTransport } from '../mcp-router/transports'
 import { SERVICE_BRIDGE_NAME, SERVICE_NAME } from '../service-name'
-import { ArtifactService, type ArtifactServiceDeps } from './service'
+import { ArtifactService, type AgentProcess, type ArtifactServiceDeps } from './service'
 
 const TERMINAL_KEY = 'terminal-key-0123456789'
 
@@ -61,9 +61,16 @@ async function start(overrides: Partial<ArtifactServiceDeps> = {}): Promise<Arti
   return service
 }
 
-/** The token a session's bridge is started with. */
-function tokenOf(service: ArtifactService, sessionId: string): string {
-  service.servers(sessionId, '/repo')
+/** An agent's process that keeps the sessions it opened until it exits. */
+function agentProcess(): { keeper: AgentProcess; exit: () => void } {
+  let exit!: () => void
+  const closed = new Promise<void>((resolve) => (exit = resolve))
+  return { keeper: { closed }, exit }
+}
+
+/** The token a session's bridge is started with, as it opens in the process of `keeper` if given. */
+function tokenOf(service: ArtifactService, sessionId: string, keeper?: AgentProcess): string {
+  service.servers(sessionId, '/repo', 'all', false, true, false, false, keeper)
   return service.bridgeAccess(sessionId)!.token
 }
 
@@ -97,8 +104,9 @@ async function upgrade(
 async function connect(
   service: ArtifactService,
   sessionId: string,
+  keeper?: AgentProcess,
 ): Promise<{ client: Client; socket: net.Socket; token: string; closed: Promise<unknown> }> {
-  const token = tokenOf(service, sessionId)
+  const token = tokenOf(service, sessionId, keeper)
   const { status, socket } = await upgrade(service, token)
   expect(status).toBe(101)
   const closed = new Promise((resolve) => socket.once('end', resolve).once('close', resolve))
@@ -113,6 +121,25 @@ const whoami = async (client: Client): Promise<unknown> =>
 
 const toolNames = async (client: Client): Promise<string[]> =>
   (await client.listTools()).tools.map((tool) => tool.name)
+
+/** A service whose `request_file_access` waits until the test answers it, and what it was asked. */
+async function startSlow() {
+  const runs: { sessionId: string; signal: AbortSignal; answer: (text: string) => void }[] = []
+  const call = (
+    { sessionId }: { sessionId: string },
+    _name: string,
+    _input: unknown,
+    signal: AbortSignal,
+  ): Promise<CallToolResult> =>
+    new Promise((resolve) => {
+      const answer = (text: string): void => resolve({ content: [{ type: 'text', text }] })
+      runs.push({ sessionId, signal, answer })
+    })
+  const service = await start({ fileAccess: { call } as never })
+  const ask = ({ client }: { client: Client }): Promise<CallToolResult> =>
+    client.callTool({ name: 'request_file_access', arguments: {} }) as Promise<CallToolResult>
+  return { ask, runs, service }
+}
 
 it('gives two sessions that call at once each its own identity, with the external server off', async () => {
   const service = await start()
@@ -153,18 +180,59 @@ it('runs nothing a client still writes once the session ended', async () => {
 })
 
 it('cancels what a bridge was waiting for when it goes away', async () => {
-  let signal: AbortSignal | undefined
-  const call = (_caller: unknown, _name: string, _input: unknown, given?: AbortSignal) => {
-    signal = given
-    return new Promise(() => {})
-  }
-  const service = await start({ fileAccess: { call } as never })
-  const { client, socket } = await connect(service, 's1')
-  client.callTool({ name: 'request_file_access', arguments: {} }).catch(() => {})
-  await vi.waitFor(() => expect(signal).toBeDefined())
-  expect(signal!.aborted).toBe(false)
-  socket.destroy()
-  await vi.waitFor(() => expect(signal!.aborted).toBe(true))
+  const { ask, runs, service } = await startSlow()
+  const bridge = await connect(service, 's1')
+  ask(bridge).catch(() => {})
+  await vi.waitFor(() => expect(runs).toHaveLength(1))
+  expect(runs[0]!.signal.aborted).toBe(false)
+  bridge.socket.destroy()
+  await vi.waitFor(() => expect(runs[0]!.signal.aborted).toBe(true))
+})
+
+it('refuses the calls of a session let go, and serves it again as the process opens it', async () => {
+  const { ask, runs, service } = await startSlow()
+  const { keeper } = agentProcess()
+  const bridge = await connect(service, 's1', keeper)
+  const running = ask(bridge)
+  await vi.waitFor(() => expect(runs).toHaveLength(1))
+  service.rest('s1')
+  expect((await running).isError).toBe(true)
+  await vi.waitFor(() => expect(runs[0]!.signal.aborted).toBe(true))
+  expect(await toolNames(bridge.client)).toEqual([])
+  expect((await ask(bridge)).isError).toBe(true)
+  expect(runs).toHaveLength(1)
+  const headers = { Authorization: `Bearer ${bridge.token}` }
+  expect((await fetch(service.url!, { method: 'POST', headers, body: '{}' })).status).toBe(403)
+  // Its Marketplace servers alone are back, as with Kettu's own tools turned off since.
+  service.routerAccess('s1', '/repo', null, keeper)
+  expect(await toolNames(bridge.client)).toEqual([])
+
+  expect(tokenOf(service, 's1', keeper)).toBe(bridge.token)
+  expect(await whoami(bridge.client)).toBe('s1')
+})
+
+it.each<[string, (service: ArtifactService, exit: () => void) => unknown]>([
+  ['its process exits', (_service, exit) => exit()],
+  ['it is deleted or goes on with another agent', (service) => service.revoke('s1')],
+  ['it opens in another process', (service) => tokenOf(service, 's1', agentProcess().keeper)],
+  ['it opens in one that keeps no session', (service) => tokenOf(service, 's1')],
+  ['the service stops', (service) => service.stop()],
+])('ends the token of a session let go once %s', async (_when, end) => {
+  const service = await start()
+  const { keeper, exit } = agentProcess()
+  const { closed, token } = await connect(service, 's1', keeper)
+  service.rest('s1')
+  await end(service, exit)
+  await closed
+  if (service.listeningPort !== null) expect((await upgrade(service, token)).status).toBe(401)
+})
+
+it('ends the token of a session let go at once where its process does not keep it', async () => {
+  const service = await start()
+  const { closed, token } = await connect(service, 's1')
+  service.rest('s1')
+  await closed
+  expect((await upgrade(service, token)).status).toBe(401)
 })
 
 it('keeps to the tools that are on and to what the session is for', async () => {
@@ -222,9 +290,16 @@ it('leaves the names of other servers and the key of a terminal to the router', 
       forget: () => {},
     } as unknown as ArtifactServiceDeps['router'],
     terminal: { key: () => TERMINAL_KEY, caller: () => null },
+    turnedOff: (id) => id === 'off',
   })
   // A project's own file may name a server like ours, which stays the project's.
   await upgrade(service, tokenOf(service, 's1'), SERVICE_NAME)
   await upgrade(service, TERMINAL_KEY)
-  expect(routed).toEqual([`server ${SERVICE_NAME}`, `empty ${SERVICE_BRIDGE_NAME}`])
+  // An agent that starts its bridges again would fail each message over one refused.
+  await upgrade(service, tokenOf(service, 'off'))
+  expect(routed).toEqual([
+    `server ${SERVICE_NAME}`,
+    `empty ${SERVICE_BRIDGE_NAME}`,
+    `empty ${SERVICE_NAME}`,
+  ])
 })
