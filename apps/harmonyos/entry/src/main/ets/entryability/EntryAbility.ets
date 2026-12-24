@@ -16,7 +16,9 @@ import BuildProfile from 'BuildProfile';
 import {
   isForeignShareUri,
   normalizeIncomingShareRecords,
+  readTeamInvitation,
   registerHarmonyCrypto,
+  TEAM_INSTANCES,
   resolveAdaptiveLayout,
 } from '@yuyu/kit';
 import type {
@@ -44,7 +46,7 @@ import { NOTIFICATION_INLINE_REPLY_KEY, notificationController } from '../state/
 import { securityLock } from '../state/SecurityLockStore';
 import { relayRegions } from '../state/RelayRegionStore';
 import { themeStore } from '../state/ThemeStore';
-import { initializeTeams, teamDesk } from '../state/TeamState';
+import { initializeTeams, receiveTeamInvite, teamDesk } from '../state/TeamState';
 import { setSystemFontScale } from '../theme/Typography';
 
 export const PENDING_PAIRING_LINK_KEY = 'kettu_pending_pairing_link';
@@ -497,6 +499,14 @@ export default class EntryAbility extends UIAbility {
     if (want.action === SYSTEM_SHARE_ACTION) {
       void this.captureSystemShare(want);
       return;
+    }
+    const uri = want.uri ?? '';
+    if (TEAM_INSTANCES && uri.includes('://')) {
+      const invite = readTeamInvitation(uri);
+      if (invite !== null) {
+        receiveTeamInvite(invite);
+        return;
+      }
     }
     const extraParams = this.extractWantStringParams(want);
     const parsed = notificationController.buttons.receive(want.uri, extraParams);

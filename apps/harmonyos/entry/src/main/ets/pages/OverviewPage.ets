@@ -105,7 +105,7 @@ export struct OverviewPage {
   onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
   onOpenDocument?: (hostId: string, artifactId: string, title: string, version?: number) => void;
   onOpenDetail?: (rowId: string, hostId: string) => void;
-  onOpenTeam?: (teamId: string) => void;
+  onOpenTeam?: (teamId: string, requestId: string) => void;
   onOpenUsage?: () => void;
   onOpenComputers?: () => void;
   onOpenHostAgents?: (hostId: string) => void;
@@ -618,8 +618,8 @@ export struct OverviewPage {
           onOpenTask: (hid: string, tid: string): void => {
             if (this.onOpenTask !== undefined) this.onOpenTask(hid, tid);
           },
-          onOpenTeam: (teamId: string): void => {
-            if (this.onOpenTeam !== undefined) this.onOpenTeam(teamId);
+          onOpenTeam: (teamId: string, requestId: string): void => {
+            if (this.onOpenTeam !== undefined) this.onOpenTeam(teamId, requestId);
           },
           onReopened: (): void => this.switchTab('review'),
         });
@@ -845,7 +845,7 @@ export struct OverviewPage {
                   language: this.lang(),
                   textSizeIndex: this.textStep(),
                   onOpen: (): void => {
-                    if (this.onOpenTeam !== undefined) this.onOpenTeam(row.teamId);
+                    if (this.onOpenTeam !== undefined) this.onOpenTeam(row.teamId, row.requestId);
                   },
                 });
               },

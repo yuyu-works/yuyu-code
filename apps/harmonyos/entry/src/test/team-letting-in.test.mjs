@@ -1112,3 +1112,19 @@ test('a long name does not stretch the button', async () => {
     assert.equal(foot(screen, 2)[0], label);
   }
 });
+
+test('a decline reply cannot close the page opened after leaving it', async () => {
+  const { app, flows, open, requestId, screen, tap, waits } = await forTang();
+  const reply = Promise.withResolvers();
+  app.desk.decline = () => reply.promise;
+
+  tap('拒绝');
+  flows.close();
+  await open(requestId);
+  await screen.shows(`device ${requestId}`);
+  reply.resolve(null);
+  await calm();
+
+  assert.equal(screen.view?.id, `device ${requestId}`);
+  assert.equal(waits(requestId)?.requestId, requestId);
+});

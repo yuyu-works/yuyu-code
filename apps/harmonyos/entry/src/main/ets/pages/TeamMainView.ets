@@ -21,6 +21,8 @@ export struct TeamMainView {
   @Prop accountAvatarUrl: string = '';
   @Prop overviewCount: number = 0;
   onOpenPage: (page: TeamPageKind, id: string) => void = () => {};
+  onJoinAction: (teamId: string, act: string) => void = () => {};
+  onOpenWaiting: (teamId: string, requestId: string) => void = () => {};
   onOpenVerifyCert: (origin: string) => void = () => {};
   onOpenUpdates: () => void = () => {};
   onOpenSettings: () => void = () => {};
@@ -46,6 +48,8 @@ export struct TeamMainView {
             topSpace: TAB_TOP_BAR_HEIGHT_VP,
             bottomSpace: this.bottomSpace(),
             onOpenPage: (page: TeamPageKind, id: string): void => this.onOpenPage(page, id),
+            onJoinAction: (teamId: string, act: string): void => this.onJoinAction(teamId, act),
+            onOpenWaiting: (teamId: string, requestId: string): void => this.onOpenWaiting(teamId, requestId),
             onOpenVerifyCert: (origin: string): void => this.onOpenVerifyCert(origin),
             onOpenUpdates: (): void => this.onOpenUpdates(),
             onScrollStateChange: (scrolled: boolean): void => {

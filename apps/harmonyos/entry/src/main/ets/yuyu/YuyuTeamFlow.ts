@@ -109,26 +109,55 @@ export interface TeamStepView {
   question: TeamStepQuestion | null;
 }
 
-const BLANK: TeamStepView = {
-  id: '', mark: 'none', peer: 'phone', title: '', text: '', hasCode: false, digits: [], entry: null, facts: [],
-  rows: [], wait: '', remark: '', notes: [], call: '', buttons: [], below: '', hasBack: false, isCard: false,
-  question: null,
-};
+interface TeamStepOptions {
+  id: string;
+  title: string;
+  mark?: TeamStepMark;
+  peer?: TeamStepView['peer'];
+  text?: string;
+  hasCode?: boolean;
+  digits?: string[];
+  entry?: TeamStepEntry | null;
+  facts?: TeamStepFact[];
+  rows?: TeamStepRow[];
+  wait?: string;
+  remark?: string;
+  notes?: string[];
+  call?: string;
+  buttons?: TeamStepButton[];
+  below?: string;
+  hasBack?: boolean;
+  isCard?: boolean;
+  question?: TeamStepQuestion | null;
+}
 
-export function teamStep(view: Partial<TeamStepView> & Pick<TeamStepView, 'id' | 'title'>): TeamStepView {
-  return { ...BLANK, ...view };
+export function teamStep(view: TeamStepOptions): TeamStepView {
+  return {
+    id: view.id, title: view.title, mark: view.mark ?? 'none', peer: view.peer ?? 'phone',
+    text: view.text ?? '', hasCode: view.hasCode ?? false, digits: view.digits ?? [], entry: view.entry ?? null,
+    facts: view.facts ?? [], rows: view.rows ?? [], wait: view.wait ?? '', remark: view.remark ?? '',
+    notes: view.notes ?? [], call: view.call ?? '', buttons: view.buttons ?? [], below: view.below ?? '',
+    hasBack: view.hasBack ?? false, isCard: view.isCard ?? false, question: view.question ?? null,
+  };
 }
 
 export function teamStepButton(
   act: string, label: string, look: TeamStepButton['look'] = 'subtle', isOff: boolean = false,
+  id: string = '', icon: TeamStepButton['icon'] = '',
 ): TeamStepButton {
-  return { act, id: '', label, look, icon: '', isOff };
+  return { act, id, label, look, icon, isOff };
+}
+
+interface TeamStepFactOptions {
+  fingerprint?: string;
+  icon?: TeamStepFact['icon'];
+  note?: string;
 }
 
 export function teamStepFact(
-  name: string, value: string, more: Partial<TeamStepFact> = {},
+  name: string, value: string, more: TeamStepFactOptions = {},
 ): TeamStepFact {
-  return { name, value, fingerprint: '', icon: '', note: '', ...more };
+  return { name, value, fingerprint: more.fingerprint ?? '', icon: more.icon ?? '', note: more.note ?? '' };
 }
 
 /** The server in use. */
@@ -210,7 +239,7 @@ export abstract class TeamFlow {
   private question: TeamStepQuestion | null = null;
   private onYes: () => void = () => {};
   private shownId = '';
-  private isClosed = false;
+  protected isClosed = false;
 
   constructor(stage: TeamStage) {
     this.stage = stage;
@@ -258,7 +287,8 @@ export abstract class TeamFlow {
         view = this.step();
       }
     }
-    return view === null ? null : { ...view, question: this.question };
+    if (view !== null) view.question = this.question;
+    return view;
   }
 
   press(act: string, id: string): void {
@@ -330,19 +360,24 @@ export abstract class TeamFlow {
    */
   protected async run(work: (desk: TeamDesk) => Promise<TeamObstacle | null>): Promise<boolean> {
     const desk = this.host.desk();
-    if (this.isBusy || desk === null) {
+    if (this.isClosed || this.isBusy || desk === null || this.host.isBlocked()) {
       return false;
     }
     this.isBusy = true;
     this.obstacle = null;
     this.stage.update();
+    if (this.isClosed) return false;
     this.obstacle = await work(desk);
     while (this.obstacle !== null && PASSING.includes(this.obstacle.reason)) {
       this.stage.update();
       if (!await this.wait(SOON_MS)) {
         break;
       }
+      if (this.host.isBlocked()) continue;
       this.obstacle = await work(desk);
+    }
+    if (this.isClosed) {
+      return false;
     }
     if (this.obstacle?.reason === 'restoring') {
       // From then on the team says for how long.
@@ -350,12 +385,12 @@ export abstract class TeamFlow {
     }
     this.isBusy = false;
     this.stage.update();
-    return this.obstacle === null;
+    return !this.isClosed && this.obstacle === null;
   }
 
   /** Has the system make sure that it is the user. Nothing else begins meanwhile. */
   protected async confirm(what: TeamStepWord): Promise<'yes' | 'no' | 'no-lock'> {
-    if (this.isBusy) {
+    if (this.isClosed || this.isBusy || this.host.isBlocked()) {
       return 'no';
     }
     this.isBusy = true;
@@ -364,7 +399,7 @@ export abstract class TeamFlow {
     if (answer !== 'yes') {
       this.stage.update();
     }
-    return this.isClosed ? 'no' : answer;
+    return this.isClosed || this.host.isBlocked() ? 'no' : answer;
   }
 
   /** Does what counts on this phone at once, whatever else is under way, and says whether that worked. */
@@ -387,6 +422,7 @@ export abstract class TeamFlow {
     this.stage.update();
     const isIn = await this.host.signIn();
     this.isBusy = false;
+    if (this.isClosed) return;
     if (isIn) {
       this.obstacle = null;
       this.goOn();
@@ -465,7 +501,8 @@ export abstract class TeamFlow {
   }
 
   /** What is said, as a title and a text, about something that nothing better is known of. */
-  protected trouble({ reason }: TeamObstacle, team: string): [title: string, text: string] {
+  protected trouble(obstacle: TeamObstacle, team: string): [title: string, text: string] {
+    const reason = obstacle.reason;
     const { words } = this;
     switch (reason) {
       case 'cannot-keep':
@@ -501,7 +538,7 @@ export abstract class TeamFlow {
    * told of already, and for as long as it does.
    */
   protected obstacleNotes(
-    { pauses }: TeamSnapshot, whileUpdating: TeamStepWord = 'updatingRevoke', name: string = ''
+    snapshot: TeamSnapshot, whileUpdating: TeamStepWord = 'updatingRevoke', name: string = ''
   ): string[] {
     const { obstacle } = this;
     switch (obstacle?.reason) {
@@ -510,7 +547,7 @@ export abstract class TeamFlow {
       case 'restoring':
         return [];
       case 'paused':
-        return pauses.size === 0 || pauses.has('') ? [] : [this.words.projectPausedTitle];
+        return snapshot.pauses.size === 0 || snapshot.pauses.has('') ? [] : [this.words.projectPausedTitle];
       case 'updating':
         return [this.say(whileUpdating)];
       case 'overtaken':

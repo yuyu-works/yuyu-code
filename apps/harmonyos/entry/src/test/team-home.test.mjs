@@ -56,7 +56,7 @@ test('a phone that is not approved sees how many projects there are and nothing 
   const text = textOn(page);
   has(text, '这台手机还没核准', '核准这台手机，就能看到项目', '用你已经核准的手机扫一下就行。', '2 个项目，核准后显示名字');
   hasNot(text, '结算服务', '成员与核准', '还没有项目');
-  assert.deepEqual(labels(page), []);
+  assert.deepEqual(labels(page), ['核准这台手机']);
 });
 
 test('without the server everything that was saved stays, with its time and under its names', async () => {

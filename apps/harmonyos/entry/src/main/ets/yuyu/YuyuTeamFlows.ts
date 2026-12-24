@@ -44,7 +44,7 @@ export class TeamFlows implements TeamStage {
     this.flow = flow;
     this.stepId = '';
     this.update();
-    flow.begin();
+    if (this.flow === flow && !this.host.isBlocked()) flow.begin();
     this.follow();
   }
 
@@ -116,7 +116,7 @@ export class TeamFlows implements TeamStage {
 
   press(act: string, id: string = ''): void {
     const passed = this.host.now() - this.stepSince;
-    if (passed >= 0 && passed < SETTLING_MS) {
+    if (this.host.isBlocked() || (passed >= 0 && passed < SETTLING_MS)) {
       return;
     }
     this.flow?.press(act, id);

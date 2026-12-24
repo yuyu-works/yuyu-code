@@ -147,7 +147,7 @@ export class TeamLetInFlow extends TeamRevoker {
       return;
     } else if (this.check()?.step === 'over') {
       this.putAside('timed-out');
-    } else if (!content.waiting.some(({ requestId }: TeamWaitingDevice): boolean => requestId === device.requestId)) {
+    } else if (!content.waiting.some((waitingDevice: TeamWaitingDevice): boolean => waitingDevice.requestId === device.requestId)) {
       this.findOut(content, device);
     }
   }
@@ -182,7 +182,7 @@ export class TeamLetInFlow extends TeamRevoker {
         this.useDigits();
         break;
       case 'pick':
-        this.compareWith(this.waiting().find(({ requestId }: TeamWaitingDevice): boolean => requestId === id));
+        this.compareWith(this.waiting().find((waitingDevice: TeamWaitingDevice): boolean => waitingDevice.requestId === id));
         break;
       case 'look-up':
         void this.lookUp();
@@ -257,8 +257,8 @@ export class TeamLetInFlow extends TeamRevoker {
     return this.find(this.teamId)?.team.content?.waiting ?? [];
   }
 
-  private isMine({ accountId }: TeamWaitingDevice): boolean {
-    return accountId === this.me;
+  private isMine(waitingDevice: TeamWaitingDevice): boolean {
+    return waitingDevice.accountId === this.me;
   }
 
   /** The user's own that wait. */
@@ -301,6 +301,7 @@ export class TeamLetInFlow extends TeamRevoker {
     this.isBusy = true;
     const { result, text } = await this.host.scan();
     this.isBusy = false;
+    if (this.isClosed) return;
     if (result === 'read') {
       this.text = text;
       this.page = 'lookup';
@@ -314,7 +315,7 @@ export class TeamLetInFlow extends TeamRevoker {
   /** The device that the pages were opened for, or the only one of the user's that waits, or one to pick. */
   private useDigits(): void {
     const own = this.own();
-    const asked = own.find(({ requestId }: TeamWaitingDevice): boolean => requestId === this.device?.requestId);
+    const asked = own.find((waitingDevice: TeamWaitingDevice): boolean => waitingDevice.requestId === this.device?.requestId);
     this.compareWith(asked ?? (own.length === 1 ? own[0] : undefined));
   }
 
@@ -336,15 +337,15 @@ export class TeamLetInFlow extends TeamRevoker {
     });
   }
 
-  private found({ code, device, result, teamId }: TeamScan): void {
-    if (this.teamId.length === 0 || !['expired', 'approved', 'unknown'].includes(result)) {
-      this.teamId = teamId;
+  private found(scan: TeamScan): void {
+    if (this.teamId.length === 0 || !['expired', 'approved', 'unknown'].includes(scan.result)) {
+      this.teamId = scan.teamId;
       this.last = null;
     }
-    this.device = device;
-    switch (result) {
+    this.device = scan.device;
+    switch (scan.result) {
       case 'device':
-        this.scanned = code;
+        this.scanned = scan.code;
         this.news = [];
         this.page = 'device';
         break;
@@ -354,7 +355,7 @@ export class TeamLetInFlow extends TeamRevoker {
       case 'not-in':
         // This phone has to get in itself first, which the home of the team says.
         this.stage.close();
-        this.host.openTeam(teamId, '');
+        this.host.openTeam(scan.teamId, '');
         break;
       case 'expired':
         this.outcome = 'old-code';
@@ -438,6 +439,9 @@ export class TeamLetInFlow extends TeamRevoker {
     }
     await this.run(async (desk: TeamDesk): Promise<TeamObstacle | null> => {
       const obstacle = await desk.decline(this.teamId, device);
+      if (this.isClosed) {
+        return obstacle;
+      }
       if (this.isMine(device) && (obstacle === null || obstacle.reason === 'gone')) {
         this.outcome = 'not-mine';
         return null;
@@ -503,7 +507,7 @@ export class TeamLetInFlow extends TeamRevoker {
 
   /** Has the user look at a device once more that is not what it was when they said yes. */
   private lookAnew(seen: TeamWaitingDevice): void {
-    const now = this.waiting().find(({ requestId }: TeamWaitingDevice): boolean => requestId === seen.requestId);
+    const now = this.waiting().find((waitingDevice: TeamWaitingDevice): boolean => waitingDevice.requestId === seen.requestId);
     if (now === undefined) {
       return;
     }
@@ -520,12 +524,12 @@ export class TeamLetInFlow extends TeamRevoker {
   }
 
   /** Says what became of a request that is not on the list any more. */
-  private findOut({ handled, people, waiting }: TeamContent, device: TeamWaitingDevice): void {
+  private findOut(content: TeamContent, device: TeamWaitingDevice): void {
     const { accountId, askedAt, kind, requestId } = device;
-    const done = handled.find((one: TeamHandledDevice): boolean => one.requestId === requestId && one.isApproved);
-    const [newer] = waiting.filter((one: TeamWaitingDevice): boolean =>
+    const done = content.handled.find((one: TeamHandledDevice): boolean => one.requestId === requestId && one.isApproved);
+    const [newer] = content.waiting.filter((one: TeamWaitingDevice): boolean =>
       one.accountId === accountId && one.kind === kind && one.askedAt > askedAt).sort(newestFirst);
-    const role = people.find((one: TeamPerson): boolean => one.accountId === this.me)?.role;
+    const role = content.people.find((one: TeamPerson): boolean => one.accountId === this.me)?.role;
     this.stage.entries.delete(requestId);
     if (done !== undefined) {
       this.outcome = 'approved-already';
@@ -548,8 +552,8 @@ export class TeamLetInFlow extends TeamRevoker {
     }
     const others = this.waiting().filter((one: TeamWaitingDevice): boolean =>
       one.requestId !== device.requestId && !teamNeedsLead(content, one, this.me)).sort(newestFirst);
-    return others.find(({ accountId, kind }: TeamWaitingDevice): boolean =>
-      this.outcome === 'asked-again' && accountId === device.accountId && kind === device.kind) ?? others[0] ?? null;
+    return others.find((waitingDevice: TeamWaitingDevice): boolean =>
+      this.outcome === 'asked-again' && waitingDevice.accountId === device.accountId && waitingDevice.kind === device.kind) ?? others[0] ?? null;
   }
 
   /** Another phone of the user's, or this one when there is none and the new device is a phone. */
@@ -558,9 +562,9 @@ export class TeamLetInFlow extends TeamRevoker {
     if (team === undefined || !this.isMine(device)) {
       return null;
     }
-    const phones = (team.content?.devices ?? []).filter(({ fingerprint, kind, standing }: TeamDeviceEntry): boolean =>
-      kind === 'phone' && standing === 'active' && fingerprint !== device.fingerprint);
-    return phones.find(({ id }: TeamDeviceEntry): boolean => id !== team.deviceId) ??
+    const phones = (team.content?.devices ?? []).filter((deviceValue: TeamDeviceEntry): boolean =>
+      deviceValue.kind === 'phone' && deviceValue.standing === 'active' && deviceValue.fingerprint !== device.fingerprint);
+    return phones.find((device: TeamDeviceEntry): boolean => device.id !== team.deviceId) ??
       (device.kind === 'phone' && phones.length > 0 ? phones[0] : null);
   }
 
@@ -727,28 +731,28 @@ export class TeamLetInFlow extends TeamRevoker {
   }
 
   /** The other device has to show its digits first. */
-  private awaiting(team: TeamSnapshot, device: TeamWaitingDevice, { expiresAt }: TeamCheck): TeamStepView {
+  private awaiting(team: TeamSnapshot, device: TeamWaitingDevice, check: TeamCheck): TeamStepView {
     const isMine = this.isMine(device);
     const now = this.host.now();
     const language = this.host.language();
-    const left = expiresAt === 0 ? '' : this.say('sentence', { text: teamMinutesLeft(expiresAt, now, language) });
+    const left = check.expiresAt === 0 ? '' : this.say('sentence', { text: teamMinutesLeft(check.expiresAt, now, language) });
     const fills = { device: this.say(device.kind), left, person: this.personOf(device), team: this.teamName() };
     return teamStep({
       id: 'await', mark: 'linking', peer: device.kind, title: this.say(isMine ? 'awaitOwn' : 'awaitThem', fills),
       text: this.say(isMine ? 'awaitOwnHow' : 'awaitThemHow', fills).trim(),
-      call: expiresAt === 0 ? '' : this.timeCall(expiresAt - now), notes: this.notes(team), buttons: [this.notNow()],
+      call: check.expiresAt === 0 ? '' : this.timeCall(check.expiresAt - now), notes: this.notes(team), buttons: [this.notNow()],
     });
   }
 
-  private entering(team: TeamSnapshot, device: TeamWaitingDevice, { digits, expiresAt }: TeamCheck): TeamStepView {
+  private entering(team: TeamSnapshot, device: TeamWaitingDevice, check: TeamCheck): TeamStepView {
     const isMine = this.isMine(device);
     const now = this.host.now();
     const { active, groups } = this.entry();
-    const results = this.entry().results(digits);
+    const results = this.entry().results(check.digits);
     const wrong = results.indexOf('wrong');
     const isAll = results.every((result: TeamGroupResult): boolean => result === 'right');
-    const isLate = expiresAt - now <= LITTLE_MS;
-    const timeLeft = isLate ? teamCheckTimeLeft(expiresAt, now, this.host.language()) : '';
+    const isLate = check.expiresAt - now <= LITTLE_MS;
+    const timeLeft = isLate ? teamCheckTimeLeft(check.expiresAt, now, this.host.language()) : '';
     const fills = { device: this.say(device.kind), group: String(wrong + 1), person: this.personOf(device) };
     const hint = wrong >= 0 ? this.say(isMine ? 'groupDiffersOwn' : 'groupDiffers', fills) :
       isAll ? this.say('allMatch') : isLate ? timeLeft : this.say('matchMovesOn');
@@ -763,7 +767,7 @@ export class TeamLetInFlow extends TeamRevoker {
         timeLeft: hint === timeLeft ? '' : timeLeft, isOff: this.isBusy,
       },
       facts: this.news.includes('projectChanged') ? this.projectFacts(device) : [],
-      call: wrong >= 0 || isAll ? hint : this.timeCall(expiresAt - now), notes: this.notes(team),
+      call: wrong >= 0 || isAll ? hint : this.timeCall(check.expiresAt - now), notes: this.notes(team),
       buttons: [
         this.approveButton(approve, !isAll || this.isHeld(team) || this.isProjectPaused(team)),
         teamStepButton('differ', this.say('reallyDiffer'), 'text', this.isBusy),
@@ -815,7 +819,7 @@ export class TeamLetInFlow extends TeamRevoker {
       }
       case 'timed-out':
         return isMine ? [done] : [
-          { ...teamStepButton('remind', this.say('remind', { person }), 'primary'), icon: 'external' },
+          teamStepButton('remind', this.say('remind', { person }), 'primary', false, '', 'external'),
           teamStepButton('close', this.say('done')),
         ];
       case 'asked-again':
@@ -832,7 +836,7 @@ export class TeamLetInFlow extends TeamRevoker {
         return canScan ? [teamStepButton('scan', this.say('scanAgain'), 'primary')] : [this.gotIt()];
       case 'not-yours':
         return this.device === null ? [this.gotIt()] :
-          [{ ...teamStepButton('pick', this.say('checkDigits'), 'primary'), id: this.device.requestId }];
+          [teamStepButton('pick', this.say('checkDigits'), 'primary', false, this.device.requestId)];
       case 'another-team':
         return [teamStepButton('change-team', this.say('switchTo', { team }), 'primary')];
       case 'differs':
@@ -894,8 +898,8 @@ export class TeamLetInFlow extends TeamRevoker {
   }
 
   /** Within a sentence. */
-  private personOf({ name }: TeamWaitingDevice): string {
-    return name.length > 0 ? name : this.words.theNewMember;
+  private personOf(waitingDevice: TeamWaitingDevice): string {
+    return waitingDevice.name.length > 0 ? waitingDevice.name : this.words.theNewMember;
   }
 
   private deviceOf(device: TeamWaitingDevice): string {
@@ -927,11 +931,11 @@ export class TeamLetInFlow extends TeamRevoker {
   /** Whoever can let a device into the project that comes with it. */
   private leadOf(device: TeamWaitingDevice | null): string {
     const content = this.open?.team.content ?? null;
-    const people = content?.projects.find(({ id }: TeamProject): boolean => id === device?.projectId)?.people ?? [];
-    const leads = people.filter(({ isLead }: TeamProjectPerson): boolean => isLead);
+    const people = content?.projects.find((project: TeamProject): boolean => project.id === device?.projectId)?.people ?? [];
+    const leads = people.filter((person: TeamProjectPerson): boolean => person.isLead);
     const inviterId = this.by.length > 0 ? this.by : device?.inviterId ?? '';
-    const isInviter = leads.length === 0 || leads.some(({ accountId }: TeamProjectPerson): boolean =>
-      accountId === inviterId);
+    const isInviter = leads.length === 0 || leads.some((person: TeamProjectPerson): boolean =>
+      person.accountId === inviterId);
     const id = isInviter ? inviterId : leads[0].accountId;
     return id === this.me ? this.say('itsLead') : content?.names[id] ?? this.say('itsLead');
   }
@@ -958,8 +962,8 @@ export class TeamLetInFlow extends TeamRevoker {
   }
 
   /** The project that comes with an invitation, as far as this account may know. */
-  private projectFacts({ projectId }: TeamWaitingDevice): TeamStepFact[] {
-    const project = this.open?.team.content?.projects.find(({ id }: TeamProject): boolean => id === projectId);
+  private projectFacts(waitingDevice: TeamWaitingDevice): TeamStepFact[] {
+    const project = this.open?.team.content?.projects.find((project: TeamProject): boolean => project.id === waitingDevice.projectId);
     return project === undefined ? [] :
       [teamStepFact(this.say('invitedProject'), teamProjectName(project, this.host.language()))];
   }

@@ -6,6 +6,7 @@ import { all, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { OFFICIAL, SHANQUE, soon } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
 import { has, hasNot, look, openTeam, press } from './team-pages.mjs';
+import { readTeamInvitation } from '../../../yuyu_kit/src/main/ets/index.ts';
 
 const PHONE = { windowWidthVp: 390, windowHeightVp: 840 };
 const TABLET = { windowWidthVp: 1200, windowHeightVp: 800 };
@@ -38,7 +39,7 @@ async function mainPage({ server = OFFICIAL, screen = PHONE, before = () => {} }
     emptySecuritySnapshot: () => ({ locked: false }), stringsFor: (language) => ({ language }), $rawfile: () => '',
     resolvePalette: pages.parts.resolveProtectedPalette, resolveLanguage: () => pages.language,
     appUpdateStore: { checkForUpdates() {} }, $settingsSubPage: 'none', handleActiveCertVerifyBackPress: () => false,
-    artifactTitles: undefined,
+    artifactTitles: undefined, deviceInfo: { marketName: 'Test phone' },
   });
   Object.assign(pages.parts.instanceStore, { activePolicy: () => pages.instance.policy, prepareUpdateCheck() {} });
   await before({ ...team, store });
@@ -182,7 +183,7 @@ test('the inbox counts the devices that wait with everything else, wherever its 
     });
     const inbox = () => /(?<=overview)(?: \d+)?/.exec(says())[0];
     assert.equal(inbox(), '');
-    await askToJoin(world, chen, { kind: COMPUTER });
+    const { requestId } = await askToJoin(world, chen, { kind: COMPUTER });
     await app.desk.refresh();
     assert.equal(inbox(), ' 1');
     store.needs = [{ id: 'one' }, { id: 'two' }];
@@ -190,12 +191,12 @@ test('the inbox counts the devices that wait with everything else, wherever its 
     await pick('全部电脑');
     assert.equal(count(name), 1);
     assert.equal(inbox(), ' 3');
-    // A device leads to the people of its team, and back is the inbox, with the computers in front all the while.
+    // The approval opens over the inbox and leaves the underlying computer view in place.
     press(page, 'overview');
     says();
-    overview.onOpenTeam(teamId);
-    has(says(), '你的新电脑', '邀请、改角色、停用和移出');
-    assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview', 'team_page']);
+    overview.onOpenTeam(teamId, requestId);
+    assert.equal(page.teamStep?.id, `device ${requestId}`);
+    assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
     assert.equal(page.onBackPress(), true);
     assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
     assert.equal(page.onBackPress(), true);
@@ -284,4 +285,50 @@ test('with teams switched off the main page is as before', async () => {
   has(phone.says(), 'layers 全部 chevron-down overview search');
   const tablet = await mainPage({ screen: TABLET, before: off });
   assert.deepEqual([tablet.count('HomeSessionsTab'), tablet.count('HdsTabs')], [1, 0]);
+});
+
+
+test('a device in the team home opens approval for that request', async () => {
+  const { app, world, chen, page, says } = await mainPage();
+  const { requestId } = await askToJoin(world, chen, { kind: COMPUTER });
+  await app.desk.refresh();
+  has(says(), '你的新电脑');
+  press(page, '你的新电脑');
+  assert.equal(page.teamStep?.id, `device ${requestId}`);
+  assert.equal(page.onBackPress(), true);
+  assert.equal(page.teamStep, null);
+});
+
+test('an incoming invite opens its preview and joins only after the page action', async () => {
+  let pending;
+  const { app, world, page, pages, says } = await mainPage({
+    before: ({ pages }) => {
+      pages.parts.takeTeamInvite = () => {
+        const invite = pending;
+        pending = null;
+        return invite;
+      };
+    },
+  });
+  const token = 'A'.repeat(43);
+  const invite = readTeamInvitation(`${pages.official.activeInstance.origin}/team/invite#${token}`);
+  assert.ok(invite);
+  const seen = [];
+  const preview = {
+    teamId: world.teamId, name: '邀请里的团队', inviterName: '林晓', projectCode: '',
+    recovery: { isByCompany: false, fingerprint: '' }, isChecked: false, expiresAt: app.now + 60_000,
+  };
+  app.desk.preview = async (input) => { seen.push(['preview', input]); return preview; };
+  app.desk.join = async (input, selected) => { seen.push(['join', input, selected]); return null; };
+  pages.parts.accountSession.state = { status: 'signedIn', reading: { account: { id: app.desk.state().servers[0].accountId } } };
+  pending = invite;
+  page.teamInviteArrival = 1;
+  page.consumeTeamInvite();
+  await soon();
+  has(says(), '邀请里的团队', '林晓');
+  assert.deepEqual(seen, [['preview', invite]]);
+  app.now += 500;
+  press(page, '加入团队');
+  await soon();
+  assert.deepEqual(seen, [['preview', invite], ['join', invite, preview]]);
 });

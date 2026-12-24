@@ -209,3 +209,24 @@ test('the card speaks English as well', async () => {
       'on their own. If you find it, approve it again.', 'Cancel', 'Revoke',
   ]);
 });
+
+test('a revoke reply cannot close the card opened after leaving it', async () => {
+  const { app, ask, computer, device, screen, tap } = await devices();
+  const reply = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  app.desk.revoke = (_teamId, ids) => {
+    sent.resolve(ids);
+    return reply.promise;
+  };
+
+  await ask(computer);
+  tap('注销');
+  assert.deepEqual(await sent.promise, [computer.id]);
+  screen.flows.close();
+  await ask(device);
+  reply.resolve(null);
+  await calm();
+
+  assert.equal(screen.view?.id, 'revoke');
+  assert.equal(screen.view?.title, '注销这台手机？');
+});

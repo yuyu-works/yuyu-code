@@ -42,37 +42,37 @@ const ENDS: Record<TeamRequestEnd['reason'], [title: TeamStepWord, text: TeamSte
 };
 
 /** Whether another request may turn out better. Otherwise somebody has to look into it first. */
-function isWorthAnother({ reason }: TeamRequestEnd): boolean {
-  return reason !== 'invite-gone' && reason !== 'changed';
+function isWorthAnother(end: TeamRequestEnd): boolean {
+  return end.reason !== 'invite-gone' && end.reason !== 'changed';
 }
 
 /** Null as long as nobody knows. */
-function wayInOf({ content }: TeamSnapshot, me: string): TeamWayIn | null {
-  return content === null ? null : teamWayIn(content, me);
+function wayInOf(snapshot: TeamSnapshot, me: string): TeamWayIn | null {
+  return snapshot.content === null ? null : teamWayIn(snapshot.content, me);
 }
 
-function sideOf({ isMine, kind }: TeamChecker): Side {
-  return isMine ? kind : 'person';
+function sideOf(checker: TeamChecker): Side {
+  return checker.isMine ? checker.kind : 'person';
 }
 
 /** Somebody who may let this phone in: by name, or by what they are in the team. */
-function personOf({ asking, content }: TeamSnapshot, accountId: string, language: string): string {
+function personOf(snapshot: TeamSnapshot, accountId: string, language: string): string {
   const words = yuyuTeamCopy(language);
-  const name = content?.names[accountId] ?? (accountId === asking?.inviterId ? asking.inviterName : '');
+  const name = snapshot.content?.names[accountId] ?? (accountId === snapshot.asking?.inviterId ? snapshot.asking.inviterName : '');
   if (name.length > 0) {
     return name;
   }
-  const role = content?.people.find((one: TeamPerson): boolean => one.accountId === accountId)?.role;
+  const role = snapshot.content?.people.find((one: TeamPerson): boolean => one.accountId === accountId)?.role;
   return role === 'owner' ? words.teamOwner : role === 'admin' ? words.anAdmin : teamStepText('ownerOrAdmin', language);
 }
 
 /** Whoever sent the invitation where that is up to them, or else the owner. */
-function approverOf({ asking, content }: TeamSnapshot): string {
-  const people = content?.people ?? [];
-  const inviterId = asking?.inviterId ?? '';
-  const inviter = people.find(({ accountId }: TeamPerson): boolean => accountId === inviterId);
+function approverOf(snapshot: TeamSnapshot): string {
+  const people = snapshot.content?.people ?? [];
+  const inviterId = snapshot.asking?.inviterId ?? '';
+  const inviter = people.find((person: TeamPerson): boolean => person.accountId === inviterId);
   return inviterId.length > 0 && inviter?.role !== 'member' ? inviterId :
-    people.find(({ role }: TeamPerson): boolean => role === 'owner')?.accountId ?? '';
+    people.find((person: TeamPerson): boolean => person.role === 'owner')?.accountId ?? '';
 }
 
 /** The other side of a check within a sentence: the user's own device, or somebody. */
@@ -104,8 +104,8 @@ function withModel(model: string, name: string, text: string): string {
   return known.length > 0 ? `${known} · ${text}` : text;
 }
 
-function whyReview({ wasPreviewed }: TeamFacts, language: string): string {
-  return teamStepText(wasPreviewed ? 'cameByWebLink' : 'cameOtherwise', language);
+function whyReview(facts: TeamFacts, language: string): string {
+  return teamStepText(facts.wasPreviewed ? 'cameByWebLink' : 'cameOtherwise', language);
 }
 
 /** Gets this phone into a team. The first request goes out by itself, since whoever opens the page wants that. */
@@ -172,10 +172,14 @@ export class TeamJoinFlow extends TeamFlow {
     }
     const { server: { accountId }, team } = open;
     if (team.approval === 'approved') {
-      return this.last === null ? null : {
-        ...this.last, mark: 'done', wait: '', notes: [], hasBack: false,
-        buttons: this.last.buttons.map((button: TeamStepButton): TeamStepButton => ({ ...button, isOff: true })),
-      };
+      const last = this.last;
+      return last === null ? null : teamStep({
+        id: last.id, title: last.title, mark: 'done', peer: last.peer, text: last.text, hasCode: last.hasCode,
+        digits: last.digits, entry: last.entry, facts: last.facts, rows: last.rows, remark: last.remark,
+        call: last.call, below: last.below, isCard: last.isCard, question: last.question,
+        buttons: last.buttons.map((button: TeamStepButton): TeamStepButton =>
+          teamStepButton(button.act, button.label, button.look, true, button.id, button.icon)),
+      });
     }
     // The home tells more about these.
     const { farewell } = team;
@@ -318,7 +322,7 @@ export class TeamJoinFlow extends TeamFlow {
     if (open === null || await this.confirm('revokeIsYou') === 'no') {
       return;
     }
-    const ids = this.oldDevices(open.team).map(({ id }: TeamDeviceEntry): string => id);
+    const ids = this.oldDevices(open.team).map((device: TeamDeviceEntry): string => device.id);
     if (await this.run((desk: TeamDesk): Promise<TeamObstacle | null> => desk.revoke(this.teamId, ids))) {
       this.askAgain();
     }
@@ -340,8 +344,8 @@ export class TeamJoinFlow extends TeamFlow {
   }
 
   /** What the user can still take out themselves. */
-  private oldDevices({ content }: TeamSnapshot): TeamDeviceEntry[] {
-    return (content?.devices ?? []).filter(({ standing }: TeamDeviceEntry): boolean => standing !== 'leaving');
+  private oldDevices(snapshot: TeamSnapshot): TeamDeviceEntry[] {
+    return (snapshot.content?.devices ?? []).filter((device: TeamDeviceEntry): boolean => device.standing !== 'leaving');
   }
 
   // The steps
@@ -362,8 +366,8 @@ export class TeamJoinFlow extends TeamFlow {
       return this.signInStep();
     }
     if (this.isStuck(wayIn) && (this.hasNone || step === '' || step === 'waiting')) {
-      const isOwner = team.content?.people.some(({ accountId, role }: TeamPerson): boolean =>
-        accountId === me && role === 'owner');
+      const isOwner = team.content?.people.some((person: TeamPerson): boolean =>
+        person.accountId === me && person.role === 'owner');
       return isOwner === true ? this.recovery() : this.lostDevices(team);
     }
     if (asking === null) {
@@ -415,8 +419,8 @@ export class TeamJoinFlow extends TeamFlow {
 
   /** The user begins on another device of their own, and best on a computer. */
   private startElsewhere(team: TeamSnapshot, asking: TeamAsking | null): TeamStepView {
-    const isPhone = !this.oldDevices(team).some(({ kind, standing }: TeamDeviceEntry): boolean =>
-      kind === 'computer' && standing === 'active');
+    const isPhone = !this.oldDevices(team).some((device: TeamDeviceEntry): boolean =>
+      device.kind === 'computer' && device.standing === 'active');
     return teamStep({
       id: 'start', mark: 'linking', peer: isPhone ? 'phone' : 'computer',
       title: this.say(isPhone ? 'startOnPhone' : 'startOnComputer'),
@@ -460,7 +464,7 @@ export class TeamJoinFlow extends TeamFlow {
     const { checkers } = asking;
     const language = this.host.language();
     const checker = checkers.length === 1 ? checkers[0] :
-      checkers.find(({ deviceId }: TeamChecker): boolean => deviceId === this.picked);
+      checkers.find((checker: TeamChecker): boolean => checker.deviceId === this.picked);
     if (checker === undefined) {
       return teamStep({
         id: 'choose', mark: 'still', peer: 'users', title: this.say('chooseWho'), notes: this.holdups(team),
@@ -490,8 +494,7 @@ export class TeamJoinFlow extends TeamFlow {
         teamCheckTimeLeft(checker.expiresAt, this.host.now(), language),
       ],
       buttons: [
-        { ...teamStepButton('show-digits', this.say('showDigits'), 'primary', isPicked || this.isBusy),
-          id: checker.deviceId },
+        teamStepButton('show-digits', this.say('showDigits'), 'primary', isPicked || this.isBusy, checker.deviceId),
         this.notNow(),
       ],
       hasBack: checkers.length > 1 && !isPicked,
@@ -565,37 +568,37 @@ export class TeamJoinFlow extends TeamFlow {
   }
 
   /** What is not the same as before the user joined. */
-  private whatChanged({ before, now }: TeamRequestEnd): TeamStepFact[] {
-    if (before === null || now === null) {
+  private whatChanged(end: TeamRequestEnd): TeamStepFact[] {
+    if (end.before === null || end.now === null) {
       return [];
     }
-    const isWho = before.isByCompany !== now.isByCompany;
+    const isWho = end.before.isByCompany !== end.now.isByCompany;
     const fact = this.say(isWho ? 'whoCanRead' : 'companyKey');
     const rowOf = (word: TeamStepWord, recovery: TeamRecovery): TeamStepFact => {
       const name = this.say(word, { fact });
       return isWho ? this.whoCanRead(name, recovery) : recovery.fingerprint.length > 0 ?
         teamStepFact(name, '', { fingerprint: recovery.fingerprint }) : teamStepFact(name, this.say('none'));
     };
-    return [rowOf('before', before), rowOf('now', now)];
+    return [rowOf('before', end.before), rowOf('now', end.now)];
   }
 
-  private whoCanRead(name: string, { isByCompany }: TeamRecovery): TeamStepFact {
-    return teamStepFact(name, this.say(isByCompany ? 'alsoCompany' : 'onlyMembers'));
+  private whoCanRead(name: string, recovery: TeamRecovery): TeamStepFact {
+    return teamStepFact(name, this.say(recovery.isByCompany ? 'alsoCompany' : 'onlyMembers'));
   }
 
   /** The user's own devices, to take all of them out and begin anew. */
   private lostDevices(team: TeamSnapshot): TeamStepView {
     const devices = this.oldDevices(team);
     // With nothing left but what this phone was before, there is nothing to look for.
-    const isOnlyThis = devices.every(({ standing }: TeamDeviceEntry): boolean => standing === 'abandoned');
+    const isOnlyThis = devices.every((device: TeamDeviceEntry): boolean => device.standing === 'abandoned');
     const count = String(devices.length);
     const revoke = devices.length === 1 ? this.say('revokeOneAndAsk') : this.say('revokeAllAndAsk', { count });
     return teamStep({
-      id: 'lost', mark: 'cut', peer: devices.some(({ kind }: TeamDeviceEntry): boolean => kind === 'computer') ?
+      id: 'lost', mark: 'cut', peer: devices.some((device: TeamDeviceEntry): boolean => device.kind === 'computer') ?
         'computer' : 'phone',
       title: this.say(isOnlyThis ? 'listedTitle' : 'lostTitle'), text: this.say(isOnlyThis ? 'listed' : 'lost'),
-      facts: devices.map(({ approvedAt, kind, model, name }: TeamDeviceEntry): TeamStepFact =>
-        teamStepFact(this.kindOf(kind), withModel(model, name, this.approvedOn(approvedAt)), { icon: kind })),
+      facts: devices.map((device: TeamDeviceEntry): TeamStepFact =>
+        teamStepFact(this.kindOf(device.kind), withModel(device.model, device.name, this.approvedOn(device.approvedAt)), { icon: device.kind })),
       notes: [...this.holdups(team), ...this.obstacleNotes(team)],
       buttons: [
         this.revokeButton(revoke, devices.length === 0),
@@ -633,7 +636,7 @@ export class TeamJoinFlow extends TeamFlow {
   private ownRequests(team: TeamSnapshot, me: string): TeamStepView {
     const language = this.host.language();
     const now = this.host.now();
-    const own = (team.content?.waiting ?? []).filter(({ accountId }: TeamWaitingDevice): boolean => accountId === me);
+    const own = (team.content?.waiting ?? []).filter((waitingDevice: TeamWaitingDevice): boolean => waitingDevice.accountId === me);
     return teamStep({
       id: 'requests', mark: 'still', title: this.say('ownWaitingTitle'), text: this.say('tooManyWaiting'),
       rows: own.map((device: TeamWaitingDevice): TeamStepRow => ({
@@ -678,12 +681,12 @@ export class TeamJoinFlow extends TeamFlow {
     return this.say('approvedOn', { day });
   }
 
-  private nameAndRole(team: TeamSnapshot, { accountId }: TeamChecker): string {
+  private nameAndRole(team: TeamSnapshot, checker: TeamChecker): string {
     const { content } = team;
-    const name = personOf(team, accountId, this.host.language());
-    const role = content?.people.find((one: TeamPerson): boolean => one.accountId === accountId)?.role;
+    const name = personOf(team, checker.accountId, this.host.language());
+    const role = content?.people.find((one: TeamPerson): boolean => one.accountId === checker.accountId)?.role;
     const { admin, owner } = this.words;
-    return content?.names[accountId] === undefined || role === undefined || role === 'member' ? startOfSentence(name) :
+    return content?.names[checker.accountId] === undefined || role === undefined || role === 'member' ? startOfSentence(name) :
       this.say('withRole', { person: name, role: role === 'owner' ? owner : admin });
   }
 }
@@ -766,8 +769,8 @@ export function teamJoinCard(
       buttons: [teamStepButton('recover', say('noCode'))],
     };
   }
-  const hasComputer = content.devices.some(({ kind, standing }: TeamDeviceEntry): boolean =>
-    kind === 'computer' && standing === 'active');
+  const hasComputer = content.devices.some((device: TeamDeviceEntry): boolean =>
+    device.kind === 'computer' && device.standing === 'active');
   const body = wayIn === 'own-phone' && !needsDigits ? words.approveWithPhone :
     hasComputer ? words.approveWithComputer : wayIn === 'own-phone' ? '' : say('approveWithOthers');
   return { isStopped: false, title: words.approveTitle, body, buttons: [approve] };

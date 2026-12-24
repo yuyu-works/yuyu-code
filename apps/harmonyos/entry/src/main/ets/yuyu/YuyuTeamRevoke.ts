@@ -18,13 +18,16 @@ export interface TeamOwnedDevice {
  * Another team on the same server where the user can take out such a device as well. Whether it is the same one, only
  * they can tell, as each team knows it by other keys.
  */
-function alsoIn({ open: { server, team }, device: { id, kind, model } }: TeamOwnedDevice): TeamSnapshot | null {
-  const isThisPhone = id === team.deviceId;
-  const isAlike = (other: TeamDeviceEntry): boolean => other.standing === 'active' && other.kind === kind &&
-    (model.length === 0 || other.model.length === 0 || other.model === model);
-  return server.teams.find(({ approval, content, deviceId, teamId }: TeamSnapshot): boolean =>
-    teamId !== team.teamId && approval === 'approved' && (isThisPhone || (content?.devices ?? []).some(
-      (other: TeamDeviceEntry): boolean => other.id !== deviceId && isAlike(other)))) ?? null;
+function alsoIn(owned: TeamOwnedDevice): TeamSnapshot | null {
+  const team = owned.open.team;
+  const device = owned.device;
+  const isThisPhone = device.id === team.deviceId;
+  const isAlike = (other: TeamDeviceEntry): boolean => other.standing === 'active' && other.kind === device.kind &&
+    (device.model.length === 0 || other.model.length === 0 || other.model === device.model);
+  return owned.open.server.teams.find((candidate: TeamSnapshot): boolean =>
+    candidate.teamId !== team.teamId && candidate.approval === 'approved' &&
+    (isThisPhone || (candidate.content?.devices ?? []).some(
+      (other: TeamDeviceEntry): boolean => other.id !== candidate.deviceId && isAlike(other)))) ?? null;
 }
 
 /** A flow in which a device may go out. */
@@ -37,7 +40,7 @@ export abstract class TeamRevoker extends TeamFlow {
 
   /** Takes a device out once the user has shown that it is them, and closes the pages unless there is more to say. */
   protected async revoke(owned: TeamOwnedDevice): Promise<void> {
-    if (await this.confirm('revokeIsYou') === 'no') {
+    if (await this.confirm('revokeIsYou') === 'no' || this.isClosed || this.host.isBlocked()) {
       return;
     }
     const { device, open } = owned;
@@ -45,6 +48,9 @@ export abstract class TeamRevoker extends TeamFlow {
     this.leaving = owned;
     await this.run(async (desk: TeamDesk): Promise<TeamObstacle | null> => {
       const obstacle = await desk.revoke(open.team.teamId, [device.id]);
+      if (this.isClosed) {
+        return obstacle;
+      }
       if (obstacle === null && also === null) {
         this.stage.close();
       } else if (obstacle === null) {
@@ -94,7 +100,8 @@ export class TeamRevokeFlow extends TeamRevoker {
 
   protected step(): TeamStepView | null {
     const step = this.revokedStep() ?? this.askWhether();
-    return step === null ? null : { ...step, isCard: true };
+    if (step !== null) step.isCard = true;
+    return step;
   }
 
   protected act(act: string, id: string): void {
@@ -111,7 +118,7 @@ export class TeamRevokeFlow extends TeamRevoker {
       return this.leaving;
     }
     const open = this.find(this.teamId);
-    const device = open?.team.content?.devices.find(({ id }: TeamDeviceEntry): boolean => id === this.deviceId);
+    const device = open?.team.content?.devices.find((entry: TeamDeviceEntry): boolean => entry.id === this.deviceId);
     return open === null || device === undefined || device.standing === 'leaving' ? null : { open, device };
   }
 
@@ -124,8 +131,8 @@ export class TeamRevokeFlow extends TeamRevoker {
     if (team.connection === 'signed-out' || this.obstacle?.reason === 'sign-in') {
       return this.signInStep();
     }
-    const isLast = !(team.content?.devices ?? []).some(({ id, standing }: TeamDeviceEntry): boolean =>
-      id !== device.id && standing === 'active');
+    const isLast = !(team.content?.devices ?? []).some((entry: TeamDeviceEntry): boolean =>
+      entry.id !== device.id && entry.standing === 'active');
     const text = isLast ? this.say(this.isOwner(server, team) ? 'lastOfOwner' : 'lastDevice') :
       this.say(device.id === team.deviceId ? 'leave' : 'revokeWhat');
     const { serverCancel } = yuyuInstanceCopy(this.host.language());
@@ -140,8 +147,8 @@ export class TeamRevokeFlow extends TeamRevoker {
     });
   }
 
-  private isOwner({ accountId: me }: TeamServerTeams, { content }: TeamSnapshot): boolean {
-    return (content?.people ?? []).some(({ accountId, role }: TeamPerson): boolean =>
-      accountId === me && role === 'owner');
+  private isOwner(server: TeamServerTeams, team: TeamSnapshot): boolean {
+    return (team.content?.people ?? []).some((person: TeamPerson): boolean =>
+      person.accountId === server.accountId && person.role === 'owner');
   }
 }

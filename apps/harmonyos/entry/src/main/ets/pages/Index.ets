@@ -7,6 +7,9 @@
 //   NewSessionPage, GlobalSearch, Hosts, Settings)
 // - Global floating RequestBar + RequestSheet pager, RowDustOverlay, ToastOverlay, and LinkConfirmationOverlay
 
+import { common } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { systemShare } from '@kit.ShareKit';
 import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import {
   AccountViewState,
@@ -20,7 +23,11 @@ import {
   resolvedColorModeIsDark,
   ShareIntake,
   TEAM_INSTANCES,
+  TeamDesk,
   TeamDeskState,
+  TeamInvitation,
+  teamInUse,
+  SavedInstanceRecord,
   yuyuShownName,
 } from '@yuyu/kit';
 import type {
@@ -49,7 +56,7 @@ import type {
   TeamUnsupportedTarget,
   ThemeMode,
 } from '@yuyu/kit';
-import { ACCOUNT_STATE_KEY } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountSession, signInAccount } from '../state/AccountState';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
 import { InstanceGatePage } from './InstanceGatePage';
 import { handleActiveCertVerifyBackPress, InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
@@ -95,7 +102,7 @@ import { hasPhoneScreen } from '../state/MainWindow';
 import { resolveNotificationPermission } from '../state/NotificationActions';
 import { notificationController } from '../state/NotificationController';
 import type { NeedItem } from '../state/RequestStore';
-import { openTeam, showComputers, TEAM_STATE_KEY } from '../state/TeamState';
+import { backToMyComputers, openTeam, showComputers, takeTeamInvite, teamDesk, TEAM_INVITE_ARRIVAL_KEY, TEAM_STATE_KEY } from '../state/TeamState';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
 import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
 import { resolvePalette, resolveProtectedPalette, ThemePalette } from '../theme/Palette';
@@ -152,7 +159,7 @@ import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/Link
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { PairingRequestSheet } from '../components/PairingRequestSheet';
-import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { appUpdateStore } from '../state/AppUpdateStore';
 import { ArchivedSessionsPage } from './ArchivedSessionsPage';
 import { ArtifactsTabView } from './ArtifactsTabView';
@@ -206,6 +213,16 @@ import { SshServersPage } from './SshServersPage';
 import { TaskDocumentScreen } from './TaskDocumentScreen';
 import { TaskScreen } from './TaskScreen';
 import { TeamMainView } from './TeamMainView';
+import { TeamStepPage } from './TeamStepPage';
+import { TeamFlowReading, TeamFlowServer, TeamStepView } from '../yuyu/YuyuTeamFlow';
+import { TeamFlows } from '../yuyu/YuyuTeamFlows';
+import { TeamInviteFlow } from '../yuyu/YuyuTeamInvite';
+import { TeamJoinFlow } from '../yuyu/YuyuTeamJoin';
+import { TeamLetInFlow } from '../yuyu/YuyuTeamLetIn';
+import { TeamRevokeFlow } from '../yuyu/YuyuTeamRevoke';
+import { canScanQr, scanRawQrDetailed } from '../state/PairingScanner';
+import { copyPlainText } from '../components/BotV2Parts';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { TeamPage } from './TeamPage';
 import { TeamUnsupportedPage } from './TeamUnsupportedPage';
 import { UsageTabView } from './UsageTabView';
@@ -216,7 +233,7 @@ import { WorkflowDetailPage } from './WorkflowDetailPage';
 import { WorkflowLibraryPage } from './WorkflowLibraryPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { teamForPage, teamInFront, TeamPageKind } from '../yuyu/YuyuTeamPageText';
-import { teamOverviewRows } from '../yuyu/YuyuTeamViewText';
+import { teamOverviewRows, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
 
 type NavRouteKind =
   | 'project'
@@ -398,6 +415,12 @@ struct Index {
     (view: ShareSheetView): void => { this.shareView = view; },
   );
   @State teamUnsupportedTarget: TeamUnsupportedTarget | null = null;
+  @StorageLink(TEAM_INVITE_ARRIVAL_KEY) @Watch('consumeTeamInvite') teamInviteArrival: number = 0;
+  @State teamStep: TeamStepView | null = null;
+  private teamFlows: TeamFlows | null = null;
+  private teamFlowServerId: string = '';
+  private teamFlowAccountId: string = '';
+
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
   @State hostsRemoteAccessHostId: string = '';
@@ -774,6 +797,10 @@ struct Index {
     if (this.isGated()) {
       return false;
     }
+    if (this.teamFlows?.isOpen === true && !this.teamBlocked()) {
+      this.teamFlows.goBack();
+      return true;
+    }
     if (this.teamUnsupportedTarget !== null) {
       this.teamUnsupportedTarget = null;
       return true;
@@ -980,6 +1007,175 @@ struct Index {
       docTitle: title,
       reviewRoundId,
     });
+  }
+
+  private activeTeamServer(): TeamFlowServer {
+    const record = instanceStore.activeInstance();
+    const isHosted = record.mode === 'hosted';
+    const lang = this.strings().language;
+    const name = isHosted ? yuyuInstanceCopy(lang).serverOfficialShort : record.name;
+    return { name, inText: isHosted ? yuyuTeamCopy(lang).officialInText : name, isHosted };
+  }
+
+  private teamBlocked(): boolean {
+    const accountId = accountSession.state.reading?.account.id ?? '';
+    return this.security.locked || this.isGated() || this.certOverlayOpen ||
+      this.instanceState.certAlert !== null || this.instanceState.activeId !== instanceStore.activeInstance().id ||
+      (this.teamFlowAccountId.length > 0 && accountId.length > 0 && this.teamFlowAccountId !== accountId);
+  }
+
+  private async confirmTeamAction(title: string): Promise<'yes' | 'no' | 'no-lock'> {
+    const result = await securityLock.confirmIdentity(title, false);
+    if (result === 'success') return 'yes';
+    return result === 'notEnrolled' || result === 'unsupported' ? 'no-lock' : 'no';
+  }
+
+  private async signInForTeam(): Promise<boolean> {
+    const id = this.instanceState.activeId;
+    await signInAccount(this.getUIContext().getHostContext(), this.strings().language, this.store.chosenDeviceName);
+    while (instanceStore.activeInstance().id === id && accountSession.state.status === 'signingIn' && this.teamFlows?.isOpen === true) {
+      await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 500); });
+    }
+    return instanceStore.activeInstance().id === id && accountSession.state.status === 'signedIn';
+  }
+
+  private async scanForTeam(): Promise<TeamFlowReading> {
+    const reading = await scanRawQrDetailed(this.getUIContext().getHostContext());
+    switch (reading.status) {
+      case 'ok': return { result: 'read', text: reading.rawValue };
+      case 'cancelled': return { result: 'left', text: '' };
+      case 'permission_denied': return { result: 'not-allowed', text: '' };
+      default: return { result: 'not-possible', text: '' };
+    }
+  }
+
+  private async shareTeamText(text: string): Promise<boolean> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (context === undefined || !canIUse('SystemCapability.Collaboration.SystemShare')) return false;
+    try {
+      const record: systemShare.SharedRecord = { utd: 'general.plain-text', content: text };
+      const data = new systemShare.SharedData(record);
+      await new systemShare.ShareController(data).show(context, {
+        previewMode: systemShare.SharePreviewMode.DEFAULT,
+        selectionMode: systemShare.SelectionMode.SINGLE,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private flowsForTeams(): TeamFlows {
+    if (this.teamFlows === null) {
+      this.teamFlows = new TeamFlows({
+        desk: (): TeamDesk | null => teamDesk(),
+        server: (): TeamFlowServer => this.activeTeamServer(),
+        language: (): string => this.strings().language,
+        model: (): string => deviceInfo.marketName || deviceInfo.productModel,
+        now: (): number => Date.now(),
+        after: (delayMs: number, run: () => void): void => { setTimeout(run, delayMs); },
+        show: (view: TeamStepView | null): void => {
+          this.teamStep = view;
+          if (view === null && this.teamFlows?.isOpen === false) {
+            this.teamFlowServerId = '';
+            this.teamFlowAccountId = '';
+          }
+        },
+        isBlocked: (): boolean => this.teamBlocked(),
+        confirm: (title: string): Promise<'yes' | 'no' | 'no-lock'> => this.confirmTeamAction(title),
+        signIn: (): Promise<boolean> => this.signInForTeam(),
+        canScan: (): boolean => canScanQr(),
+        scan: (): Promise<TeamFlowReading> => this.scanForTeam(),
+        share: (text: string): Promise<boolean> => this.shareTeamText(text),
+        copy: (text: string): void => copyPlainText(text),
+        openTeam: (id: string, page: '' | 'devices'): void => this.openFlowTeam(id, page),
+        hasComputers: (): boolean => this.store.hosts.length > 0,
+        showComputers: (): void => {
+          this.clearRoutes();
+          backToMyComputers();
+        },
+      });
+      this.teamFlows.setInFront(this.hostForeground);
+    }
+    return this.teamFlows;
+  }
+
+  private openFlowTeam(teamId: string, page: '' | 'devices' = ''): void {
+    this.clearRoutes();
+    openTeam(this.instanceState.activeId, teamId);
+    if (page === 'devices') this.openTeamPage(teamId, page);
+  }
+
+  private openWaitingDevice(teamId: string, requestId: string): void {
+    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    const open = teamInUse(teamDesk()?.state() ?? null, teamId);
+    if (open === null) return;
+    const stage = this.flowsForTeams();
+    this.teamFlowServerId = open.server.serverId;
+    this.teamFlowAccountId = open.server.accountId;
+    stage.open(new TeamLetInFlow(stage, teamId, requestId));
+  }
+
+  private openDeviceRevoke(teamId: string, deviceId: string): void {
+    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    const open = teamInUse(teamDesk()?.state() ?? null, teamId);
+    if (open === null) return;
+    const stage = this.flowsForTeams();
+    this.teamFlowServerId = open.server.serverId;
+    this.teamFlowAccountId = open.server.accountId;
+    stage.open(new TeamRevokeFlow(stage, teamId, deviceId));
+  }
+
+  private teamJoinAction(teamId: string, act: string): void {
+    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    const desk = teamDesk();
+    const open = teamInUse(desk?.state() ?? null, teamId);
+    if (open === null) return;
+    const stage = this.flowsForTeams();
+    switch (act) {
+      case 'computers':
+        stage.host.showComputers();
+        break;
+      case 'remove':
+        void desk?.remove(teamId);
+        break;
+      case 'withdraw':
+        void desk?.withdraw(teamId);
+        break;
+      default:
+        this.teamFlowServerId = open.server.serverId;
+        this.teamFlowAccountId = open.server.accountId;
+        stage.open(new TeamJoinFlow(stage, teamId, act === 'again'));
+        break;
+    }
+  }
+
+  private openTeamInvite(invite: TeamInvitation | null): void {
+    if (!TEAM_INSTANCES) return;
+    const stage = this.flowsForTeams();
+    stage.openAfter((): TeamInviteFlow => {
+      this.teamFlowServerId = '';
+      this.teamFlowAccountId = '';
+      return new TeamInviteFlow(stage, {
+        activeId: (): string => instanceStore.activeInstance().id,
+        accountId: (): string => accountSession.state.status === 'signedIn' ?
+          accountSession.state.reading?.account.id ?? '' : '',
+        servers: (): SavedInstanceRecord[] => instanceStore.listInstances()
+          .filter((server: SavedInstanceRecord): boolean => server.mode !== 'hosted' || instanceStore.isPersonalAllowed()),
+        switchTo: (id: string): boolean => instanceStore.switchInstance(id).ok,
+        checkServer: (origin: string): void => this.openCertVerifyOverlay(origin, false, false),
+        joined: (teamId: string): void => {
+          this.openFlowTeam(teamId);
+          this.teamJoinAction(teamId, 'open');
+        },
+      }, invite);
+    });
+  }
+
+  consumeTeamInvite(): void {
+    if (!TEAM_INSTANCES || this.teamInviteArrival === 0 || this.teamBlocked()) return;
+    const invite = takeTeamInvite();
+    if (invite !== null) this.openTeamInvite(invite);
   }
 
   /** What waits for the user on the computers and in the teams. */
@@ -1582,6 +1778,7 @@ struct Index {
     this.onTeamsChanged();
     this.syncStatusBar();
     this.store.setDesktopLocked(this.security.locked);
+    this.teamFlows?.update();
     this.syncHostForeground();
     this.syncActiveMainTab();
     this.syncHostNetwork();
@@ -1592,6 +1789,7 @@ struct Index {
     this.applyDemoLaunch();
     this.consumePairingLink();
     this.consumeDeepLink();
+    this.consumeTeamInvite();
     this.consumeNotificationAction();
     this.consumeSystemShare();
     this.store.syncNotificationsNow();
@@ -1605,6 +1803,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.teamFlows?.close();
     if (this.themeEventUnsub !== null) {
       this.themeEventUnsub();
       this.themeEventUnsub = null;
@@ -1621,6 +1820,7 @@ struct Index {
 
   syncHostForeground(): void {
     this.store.setForeground(this.hostForeground);
+    this.teamFlows?.setInFront(this.hostForeground);
   }
 
   syncActiveMainTab(): void {
@@ -1634,6 +1834,10 @@ struct Index {
 
   syncHostAccount(): void {
     this.store.accountChanged();
+    const accountId = accountSession.state.reading?.account.id ?? '';
+    if (this.teamFlowAccountId.length > 0 && accountId.length > 0 && this.teamFlowAccountId !== accountId) {
+      this.teamFlows?.close();
+    }
   }
 
   syncSystemLanguage(): void {
@@ -1646,6 +1850,7 @@ struct Index {
     if (!this.security.locked) {
       this.consumePairingLink();
       this.consumeDeepLink();
+      this.consumeTeamInvite();
       this.consumeNotificationAction();
       this.consumeSystemShare();
     }
@@ -1659,11 +1864,16 @@ struct Index {
     this.certOverlayAutoProbe = autoProbe;
     this.certOverlayReverify = isReverify;
     this.certOverlayOpen = true;
+    this.teamFlows?.update();
   }
 
   onInstanceStateChanged(): void {
     if (!TEAM_INSTANCES) {
       return;
+    }
+    if (this.teamFlowServerId.length > 0 && this.teamFlowServerId !== this.instanceState.activeId) {
+      this.teamFlowServerId = '';
+      this.teamFlows?.close();
     }
     if (this.isGated()) {
       // Whatever server comes next, the first run is not what this device was in.
@@ -1672,6 +1882,8 @@ struct Index {
     const alert = this.instanceState.certAlert;
     if (alert === null) {
       this.dismissedCertAlertAtMs = 0;
+      this.teamFlows?.update();
+      this.consumeTeamInvite();
       return;
     }
     if (!this.certOverlayOpen && alert.detectedAtMs !== this.dismissedCertAlertAtMs) {
@@ -1680,6 +1892,7 @@ struct Index {
   }
 
   onTeamsChanged(): void {
+    this.teamFlows?.update();
     if (this.teamInFrontId().length > 0 && this.store.showsOnboarding) {
       // Whoever is in a team is not new here, also without a computer.
       this.store.finishOnboarding();
@@ -2626,7 +2839,7 @@ struct Index {
         onOpenDetail: (rowId: string, hId: string): void => {
           this.openOverviewDetail(rowId, hId);
         },
-        onOpenTeam: (teamId: string): void => this.openTeamPage(teamId, 'members'),
+        onOpenTeam: (teamId: string, requestId: string): void => this.openWaitingDevice(teamId, requestId),
         onOpenUsage: (): void => {
           this.popRoute();
           this.switchToTab(3);
@@ -2820,6 +3033,8 @@ struct Index {
           openTeam(this.instanceState.activeId, route.teamId ?? '');
         },
         onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(route.teamId ?? '', page, id),
+        onOpenWaiting: (id: string): void => this.openWaitingDevice(route.teamId ?? '', id),
+        onRevoke: (id: string): void => this.openDeviceRevoke(route.teamId ?? '', id),
       });
     } else if (route.kind === 'settings') {
       SettingsPage({
@@ -3049,6 +3264,7 @@ struct Index {
             bottomInset: this.bottomInset,
             initialStep: this.demoOnboardingStep,
             onOpenAddCompanyServer: (): void => this.openCertVerifyOverlay('', false, false),
+            onTeamInvite: (): void => this.openTeamInvite(null),
           });
         } else if (!this.shellReady) {
           Column()
@@ -3175,6 +3391,7 @@ struct Index {
             onDismiss: (): void => { this.computerPickerOpen = false; },
             onPickHost: (id: string | null): void => this.handlePickComputer(id),
             onPickTeam: (): void => this.clearRoutes(),
+            onTeamInvite: (): void => this.openTeamInvite(null),
             onOpenHost: (hId: string): void => this.openHostView(hId),
             onAddComputer: (): void => this.store.openPairingSheet(),
             onManageComputers: (): void => this.openHosts(),
@@ -3328,6 +3545,24 @@ struct Index {
         });
       }
 
+      if (this.teamStep !== null && !this.teamBlocked()) {
+        TeamStepPage({
+          view: this.teamStep as TeamStepView,
+          palette: this.protectedPalette(),
+          language: this.strings().language,
+          isDark: this.isDark(),
+          textSizeIndex: this.store.textSizeIndex,
+          topInset: this.topInset,
+          bottomInset: this.bottomInset,
+          code: (): string => this.teamFlows?.code() ?? '',
+          onPress: (act: string, id: string): void => { this.teamFlows?.press(act, id); },
+          onType: (text: string): void => { this.teamFlows?.type(text); },
+          onErase: (): void => { this.teamFlows?.erase(); },
+          onGroup: (index: number): void => { this.teamFlows?.goToGroup(index); },
+          onBack: (): void => { this.teamFlows?.goBack(); },
+        });
+      }
+
       // Multitasking privacy blur veil while inactive/backgrounded (protected surface)
       PrivacyBlurVeil({
         palette: this.protectedPalette(),
@@ -3436,6 +3671,8 @@ struct Index {
       accountAvatarUrl: this.accountAvatarUrl(),
       overviewCount: this.overviewCount(),
       onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(this.teamInFrontId(), page, id),
+      onJoinAction: (teamId: string, act: string): void => this.teamJoinAction(teamId, act),
+      onOpenWaiting: (teamId: string, requestId: string): void => this.openWaitingDevice(teamId, requestId),
       onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
       onOpenUpdates: (): void => this.openUpdates(),
       onOpenSettings: (): void => this.openSettings(),

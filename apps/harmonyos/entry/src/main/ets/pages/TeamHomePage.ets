@@ -1,6 +1,9 @@
 // The home while a team is open: whether something waits for the user, the projects, and the way to the team's other
 // pages. All of it is what this phone keeps, so it is there without the server as well.
 
+import { teamJoinCard, TeamJoinCard } from '../yuyu/YuyuTeamJoin';
+import { TeamStepButton } from '../yuyu/YuyuTeamFlow';
+import { YuyuButton } from '../components/YuyuControls';
 import { common } from '@kit.AbilityKit';
 import {
   AccountViewState, initialAccountState, OpenTeam, openTeamOf, TeamDeskState, TeamPause, TeamSnapshot,
@@ -48,6 +51,8 @@ export struct TeamHomePage {
   @Prop bottomSpace: number = 0;
   /** With the project or resource it is about, or ''. */
   onOpenPage: (page: TeamPageKind, id: string) => void = () => {};
+  onJoinAction: (teamId: string, act: string) => void = () => {};
+  onOpenWaiting: (teamId: string, requestId: string) => void = () => {};
   onOpenVerifyCert: (origin: string) => void = () => {};
   onOpenUpdates: () => void = () => {};
   onScrollStateChange: (scrolled: boolean) => void = () => {};
@@ -161,7 +166,15 @@ export struct TeamHomePage {
 
   private cards(): TeamCard[] {
     const team = this.team();
-    return team === null ? [] : teamCards(team, this.lang());
+    return team === null ? [] : teamCards(team, this.lang()).filter((card: TeamCard): boolean => card.kind !== 'approve');
+  }
+
+  private joinCards(): TeamJoinCard[] {
+    const team = this.team();
+    if (team === null) return [];
+    const card = teamJoinCard(team, this.me(), this.server(),
+      team.isRestoring || team.pauses.has(''), this.now, this.lang());
+    return card === null ? [] : [card];
   }
 
   private waiting(): TeamWaitingRow[] {
@@ -335,6 +348,12 @@ export struct TeamHomePage {
       }
       .padding({ left: 16, right: 16, top: 12 });
     }
+    ForEach(this.joinCards(), (card: TeamJoinCard) => {
+      ListItem() {
+        this.JoinNote(card);
+      }
+      .padding({ left: 16, right: 16, top: 12 });
+    }, (card: TeamJoinCard): string => JSON.stringify(card));
     ForEach(this.cards(), (card: TeamCard) => {
       ListItem() {
         TeamNote({
@@ -349,6 +368,24 @@ export struct TeamHomePage {
       }
       .padding({ left: 16, right: 16, top: 12 });
     }, (card: TeamCard): string => JSON.stringify(card));
+  }
+
+  @Builder
+  private JoinNote(card: TeamJoinCard) {
+    Column({ space: 8 }) {
+      TeamNote({
+        icon: 'phone', title: card.title, message: card.body, palette: this.palette,
+        textSizeIndex: this.store.textSizeIndex,
+      });
+      ForEach(card.buttons, (button: TeamStepButton) => {
+        YuyuButton({
+          text: button.label, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+          buttonStyle: button.look === 'primary' ? 'primary' : 'subtle', enabledState: !button.isOff,
+          onTap: (): void => this.onJoinAction(this.team()?.teamId ?? '', button.act),
+        });
+      }, (button: TeamStepButton): string => button.act);
+    }
+    .width('100%');
   }
 
   @Builder
@@ -372,6 +409,8 @@ export struct TeamHomePage {
             person: row.person,
             title: row.title,
             detail: row.detail,
+            opens: true,
+            onOpen: (): void => this.onOpenWaiting(this.team()?.teamId ?? '', row.requestId),
             palette: this.palette,
             textSizeIndex: this.store.textSizeIndex,
           });
