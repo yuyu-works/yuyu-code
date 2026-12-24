@@ -745,7 +745,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
   it('keeps parent dirt and nested unpushed work without reset or clean', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-parent-dirty-'))
     try {
-      const { repoDir, bareDir, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
+      const { repoDir, bareDir, exec, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
       const nested = path.join(prepared.workPath, '.worktrees', 'nested')
       const exclude = runGit(prepared.workPath, 'rev-parse', '--git-path', 'info/exclude')
       await writeFile(path.resolve(prepared.workPath, exclude), '.worktrees/\n')
@@ -756,7 +756,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       await writeFile(path.join(prepared.workPath, 'parent-dirty.txt'), 'keep me\n')
       const branch = prepared.worktreeRecord!.branch
 
-      await cleanupAutoFixWorkspace(worktrees, prepared, undefined, PLATFORM)
+      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
 
       expect(await readFile(path.join(prepared.workPath, 'parent-dirty.txt'), 'utf8')).toBe(
         'keep me\n',
@@ -772,7 +772,8 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
   it('removes parent dirt when a nested clone is clean and pushed', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-parent-dirty-clean-'))
     try {
-      const { repoDir, bareDir, wtRoot, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
+      const { repoDir, bareDir, exec, wtRoot, worktrees, prepared } =
+        await makeSingleAutoFixSetup(tmp)
       const nested = path.join(prepared.workPath, '.worktrees', 'nested')
       const exclude = runGit(prepared.workPath, 'rev-parse', '--git-path', 'info/exclude')
       await writeFile(path.resolve(prepared.workPath, exclude), '.worktrees/\n')
@@ -784,7 +785,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       await writeFile(path.join(prepared.workPath, 'parent-dirty.txt'), 'discard me\n')
       const branch = prepared.worktreeRecord!.branch
 
-      await cleanupAutoFixWorkspace(worktrees, prepared, undefined, PLATFORM)
+      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
 
       expect(await readdir(wtRoot)).toEqual([])
       expect(listLocalBranches(repoDir)).not.toContain(branch)
@@ -820,6 +821,10 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
               kept: [{ repo: repoDir, path: prepared.workPath, reason: 'first remove passed' }],
             }
           }
+          runGit(repoDir, 'worktree', 'remove', '--force', prepared.workPath)
+          await mkdir(prepared.workPath, { recursive: true })
+          runGit(prepared.workPath, 'clone', '-q', bareDir, nested)
+          await writeFile(path.join(nested, 'only-here.txt'), 'keep me\n')
           throw new HiddenWorkError({ path: nested, reason: 'unknown' })
         },
       }
