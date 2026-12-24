@@ -299,7 +299,7 @@
   padding: 0;
 }
 .kbn-avatar-pop__body {
-  padding: 4px 4px 12px;
+  padding: 4px 4px 0;
 }
 
 /* ---------- Grants ---------- */
