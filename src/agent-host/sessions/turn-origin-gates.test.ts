@@ -6,10 +6,11 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import type { BotGrantLevel } from '@shared/bots'
 import type { ConfigOption, FromChannel, FromDevice, FromSession } from '@shared/thread'
 import type { AgentManager } from '../agents'
-import type { SessionTarget } from '../connection'
+import { AgentRequestError, type SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { GateAction } from '../permission-gates'
 import type { Projects } from '../projects'
@@ -133,7 +134,8 @@ async function setup(
   }
   const saved = (await sessionsFile(dir, () => {}).load()).sessions
   const modeOf = new Map(saved.map((item) => [item.acpSessionId, String(item.config?.mode)]))
-  const running = new Map<string, (stopReason: 'end_turn' | 'cancelled') => void>()
+  type End = 'end_turn' | 'cancelled' | Error
+  const running = new Map<string, (how: End) => void>()
   const targets = new Map<string, SessionTarget>()
   const configOf = (acpId: string): ConfigOption[] => [
     {
@@ -166,8 +168,12 @@ async function setup(
       return configOf(acpId)
     },
     prompt: (acpId: string) =>
-      new Promise((resolve) => {
-        running.set(acpId, (stopReason) => resolve({ stopReason, tokens: null, models: [] }))
+      new Promise((resolve, reject) => {
+        running.set(acpId, (how) =>
+          how instanceof Error
+            ? reject(how)
+            : resolve({ stopReason: how, tokens: null, models: [] }),
+        )
       }),
     steer: async () => (steers === 'late' ? ('promptRequired' as const) : ('injected' as const)),
     cancel: async () => {},
@@ -224,8 +230,8 @@ async function setup(
 
   const started = (id: string) =>
     vi.waitFor(() => expect(running.has(`acp-${id}`)).toBe(true), { timeout: 5000 })
-  const end = (id: string, stopReason: 'end_turn' | 'cancelled' = 'end_turn') => {
-    running.get(`acp-${id}`)!(stopReason)
+  const end = (id: string, how: End = 'end_turn') => {
+    running.get(`acp-${id}`)!(how)
     running.delete(`acp-${id}`)
   }
   const finish = async (id: string) => {
@@ -902,6 +908,36 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
     expect(await heard(h, 'work')).toEqual([expect.stringMatching(/^The plan limit .* has reset/)])
     await h.finish('work')
     expect(await queued(h, 'work')).toEqual([['Theirs'], true])
+  })
+
+  it('goes on after a limit as part of the same turn, though the user let it do more', async () => {
+    const minute = 60_000
+    let clock = 1_800_000_000_000
+    const settings = { continueAfterLimit: true }
+    const h = await setup([work('work', 'default', 'write')], settings, { now: () => clock })
+    const turn = () => [h.sessions.turnOrigin('work'), h.sessions.turnCeiling('work')]
+    await h.tell('work', theirs('write'))
+    await h.started('work')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      h.end('work', new AgentRequestError('agent_error', 'You have hit your session limit'))
+      await vi.waitFor(() => expect(h.sessions.summary('work').lastTurn?.reason).toBe('failed'))
+      const limit = { window: '5h', label: '5-hour', resetsAt: clock + minute } as PlanLimit
+      h.sessions.turnLimited('work', { name: 'Agent' } as AgentStatus, limit)
+      const stopped = { reason: 'limit', continuesAt: limit.resetsAt }
+      expect(h.sessions.summary('work').lastTurn).toMatchObject(stopped)
+      await h.sessions.setConfigOption('work', 'mode', FULL)
+      clock += 2 * minute
+      await vi.advanceTimersByTimeAsync(2 * minute)
+      await h.started('work')
+    } finally {
+      vi.useRealTimers()
+    }
+    expect((await heard(h, 'work')).at(-1)).toMatch(/^The plan limit .* has reset/)
+    expect(await h.sessions.workLevel('work')).toBe('full')
+    expect(turn()).toEqual(['outside', 'write'])
+    await h.finish('work')
   })
 
   /** The session's turn does nothing but wait for a task that runs in the background. */
