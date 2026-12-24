@@ -4681,9 +4681,15 @@ export class AgentHost {
           await this.sessions.stopFromTool(sessionId).catch(() => this.sessions.cancel(sessionId))
         },
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
+        stop: (sessionId) => this.sessions.stopRun(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         mustStay: (sessionId) => this.sessions.mustStay(sessionId),
-        has: (sessionId) => this.sessions.has(sessionId),
+        keep: async (sessionId, routineName) => {
+          await this.bots.releaseRun(sessionId)
+          await this.sessions.keepRun(sessionId, routineName)
+        },
+        flush: () => this.sessions.flushIndex(),
+        has: (sessionId) => this.sessions.isRun(sessionId),
         mayBeDamaged: (sessionId) => this.mayBeDamaged(sessionId),
         summary: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,

@@ -8689,28 +8689,44 @@ export class BotManager {
       }
       session = await this.deps.sessions.copyBotWorkSession(sessionId)
     }
-    if (req) await this.settleAllWorkPermissions(req, 'cancelled')
-    if (req && !BOT_TERMINAL_STATUSES.has(req.status)) {
-      req.status = 'cancelled'
-      req.waitingTitle = null
-      req.escalatedEntryId = null
-      req.escalatedSessionId = null
-      req.endedAt = this.now()
-      req.updatedAt = this.now()
-      await this.persistRequests()
-      const bot = this.bots.get(req.botId)
-      if (bot) {
-        this.syncMainDispatchCard(bot, req)
-        this.emitRequest(req)
-        await this.emitBotChanged(bot)
-        await this.reconcileHandoffsForRequest(req, { allowSettle: true })
-        this.drainAfter(req)
-      } else {
-        this.emitRequest(req)
-        await this.reconcileHandoffsForRequest(req, { allowSettle: true })
-      }
-    }
+    if (req) await this.endTakenOver(req)
     return { session, hostId }
+  }
+
+  /** Ends the entry of work whose conversation the user goes on with as their own. */
+  private async endTakenOver(req: BotRequest): Promise<void> {
+    await this.settleAllWorkPermissions(req, 'cancelled')
+    if (BOT_TERMINAL_STATUSES.has(req.status)) return
+    req.status = 'cancelled'
+    req.waitingTitle = null
+    req.escalatedEntryId = null
+    req.escalatedSessionId = null
+    req.endedAt = this.now()
+    req.updatedAt = this.now()
+    await this.persistRequests()
+    const bot = this.bots.get(req.botId)
+    if (bot) {
+      this.syncMainDispatchCard(bot, req)
+      this.emitRequest(req)
+      await this.emitBotChanged(bot)
+      await this.reconcileHandoffsForRequest(req, { allowSettle: true })
+      this.drainAfter(req)
+    } else {
+      this.emitRequest(req)
+      await this.reconcileHandoffsForRequest(req, { allowSettle: true })
+    }
+  }
+
+  /**
+   * Takes the session of a routine's run, which becomes the user's own, out of its Bot's work, so
+   * that it stays when that work or the Bot is deleted.
+   */
+  async releaseRun(sessionId: string): Promise<void> {
+    await this.load()
+    for (const req of [...this.requests.values()]) {
+      if (req.targetHostId === null && req.sessionId === sessionId) await this.endTakenOver(req)
+    }
+    await this.removeEndedRequestsForSession(null, sessionId)
   }
 
   private rememberSettledWorkPermission(key: string): void {

@@ -197,6 +197,11 @@ function setup(overrides?: {
   readLimits?: (agentId: string) => Promise<void>
   onCancel?: (sessionId: string, manager: RoutinesManager) => Promise<void> | void
   onDeleteSession?: (sessionId: string) => Promise<void> | void
+  /** Called once a run's session is there, before its start is over. */
+  onCreated?: (sessionId: string) => Promise<void> | void
+  onStop?: (sessionId: string) => Promise<void> | void
+  /** Whether the list of sessions can be written. */
+  flushSessions?: () => boolean
   summaryOf?: (sessionId: string) => SessionSummary | null
   mayBeDamaged?: (sessionId: string) => boolean
   sessionSummary?: (
@@ -236,6 +241,8 @@ function setup(overrides?: {
   const cancelledSessions: string[] = []
   const addNotice = vi.fn()
   const deletedSessions: string[] = []
+  const stoppedSessions: string[] = []
+  const keptSessions = new Map<string, string>()
   const sessions: RoutineSessions = {
     addNotice,
     // A session starts after its folder is resolved, as the sessions manager starts one.
@@ -245,6 +252,7 @@ function setup(overrides?: {
       const id = `s-${++sessionCount}`
       live.add(id)
       manager.hooks.sessionCreated(id, params.routine)
+      await overrides?.onCreated?.(id)
       return overrides?.sessionSummary
         ? overrides.sessionSummary(params, id)
         : ({ id, branch: null } as SessionSummary)
@@ -263,7 +271,16 @@ function setup(overrides?: {
       live.delete(sessionId)
       manager.hooks.sessionGone(sessionId)
     },
+    stop: async (sessionId) => {
+      stoppedSessions.push(sessionId)
+      await overrides?.onStop?.(sessionId)
+    },
     mustStay: async (sessionId) => held.has(sessionId),
+    keep: async (sessionId, name) => {
+      keptSessions.set(sessionId, name)
+      live.delete(sessionId)
+    },
+    flush: async () => overrides?.flushSessions?.() ?? true,
     has: (sessionId) => live.has(sessionId),
     mayBeDamaged: (sessionId) => overrides?.mayBeDamaged?.(sessionId) ?? false,
     summary: (sessionId) => overrides?.summaryOf?.(sessionId) ?? null,
@@ -377,6 +394,8 @@ function setup(overrides?: {
     cancelledSessions,
     addNotice,
     deletedSessions,
+    stoppedSessions,
+    keptSessions,
     holdProject,
     holdCreate,
     advance,
@@ -2198,8 +2217,11 @@ describe('RoutinesManager', () => {
         createRun: (params) => sessions.createRun(params),
         cancel: (sessionId) => sessions.cancel(sessionId),
         delete: (sessionId) => sessions.delete(sessionId),
+        stop: async () => {},
         has: (sessionId) => sessions.has(sessionId),
         mustStay: (sessionId) => sessions.mustStay(sessionId),
+        keep: async () => {},
+        flush: async () => true,
         summary: (sessionId) => (sessions.has(sessionId) ? sessions.summary(sessionId) : null),
       },
       agents: {
@@ -3269,6 +3291,156 @@ describe('RoutinesManager', () => {
         // Sent back as the smaller one, it would have that version remove sessions at once.
         expect(await h.manager.listRawForSync()).toMatchObject([{ keptRunSessions }])
       }
+    })
+
+    describe('once another computer deletes the routine (#1312)', () => {
+      const next = nextRuns(ROUTINE.trigger.schedule, NOW, { count: 1 })[0]!.at
+
+      it('stay when they must, as sessions of the user, and go with the routine otherwise', async () => {
+        const h = keeping(10)
+        const [oldest, untouched, latest] = await ran(h, 3)
+        h.held.add(oldest!).add(latest!)
+        h.manager.start()
+        expect(await h.manager.syncDeleteTemplate(ID)).toBe(true)
+        expect(h.deletedSessions).toEqual([untouched])
+        expect([...h.keptSessions]).toEqual([
+          [latest, ROUTINE.name],
+          [oldest, ROUTINE.name],
+        ])
+        expect((await h.manager.list()).routines).toEqual([])
+        expect(h.saved.at(-1)?.routines).toEqual([])
+        expect(h.store.runs.size).toBe(0)
+        h.advance(next)
+        await settle()
+        expect(h.createdRuns).toHaveLength(3)
+      })
+
+      it('all go when the user deletes it here, whatever they hold', async () => {
+        const h = keeping(10)
+        const sessions = await ran(h, 2)
+        for (const sessionId of sessions) h.held.add(sessionId)
+        await h.manager.delete(ID)
+        expect(h.deletedSessions).toEqual(sessions.reverse())
+        expect(h.keptSessions.size).toBe(0)
+      })
+
+      it('are saved as sessions of the user before the routine goes', async () => {
+        let writable = false
+        const h: Harness = setup({ flushSessions: () => writable })
+        const [kept, untouched] = await ran(h, 2)
+        h.held.add(kept!)
+        await expect(h.manager.syncDeleteTemplate(ID)).rejects.toThrow()
+        expect([...h.keptSessions.keys()]).toEqual([kept])
+        expect((await h.manager.list()).routines).toHaveLength(1)
+        expect(h.store.runs.size).toBe(2)
+
+        // The next try finds one that is no run's session any more, and leaves it alone.
+        writable = true
+        h.held.clear()
+        await h.manager.syncDeleteTemplate(ID)
+        expect(h.deletedSessions).toEqual([untouched])
+        expect((await h.manager.list()).routines).toEqual([])
+      })
+
+      it('are asked about after a run at work was stopped', async () => {
+        for (const written of [true, false]) {
+          const h: Harness = setup({
+            onStop: (sessionId) => void (written || h.held.delete(sessionId)),
+          })
+          const sessionId = await h.running()
+          h.held.add(sessionId) // it works
+          await h.manager.syncDeleteTemplate(ID)
+          expect(h.stoppedSessions).toEqual([sessionId])
+          expect([...h.keptSessions.keys()]).toEqual(written ? [sessionId] : [])
+          expect(h.deletedSessions).toEqual(written ? [] : [sessionId])
+          expect(h.store.runs.size).toBe(0)
+          h.manager.hooks.turnEnded(sessionId, ENDED)
+          await settle()
+          expect(h.store.runs.size).toBe(0)
+        }
+      })
+
+      it('end a stopped run as cancelled when the routine cannot go yet', async () => {
+        for (const written of [true, false]) {
+          const h = setup({ flushSessions: () => false })
+          const sessionId = await h.running()
+          if (written) h.held.add(sessionId)
+          await expect(h.manager.syncDeleteTemplate(ID)).rejects.toThrow()
+          await settle()
+          expect(h.shown.get(ID)).toMatchObject({
+            activeRun: null,
+            lastRun: { status: 'cancelled', sessionId: written ? sessionId : null },
+          })
+        }
+      })
+
+      it('stay when their start is only over once the routine is gone', async () => {
+        for (const written of [true, false]) {
+          const start = deferred()
+          const h = setup({ onCreated: () => start.promise })
+          await h.manager.load()
+          await h.manager.runNow(ID)
+          await settle()
+          const [sessionId] = h.live
+          if (written) h.held.add(sessionId!)
+          await h.manager.syncDeleteTemplate(ID)
+          expect(h.createdRuns[0]?.signal?.aborted).toBe(!written)
+          expect(h.keptSessions.size).toBe(0)
+          expect(h.deletedSessions).toEqual(written ? [] : [sessionId])
+          start.resolve()
+          await settle()
+          expect([...h.keptSessions.keys()]).toEqual(written ? [sessionId] : [])
+          expect(h.live.size).toBe(0)
+          expect((await h.manager.list()).routines).toEqual([])
+        }
+      })
+
+      it('stay when they could not be deleted, since nothing else lists them', async () => {
+        const h = setup({
+          onDeleteSession: () => {
+            throw new Error('The agent refused')
+          },
+        })
+        const sessions = await ran(h, 1)
+        await h.manager.syncDeleteTemplate(ID)
+        expect([...h.keptSessions.keys()]).toEqual(sessions)
+        expect((await h.manager.list()).routines).toEqual([])
+      })
+
+      it('no longer work for their Bot when they are asked about', async () => {
+        const steps: string[] = []
+        const h: Harness = setup({
+          initialRoutines: [{ ...ROUTINE, botId: 'bot-1' }],
+          bots: {
+            prepareRun: async (_, routine) => ({
+              ok: true,
+              scope: routine.scope,
+              prompt: routine.prompt,
+              agentId: routine.agentId,
+              worktree: false,
+              bot: {
+                botId: 'bot-1',
+                role: 'work',
+                requestId: 'req-1',
+                homeHostId: null,
+                botName: 'Ops',
+                botHandle: 'ops',
+                sourceKind: 'routine',
+              },
+            }),
+            recordRun: async () => {},
+            notifyRunEnded: async (_, __, run) => {
+              steps.push(run.status)
+              h.held.clear()
+            },
+          },
+          onStop: () => void steps.push('stopped'),
+          onDeleteSession: () => void steps.push('deleted'),
+        })
+        h.held.add(await h.running())
+        await h.manager.syncDeleteTemplate(ID)
+        expect(steps).toEqual(['stopped', 'cancelled', 'deleted'])
+      })
     })
   })
 

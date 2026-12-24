@@ -80,12 +80,22 @@ export interface RoutineSessions {
   cancel(sessionId: string, routineAccessRevoked?: boolean): Promise<void>
   addNotice?(sessionId: string, notice: { severity: 'warning'; title: string }): Promise<void>
   delete(sessionId: string): Promise<void>
+  /** Stops a run with all it started, and leaves what the user queued in it. */
+  stop(sessionId: string): Promise<void>
   /**
    * Whether the user may still need the session of an older run: they pinned it or have it open,
    * someone wrote in it since, it works or waits for them, or its worktree holds changes. True when
    * it cannot tell.
    */
   mustStay(sessionId: string): Promise<boolean>
+  /**
+   * Makes the session of a run one of the user's own, which it stays without the routine; `name` is
+   * the routine's, for a session that has no title but that.
+   */
+  keep(sessionId: string, name: string): Promise<void>
+  /** Resolves with false when what changed in the list of sessions could not be written to disk. */
+  flush(): Promise<boolean>
+  /** Whether there is such a session and it is a run's, which one the user kept is no longer. */
   has(sessionId: string): boolean
   /** Whether a session that is not listed may be one whose record did not read. */
   mayBeDamaged?(sessionId: string): boolean

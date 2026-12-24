@@ -1,7 +1,8 @@
 // A routine deletes the sessions of its older runs on its own, for good. One that the user may still
-// need stays, however many runs it keeps, and takes none of their places.
+// need stays, however many runs it keeps, and takes none of their places. It stays too, as one of
+// the user's own, once another computer deletes the routine.
 import { execFile } from 'node:child_process'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
@@ -11,6 +12,7 @@ import type { RoutineDraft } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentTerminal } from '@shared/terminal-agent'
 import { hostSettings } from '../../main/settings-schema'
+import type { SessionRecord } from '../storage'
 import {
   startTestHost,
   type TestHost,
@@ -274,15 +276,16 @@ it('keeps a session above one whose record did not read', async () => {
   expect(await stay(await start({ userDataPath }))).toEqual([true, false])
 })
 
+async function git(cwd: string, ...args: string[]): Promise<void> {
+  const identity = ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.com']
+  await promisify(execFile)('git', [...identity, ...args], { cwd })
+}
+
 it('keeps the sessions whose worktree holds changes, or may hold some', async () => {
   // Kettu removes a Bot's worktree without changes soon after its run, so the test makes them during
   // it, in a turn that goes on until it is stopped.
   const started = await start({ agentEnv: { FAKE_AGENT_SCENARIO: 'cancel' } })
   const { host, window } = started
-  const git = async (cwd: string, ...args: string[]) => {
-    const identity = ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.com']
-    await promisify(execFile)('git', [...identity, ...args], { cwd })
-  }
   await git(host.project, 'init', '--initial-branch=main')
   await git(host.project, 'commit', '--allow-empty', '-m', 'First')
   const bot = await window.request('bots.create', {
@@ -320,4 +323,180 @@ it('keeps the sessions whose worktree holds changes, or may hold some', async ()
     () => expect(kept()).toEqual(['not committed', 'not merged', 'not readable', ...LATEST]),
     PATIENT,
   )
+})
+
+/** Deletes a routine as a sync does once the user deleted it on another computer. */
+const deleteElsewhere = ({ host }: Started, routineId: string) =>
+  host.host.routines.syncDeleteTemplate(routineId)
+
+const modeOf = (window: TestPort, sessionId: string) =>
+  window.thread(sessionId).session.config.find((option) => option.category === 'mode')?.value
+
+it('keeps them as sessions of the user once another computer deletes the routine', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const options: TestHostOptions = {
+    userDataPath,
+    settings: { ...SETTINGS, agents: { codex: { enabled: true } } },
+    fakeAs: ['codex'],
+    agentEnv: { FAKE_AGENT_EXTRA_MODES: 'read-only,workspace-write,agent,agent-full-access' },
+  }
+  const sessions = new Map<string, string>()
+  const first = await start(options)
+  const routineId = await createRoutine(first.window, {
+    agentId: 'codex',
+    permissionMode: 'full-access',
+  })
+  const { run } = runsOf(first, routineId, sessions)
+  const pinned = await run('pinned')
+  await first.window.request('sessions.pin', { sessionId: pinned, pinned: true })
+  const renamed = await run('begun to write in')
+  await first.window.request('sessions.rename', { sessionId: renamed, title: 'Mine' })
+  await first.window.request('sessions.reportDrafts', { sessionIds: [renamed] })
+  const damaged = await run('not readable')
+  await run('untouched')
+  await first.host.stop()
+
+  const db = new DatabaseSync(path.join(userDataPath, 'state', 'threads.db'))
+  db.prepare(`UPDATE entries SET json = '{' WHERE session_id = ? AND kind = 'user'`).run(damaged)
+  db.close()
+  // The pinned one waits for a limit to reset, and is from before a turn told who set it off.
+  const file = path.join(userDataPath, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(file, 'utf8')) as { sessions: SessionRecord[] }
+  const resetsAt = Date.now() + 24 * 3_600_000
+  const waiting = saved.sessions.find(({ id }) => id === pinned)!
+  waiting.lastTurn = {
+    reason: 'limit',
+    endedAt: Date.now(),
+    limit: { window: 'five_hour', label: '5-hour', account: 'Codex', resetsAt },
+    continuesAt: resetsAt,
+  }
+  delete waiting.turnOrigin
+  await writeFile(file, JSON.stringify(saved))
+
+  const second = await start(options)
+  const again = runsOf(second, routineId, sessions)
+  const written = await again.run('written in')
+  await write(second.window, written, 'And the old ones?')
+  expect(modeOf(second.window, written)).toBe('agent-full-access')
+  await deleteElsewhere(second, routineId)
+  const stay = ['pinned', 'begun to write in', 'not readable', 'written in']
+  expect(again.kept()).toEqual(stay)
+  await second.host.stop()
+
+  const third = await start(options)
+  const { window } = third
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
+  expect(runsOf(third, routineId, sessions).kept()).toEqual(stay)
+  const listed = await third.host
+    .connect({ id: 'phone', name: 'Phone' })
+    .request('sessions.list', {})
+  expect(listed.map(({ id }) => id).sort()).toEqual([pinned, renamed, damaged, written].sort())
+  for (const summary of listed) {
+    expect(summary).toMatchObject({ origin: 'user', routine: null, bot: null, scratch: true })
+    expect(summary.pinnedAt !== null).toBe(summary.id === pinned)
+    expect(summary.title).toBe(summary.id === renamed ? 'Mine' : 'Look at the new issues')
+  }
+  const { hits } = await window.request('sessions.search', { query: 'new issues' })
+  expect(hits.map((hit) => hit.sessionId)).toEqual(
+    expect.arrayContaining([pinned, renamed, written]),
+  )
+  // What the routine set off does not go on without it, nor does the full access it gave.
+  expect(listed.find(({ id }) => id === pinned)?.lastTurn).toMatchObject({ continuesAt: null })
+  expect(third.host.host.sessions.turnOrigin(pinned)).toBe('unattended')
+  expect(third.host.host.sessions.turnOrigin(written)).toBe('owner')
+  for (const sessionId of [pinned, written]) {
+    await write(window, sessionId, 'Go on')
+    expect(modeOf(window, sessionId)).toBe('agent')
+  }
+})
+
+it('stops a run at work for that, and keeps its session once someone wrote in it', async () => {
+  const started = await start({ agentEnv: { FAKE_AGENT_SCENARIO: 'cancel' } })
+  const { host, window } = started
+  /** The session of a run that goes on until its routine is deleted elsewhere, after `during`. */
+  const cutShort = async (during: (sessionId: string) => Promise<unknown>) => {
+    const routineId = await createRoutine(window)
+    await window.request('routines.runNow', { routineId })
+    const working = () =>
+      window.events.flatMap((event) =>
+        event.type === 'session.summary' &&
+        event.summary.routine?.routineId === routineId &&
+        event.summary.status === 'running'
+          ? [event.summary.id]
+          : [],
+      )[0]
+    await until(window, () => working() !== undefined)
+    const sessionId = working()!
+    await window.open(sessionId)
+    await until(window, () => window.entries(sessionId).some(({ kind }) => kind === 'agent'))
+    await window.request('sessions.show', { sessionIds: [] })
+    await during(sessionId)
+    await deleteElsewhere(started, routineId)
+    return sessionId
+  }
+  const untouched = await cutShort(async () => {})
+  expect(host.host.sessions.has(untouched)).toBe(false)
+
+  const ways = [
+    (sessionId: string) =>
+      window.request('sessions.queue', {
+        sessionId,
+        content: [{ type: 'text', text: 'And then?' }],
+      }),
+    async (sessionId: string) => {
+      const id = await leave(started, sessionId, HAND_OFF)
+      await window.request('agentInbox.answer', { id, answer: { text: 'Tagged v1.0' } })
+    },
+  ]
+  for (const way of ways) {
+    const written = await cutShort(way)
+    await untilStatus(window, written, 'ready')
+    // What they wrote is still there, and waits for them now that the turn before it was stopped.
+    const { session } = await window.open(written)
+    expect(session).toMatchObject({ origin: 'user', queuePaused: true })
+    expect(session.queue).toHaveLength(1)
+  }
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
+})
+
+it('keeps the run of a Bot then without the Bot, whose own folder is no project', async () => {
+  const started = await start({ agentEnv: { FAKE_AGENT_SCENARIO: 'cancel' } })
+  const { host, window } = started
+  await git(host.project, 'init', '--initial-branch=main')
+  await git(host.project, 'commit', '--allow-empty', '-m', 'First')
+  const { id: botId } = await window.request('bots.create', {
+    name: 'Issues',
+    handle: 'issues',
+    agentId: 'fake-agent',
+    grants: [{ kind: 'project', hostId: null, path: host.project, level: 'write' }],
+  })
+  const inProject = await createRoutine(window, {
+    botId,
+    projectPath: host.project,
+    scope: { level: 'edit', web: false },
+  })
+  const { run, kept } = runsOf(started, inProject)
+  const changed = await run('not committed', ({ worktree }) =>
+    writeFile(path.join(worktree!.path, 'notes.md'), 'Notes'),
+  )
+  await run('nothing changed', async () => {})
+  const inOwnFolder = await createRoutine(window, { botId })
+  const pinned = await runsOf(started, inOwnFolder).run('pinned', ({ id }) =>
+    window.request('sessions.pin', { sessionId: id, pinned: true }),
+  )
+  const { worktree } = window.summary(changed)!
+
+  await deleteElsewhere(started, inProject)
+  await deleteElsewhere(started, inOwnFolder)
+  expect(kept()).toEqual(['not committed'])
+  await window.request('bots.delete', { botId, keepSessions: false })
+  const listed = await window.request('sessions.list', {})
+  const of = (sessionId: string) => listed.find(({ id }) => id === sessionId)
+  const own = { origin: 'user', bot: null, routine: null, title: 'Triage' }
+  expect(of(changed)).toMatchObject({ ...own, worktree, projectPath: host.project })
+  expect(await readFile(path.join(worktree!.path, 'notes.md'), 'utf8')).toBe('Notes')
+  expect(of(pinned)).toMatchObject({ ...own, scratch: true, pinnedAt: expect.any(Number) })
+  expect(await readdir(of(pinned)!.projectPath)).toEqual([])
+  const projects = await window.request('projects.list', undefined)
+  expect(projects.map((project) => project.path)).toEqual([host.project])
 })

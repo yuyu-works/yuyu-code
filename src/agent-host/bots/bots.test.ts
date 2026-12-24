@@ -6570,7 +6570,10 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         cancel: async () => {},
         delete: async () => {},
         has: () => false,
+        stop: async () => {},
         mustStay: async () => false,
+        keep: async () => {},
+        flush: async () => true,
         summary: () => null,
       },
       agents: {
