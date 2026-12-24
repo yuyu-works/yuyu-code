@@ -132,6 +132,8 @@ export const SOURCE_ORIGINS: Record<
  * The origin that work sent out from the turn `prompt` starts gets, undefined when unknown. One
  * without a source counts as nobody's. `turnOrigin` is the prompt's own origin, which someone
  * else's text or a chat channel lowers this one to; `kept` is this one of the session's last turn.
+ * A message counts as someone else's text too when that is what its sender went by, be it only in
+ * what else still ran there.
  */
 export function workOriginOfPrompt(
   prompt: TurnPrompt,
@@ -139,7 +141,8 @@ export function workOriginOfPrompt(
   kept: TurnOrigin | undefined,
 ): TurnOrigin | undefined {
   const own = (prompt.source && SOURCE_ORIGINS[prompt.source]?.turn) ?? 'unattended'
-  return leastTrusted(own === 'kept' ? kept : own, notOwnersText(turnOrigin))
+  const sent = prompt.from?.turnOrigin === 'outside' ? 'outside' : notOwnersText(turnOrigin)
+  return leastTrusted(own === 'kept' ? kept : own, sent)
 }
 
 /**

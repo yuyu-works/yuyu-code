@@ -1906,6 +1906,33 @@ describe('MemoryTools global direct writes vs proposal confirmation', () => {
     )
   })
 
+  it('takes the turn an update is called in, not the one it is written in', async () => {
+    const memory = service()
+    const { entry } = await memory.save(GLOBAL, null, draft('Replies'), BY)
+    let direct = false
+    const proposed: unknown[] = []
+    const tools = new MemoryTools({
+      service: memory,
+      projectOf: () => project,
+      directGlobal: () => direct,
+      written: () => {},
+      proposed: (_sessionId, proposal) => {
+        proposed.push(proposal)
+        return 'added'
+      },
+      agentOf: () => AGENT,
+    })
+    const updated = tools.call(caller, UPDATE_MEMORY_TOOL, {
+      layer: 'global',
+      id: entry.id,
+      body: 'Never.',
+    })
+    direct = true
+    expect((await updated).isError).not.toBe(true)
+    expect(proposed).toHaveLength(1)
+    expect((await memory.get(GLOBAL, entry.id))?.body).toBe(entry.body)
+  })
+
   it('still proposes global memory writes for confirmation when directGlobal is false', async () => {
     const memory = service()
     const { tools, written, proposed } = makeTools(memory, false)

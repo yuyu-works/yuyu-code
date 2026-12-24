@@ -681,7 +681,7 @@ describe.each([
   ['Full access', FULL_ACCESS],
   ['ordinary access', 'ask'],
 ])('after a turn from outside, in %s', (_name, mode) => {
-  /** A chat of the Bot, whose agent goes on to change the Bot and its Routine. */
+  /** A chat of the Bot, whose agent goes on to change the Bot, its Routine and its memory. */
   async function start() {
     const h = await setUp({ modes: FULL_ACCESS })
     const grants = (level: BotGrantLevel) => [{ kind: 'computer' as const, hostId: null, level }]
@@ -707,6 +707,31 @@ describe.each([
         await change(h, chat, 'update_bot', { bot: '@dev', grants: grants('full') }),
       ]
     }
+    const inMemory = async () =>
+      (await sessions.snapshot(chat)).entries.filter((entry) => entry.kind === 'memory')
+    const remember = async (title: string) => {
+      const entry = { title, description: `On ${title}`, body: 'Always.' }
+      await callTool(h.home, chat, 'remember', { layer: 'bot', ...entry })
+      return (await inMemory()).at(-1)!
+    }
+    /** Has the agent write to the memory in each way; gives what became of it. */
+    const writes = async () => {
+      const { memoryId: id } = known
+      const before = (await inMemory()).length
+      await remember('Fridays')
+      await callTool(h.home, chat, 'update_memory', { layer: 'bot', id, body: 'Never.' })
+      await callTool(h.home, chat, 'forget_memory', { layer: 'bot', id })
+      const made = (await inMemory()).slice(before)
+      const became = made.map(({ action, status }) => `${action} ${status}`)
+      // The user turns down what waits for them, since only so many may wait.
+      for (const { id: entryId, status } of made) {
+        const answer = { sessionId: chat, entryId, decision: 'skip' as const }
+        if (status === 'proposed') await h.window.request('sessions.answerMemory', answer)
+      }
+      return became
+    }
+    const known = await remember('Mondays')
+    expect(known.status).toBe('written')
     /** Someone outside has the agent start a subagent, which runs on in the user's next turn. */
     const leaveSubagent = async () => {
       await hearFromOutside(h.home, chat, '/subagent --then 30000')
@@ -714,13 +739,33 @@ describe.each([
       await vi.waitFor(runs, PATIENT)
       await h.say('/cancel')
     }
-    return { h, chat, routine, changes, leaveSubagent }
+    return { h, chat, routine, changes, writes, leaveSubagent }
   }
 
   it('asks for changes of the Bot while a subagent of that turn runs on', async () => {
     const { changes, leaveSubagent } = await start()
     await leaveSubagent()
     expect(await changes()).toEqual(Array(5).fill('asked'))
+  })
+
+  it('proposes what that turn or its subagent writes to the memory of the Bot', async () => {
+    const { h, chat, writes, leaveSubagent } = await start()
+    const proposed = ['remember proposed', 'update proposed', 'forget proposed']
+    await hearFromOutside(h.home, chat)
+    expect(await writes()).toEqual(proposed)
+    await leaveSubagent()
+    expect(await writes()).toEqual(proposed)
+  })
+
+  it('lets the turn of any other report write there at once', async () => {
+    const { h, chat, writes } = await start()
+    const { sessions } = h.home.host
+    const from: FromSession = { sessionId: 'work', title: 'Work' }
+    const content = [{ type: 'text' as const, text: 'Done' }]
+    const report = { kettu: true as const, from, source: 'report' as const }
+    await sessions.queue(chat, content, undefined, undefined, undefined, report)
+    await vi.waitFor(() => expect(sessions.turnOrigin(chat)).toBe('unattended'), PATIENT)
+    expect(await writes()).toEqual(['remember written', 'update written', 'forget written'])
   })
 
   it('makes the changes of the user at once while only a command of that turn runs on', async () => {

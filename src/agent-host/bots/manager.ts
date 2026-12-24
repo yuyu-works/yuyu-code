@@ -3552,6 +3552,7 @@ export class BotManager {
       )
     }
     const { bot, chat: sourceChat } = resolved
+    const origin = this.originOf(params.callerSessionId)
     const cleanTitle = params.title.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS)
     if (!cleanTitle) throw invalidParams('title must be a non-empty string.')
     const cleanBrief = params.brief.trim()
@@ -3628,6 +3629,7 @@ export class BotManager {
             sessionId: params.callerSessionId,
             title: sourceTitle || bot.name,
             report: false,
+            ...(origin ? { turnOrigin: origin } : {}),
           },
         })
         started = true

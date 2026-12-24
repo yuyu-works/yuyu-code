@@ -3180,9 +3180,10 @@ export class AgentHost {
           this.bots.botIdOfMainSession(caller.sessionId) ??
           this.bots.botIdOfChat(caller.sessionId) ??
           this.sessions.botIdOfSession(caller.sessionId),
-        requiresConfirmation: (caller) =>
-          !this.sessions.isSessionFullAccess(caller.sessionId) &&
-          this.sessions.isExternalBotSession(caller.sessionId),
+        requiresConfirmation: ({ sessionId }) =>
+          this.sessions.actsOnOutsideText(sessionId) ||
+          (!this.sessions.isSessionFullAccess(sessionId) &&
+            this.sessions.isExternalBotSession(sessionId)),
         directGlobal: (caller) => {
           if (caller.external) return false
           const gate = this.sessions.gate(caller.sessionId, 'memory.global')

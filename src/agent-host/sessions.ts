@@ -49692,6 +49692,11 @@ export class SessionManager {
     return live.askedBy === 'owner' && !this.otherCallersRun(live)
   }
 
+  /** Whether the session's turn, or what else may run in it, goes by someone else's text. */
+  actsOnOutsideText(sessionId: string): boolean {
+    return this.turnOrigin(sessionId) === 'outside' || this.workOrigin(sessionId) === 'outside'
+  }
+
   /**
    * Whether relaxed permissions allow direct non-sensitive changes with inline Undo: only for what
    * the owner's own message asks for in the session's last turn.

@@ -370,7 +370,7 @@ describe('BotManager openSiblingChat (open_bot_chat)', () => {
   })
 
   it('starts the first turn when start_turn: true and blocks recursive open_bot_chat until that opening turn ends', async () => {
-    const manager = h.makeManager()
+    const manager = h.makeManager({ sessions: { ...h.bridge, workOrigin: () => 'outside' } })
     const bot = await manager.create({
       name: 'Dev Bot',
       handle: 'dev',
@@ -399,6 +399,7 @@ describe('BotManager openSiblingChat (open_bot_chat)', () => {
     expect(openingSend?.options?.from).toMatchObject({
       sessionId: mainSessionId,
       report: false,
+      turnOrigin: 'outside',
     })
 
     // Anti-recursion: during its auto-started opening turn, the sibling chat CANNOT call open_bot_chat again.

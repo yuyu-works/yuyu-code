@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FromChannel, FromSession } from '@shared/thread'
-import { TURN_SOURCES } from '@shared/turn-origin'
+import { TURN_ORIGINS, TURN_SOURCES } from '@shared/turn-origin'
 import type { AgentManager } from '../agents'
 import { AgentRequestError, type PromptBlock, type SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -395,6 +395,18 @@ describe('what a session sends out', () => {
     await h.ended('own')
     await h.turn('own', () => h.say('own', 'user'))
     expect(h.sessions.workOrigin('own')).toBe('owner')
+  })
+
+  it("goes by someone else's text also when only its sender or an older version says so", async () => {
+    // An older version kept no more than who set off the last turn.
+    const h = await setup([record('own', { turnOrigin: 'outside' })])
+    expect(h.sessions.actsOnOutsideText('own')).toBe(true)
+    for (const origin of TURN_ORIGINS) {
+      await h.turn('own', () => h.say('own', 'user'))
+      expect(h.sessions.actsOnOutsideText('own')).toBe(false)
+      await h.turn('own', () => h.tell('own', from(origin)))
+      expect(h.sessions.actsOnOutsideText('own')).toBe(origin === 'outside')
+    }
   })
 
   it("may read what the user's own work left until anything else joins its report", async () => {
