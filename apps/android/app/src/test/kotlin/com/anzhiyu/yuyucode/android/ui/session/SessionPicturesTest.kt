@@ -5,6 +5,7 @@ import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.ui.composer.loadHostComposerAttachmentBytes
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.PictureCache
 import com.anzhiyu.yuyucode.kit.client.PictureStore
 import com.anzhiyu.yuyucode.kit.client.SessionListDelta
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -20,21 +21,26 @@ import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.SESSION_LIST_DELTA_FEATURE
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.security.MessageDigest
+import java.util.Base64
 
 class SessionPicturesTest {
     @TempDir
@@ -45,6 +51,8 @@ class SessionPicturesTest {
     private val downloads = mutableListOf<String>()
     private var sessions = listOf(summary("s1"), summary("s2"))
     private var sessionDelta: SessionListDelta? = null
+    private var beforeBlob: suspend () -> Unit = {}
+    private var answerBlob = false
     private val drafts by lazy { DraftStore(File(folder, "drafts"), delayMillis = 0L) }
 
     private fun summary(id: String) = SessionSummary(
@@ -79,6 +87,13 @@ class SessionPicturesTest {
         for (method in listOf("attachments.read", "sessions.blob")) {
             channel.handle(method) {
                 downloads += method
+                beforeBlob()
+                if (method == "sessions.blob" && answerBlob) {
+                    return@handle buildJsonObject {
+                        put("mimeType", "image/jpeg")
+                        put("bytes", Base64.getEncoder().encodeToString(photo))
+                    }
+                }
                 throw HostRpcException("offline", "Computer is offline")
             }
         }
@@ -225,6 +240,48 @@ class SessionPicturesTest {
         assertEquals(draft, drafts.read(first.id, "s1"))
         assertNull(first.client.pictures.bytes(sent.id))
         assertArrayEquals(draftPhoto, first.client.pictures.bytes(draftAttachment.id))
+    }
+
+    @Test
+    fun `an old page read after restart does not reclaim a deleted session picture`() = runBlocking {
+        val first = host()
+        first.refreshAll()
+        val attachment = takePhoto(first)
+        val content = listOf(UserContent.Ref(ContentRef.AttachmentRef(attachment)))
+        first.client.queue("s1", content)
+        first.client.queue("s2", content)
+
+        first.deleteSession("s1")
+        sessions = listOf(summary("s2"))
+        val reopened = host()
+        reopened.refreshAll()
+        val image = ConversationImage.Inline(ContentRef.Image(mimeType = "image/jpeg", blob = hash))
+        assertArrayEquals(photo, loadConversationImageBytes(reopened, "s1", image))
+
+        reopened.deleteSession("s2")
+        assertNull(reopened.client.pictures.bytes(hash, "s2"))
+    }
+
+    @Test
+    fun `a download that finishes after deletion leaves no picture`() = runBlocking {
+        val asked = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        beforeBlob = {
+            asked.complete(Unit)
+            gate.await()
+        }
+        answerBlob = true
+        val first = host()
+        first.refreshAll()
+        val image = ConversationImage.Inline(ContentRef.Image(mimeType = "image/jpeg", blob = hash))
+        val onItsWay = async { loadConversationImageBytes(first, "s1", image) }
+
+        asked.await()
+        first.deleteSession("s1")
+        gate.complete(Unit)
+        assertArrayEquals(photo, onItsWay.await())
+
+        assertNull(first.client.pictures.bytes(hash, "s1"))
     }
 
 }

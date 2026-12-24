@@ -1,6 +1,6 @@
-// The pictures this device sent to a computer or fetched from it, kept on disk so that each comes over
-// the network at most once, after a restart too. Ported from Kettu for iOS PictureCache.swift. File
-// access goes through PictureFiles, so that the Node tests drive the same logic on their own disk.
+// The pictures this device sent to, copied into, or fetched for a session on a computer stay on disk
+// so that each comes over the network at most once, after a restart too. Ported from Kettu for iOS
+// PictureCache.swift. File access goes through PictureFiles, so that Node tests drive the same logic.
 
 import type { SessionSummary } from '../../../../../yuyu_kit/src/main/ets/index';
 import { currentCryptoPrimitives, utf8Decode, utf8Encode } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -32,7 +32,7 @@ interface Picture {
   mimeType: string;
   /** The attachments holding it that were not sent yet. */
   unsent: string[];
-  /** The sessions it was sent or opened in. */
+  /** The sessions it was sent, copied to, or fetched for. */
   sessions: string[];
 }
 
@@ -50,20 +50,8 @@ const INDEX_NAME = 'index.json';
 const PICTURE_NAME = /^[0-9a-f]{64}$/;
 
 interface SessionDeletions {
-  permanent: Set<string>;
-  temporary: Set<string>;
+  sessions: Set<string>;
   uses: Map<string, number>;
-}
-
-const deletionRegistries: Map<string, SessionDeletions> = new Map();
-
-function deletionsFor(folder: string): SessionDeletions {
-  let deletions = deletionRegistries.get(folder);
-  if (deletions === undefined) {
-    deletions = { permanent: new Set<string>(), temporary: new Set<string>(), uses: new Map<string, number>() };
-    deletionRegistries.set(folder, deletions);
-  }
-  return deletions;
 }
 
 // One queue for every computer's folder, so that the shared limit is counted by one at a time and a
@@ -102,19 +90,17 @@ function attachedPictures(content: unknown): string[] {
 export class PictureCache {
   private readonly folder: string;
   private readonly store: PictureStore;
-  private readonly deletions: SessionDeletions;
+  private readonly deletions: SessionDeletions = { sessions: new Set<string>(), uses: new Map<string, number>() };
   /** How many times everything was deleted. */
   private clearings: number = 0;
 
   get retainedDeletedSessionCount(): number {
-    return this.deletions.permanent.size + Array.from(this.deletions.temporary).filter((id: string): boolean =>
-      !this.deletions.permanent.has(id)).length;
+    return this.deletions.sessions.size;
   }
 
   constructor(folder: string, store: PictureStore) {
     this.folder = folder;
     this.store = store;
-    this.deletions = deletionsFor(folder);
   }
 
   private get files(): PictureFiles {
@@ -123,12 +109,12 @@ export class PictureCache {
 
   // MARK: Reading
 
-  /** The picture the computer names `hash`, as a data URL. The session uses it from now on. */
+  /** The picture the computer names `hash`, as a data URL. Reading it does not add an owner. */
   picture(hash: string, sessionId: string): Promise<string | undefined> {
     return this.reading(async (): Promise<string | undefined> => {
       const index = await this.index();
       const url = await this.read(hash, index);
-      if (url !== undefined && !this.isDeleted(sessionId) && index.pictures[hash]?.sessions.includes(sessionId) !== true) {
+      if (url !== undefined && index.pictures[hash] === undefined && !this.isDeleted(sessionId)) {
         await this.update((it: PictureIndex): void => {
           if (this.isDeleted(sessionId)) return;
           const picture = this.using(it, hash);
@@ -224,7 +210,6 @@ export class PictureCache {
     this.changing(async (): Promise<void> => {
       const bytes = await this.files.decodeBase64(dataUrl.substring(dataUrl.indexOf(',') + 1));
       if (await this.write(bytes, hash, clearing, sessionId) === undefined) return;
-      if (this.isDeleted(sessionId)) return;
       await this.update((index: PictureIndex): void => {
         const picture = this.using(index, hash, mimeType);
         picture.sessions = added(picture.sessions, sessionId);
@@ -236,21 +221,21 @@ export class PictureCache {
 
   /** The computer took a message holding these attachments: their pictures are the session's from now on. */
   private sent(attachmentIds: string[], sessionId: string | undefined): void {
-    if (attachmentIds.length === 0 || sessionId === undefined || this.isDeleted(sessionId)) return;
+    if (attachmentIds.length === 0 || sessionId === undefined) return;
     this.changing((): Promise<void> => this.update((index: PictureIndex): void => {
       for (const id of attachmentIds) {
         const hash = index.attachments[id];
         if (hash === undefined) continue;
         const picture = this.using(index, hash);
         picture.unsent = picture.unsent.filter((it: string): boolean => it !== id);
-        picture.sessions = added(picture.sessions, sessionId);
+        if (!this.isDeleted(sessionId)) picture.sessions = added(picture.sessions, sessionId);
       }
     }));
   }
 
   /** Another session began with what this one holds, its pictures included. */
   private copied(sessionId: string, to: string | undefined): void {
-    if (to === undefined || this.isDeleted(sessionId) || this.isDeleted(to)) return;
+    if (to === undefined) return;
     this.changing((): Promise<void> => this.update((index: PictureIndex): void => {
       for (const picture of Object.values(index.pictures)) {
         if (picture.sessions.includes(sessionId)) picture.sessions = added(picture.sessions, to);
@@ -269,12 +254,11 @@ export class PictureCache {
     }));
   }
 
-  /** Drops these sessions' picture references. Confirmed deletions stay blocked for this process. */
-  forget(sessionIds: string[], permanently: boolean = true): void {
+  /** Drops these sessions' picture references. In-flight host calls keep their deletion marker. */
+  forget(sessionIds: string[]): void {
     if (sessionIds.length === 0) return;
     for (const sessionId of sessionIds) {
-      if (permanently) this.deletions.permanent.add(sessionId);
-      else if ((this.deletions.uses.get(sessionId) ?? 0) > 0) this.deletions.temporary.add(sessionId);
+      if ((this.deletions.uses.get(sessionId) ?? 0) > 0) this.deletions.sessions.add(sessionId);
     }
     this.changing((): Promise<void> => this.update((index: PictureIndex): void => {
       for (const picture of Object.values(index.pictures)) {
@@ -306,13 +290,13 @@ export class PictureCache {
       if (session.origin !== 'task' && session.origin !== 'routine' && session.origin !== 'unknown' &&
         !present.has(id)) missing.push(id);
     }
-    this.forget(missing, false);
+    this.forget(missing);
   }
 
   /** Deletes every picture of this computer. */
   clearAll(): Promise<void> {
     this.clearings++;
-    this.deletions.temporary.clear();
+    this.deletions.sessions.clear();
     return inTurn((): Promise<void> => this.files.remove(this.folder)).catch((): void => {});
   }
 
@@ -359,21 +343,9 @@ export class PictureCache {
       (sessionId !== undefined && this.isDeleted(sessionId))) return undefined;
     const hash = await nameOf(bytes);
     if (expected !== undefined && expected !== hash) return undefined;
-    const existed = sessionId !== undefined && (await this.files.list(this.folder)).some((file: PictureFile): boolean =>
-      file.name === hash);
     await this.files.write(this.path(hash), bytes);
     await this.files.touch(this.path(hash), this.store.now());
     await this.store.evict();
-    if (sessionId !== undefined && this.isDeleted(sessionId)) {
-      const currentIndex = await this.index();
-      const picture = currentIndex.pictures[hash];
-      const hasNoUsers = (picture === undefined && !existed) ||
-        (picture !== undefined && picture.unsent.length === 0 && picture.sessions.length === 0);
-      if (hasNoUsers) {
-        await this.files.remove(this.path(hash));
-      }
-      return undefined;
-    }
     return hash;
   }
 
@@ -415,13 +387,13 @@ export class PictureCache {
   }
 
   private isDeleted(sessionId: string): boolean {
-    return this.deletions.permanent.has(sessionId) || this.deletions.temporary.has(sessionId);
+    return this.deletions.sessions.has(sessionId);
   }
 
   /** A temporary marker lasts only until the host operation that could bring the session back ends. */
   private async pruneDeletedSessions(): Promise<void> {
-    for (const sessionId of this.deletions.temporary) {
-      if ((this.deletions.uses.get(sessionId) ?? 0) === 0) this.deletions.temporary.delete(sessionId);
+    for (const sessionId of this.deletions.sessions) {
+      if ((this.deletions.uses.get(sessionId) ?? 0) === 0) this.deletions.sessions.delete(sessionId);
     }
   }
 }

@@ -44,6 +44,8 @@ import java.util.Base64
 private class PictureHost(
     /** The other computer a copy of a Bot's work is made on; null for this one. */
     private val copiedTo: String? = null,
+    /** Runs before the host confirms a queued message. */
+    private val beforeQueue: suspend () -> Unit = {},
     /** Runs before a picture is answered, as to hold the answer up. */
     private val beforeAnswer: suspend () -> Unit = {},
 ) : HostChannel {
@@ -80,6 +82,7 @@ private class PictureHost(
         "sessions.blob" -> answer { blobs["${params.str("sessionId")}/${params.str("hash")}"] }
         "sessions.queue", "sessions.prompt", "sessions.switchAgent" -> {
             take(params["content"], params.str("sessionId")!!)
+            beforeQueue()
             JsonObject(emptyMap())
         }
         "sessions.create", "sessions.fork", "sessions.delegate" -> {
@@ -245,11 +248,39 @@ class PictureCacheTest {
         assertArrayEquals(picture, onItsWay.await())
         PictureCache.awaitQueue()
         assertFalse(holds(picture))
-        assertEquals(1, pictures.retainedDeletedSessionCount)
+        assertEquals(0, pictures.retainedDeletedSessionCount)
     }
 
     @Test
-    fun `a permanently deleted session cannot reclaim a shared picture from an open page`() = runBlocking {
+    fun `a confirmed send after deletion removes the unsent picture`() = runBlocking {
+        val asked = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val host = PictureHost(beforeQueue = {
+            asked.complete(Unit)
+            gate.await()
+        })
+        val pictures = store().of(HOST)
+        val client = client(host, pictures)
+        val image = picture(71)
+        val attachment = upload(image, client)
+        val onItsWay = async {
+            client.queue("s1", listOf(UserContent.Ref(ContentRef.AttachmentRef(attachment))))
+        }
+
+        asked.await()
+        pictures.forget(setOf("s1"))
+        PictureCache.awaitQueue()
+        assertEquals(1, pictures.retainedDeletedSessionCount)
+        gate.complete(Unit)
+        onItsWay.await()
+        PictureCache.awaitQueue()
+
+        assertFalse(holds(image))
+        assertEquals(0, pictures.retainedDeletedSessionCount)
+    }
+
+    @Test
+    fun `reading a deleted session does not reclaim a shared picture after a restart`() = runBlocking {
         val pictures = store().of(HOST)
         val host = PictureHost()
         val client = client(host, pictures)
@@ -259,33 +290,52 @@ class PictureCacheTest {
         client.queue("s2", listOf(UserContent.Ref(ContentRef.AttachmentRef(attachment))))
 
         pictures.forget(setOf("s1"))
+        assertArrayEquals(image, client.sessionPicture("s1", PictureCache.nameOf(image)))
         val reopened = store().of(HOST)
         assertArrayEquals(image, client(host, reopened).sessionPicture("s1", PictureCache.nameOf(image)))
         reopened.forget(setOf("s2"))
 
         assertFalse(holds(image))
-        assertEquals(2, reopened.retainedDeletedSessionCount)
-        reopened.clearAll()
-        PictureCache.awaitQueue()
-        assertEquals(2, reopened.retainedDeletedSessionCount)
+        assertEquals(0, reopened.retainedDeletedSessionCount)
     }
 
     @Test
-    fun `a session omitted from a full list can reclaim a shared picture when it returns`() = runBlocking {
+    fun `reading another session picture does not keep it from being fetched for that session`() = runBlocking {
         val pictures = store().of(HOST)
         val host = PictureHost()
         val client = client(host, pictures)
         val image = picture(9)
         val attachment = upload(image, client)
         client.queue("s1", listOf(UserContent.Ref(ContentRef.AttachmentRef(attachment))))
-        client.queue("s2", listOf(UserContent.Ref(ContentRef.AttachmentRef(attachment))))
+        PictureCache.awaitQueue()
+        host.add(image, "s2")
 
-        pictures.forget(setOf("s1"), permanently = false)
-        assertArrayEquals(image, client.sessionPicture("s1", PictureCache.nameOf(image)))
+        assertArrayEquals(image, client.sessionPicture("s2", PictureCache.nameOf(image)))
+        pictures.forget(setOf("s1"))
+        assertFalse(holds(image))
+        assertArrayEquals(image, client.sessionPicture("s2", PictureCache.nameOf(image)))
+        assertEquals(1, host.downloads)
+        assertTrue(holds(image))
         pictures.forget(setOf("s2"))
 
-        assertTrue(holds(image))
-        assertEquals(1, pictures.retainedDeletedSessionCount)
+        assertFalse(holds(image))
+        assertEquals(0, pictures.retainedDeletedSessionCount)
+    }
+
+    @Test
+    fun `an omitted index picture is associated when read`() = runBlocking {
+        val pictures = store().of(HOST)
+        val client = client(PictureHost(), pictures)
+        val image = picture(10)
+        pictures.keep(image, "a10", since = pictures.clearing)
+        PictureCache.awaitQueue()
+        File(file(image).parentFile, "index.json").writeText("{}")
+
+        assertArrayEquals(image, client.sessionPicture("s1", PictureCache.nameOf(image)))
+        pictures.forget(setOf("s1"))
+
+        assertFalse(holds(image))
+        assertEquals(0, pictures.retainedDeletedSessionCount)
     }
 
     @Test
@@ -438,7 +488,7 @@ class PictureCacheTest {
         assertTrue(holds(shared))
         assertTrue(holds(forked))
         assertTrue(holds(unsent))
-        assertEquals(1, pictures.retainedDeletedSessionCount)
+        assertEquals(0, pictures.retainedDeletedSessionCount)
 
         pictures.forget(setOf("s2", forks[0]))
         assertFalse(holds(shared))
@@ -450,7 +500,7 @@ class PictureCacheTest {
         // A picture taken out of its draft before it was sent has no one left either.
         client.removeAttachment(draft.id)
         assertFalse(holds(unsent))
-        assertEquals(4, pictures.retainedDeletedSessionCount)
+        assertEquals(0, pictures.retainedDeletedSessionCount)
     }
 
     /** A copy made on another computer uses nothing kept for this one. */
@@ -491,9 +541,10 @@ class PictureCacheTest {
 
         // Damaged, it knows no owners, and the pictures are still found by their names.
         index.writeText("{")
-        pictures.forget(setOf("s1"))
         assertArrayEquals(picture, pictures.bytes(PictureCache.nameOf(picture), "s1"))
+        pictures.forget(setOf("s1"))
         assertNull(pictures.bytes("a1"))
+        assertFalse(holds(picture))
     }
 
     @Test

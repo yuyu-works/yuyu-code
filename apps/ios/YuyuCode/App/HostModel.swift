@@ -619,7 +619,7 @@ final class HostModel: Identifiable {
     ofSessionsDeletedSince before: [String: SessionSummary], explicitlyRemoved: Set<String> = []
   ) {
     let missingFromList = cache.deletedSessions(since: before).subtracting(explicitlyRemoved)
-    client.pictures.forget(sessions: missingFromList, permanently: false)
+    client.pictures.forget(sessions: missingFromList)
     client.pictures.forget(sessions: explicitlyRemoved)
   }
 
@@ -2625,7 +2625,7 @@ final class HostModel: Identifiable {
       if let tasks {
         let before = cache.summaries
         cache.load(tasks: tasks)
-        client.pictures.forget(sessions: cache.deletedSessions(since: before), permanently: false)
+        client.pictures.forget(sessions: cache.deletedSessions(since: before))
       }
       if let bots {
         cache.load(bots: bots, askedAt: botsAskedAt)

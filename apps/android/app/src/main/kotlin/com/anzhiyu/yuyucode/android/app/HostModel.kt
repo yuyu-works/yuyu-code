@@ -2534,7 +2534,7 @@ class HostModel(
                         hostCache.apply(event)
                     }
                 }
-                forgetDeletedSessionPictures(hostCache.deletedSessions(summariesBefore), permanently = false)
+                forgetDeletedSessionPictures(hostCache.deletedSessions(summariesBefore))
                 tasksApplied = true
                 anyCoreApplied = true
                 anyDataApplied = true
@@ -2721,12 +2721,7 @@ class HostModel(
             }
         }
         val deletedSessionIds = hostCache.deletedSessions(summariesBefore)
-        val explicitlyRemovedSessionIds = when (result) {
-            is SessionsFetchResult.Delta -> if (result.delta.full) emptySet() else result.delta.removed.toSet()
-            is SessionsFetchResult.Legacy -> emptySet()
-        }
-        forgetDeletedSessionPictures(deletedSessionIds - explicitlyRemovedSessionIds, permanently = false)
-        forgetDeletedSessionPictures(explicitlyRemovedSessionIds)
+        forgetDeletedSessionPictures(deletedSessionIds)
         synchronized(listRevisionLock) {
             sessionSummaryChangeSeq += 1L
             sessionsBaselineChangeSeq = sessionSummaryChangeSeq
@@ -3212,8 +3207,8 @@ class HostModel(
         }
     }
 
-    private fun forgetDeletedSessionPictures(sessionIds: Set<String>, permanently: Boolean = true) {
-        client.pictures.forget(sessionIds, permanently)
+    private fun forgetDeletedSessionPictures(sessionIds: Set<String>) {
+        client.pictures.forget(sessionIds)
     }
 
     /** Keeps a session still on screen from saving drafts again once they are removed with the computer. */

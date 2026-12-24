@@ -280,7 +280,38 @@ test('a picture that arrives after its session was deleted is not kept', async (
   await settled();
   await app.pictures.size();
   assert.deepEqual(await app.stored(), []);
-  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 1);
+  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 0);
+});
+
+test('a confirmed send after deletion removes the unsent picture', async (t) => {
+  const root = await place(t);
+  const app = await start(root, { h1: computer() });
+  const cache = app.pictures.of('h1');
+  const bytes = picture(71);
+  const attachment = await app.attach('h1', bytes);
+  let release;
+  let reached;
+  const waiting = new Promise((done) => { reached = done; });
+  const gate = new Promise((done) => { release = done; });
+  const sending = cache.following({
+    method: 'sessions.queue',
+    params: { sessionId: 's1', content: [{ ref: { attachment: { id: attachment.id, type: 'image' } } }] },
+  }, undefined, async () => {
+    reached();
+    await gate;
+    return {};
+  });
+
+  await waiting;
+  cache.forget(['s1']);
+  await app.pictures.size();
+  assert.equal(cache.retainedDeletedSessionCount, 1);
+  release();
+  await sending;
+  await app.pictures.size();
+
+  assert.deepEqual(await app.stored(), []);
+  assert.equal(cache.retainedDeletedSessionCount, 0);
 });
 
 test('a deletion during picture indexing removes the file after registration', async (t) => {
@@ -320,25 +351,10 @@ test('a deletion during picture indexing removes the file after registration', a
   assert.deepEqual(await app.stored(), []);
 });
 
-test('permanent deleted session ids remain registered for the process lifetime', async (t) => {
+test('reading a deleted session does not reclaim a shared picture after restart', async (t) => {
   const root = await place(t);
-  const app = await start(root, { h1: computer() });
-  const cache = app.pictures.of('h1');
-  for (let index = 1; index <= 12; index++) {
-    const sessionId = `deleted-${index}`;
-    const bytes = picture(index);
-    const attachment = await app.attach('h1', bytes);
-    await app.call('h1', app.wire('h1').queueText(sessionId, 'look', [attachment]));
-    await settled();
-    cache.forget([sessionId]);
-    await settled();
-    assert.equal(cache.retainedDeletedSessionCount, index);
-  }
-});
-
-test('a permanently deleted session cannot reclaim a shared picture from an open page', async (t) => {
-  const root = await place(t);
-  const app = await start(root, { h1: computer() });
+  const mac = computer();
+  const app = await start(root, { h1: mac });
   const bytes = picture(12);
   const attachment = await app.attach('h1', bytes);
   await app.call('h1', app.wire('h1').queueText('s1', 'Photo', [attachment]));
@@ -347,33 +363,55 @@ test('a permanently deleted session cannot reclaim a shared picture from an open
 
   const original = app.pictures.of('h1');
   original.forget(['s1']);
+  assert.equal(await app.store.fetchSessionBlobUrl('h1/s1', hashOf(bytes)), urlOf(bytes));
   const reopened = new PictureStore(app.pictures.root, files).of('h1');
   assert.equal(await reopened.picture(hashOf(bytes), 's1'), urlOf(bytes));
   reopened.forget(['s2']);
   await app.pictures.size();
 
   assert.deepEqual(await app.stored(), []);
-  assert.equal(reopened.retainedDeletedSessionCount, 2);
-  await reopened.clearAll();
-  assert.equal(reopened.retainedDeletedSessionCount, 2);
+  assert.equal(reopened.retainedDeletedSessionCount, 0);
 });
 
-test('a session omitted from a full list can reclaim a shared picture when it returns', async (t) => {
+test('reading another session picture does not keep it from being fetched for that session', async (t) => {
   const root = await place(t);
-  const app = await start(root, { h1: computer() });
+  const mac = computer();
+  const app = await start(root, { h1: mac });
   const bytes = picture(13);
-  const attachment = await app.attach('h1', bytes);
-  await app.call('h1', app.wire('h1').queueText('s1', 'Photo', [attachment]));
-  await app.call('h1', app.wire('h1').queueText('s2', 'Photo', [attachment]));
+  await app.send('h1', 's1', bytes);
+  mac.blobs.set(hashOf(bytes), bytes);
   await settled();
 
-  app.pictures.of('h1').forget(['s1'], false);
-  await app.store.fetchSessionBlobUrl('h1/s1', hashOf(bytes));
+  await app.store.fetchSessionBlobUrl('h1/s2', hashOf(bytes));
+  await app.store.deleteSession('h1/s1');
+  await app.pictures.size();
+  assert.deepEqual(await app.stored(), []);
+  app.store.sessionBlobsByKey = {};
+  await app.store.fetchSessionBlobUrl('h1/s2', hashOf(bytes));
+  await settled();
+  assert.equal(mac.fetched(), 1);
+  assert.deepEqual(await app.stored(), [hashOf(bytes)]);
   app.pictures.of('h1').forget(['s2']);
   await app.pictures.size();
 
-  assert.deepEqual(await app.stored(), [hashOf(bytes)]);
-  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 1);
+  assert.deepEqual(await app.stored(), []);
+  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 0);
+});
+
+test('a read after an index is damaged owns the picture for cleanup', async (t) => {
+  const root = await place(t);
+  const app = await start(root, { h1: computer() });
+  const bytes = picture(14);
+  await app.send('h1', 's1', bytes);
+  await app.pictures.size();
+  const folder = join(root, 'pictures', (await readdir(join(root, 'pictures')))[0]);
+  await writeFile(join(folder, 'index.json'), '{');
+
+  assert.equal(await app.store.fetchSessionBlobUrl('h1/s1', hashOf(bytes)), urlOf(bytes));
+  app.pictures.of('h1').forget(['s1']);
+  await app.pictures.size();
+
+  assert.deepEqual(await app.stored(), []);
 });
 
 test('deleting a session leaves the pictures its fork still shows', async (t) => {
@@ -388,12 +426,13 @@ test('deleting a session leaves the pictures its fork still shows', async (t) =>
   await settled();
   assert.equal(await app.store.fetchSessionBlobUrl('h1/s2', hashOf(bytes)), urlOf(bytes));
   assert.equal(mac.fetched(), 0);
-  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 1);
+  await app.pictures.size();
+  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 0);
 
   await app.store.deleteSession('h1/s2');
   await settled();
   assert.deepEqual(await app.stored(), []);
-  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 2);
+  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 0);
 });
 
 test('copying a session leaves its pictures when the source is deleted', async (t) => {
@@ -410,7 +449,8 @@ test('copying a session leaves its pictures when the source is deleted', async (
   assert.equal(await app.store.deleteSession('h1/s1'), true);
   await settled();
   assert.deepEqual(await app.stored(), [hashOf(bytes)]);
-  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 1);
+  await app.pictures.size();
+  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 0);
 
   assert.equal(await app.store.deleteSession('h1/s-copy'), true);
   await settled();
