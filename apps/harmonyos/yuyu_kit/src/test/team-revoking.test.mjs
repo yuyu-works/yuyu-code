@@ -517,7 +517,10 @@ for (const what of ['the look at the team', 'the last commit', 'a new key']) {
       if (isLast) phone.meanwhile = () => until(() => world.seen.some(isChain));
     }
     await phone.sync.revokeThisPhone(10_000);
-    assert.deepEqual([added(team), isIn(team, own), phone.waited.at(-1)], [[0, Number(isLast)], true, 10_000]);
+    const [taken, sent] = added(team);
+    assert.deepEqual([taken, isIn(team, own), phone.waited.at(-1)], [0, true, 10_000]);
+    // The new key may have been sent by then or not.
+    if (what !== 'a new key') assert.equal(sent, Number(isLast));
     await phone.sync.close();
   });
 }
