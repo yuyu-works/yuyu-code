@@ -721,6 +721,13 @@ export interface FromSession {
    * these fields, never as the text the agent got.
    */
   event?: FromYuyuEvent
+  /**
+   * With `outside`, the highest level work may get in the turn this message sets off: what the user
+   * lets the one behind it have. Null when the sender knew that nobody else was behind it, which
+   * holds even if its session is in such a turn by the time this arrives. Absent when it does not
+   * say, and then the session's own turn does, or it counts as `read`.
+   */
+  ceiling?: BotGrantLevel | null
   /** The sender's turn was set off by someone else's text, so the receiver's is too. */
   outside?: true
 }
@@ -1112,6 +1119,9 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(bot ? { bot } : {}),
     ...(handoff ? { handoff } : {}),
     ...(event ? { event } : {}),
+    ...(raw.ceiling === null || (raw.outside === true && isBotGrantLevel(raw.ceiling))
+      ? { ceiling: raw.ceiling }
+      : {}),
     ...(raw.outside === true ? { outside: true as const } : {}),
   }
 }
