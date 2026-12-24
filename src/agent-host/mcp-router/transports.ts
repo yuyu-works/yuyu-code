@@ -45,6 +45,8 @@ export class LineTransport implements Transport {
   }
 
   private read(chunk: string): void {
+    // The socket is half-open, so a client may go on writing after the host ended the connection.
+    if (this.ended) return
     this.buffer += chunk
     if (this.buffer.length > MAX_LINE_BYTES && !this.buffer.includes('\n')) {
       this.onerror?.(new Error('A message is too large'))
@@ -52,7 +54,7 @@ export class LineTransport implements Transport {
       return
     }
     let newline = this.buffer.indexOf('\n')
-    while (newline >= 0) {
+    while (newline >= 0 && !this.ended) {
       const line = this.buffer.slice(0, newline).replace(/\r$/, '')
       this.buffer = this.buffer.slice(newline + 1)
       if (line.trim() !== '') this.parse(line)
