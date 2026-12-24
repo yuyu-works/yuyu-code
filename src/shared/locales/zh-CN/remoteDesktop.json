@@ -146,6 +146,7 @@
       "bot_forbidden": "外部 Bot 会话无法访问远程桌面。",
       "viewer_not_active": "当前远程桌面会话已失效。",
       "viewer_not_owned": "你只能控制自己的远程桌面会话。",
+      "owner_disconnected": "那台电脑上的人断开了这次连接。要继续使用，请重新打开远程桌面。",
       "helper_not_running": "远程桌面辅助进程未运行。",
       "helper_start_timeout": "远程桌面辅助进程启动超时。",
       "helper_stream_timeout": "等待远程桌面辅助进程连接超时。",

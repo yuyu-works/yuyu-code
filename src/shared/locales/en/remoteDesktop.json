@@ -148,6 +148,7 @@
       "bot_forbidden": "External bot sessions cannot access Remote Desktop.",
       "viewer_not_active": "This Remote Desktop session is no longer active.",
       "viewer_not_owned": "You can only control your own Remote Desktop session.",
+      "owner_disconnected": "Someone at that computer disconnected this session. Open Remote Desktop again to reconnect.",
       "helper_not_running": "The Remote Desktop helper is not running.",
       "helper_start_timeout": "The Remote Desktop helper timed out while starting.",
       "helper_stream_timeout": "Timed out waiting for the Remote Desktop helper to connect.",

@@ -137,6 +137,7 @@ import {
   type RdRelayBinding,
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
+import { REMOTE_DESKTOP_REPLACES_FEATURE } from '@shared/remote-desktop'
 import { WEB_PUSH_FEATURE, type NotificationsWithdrawn } from '@shared/remote/web-push'
 import { removalAt } from '@shared/remote/status'
 import {
@@ -2670,6 +2671,7 @@ class DeviceSession {
         ...(this.server.options.prepareRdRelay && this.server.options.openRemoteDesktopLanePort
           ? [RD_RELAY_FEATURE]
           : []),
+        ...(this.server.options.openRemoteDesktopLanePort ? [REMOTE_DESKTOP_REPLACES_FEATURE] : []),
         FILE_TRANSFER_FEATURE,
         HOST_FS_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
