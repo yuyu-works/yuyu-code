@@ -1551,23 +1551,44 @@ describe('finished work whose worktree is gone', () => {
   })
 })
 
-it('cleans worktrees and archives nothing while archiving is turned off', async () => {
+it('keeps undelivered worktrees while archiving is turned off', async () => {
   const project = await makeProject()
   const h = await startHost(project, { archives: false })
   const delivered = await deliveredWork(h, project)
   const held = await heldWork(h, project)
+  let fetches = 0
+  h.seen.fetching = () => {
+    fetches += 1
+  }
   project.mergeInto('dev', delivered.branch)
   await h.round()
   await h.round(DAY)
   await h.round(DAY)
   expect(h.left(delivered)).toEqual(CLEANED)
-  expect(h.left(held)).toEqual(CLEANED)
+  expect(h.left(held)).toEqual(KEPT)
+  expect(fetches).toBe(1)
   expect((await h.request(delivered)).archivedAt).toBeNull()
 
   h.settings.archives = true
   await h.round()
   expect(h.left(delivered)).toEqual(GONE)
   expect(h.left(held)).toEqual(GONE)
+})
+
+it('keeps undelivered work if archiving is turned off during the sweep', async () => {
+  const project = await makeProject()
+  const h = await startHost(project, { archives: true })
+  const held = await heldWork(h, project)
+  let reads = 0
+  Object.defineProperty(h.settings, 'archives', {
+    configurable: true,
+    get: () => ++reads <= 2,
+  })
+
+  await h.round(DAY)
+
+  expect(h.left(held)).toEqual(KEPT)
+  expect(reads).toBeGreaterThan(2)
 })
 
 describe('work on another computer', () => {
@@ -1614,6 +1635,18 @@ describe('work on another computer', () => {
     expect((await h.request(work)).archivedAt).not.toBeNull()
     await h.round(DAY)
     expect(h.far.asked).toHaveLength(2)
+  })
+
+  it('is not asked to clean undelivered work while archiving is turned off', async () => {
+    const project = await makeProject()
+    const h = await startHost(project, { archives: false })
+    const work = await farWork(h, project)
+
+    await h.round(DAY)
+    await h.round(DAY)
+
+    expect(h.far.asked).toEqual([])
+    expect((await h.request(work)).archivedAt).toBeNull()
   })
 
   it('is archived only when nobody has it there, also once its change was merged', async () => {

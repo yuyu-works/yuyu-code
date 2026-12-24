@@ -24527,6 +24527,7 @@ export class BotManager {
   /** Whether work that ended a day ago reported no delivery and may still have its worktree. */
   private mayBeLeft(request: BotRequest, now: number): boolean {
     const { id, sessionId, targetHostId } = request
+    if (this.deps.settings().autoArchiveFinishedBotWork !== true) return false
     if ((this.leftWorkRetryAt.get(id) ?? 0) > now) return false
     if (!BOT_TERMINAL_STATUSES.has(request.status) || request.delivery !== undefined) return false
     if (!sessionId || !this.requestHasWorktree(request)) return false
@@ -24626,6 +24627,8 @@ export class BotManager {
           state = await this.leftWorkState(request, now)
         }
         if (!state) continue
+        // Fetching or asking for the session state can take long enough for the setting to change.
+        if (this.deps.settings().autoArchiveFinishedBotWork !== true) continue
         const turnEndedAt = state.lastTurnEndedAt ?? undefined
         if (!(await this.cleanUpUndelivered(request, 'left-alone', { turnEndedAt }))) {
           this.leftWorkRetryAt.set(request.id, now + LEFT_WORK_RETRY_MS)

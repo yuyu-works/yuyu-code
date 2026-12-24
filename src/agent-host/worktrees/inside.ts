@@ -22,7 +22,7 @@ const MAX_OUTPUT_BYTES = 256 * 1024 * 1024
 /** What moves HEAD without making a commit. */
 const MOVED_ONLY_RE = /^(?:clone|checkout|reset): |^(?:merge|pull)\b.*: Fast-forward$/
 /** The programs git runs to compare a file. */
-const FILTER_RE = /^filter\..*\.(?:clean|process)$/is
+const FILTER_RE = /^(?:filter\..*\.(?:clean|process)|lfs\.extension\.)/is
 /** Where git's configuration is the user's own. */
 const TRUSTED_SCOPES: ReadonlySet<string | undefined> = new Set(['system', 'global', 'command'])
 /** Of a mirror: the remote's refs replace its own. */

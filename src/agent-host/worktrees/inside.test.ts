@@ -534,6 +534,15 @@ describe('a repository inside whose configuration names a program', () => {
     expect(await isThere(ran)).toBe(true)
   })
 
+  it('is kept when its configuration names a git-lfs extension', async () => {
+    const work = await makeWork(['app'])
+    const folder = clone(work, 'copy')
+    git(folder, 'config', 'lfs.extension.x.clean', 'custom-clean')
+    const found = { path: folder, reason: 'unknown' }
+
+    await expect(cleanUp(work)).rejects.toMatchObject({ code: 'conflict', found })
+  })
+
   it('is no reason to keep one when the project itself has it', async () => {
     const work = await makeWork(['app'])
     git(work.project, 'config', 'filter.x.clean', 'cat')
