@@ -1049,6 +1049,63 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
     expect(await heard(h, 'chat')).toEqual([go])
   })
 
+  /** A chat of a Bot, its main one or one beside that. */
+  const chatOf = (id: string, over: Partial<SessionRecord> = {}) =>
+    record(id, FULL, { origin: 'bot_main', bot: { ...botRef(), role: 'main' }, ...over })
+
+  it.each<[string, FromSession]>([
+    ['does not say how high it may go', theirs()],
+    ['may only read', theirs('read')],
+    ['may do all', theirs('full')],
+  ])('takes no message into a chat of a Bot from such a turn that %s', async (_what, sender) => {
+    const h = await setup([chatOf('chat'), chatOf('archived', { archivedAt: 50 })])
+    const refuses = async (id: string) => {
+      for (const now of [false, true]) {
+        await expect(h.sessions.sendFromTool(id, 'Theirs', sender, now)).rejects.toMatchObject({
+          code: 'forbidden',
+          message: expect.stringContaining('handoff_to_bot'),
+        })
+      }
+      expect(h.sessions.pendingInterSessionOf(id)).toEqual([])
+      expect(await queued(h, id)).toEqual([[], false])
+    }
+    // The turn the user has there goes on as theirs, and none follows it.
+    await h.say('chat')
+    await h.started('chat')
+    await refuses('chat')
+    await h.finish('chat')
+    await refuses('chat')
+    expect(await heard(h, 'chat')).toEqual([go])
+    expect(h.sessions.turnOrigin('chat')).toBe('owner')
+    expect(h.sessions.summary('chat').status).toBe('ready')
+
+    // One in the archive stays there, as a chat of the Bot.
+    await refuses('archived')
+    expect(await heard(h, 'archived')).toEqual([])
+    expect(h.sessions.summary('archived')).toMatchObject({ archivedAt: 50, origin: 'bot_main' })
+  })
+
+  it('takes into a chat of a Bot what the user set off, and how its work is doing', async () => {
+    // The chat it came from is in someone else's turn by now.
+    const group = { bot: { ...botRef('channel'), role: 'main' as const } }
+    const h = await setup([chatOf('chat'), chatOf('x', group)])
+    await expect(h.tell('chat', from('x'))).rejects.toMatchObject({ code: 'forbidden' })
+    const unmarked = from('elsewhere')
+    for (const sender of [unmarked, mine, { ...theirs(), ceiling: null }]) {
+      await h.during(
+        'chat',
+        () => h.tell('chat', sender),
+        () => null,
+      )
+    }
+    expect(await heard(h, 'chat')).toEqual([go, go, go])
+
+    const ended = { agent: 'claude-code', stopReason: 'end_turn' as const }
+    const done = () => h.sessions.deliverBotReport('chat', 'Done', { ...theirs('read'), ended })
+    await h.during('chat', done, () => null)
+    expect(await heard(h, 'chat')).toEqual([go, go, go, 'Done'])
+  })
+
   it('takes an answer for such a turn on the same terms, and joins that turn', async () => {
     const h = await setup([work('work', 'default', 'write')])
     await h.tell('work', mine)

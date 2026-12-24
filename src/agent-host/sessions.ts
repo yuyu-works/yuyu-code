@@ -51604,6 +51604,18 @@ export class SessionManager {
       throw restrictedSession('session.worktreeGone')
     }
     const content: UserContent[] = [{ type: 'text', text }]
+    // What someone else set off reaches a Bot as a handoff, never straight in one of its chats.
+    if (
+      targetRecord.origin === 'bot_main' &&
+      from &&
+      this.isFromOutside(from) &&
+      this.ceilingOfFrom(from) !== null
+    ) {
+      throw new HostError(
+        'forbidden',
+        'Use handoff_to_bot instead of sending directly to a Bot main conversation.',
+      )
+    }
     await this.assertWithinTurn(sessionId, from)
     await this.unarchive(sessionId)
     const live = await this.reviveForSend(sessionId)

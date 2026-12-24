@@ -137,6 +137,14 @@ async function setup({ here = true } = {}) {
   const write = (text: string) => window.request('bots.sendMain', { botId: bot.id, text })
   const { sessionId: main } = await write('Look at the queue')
   await afterTurn(host, window, main, 'owner')
+  /** Opens a chat of the user's own beside the main one. */
+  const openOwn = async () => {
+    const { chatId } = await window.request('bots.newChat', { botId: bot.id })
+    const text = 'Look at the queue'
+    const { sessionId } = await window.request('bots.sendChat', { botId: bot.id, chatId, text })
+    await afterTurn(host, window, sessionId, 'owner')
+    return sessionId
+  }
 
   /** The work of that title, as the ledger has it once it has started. */
   const workOf = (title: string) =>
@@ -172,7 +180,7 @@ async function setup({ here = true } = {}) {
     return { project: added.path, prompt: '/requests --hold 60000' }
   }
   return {
-    ...{ host, window, bot, main, sent, said, write, workOf, start, holdFar, goingOnHere },
+    ...{ host, window, bot, main, openOwn, sent, said, write, workOf, start, holdFar, goingOnHere },
     HERE,
     THERE,
   }
@@ -199,15 +207,8 @@ const report = (
 it.each(['main', 'own'] as const)(
   'gives work the level of the turn that sends it in the %s chat',
   async (which) => {
-    const { host, window, bot, main, sent, start, goingOnHere, THERE } = await setup()
-    let chat = main
-    if (which === 'own') {
-      const { chatId } = await window.request('bots.newChat', { botId: bot.id })
-      const text = 'Look at the queue'
-      const opened = await window.request('bots.sendChat', { botId: bot.id, chatId, text })
-      chat = opened.sessionId
-      await afterTurn(host, window, chat, 'owner')
-    }
+    const { host, window, main, openOwn, sent, start, goingOnHere, THERE } = await setup()
+    const chat = which === 'main' ? main : await openOwn()
     const both = async (title: string, args: Record<string, unknown> = {}) => {
       const levels = [
         await start(chat, `${title} here`, { ...(await goingOnHere()), ...args }),
@@ -327,6 +328,54 @@ it('leaves work that can do more than the turn to the user, here and on another 
   expect(await tell(there)).toMatchObject({ id: there.id, delivered: 'sent' })
   expect(said).toHaveLength(2)
 })
+
+it.each(['main', 'own'] as const)(
+  'takes into the %s chat only what the user set off on another computer',
+  async (which) => {
+    const { host, window, main, openOwn, workOf, start, HERE } = await setup()
+    const chat = which === 'main' ? main : await openOwn()
+    const devBox = host.connect({ id: 'c'.repeat(32), name: 'DevBox', hostId: FAR })
+    const send = (text: string, mark: Pick<FromSession, 'ceiling' | 'outside'>, now = false) =>
+      devBox.request('sessions.toolSend', {
+        sessionId: chat,
+        text,
+        from: { sessionId: 'there', title: 'There', hostId: FAR, hostName: 'DevBox', ...mark },
+        ...(now ? { now } : {}),
+      })
+    /** What is in the chat, and what still waits to go in. */
+    const held = async () => {
+      const { entries, session } = await window.request('sessions.snapshot', { sessionId: chat })
+      const waiting = [...session.queue, ...host.host.sessions.pendingInterSessionOf(chat)]
+      return { entries, waiting }
+    }
+    const before = await held()
+    for (const mark of [{ outside: true }, { outside: true, ceiling: 'read' }] as const) {
+      await expect(send('Theirs', mark)).rejects.toThrow('handoff_to_bot')
+      await expect(send('Theirs', mark, true)).rejects.toThrow('handoff_to_bot')
+    }
+    expect(await held()).toEqual(before)
+    expect(host.host.sessions.turnOrigin(chat)).toBe('owner')
+
+    // It still hears of the work it sent out in such a turn.
+    await report(host, chat, { outside: true, ceiling: 'commands' })
+    await afterTurn(host, window, chat, 'outside')
+    await start(chat, 'Theirs', HERE)
+    const { sessionId } = await workOf('Theirs')
+    const hears = (entry: object) =>
+      vi.waitFor(async () => {
+        expect((await held()).entries).toContainEqual(expect.objectContaining(entry))
+      }, PATIENT)
+    await hears({ from: expect.objectContaining({ sessionId, outside: true }) })
+
+    for (const [text, mark] of [
+      ['Mine', {}],
+      ['Mine too', { ceiling: null }],
+    ] as const) {
+      await send(text, mark)
+      await hears({ content: [{ type: 'text', text }] })
+    }
+  },
+)
 
 it('answers for work as the turn that does, on another computer too', async () => {
   const { host, window, bot, main, workOf, start } = await setup({ here: false })
