@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../main/ets/index.ts';
-import { botWorkAskedInChats, buildGlobalNeedItems } from '../../../entry/src/main/ets/state/RequestStore.ts';
+import { botWorkAskedInChats } from '../../../entry/src/main/ets/state/RequestStore.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
+import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts';
 import { yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
+import { CLEAN, PUSH, QUESTION, run, SHIP, waiting } from './asking-store.mjs';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
 
 // The card that takes an answer inside a page, as it was last drawn.
@@ -16,7 +18,7 @@ let menu;
 let beside;
 
 const parts = {
-  ...kit, ...serverCopy, yuyuUiCopy, botWorkAskedInChats, QuestionCard, RequestDock, $r: name => name,
+  ...kit, ...serverCopy, ...teamText, yuyuUiCopy, botWorkAskedInChats, QuestionCard, RequestDock, $r: name => name,
   scaledFont: size => size, stringsFor: () => ({}), showsAskedAccess: () => false,
   PageTitleBar: props => { bar = props; },
 };
@@ -33,62 +35,6 @@ const { OverviewPage } = load('pages/OverviewPage.ets', {
 const { OverviewAlertStrip } = load('components/OverviewAlertStrip.ets', { ...parts, usageLimitsFullest: () => null });
 const { RequestSheet } = load('components/RequestSheet.ets', parts);
 const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', parts);
-
-const QUESTION = 'Which database?';
-const PUSH = 'git push --force';
-const CLEAN = 'rm -r build';
-const SHIP = 'npm publish';
-const question = { kind: 'question', question: { prompt: QUESTION, choices: [], selectedIds: [] } };
-const run = command => ({
-  kind: 'permission',
-  permission: {
-    command, toolKind: 'execute', title: command, summary: '',
-    options: [
-      { optionId: 'yes', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
-      { optionId: 'no', label: 'Deny', kind: 'reject_once', tone: 'danger' },
-    ],
-  },
-});
-
-/** A computer with a session that asks a question, then two that each ask to run a command. */
-function waiting() {
-  const sessions = [];
-  const store = {
-    hosts: [{ id: 'mac', name: 'Mac' }], textSizeIndex: 2, threads: {}, overviewDeferredAt: {}, pendingAsksBySession: {},
-    selectedHostId: null, sessions, botSessions: [], botRequests: [], bots: [], tasks: [], routines: [], messages: [], deliveries: [],
-    allowed: [], sent: [],
-    ask(title, requestId, createdAt, entry, hostId = 'mac') {
-      const id = `${hostId}/${title}`;
-      sessions.push({
-        id, title, hostId, hostName: 'Mac', agentId: 'codex', agentName: 'Codex', projectPath: '/repo',
-        projectName: 'repo', phase: 'needs_you', attention: 'permission', pendingRequestCount: 1, updatedAt: 1,
-      });
-      entry = { id: `entry-${requestId}`, createdAt, ...entry, [entry.kind]: { requestId, ...entry[entry.kind] } };
-      this.pendingAsksBySession = { ...this.pendingAsksBySession, [id]: { requests: kit.waitingOpenRequests([entry]) } };
-    },
-    globalNeedItems(hostIds) {
-      return buildGlobalNeedItems({
-        hosts: this.hosts, hostIds, hostOnline: () => true, sessions, subSessions: [], tasks: [], taskSessions: [], bots: [],
-        botRequests: [], botSessions: [], routines: [], pendingAsks: this.pendingAsksBySession,
-      });
-    },
-    markRequestAnsweredOptimistically(id) {
-      this.pendingAsksBySession = { ...this.pendingAsksBySession, [id]: { requests: [], answeredHere: true } };
-    },
-    async resolvePermissionWithReason(_, requestId) { this.allowed.push(requestId); },
-    async submitQuestion() {},
-    async answerAgentInbox(_, id, answer) { this.sent.push(answer); },
-    async refreshSessionOutputs() {}, async refreshAgentInbox() {},
-    openAgentInboxItems() { return this.messages.map(item => ({ hostId: 'mac', item })); },
-    unreadAgentInboxCount: () => 0, archivableAgentInboxReportsCount: () => 0,
-    hostOnline: () => true, pendingBotDeliveries() { return this.deliveries; }, sessionOutputsFor() {}, ensureOverviewUsageLimits() {},
-    refreshPendingAsks() {}, recordOverviewResolved() {}, showToast() {},
-  };
-  store.ask('Choose', 'r1', 3, question);
-  store.ask('Publish', 'r2', 2, run(PUSH));
-  store.ask('Tidy', 'r3', 1, run(CLEAN));
-  return store;
-}
 
 async function press(page, label) {
   controls(page).find(control => control.label === label).press();

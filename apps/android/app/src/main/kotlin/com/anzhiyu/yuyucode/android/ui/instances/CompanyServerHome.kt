@@ -53,6 +53,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.ServerReach
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.system.AppUpdateState
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -66,13 +67,17 @@ import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
 import com.anzhiyu.yuyucode.android.ui.common.quantizedPingPongPhase
 import com.anzhiyu.yuyucode.android.ui.common.remember30FpsTimeMsState
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsLazyPage
+import com.anzhiyu.yuyucode.android.ui.teams.beforeTeams
+import com.anzhiyu.yuyucode.android.ui.teams.teamsOn
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
+import com.anzhiyu.yuyucode.kit.teams.TeamReach
+import com.anzhiyu.yuyucode.kit.teams.TeamStanding
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * The home of the company server in use, which has no teams to show in this app yet: how the server
- * is, and the one thing to do about it. With [onlyProblems] it shows nothing while all is well.
+ * The home of the company server in use while no team there can be shown: how the server is, and the
+ * one thing to do about it. With [onlyProblems] it shows nothing while all is well.
  */
 @Composable
 internal fun CompanyServerHome(
@@ -88,7 +93,7 @@ internal fun CompanyServerHome(
     val signIn by app.companySignIn.collectAsState()
     val server = ui.activeInstance
     val ownSignIn = signIn?.takeIf { it.instanceKey == server.key }
-    val condition = ui.activeServerCondition(watch, account, renewal)
+    val condition = ui.activeServerCondition(watch, account, renewal).beforeTeams(app.teamsOn(server))
     val isWell = condition == ServerCondition.Ready || condition == ServerCondition.Connecting
     val endsAtMs = renewal.endsSoonAtMs.takeIf { ownSignIn == null && condition == ServerCondition.Ready }
     if (onlyProblems && ownSignIn == null && isWell) {
@@ -139,7 +144,9 @@ private fun CompanySignInEnds(app: AppModel, server: ServerInstance, atMs: Long,
 @Composable
 fun CompanyServerScreen(app: AppModel, onBack: () -> Unit, onNavigate: (AppRoute) -> Unit) {
     val ui by app.state.collectAsState()
-    if (ui.activeInstance.isOfficial && !ui.instancePolicy.isLockedDown) {
+    val isOfficial = ui.activeInstance.isOfficial && !ui.instancePolicy.isLockedDown
+    // Whatever was wrong is settled once the teams there are at hand.
+    if (isOfficial || app.teamsOn(ui.activeInstance)?.let { it.reach == TeamReach.ANSWERED && it.teams.isNotEmpty() } == true) {
         LaunchedEffect(Unit) { onBack() }
         return
     }
@@ -460,6 +467,10 @@ private fun ServerPageSkeleton(serverName: String, modifier: Modifier = Modifier
 @Composable
 internal fun RemoveServerDialog(app: AppModel, server: ServerInstance, onDismiss: () -> Unit) {
     val colors = Palette.colors
+    LaunchedEffect(server.key) { app.instanceManager.teamsOf(server)?.load() }
+    // As long as it was not read what is kept, there may be keys.
+    val hasKeys = app.teamsOn(server)
+        ?.let { known -> !known.isLoaded || known.teams.any { it.standing == TeamStanding.APPROVED } } == true
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -471,9 +482,15 @@ internal fun RemoveServerDialog(app: AppModel, server: ServerInstance, onDismiss
         },
         text = {
             Text(
-                text = YuyuInstanceStrings.t(
-                    "This device forgets its certificate and your sign-in there. Nothing on the server is deleted. To use it again, you’ll add, check and sign in again.",
-                ),
+                text = if (hasKeys) {
+                    YuyuTeamStrings.t(
+                        "This phone forgets its certificate, your sign-in and its team keys. To use it again, you’ll add it, sign in and get approved again.",
+                    )
+                } else {
+                    YuyuInstanceStrings.t(
+                        "This device forgets its certificate and your sign-in there. Nothing on the server is deleted. To use it again, you’ll add, check and sign in again.",
+                    )
+                },
                 style = YuyuType.body,
                 color = colors.ink2,
             )

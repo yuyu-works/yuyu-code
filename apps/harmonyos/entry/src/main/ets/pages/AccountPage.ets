@@ -7,7 +7,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import {
   accountDisplayName, accountHasDistinctName, AccountLimitSummary, AccountProfile, AccountViewState,
   computeAccountLimits, displayHostOfOrigin, formatCertificateDate, formatClientKettuLine, formatClientLastSeen,
-  initialAccountState, isComputerClient, isTabletClient, ListedClient, OFFICIAL_INSTANCE_ID,
+  initialAccountState, isComputerClient, isTabletClient, ListedClient,
 } from '@yuyu/kit';
 import { AccountAvatar, AccountLimitBar, AccountPill, SignInEndsSoonLine } from '../components/AccountParts';
 import { HostIcon } from '../components/HostIcon';
@@ -16,7 +16,8 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { ACCOUNT_STATE_KEY, accountMessage, accountSession, confirmAccountSignOut, openAccountManage, refreshAccount, signInAccount } from '../state/AccountState';
 import { getAppVersionName } from '../state/AppVersion';
-import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
+import { backToMyComputers } from '../state/TeamState';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -513,7 +514,7 @@ export struct AccountPage {
                   } else if (kind === 'retry') {
                     void this.refreshAll();
                   } else if (kind === 'leave') {
-                    instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+                    backToMyComputers();
                   }
                 },
               });

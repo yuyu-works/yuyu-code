@@ -1,0 +1,323 @@
+// What people read about a team: names, roles and texts, the way the last pass over it left them.
+
+import { encodeHex } from '../crypto/BaseEncoding';
+import type { TeamDevice, TeamMember } from '../crypto/TeamChain';
+import { isActiveTeamMember, isProjectLead } from '../crypto/TeamChain';
+import { teamFingerprint } from '../crypto/TeamHpke';
+import type { TeamDeviceRow, TeamPersonRow, TeamProjectRow, TeamRekeyRow } from './TeamHttp';
+import type { TeamListEntry, TeamOpenedObject, TeamRepository } from './TeamObjects';
+import type { TeamNotice, TeamRecord } from './TeamRecord';
+import type { TeamCheckedRequest } from './TeamRequests';
+import { teamIdText } from './TeamStore';
+
+export type TeamRole = 'owner' | 'admin' | 'member';
+
+export interface TeamPerson {
+  accountId: string;
+  /** '' when nobody told one. Pages say what the person is then, and never the ID. */
+  name: string;
+  /** From the record, whatever the server says. */
+  role: TeamRole;
+  /** `waiting` has no approved device yet. */
+  status: 'active' | 'waiting' | 'suspended';
+  /** How many devices are approved. */
+  devices: number;
+}
+
+export interface TeamProjectPerson {
+  accountId: string;
+  isLead: boolean;
+}
+
+/**
+ * `waiting` for somebody to hand over the newest key, or `broken`: one came and does not open anything. `unknown` until
+ * the record was read that says which key it is.
+ */
+export type TeamKeyState = 'open' | 'waiting' | 'broken' | 'unknown';
+
+export interface TeamProject {
+  id: string;
+  code: string;
+  /** '' as long as this device cannot read it. */
+  name: string;
+  about: string;
+  people: TeamProjectPerson[];
+  repository: TeamRepository | null;
+  /** The skills and prompts in use, by the `key` of a resource. */
+  active: string[];
+  /** How many of them the project uses, also those that are not here. */
+  inUse: number;
+  keyState: TeamKeyState;
+  /** Something in the project has not come yet or cannot be read, so what is missing here may be there. */
+  isPartial: boolean;
+  /** Since when the project waits for new keys, or 0. */
+  updatingSince: number;
+}
+
+/** One version of a skill or prompt. */
+export interface TeamResource {
+  key: string;
+  id: string;
+  /** '' when it is the team's own. */
+  projectId: string;
+  version: number;
+  digest: string;
+  /** Not when it is only here because a project still uses this version. */
+  isNewest: boolean;
+  isWithdrawn: boolean;
+  kind: 'skill' | 'prompt';
+  name: string;
+  summary: string;
+  body: string;
+}
+
+export interface TeamDeviceEntry {
+  id: string;
+  kind: 'computer' | 'phone';
+  /** What it calls itself, '' when nobody told. */
+  name: string;
+  model: string;
+  /** In seconds, by the clock of the device that approved it. */
+  approvedAt: number;
+  /** Whose device approved it. */
+  approvedBy: string;
+  /** Six groups of digits that stand for its keys. */
+  fingerprint: string;
+}
+
+/** A device that asks to get into the team. */
+export interface TeamWaitingDevice {
+  requestId: string;
+  accountId: string;
+  kind: 'computer' | 'phone';
+  /** Whose it is. */
+  name: string;
+  deviceName: string;
+  model: string;
+  /** Whether a link brought them, on the web or one for the app. */
+  invite: '' | 'web' | 'app';
+  askedAt: number;
+  expiresAt: number;
+}
+
+/** A device that waited here and was let in since. */
+export interface TeamHandledDevice {
+  requestId: string;
+  accountId: string;
+  kind: 'computer' | 'phone';
+  name: string;
+  /** Whose device let it in, or '' for one that is nobody's. */
+  by: string;
+  /** In milliseconds, by the clock of that device. */
+  at: number;
+}
+
+export interface TeamContentNotice {
+  id: string;
+  kind: 'owner-recovered' | 'devices-replaced';
+  accountId: string;
+  /** Who owned the team before. */
+  fromId: string;
+  /** Until somebody has read it here. */
+  isNew: boolean;
+}
+
+export interface TeamContent {
+  /** When everything here was last read from the server. */
+  savedAt: number;
+  name: string;
+  /** Whether the company can get back in without a member, which says who can read the team. */
+  isRecoverable: boolean;
+  people: TeamPerson[];
+  /** The names of everybody the server ever told of here, by account, also when they are no longer in the team. */
+  names: Record<string, string>;
+  projects: TeamProject[];
+  resources: TeamResource[];
+  /** The approved devices of this account. */
+  devices: TeamDeviceEntry[];
+  waiting: TeamWaitingDevice[];
+  /** The latest first. */
+  handled: TeamHandledDevice[];
+  notices: TeamContentNotice[];
+  keyState: TeamKeyState;
+  /** The same for what was published for the whole team. */
+  isPartial: boolean;
+  updatingSince: number;
+  /** Older keys are still to come, and with them older content. */
+  isFilling: boolean;
+  /** How many things were left out because they did not pass a check. */
+  rejected: number;
+}
+
+/** The lists as they came last. The last two are by scope, and were published in the team. */
+export interface TeamLists {
+  people: TeamPersonRow[];
+  projects: TeamProjectRow[];
+  devices: TeamDeviceRow[];
+  requests: TeamCheckedRequest[];
+  rekeys: TeamRekeyRow[];
+  active: Record<string, TeamListEntry[]>;
+  withdrawn: Record<string, TeamListEntry[]>;
+}
+
+/** What is saved of a team for people to read, and for the next pass to go on from. */
+export interface TeamSavedContent {
+  view: TeamContent;
+  lists: TeamLists;
+  /** The devices that no longer wait here, as long as nothing says what became of them. */
+  gone: TeamWaitingDevice[];
+  /** What was published and opened, by scope and digest. */
+  opened: Record<string, TeamOpenedObject>;
+  /** The notices somebody has read here. */
+  dismissed: string[];
+}
+
+const REQUEST_SECONDS = 48 * 3600;
+const MOST_HANDLED = 20;
+
+export function emptyTeamLists(): TeamLists {
+  return { people: [], projects: [], devices: [], requests: [], rekeys: [], active: {}, withdrawn: {} };
+}
+
+function kindOf(kind: number): 'computer' | 'phone' {
+  return kind === 2 ? 'phone' : 'computer';
+}
+
+/** The way a record names an account or a project. */
+export function teamHex(id: string): string {
+  return id.split('-').join('');
+}
+
+function idOf(hex: string): string {
+  return [hex.substring(0, 8), hex.substring(8, 12), hex.substring(12, 16), hex.substring(16, 20), hex.substring(20)]
+    .join('-');
+}
+
+/** How many devices of each account are approved. */
+function countDevices(record: TeamRecord): Map<string, number> {
+  const devices = new Map<string, number>();
+  record.state.devices.forEach((device: TeamDevice): void => {
+    if (!device.revoked && device.kind <= 2) {
+      devices.set(device.account, (devices.get(device.account) ?? 0) + 1);
+    }
+  });
+  return devices;
+}
+
+/** Everybody in the record and in the server's list. Who is only in the list has no approved device yet. */
+export function teamPeople(record: TeamRecord, rows: TeamPersonRow[], names: Record<string, string>): TeamPerson[] {
+  const { state } = record;
+  const devices = countDevices(record);
+  const people: TeamPerson[] = [];
+  const add = (accountId: string, isSuspended: boolean): void => {
+    const hex = teamHex(accountId);
+    const count = devices.get(hex) ?? 0;
+    const role = state.owner === hex ? 'owner' : state.members.get(hex)?.role === 1 ? 'admin' : 'member';
+    const status = isSuspended ? 'suspended' : state.members.has(hex) && count > 0 ? 'active' : 'waiting';
+    people.push({ accountId, name: names[accountId] ?? '', role, status, devices: count });
+  };
+  const listed = new Set<string>();
+  for (const row of rows) {
+    listed.add(teamHex(row.accountId));
+    add(row.accountId, row.status === 'suspended' || row.isDisabled);
+  }
+  for (const hex of state.members.keys()) {
+    if (!listed.has(hex)) {
+      add(idOf(hex), false);
+    }
+  }
+  const rank = (role: TeamRole): number => (role === 'owner' ? 0 : role === 'admin' ? 1 : 2);
+  return people.sort((a: TeamPerson, b: TeamPerson): number => rank(a.role) - rank(b.role));
+}
+
+/** Who is in a project, the leads first. */
+export function teamProjectPeople(project: TeamRecord, team: TeamRecord): TeamProjectPerson[] {
+  const people: TeamProjectPerson[] = [];
+  project.state.members.forEach((_: TeamMember, hex: string): void => {
+    if (isActiveTeamMember(project.state, team.state, hex)) {
+      people.push({ accountId: idOf(hex), isLead: isProjectLead(project.state, team.state, hex) });
+    }
+  });
+  return people.sort((a: TeamProjectPerson, b: TeamProjectPerson): number => Number(b.isLead) - Number(a.isLead));
+}
+
+/** The approved devices of an account, the newest first. */
+export async function teamDevicesOf(
+  record: TeamRecord, accountId: string, rows: TeamDeviceRow[],
+): Promise<TeamDeviceEntry[]> {
+  const mine: TeamDevice[] = [];
+  record.state.devices.forEach((device: TeamDevice): void => {
+    if (!device.revoked && device.kind <= 2 && device.account === teamHex(accountId)) {
+      mine.push(device);
+    }
+  });
+  mine.sort((a: TeamDevice, b: TeamDevice): number => b.added - a.added);
+  return Promise.all(mine.map(async (device: TeamDevice): Promise<TeamDeviceEntry> => {
+    const id = teamIdText(device.id);
+    const row = rows.find(({ deviceId }): boolean => deviceId === id);
+    const { commit } = record.commits[device.added];
+    const signer = record.states[device.added].devices.get(encodeHex(commit.signer));
+    return {
+      id, kind: kindOf(device.kind), name: row?.name ?? '', model: row?.model ?? '', approvedAt: commit.time,
+      approvedBy: signer === undefined || signer.account.length === 0 ? '' : idOf(signer.account),
+      fingerprint: await teamFingerprint(device.sign, device.kem),
+    };
+  }));
+}
+
+/**
+ * The devices that an account may let in, the latest request first: its own, and for the owner and admins those of
+ * people who have none in the team. Only the recovery code brings back an owner without devices.
+ */
+export function teamWaitingDevices(
+  record: TeamRecord, accountId: string, rows: TeamCheckedRequest[], names: Record<string, string>,
+): TeamWaitingDevice[] {
+  const { owner, members } = record.state;
+  const devices = countDevices(record);
+  const me = teamHex(accountId);
+  const isManager = owner === me || members.get(me)?.role === 1;
+  return rows.filter((row: TeamCheckedRequest): boolean => {
+    const whose = teamHex(row.accountId);
+    const isTheirs = whose === me || (isManager && whose !== owner && !devices.has(whose));
+    return isTheirs && !record.approvals.has(teamHex(row.requestId));
+  }).map((row: TeamCheckedRequest): TeamWaitingDevice => ({
+    requestId: row.requestId, accountId: row.accountId, kind: kindOf(row.kind),
+    name: row.personName.length > 0 ? row.personName : names[row.accountId] ?? '',
+    deviceName: row.deviceName, model: row.deviceModel, invite: row.invite,
+    askedAt: row.expiresAt - REQUEST_SECONDS * 1000, expiresAt: row.expiresAt,
+  })).sort((a: TeamWaitingDevice, b: TeamWaitingDevice): number => b.askedAt - a.askedAt);
+}
+
+/** What the record says of the devices in `gone`, before those that were known already. */
+export function teamHandledDevices(
+  record: TeamRecord, gone: TeamWaitingDevice[], known: TeamHandledDevice[],
+): TeamHandledDevice[] {
+  const added: TeamHandledDevice[] = [];
+  for (const { requestId, accountId, kind, name } of gone) {
+    const seq = record.approvals.get(teamHex(requestId));
+    if (seq !== undefined) {
+      const { commit } = record.commits[seq];
+      const by = record.states[seq].devices.get(encodeHex(commit.signer))?.account ?? '';
+      added.push({
+        requestId, accountId, kind, name, by: by.length > 0 ? idOf(by) : '', at: commit.time * 1000,
+      });
+    }
+  }
+  return added.concat(known).sort((a: TeamHandledDevice, b: TeamHandledDevice): number => b.at - a.at)
+    .slice(0, MOST_HANDLED);
+}
+
+/** What happened in the team since this account came in that it should know of. */
+export function teamNoticesOf(record: TeamRecord, accountId: string, dismissed: string[]): TeamContentNotice[] {
+  const me = teamHex(accountId);
+  const since = record.state.members.get(me)?.since;
+  return record.notices
+    .filter(({ account, kind, seq }: TeamNotice): boolean =>
+      since !== undefined && seq > since && (kind === 'owner-recovered' || account !== me))
+    .map(({ kind, seq, account, from }: TeamNotice): TeamContentNotice => {
+      const id = `${kind}-${seq}`;
+      return {
+        id, kind, accountId: idOf(account), fromId: from.length > 0 ? idOf(from) : '', isNew: !dismissed.includes(id),
+      };
+    });
+}

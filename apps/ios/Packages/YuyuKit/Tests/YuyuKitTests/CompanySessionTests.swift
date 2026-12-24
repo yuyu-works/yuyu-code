@@ -1445,6 +1445,25 @@ private final class Screen: Sendable {
     #expect(phone.company.good == [phone.record?.refreshToken])
   }
 
+  @Test func accessForTeamsIsTheirAccountsAlone() async throws {
+    let phone = try Phone()
+    let app = try await phone.signedIn()
+    let token = try #require(await app.account.accessToken())
+    #expect(await app.account.teamAccess(of: "emp_42", refused: nil) == .token(token))
+    phone.company.state.withLock { $0.isAway = true }
+    #expect(await app.account.teamAccess(of: "emp_42", refused: token) == .unavailable)
+    phone.company.state.withLock { ($0.isAway, $0.account) = (false, "emp_43") }
+
+    // Another part of the app signs in as somebody else, which this one may not have heard of yet.
+    let other = phone.app(app.store, app.session)
+    #expect(await other.account.signIn { phone.company.approve($0) }.account?.profile.id == "emp_43")
+    #expect(await app.account.teamAccess(of: "emp_42", refused: nil) == .signedOut)
+    let next = try #require(await other.account.accessToken())
+    #expect(await app.account.teamAccess(of: "emp_43", refused: nil) == .token(next))
+    await app.account.signOut()
+    #expect(await app.account.teamAccess(of: "emp_43", refused: nil) == .signedOut)
+  }
+
   /// The company's sign-in service is down for so long that the user signs in once more, which then is not renewed.
   @Test func aNewSignInTakesTheOldTroubleAway() async throws {
     let phone = try Phone()
