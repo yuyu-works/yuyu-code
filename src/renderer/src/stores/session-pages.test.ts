@@ -3,10 +3,12 @@ import type { HostMethod, SessionSummary } from '@shared/agent-host'
 import type { SessionPagesApi } from '@shared/session-pages'
 import type { SessionSnapshot, ThreadEntry } from '@shared/thread'
 import { onHost } from '@renderer/lib/host-paths'
+import { IDLE_MS, READ_LIMIT_MS, RETRY_MS } from './page-prefetch'
 
 // The window's side of the kept pages, over a host and a disk of the test's own.
 
 const HOST = 'a'.repeat(32)
+const OTHER_HOST = 'b'.repeat(32)
 const LOCAL = 'local'
 const hostMock = vi.hoisted(() => vi.fn())
 const askFollower = vi.hoisted(() => ({
@@ -364,42 +366,73 @@ describe('reading ahead', () => {
   async function reader(sessions: SessionSummary[], slow = false) {
     const app = await launch(sessions)
     const { PagePrefetch } = await import('./page-prefetch')
-    const reads: { id: string; cancelled: boolean; answer(): void }[] = []
-    let shown = sessions
+    const reads: {
+      id: string
+      hostId: string
+      cancelled: boolean
+      answer(): void
+      fail(error: unknown): void
+    }[] = []
+    const held = new Set(slow ? sessions.map(({ id }) => id) : [])
+    const shown = new Map([[HOST, sessions]])
+    const allSessions = (): SessionSummary[] => [...shown.values()].flat()
     const prefetch = new PagePrefetch({
-      sessions: () => shown,
-      botMains: () => new Set(['main']),
+      sessions: (hostId) => shown.get(hostId) ?? [],
+      botMains: (hostId) =>
+        new Set(
+          (shown.get(hostId) ?? [])
+            .filter(({ origin }) => origin === 'bot_main')
+            .map(({ id }) => id),
+        ),
       kept: (hostId) => api.list(hostId),
       followed: (id: string) => app.replica(id) !== undefined,
-      read: (_hostId, id) => {
-        let fail!: (error: unknown) => void
-        const read = { id, cancelled: false, answer: () => {} }
+      read: (hostId, id) => {
+        const read = {
+          id,
+          hostId,
+          cancelled: false,
+          answer: () => {},
+          fail: (_error: unknown) => {},
+        }
         const answer = new Promise<SessionSnapshot>((resolve, reject) => {
-          fail = reject
-          const updatedAt = shown.find((s) => s.id === id)?.updatedAt ?? 0
+          read.fail = reject
+          const updatedAt = (shown.get(hostId) ?? []).find((s) => s.id === id)?.updatedAt ?? 0
           read.answer = () => resolve(snapshot(id, updatedAt, [say(`of ${id}`)]))
-          if (!slow) read.answer()
+          if (!held.has(id)) read.answer()
         })
         reads.push(read)
         return {
           answer,
           cancel: () => {
             read.cancelled = true
-            fail(new Error('given up'))
+            read.fail(new Error('given up'))
           },
         }
       },
-      save: (hostId, page) => app.keeper.save(hostId, page, false),
+      save: (hostId, page, state) => app.keeper.save(hostId, page, false, state),
       now: Date.now,
       setTimer: (run, ms) => setTimeout(run, ms),
       clearTimer: (timer) => clearTimeout(timer as never),
     })
-    const list = (next: SessionSummary[]): void => {
-      shown = next
-      app.setSessions(next)
+    const list = (next: SessionSummary[], hostId = HOST): void => {
+      shown.set(hostId, next)
+      app.setSessions(allSessions())
       prefetch.changed()
     }
-    return { app, prefetch, reads, list, ids: () => reads.map(({ id }) => id) }
+    const addHost = (hostId: string, next: SessionSummary[], hostSlow = false): void => {
+      shown.set(hostId, next)
+      if (hostSlow) for (const { id } of next) held.add(id)
+      app.setSessions(allSessions())
+    }
+    return {
+      app,
+      prefetch,
+      reads,
+      list,
+      addHost,
+      ids: () => reads.map(({ id }) => id),
+      readHosts: () => reads.map(({ hostId }) => hostId),
+    }
   }
   const user = (method: HostMethod = 'sessions.open') => {
     let done!: () => void
@@ -409,13 +442,29 @@ describe('reading ahead', () => {
 
   it('reads the likely ones, which then open without the host', async () => {
     const t = await reader([
-      listed('old', { updatedAt: 1 }),
+      listed('old', { updatedAt: 3 }),
       listed('new', { updatedAt: 9 }),
-      listed('main', {
-        updatedAt: 0,
+      listed('main-a-old', {
+        updatedAt: 1,
         origin: 'bot_main',
         bot: { botId: 'bot1', role: 'main' },
       }),
+      listed('main-a-new', {
+        updatedAt: 5,
+        origin: 'bot_main',
+        bot: { botId: 'bot1', role: 'main' },
+      }),
+      listed('main-b-old', {
+        updatedAt: 2,
+        origin: 'bot_main',
+        bot: { botId: 'bot2', role: 'main' },
+      }),
+      listed('main-b-new', {
+        updatedAt: 6,
+        origin: 'bot_main',
+        bot: { botId: 'bot2', role: 'main' },
+      }),
+      ...Array.from({ length: 23 }, (_, i) => listed(`other-${i}`, { updatedAt: 100 - i })),
       listed('done', { updatedAt: 2, attention: 'unread' }),
       listed('works', { updatedAt: 3, status: 'running' }),
       listed('asks', { updatedAt: 1, status: 'awaiting_permission', permissionCount: 1 }),
@@ -426,7 +475,12 @@ describe('reading ahead', () => {
     await settle(1_000)
     expect(t.reads).toEqual([])
     await settle(5_000)
-    expect(t.ids()).toEqual(['asks', 'works', 'done', 'main', 'new', 'old'])
+    expect(t.ids()).toHaveLength(30)
+    expect(t.ids().slice(0, 5)).toEqual(['asks', 'works', 'done', 'main-b-new', 'main-a-new'])
+    expect(t.ids()).toContain('new')
+    expect(t.ids()).toContain('old')
+    expect(t.ids()).not.toContain('main-a-old')
+    expect(t.ids()).not.toContain('main-b-old')
 
     const app = await launch([listed('old')])
     void app.focusSession('old')
@@ -466,28 +520,65 @@ describe('reading ahead', () => {
     expect(t.ids()).toEqual(['a', 'a', 'b'])
   })
 
-  it('stops after three seconds, and tries again after ten minutes or on another connection', async () => {
+  it('rests each slow host for ten minutes, while others read and network or reconnect retries', async () => {
     const t = await reader([listed('a')], true)
+    t.addHost(OTHER_HOST, [listed('b')], true)
     t.prefetch.opened(HOST)
-    await settle(2_000)
-    await settle(2_900)
+    t.prefetch.opened(OTHER_HOST)
+    await settle(IDLE_MS)
+    expect(t.readHosts()).toEqual([HOST])
+    await settle(READ_LIMIT_MS - 100)
     expect(t.reads[0]!.cancelled).toBe(false)
     await settle(100)
     expect(t.reads[0]!.cancelled).toBe(true)
     t.list([listed('a', { updatedAt: 5 })])
-    await settle(9 * 60_000)
-    expect(t.reads).toHaveLength(1)
-    await settle(61_000)
+    await settle(IDLE_MS)
+    expect(t.readHosts()).toEqual([HOST, OTHER_HOST])
+    await settle(READ_LIMIT_MS)
+    expect(t.reads[1]!.cancelled).toBe(true)
+    await settle(IDLE_MS)
+    await settle(RETRY_MS - READ_LIMIT_MS - 2 * IDLE_MS - 1)
     expect(t.reads).toHaveLength(2)
-    await settle(3_000)
+    await settle(1)
+    expect(t.readHosts()).toEqual([HOST, OTHER_HOST, HOST])
+    await settle(READ_LIMIT_MS)
+    expect(t.reads[2]!.cancelled).toBe(true)
+    await settle(IDLE_MS)
+    expect(t.readHosts()).toEqual([HOST, OTHER_HOST, HOST, OTHER_HOST])
+    await settle(READ_LIMIT_MS)
+    expect(t.reads[3]!.cancelled).toBe(true)
+    await settle(IDLE_MS)
+    t.prefetch.networkChanged()
+    await settle(IDLE_MS)
+    expect(t.readHosts()).toEqual([HOST, OTHER_HOST, HOST, OTHER_HOST, HOST])
+    await settle(READ_LIMIT_MS)
+    expect(t.reads[4]!.cancelled).toBe(true)
+    await settle(IDLE_MS)
+    expect(t.readHosts()).toEqual([HOST, OTHER_HOST, HOST, OTHER_HOST, HOST, OTHER_HOST])
+    await settle(READ_LIMIT_MS)
+    expect(t.reads[5]!.cancelled).toBe(true)
+    await settle(IDLE_MS)
     t.prefetch.closed(HOST)
     t.prefetch.opened(HOST)
-    await settle(2_000)
-    expect(t.reads).toHaveLength(3)
-    await settle(3_000)
-    t.prefetch.networkChanged()
-    await settle(2_000)
-    expect(t.reads).toHaveLength(4)
+    await settle(IDLE_MS)
+    expect(t.readHosts()).toEqual([HOST, OTHER_HOST, HOST, OTHER_HOST, HOST, OTHER_HOST, HOST])
+    await settle(READ_LIMIT_MS)
+    expect(t.reads[6]!.cancelled).toBe(true)
+    await settle(IDLE_MS)
+    expect(t.readHosts()).toHaveLength(7)
+    t.prefetch.closed(OTHER_HOST)
+    t.prefetch.opened(OTHER_HOST)
+    await settle(IDLE_MS)
+    expect(t.readHosts()).toEqual([
+      HOST,
+      OTHER_HOST,
+      HOST,
+      OTHER_HOST,
+      HOST,
+      OTHER_HOST,
+      HOST,
+      OTHER_HOST,
+    ])
   })
 
   it('stops with the connection', async () => {
@@ -500,11 +591,35 @@ describe('reading ahead', () => {
     expect(t.reads).toHaveLength(1)
   })
 
+  it('puts a read that took too long behind other sessions after reconnecting', async () => {
+    const t = await reader([listed('slow', { updatedAt: 2 })], true)
+    t.prefetch.opened(HOST)
+    await settle(IDLE_MS)
+    expect(t.ids()).toEqual(['slow'])
+    await settle(READ_LIMIT_MS)
+    expect(t.reads[0]!.cancelled).toBe(true)
+
+    t.list([listed('slow', { updatedAt: 2 }), listed('next')])
+    await settle(IDLE_MS)
+    expect(t.ids()).toEqual(['slow'])
+    t.prefetch.closed(HOST)
+    t.prefetch.opened(HOST)
+    await settle(IDLE_MS)
+    expect(t.ids()).toEqual(['slow', 'next'])
+    await settle(IDLE_MS)
+    expect(t.ids()).toEqual(['slow', 'next', 'slow'])
+    t.reads[2]!.answer()
+    await settle()
+    await settle(RETRY_MS - 20_000)
+    expect(t.ids()).toEqual(['slow', 'next', 'slow'])
+  })
+
   it('reads again what changed, and one at work only once it stops', async () => {
     const t = await reader([listed('a'), listed('w', { status: 'running' })])
     t.prefetch.opened(HOST)
     await settle(5_000)
     expect(t.ids()).toEqual(['w', 'a'])
+    expect(disk.get('w')).toMatchObject({ running: true, waiting: false })
     t.list([listed('a', { updatedAt: 4 }), listed('w', { status: 'running', updatedAt: 8 })])
     await settle(5_000)
     expect(t.ids()).toEqual(['w', 'a', 'a'])
@@ -512,8 +627,53 @@ describe('reading ahead', () => {
     t.list([listed('a', { updatedAt: 4 }), listed('w', { updatedAt: 8 })])
     await settle(5_000)
     expect(t.ids()).toEqual(['w', 'a', 'a', 'w'])
+    expect(disk.get('w')).toMatchObject({ running: false, waiting: false })
     await settle(60 * 60_000)
     expect(t.reads).toHaveLength(4)
+
+    const restarted = await reader([
+      listed('a', { updatedAt: 4 }),
+      listed('w', { updatedAt: 8, status: 'awaiting_permission', permissionCount: 1 }),
+    ])
+    restarted.prefetch.opened(HOST)
+    await settle(IDLE_MS)
+    expect(restarted.ids()).toEqual(['w'])
+    expect(disk.get('w')).toMatchObject({ running: false, waiting: true })
+
+    restarted.list([
+      listed('a', { updatedAt: 4 }),
+      listed('w', { updatedAt: 8, status: 'running' }),
+    ])
+    await settle(IDLE_MS)
+    expect(restarted.ids()).toEqual(['w', 'w'])
+    restarted.list([
+      listed('a', { updatedAt: 4 }),
+      listed('w', { updatedAt: 8, status: 'awaiting_permission', permissionCount: 1 }),
+    ])
+    await settle(IDLE_MS)
+    expect(restarted.ids()).toEqual(['w', 'w', 'w'])
+  })
+
+  it('does not retry a refused snapshot until the session changes or reconnects', async () => {
+    const t = await reader([listed('chat')], true)
+    t.prefetch.opened(HOST)
+    await settle(IDLE_MS)
+    t.reads[0]!.fail(new Error('refused'))
+    await settle()
+
+    await settle(RETRY_MS + IDLE_MS)
+    expect(t.reads).toHaveLength(1)
+
+    t.list([listed('chat', { updatedAt: 2 })])
+    await settle(IDLE_MS)
+    expect(t.reads).toHaveLength(2)
+    t.reads[1]!.fail(new Error('refused again'))
+    await settle()
+
+    t.prefetch.closed(HOST)
+    t.prefetch.opened(HOST)
+    await settle(IDLE_MS)
+    expect(t.reads).toHaveLength(3)
   })
 
   it('leaves a host alone once there is no room for more', async () => {
