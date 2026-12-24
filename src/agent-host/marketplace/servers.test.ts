@@ -46,6 +46,7 @@ const server = (spec: McpSpec, more: Partial<MarketServer> = {}): MarketServer =
   ...more,
 })
 
+const STDIO_ALONE = { mcpHttp: false, mcpSse: false, mcpStdio: true }
 const env = { PATH: '/bin', HOST_TOKEN: 'from-the-shell' }
 const shell = { env, platform: 'darwin' as const }
 
@@ -68,12 +69,20 @@ function handedOut(item: MarketServer, keys: MarketKeys): string {
   ])
 }
 
-const isHandedToAgents = (item: MarketServer, keys: MarketKeys): boolean =>
-  libraryServers([item], keys, 'claude-code', ALL_TRANSPORTS, {
-    platform: 'darwin',
+/** Whether agents are handed the server: one that takes it over HTTP, or over stdio alone. */
+function isHandedToAgents(item: MarketServer, keys: MarketKeys): boolean {
+  const options = {
+    platform: 'darwin' as const,
     env,
     router: { origin: 'http://127.0.0.1:4567', token: 'session', allow: () => {} },
-  }).length > 0
+    bridge: '/app/kettu-mcp-bridge',
+  }
+  const [http, stdio] = [ALL_TRANSPORTS, STDIO_ALONE].map(
+    (transports) => libraryServers([item], keys, 'claude-code', transports, options).length > 0,
+  )
+  expect(stdio).toBe(http)
+  return http!
+}
 
 describe('the keys of a server whose address or command changed', () => {
   const before = remote('https://one.example/mcp')
@@ -286,9 +295,8 @@ it.each([
   })
 
   const notes = server({ type: 'stdio', command: 'notes-server', args: [], env: [] })
-  const transports = { mcpHttp: false, mcpSse: false, mcpStdio: true }
   expect(
-    libraryServers([notes], new Map(), 'doubao', transports, { ...options, router: access }),
+    libraryServers([notes], new Map(), 'doubao', STDIO_ALONE, { ...options, router: access }),
   ).toEqual([{ name: 'notes', ...bridgeTo('notes') }])
   expect(
     bridgeEntry({ name: SERVICE_NAME }, SERVICE_BRIDGE_NAME, 'doubao', access, options),

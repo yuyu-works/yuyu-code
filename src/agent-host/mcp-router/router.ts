@@ -236,6 +236,8 @@ interface Linked {
   serverId: string
   /** What it runs over, for a bridge of a session the agent's process keeps open. */
   kept?: SessionLine
+  /** The server could not run when the bridge opened or the library last changed. */
+  waits?: boolean
 }
 
 /** The stderr of one instance, kept past its end until newer ones push it out. */
@@ -572,7 +574,7 @@ export class McpRouter {
       link: null as never,
       caller,
       serverId: server.id,
-      ...(down instanceof SessionLine ? { kept: down } : {}),
+      ...(down instanceof SessionLine ? { kept: down, waits: this.waits(server) } : {}),
     }
     linked.link = new Link(
       instance,
@@ -596,6 +598,10 @@ export class McpRouter {
           .find((item) => item.id === serverId)
           ?.toolsOff?.includes(name) === true,
       serverOff: () => this.offFor(caller, serverId),
+      serverWaits: () => {
+        const server = caller.kept && this.deps.servers().find((item) => item.id === serverId)
+        return server ? this.waits(server) : false
+      },
       heldTool: (tool) =>
         this.holds(serverId) ? (this.deps.tools?.change(serverId, tool) ?? null) : null,
       heldCall: (name) =>
@@ -608,6 +614,12 @@ export class McpRouter {
           ...(caller.terminal ? { terminal: { ...caller.terminal, folder: caller.folder } } : {}),
         }),
     }
+  }
+
+  /** Whether nothing may start or reach the server for now, as while its keys wait for the user. */
+  private waits(server: MarketServer): boolean {
+    const { command, headers } = this.deps
+    return typeof (server.spec.type === 'stdio' ? command(server) : headers(server)) === 'string'
   }
 
   /** Whether the server's changed tools wait for the user, as its source is now. */
@@ -945,7 +957,8 @@ export class McpRouter {
   /**
    * The library changed: a server removed, or one whose command, keys or run settings changed,
    * has its processes stopped and its connections closed, which agents open again. A kept bridge
-   * is refused instead, until its agent starts it again.
+   * is refused instead, until its agent starts it again, unless the server waits for its user: the
+   * bridge goes on with that one once it may run.
    */
   serversChanged(changed: ReadonlySet<string> = new Set()): void {
     const servers = new Map(this.deps.servers().map((server) => [server.id, server]))
@@ -970,13 +983,21 @@ export class McpRouter {
         specDigest(server.spec) === instance.options.spec &&
         sharingOf(server) === instance.sharing
       if (same) continue
-      for (const { kept, link } of [...this.links]) {
+      this.instances.delete(key)
+      const next = server?.on ? server : null
+      const waits = next !== null && this.waits(next)
+      for (const linked of [...this.links]) {
+        const { caller, kept, link } = linked
         if (link.instance !== instance) continue
-        if (kept) kept.end()
-        else link.close()
+        if (!kept) link.close()
+        else if (next && (waits || linked.waits)) {
+          kept.cancel()
+          linked.waits = waits
+          link.move(this.instanceFor(next, caller))
+          if (!waits) link.notify({ jsonrpc: '2.0', method: LIST_CHANGED_TOOLS })
+        } else kept.end()
       }
       void instance.stop('removed')
-      this.instances.delete(key)
     }
     for (const log of [...this.logs]) {
       if (!servers.has(log.serverId)) this.logs.splice(this.logs.indexOf(log), 1)
