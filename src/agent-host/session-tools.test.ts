@@ -138,7 +138,7 @@ describe('send_message now', () => {
 })
 
 describe('send_message from a session another session started', () => {
-  type Permission = { rank: ModeRank | null; now: string | null; kept?: string | null }
+  type Permission = { rank: ModeRank | null; now: string | null; next?: string[] }
 
   function related(
     permissions: Record<string, Permission> = {},
@@ -176,7 +176,7 @@ describe('send_message from a session another session started', () => {
       listAll: () => all,
       name: (id: string) => id,
       starterRank: (id: string) => of(id).rank,
-      messageMode: (id: string) => ({ now: of(id).now, kept: of(id).kept ?? of(id).now }),
+      messageMode: (id: string) => ({ now: of(id).now, next: of(id).next ?? [] }),
       send,
       handoffFollowUp,
       ...more,
@@ -265,7 +265,25 @@ describe('send_message from a session another session started', () => {
     [
       "lowered for a Bot's turn",
       { rank: 1, now: 'read-only' },
-      { rank: 1, now: 'read-only', kept: 'agent-full-access' },
+      { rank: 1, now: 'read-only', next: ['agent-full-access'] },
+      false,
+    ],
+    [
+      'switching to Full access',
+      { rank: 2, now: 'workspace-write' },
+      { rank: 4, now: 'read-only', next: ['agent-full-access'] },
+      false,
+    ],
+    [
+      'in the same mode but switching to a wider one',
+      { rank: 1, now: 'read-only' },
+      { rank: 1, now: 'read-only', next: ['agent'] },
+      false,
+    ],
+    [
+      'as wide as the mode the sender is only switching to',
+      { rank: 4, now: 'read-only', next: ['agent-full-access'] },
+      { rank: 3, now: 'agent' },
       false,
     ],
   ])('compares with a sibling that is %s', async (_name, b, c, allowed) => {
@@ -303,6 +321,21 @@ describe('send_message from a session another session started', () => {
       outside: true,
       ceiling: 'write',
     })
+  })
+
+  it('words its receipt as what happened to the message', async () => {
+    const { from, send } = related()
+    for (const [delivered, words] of [
+      ['sent', 'Sent to'],
+      ['queued', 'Queued for'],
+      ['steered', 'Sent into the running turn'],
+      ['interrupted', 'Ended the wait'],
+    ] as const) {
+      send.mockImplementationOnce(async () => ({ delivered }))
+      const out = await from('b', { id: 'c' })
+      expect(out.structuredContent).toEqual({ id: 'c', delivered })
+      expect(out.content[0]).toMatchObject({ text: expect.stringContaining(words) as string })
+    }
   })
 
   it('checks again as the message goes in', async () => {

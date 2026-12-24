@@ -49828,7 +49828,8 @@ export class SessionManager {
           : typeof saved === 'string'
             ? saved
             : null
-    return { now, kept: record.botTurnRestore?.value ?? now }
+    const next = [option?.pending?.value, record.botTurnRestore?.value]
+    return { now, next: next.filter((value) => value !== undefined) }
   }
 
   /** The latest agent reply of a session's latest turn, from memory or the stored thread. */
