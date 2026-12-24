@@ -1,10 +1,12 @@
 // An agent that takes MCP servers over stdio alone, as Doubao CLI does, reaches Kettu's own tools
 // through the bridge, and opens its sessions no worse where it cannot.
 
-import { writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { realpath, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
 import type { Duplex } from 'node:stream'
+import { promisify } from 'node:util'
 import {
   agent,
   methods,
@@ -172,13 +174,13 @@ class ScriptedAgent {
 
 const BRIDGE = process.execPath
 
-/** A command server with one tool that answers, and one that never does. */
+/** A command server with one tool that answers with its folder, and one that never does. */
 const SERVER = `
 const tool = (name) => ({ name, inputSchema: { type: 'object' } })
 const answers = ({ name, protocolVersion } = {}) => ({
   initialize: { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 's', version: '1' } },
   'tools/list': { tools: [tool('ping'), tool('never')] },
-  'tools/call': name === 'ping' && { content: [{ type: 'text', text: 'pong' }] },
+  'tools/call': name === 'ping' && { content: [{ type: 'text', text: process.cwd() }] },
 })
 require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params } = JSON.parse(line)
@@ -193,11 +195,13 @@ interface StartOptions {
   otherId?: AgentId
   /** Whether the user turned Kettu's own tools off for the agent. */
   off?: boolean
+  /** Whether the project is a repository, whose `main` a worktree is cut from. */
+  repository?: boolean
   mcpBridgePath?: string
 }
 
 async function start(takes: ScriptedOptions = {}, options: StartOptions = {}) {
-  const { agentId = 'doubao', otherId, off = false, ...rest } = options
+  const { agentId = 'doubao', otherId, off = false, repository = false, ...rest } = options
   const agentIds = otherId ? [agentId, otherId] : [agentId]
   const scripted = new ScriptedAgent(agentIds, takes)
   const host = await startTestHost({
@@ -207,6 +211,12 @@ async function start(takes: ScriptedOptions = {}, options: StartOptions = {}) {
     ...rest,
   })
   hosts.push(host)
+  if (repository) {
+    const git = (...args: string[]) => promisify(execFile)('git', args, { cwd: host.project })
+    await git('init', '--initial-branch=main')
+    const identity = ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.com']
+    await git(...identity, 'commit', '--allow-empty', '-m', 'First')
+  }
   const update = (changes: Partial<HostSettings>): Promise<void> => {
     const { settings } = host.host as unknown as { settings: HostSettings }
     return host.host.updateSettings({ ...settings, ...changes })
@@ -215,8 +225,8 @@ async function start(takes: ScriptedOptions = {}, options: StartOptions = {}) {
   if (off) await turnOff([agentId])
   const window = host.connect()
   const target = { agentId, projectPath: host.project }
-  const open = async (preparedId?: string) => {
-    const { id } = await window.request('sessions.create', { ...target, preparedId })
+  const open = async (preparedId?: string, worktree?: { base: string }) => {
+    const { id } = await window.request('sessions.create', { ...target, preparedId, worktree })
     await window.open(id)
     /** Sends `text`, to `next` as the agent the session goes on with if given. */
     const chat = async (text: string, next?: AgentId): Promise<string> => {
@@ -473,8 +483,14 @@ describe('an agent that keeps its sessions open until its process ends', () => {
   })
 
   /** A session with two Marketplace servers, and a bridge to each and to Kettu's own tools. */
-  async function openWithServers() {
-    const { host, open: another, scripted, update, window } = await start({ keeps: true })
+  async function openWithServers(worktree?: { base: string }) {
+    const {
+      host,
+      open: another,
+      scripted,
+      update,
+      window,
+    } = await start({ keeps: true }, { repository: worktree !== undefined })
     const script = path.join(host.dir, 'server.cjs')
     await writeFile(script, SERVER)
     const install = (off?: string): Promise<void> => {
@@ -491,11 +507,12 @@ describe('an agent that keeps its sessions open until its process ends', () => {
       return update({ marketplace: { mcp: servers, skills: [] } })
     }
     await install()
-    const session = await another()
+    const session = await another(undefined, worktree)
     await session.chat('hello')
     const { servers } = scripted.asked[1]!
     const [own, kept, gone] = await Promise.all(servers.map(bridge))
-    return { ...session, gone: gone!, install, kept: kept!, own: own!, scripted, servers, window }
+    const clients = { own: own!, kept: kept!, gone: gone! }
+    return { ...session, ...clients, host, install, scripted, servers, window }
   }
 
   it('serves its Marketplace servers again as well, but not one turned off meanwhile', async () => {
@@ -511,6 +528,25 @@ describe('an agent that keeps its sessions open until its process ends', () => {
     expect(await answers(kept, 'ping')).not.toBeNull()
     expect(await answers(gone, 'ping')).toBeNull()
     expect((await (await bridge(servers[2])).listTools()).tools).toEqual([])
+  })
+
+  // Its next message opens another session of the agent's, in a new worktree.
+  it('runs its Marketplace servers in the new folder once its worktree was deleted', async () => {
+    const { chat, host, id, kept, scripted, window } = await openWithServers({ base: 'main' })
+    const { sessions } = host.host
+    const runsIn = async (client: Client) => (await answers(client, 'ping'))?.content
+    const folder = async () => [
+      { type: 'text', text: await realpath(window.summary(id)!.worktree!.path) },
+    ]
+    const first = await folder()
+    expect(await runsIn(kept)).toEqual(first)
+
+    await sessions.removeWorktree(id, 'delete', await sessions.inspectWorktreeToRemove(id))
+    await chat('again')
+    const { method, servers } = scripted.asked.at(-1)!
+    expect(method).toBe('new')
+    expect(await folder()).not.toEqual(first)
+    expect(await runsIn(await bridge(servers[1]))).toEqual(await folder())
   })
 
   // It tells no server that the turn was stopped, and ends the turn only once each has answered.

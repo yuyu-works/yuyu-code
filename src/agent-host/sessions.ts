@@ -53242,6 +53242,8 @@ export class SessionManager {
     if (live.connection) {
       await this.letGo(live)
     }
+    // A token left at rest would have the Marketplace's servers start in the old folder.
+    this.deps.mcp?.detached(live.id)
     const oldPath = previous.path
     const oldKey = pathKey(oldPath, this.deps.platform)
 
