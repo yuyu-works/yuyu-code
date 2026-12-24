@@ -1213,6 +1213,79 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
     expect(h.sessions.turnOrigin('work')).toBe('unattended')
     await h.finish('work')
   })
+
+  /** The user lets the work do all while what its next message brings is written. */
+  const raisesMeanwhile = (h: Harness) => {
+    let raised = false
+    vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(async () => {
+      await h.sessions.setConfigOption('work', 'mode', FULL)
+      raised = true
+      return true
+    })
+    return () => vi.waitFor(() => expect(raised).toBe(true))
+  }
+
+  it.each<[string, (h: Harness) => Promise<unknown>]>([
+    ['message', (h) => h.tell('work', theirs('write'))],
+    ['urgent message', (h) => h.sessions.sendFromTool('work', go, theirs('write'), true)],
+    [
+      'message from its Bot',
+      (h) => h.sessions.sendFromBot('work', go, { ...theirs('write'), bot }, { now: true }),
+    ],
+  ])('takes no %s into its turn once the user lets it do more meanwhile', async (_what, send) => {
+    const h = await setup([work('work', 'default', 'write')])
+    await write(h, 'work', 'First')
+    await h.started('work')
+    raisesMeanwhile(h)
+    await expect(send(h)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(await h.sessions.workLevel('work')).toBe('full')
+    expect(h.sessions.pendingInterSessionOf('work')).toEqual([])
+    // The turn there goes on as the user's, and nothing follows it.
+    expect(h.sessions.summary('work').status).toBe('running')
+    expect(h.sessions.turnOrigin('work')).toBe('owner')
+    await h.finish('work')
+    expect(await heard(h, 'work')).toEqual(['First'])
+    expect(await queued(h, 'work')).toEqual([[], false])
+  })
+
+  it.each<[string, (h: Harness) => Promise<unknown>]>([
+    [
+      'for an answer',
+      async (h) => {
+        const requestId = await h.asks('work')
+        await h.tell('work', theirs('write'))
+        const raised = raisesMeanwhile(h)
+        await h.sessions.respond('work', requestId, { optionId: 'allow' })
+        await raised()
+      },
+    ],
+    [
+      'for its turn',
+      async (h) => {
+        await write(h, 'work', go, theirs('write'))
+        const raised = raisesMeanwhile(h)
+        waits(h, 'work')
+        await raised()
+      },
+    ],
+    [
+      'for nothing',
+      async (h) => {
+        waits(h, 'work')
+        const raised = raisesMeanwhile(h)
+        await write(h, 'work', go, theirs('write'))
+        await raised()
+      },
+    ],
+  ])('leaves to them what waited %s when they do so as it goes in', async (_what, send) => {
+    const h = await setup([work('work', 'default', 'write')])
+    await write(h, 'work', 'First')
+    await h.started('work')
+    await send(h)
+    await h.finish('work')
+    expect(await heard(h, 'work')).toEqual(['First'])
+    expect(await queued(h, 'work')).toEqual([[go], true])
+  })
 })
 
 describe("Kettu's own setup below Full access (#8694)", () => {

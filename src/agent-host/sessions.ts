@@ -35457,6 +35457,8 @@ export class SessionManager {
           : null
       await this.noteBeforeSteer(live, [{ ...item, own: isUserMessage }])
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
+      // The user may have let the session do more while that was written.
+      if (this.waitsForUser(live, item)) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
@@ -36027,6 +36029,8 @@ export class SessionManager {
         }
         await this.noteBeforeSteer(live, [{ ...item, own: isUserMessage }])
         if (!stillQueued()) return 'cancelled'
+        // The user may have let the session do more while that was written.
+        if (this.waitsForUser(live, item)) return 'promptRequired'
         if (!live.turn || live.turn.ended || !live.connection) {
           throw new HostError('busy', t('session.noTurn'))
         }
@@ -51890,12 +51894,14 @@ export class SessionManager {
    * Steers an inter-session batch directly into a running turn. Keeps each report/message as its
    * own thread entry while sending a single coalesced wire prompt, and never skips user questions.
    * Unless it goes `now` it stops none of the turn's calls: an agent that would stop them holds it
-   * instead, and it stays pending until the agent reads it.
+   * instead, and it stays pending until the agent reads it. `check` throws to keep it out, called
+   * in the same tick as the steer.
    */
   private async steerInterSessionBatch(
     live: Live,
     batch: readonly QueuedPrompt[],
     now = false,
+    check?: () => void,
   ): Promise<SteerOutcome> {
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     const fromWaiting = live.thread.session.waitingBackground === true
@@ -51913,6 +51919,9 @@ export class SessionManager {
       batch.map((item) => ({ ...item, own: false })),
     )
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
+    // The user may have let the session do more while that was written.
+    check?.()
+    if (batch.some((item) => this.waitsForUser(live, item))) return 'promptRequired'
     if (fromWaiting && !live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
     }
@@ -52183,12 +52192,14 @@ export class SessionManager {
     if (live.record.worktree?.removed === 'branch') {
       throw restrictedSession('session.worktreeGone')
     }
-    await this.assertWithinTurn(sessionId, from)
-    if (check) {
-      // An archive may have begun or finished while the session was loading.
+    const assertMayGoIn = (): void => {
+      this.refuseAboveTurn(live.record, live.thread.session.config, from)
+      if (!check) return
+      // An archive may have begun or finished meanwhile.
       this.refuseIfClosing(sessionId)
       check()
     }
+    assertMayGoIn()
     const effectiveFrom =
       from ??
       (live.record.origin === 'bot_work' && live.record.bot
@@ -52242,7 +52253,7 @@ export class SessionManager {
       let outcome: SteerOutcome | 'error' = 'error'
       let steerReason: string | undefined
       try {
-        outcome = await this.steerInterSessionBatch(live, [item], now)
+        outcome = await this.steerInterSessionBatch(live, [item], now, assertMayGoIn)
       } catch (error) {
         steerReason = (error as Error).message
         this.deps.diagnostics.log('warn', `Could not send a session's message now: ${steerReason}`)
@@ -52253,6 +52264,7 @@ export class SessionManager {
         if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live)
         return { delivered: 'steered' }
       }
+      this.takeBackIfRefused(live, item, assertMayGoIn)
       // The turn ended right as we tried to steer; send immediately if the session is now idle.
       if (canSend(live.thread.session.status) && this.drainInterSessionSync(live)) {
         const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
@@ -52287,6 +52299,19 @@ export class SessionManager {
       return { delivered: 'queued' }
     }
     return this.interruptForInterSession(live, item, "a session's")
+  }
+
+  /** Takes back a message that is not in yet when `check` refuses it by now, and throws that. */
+  private takeBackIfRefused(live: Live, item: QueuedPrompt, check: () => void): void {
+    try {
+      check()
+    } catch (error) {
+      live.pendingInterSession = live.pendingInterSession.filter(({ id }) => id !== item.id)
+      this.syncPendingInterSessionView(live)
+      this.persist(live)
+      this.touch(live.id)
+      throw error
+    }
   }
 
   /** Resumes deferred inter-session delivery once a transient steering lock clears. */
@@ -52415,6 +52440,9 @@ export class SessionManager {
           if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live)
           return { delivered: 'steered' }
         }
+        this.takeBackIfRefused(live, item, () =>
+          this.refuseAboveTurn(live.record, live.thread.session.config, from),
+        )
         if (canSend(live.thread.session.status) && this.drainInterSessionSync(live)) {
           const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
           if (!stillPending) return { delivered: 'sent' }

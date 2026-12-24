@@ -2805,7 +2805,7 @@ describe('peer steered turn-end reporting (#8284)', () => {
       ].join('\n')
 
     async function family(steering: boolean) {
-      const { sessions, fake } = setup(steering)
+      const { sessions, fake, file } = setup(steering)
       await sessions.load()
       const tools = new SessionTools({
         info: (id: string) => sessions.sessionInfo(id),
@@ -2829,7 +2829,7 @@ describe('peer steered turn-end reporting (#8284)', () => {
       const entries = async (id: string) => (await sessions.open(id)).entries
       const reports = async (id: string, from: string) =>
         (await entries(id)).filter((entry) => isReport(entry) && entry.from?.sessionId === from)
-      return { sessions, fake, a, b, c, send, entries, reports }
+      return { sessions, fake, file, a, b, c, send, entries, reports }
     }
 
     it('says sent, steered or queued, and stops no running turn', async () => {
@@ -2917,6 +2917,29 @@ describe('peer steered turn-end reporting (#8284)', () => {
         await vi.waitFor(() => expect(got()).toHaveLength(1))
       },
     )
+
+    it('refuses a sibling the user lets do more just as the message goes into its turn', async () => {
+      const { sessions, fake, file, b, c, send } = await family(true)
+      c.turn.done.resolve({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(sessions.sessionInfo(c.id)?.status).toBe('ready'))
+      const work = [{ type: 'text' as const, text: 'Work of the user' }]
+      await sessions.queue(c.id, work, undefined, undefined, undefined, { source: 'user' })
+      await vi.waitFor(() =>
+        expect(fake.prompts.map((prompt) => prompt.text)).toContain('Work of the user'),
+      )
+      // That it hears another session too is written first.
+      const [mode] = (await sessions.open(c.id)).session.config
+      const config = [{ ...mode!, value: 'agent-full-access' } as ConfigOption]
+      const writes = vi.spyOn(file, 'flushWritten').mockImplementationOnce(async () => {
+        const patches = [{ op: 'session.update' as const, changes: { config } }]
+        fake.targets.get(c.turn.acpSessionId)!.apply({ patches, effects: [] })
+        return true
+      })
+      expect((await send(b.id, c.id, 'Go on')).isError).toBe(true)
+      expect(writes).toHaveBeenCalled()
+      expect(fake.steers).toEqual([])
+      expect(sessions.pendingInterSessionOf(c.id)).toEqual([])
+    })
 
     it('keeps the one report to the parent and sends none to the sibling', async () => {
       const { fake, a, b, c, send, reports } = await family(true)
