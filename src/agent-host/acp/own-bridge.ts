@@ -5,20 +5,21 @@ import { createRedactor } from '@shared/log/redact'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { AgentRequestError, type McpServer } from '../connection'
 import { BRIDGE_ENV } from '../marketplace/servers'
-import { SERVICE_BRIDGE_NAME } from '../service-name'
-
-const INVALID_PARAMS = -32602
+import { INVALID_PARAMS, isRecord } from '../mcp-router/jsonrpc'
+import { SERVICE_BRIDGE_NAME, SERVICE_NAME } from '../service-name'
 
 /**
- * Whether the agent turned the request down for its MCP servers. Any other failure stands, such as
- * the sign-in it asks for: a second request could leave a second session behind.
+ * Why the agent turned a session down that opens without the bridge: it refused it, or its servers
+ * did not start in time, which names none of them. Null for any other failure, such as the sign-in
+ * it asks for: a second request could leave a second session behind.
  */
-function refusedServers(error: unknown): error is AgentRequestError {
-  if (!(error instanceof AgentRequestError) || error.kind !== 'agent_error') return false
-  return (
-    error.code === INVALID_PARAMS ||
-    /mcp/i.test(`${error.message} ${JSON.stringify(error.data ?? null)}`)
-  )
+function turnedDown(error: AgentRequestError): 'refused' | 'slow' | null {
+  if (error.kind !== 'agent_error') return null
+  const { reason, servers } = isRecord(error.data) ? error.data : {}
+  const failed: unknown[] = Array.isArray(servers) ? servers : []
+  const named = failed.some((item) => (isRecord(item) ? item.name : item) === SERVICE_NAME)
+  if (error.code === INVALID_PARAMS || named) return 'refused'
+  return reason === 'mcp_start_timeout' ? 'slow' : null
 }
 
 /** Any server's stdio bridge, which ends once the host lets its session go. */
@@ -43,7 +44,7 @@ export class OwnBridge {
     return servers.some((server) => isBridge(server) && !(this.refusedOnce && isOwnBridge(server)))
   }
 
-  /** Opens a session by `send`, once more without the bridge when the agent refuses it. */
+  /** Opens a session by `send`, once more without the bridge when that may be what failed it. */
   async open<T>(
     servers: readonly McpServer[] | undefined,
     send: (servers: readonly McpServer[]) => Promise<T>,
@@ -56,14 +57,18 @@ export class OwnBridge {
     try {
       return await send(all)
     } catch (error) {
-      if (!refusedServers(error)) throw error
+      if (!(error instanceof AgentRequestError)) throw error
+      const why = turnedDown(error)
+      if (!why) throw error
       const opened = await send(rest)
-      this.refusedOnce = true
+      if (why === 'refused') this.refusedOnce = true
       // An agent may quote what it refused, which holds the session's token.
       const mask = createRedactor({ secrets: () => own.env.map(({ value }) => value) })
       this.log(
         'warn',
-        `it refused ${PRODUCT_NAME}'s own MCP server, so its sessions open without ${PRODUCT_NAME}'s tools: ${mask(error.message)}`,
+        why === 'refused'
+          ? `it refused ${PRODUCT_NAME}'s own MCP server, so its sessions open without ${PRODUCT_NAME}'s tools: ${mask(error.message)}`
+          : `its MCP servers did not start in time, so this session opened without ${PRODUCT_NAME}'s tools`,
       )
       return opened
     }

@@ -22,6 +22,10 @@ const NAMESAKE = stdio(SERVICE_NAME, SERVICE_NAME)
 const refusal = (code: number, message: string, data?: unknown): AgentRequestError =>
   new AgentRequestError('agent_error', message, code, data)
 
+/** What Doubao CLI answers when some of a session's servers do not start. */
+const startFailed = (servers: unknown[]): AgentRequestError =>
+  refusal(-32603, 'MCP servers failed to start', { reason: 'mcp_server_start_failed', servers })
+
 function setup(answers: (Error | string)[]) {
   const log = vi.fn()
   const bridge = new OwnBridge(log)
@@ -39,8 +43,8 @@ function setup(answers: (Error | string)[]) {
 describe('OwnBridge', () => {
   it.each([
     ['its parameters', refusal(-32602, 'Invalid params')],
-    ['MCP servers by name', refusal(-32000, 'mcpServers are not supported')],
-    ['MCP servers in its details', refusal(-32603, 'Internal error', { details: 'MCP: denied' })],
+    ['it by name', startFailed([{ name: 'docs' }, { name: SERVICE_NAME, state: 'failed' }])],
+    ['it in a list of names', startFailed([SERVICE_NAME])],
   ])(
     'opens a session once more without the bridge when the agent refuses %s',
     async (_what, error) => {
@@ -59,12 +63,24 @@ describe('OwnBridge', () => {
     ['a sign-in', new AgentRequestError('auth_required', 'Sign in to use MCP servers')],
     ['a connection that closed', new AgentRequestError('closed', 'MCP connection closed')],
     ['another failure', refusal(-32603, 'Internal error')],
+    ['a failure of another server', startFailed([{ name: 'docs', state: 'failed' }])],
+    ['a failure that says no more of its servers', refusal(-32000, 'mcpServers: failed')],
     ['a session it has open', refusal(-32901, 'The session is busy.')],
   ])('sends nothing twice after %s', async (_what, error) => {
     const { bridge, open, sent } = setup([error, 'a second session'])
     await expect(open()).rejects.toBe(error)
     expect(sent).toHaveLength(1)
     expect(bridge.refused).toBe(false)
+  })
+
+  it('opens one session alone without the bridge after servers that start slowly', async () => {
+    const slow = refusal(-32603, 'MCP servers are slow', { reason: 'mcp_start_timeout' })
+    const { bridge, log, open, sent } = setup([slow, 'opened', 'opened later'])
+    expect(await open()).toBe('opened')
+    expect(await open()).toBe('opened later')
+    expect(sent).toEqual([[OWN, NAMESAKE], [NAMESAKE], [OWN, NAMESAKE]])
+    expect(bridge.refused).toBe(false)
+    expect(log).toHaveBeenCalledTimes(1)
   })
 
   it('blames the bridge only for a refusal that ends without it', async () => {
