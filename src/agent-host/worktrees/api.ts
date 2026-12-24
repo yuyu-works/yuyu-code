@@ -67,7 +67,10 @@ export interface RemoveWorktreeOptions {
   branch: WorktreeBranchRemoval
   /** What was seen before: anything changed since stops the removal. */
   expected: WorktreeInspection
-  /** Checks again, as the last thing before deleting, that nothing in it would be lost. */
+  /**
+   * Checks again, as the last thing before deleting, that nothing in it would be lost, also where
+   * an inspection does not look; `HiddenWorkError` when something would.
+   */
   onlySettled?: true
   /** With `onlySettled`: finishes a removal that passed the check and left part of the folder. */
   finishLeftover?: true
@@ -89,6 +92,22 @@ export function worktreeUnsettled(
   if (state.repositories?.some((entry) => entry.exists && !entry.branchExists)) return 'unknown'
   if (!state.merged || state.unsavedHead) return 'unpushed'
   return null
+}
+
+/** Something in a worktree that may be saved nowhere else, which its inspection does not show. */
+export interface HiddenWork {
+  /** The worktree itself, or the repository or folder inside that it is in. */
+  path: string
+  reason: WorktreeUnsettled
+  /** What went wrong, for the log, where that could not be told. */
+  cause?: string
+}
+
+/** Stops a cleanup that nobody asked for, before anything is deleted. */
+export class HiddenWorkError extends HostError {
+  constructor(readonly found: HiddenWork) {
+    super('conflict', `${found.path} may have work that is saved nowhere else.`)
+  }
 }
 
 /** Nobody can tell whether a worktree is there, since the folder it is in cannot be looked at. */

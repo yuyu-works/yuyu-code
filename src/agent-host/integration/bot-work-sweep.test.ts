@@ -4,7 +4,17 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -524,6 +534,13 @@ const MERGED_INTO_DEV: BotDeliveryStep[] = [
   { kind: 'merge', state: 'done', into: 'dev' },
 ]
 
+/** What a card says of a change that is yet to be merged. */
+const toMergeInto = (into: string): BotDeliveryStep[] => [
+  { kind: 'push', state: 'done' },
+  { kind: 'pr', state: 'done', pr: 12 },
+  { kind: 'merge', state: 'todo', into },
+]
+
 /** Work whose pushed change its card says is merged into `dev`, which is for a test to do. */
 async function deliveredWork(h: Host, project: Project, steps = MERGED_INTO_DEV): Promise<Work> {
   const work = await startWork(h, project)
@@ -654,11 +671,7 @@ describe('work merged into another branch than the project sits on', () => {
   it('counts as merged while something still holds its session, and goes after that', async () => {
     const project = await makeProject()
     const h = await startHost(project)
-    const work = await deliveredWork(h, project, [
-      { kind: 'push', state: 'done' },
-      { kind: 'pr', state: 'done', pr: 12 },
-      { kind: 'merge', state: 'todo', into: 'dev' },
-    ])
+    const work = await deliveredWork(h, project, toMergeInto('dev'))
     const merged = async () => botDeliveryMerged((await h.request(work)).delivery)
     h.seen.hold = 'background'
     await h.round()
@@ -1036,6 +1049,73 @@ describe.each([
       expect(h.left(work)).toEqual(GONE)
     },
   )
+})
+
+/** What the session of the work is told, once, of something in its worktree. */
+const saysOf = ({ sessionId }: Work, place: string) => [
+  sessionId,
+  expect.objectContaining({ description: expect.stringContaining(place) }),
+  { once: true },
+]
+
+describe.each([
+  ['one repository', makeProject],
+  ['several repositories', makeProjectOfTwo],
+])('work with a repository in a folder that git ignores, in a project of %s', (_name, make) => {
+  /** Puts a clone with a commit of its own in the last repository, and tells how to save that. */
+  const cloneInto = async (project: ProjectFolder, work: Work) => {
+    const name = project.repos.at(-1)!
+    const repo = path.join(project.repo, name)
+    await appendFile(path.join(repo, '.git', 'info', 'exclude'), '.inside/\n')
+    const inside = path.join(work.folder, name, '.inside')
+    await mkdir(inside)
+    git(inside, 'clone', '-q', repo, 'copy')
+    const copy = path.join(inside, 'copy')
+    git(copy, 'commit', '-q', '--allow-empty', '-m', 'only here')
+    return { copy, save: () => git(copy, 'push', '-q', 'origin', 'HEAD:refs/heads/saved') }
+  }
+  it('stays as it ends, says once what for, and goes once that is saved', async () => {
+    const project = await make()
+    const h = await startHost(project)
+    const work = await startWork(h, project)
+    const { copy, save } = await cloneInto(project, work)
+    const says = vi.spyOn(h.sessions, 'addBotNotice')
+    await h.end()
+    expect(h.left(work)).toEqual(KEPT)
+    await h.round(DAY)
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(KEPT)
+    expect(git(copy, 'log', '-1', '--format=%s')).toBe('only here')
+    expect(says.mock.calls).toEqual([saysOf(work, copy)])
+    save()
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(GONE)
+  })
+})
+
+describe('merged work with a repository in a folder that git ignores', () => {
+  it('stays with its card merged, says once what for, and goes once that is saved', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const work = await deliveredWork(h, project, toMergeInto('dev'))
+    const says = vi.spyOn(h.sessions, 'addBotNotice')
+    await appendFile(path.join(project.repo, '.git', 'info', 'exclude'), '.inside/\n')
+    const inner = path.join(work.folder, '.inside')
+    git(work.folder, 'worktree', 'add', '-q', '-b', 'inner', inner)
+    await writeFile(path.join(inner, 'more.txt'), 'only here\n')
+    project.mergeInto('dev', work.branch)
+    await h.round()
+    await h.round(DAY)
+    expect(h.left(work)).toEqual(KEPT)
+    expect(await readFile(path.join(inner, 'more.txt'), 'utf8')).toBe('only here\n')
+    expect(botDeliveryMerged((await h.request(work)).delivery)).toBe(true)
+    expect(says.mock.calls).toEqual([saysOf(work, inner)])
+    git(inner, 'add', '.')
+    git(inner, 'commit', '-q', '-m', 'saved')
+    await h.round()
+    expect(h.left(work)).toEqual(GONE)
+    expect(git(project.repo, 'show', 'inner:more.txt')).toBe('only here')
+  })
 })
 
 describe('finished work whose worktree is gone', () => {

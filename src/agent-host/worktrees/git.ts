@@ -38,6 +38,7 @@ import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePa
 import { processControl, type ProcessControl } from '../process-tree'
 import { writeFileAtomic, type WorktreeRecord } from '../storage'
 import {
+  HiddenWorkError,
   worktreeOutOfReach,
   worktreeUnsettled,
   type AddRepositoryRequest,
@@ -52,6 +53,7 @@ import {
   type WorktreeRequest,
 } from './api'
 import { copyLocalFiles } from './copy'
+import { findHiddenWork } from './inside'
 import {
   branchFromTemplate,
   checkWorktreeBase,
@@ -2347,6 +2349,32 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     if (!ok(result)) throw gitError('git worktree remove', result)
   }
 
+  /** Stops when the folder has something to lose that `state` does not show. */
+  async function assertNothingHidden(
+    record: WorktreeRecord,
+    state: WorktreeInspection,
+  ): Promise<void> {
+    const seen = state.repositories ?? [{ ...state, path: record.path }]
+    const found = await findHiddenWork({
+      exec,
+      platform,
+      root: await canonicalOrResolved(record.path),
+      own: await Promise.all(
+        seen
+          .filter((entry) => entry.exists)
+          .map(async (entry) => ({
+            path: await canonicalOrResolved(entry.path),
+            listed: !entry.unlisted,
+          })),
+      ),
+      resolve: (folder, named) => canonicalOrResolved(resolveGitPath(folder, named, platform)),
+    })
+    if (found === null) return
+    const why = [found.reason, ...(found.cause ? [found.cause] : [])].join(', ')
+    deps.log?.('info', `Kept ${record.path} for ${found.path} (${why})`)
+    throw new HiddenWorkError(found)
+  }
+
   async function remove(
     projectPath: string,
     record: WorktreeRecord,
@@ -2378,6 +2406,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
 
     if (state.exists) {
+      if (options.onlySettled) await assertNothingHidden(record, state)
       const listed = await listWorktrees(projectPath)
       const own = listed.slice(1).some((entry) => samePath(entry.path, record.path, platform))
       if (own && !samePath(record.path, projectPath, platform)) {
@@ -2433,11 +2462,17 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
     const ordered = sortDeepestFirst(record.repositories ?? [], (entry) => entry.path, platform)
     if (options.onlySettled) {
-      // Git refuses to remove a locked one, by when the others would be gone.
+      // Git refuses to remove one that is locked or has submodules, by when the others would be gone.
       for (const { repo, path: folder } of ordered) {
-        if (!(await entryOf(repo, folder))?.locked) continue
-        throw new HostError('git_error', `The worktree ${folder} is locked.`)
+        if ((await entryOf(repo, folder))?.locked) {
+          throw new HostError('git_error', `The worktree ${folder} is locked.`)
+        }
+        const linked = await verifyWorktreeDotGit(folder, platform)
+        if (linked.ok && (await exists(p.join(linked.gitDir, 'modules')))) {
+          throw new HostError('git_error', `The worktree ${folder} has submodules.`)
+        }
       }
+      if (state.exists) await assertNothingHidden(record, state)
     }
     const kept: WorktreeKeptRepository[] = []
     const branchesToDelete: Array<{

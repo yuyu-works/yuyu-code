@@ -881,6 +881,7 @@ import {
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { ScratchFolders } from './scratch'
 import {
+  HiddenWorkError,
   worktreeOutOfReach,
   worktreeUnsettled,
   type RemoveWorktreeResult,
@@ -12361,21 +12362,21 @@ export class SessionManager {
   }
 
   /**
-   * Says once in the session why its worktree was not cleaned up. The thread is asked too, since a
-   * restart forgets what was said.
+   * Says once in the session why its worktree was not cleaned up, by `place`: the worktree, or what
+   * is inside. The thread is asked too, since a restart forgets what was said.
    */
   private async tellWorktreeKept(
     sessionId: string,
-    worktreePath: string,
+    place: string,
     reason: WorktreeUnsettled | 'turn',
   ): Promise<void> {
-    const key = `${pathKey(worktreePath, this.deps.platform)}\0${reason}`
+    const key = `${pathKey(place, this.deps.platform)}\0${reason}`
     const told = this.keptWorktreesTold.get(sessionId) ?? new Set<string>()
     if (told.has(key)) return
     told.add(key)
     this.keptWorktreesTold.set(sessionId, told)
     const title = t('notice.worktreeKept.title')
-    const description = t(`notice.worktreeKept.${reason}`, { path: worktreePath })
+    const description = t(`notice.worktreeKept.${reason}`, { path: place })
     await this.addBotNotice(sessionId, { severity: 'info', title, description }, { once: true })
   }
 
@@ -12413,13 +12414,16 @@ export class SessionManager {
     if (record.externalWorktree === true || worktree.externalWorktree === true) return 'kept'
     if (worktree.removed !== undefined) return 'gone'
     const key = pathKey(worktree.path, this.deps.platform)
-    const keep = async (reason: WorktreeUnsettled | 'turn'): Promise<'kept'> => {
+    const keep = async (
+      reason: WorktreeUnsettled | 'turn',
+      place = worktree.path,
+    ): Promise<'kept'> => {
       this.deps.diagnostics.log(
         'info',
         `Kept worktree of session ${sessionId} (branch=${worktree.branch}, reason=${reason})`,
       )
       if (options.explain !== false) {
-        await this.tellWorktreeKept(sessionId, worktree.path, reason).catch(() => {})
+        await this.tellWorktreeKept(sessionId, place, reason).catch(() => {})
       }
       return 'kept'
     }
@@ -12494,6 +12498,11 @@ export class SessionManager {
       return 'removed'
     } catch (error) {
       if (error instanceof WorktreeWentOnError) return keep('turn')
+      if (error instanceof HiddenWorkError) {
+        // Its change is merged all the same; only the folder waits.
+        await keep(error.found.reason, error.found.path)
+        return 'merged_kept'
+      }
       if (why !== 'discarded') {
         if (!isHostError(error) || error.code !== 'conflict') throw error
         // Something in it changed after it was looked at.
