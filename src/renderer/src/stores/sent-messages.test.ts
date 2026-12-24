@@ -155,6 +155,49 @@ describe('messages over a connection that loses answers', () => {
     expect(session.looksFor()).toBe(false)
   })
 
+  it('does not mistake an old kept-page message for a send after the page', async () => {
+    const session = await open()
+    const threads = await import('./threads')
+    const arrived = vi.fn()
+    threads.useThreadsStore.setState(({ replicas }) => ({
+      replicas: {
+        ...replicas,
+        [SESSION]: { ...replicas[SESSION]!, kept: true, status: 'loading' },
+      },
+    }))
+    const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
+
+    await session.reconnect(snapshot(2, [before, sentEntry('old-phone', 'go on', NOW - 60_000)]))
+
+    expect(message.failed(lost)).toBe(true)
+    expect(session.looksFor()).toBe(true)
+    expect(arrived).not.toHaveBeenCalled()
+  })
+
+  it('does not treat an old message as a send when the kept page was empty', async () => {
+    const session = await open()
+    const threads = await import('./threads')
+    const arrived = vi.fn()
+    threads.useThreadsStore.setState(({ replicas }) => ({
+      replicas: {
+        ...replicas,
+        [SESSION]: {
+          ...replicas[SESSION]!,
+          state: { ...replicas[SESSION]!.state!, order: [], byId: {} },
+          kept: true,
+          status: 'loading',
+        },
+      },
+    }))
+    const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
+
+    await session.reconnect(snapshot(2, [sentEntry('old-phone', 'go on', NOW - 60_000)]))
+
+    expect(message.failed(lost)).toBe(true)
+    expect(session.looksFor()).toBe(true)
+    expect(arrived).not.toHaveBeenCalled()
+  })
+
   it('finds a message that waits in the queue', async () => {
     const session = await open()
     const arrived = vi.fn()

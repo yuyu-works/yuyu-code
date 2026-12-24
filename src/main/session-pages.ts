@@ -25,13 +25,11 @@ export const SESSION_PAGES_DIR = 'session-pages'
 export const MAX_HOST_BYTES = 200 * 1024 * 1024
 
 /** The format of the files; those of another are deleted. */
-const MAGIC = Buffer.from('YYP1')
-const MAGIC_WITH_STATE = Buffer.from('YYP2')
+const MAGIC = Buffer.from('YYP2')
 const IV_BYTES = 12
 const TAG_BYTES = 16
 /** The magic, `updatedAt` and state flags, then what decrypting needs. */
-const LEGACY_HEADER_BYTES = MAGIC.length + 8
-const HEADER_BYTES = MAGIC_WITH_STATE.length + 8 + 1
+const HEADER_BYTES = MAGIC.length + 8 + 1
 const KEY_BYTES = 32
 
 const KEY_FILE = 'key'
@@ -353,11 +351,8 @@ async function readKept(path: string): Promise<Kept | null> {
   try {
     const header = Buffer.alloc(HEADER_BYTES)
     const { bytesRead } = await file.read(header, 0, HEADER_BYTES, 0)
-    const legacy = header.subarray(0, MAGIC.length).equals(MAGIC)
-    const current = header.subarray(0, MAGIC_WITH_STATE.length).equals(MAGIC_WITH_STATE)
-    if ((!legacy && !current) || bytesRead < (legacy ? LEGACY_HEADER_BYTES : HEADER_BYTES))
-      return null
-    const flags = current ? header[LEGACY_HEADER_BYTES] : 0
+    if (!header.subarray(0, MAGIC.length).equals(MAGIC) || bytesRead < HEADER_BYTES) return null
+    const flags = header[HEADER_BYTES - 1]
     if (flags === undefined || flags & ~3) return null
     const { size, mtimeMs } = await stat(path)
     return {
@@ -386,9 +381,9 @@ function seal(
   text: string,
 ): Buffer {
   const header = Buffer.alloc(HEADER_BYTES)
-  MAGIC_WITH_STATE.copy(header)
-  header.writeDoubleBE(updatedAt, MAGIC_WITH_STATE.length)
-  header[LEGACY_HEADER_BYTES] = Number(running) | (Number(waiting) << 1)
+  MAGIC.copy(header)
+  header.writeDoubleBE(updatedAt, MAGIC.length)
+  header[HEADER_BYTES - 1] = Number(running) | (Number(waiting) << 1)
   const iv = randomBytes(IV_BYTES)
   const cipher = createCipheriv('aes-256-gcm', key, iv)
   cipher.setAAD(boundTo(hostId, sessionId, header))
@@ -398,17 +393,14 @@ function seal(
 
 /** The page's text, or null for a file cut short, changed or of another format. */
 function unseal(key: Buffer, hostId: string, sessionId: string, data: Buffer): string | null {
-  const legacy = data.subarray(0, MAGIC.length).equals(MAGIC)
-  const current = data.subarray(0, MAGIC_WITH_STATE.length).equals(MAGIC_WITH_STATE)
-  const headerBytes = legacy ? LEGACY_HEADER_BYTES : HEADER_BYTES
-  const prefixBytes = headerBytes + IV_BYTES + TAG_BYTES
-  if ((!legacy && !current) || data.length < prefixBytes) return null
-  const header = data.subarray(0, headerBytes)
-  const iv = data.subarray(headerBytes, headerBytes + IV_BYTES)
+  const prefixBytes = HEADER_BYTES + IV_BYTES + TAG_BYTES
+  if (!data.subarray(0, MAGIC.length).equals(MAGIC) || data.length < prefixBytes) return null
+  const header = data.subarray(0, HEADER_BYTES)
+  const iv = data.subarray(HEADER_BYTES, HEADER_BYTES + IV_BYTES)
   try {
     const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: TAG_BYTES })
     decipher.setAAD(boundTo(hostId, sessionId, header))
-    decipher.setAuthTag(data.subarray(headerBytes + IV_BYTES, prefixBytes))
+    decipher.setAuthTag(data.subarray(HEADER_BYTES + IV_BYTES, prefixBytes))
     const body = decipher.update(data.subarray(prefixBytes))
     return Buffer.concat([body, decipher.final()]).toString('utf8')
   } catch {

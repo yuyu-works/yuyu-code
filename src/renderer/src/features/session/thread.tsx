@@ -34,7 +34,7 @@ import { useIsPersonalChat } from '@renderer/features/bots/personal-agent'
 import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import { isOptimisticSendingId } from '@shared/thread'
+import { isOptimisticSendingId, type ThreadState } from '@shared/thread'
 import { useFindStore } from '@renderer/stores/find'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -801,6 +801,8 @@ export const Thread = memo(function Thread({
   const allSignature = useThreadsStore((s) => signatureOf(s.replicas[sessionId]?.state, assistant))
   const gapBeforeId = useThreadsStore((s) => s.replicas[sessionId]?.gap?.beforeEntryId ?? null)
   const hasHistoryGap = gapBeforeId !== null
+  const keptPage = useThreadsStore((s) => s.replicas[sessionId]?.kept === true)
+  const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
   const { order, signature } = useMemo(
     () => withoutHidden(allOrder ?? [], allSignature),
     [allOrder, allSignature],
@@ -905,7 +907,8 @@ export const Thread = memo(function Thread({
     if (returnTo === null) dismissReturnFailure()
   }, [returnTo, dismissReturnFailure])
   const [pagesLoaded, setPagesLoaded] = useState(false)
-  const [returnFailed, setReturnFailed] = useState(false)
+  const [returnFailure, setReturnFailure] = useState<{ state: ThreadState | null } | null>(null)
+  const returnFailed = returnFailure !== null && returnFailure.state === threadState
   const [returnAttempt, setReturnAttempt] = useState(0)
   // 不再在后台无条件连续展开整个离屏 gap：仅当用户滚动接近 gap 时按需展开，
   // 避免切回长会话或大纲跳转后在视口外一口气挂载数百条消息导致 CPU 暴涨。
@@ -918,10 +921,10 @@ export const Thread = memo(function Thread({
           userScrolledRef.current = false
           followBottomRef.current = false
           returnToRef.current = null
+          setReturnFailure(null)
           dismissReturnFailure()
           setFollowBottom(false)
           setReturnTo(null)
-          setReturnFailed(false)
           setReturnPositioned(true)
           setPinnedKey(key)
           const previous = revealing.current
@@ -964,7 +967,7 @@ export const Thread = memo(function Thread({
         setPagesLoaded(true)
         return
       }
-      setReturnFailed(true)
+      setReturnFailure({ state: useThreadsStore.getState().replicas[sessionId]?.state ?? null })
       if (loaded.error) {
         returnFailureToast.current = showToast(
           t('thread.outline.jumpFailed'),
@@ -973,7 +976,7 @@ export const Thread = memo(function Thread({
             onClick: () => {
               returnFailureToast.current = null
               if (returnToRef.current === null) return
-              setReturnFailed(false)
+              setReturnFailure(null)
               setReturnAttempt((attempt) => attempt + 1)
             },
           },
@@ -1015,19 +1018,19 @@ export const Thread = memo(function Thread({
   const markReturnPositioned = useCallback(() => setReturnPositioned(true), [])
   const finishReturn = useCallback(() => {
     returnToRef.current = null
+    setReturnFailure(null)
     dismissReturnFailure()
     setReturnTo(null)
-    setReturnFailed(false)
   }, [dismissReturnFailure])
   const resumeFollowBottom = useCallback(() => {
     collapseHistoryGap(sessionId)
     detachedRef.current = false
     userScrolledRef.current = false
     returnToRef.current = null
+    setReturnFailure(null)
     followBottomRef.current = true
     dismissReturnFailure()
     setReturnTo(null)
-    setReturnFailed(false)
     setReturnPositioned(true)
     setFollowBottom(true)
   }, [sessionId, dismissReturnFailure])
@@ -2018,7 +2021,7 @@ export const Thread = memo(function Thread({
           aria-label={t('thread.label')}
           className={cn(
             'outline-none [scroll-timeline:--scroll-fade-y_y]',
-            !returnPositioned && !returnFailed && returnAttempt === 0 && 'invisible',
+            !returnPositioned && !returnFailed && returnAttempt === 0 && !keptPage && 'invisible',
           )}
         >
           <div className="ks-thread__slot min-h-full w-full">

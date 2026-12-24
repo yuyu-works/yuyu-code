@@ -1,4 +1,3 @@
-import { createCipheriv, randomBytes } from 'node:crypto'
 import { mkdtemp, readdir, readFile, rename, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -101,34 +100,6 @@ describe('SessionPages', () => {
     const expected = [{ sessionId: 's1', updatedAt: 7.5, running: true, waiting: true }]
     expect(await pages.list(HOST)).toEqual(expected)
     expect(await (await open()).list(HOST)).toEqual(expected)
-  })
-
-  it('reads a page kept before its state was recorded', async () => {
-    const pages = await open()
-    expect(await pages.save(HOST, page('legacy', { updatedAt: 7.5 }))).toBe(true)
-    const key = Buffer.from(
-      (await readFile(join(dir, 'key'))).toString().slice('sealed:'.length),
-      'base64',
-    )
-    const header = Buffer.alloc(12)
-    Buffer.from('YYP1').copy(header)
-    header.writeDoubleBE(7.5, 4)
-    const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', key, iv)
-    cipher.setAAD(Buffer.concat([Buffer.from(`${HOST}/legacy/`), header]))
-    const body = Buffer.concat([cipher.update('earlier page', 'utf8'), cipher.final()])
-    const data = Buffer.concat([header, iv, cipher.getAuthTag(), body])
-    const file = join(dir, HOST, `${Buffer.from('legacy').toString('hex')}.page`)
-    await writeFile(file, data)
-
-    const again = await open()
-    expect(await again.list(HOST)).toContainEqual({
-      sessionId: 'legacy',
-      updatedAt: 7.5,
-      running: false,
-      waiting: false,
-    })
-    expect(await again.read(HOST, 'legacy')).toBe('earlier page')
   })
 
   it('keeps nothing without a keyring to protect the key', async () => {

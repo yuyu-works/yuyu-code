@@ -58,8 +58,8 @@ function asks(entry: ThreadEntry): boolean {
 }
 
 /**
- * A kept page fit to show before the host answers: without what asks the user, since only the host
- * knows whether it still waits, and with the session at work only if its list says so.
+ * A kept page fit to show before the host answers: without prompts or live controls whose current
+ * state only the host can confirm, and with the session at work only if its list says so.
  */
 export function shownPage(page: SessionSnapshot, summary?: SessionSummary): SessionSnapshot {
   const listed = summary?.status ?? 'ready'
@@ -69,6 +69,13 @@ export function shownPage(page: SessionSnapshot, summary?: SessionSummary): Sess
     .filter((entry) => !asks(entry))
     .map((entry): ThreadEntry => {
       if (entry.kind === 'tool' && entry.permission) return { ...entry, permission: null }
+      if (
+        entry.kind === 'tool' &&
+        !working &&
+        (entry.status === 'pending' || entry.status === 'in_progress')
+      ) {
+        return { ...entry, status: 'cancelled' }
+      }
       if (entry.kind === 'agent' && entry.streaming && !working) {
         return { ...entry, streaming: false }
       }
@@ -80,9 +87,27 @@ export function shownPage(page: SessionSnapshot, summary?: SessionSummary): Sess
       ...page.session,
       status,
       turnStartedAt: working ? page.session.turnStartedAt : null,
+      pendingProvider: null,
+      context: undefined,
+      queue: [],
+      queuePaused: false,
       pendingInterSession: [],
+      mcpChanged: [],
       projectConfigSkipped: null,
       computer: null,
+      background: [],
+      waitingBackground: false,
+      modelWait: null,
+      cacheDrop: null,
+      suggestion: null,
+      suggestionSkippedReason: null,
+      heldOutside: false,
+      extensionUi: null,
+      rewound: null,
+      swarm: null,
+      sideChat: page.session.sideChat
+        ? { ...page.session.sideChat, queue: [], canSteer: false }
+        : undefined,
     },
     entries,
   }

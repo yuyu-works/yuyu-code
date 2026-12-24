@@ -281,6 +281,81 @@ describe('kept session pages', () => {
     expect(app.replica('s1')!.state!.byId.t1).toMatchObject({ permission })
   })
 
+  it('hides host-only queue and ephemeral state from a kept page', async () => {
+    const app = await launch([listed('s1')])
+    const tool = {
+      kind: 'tool',
+      id: 'tool',
+      title: 'Run',
+      toolKind: 'execute',
+      status: 'in_progress',
+      content: [],
+      locations: [],
+      permission: null,
+      permissionResult: null,
+    } as unknown as ThreadEntry
+    const agent: ThreadEntry = {
+      kind: 'agent',
+      id: 'reply',
+      markdown: 'work',
+      attachments: [],
+      streaming: true,
+    }
+    const page = snapshot('s1', 5, [agent, tool], {
+      queue: [{ id: 'q1', content: [], at: 1 }],
+      queuePaused: true,
+      pendingInterSession: [{} as never],
+      mcpChanged: ['server'],
+      projectConfigSkipped: {} as never,
+      computer: {} as never,
+      background: [{} as never],
+      waitingBackground: true,
+      modelWait: { since: 1 },
+      pendingProvider: { provider: null, sameProtocol: false },
+      cacheDrop: {} as never,
+      suggestion: 'next',
+      suggestionSkippedReason: {} as never,
+      heldOutside: true,
+      extensionUi: { statuses: [], widgets: [] },
+      rewound: { turns: 2 },
+      swarm: {} as never,
+      context: {} as never,
+      sideChat: {
+        route: 'none',
+        answerAgent: null,
+        entries: [],
+        queue: [{} as never],
+        canSteer: true,
+      },
+    })
+
+    const shown = app.shownPage(page, listed('s1', { status: 'ready' }))
+
+    expect(shown.session).toMatchObject({
+      queue: [],
+      queuePaused: false,
+      pendingInterSession: [],
+      mcpChanged: [],
+      projectConfigSkipped: null,
+      computer: null,
+      background: [],
+      waitingBackground: false,
+      modelWait: null,
+      pendingProvider: null,
+      cacheDrop: null,
+      suggestion: null,
+      suggestionSkippedReason: null,
+      heldOutside: false,
+      extensionUi: null,
+      rewound: null,
+      swarm: null,
+      context: undefined,
+      sideChat: { queue: [], canSteer: false },
+    })
+    expect(shown.entries[0]).toMatchObject({ kind: 'agent', streaming: false })
+    expect(shown.entries[1]).toMatchObject({ kind: 'tool', status: 'cancelled' })
+  })
+
   it.each([
     ['cut short', (text: string) => text.slice(0, 40)],
     ['no JSON', () => 'nothing'],

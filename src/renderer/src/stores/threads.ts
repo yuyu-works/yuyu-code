@@ -2110,9 +2110,16 @@ export function suppressSuggestion(sessionId: string): (restore?: boolean) => vo
 }
 
 export function sendPoint(sessionId: string): SendPoint {
-  const order = useThreadsStore.getState().replicas[sessionId]?.state?.order
-  const after = order?.findLast((id) => isValidEntryId(id) && !isOptimisticSendingId(id)) ?? null
-  return { sentAt: Date.now(), after, empty: order !== undefined && after === null }
+  const replica = useThreadsStore.getState().replicas[sessionId]
+  const order = replica?.state?.order
+  const after = replica?.kept
+    ? null
+    : (order?.findLast((id) => isValidEntryId(id) && !isOptimisticSendingId(id)) ?? null)
+  return {
+    sentAt: Date.now(),
+    after,
+    empty: !replica?.kept && order !== undefined && after === null,
+  }
 }
 
 /** Whether the session has a message this window sent at `point`, in its thread or its queue. */
