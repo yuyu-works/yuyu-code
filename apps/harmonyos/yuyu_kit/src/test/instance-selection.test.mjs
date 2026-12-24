@@ -6,6 +6,8 @@ import {
   compareStableVersion,
   computeInstanceScopeKey,
   createOfficialInstanceRecord,
+  encodeBase64,
+  generateTeamDevice,
   InstanceRegistry,
   isClientVersionBelowMinimum,
   MAX_SAVED_COMPANY_INSTANCES,
@@ -286,6 +288,32 @@ test('parseInstanceDiscovery validates discovery contract and rejects malformed,
     const res = parseInstanceDiscovery(sampleDiscoveryJson({ policy: badPolicy }), COMPANY_ORIGIN_A);
     assert.equal(res.ok, false, `expected malformed policy rejected: ${JSON.stringify(badPolicy)}`);
     assert.equal(res.error, 'invalid_policy', `expected invalid_policy for: ${JSON.stringify(badPolicy)}`);
+  }
+});
+
+test('parseInstanceDiscovery reads the keys that sign the receipts of teams', async () => {
+  const [now, before] = await Promise.all([generateTeamDevice(), generateTeamDevice()]);
+  const read = (overrides) => parseInstanceDiscovery(sampleDiscoveryJson(overrides), COMPANY_ORIGIN_A);
+  const receiptPk = encodeBase64(now.sign);
+  const old = encodeBase64(before.sign);
+
+  // A server without teams names none
+  assert.deepEqual(read({}).document.receiptKeys, []);
+  // The key in use comes first, and one named twice counts once
+  assert.deepEqual(read({ receiptPk, receiptVerifyKeys: [old, receiptPk] }).document.receiptKeys, [receiptPk, old]);
+
+  for (const wrong of [
+    { receiptPk: '' },
+    { receiptPk: null },
+    { receiptPk: receiptPk.slice(0, -1) },
+    { receiptPk: ` ${receiptPk}` },
+    // No signature by the all-zero key says anything
+    { receiptPk: encodeBase64(new Uint8Array(32)) },
+    { receiptPk, receiptVerifyKeys: old },
+    { receiptPk, receiptVerifyKeys: [old, 'x'] },
+    { receiptPk, receiptVerifyKeys: new Array(65).fill(old) },
+  ]) {
+    assert.equal(read(wrong).error, 'invalid_receipt_keys', JSON.stringify(wrong));
   }
 });
 

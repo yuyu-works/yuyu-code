@@ -3,6 +3,7 @@
 // on HarmonyOS, WebCrypto in Node tests) for signing/verification while enforcing canonical
 // encoding and torsion-free prime-order validation on public inputs in pure ArkTS.
 
+import { encodeHex } from './BaseEncoding';
 import { currentCryptoPrimitives } from './Primitives';
 import type { CryptoPrimitives } from './Primitives';
 import { checkTeamBytes } from './TeamCbor';
@@ -186,13 +187,34 @@ function scalarMultiplyPublic(point: ExtendedPoint, scalar: bigint): ExtendedPoi
  * is canonically encoded, lies on Ed25519, is not a small-order torsion point, and belongs
  * to the prime-order subgroup ([L]P = O).
  */
-export function isValidTeamSigningKey(encoded: Uint8Array): boolean {
+function isPrimeOrderPoint(encoded: Uint8Array): boolean {
   const point = decompressEd25519Point(encoded);
   if (point === null) {
     return false;
   }
   const multiple = scalarMultiplyPublic(point, ED25519_L);
   return isIdentity(multiple);
+}
+
+const MAX_VALID_KEYS = 1024;
+
+/** The keys that passed. A key signs many things, and checking it takes longer than checking a signature with it. */
+const validKeys = new Set<string>();
+
+/** Whether a signing key is a point as above. The answer for a key never changes, so it is only worked out once. */
+export function isValidTeamSigningKey(encoded: Uint8Array): boolean {
+  const key = encodeHex(encoded);
+  if (validKeys.has(key)) {
+    return true;
+  }
+  if (!isPrimeOrderPoint(encoded)) {
+    return false;
+  }
+  if (validKeys.size >= MAX_VALID_KEYS) {
+    validKeys.clear();
+  }
+  validKeys.add(key);
+  return true;
 }
 
 /** Signs a message with a 32-byte Ed25519 seed via the active platform CryptoPrimitives. */
@@ -228,7 +250,7 @@ export async function teamEd25519Verify(
   if (!isValidTeamSigningKey(publicKey)) {
     return false;
   }
-  if (!isValidTeamSigningKey(signature.subarray(0, 32))) {
+  if (!isPrimeOrderPoint(signature.subarray(0, 32))) {
     return false;
   }
   try {

@@ -44,6 +44,7 @@ import { NOTIFICATION_INLINE_REPLY_KEY, notificationController } from '../state/
 import { securityLock } from '../state/SecurityLockStore';
 import { relayRegions } from '../state/RelayRegionStore';
 import { themeStore } from '../state/ThemeStore';
+import { initializeTeams, teamDesk } from '../state/TeamState';
 import { setSystemFontScale } from '../theme/Typography';
 
 export const PENDING_PAIRING_LINK_KEY = 'kettu_pending_pairing_link';
@@ -134,6 +135,7 @@ export default class EntryAbility extends UIAbility {
     securityLock.initialize(this.context);
     notificationController.initialize(this.context);
     initializeAccount(this.context.filesDir);
+    initializeTeams(this.context.filesDir);
     relayRegions.initialize(this.context.filesDir, this.context);
     this.observeNetwork();
     this.observeFoldStatus();
@@ -172,6 +174,7 @@ export default class EntryAbility extends UIAbility {
     instanceStore.refreshPolicy();
     accountSession.setForeground(true);
     void refreshAccount();
+    void teamDesk()?.setInFront(true);
     relayRegions.setForeground(true);
   }
 
@@ -182,6 +185,7 @@ export default class EntryAbility extends UIAbility {
     securityLock.onBackground();
     relayRegions.setForeground(false);
     accountSession.setForeground(false);
+    void teamDesk()?.setInFront(false);
   }
 
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
@@ -281,6 +285,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<string>(HOST_NETWORK_KEY, status);
     if (isBack) {
       accountSession.wake();
+      void teamDesk()?.networkIsBack();
     }
   }
 

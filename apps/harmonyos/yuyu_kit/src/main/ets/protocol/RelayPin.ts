@@ -342,6 +342,136 @@ export function decodeChunkedBody(bytes: Uint8Array, maxBytes: number): Uint8Arr
   }
 }
 
+const MAX_ANSWER_HEAD_BYTES = 16 * 1024;
+const MAX_CHUNK_LINE_LENGTH = 16 * 1024;
+
+/** An HTTP/1.1 answer as a socket hands it over, in any number of pieces. */
+export class PinnedAnswerReader {
+  private readonly maxBodyBytes: number;
+  private head: PinnedHttpResponseHead | null = null;
+  private opening: Uint8Array = new Uint8Array(0);
+  private pieces: Uint8Array[] = [];
+  private size: number = 0;
+  /** Where a chunked body stands: at the size of a chunk, in its data, behind that, or after the last one. */
+  private stage: 'size' | 'data' | 'behind' | 'trailer' = 'size';
+  private line: string = '';
+  private chunkLeft: number = 0;
+
+  constructor(maxBodyBytes: number) {
+    this.maxBodyBytes = maxBodyBytes;
+  }
+
+  /** Whether the answer is whole with this piece. Throws when it is none, or longer than allowed. */
+  take(piece: Uint8Array): boolean {
+    if (this.head !== null) {
+      return this.takeBody(this.head, piece);
+    }
+    this.opening = concatBytes([this.opening, piece]);
+    // A head can only have ended where a line did.
+    this.head = piece.includes(0x0a) ? parsePinnedHttpResponseHead(this.opening) : null;
+    if ((this.head !== null ? this.head.bodyStart : this.opening.length) > MAX_ANSWER_HEAD_BYTES) {
+      throw new Error('pinned answer unreadable');
+    }
+    if (this.head === null) {
+      return false;
+    }
+    if (this.head.contentLength !== null && this.head.contentLength > this.maxBodyBytes) {
+      throw new Error('pinned answer too large');
+    }
+    const rest = this.opening.subarray(this.head.bodyStart);
+    this.opening = new Uint8Array(0);
+    return this.takeBody(this.head, rest);
+  }
+
+  /** The other side sends no more. Throws when that cut the answer short. */
+  end(): void {
+    if (this.head === null || this.head.chunked || this.head.contentLength !== null) {
+      throw new Error('pinned answer closed early');
+    }
+  }
+
+  status(): number {
+    return this.head !== null ? this.head.status : 0;
+  }
+
+  headers(): Record<string, string> {
+    return this.head !== null ? this.head.headers : {};
+  }
+
+  body(): string {
+    return utf8Decode(concatBytes(this.pieces));
+  }
+
+  private takeBody(head: PinnedHttpResponseHead, piece: Uint8Array): boolean {
+    if (head.chunked) {
+      return this.takeChunks(piece);
+    }
+    if (head.contentLength === null) {
+      this.keep(piece);
+      return false;
+    }
+    this.keep(piece.subarray(0, head.contentLength - this.size));
+    return this.size === head.contentLength;
+  }
+
+  private takeChunks(piece: Uint8Array): boolean {
+    let at = 0;
+    while (at < piece.length) {
+      if (this.stage === 'data') {
+        const data = piece.subarray(at, at + this.chunkLeft);
+        this.keep(data);
+        this.chunkLeft -= data.length;
+        at += data.length;
+        if (this.chunkLeft === 0) {
+          this.stage = 'behind';
+        }
+        continue;
+      }
+      const code = piece[at++];
+      if (code !== 0x0a) {
+        this.line += String.fromCharCode(code);
+        if (this.line.length > (this.stage === 'behind' ? 1 : MAX_CHUNK_LINE_LENGTH)) {
+          throw new Error('invalid chunk line');
+        }
+        continue;
+      }
+      if (!this.line.endsWith('\r')) {
+        throw new Error('invalid chunk line');
+      }
+      const line = this.line.slice(0, this.line.length - 1);
+      this.line = '';
+      if (this.stage === 'behind') {
+        this.stage = 'size';
+      } else if (this.stage === 'size') {
+        this.startChunk(line);
+      } else if (line.length === 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private startChunk(line: string): void {
+    const hex = line.split(';')[0].trim();
+    if (!/^[0-9a-fA-F]{1,8}$/.test(hex)) {
+      throw new Error('invalid chunk size');
+    }
+    this.chunkLeft = parseInt(hex, 16);
+    if (this.size + this.chunkLeft > this.maxBodyBytes) {
+      throw new Error('pinned answer too large');
+    }
+    this.stage = this.chunkLeft === 0 ? 'trailer' : 'data';
+  }
+
+  private keep(data: Uint8Array): void {
+    this.size += data.length;
+    if (this.size > this.maxBodyBytes) {
+      throw new Error('pinned answer too large');
+    }
+    this.pieces.push(data);
+  }
+}
+
 /** Builds a minimal HTTP/1.1 GET request for a pinned HTTPS socket, rejecting header injection. */
 export function buildPinnedGetRequest(
   target: PinnedTarget,
