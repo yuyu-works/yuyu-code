@@ -95,8 +95,9 @@ import kotlin.math.abs
 // ============================================================================
 
 /**
- * Squircle Bot avatar rendering one of the 12 characters in its set,
- * a monogram tile, or an uploaded custom photo (`bots.readAvatar`) with crop support,
+ * Squircle Bot avatar rendering one of the 12 characters in its set, a monogram tile,
+ * an uploaded custom photo (`bots.readAvatar`) with crop support, or the still image of an
+ * avatar from a pack,
  * plus optional status dot overlay and top-right private lock badge.
  */
 @Composable
@@ -236,8 +237,8 @@ fun BotAvatarView(
                     }
                 }
 
-                is BotAvatar.Image -> {
-                    BotCustomImageAvatarContent(
+                is BotAvatar.Image, is BotAvatar.Pack, is BotAvatar.Unknown -> {
+                    BotPictureAvatarContent(
                         avatar = avatar,
                         name = name,
                         size = size,
@@ -320,9 +321,13 @@ private class BotAvatarCropMemo {
     var crop: BotAvatar.Crop? = null
 }
 
+/**
+ * The picture of an uploaded or pack avatar, read from its computer. Until it is here, and for an
+ * avatar kind this app does not know, a neutral tile or the Bot's initial, never another character.
+ */
 @Composable
-private fun BotCustomImageAvatarContent(
-    avatar: BotAvatar.Image,
+private fun BotPictureAvatarContent(
+    avatar: BotAvatar,
     name: String,
     size: Dp,
     botId: String?,
@@ -332,7 +337,10 @@ private fun BotCustomImageAvatarContent(
     val colors = Palette.colors
     val botCacheVersion by BotAvatarRegistry.version.collectAsState()
     val botRetryEpoch by BotAvatarRegistry.retryEpoch.collectAsState()
-    val customFile = avatar.file.trim().takeIf { it.isNotEmpty() }
+    val customFile = avatar.imageFile
+    val avatarCrop = (avatar as? BotAvatar.Image)?.crop
+    val tile = (avatar as? BotAvatar.Pack)?.tilePalette ?: BotAvatarPalette.SLATE
+    val tileColor = tile.tileBackground(colors.isDark)
     val customVersionKey = if (botId != null && host != null && customFile != null) {
         host.botAvatarVersionKey(botId, customFile).takeIf { it.isNotEmpty() }
     } else {
@@ -358,8 +366,8 @@ private fun BotCustomImageAvatarContent(
             // Keep the previous photo's own crop until the replacement version finishes decoding.
             val crop = if (customState.fileKey == customVersionKey) {
                 cropMemo.versionKey = customVersionKey
-                cropMemo.crop = avatar.crop
-                avatar.crop
+                cropMemo.crop = avatarCrop
+                avatarCrop
             } else if (cropMemo.versionKey == customState.fileKey) {
                 cropMemo.crop
             } else {
@@ -377,6 +385,8 @@ private fun BotCustomImageAvatarContent(
                 colorFilter = desatFilter,
                 modifier = Modifier
                     .fillMaxSize()
+                    // A tinted pack avatar is see-through and stands on its palette.
+                    .then(if (avatar is BotAvatar.Pack) Modifier.background(tileColor) else Modifier)
                     .graphicsLayer {
                         if (crop != null) {
                             val s = crop.scale.toFloat().coerceIn(1f, 4f)
@@ -392,7 +402,7 @@ private fun BotCustomImageAvatarContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(BotAvatarPalette.SLATE.tileBackground(colors.isDark)),
+                    .background(tileColor),
             )
         }
         BotAvatarLoadState.Fallback -> {
@@ -400,14 +410,14 @@ private fun BotCustomImageAvatarContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(BotAvatarPalette.SLATE.tileBackground(colors.isDark)),
+                    .background(tileColor),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = initial,
                     fontSize = (size.value * 0.44f).sp,
                     fontWeight = FontWeight.Bold,
-                    color = BotAvatarPalette.SLATE.ink(colors.isDark),
+                    color = tile.ink(colors.isDark),
                 )
             }
         }

@@ -127,6 +127,22 @@ class BotAvatarImageStoreTest {
         updatedAt = updatedAt,
     )
 
+    /** A Bot with an avatar from a pack, whose picture always has the same file name. */
+    private fun packBot(
+        avatarId: String,
+        updatedAt: Double,
+        name: String = "Helper bot-1",
+    ): BotView = BotView(
+        id = "bot-1",
+        name = name,
+        handle = "helper-bot-1",
+        avatar = YuyuJson.decodeFromString(
+            BotAvatar.serializer(),
+            """{"kind":"pack","packId":"origami","avatarId":"$avatarId","mode":"tinted","palette":"sage","file":"avatar-idle.svg"}""",
+        ),
+        updatedAt = updatedAt,
+    )
+
     @Test
     fun coldLoadShowsNeutralLoadingThenResolvesSynchronouslyWithoutRefetch(@TempDir tempDir: Path) = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -1122,5 +1138,113 @@ class BotAvatarImageStoreTest {
             BotAvatarRegistry.resetForTest()
             storeScope.cancel()
         }
+    }
+
+    @Test
+    fun packAvatarIsReadForItsBotAndAgainOnlyWhenAnotherOneIsPicked(@TempDir tempDir: Path) = runBlocking {
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        BotAvatarRegistry.installForTest(
+            BotAvatarImageStore(
+                ioDispatcher = Dispatchers.Unconfined,
+                decodeDispatcher = Dispatchers.Unconfined,
+                scope = storeScope,
+                decode = ::decodeFakeBitmap,
+                initialDiskDir = tempDir.resolve("bot_avatars").toFile(),
+            ),
+        )
+
+        val readCalls = AtomicInteger(0)
+        val picture = AtomicReference("crane")
+        val answer = AtomicReference<BotView>()
+        val channel = FixtureChannel()
+            .handle("bots.list") {
+                YuyuJson.encodeToJsonElement(BotList(bots = listOf(packBot("crane", updatedAt = 1_000.0))))
+            }
+            .handle("bots.readAvatar") {
+                readCalls.incrementAndGet()
+                JsonObject(mapOf("dataUrl" to JsonPrimitive(fakeDataUrl(picture.get(), mime = "image/svg+xml"))))
+            }
+            .handle("bots.update") { YuyuJson.encodeToJsonElement(answer.get()) }
+            .respond("sessions.list", JsonArray(emptyList()))
+            .respond("projects.list", JsonArray(emptyList()))
+            .respond("agents.list", JsonArray(emptyList()))
+            .respond("agents.options", JsonArray(emptyList()))
+            .respond("tasks.list", JsonArray(emptyList()))
+
+        val host = HostModel(
+            knownHost = KnownHost(name = "Host Pack", publicKey = ByteArray(32) { 5 }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        fun versionKey() = host.botAvatarVersionKey("bot-1", "avatar-idle.svg")
+        fun shown() = BotAvatarRegistry.resolve(host.id, "bot-1", versionKey())
+        try {
+            assertTrue(host.refreshBots().isSuccess)
+            BotAvatarRegistry.load(host, "bot-1", versionKey())
+            assertEquals(1, readCalls.get())
+            assertEquals(BotAvatarLoadState.Ready(FakeComposeBitmap("crane"), "avatar-idle.svg@1000"), shown())
+
+            // Another avatar of the pack is picked on the computer.
+            picture.set("heron")
+            channel.emitEvent(
+                "bot.changed",
+                JsonObject(mapOf("bot" to YuyuJson.encodeToJsonElement(packBot("heron", updatedAt = 2_000.0)))),
+            )
+            assertEquals(2, readCalls.get(), "another pack avatar must be read again")
+            assertEquals(BotAvatarLoadState.Ready(FakeComposeBitmap("heron"), "avatar-idle.svg@2000"), shown())
+
+            // A new name keeps the picture that is here.
+            answer.set(packBot("heron", updatedAt = 3_000.0, name = "Renamed"))
+            assertTrue(host.updateBot("bot-1", BotChanges(name = "Renamed")).isSuccess)
+            assertEquals(2, readCalls.get(), "a new name must not read the avatar again")
+            assertEquals(BotAvatarLoadState.Ready(FakeComposeBitmap("heron"), "avatar-idle.svg@3000"), shown())
+
+            // The answer to a new name can bring an avatar picked elsewhere: the old picture is not its.
+            answer.set(packBot("owl", updatedAt = 4_000.0, name = "Renamed again"))
+            assertTrue(host.updateBot("bot-1", BotChanges(name = "Renamed again")).isSuccess)
+            assertEquals("avatar-idle.svg@4000", versionKey())
+            assertEquals(BotAvatarLoadState.Ready(FakeComposeBitmap("heron"), "avatar-idle.svg@3000"), shown())
+        } finally {
+            host.stop()
+            BotAvatarRegistry.resetForTest()
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun packSvgMayBeLargerThanAProjectIconAndKeepsItsMask() {
+        val filler = "<path d=\"M0 0L1 1\"/>".repeat(1_000)
+        val svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 380">
+              <mask id="m"><rect width="360" height="360" fill="#fff"/></mask>
+              <g mask="url(#m)"><circle cx="9" cy="9" r="4"/>$filler</g>
+            </svg>
+        """.trimIndent().toByteArray()
+        assertNull(ProjectIconSvgParser.parse(svg))
+        val mask = parseBotAvatarSvg(svg)?.byId?.get("m")
+        assertEquals("mask", mask?.tag)
+        assertEquals("rect", mask?.children?.single()?.tag)
+        // A mask alone draws nothing.
+        assertNull(parseBotAvatarSvg("<svg><mask id=\"m\"><rect width=\"9\" height=\"9\"/></mask></svg>".toByteArray()))
+    }
+
+    @Test
+    fun packSvgThatRunsOrFetchesSomethingIsRefusedOrLosesTheReference() {
+        val refused = listOf(
+            "<svg><script>alert(1)</script><circle r=\"4\"/></svg>",
+            "<svg><foreignObject><iframe src=\"https://example.com\"/></foreignObject><circle r=\"4\"/></svg>",
+            "<!DOCTYPE svg [<!ENTITY x SYSTEM \"file:///etc/hosts\">]><svg><circle r=\"4\"/></svg>",
+            "<svg><circle r=\"4\"/>${" ".repeat(BOT_AVATAR_SVG_MAX_BYTES)}</svg>",
+        )
+        for (svg in refused) assertNull(parseBotAvatarSvg(svg.toByteArray()), svg.take(80))
+
+        val parsed = parseBotAvatarSvg(
+            """<svg><image href="https://example.com/a.png"/><use href="https://example.com/a.svg#x"/>
+            <rect id="r" width="9" height="9" onload="go()" fill="url(https://example.com/p.svg#p)"
+              mask="url(https://example.com/m.svg#m)"/></svg>""".toByteArray(),
+        )
+        assertEquals(setOf("id", "width", "height"), parsed?.byId?.get("r")?.attrs?.keys)
+        assertFalse("https://" in parsed?.root.toString())
     }
 }
