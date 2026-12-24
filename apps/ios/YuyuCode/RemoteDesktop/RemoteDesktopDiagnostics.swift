@@ -1,6 +1,53 @@
 import SwiftUI
 import YuyuKit
 
+/// The delay on the picture, or that the network is poor or the connection gone. A tap leads to all
+/// there is to know of it.
+struct RemoteDesktopLatencyLabel: View {
+  let stream: RemoteDesktopStream
+  /// The computer's picture, from where this stands.
+  let picture: CGRect
+  let onTap: () -> Void
+
+  var body: some View {
+    if let words {
+      Button(action: onTap) {
+        Pill(words.font(.desktop(12.5, .medium)).monospacedDigit(), tone: stream.health == .good ? .neutral : .warn)
+          .padding(.horizontal, RemoteDesktopLayout.latencyMargin.width)
+          .padding(.vertical, RemoteDesktopLayout.latencyMargin.height)
+          .contentShape(Reach(picture: picture))
+      }
+      .buttonStyle(RemoteDesktopPressStyle())
+      .accessibilityLabel(Text("Latency", tableName: "Yuyu"))
+      .accessibilityValue(words)
+      .accessibilityHint("Stream diagnostics")
+      .accessibilityAddTraits(.updatesFrequently)
+    }
+  }
+
+  /// Nothing before the first picture and after the last one, when a card says how things are.
+  private var words: Text? {
+    guard stream.hasRenderedFrame, !stream.isWaitingForHost, stream.phase == .live || stream.phase == .reconnecting
+    else { return nil }
+    if stream.health == .reconnecting { return Text("Reconnecting…") }
+    guard let delay = stream.latency.shownMs ?? stream.displayRttMs else { return nil }
+    let number = String(Int(max(1, delay.rounded())))
+    return stream.health == .poor
+      ? Text("Poor network, \(number) ms", tableName: "Yuyu") : Text("\(number) ms")
+  }
+
+  /// What a finger may hit: the words, and as much room around them as the picture leaves. Where the
+  /// picture is seen, it is the computer that is tapped.
+  private nonisolated struct Reach: Shape {
+    let picture: CGRect
+
+    func path(in rect: CGRect) -> Path {
+      let margin = RemoteDesktopLayout.latencyMargin
+      return Path(rect).subtracting(Path(picture)).union(Path(rect.insetBy(dx: margin.width, dy: margin.height)))
+    }
+  }
+}
+
 /// How the stream does: `summary` in one line, the view in full.
 struct RemoteDesktopDiagnostics: View {
   let host: HostModel

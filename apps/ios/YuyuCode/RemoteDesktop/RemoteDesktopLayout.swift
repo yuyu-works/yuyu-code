@@ -33,6 +33,10 @@ struct RemoteDesktopLayout: Equatable {
   static let wheel = CGSize(width: 28, height: 112)
   static let wheelSlider = CGSize(width: 24, height: 32)
   static let wheelArea: CGFloat = 48
+  /// The most room the delay takes, with its longest words as large as they get.
+  static let latencyWidth: CGFloat = 212
+  /// How much of it is around the words, for a finger.
+  nonisolated static let latencyMargin = CGSize(width: 8, height: 13)
 
   let size: CGSize
   let safe: Insets
@@ -47,6 +51,8 @@ struct RemoteDesktopLayout: Equatable {
   let rightKey: CGPoint
   let middleKey: CGPoint
   let wheelStrip: CGRect
+  /// The top left corner of the delay, which is `touch` high and as wide as its words.
+  let latency: CGPoint
   /// The most room the panel may take; upright it is only as tall as what it holds.
   let panel: CGRect
 
@@ -122,6 +128,16 @@ struct RemoteDesktopLayout: Equatable {
         x: edge - 32 - Self.wheel.width / 2, y: row, width: Self.wheel.width, height: Self.wheel.height)
     }
 
+    // The delay goes into the black at the top left. Sideways that is beside the picture, clear of the
+    // screen's round corner and above a camera cutout. A wide tablet has black beside the toolbar.
+    if form == .sideways {
+      latency = CGPoint(x: 4, y: max(0, safe.left / 2 - Self.latencyMargin.height))
+    } else if form == .roomy, toolbar.minX - safe.left >= Self.latencyWidth {
+      latency = CGPoint(x: safe.left + 4, y: toolbar.midY - Self.touch / 2)
+    } else {
+      latency = CGPoint(x: safe.left + 4, y: safe.top)
+    }
+
     switch form {
     case .upright:
       let height = min(size.height * 0.45, toolbar.minY - safe.top - 8)
@@ -143,10 +159,15 @@ struct RemoteDesktopLayout: Equatable {
   /// What the picture keeps clear of.
   var covers: RemoteDesktopViewport.Covers { Self.covers(of: size, around: free, shrinksVideo: form == .roomy) }
 
+  /// Where the picture is as it is zoomed.
+  func picture(in viewport: RemoteDesktopViewport) -> CGRect {
+    Self.picture(of: video, in: size, clearOf: covers, viewport: viewport)
+  }
+
   /// The toolbar covers some of the picture as it is zoomed, so it needs a ground of its own. A hair
   /// under it does not matter: rounding alone can leave one.
   func toolbarCoversPicture(in viewport: RemoteDesktopViewport) -> Bool {
-    let covered = toolbar.intersection(Self.picture(of: video, in: size, clearOf: covers, viewport: viewport))
+    let covered = toolbar.intersection(picture(in: viewport))
     return covered.width > 1 && covered.height > 1
   }
 

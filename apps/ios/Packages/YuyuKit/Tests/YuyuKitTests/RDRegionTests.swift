@@ -811,6 +811,8 @@ private final class Viewing: Sendable {
       }
     }.first
   }
+  /// Whether the picture has stopped while the computer has yet to say if it ended it.
+  var isAsking: Bool { ending == nil && all.contains { if case .asking = $0 { true } else { false } } }
   /// What the computer let it do, in order, and who was in control.
   var modes: [(mode: RemoteDesktopMode, controller: RemoteDesktopControllerInfo?)] {
     all.compactMap {
@@ -1159,6 +1161,22 @@ extension RDRegionTests {
     bench.desktop.closeStreams()
     try await waitFor { if answers { await screen.isOver } else { await screen.pictures == 2 } }
     #expect(await screen.pictures == (answers ? 1 : 2))
+    await bench.control.stop()
+  }
+
+  /// The app hears of it as soon as the computer is asked, which may take its time to answer.
+  @Test func tellsThatTheComputerIsAskedAboutAPicture() async throws {
+    var timing = fastTiming
+    timing.waitingAnswer = .seconds(60)
+    let bench = try await NodeBench(timing: timing, p2p: .open)
+    let viewer = try await bench.watched()
+    await bench.host.silence()
+    bench.desktop.closeStreams()
+    try await waitFor { viewer.isAsking }
+    // Nothing is left to ask on once the session's connection goes.
+    await bench.host.drop()
+    try await waitFor { viewer.ending != nil }
+    #expect(await viewer.comesBack)
     await bench.control.stop()
   }
 

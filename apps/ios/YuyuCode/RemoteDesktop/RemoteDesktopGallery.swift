@@ -12,6 +12,8 @@
   enum RemoteDesktopGallery {
     static var isOn: Bool { UserDefaults.standard.string(forKey: "KettuGallery") == "remote-desktop" }
 
+    /// Whether a state is asked for: one of those above, `slow` for a poor network or `asking` for a
+    /// picture that has stopped.
     static func has(_ state: String) -> Bool {
       UserDefaults.standard.string(forKey: "KettuRemoteState")?.split(separator: ",").contains(Substring(state)) == true
     }
