@@ -2611,10 +2611,8 @@ class RelayRegionStore {
     const rows = this.knownRegionRows();
     const sponsorRows: RelayRegionRow[] = this.officialActive() && this.sponsorList !== null
       ? this.sponsorList.regions.filter((region: ListedRegion): boolean => region.state === 'active')
-        .map((region: ListedRegion): RelayRegionRow => {
-          const row = this.rowOf(region.id, region.origin, region.name, region.names, region.state, region.pin !== null);
-          return row;
-        })
+        .map((region: ListedRegion): RelayRegionRow =>
+          this.rowOf(region.id, region.origin, region.name, region.names, region.state, region.pin !== null))
       : [];
     const ownRows = Array.from(this.ownRelays.values()).map((own: OwnRelayEndpoint): RelayRegionRow => {
       const displayName = own.name !== undefined && own.name.length > 0

@@ -798,9 +798,9 @@ test('sponsored host routes use the sponsored label in connection settings', () 
     id: 'sponsor-host', connection: 'relay', relayOrigin: sponsor.origin, relayIsOwn: false,
     relayRegion: 'Singapore Sponsor',
   };
-  assert.equal(view.reachLabel(host), 'Sponsored node · Singapore Sponsor');
+  assert.equal(view.reachLabel(host), 'Sponsored · Singapore Sponsor');
   view.strings.language = 'zh-CN';
-  assert.equal(view.reachLabel(host), '赞助节点 · Singapore Sponsor');
+  assert.equal(view.reachLabel(host), '赞助 · Singapore Sponsor');
 });
 
 test('node row identity changes for timing, failure, selection, usage and language', () => {
@@ -883,12 +883,13 @@ test('pure-official region picker excludes own relays, never leaks hostnames/IPs
   const sponsorGroup = page.match(/if \(!this\.regions\.officialOnly && this\.sponsorPickerRows\(\)\.length > 0\) \{[\s\S]*?\n          \}/);
   assert.ok(sponsorGroup, 'sponsor group builder exists');
   assert.match(sponsorGroup[0], /\.alignItems\(HorizontalAlign\.Start\)/);
+  assert.match(page, /\.constraintSize\(\{ maxWidth: '45%' \}\)/);
   assert.doesNotMatch(page, /\.width\(8\)\n\s*\.height\(8\)\n\s*\.borderRadius\(4\)/);
   const connectionCopy = readFileSync(new URL('../main/ets/yuyu/ConnectionStrings.ets', import.meta.url), 'utf8');
   assert.match(connectionCopy, /Sponsored nodes/);
   assert.match(connectionCopy, /赞助节点/);
-  assert.match(connectionCopy, /Sponsored node · %s/);
-  assert.match(connectionCopy, /赞助节点 · %s/);
+  assert.match(connectionCopy, /Sponsored · %s/);
+  assert.match(connectionCopy, /赞助 · %s/);
   const hostsPage = readFileSync(new URL('../main/ets/pages/HostsView.ets', import.meta.url), 'utf8');
   assert.match(hostsPage, /formatSponsorRouteLabel/);
   assert.match(hostsPage, /this\.regions\.sponsorRows/);

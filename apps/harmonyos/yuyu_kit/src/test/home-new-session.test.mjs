@@ -104,15 +104,15 @@ test('formatHostRouteDisplay labels known sponsored relay origins as sponsored',
   const copy = {
     ...unifiedHostRouteCopy('en'),
     sponsorBadge: 'Sponsored node',
-    sponsorRegionBadge: 'Sponsored node · %s',
+    sponsorRegionBadge: 'Sponsored · %s',
   };
   assert.equal(formatHostRouteDisplay(host, [], [], { hasOfficial: true, hasOwn: false, ownPinned: false, ownOrigin: null }, copy, sponsorRows).badge,
-    'Sponsored node · Singapore Sponsor');
+    'Sponsored · Singapore Sponsor');
   assert.equal(formatHostRouteDisplay({ ...host, relayRegion: '' }, [], [],
     { hasOfficial: true, hasOwn: false, ownPinned: false, ownOrigin: null }, copy, sponsorRows).badge,
-    'Sponsored node · Singapore Sponsor');
+    'Sponsored · Singapore Sponsor');
   assert.equal(formatHostRouteDisplay(host, [], [], { hasOfficial: true, hasOwn: false, ownPinned: false, ownOrigin: null },
-    { ...copy, sponsorRegionBadge: 'Sponsored node · %s' }, [
+    { ...copy, sponsorRegionBadge: 'Sponsored · %s' }, [
       { ...sponsorRows[0], name: '192.0.2.45', names: {} },
     ]).badge, 'Sponsored node');
 });

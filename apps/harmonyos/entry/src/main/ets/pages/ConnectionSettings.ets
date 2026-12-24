@@ -540,7 +540,8 @@ export struct ConnectionSettings {
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink2)
                     .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: '45%' });
                 }
                 .alignItems(VerticalAlign.Center);
               }
