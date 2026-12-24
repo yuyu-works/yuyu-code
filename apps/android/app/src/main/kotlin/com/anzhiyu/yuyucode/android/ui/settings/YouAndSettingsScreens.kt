@@ -161,6 +161,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
+import com.anzhiyu.yuyucode.android.ui.common.PullToRefresh
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
@@ -575,6 +576,8 @@ internal fun SettingsLazyPage(
     topPadding: Dp = 14.dp,
     bottomPadding: Dp = 36.dp,
     itemSpacing: Dp = 20.dp,
+    /** Lets the page be pulled down to read again what it shows. */
+    onRefresh: (suspend () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val colors = Palette.colors
@@ -590,20 +593,24 @@ internal fun SettingsLazyPage(
                 .fillMaxSize()
                 .background(colors.desk),
         ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .yuyuHazeSource(hazeState),
-                contentPadding = PaddingValues(
-                    start = horizontalPadding,
-                    end = horizontalPadding,
-                    top = statusTop + PHONE_TOP_BAR_HEIGHT_DP.dp + topPadding,
-                    bottom = navBottom + bottomPadding,
-                ),
-                verticalArrangement = Arrangement.spacedBy(itemSpacing),
-                content = content,
-            )
+            val top = statusTop + PHONE_TOP_BAR_HEIGHT_DP.dp + topPadding
+            val list = @Composable {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .yuyuHazeSource(hazeState),
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding,
+                        end = horizontalPadding,
+                        top = top,
+                        bottom = navBottom + bottomPadding,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(itemSpacing),
+                    content = content,
+                )
+            }
+            if (onRefresh == null) list() else PullToRefresh(topPadding = top, onRefresh = onRefresh) { list() }
 
             SettingsTopBar(
                 title = title,

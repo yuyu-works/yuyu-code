@@ -624,6 +624,7 @@ import Testing
     #expect(Set(scopes.map(\.ownRelayKeychainNamespace)).count == 3)
     #expect(Set(scopes.map(\.deviceIdDefaultsKey)).count == 3)
     #expect(Set(scopes.map(\.hostFilterDefaultsKey)).count == 3)
+    #expect(Set(scopes.map(\.openTeamDefaultsKey)).count == 3)
     #expect(Set(scopes.map(\.hostOrderDefaultsKey)).count == 3)
     #expect(Set(scopes.map { $0.knownHostsFile(base: base).path }).count == 3)
     #expect(Set(scopes.map { $0.deviceCacheFolder(base: base).path }).count == 3)

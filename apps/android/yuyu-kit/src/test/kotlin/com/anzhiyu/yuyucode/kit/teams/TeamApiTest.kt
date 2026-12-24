@@ -1,0 +1,172 @@
+package com.anzhiyu.yuyucode.kit.teams
+
+import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
+import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.IOException
+import java.time.Instant
+
+class TeamApiTest {
+    private val asked = ArrayList<AccountHttpRequest>()
+
+    /** The tokens a sign-in gives, one after the other. None is left once they are used up. */
+    private class SignIn(private val tokens: List<String>, override val isSignedIn: Boolean = true) : TeamSignIn {
+        val refused = ArrayList<String>()
+
+        override suspend fun token(refused: String?): String? {
+            refused?.let(this.refused::add)
+            return tokens.getOrNull(this.refused.size)
+        }
+    }
+
+    private fun api(signIn: TeamSignIn = SignIn(listOf("first", "second")), fetch: (AccountHttpRequest) -> AccountHttpResponse) =
+        TeamApi("https://yuyu.example", AccountHttpFetcher { request -> asked.add(request); fetch(request) }, signIn)
+
+    private fun answer(status: Int, body: String, headers: Map<String, String> = emptyMap()) =
+        AccountHttpResponse(status, body.toByteArray(), headers)
+
+    /** What came of asking for the teams. */
+    private suspend fun failure(api: TeamApi): TeamCallException? = try {
+        api.teams()
+        null
+    } catch (e: TeamCallException) {
+        e
+    }
+
+    @Test
+    fun `a refusal without the service's own reason says nothing about a team`() = runTest {
+        val foreign = listOf(
+            answer(404, "<html>Not Found</html>"),
+            answer(403, ""),
+            answer(404, "{}"),
+            answer(404, """{"message":"no Route matched with those values"}"""),
+            answer(404, """{"error":"Not Found"}"""),
+            answer(403, """{"error":{"code":"forbidden"}}"""),
+            answer(401, "<html>Sign in to this network</html>"),
+            // A service in trouble does not know what is there.
+            answer(502, """{"error":"bad_gateway"}"""),
+            answer(503, """{"error":"not_found"}"""),
+            answer(302, ""),
+        )
+        for (response in foreign) {
+            val failure = failure(api { response })
+            assertTrue(failure is TeamCallException.Unreachable, "HTTP ${response.statusCode} ${response.body.toString(Charsets.UTF_8)}: $failure")
+        }
+        assertTrue(failure(api { throw IOException("No network") }) is TeamCallException.Unreachable)
+    }
+
+    @Test
+    fun `a refusal with a reason of its own is told apart`() = runTest {
+        fun refusal(failure: TeamCallException?) = failure as TeamCallException.Refused
+
+        assertTrue(refusal(failure(api { answer(404, """{"error":"not_found"}""") })).isNotThere)
+        assertTrue(refusal(failure(api { answer(403, """{"error":"forbidden"}""") })).isNotThere)
+        // These are about this phone or its sign-in, not about the team.
+        assertFalse(refusal(failure(api { answer(403, """{"error":"device_not_allowed"}""") })).isNotThere)
+        assertFalse(refusal(failure(api { answer(403, """{"error":"reauth_required"}""") })).isNotThere)
+        assertFalse(refusal(failure(api { answer(409, """{"error":"not_initialized"}""") })).isNotThere)
+
+        val limited = refusal(failure(api { answer(429, """{"error":"rate_limited"}""", mapOf("retry-after" to "7")) }))
+        assertFalse(limited.isNotThere)
+        assertEquals(7_000L, limited.retryAfterMs)
+    }
+
+    @Test
+    fun `an answer that is not a list is not an empty list`() = runTest {
+        for (body in listOf("<html>Welcome</html>", "", "[]", "{}", """{"teams":{}}""", """{"teams":[1]}""", """{"teams":[{"id":"../x"}]}""")) {
+            assertTrue(failure(api { answer(200, body) }) is TeamCallException.Unreachable, body)
+        }
+        assertEquals(emptyList<TeamRow>(), api { answer(200, """{"teams":[]}""") }.teams())
+        assertEquals(emptyList<TeamRow>(), api { answer(200, """{"teams":null}""") }.teams())
+    }
+
+    @Test
+    fun `a token that is not taken is renewed once`() = runTest {
+        val signIn = SignIn(listOf("first", "second"))
+        val teams = api(signIn) { request ->
+            if (request.headers["Authorization"] == "Bearer second") answer(200, """{"teams":[]}""") else answer(401, """{"error":"invalid_token"}""")
+        }.teams()
+        assertEquals(emptyList<TeamRow>(), teams)
+        assertEquals(listOf("first"), signIn.refused)
+        assertEquals(listOf("https://yuyu.example/api/v1/teams"), asked.map { it.url }.distinct())
+        assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun `only the service itself or a missing sign-in asks for a new one`() = runTest {
+        val refuse = { _: AccountHttpRequest -> answer(401, """{"error":"invalid_token"}""") }
+        assertTrue(failure(api(fetch = refuse)) is TeamCallException.SignInNeeded)
+        assertEquals(2, asked.size)
+
+        // A renewal that did not come through on the way leaves the sign-in as it is.
+        assertTrue(failure(api(SignIn(listOf("first")), refuse)) is TeamCallException.Unreachable)
+        assertTrue(failure(api(SignIn(emptyList()), refuse)) is TeamCallException.Unreachable)
+        assertTrue(failure(api(SignIn(emptyList(), isSignedIn = false), refuse)) is TeamCallException.SignInNeeded)
+    }
+
+    @Test
+    fun `one odd name does not hide the other teams`() = runTest {
+        val body = """{"teams":[
+            {"id":"$TEAM","name":"\u0007\u202e","role":"owner"},
+            {"id":"${TEAM.dropLast(1)}7","name":" Payments ","role":"member","restoreReplayMode":true}
+        ]}"""
+        assertEquals(
+            listOf(TeamRow(TEAM, "", "owner", false), TeamRow("${TEAM.dropLast(1)}7", "Payments", "member", true)),
+            api { answer(200, body) }.teams(),
+        )
+    }
+
+    @Test
+    fun `the service's own sample answers are read`() = runTest {
+        val samples = javaClass.getResource("/team-mobile.json")!!.readText().let(Json::parseToJsonElement)
+            .jsonObject.getValue("samples").jsonArray.associate { sample ->
+                val fields = sample.jsonObject
+                fields.getValue("name").jsonPrimitive.content to fields
+            }
+
+        /** Asks the sample of that name, which has to be asked for by its own address. */
+        fun sample(name: String) = api { request ->
+            val fields = samples.getValue(name)
+            assertEquals("https://yuyu.example" + fields.getValue("path").jsonPrimitive.content, request.url)
+            answer(fields.getValue("status").jsonPrimitive.content.toInt(), fields.getValue("response").toString())
+        }
+
+        val members = sample("members").members(TEAM)
+        assertEquals(3, members.size)
+        assertEquals("5a3c0000-0000-4000-8000-000000000003", members[0].accountId)
+        assertFalse(members.any { it.isSuspended || it.isRemoved || it.name.isNullOrBlank() })
+
+        val requests = sample("requests").deviceRequests(TEAM)
+        assertEquals(2, requests.size)
+        assertEquals(Instant.parse("2026-01-04T03:04:05.12Z").toEpochMilli(), requests[0].expiresAtMs)
+        assertEquals(requests.map { it.requestId }, requests.map { TeamIds.text(TeamIdentity.verifyEnrollment(it.record).request) })
+
+        val devices = sample("devices").devices(TEAM)
+        assertEquals("iPhone 15", devices.single { it.deviceId == "ae8ef8da-adaf-256b-9259-efda6607e2f4" }.model)
+        assertNull(devices.single { it.deviceId == "ffd5c4a7-3320-ec1f-bb50-dba76d9f7e94" }.model)
+    }
+
+    @Test
+    fun `an id that is no id never becomes part of an address`() {
+        for (id in listOf("", "../../me", TEAM.uppercase(), "$TEAM/devices", TEAM.replace("-", ""))) {
+            assertFalse(TeamIds.isCanonical(id), id)
+            assertTrue(runCatching { TeamPlace(id) }.isFailure, id)
+        }
+        assertEquals(TEAM, TeamIds.text(TeamIds.bytes(TEAM)))
+    }
+
+    private companion object {
+        const val TEAM = "5a3c0000-0000-4000-8000-000000000002"
+    }
+}

@@ -375,6 +375,37 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun `the display in the picture is the one the computer or this device last chose`() = runTest {
+        fun display(index: Int, width: Int) =
+            RemoteDesktopDisplay(id = index + 7, index = index, name = "", width = width, height = 1080, scaleFactor = 2.0)
+        val h = createHarness()
+        fun shown() = h.controller.uiState.value.activeDisplay?.width
+        try {
+            h.controller.start()
+            runCurrent()
+            assertNull(shown())
+            val session = h.transport!!.openedSessions[0]
+            val both = listOf(display(index = 1, width = 2560), display(index = 0, width = 3840))
+            bringToLive(
+                session, RemoteDesktopRouteKind.DIRECT,
+                ready = sampleSessionReady(session.viewerId).copy(displays = both, activeDisplayIndex = 0),
+            )
+            assertEquals(3840, shown())
+            h.controller.selectDisplay(1)
+            assertEquals(2560, shown())
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.DisplaysChanged(listOf(display(index = 1, width = 1920)), activeDisplayIndex = 1),
+                ),
+            )
+            runCurrent()
+            assertEquals(1920, shown())
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun `without a data lane it says so as the session opens`() = runTest {
         for (names in listOf(listOf("input.clicks"), emptyList())) {
             val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ ->
