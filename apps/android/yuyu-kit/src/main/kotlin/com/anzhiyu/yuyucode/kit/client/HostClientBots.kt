@@ -476,12 +476,19 @@ suspend fun HostClient.unarchiveBotRequests(requestIds: List<String>): List<BotR
 }
 
 /** Copies a Bot work session into a regular user-owned project session (`bots.copyAsMySession`). */
-suspend fun HostClient.copyBotWorkAsMySession(sessionId: String): BotCopiedSessionResult = call<BotCopiedSessionResult>(
-    "bots.copyAsMySession",
-    buildJsonObject { put("sessionId", sessionId) },
-).also {
-    // With a host id the copy is on another computer, whose pictures are kept apart from this one's.
-    if (it.hostId == null) pictures.copied(sessionId, to = it.session.id)
+suspend fun HostClient.copyBotWorkAsMySession(sessionId: String): BotCopiedSessionResult {
+    pictures.beginSessionUse(sessionId)
+    try {
+        return call<BotCopiedSessionResult>(
+            "bots.copyAsMySession",
+            buildJsonObject { put("sessionId", sessionId) },
+        ).also {
+            // With a host id the copy is on another computer, whose pictures are kept apart from this one's.
+            if (it.hostId == null) pictures.copied(sessionId, to = it.session.id)
+        }
+    } finally {
+        pictures.finishSessionUse(sessionId)
+    }
 }
 
 /** Detaches a single Bot work session and promotes it into a regular user project session (`bots.detachSession`). */

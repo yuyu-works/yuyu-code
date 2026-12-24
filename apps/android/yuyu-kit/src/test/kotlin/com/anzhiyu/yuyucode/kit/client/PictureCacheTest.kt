@@ -224,6 +224,31 @@ class PictureCacheTest {
     }
 
     @Test
+    fun `a picture that arrives after its session was deleted is not kept`() = runBlocking {
+        val asked = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val host = PictureHost {
+            asked.complete(Unit)
+            gate.await()
+        }
+        val picture = picture(7)
+        host.add(picture, "s1")
+        val pictures = store().of(HOST)
+        val client = client(host, pictures)
+        val onItsWay = async { client.sessionPicture("s1", PictureCache.nameOf(picture)) }
+
+        asked.await()
+        pictures.forget(setOf("s1"))
+        PictureCache.awaitQueue()
+        assertEquals(1, pictures.retainedDeletedSessionCount)
+        gate.complete(Unit)
+        assertArrayEquals(picture, onItsWay.await())
+        PictureCache.awaitQueue()
+        assertFalse(holds(picture))
+        assertEquals(0, pictures.retainedDeletedSessionCount)
+    }
+
+    @Test
     fun `a picture whose file was damaged is fetched again`() = runBlocking {
         val host = PictureHost()
         val picture = picture(1)
@@ -373,6 +398,7 @@ class PictureCacheTest {
         assertTrue(holds(shared))
         assertTrue(holds(forked))
         assertTrue(holds(unsent))
+        assertEquals(0, pictures.retainedDeletedSessionCount)
 
         pictures.forget(setOf("s2", forks[0]))
         assertFalse(holds(shared))
@@ -384,6 +410,7 @@ class PictureCacheTest {
         // A picture taken out of its draft before it was sent has no one left either.
         client.removeAttachment(draft.id)
         assertFalse(holds(unsent))
+        assertEquals(0, pictures.retainedDeletedSessionCount)
     }
 
     /** A copy made on another computer uses nothing kept for this one. */

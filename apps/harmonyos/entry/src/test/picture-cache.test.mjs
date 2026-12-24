@@ -44,10 +44,11 @@ const settled = async () => { for (let i = 0; i < 40; i++) await new Promise((do
 const THUMB = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
 
 /** A computer: it keeps what it is sent and notes every request. */
-function computer() {
+function computer(origin) {
   const it = { asked: [], blobs: new Map(), attachments: new Map(), sessions: ['s1'], next: 0, held: undefined };
   const summary = (id) => ({
-    id, agentId: 'claude', projectPath: '/work/app', title: id, status: 'ready', createdAt: 1, updatedAt: 2,
+    id, agentId: 'claude', projectPath: '/work/app', title: id, status: 'ready',
+    ...(origin === undefined ? {} : { origin }), createdAt: 1, updatedAt: 2,
   });
   const answer = async ({ method, params }, upload) => {
     if (method === 'attachments.add') {
@@ -63,6 +64,10 @@ function computer() {
     if (method === 'sessions.create' || method === 'sessions.fork') {
       it.sessions.push(`s${it.sessions.length + 1}`);
       return summary(it.sessions.at(-1));
+    }
+    if (method === 'bots.copyAsMySession') {
+      it.sessions.push('s-copy');
+      return { session: summary('s-copy'), hostId: null };
     }
     if (method === 'sessions.list') return it.sessions.map(summary);
     if (method === 'sessions.delete') it.sessions = it.sessions.filter((id) => id !== params.sessionId);
@@ -241,6 +246,45 @@ test('a picture on its way when all are cleared is not kept', async (t) => {
   assert.deepEqual(await app.stored(), []);
 });
 
+test('a picture that arrives after its session was deleted is not kept', async (t) => {
+  const root = await place(t);
+  const mac = computer();
+  const bytes = picture(6);
+  mac.blobs.set(hashOf(bytes), bytes);
+  const app = await start(root, { h1: mac });
+  let release;
+  mac.held = new Promise((done) => { release = done; });
+  const onItsWay = app.store.fetchSessionBlobUrl('h1/s1', hashOf(bytes));
+  await settled();
+  assert.equal(mac.asked.filter((method) => method === 'sessions.blob').length, 1);
+  assert.equal(await app.store.deleteSession('h1/s1'), true);
+  await settled();
+  await app.pictures.size();
+  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 1);
+  release();
+  await onItsWay;
+  await settled();
+  await app.pictures.size();
+  assert.deepEqual(await app.stored(), []);
+  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 0);
+});
+
+test('deleted session names leave the cache once their pictures are gone', async (t) => {
+  const root = await place(t);
+  const app = await start(root, { h1: computer() });
+  const cache = app.pictures.of('h1');
+  for (let index = 1; index <= 12; index++) {
+    const sessionId = `deleted-${index}`;
+    const bytes = picture(index);
+    const attachment = await app.attach('h1', bytes);
+    await app.call('h1', app.wire('h1').queueText(sessionId, 'look', [attachment]));
+    await settled();
+    cache.forget([sessionId]);
+    await settled();
+    assert.equal(cache.retainedDeletedSessionCount, 0);
+  }
+});
+
 test('deleting a session leaves the pictures its fork still shows', async (t) => {
   const root = await place(t);
   const mac = computer();
@@ -253,8 +297,31 @@ test('deleting a session leaves the pictures its fork still shows', async (t) =>
   await settled();
   assert.equal(await app.store.fetchSessionBlobUrl('h1/s2', hashOf(bytes)), urlOf(bytes));
   assert.equal(mac.fetched(), 0);
+  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 0);
 
   await app.store.deleteSession('h1/s2');
+  await settled();
+  assert.deepEqual(await app.stored(), []);
+  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 0);
+});
+
+test('copying a session leaves its pictures when the source is deleted', async (t) => {
+  const root = await place(t);
+  const mac = computer();
+  const app = await start(root, { h1: mac });
+  const bytes = picture(1);
+  const attachment = await app.attach('h1', bytes);
+  await app.call('h1', app.wire('h1').queueText('s1', 'Photo', [attachment]));
+  await settled();
+
+  const copied = await app.call('h1', app.wire('h1').copyBotWorkAsMySession('s1'));
+  assert.equal(copied.botCopiedSession.session.id, 's-copy');
+  assert.equal(await app.store.deleteSession('h1/s1'), true);
+  await settled();
+  assert.deepEqual(await app.stored(), [hashOf(bytes)]);
+  assert.equal(app.pictures.of('h1').retainedDeletedSessionCount, 0);
+
+  assert.equal(await app.store.deleteSession('h1/s-copy'), true);
   await settled();
   assert.deepEqual(await app.stored(), []);
 });
@@ -282,7 +349,33 @@ test('a picture taken out of its draft goes, unless a session has it as well', a
   await app.send('h1', 's1', picture(2));
   for (const { id } of [record, again]) await app.call('h1', app.wire('h1').removeAttachment(id));
   await settled();
+  await app.pictures.size();
   assert.deepEqual(await app.stored(), [hashOf(picture(2))]);
+});
+
+test('deleting sessions removes their unsent draft pictures, including after reconnect', async (t) => {
+  const root = await place(t);
+  const mac = computer('user');
+  mac.sessions = ['s1', 's2'];
+  const app = await start(root, { h1: mac });
+  await app.sessionsNow('h1');
+  const local = await app.attach('h1', picture(1));
+  const remote = await app.attach('h1', picture(2));
+  app.store.drafts.set('h1/s1', { text: '', held: [], attachments: [local], attachmentHost: 'h1' });
+  app.store.drafts.set('h1/s2', {
+    text: '', held: [{ id: 'held-s2', text: '', attachments: [remote] }], attachmentHost: 'h1',
+  });
+  await settled();
+  assert.equal((await app.stored()).length, 2);
+
+  assert.equal(await app.store.deleteSession('h1/s1'), true);
+  await settled();
+  assert.deepEqual(await app.stored(), [hashOf(picture(2))]);
+
+  mac.sessions = [];
+  await app.sessionsNow('h1');
+  await settled();
+  assert.deepEqual(await app.stored(), []);
 });
 
 // MARK: On screen

@@ -210,6 +210,7 @@ import com.anzhiyu.yuyucode.kit.model.BotWebhookSecretResult
 import com.anzhiyu.yuyucode.kit.model.BotWorkspaceEntry
 import com.anzhiyu.yuyucode.kit.model.BotWorkspaceFileContent
 import com.anzhiyu.yuyucode.kit.model.BotWorkspaceList
+import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.SshAccessLease
 import com.anzhiyu.yuyucode.kit.model.CachedThread
@@ -2053,8 +2054,7 @@ class HostModel(
                     if (shownSessionIds.remove(parsed.sessionId)) {
                         syncShownSessions()
                     }
-                    saveDraft(parsed.sessionId, SessionDraft())
-                    client.pictures.forget(setOf(parsed.sessionId))
+                    forgetDeletedSessionPictures(setOf(parsed.sessionId))
                     app?.notifications?.cancelForSession(id, parsed.sessionId)
                 }
                 sessionModels.values.toList().forEach { model ->
@@ -2525,7 +2525,7 @@ class HostModel(
                         hostCache.apply(event)
                     }
                 }
-                client.pictures.forget(hostCache.deletedSessions(summariesBefore))
+                forgetDeletedSessionPictures(hostCache.deletedSessions(summariesBefore))
                 tasksApplied = true
                 anyCoreApplied = true
                 anyDataApplied = true
@@ -2710,7 +2710,7 @@ class HostModel(
                 sessionsRevision = null
             }
         }
-        client.pictures.forget(hostCache.deletedSessions(summariesBefore))
+        forgetDeletedSessionPictures(hostCache.deletedSessions(summariesBefore))
         synchronized(listRevisionLock) {
             sessionSummaryChangeSeq += 1L
             sessionsBaselineChangeSeq = sessionSummaryChangeSeq
@@ -3176,6 +3176,31 @@ class HostModel(
         if (savesDrafts) drafts?.save(id, sessionId, draft)
     }
 
+    /** Removes the pictures a deleted session's saved draft no longer owns. */
+    private fun discardSessionDrafts(sessionIds: Set<String>) {
+        for (sessionId in sessionIds) {
+            val draft = drafts?.read(id, sessionId)
+            if (draft != null) {
+                val attachmentIds = buildSet {
+                    draft.attachments.forEach { add(it.id) }
+                    draft.unsent.forEach { message ->
+                        message.content.forEach { part ->
+                            val ref = (part as? UserContent.Ref)?.ref as? ContentRef.AttachmentRef
+                            ref?.attachment?.id?.let(::add)
+                        }
+                    }
+                }
+                attachmentIds.forEach { client.pictures.removed(it) }
+            }
+            saveDraft(sessionId, SessionDraft())
+        }
+    }
+
+    private fun forgetDeletedSessionPictures(sessionIds: Set<String>) {
+        discardSessionDrafts(sessionIds)
+        client.pictures.forget(sessionIds)
+    }
+
     /** Keeps a session still on screen from saving drafts again once they are removed with the computer. */
     fun stopSavingDrafts() {
         savesDrafts = false
@@ -3437,11 +3462,8 @@ class HostModel(
         hostCache.deleteSettled(sessionId, at = token, deleted = deleted)
         val pendingDraftIds = consumePendingDeleteDrafts(sessionId, token)
         if (deleted && pendingDraftIds != null) {
-            for (sid in pendingDraftIds) {
-                removeSessionModel(sid)
-                saveDraft(sid, SessionDraft())
-            }
-            client.pictures.forget(pendingDraftIds)
+            for (sid in pendingDraftIds) removeSessionModel(sid)
+            forgetDeletedSessionPictures(pendingDraftIds)
         }
         publishCache()
         persistLists()

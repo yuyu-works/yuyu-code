@@ -187,14 +187,21 @@ suspend fun HostClient.forkSession(
     sessionId: String,
     entryId: String? = null,
     worktree: ForkWorktreeMode? = null,
-): SessionSummary = call<SessionSummary>(
-    "sessions.fork",
-    buildJsonObject {
-        put("sessionId", sessionId)
-        if (!entryId.isNullOrBlank()) put("entryId", entryId)
-        if (worktree != null) put("worktree", worktree.rawValue)
-    },
-).also { pictures.copied(sessionId, to = it.id) }
+): SessionSummary {
+    pictures.beginSessionUse(sessionId)
+    try {
+        return call<SessionSummary>(
+            "sessions.fork",
+            buildJsonObject {
+                put("sessionId", sessionId)
+                if (!entryId.isNullOrBlank()) put("entryId", entryId)
+                if (worktree != null) put("worktree", worktree.rawValue)
+            },
+        ).also { pictures.copied(sessionId, to = it.id) }
+    } finally {
+        pictures.finishSessionUse(sessionId)
+    }
+}
 
 /** Cancels a scheduled auto-continue after a rate limit resets (`sessions.cancelContinue`). */
 suspend fun HostClient.cancelContinue(sessionId: String) {
@@ -798,11 +805,16 @@ suspend fun HostClient.attachedPicture(id: String): ByteArray {
 
 /** The picture a thread keeps under [hash], asked of the host only when it is not on this device. */
 suspend fun HostClient.sessionPicture(sessionId: String, hash: String): ByteArray {
+    pictures.beginSessionUse(sessionId)
     val clearing = pictures.clearing
-    pictures.bytes(hash, sessionId)?.let { return it }
-    val read = blob(sessionId, hash)
-    if (read.mimeType.startsWith("image/")) pictures.keep(read.bytes, hash, sessionId, since = clearing)
-    return read.bytes
+    try {
+        pictures.bytes(hash, sessionId)?.let { return it }
+        val read = blob(sessionId, hash)
+        if (read.mimeType.startsWith("image/")) pictures.keep(read.bytes, hash, sessionId, since = clearing)
+        return read.bytes
+    } finally {
+        pictures.finishSessionUse(sessionId)
+    }
 }
 
 /** The host took [content]: the pictures in it are the session's from now on. */

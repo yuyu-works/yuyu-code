@@ -7773,12 +7773,30 @@ export class AppStore {
   }
 
   private discardSessionDraft(fullSessionId: string): void {
+    const draft = this.loadDraft(fullSessionId);
+    const hostId = draft.attachmentHost ?? fullSessionId.substring(0, fullSessionId.indexOf('/'));
+    const attachmentsByHost: Map<string, Set<string>> = new Map();
+    const addAttachment = (attachmentHost: string, attachmentId: string): void => {
+      const attachments = attachmentsByHost.get(attachmentHost) ?? new Set<string>();
+      attachments.add(attachmentId);
+      attachmentsByHost.set(attachmentHost, attachments);
+    };
+    for (const attachment of draft.attachments ?? []) addAttachment(hostId, attachment.id);
+    for (const held of draft.held) {
+      for (const attachment of held.attachments ?? []) addAttachment(hostId, attachment.id);
+    }
+    const box = this.attachmentDrafts.get(fullSessionId);
+    if (box !== undefined) {
+      for (const item of box.items) if (item.record !== undefined) addAttachment(box.hostId, item.record.id);
+    }
+    for (const [attachmentHost, attachments] of attachmentsByHost) {
+      for (const attachmentId of attachments) this.deviceCache?.pictures?.of(attachmentHost).removed(attachmentId);
+    }
     const timer = this.draftTimers.get(fullSessionId);
     if (timer !== undefined) {
       clearTimeout(timer);
       this.draftTimers.delete(fullSessionId);
     }
-    const box = this.attachmentDrafts.get(fullSessionId);
     if (box !== undefined) {
       box.releaseTiles(box.items);
       this.attachmentDrafts.delete(fullSessionId);
@@ -8592,9 +8610,18 @@ export class AppStore {
 
   private receiveUpdate(hostId: string, update: LiveSessionUpdate): void {
     if (update.listedSessionIds !== undefined) {
-      this.deviceCache?.pictures?.of(hostId).forgetMissing(this.allHostSessions(hostId)
-        .concat(this.archivedSessions.filter((s: SessionSummary): boolean => s.hostId === hostId)),
-      update.listedSessionIds);
+      const known = this.allHostSessions(hostId)
+        .concat(this.archivedSessions.filter((s: SessionSummary): boolean => s.hostId === hostId));
+      const listed = new Set<string>(update.listedSessionIds);
+      const deleted: string[] = [];
+      for (const session of known) {
+        const id = session.id.substring(session.id.indexOf('/') + 1);
+        if (session.origin !== 'task' && session.origin !== 'routine' && session.origin !== 'unknown' &&
+          !listed.has(id)) deleted.push(session.id);
+      }
+      for (const sessionId of deleted) this.discardSessionDraft(sessionId);
+      this.deviceCache?.pictures?.of(hostId).forget(deleted.map((id: string): string =>
+        id.substring(id.indexOf('/') + 1)));
     }
     if (update.publishedMarks !== undefined) {
       const marks = new Map(this.publishedArtifacts);

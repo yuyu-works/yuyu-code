@@ -300,11 +300,16 @@ class HostClient(
     }
 
     suspend fun prompt(sessionId: String, content: List<UserContent>) {
-        send("sessions.prompt", buildJsonObject {
-            put("sessionId", sessionId)
-            put("content", ModelJson.encodeToJsonElement(content))
-        })
-        sent(content, sessionId)
+        pictures.beginSessionUse(sessionId)
+        try {
+            send("sessions.prompt", buildJsonObject {
+                put("sessionId", sessionId)
+                put("content", ModelJson.encodeToJsonElement(content))
+            })
+            sent(content, sessionId)
+        } finally {
+            pictures.finishSessionUse(sessionId)
+        }
     }
 
     /** 将消息排入运行中轮次的队列；若主机直接发送则返回 null，否则返回队列项 ID。 */
@@ -313,14 +318,19 @@ class HostClient(
         content: List<UserContent>,
         comments: QueuedComments? = null,
     ): String? {
-        val params = buildJsonObject {
-            put("sessionId", sessionId)
-            put("content", ModelJson.encodeToJsonElement(content))
-            if (comments != null) put("comments", ModelJson.encodeToJsonElement(comments))
+        pictures.beginSessionUse(sessionId)
+        try {
+            val params = buildJsonObject {
+                put("sessionId", sessionId)
+                put("content", ModelJson.encodeToJsonElement(content))
+                if (comments != null) put("comments", ModelJson.encodeToJsonElement(comments))
+            }
+            val result = channel.request("sessions.queue", params) as? JsonObject
+            sent(content, sessionId)
+            return result?.str("itemId")
+        } finally {
+            pictures.finishSessionUse(sessionId)
         }
-        val result = channel.request("sessions.queue", params) as? JsonObject
-        sent(content, sessionId)
-        return result?.str("itemId")
     }
 
     suspend fun unqueue(sessionId: String, itemId: String) {
@@ -524,15 +534,20 @@ class HostClient(
         summarize: Boolean = false,
         provider: SessionProviderArg? = null,
     ) {
-        send("sessions.switchAgent", buildJsonObject {
-            put("sessionId", sessionId)
-            put("agentId", agentId)
-            put("content", ModelJson.encodeToJsonElement(content))
-            if (options.isNotEmpty()) put("options", JsonObject(options.mapValues { it.value.toJsonElement() }))
-            if (summarize) put("summarize", true)
-            if (provider != null) put("provider", provider.toJsonElement())
-        })
-        sent(content, sessionId)
+        pictures.beginSessionUse(sessionId)
+        try {
+            send("sessions.switchAgent", buildJsonObject {
+                put("sessionId", sessionId)
+                put("agentId", agentId)
+                put("content", ModelJson.encodeToJsonElement(content))
+                if (options.isNotEmpty()) put("options", JsonObject(options.mapValues { it.value.toJsonElement() }))
+                if (summarize) put("summarize", true)
+                if (provider != null) put("provider", provider.toJsonElement())
+            })
+            sent(content, sessionId)
+        } finally {
+            pictures.finishSessionUse(sessionId)
+        }
     }
 
     suspend fun answerDeviceAccess(

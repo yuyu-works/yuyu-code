@@ -87,6 +87,11 @@ export class PictureCache {
   private readonly store: PictureStore;
   /** How many times everything was deleted. */
   private clearings: number = 0;
+  /** Deleted sessions stay here only while a host operation can still bring their pictures back. */
+  private readonly deletedSessions: Set<string> = new Set();
+  private readonly sessionUses: Map<string, number> = new Map();
+
+  get retainedDeletedSessionCount(): number { return this.deletedSessions.size; }
 
   constructor(folder: string, store: PictureStore) {
     this.folder = folder;
@@ -102,6 +107,7 @@ export class PictureCache {
   /** The picture the computer names `hash`, as a data URL. The session uses it from now on. */
   picture(hash: string, sessionId: string): Promise<string | undefined> {
     return this.reading(async (): Promise<string | undefined> => {
+      if (this.deletedSessions.has(sessionId)) return undefined;
       const index = await this.index();
       const url = await this.read(hash, index);
       if (url !== undefined && index.pictures[hash]?.sessions.includes(sessionId) !== true) {
@@ -130,51 +136,57 @@ export class PictureCache {
     call: () => Promise<LiveSessionUpdate>): Promise<LiveSessionUpdate> {
     // A picture on its way when everything is deleted is not kept.
     const clearing = this.clearings;
-    const update = await call();
     const params = request.params ?? {};
-    const sessionId = String(params.sessionId ?? '');
-    switch (request.method) {
-      case 'attachments.add':
-        // The computer keeps an image as it came, so opening it needs no download.
-        if (upload !== undefined && update.attachment?.type === 'image') {
-          this.keepAttached(upload, update.attachment.mimeType ?? 'image/png', update.attachment.id, clearing);
-        }
-        break;
-      case 'attachments.remove':
-        this.removed(String(params.id));
-        break;
-      case 'sessions.blob':
-        if (update.sessionBlob?.mimeType.startsWith('image/')) {
-          this.keepFetched(update.sessionBlob.dataUrl, update.sessionBlob.mimeType, update.sessionBlob.hash,
-            sessionId, clearing);
-        }
-        break;
-      case 'sessions.create':
-        this.sent(attachedPictures(params.prompt), update.summary?.id);
-        break;
-      case 'sessions.prompt':
-      case 'sessions.queue':
-      case 'sessions.switchAgent':
-        this.sent(attachedPictures(params.content), sessionId);
-        break;
-      case 'bots.sendMain':
-      case 'bots.sendChat':
-        this.sent(attachedPictures(params.content), update.botSendMain?.sessionId);
-        break;
-      case 'sessions.fork':
-        this.copied(sessionId, update.summary?.id);
-        break;
-      case 'bots.copyAsMySession':
-        // With a host id the copy is on another computer, whose pictures are kept apart from this one's.
-        if (update.botCopiedSession?.hostId === null) this.copied(sessionId, update.botCopiedSession.session.id);
-        break;
-      case 'sessions.delete':
-        this.forget([sessionId]);
-        break;
-      default:
-        break;
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined;
+    const usingSession = sessionId !== undefined;
+    if (usingSession) this.beginSessionUse(sessionId);
+    try {
+      const update = await call();
+      switch (request.method) {
+        case 'attachments.add':
+          // The computer keeps an image as it came, so opening it needs no download.
+          if (upload !== undefined && update.attachment?.type === 'image') {
+            this.keepAttached(upload, update.attachment.mimeType ?? 'image/png', update.attachment.id, clearing);
+          }
+          break;
+        case 'attachments.remove':
+          this.removed(String(params.id));
+          break;
+        case 'sessions.blob':
+          if (update.sessionBlob?.mimeType.startsWith('image/')) {
+            this.keepFetched(update.sessionBlob.dataUrl, update.sessionBlob.mimeType, update.sessionBlob.hash,
+              sessionId ?? '', clearing);
+          }
+          break;
+        case 'sessions.create':
+          this.sent(attachedPictures(params.prompt), update.summary?.id);
+          break;
+        case 'sessions.prompt':
+        case 'sessions.queue':
+        case 'sessions.switchAgent':
+          this.sent(attachedPictures(params.content), sessionId);
+          break;
+        case 'bots.sendMain':
+        case 'bots.sendChat':
+          this.sent(attachedPictures(params.content), update.botSendMain?.sessionId);
+          break;
+        case 'sessions.fork':
+          this.copied(sessionId, update.summary?.id);
+          break;
+        case 'bots.copyAsMySession':
+          // With a host id the copy is on another computer, whose pictures are kept apart from this one's.
+          if (update.botCopiedSession?.hostId === null) this.copied(sessionId, update.botCopiedSession.session.id);
+          break;
+        case 'sessions.delete':
+          this.forget([sessionId]);
+          break;
+        default:
+          break;
+      }
+      return update;
+    } finally {
+      if (usingSession && sessionId !== undefined) this.finishSessionUse(sessionId);
     }
-    return update;
   }
 
   private keepAttached(bytes: Uint8Array, mimeType: string, attachmentId: string, clearing: number): void {
@@ -192,8 +204,10 @@ export class PictureCache {
   private keepFetched(dataUrl: string, mimeType: string, hash: string, sessionId: string, clearing: number): void {
     this.changing(async (): Promise<void> => {
       const bytes = await this.files.decodeBase64(dataUrl.substring(dataUrl.indexOf(',') + 1));
-      if (await this.write(bytes, hash, clearing) === undefined) return;
+      if (await this.write(bytes, hash, clearing, sessionId) === undefined) return;
+      if (this.deletedSessions.has(sessionId)) return;
       await this.update((index: PictureIndex): void => {
+        if (this.deletedSessions.has(sessionId)) return;
         const picture = this.using(index, hash, mimeType);
         picture.sessions = added(picture.sessions, sessionId);
       });
@@ -204,7 +218,7 @@ export class PictureCache {
 
   /** The computer took a message holding these attachments: their pictures are the session's from now on. */
   private sent(attachmentIds: string[], sessionId: string | undefined): void {
-    if (attachmentIds.length === 0 || sessionId === undefined) return;
+    if (attachmentIds.length === 0 || sessionId === undefined || this.deletedSessions.has(sessionId)) return;
     this.changing((): Promise<void> => this.update((index: PictureIndex): void => {
       for (const id of attachmentIds) {
         const hash = index.attachments[id];
@@ -218,7 +232,7 @@ export class PictureCache {
 
   /** Another session began with what this one holds, its pictures included. */
   private copied(sessionId: string, to: string | undefined): void {
-    if (to === undefined) return;
+    if (to === undefined || this.deletedSessions.has(sessionId) || this.deletedSessions.has(to)) return;
     this.changing((): Promise<void> => this.update((index: PictureIndex): void => {
       for (const picture of Object.values(index.pictures)) {
         if (picture.sessions.includes(sessionId)) picture.sessions = added(picture.sessions, to);
@@ -240,11 +254,25 @@ export class PictureCache {
   /** Deletes the pictures only these sessions used, once they are deleted for good. */
   forget(sessionIds: string[]): void {
     if (sessionIds.length === 0) return;
+    for (const sessionId of sessionIds) {
+      if ((this.sessionUses.get(sessionId) ?? 0) > 0) this.deletedSessions.add(sessionId);
+    }
     this.changing((): Promise<void> => this.update((index: PictureIndex): void => {
       for (const picture of Object.values(index.pictures)) {
         picture.sessions = picture.sessions.filter((it: string): boolean => !sessionIds.includes(it));
       }
     }));
+  }
+
+  private beginSessionUse(sessionId: string): void {
+    this.sessionUses.set(sessionId, (this.sessionUses.get(sessionId) ?? 0) + 1);
+  }
+
+  private finishSessionUse(sessionId: string): void {
+    const remaining = (this.sessionUses.get(sessionId) ?? 1) - 1;
+    if (remaining <= 0) this.sessionUses.delete(sessionId);
+    else this.sessionUses.set(sessionId, remaining);
+    this.changing((): Promise<void> => this.pruneDeletedSessions());
   }
 
   /**
@@ -265,6 +293,7 @@ export class PictureCache {
   /** Deletes every picture of this computer. */
   clearAll(): Promise<void> {
     this.clearings++;
+    this.deletedSessions.clear();
     return inTurn((): Promise<void> => this.files.remove(this.folder)).catch((): void => {});
   }
 
@@ -305,8 +334,10 @@ export class PictureCache {
   }
 
   /** The picture's name once its file is there, or undefined when it is not kept. */
-  private async write(bytes: Uint8Array, expected: string | undefined, clearing: number): Promise<string | undefined> {
-    if (bytes.length > this.store.limitBytes || clearing !== this.clearings) return undefined;
+  private async write(bytes: Uint8Array, expected: string | undefined, clearing: number,
+    sessionId?: string): Promise<string | undefined> {
+    if (bytes.length > this.store.limitBytes || clearing !== this.clearings ||
+      (sessionId !== undefined && this.deletedSessions.has(sessionId))) return undefined;
     const hash = await nameOf(bytes);
     if (expected !== undefined && expected !== hash) return undefined;
     await this.files.write(this.path(hash), bytes);
@@ -350,6 +381,13 @@ export class PictureCache {
     }
     const after = JSON.stringify(index);
     if (after !== before) await this.files.write(this.path(INDEX_NAME), utf8Encode(after));
+  }
+
+  /** A deletion marker lasts only until the host operation that could bring the session back ends. */
+  private async pruneDeletedSessions(): Promise<void> {
+    for (const sessionId of this.deletedSessions) {
+      if ((this.sessionUses.get(sessionId) ?? 0) === 0) this.deletedSessions.delete(sessionId);
+    }
   }
 }
 

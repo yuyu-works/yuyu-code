@@ -10,9 +10,12 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.ContentRef
+import com.anzhiyu.yuyucode.kit.model.DraftStore
+import com.anzhiyu.yuyucode.kit.model.SessionDraft
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.Dispatchers
@@ -25,7 +28,6 @@ import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -40,6 +42,7 @@ class SessionPicturesTest {
     private val hash = MessageDigest.getInstance("SHA-256").digest(photo).joinToString("") { "%02x".format(it) }
     private val downloads = mutableListOf<String>()
     private var sessions = listOf(summary("s1"), summary("s2"))
+    private val drafts by lazy { DraftStore(File(folder, "drafts"), delayMillis = 0L) }
 
     private fun summary(id: String) = SessionSummary(
         id = id,
@@ -84,6 +87,7 @@ class SessionPicturesTest {
             channel = channel(),
             deviceCache = null,
             dispatcher = Dispatchers.Unconfined,
+            drafts = drafts,
             pictures = PictureStore(folder).of(known.id),
         )
     }
@@ -134,11 +138,48 @@ class SessionPicturesTest {
         first.refreshAll()
 
         first.deleteSession("s1")
-        assertNotNull(first.client.pictures.bytes(attachment.id))
+        assertArrayEquals(photo, first.client.pictures.bytes(hash, "s2"))
 
         // The computer lists s2 no more.
         sessions = emptyList()
         first.refreshAll()
-        assertNull(first.client.pictures.bytes(attachment.id))
+        assertNull(first.client.pictures.bytes(hash, "s2"))
+    }
+
+    @Test
+    fun `deleting a session removes its unsent draft pictures`() = runBlocking {
+        val first = host()
+        first.refreshAll()
+        val local = Attachment(id = "local-draft", type = "image", name = "Local", mimeType = "image/jpeg")
+        val remote = Attachment(id = "remote-draft", type = "image", name = "Remote", mimeType = "image/jpeg")
+        val remotePhoto = photo.copyOf().also { it[0] = 2 }
+        first.client.pictures.keep(photo, local.id, since = first.client.pictures.clearing)
+        first.client.pictures.keep(remotePhoto, remote.id, since = first.client.pictures.clearing)
+        first.saveDraft("s1", SessionDraft(attachments = listOf(local)))
+        first.saveDraft(
+            "s2",
+            SessionDraft(
+                unsent = listOf(
+                    UnsentMessage(
+                        text = "Queued photo",
+                        content = listOf(UserContent.Ref(ContentRef.AttachmentRef(remote))),
+                        createdAt = 1L,
+                    ),
+                ),
+            ),
+        )
+        drafts.flushNow()
+        assertArrayEquals(photo, first.client.pictures.bytes(local.id))
+        assertArrayEquals(remotePhoto, first.client.pictures.bytes(remote.id))
+
+        first.deleteSession("s1")
+        assertNull(first.client.pictures.bytes(local.id))
+        assertArrayEquals(remotePhoto, first.client.pictures.bytes(remote.id))
+
+        sessions = emptyList()
+        first.refreshAll()
+        assertNull(first.client.pictures.bytes(remote.id))
+        assertNull(drafts.read(first.id, "s1"))
+        assertNull(drafts.read(first.id, "s2"))
     }
 }
