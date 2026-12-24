@@ -4181,7 +4181,14 @@ export class AgentHost {
             handed.map((server) => [
               server.name,
               createHash('sha256')
-                .update(JSON.stringify([server.spec, runOf(server).mode === 'agent']))
+                .update(
+                  JSON.stringify([
+                    server.spec,
+                    runOf(server).mode === 'agent',
+                    // One that waits is handed to no session until its user confirms its keys.
+                    this.hasHeldKeys(server.id),
+                  ]),
+                )
                 .digest('hex')
                 .slice(0, 16),
             ]),

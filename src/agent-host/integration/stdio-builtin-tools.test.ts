@@ -743,6 +743,20 @@ describe('a Marketplace server whose key waits for its user', () => {
     },
   )
 
+  it('is told to the sessions that opened without it once the key is given', async () => {
+    const { chat, id, open, put, window } = await openWithKey('command')
+    await put('two', 'one')
+    const other = await open()
+    const told = () => [id, other.id].map((each) => window.thread(each).session.mcpChanged ?? [])
+    await vi.waitFor(() => expect(told()).toEqual([['notes'], []]))
+    await window.request('sessions.applyMcp', { sessionId: id })
+    await chat('again')
+    expect(told()).toEqual([[], []])
+
+    await put('two', 'one', 'two')
+    await vi.waitFor(() => expect(told()).toEqual([['notes'], ['notes']]))
+  })
+
   it('goes on over the bridge of a session that was let go meanwhile', async () => {
     const { chat, client, id, put, release, used, window } = await openWithKey('command')
     const reopen = async (): Promise<void> => {
