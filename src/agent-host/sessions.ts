@@ -879,6 +879,7 @@ import {
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { ScratchFolders } from './scratch'
 import {
+  worktreeOutOfReach,
   worktreeUnsettled,
   type RemoveWorktreeResult,
   type WorktreeBranchRemoval,
@@ -53382,9 +53383,10 @@ export class SessionManager {
       foldersExist &&
       (this.deps.worktrees?.isIntact ? await this.deps.worktrees.isIntact(source) : true)
     if (!intact) {
-      const key = pathKey(source.path, platform)
-      this.missingWorktrees.add(key)
-      for (const user of this.worktreeUsers(source.path)) this.touch(user.id)
+      if (await this.isWorktreeGone(chosen.projectPath, source)) {
+        this.missingWorktrees.add(pathKey(source.path, platform))
+        for (const user of this.worktreeUsers(source.path)) this.touch(user.id)
+      }
       throw notFound(t('session.worktreeMissing'))
     }
     return cloneWorktreeRecord(source)
@@ -53673,6 +53675,23 @@ export class SessionManager {
     return { ...state, others }
   }
 
+  /** What `inspectWorktree` finds, for the user to decide by; rejects when it is out of reach. */
+  async inspectWorktreeToRemove(
+    sessionId: string,
+  ): Promise<WorktreeInspection & { others: string[] }> {
+    const state = await this.inspectWorktree(sessionId)
+    const { worktree } = this.recordOf(sessionId)
+    if (state.outOfReach && worktree) throw worktreeOutOfReach(path.dirname(worktree.path))
+    return state
+  }
+
+  /** Whether a worktree's folder was deleted, which not seeing it now does not tell. */
+  private async isWorktreeGone(projectPath: string, worktree: WorktreeRecord): Promise<boolean> {
+    const manager = this.deps.worktrees
+    if (!manager?.isGone) return true
+    return manager.isGone(projectPath, worktree).catch(() => false)
+  }
+
   /** Throws `restricted` if `sessionId` is an imported external worktree (never eligible for cleanup). */
   assertNotExternalWorktree(sessionId: string): void {
     const record = this.recordOf(sessionId)
@@ -53929,7 +53948,10 @@ export class SessionManager {
     return log ?? { log: '', start: 0, end: 0 }
   }
 
-  /** Marks worktrees whose folders are gone, so their sessions say so; run at load. */
+  /**
+   * Marks worktrees whose folders were deleted, so their sessions say so; run at load. One that is
+   * only out of reach, as on a drive that is not connected, is left as it is.
+   */
   async checkWorktrees(): Promise<void> {
     const seen = new Set<string>()
     for (const record of this.allRecords()) {
@@ -53939,6 +53961,7 @@ export class SessionManager {
       if (seen.has(key)) continue
       seen.add(key)
       if (await isFolder(worktree.path)) continue
+      if (!(await this.isWorktreeGone(record.projectPath, worktree))) continue
       this.missingWorktrees.add(key)
       if (!isExternalWorktreeRecord(record)) {
         await this.deps.worktrees?.prune(record.projectPath, worktree).catch(() => {})

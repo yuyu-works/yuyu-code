@@ -937,6 +937,11 @@
     "repoUnborn": "{{path}} 尚无提交，无法加入工作树",
     "notTaskFolder": "只有多仓库任务文件夹工作树支持追加仓库",
     "targetExists": "任务文件夹中已存在 {{path}}",
+    "outOfReach": "找不到放工作树的文件夹 {{path}}。盘没接上就先接上；是你删掉的，建回这个文件夹再试",
+    "notLinkedBack": "{{path}} 没能接回项目，里面的文件都没动：{{reason}}",
+    "branchElsewhere": "分支 {{branch}} 已在 {{path}} 检出",
+    "otherFiles": "里面有分支 {{branch}} 上没有的文件，例如 {{file}}。把这个文件夹挪走，就能重建工作树",
+    "filesUnknown": "无法确定 {{path}} 里有没有未提交的文件。请检查这个文件夹，再重试",
     "includeProblem": {
       "nul": "含有 NUL 字符",
       "glob": "不支持通配符",
