@@ -18903,7 +18903,10 @@ export class SessionManager {
   private ownServerRoute(agentId: AgentId, runtime: AgentRuntime): OwnServerRoute | null {
     if (!runtime.kettu) return null
     const bridge = this.deps.mcp?.bridged?.() === true && !runtime.connection.refusesOwnBridge
-    return ownServerRoute(agentId, runtime.init.capabilities, bridge)
+    const route = ownServerRoute(agentId, runtime.init.capabilities, bridge)
+    // Each session starts its own bridge, so turning the tools off need not wait for a new process.
+    const off = route === 'bridge' && this.deps.settings().mcp.kettu.off.includes(agentId)
+    return off ? null : route
   }
 
   /** The artifacts service, for an agent that reaches it while Kettu's server is on for it. */

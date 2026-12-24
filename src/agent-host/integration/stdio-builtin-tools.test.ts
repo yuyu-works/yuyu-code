@@ -161,13 +161,15 @@ async function start(takes: ScriptedOptions = {}, options: StartOptions = {}) {
     ...rest,
   })
   hosts.push(host)
-  if (off) {
+  const turnOff = (ids: AgentId[]): Promise<void> => {
     const { settings } = host.host as unknown as { settings: HostSettings }
-    await host.host.updateSettings({ ...settings, mcp: { kettu: { off: [agentId] } } })
+    return host.host.updateSettings({ ...settings, mcp: { kettu: { off: ids } } })
   }
+  if (off) await turnOff([agentId])
   const window = host.connect()
-  const open = async () => {
-    const { id } = await window.request('sessions.create', { agentId, projectPath: host.project })
+  const target = { agentId, projectPath: host.project }
+  const open = async (preparedId?: string) => {
+    const { id } = await window.request('sessions.create', { ...target, preparedId })
     await window.open(id)
     const chat = async (text: string): Promise<string> => {
       const turn = scripted.prompts.length + 1
@@ -185,7 +187,8 @@ async function start(takes: ScriptedOptions = {}, options: StartOptions = {}) {
     }
     return { chat, id, reopen }
   }
-  return { ...(await open()), host, open, scripted, window }
+  const prepare = async (): Promise<string> => (await window.request('sessions.prepare', target)).id
+  return { ...(await open()), host, open, prepare, scripted, turnOff, window }
 }
 
 /** The one server of a bridged session, for the token its environment alone may hold. */
@@ -292,6 +295,26 @@ it.each<[string, StartOptions]>([
   const { chat, scripted } = await start({}, options)
   expect(await chat('hello')).not.toMatch(GUIDE)
   expect(scripted.asked).toEqual([{ method: 'new', servers: [] }])
+})
+
+// One process serves all its sessions, so its next start can be hours away.
+it('hands no tools from the next session on once they are off, a prepared one included', async () => {
+  const { chat, open, prepare, scripted, turnOff, window } = await start()
+  await chat('hello')
+  for (const off of [true, false]) {
+    const prepared = await prepare()
+    await turnOff(off ? ['doubao'] : [])
+    const next = await open(prepared)
+    const told = await next.chat('hi')
+    expect(scripted.asked.at(-1)).toEqual({
+      method: 'new',
+      servers: off ? [] : [bridged('doubao')],
+    })
+    expect(GUIDE.test(told)).toBe(!off)
+    const agents = await window.request('agents.list', undefined)
+    expect(agents.find(({ id }) => id === 'doubao')!.followsTerminals).toBe(!off)
+  }
+  expect(scripted.processes).toBe(1)
 })
 
 const refuses = (servers: McpServer[]): void => {

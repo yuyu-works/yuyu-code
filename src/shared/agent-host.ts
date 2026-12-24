@@ -1273,7 +1273,8 @@ export interface AgentStatus {
   configDir: { runs: string; active: string | null; created: boolean } | null
   // Whether a start gets Kettu's MCP server, and whether the running process got it (null
   // while none runs). `bridged`: it takes no MCP over HTTP and gets the server through the stdio
-  // bridge; absent otherwise and on older hosts, which leave such an agent without it.
+  // bridge, which a session opened once `runs` is false goes without; absent otherwise and on
+  // older hosts, which leave such an agent without it.
   kettuServer: { runs: boolean; active: boolean | null; bridged?: true }
   // Whether a session of the agent gets the skills turned on for it; absent on older hosts.
   skills?: boolean

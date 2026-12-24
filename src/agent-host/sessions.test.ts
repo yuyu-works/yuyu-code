@@ -22168,7 +22168,8 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
         working: () => false,
       },
     }
-    const { sessions } = manager({}, { agents, options: optionsStore, mcp, task })
+    const settings = { mcp: { kettu: { off: [] } } }
+    const { sessions } = manager({}, { agents, options: optionsStore, mcp, settings, task })
     await sessions.load()
 
     const step = {

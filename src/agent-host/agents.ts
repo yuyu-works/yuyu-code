@@ -2610,8 +2610,16 @@ export class AgentManager {
       else void this.followTargets()
     }
     // A rename or a switch for Kettu's server shows in the status; the switch changes what a
-    // start gets, and waits for the next one.
-    for (const slot of this.slots.values()) this.emit(slot)
+    // start gets, and waits for the next one. Over the bridge, turning it off counts from the next
+    // session on, so one prepared before is replaced.
+    for (const slot of this.slots.values()) {
+      const { off } = next.mcp.kettu
+      const switched = previous.mcp.kettu.off.includes(slot.id) !== off.includes(slot.id)
+      if (switched && this.status(slot.id).kettuServer.bridged) {
+        await this.hooks.dropPrepared?.(slot.id)
+      }
+      this.emit(slot)
+    }
     if (this.openCodeWatchEnabled && !this.stopped) this.syncOpenCodeWatchers()
     return removed
   }
@@ -14988,10 +14996,11 @@ export class AgentManager {
         ...(bridged ? { bridged: true as const } : {}),
       },
       skills: takesSkills(slot.id, this.kettuOn(slot.id)),
-      // A running process keeps the server it started with; the setting is for the next start.
+      // A running process keeps the server it started with; the setting is for the next start, or
+      // over the bridge for the next session once it is off.
       followsTerminals:
         ((this.running(slot) ? slot.runtime?.kettu : null) ?? this.kettuOn(slot.id)) &&
-        (mcpHttp !== false || bridged) &&
+        (bridged ? this.kettuOn(slot.id) : mcpHttp !== false) &&
         offersTerminalFollow(this.deps.settings().mcp.kettu),
       capabilities: {
         loadSession: capabilities?.loadSession ?? false,
