@@ -621,6 +621,19 @@ describe('what the values of a server were given for', () => {
     expect(given(added, server)).toEqual({ NOTES_TOKEN: here, NOTES_DIR: here })
   })
 
+  it('is nothing for one that its server has no input for, which goes without a question', async () => {
+    const server = command(['--api-key', 'fixture-own-key'])
+    const values = { [server.id]: { NOTES_TOKEN: TOKEN, NOTES_OLD: 'one' } }
+    const contents = { values, oauth: {}, agentEnv: {} }
+    await writeFile(marketKeysFile(dir), JSON.stringify({ version: 3, encrypted: false, contents }))
+    servers = [server]
+    const keys = await load()
+    expect(held(keys, server)).toEqual([])
+    await keys.flush()
+    expect(given(keys, server)).toEqual({ NOTES_TOKEN: [mcpTargetOf(server)] })
+    expect(held(keys, server)).toEqual([])
+  })
+
   it('is what the other computer says for a new value, and unknown without it', async () => {
     servers = [at(ONE)]
     const keys = await load()

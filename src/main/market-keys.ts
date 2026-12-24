@@ -311,13 +311,19 @@ function inputTargets(
   )
 }
 
-/** For a store from before these: each value is for its server as the settings have known it. */
+/**
+ * For a store from before these: each value is for its server as the settings have known it. One
+ * that its server has no input for is for nothing, so it goes without a question.
+ */
 function firstTargets(keys: Keys, servers: readonly MarketServer[]): Targets {
   return new Map(
     [...keys].map(([id, inputs]) => {
       const server = servers.find((each) => each.id === id)
+      const declared = server && inputsOf(server.spec)
       const here = server ? [mcpTargetOf(server)] : []
-      return [id, inputTargets(server, inputs, (name) => server?.keyTargets?.[name] ?? here)]
+      const given = (name: string): string[] =>
+        server?.keyTargets?.[name] ?? (declared?.has(name) ? here : [])
+      return [id, inputTargets(server, inputs, given)]
     }),
   )
 }
