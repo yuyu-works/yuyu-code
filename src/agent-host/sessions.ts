@@ -13958,8 +13958,10 @@ export class SessionManager {
       restore.value = narrowedMode(harness, restore.value, limit, option?.choices)
     }
     lowerRestore()
-    // That one may be on its way already.
-    await this.configQueues.get(record.id)
+    // Others may join the queue while this waits, such as a choice of the user or a mode put back.
+    const quiet = async () => {
+      while (this.configQueues.has(record.id)) await this.configQueues.get(record.id)
+    }
     const narrow = (option: ConfigOption): ConfigOption => {
       if (option.category !== 'mode' || typeof option.value !== 'string') return option
       const value = narrowedMode(harness, option.value, limit, option.choices)
@@ -13976,6 +13978,8 @@ export class SessionManager {
     if (this.live.get(record.id)?.thread.session.status === 'starting') {
       await this.closeAll([record], true)
     }
+    // Read only once all of them are through, or this would undo what the user just lowered.
+    await quiet()
     const attached = this.live.get(record.id)?.connection ? wide() : undefined
     if (attached) {
       await this.setConfigOptionInternal(record.id, attached.id, narrow(attached).value, {
@@ -14043,11 +14047,15 @@ export class SessionManager {
       this.persist(live)
     }
     // A Bot's turn that began meanwhile may have noted the mode from before this.
-    await this.configQueues.get(record.id)
+    await quiet()
     await this.flushed(live)
     lowerRestore()
+    // One that also ended by now may have that mode on its way back, in no store yet.
+    await quiet()
     // A write that failed goes out again later, and some agents leave a mode only after the turn.
-    if (await storedWide()) throw new Error(`The mode of session ${record.id} is not stored yet`)
+    if (wide() || (await storedWide())) {
+      throw new Error(`The mode of session ${record.id} is not stored yet`)
+    }
   }
 
   /**

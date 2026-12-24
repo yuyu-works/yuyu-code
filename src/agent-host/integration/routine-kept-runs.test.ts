@@ -773,6 +773,133 @@ it('does not give it back once the turn of a Bot there ends', async () => {
   }
 })
 
+/** Deletes it as above, and returns what came of it. */
+const tryDelete = (started: Started, routineId: string) =>
+  deleteElsewhere(started, routineId).then(
+    () => 'deleted',
+    (error: Error) => error.message,
+  )
+
+/** A run that stays with a session below it, both closed, at an agent slow to take a setting. */
+async function closedBelow() {
+  const options = { ...CODEX, userDataPath: await tempFolder('yuyu-kept-runs-') }
+  const first = await start(options)
+  const routineId = await createRoutine(first.window, FULL_ACCESS)
+  const runId = await runsOf(first, routineId).run('pinned')
+  await first.window.request('sessions.pin', { sessionId: runId, pinned: true })
+  const below = await startFrom(first, runId)
+  await first.host.stop()
+
+  const slow = { FAKE_AGENT_SET_CONFIG_MS: '500' }
+  const second = await start({ ...options, agentEnv: { ...options.agentEnv, ...slow } })
+  const { host, window } = second
+  await window.open(below)
+  expect(modeOf(window, below)).toBe('agent-full-access')
+  const internals = host.host.sessions as unknown as {
+    narrowMode(record: SessionRecord): Promise<void>
+    setConfigOptionInternal(
+      sessionId: string,
+      optionId: string,
+      value: string,
+      options: object,
+    ): Promise<void>
+    flushed(live: { id: string }): Promise<void>
+  }
+  /** Has `during` happen while the lower mode of the session below is being stored. */
+  const whileStoring = (during: () => Promise<void>) => {
+    const flushed = internals.flushed.bind(host.host.sessions)
+    let once = false
+    vi.spyOn(internals, 'flushed').mockImplementation(async (live) => {
+      await flushed(live)
+      if (live.id !== below || once) return
+      once = true
+      await during()
+    })
+  }
+  /** Sends the session below a message of a Bot that may only read. */
+  const sendFromBot = (text: string) =>
+    host.host.sessions.sendFromBot(below, text, {
+      sessionId: 'chat',
+      title: 'Issues',
+      report: false,
+      bot: { id: 'issues', name: 'Issues', level: 'read' },
+    })
+  /** Waits until the session below has `mode`, shown and stored. */
+  const untilMode = async (mode: string) => {
+    await vi.waitFor(() => expect(modeOf(window, below)).toBe(mode), PATIENT)
+    await vi.waitFor(async () => {
+      const thread = await host.host.threads!.head(below)
+      expect(thread?.session.config.find(({ category }) => category === 'mode')?.value).toBe(mode)
+    }, PATIENT)
+  }
+  return { second, window, routineId, below, internals, whileStoring, sendFromBot, untilMode }
+}
+
+it.each([
+  ['the agent starts for another change', false],
+  ['the agent takes another change', true],
+])('leaves a lower mode the user picks while %s', async (_when, started) => {
+  const { second, window, routineId, below, internals, untilMode } = await closedBelow()
+  const set = (optionId: string, value: string) =>
+    window.request('sessions.setConfigOption', { sessionId: below, optionId, value })
+  const narrowing = vi.spyOn(internals, 'narrowMode')
+  const effort = set('thought_level', 'high')
+  const deleted = deleteElsewhere(second, routineId)
+  await vi.waitFor(
+    () => expect(narrowing.mock.calls.map(([record]) => record.id)).toContain(below),
+    PATIENT,
+  )
+  // It first looks up the mode the user's own sessions start in.
+  await second.host.host.agents.defaultMode('codex', second.host.project)
+  if (started) {
+    await untilStatus(window, below, 'ready')
+    // By then it waits for that change, which the agent takes its time for.
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  await Promise.all([effort, set('mode', 'read-only'), deleted])
+  await untilMode('read-only')
+  // The agent answers with all it has set, its mode too.
+  await set('thought_level', 'low')
+  await untilMode('read-only')
+})
+
+it('keeps the routine while a turn of a Bot that failed at once gives it back', async () => {
+  const kept = await closedBelow()
+  const { second, window, routineId, below, internals } = kept
+  await write(window, below, 'Go on')
+  const setting = vi.spyOn(internals, 'setConfigOptionInternal')
+  const untilSet = (mode: string) =>
+    vi.waitFor(() => expect(setting).toHaveBeenCalledWith(below, 'mode', mode, expect.anything()), {
+      ...PATIENT,
+      interval: 10,
+    })
+  // The turn is over once the mode from before it is on its way back.
+  kept.whileStoring(() => untilSet('agent-full-access'))
+  const deleted = tryDelete(second, routineId)
+  await untilSet('agent')
+  await kept.sendFromBot('/error')
+  const outcome = await deleted
+  await deleteElsewhere(second, routineId)
+  await kept.untilMode('agent')
+  expect(outcome).toContain('is not stored yet')
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
+})
+
+it('does not give it back once the turn of a Bot ends while that is stored', async () => {
+  const { second, window, routineId, below, whileStoring, sendFromBot, untilMode } =
+    await closedBelow()
+  await sendFromBot('/cancel')
+  await untilStatus(window, below, 'running')
+  expect(modeOf(window, below)).toBe('read-only')
+  whileStoring(async () => {
+    await window.request('sessions.cancel', { sessionId: below })
+    await untilStatus(window, below, 'ready')
+  })
+  const outcome = await tryDelete(second, routineId)
+  await untilMode('agent')
+  expect(outcome).toBe('deleted')
+})
+
 it('does not give it back once a plan of Grok ends', async () => {
   const started = await start({
     settings: { ...SETTINGS, agents: { grok: { enabled: true } } },
