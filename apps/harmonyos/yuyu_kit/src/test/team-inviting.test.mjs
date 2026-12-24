@@ -281,8 +281,8 @@ test('one tap lets in whoever came by a link from the app', async () => {
   const sent = world.invitations.make({ who: tang });
   await phone.take(sent.app);
   const { asking, team } = phone;
-  assert.deepEqual([asking.step, asking.isByLink, asking.inviterId, asking.inviterName],
-    ['waiting', true, lin.id, '林晓']);
+  assert.deepEqual([asking.step, asking.isByLink, asking.cameBy, asking.inviterId, asking.inviterName],
+    ['waiting', true, 'app', lin.id, '林晓']);
   assert.deepEqual([team.name, team.isGuest, team.approval, team.content.names[lin.id]],
     ['支付组', false, 'none', '林晓']);
   assert.deepEqual([wasUsed(world), world.requests.length, world.requests[0].deviceModel], [[true], 1, MODEL]);
@@ -318,6 +318,7 @@ for (const [who, isOpen] of KINDS) {
     await phone.take(web);
     const { asking, code, team } = phone;
     assert.deepEqual([asking.step, asking.isByLink, asking.isScannable, code], ['waiting', false, false, '']);
+    assert.equal(asking.cameBy, isOpen ? 'open' : 'web');
     assert.deepEqual([asking.inviterId, asking.inviterName, team.name, team.isGuest], [lin.id, '林晓', '支付组', isOpen]);
     assert.equal(team.content.names[lin.id], '林晓');
     const { invite, mac } = askedFor(world);

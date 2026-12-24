@@ -26,8 +26,8 @@ test('a phone asks once, with keys of its own, and goes on with them after a res
   const { sign, kem } = parseTeamEnrollment(bytesOf(row.body));
   assert.deepEqual(asking, {
     step: 'waiting', requestId: row.requestId, fingerprint: await teamFingerprint(sign, kem),
-    expiresAt: Date.parse(row.expiresAt), isScannable: true, isByLink: false, inviterId: '', inviterName: '',
-    checkers: [], digits: null, facts: null, isConfirmed: false, end: null,
+    expiresAt: Date.parse(row.expiresAt), isScannable: true, isByLink: false, cameBy: '', inviterId: '',
+    inviterName: '', checkers: [], digits: null, facts: null, isConfirmed: false, end: null,
   });
   await phone.ask(MODEL);
   await phone.restart();
@@ -160,6 +160,7 @@ test('a request that is over says how, also after a restart, and makes room for 
     const { deviceId } = world.requests.at(-1);
     await phone.ask(MODEL);
     assert.deepEqual([phone.asking.step, phone.asking.isScannable, phone.asking.end], ['waiting', isScannable, null]);
+    assert.equal(phone.team.needsDigits, !isScannable);
     assert.notEqual(world.requests.at(-1).deviceId, deviceId);
   };
   await phone.ask(MODEL);
@@ -447,7 +448,7 @@ test('a phone that was in the team before is let in by digits', async () => {
   };
   await world.revoke(await letIn());
   await phone.sync.refresh();
-  assert.deepEqual([phone.team.farewell.reason, phone.asking], ['revoked', null]);
+  assert.deepEqual([phone.team.farewell.reason, phone.team.needsDigits, phone.asking], ['revoked', true, null]);
   await phone.ask(MODEL);
   assert.deepEqual([phone.team.farewell, phone.asking.step, phone.asking.isScannable, phone.code],
     [null, 'waiting', false, '']);
@@ -479,7 +480,7 @@ test('a phone whose keys did not come along, or that lost its notes, is let in b
   // Another phone gets the files, and none of the keys that seal them.
   phone.safe.keys.clear();
   await phone.restart();
-  assert.deepEqual([phone.team.approval, phone.asking], ['lost', null]);
+  assert.deepEqual([phone.team.approval, phone.team.needsDigits, phone.asking], ['lost', true, null]);
   await phone.ask(MODEL);
   assert.deepEqual([phone.team.approval, phone.asking.isScannable], ['lost', false]);
 

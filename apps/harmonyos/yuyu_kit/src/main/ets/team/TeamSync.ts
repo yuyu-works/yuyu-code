@@ -53,6 +53,8 @@ export interface TeamSnapshot {
   approval: 'approved' | 'none' | 'lost' | 'unknown';
   /** What the record calls this device, or '' as long as it is not approved. */
   deviceId: string;
+  /** Only digits that the user compares let this device in from now on, and no code. */
+  needsDigits: boolean;
   /** Somebody who runs the team still has to say yes to the account. Until then it is told next to nothing. */
   isGuest: boolean;
   /** How this device's own request to be let in stands, or null. */
@@ -255,8 +257,8 @@ export class TeamSync {
   /** Every team there is something to say about, by name. */
   teams(): TeamSnapshot[] {
     const unread = [...this.unreadable].map(([teamId, name]): TeamSnapshot => ({
-      teamId, name, connection: 'waiting', farewell: null, approval: 'unknown', deviceId: '', isGuest: false,
-      asking: null, checks: new Map<string, TeamCheck>(), isRestoring: false, isChecking: false,
+      teamId, name, connection: 'waiting', farewell: null, approval: 'unknown', deviceId: '', needsDigits: true,
+      isGuest: false, asking: null, checks: new Map<string, TeamCheck>(), isRestoring: false, isChecking: false,
       pauses: new Map<string, TeamPause>(), content: null,
     }));
     return [...this.entries.values()].filter(hasNews)
@@ -1361,7 +1363,9 @@ export class TeamSync {
     return {
       teamId, name: this.nameOf(entry), connection: entry.connection, farewell: saved.farewell,
       approval: saved.keys.device !== null ? 'approved' : saved.hasLostKeys ? 'lost' : 'none',
-      deviceId: saved.keys.device?.id ?? '', isGuest: isTeamGuest(entry.work, entry.listing),
+      deviceId: saved.keys.device?.id ?? '',
+      needsDigits: saved.marks.needsDigits || saved.hasLostKeys || saved.farewell !== null,
+      isGuest: isTeamGuest(entry.work, entry.listing),
       asking: teamAskingOf(entry.work, this.place.accountId), checks: teamChecksOf(entry.work),
       isRestoring: this.isRestoring(entry), isChecking: entry.isChecking, pauses,
       content: content === null ? null : upToDate(content.view, this.now()),

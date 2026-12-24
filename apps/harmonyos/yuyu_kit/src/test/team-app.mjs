@@ -38,6 +38,8 @@ export class App {
   others = [];
   /** Gives what comes instead of an answer. */
   broken = null;
+  /** Hears of every change that pages would show. */
+  told = () => {};
 
   /** As after a start of the app: only the files are left. */
   start() {
@@ -50,7 +52,11 @@ export class App {
         this.timers.add(timer);
         return () => this.timers.delete(timer);
       },
-      changed: (state) => this.states.push(state), log: (line) => this.logged.push(line),
+      changed: (state) => {
+        this.states.push(state);
+        this.told();
+      },
+      log: (line) => this.logged.push(line),
     });
   }
 

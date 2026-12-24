@@ -65,7 +65,9 @@ export interface TeamAsking {
    * holds, digits have to be compared.
    */
   isByLink: boolean;
-  /** The account that sent the invitation which this one came by, and its name, or ''. */
+  /** What the invitation was that this one came by: for the web, from the app, or open to everybody. '' for none. */
+  cameBy: '' | 'web' | 'app' | 'open';
+  /** The account that sent it, and its name, or ''. */
   inviterId: string;
   inviterName: string;
   checkers: TeamChecker[];
@@ -175,6 +177,7 @@ export function teamAskingOf(work: TeamWork, accountId: string): TeamAsking | nu
     expiresAt: isBoundToInvite ? Math.min(expiresAt, invite.expiresAt) : expiresAt,
     isScannable: request !== null && request.scan !== null,
     isByLink,
+    cameBy: invite === null ? '' : invite.isOpen ? 'open' : invite.preview === null ? 'app' : 'web',
     inviterId: invite?.inviterId ?? '',
     inviterName: invite?.inviterName ?? '',
     checkers: check !== null

@@ -471,7 +471,7 @@ const EN: YuyuTeamCopy = {
   overviewWasFaster: '{person} already approved it',
 };
 
-function isChinese(language: string): boolean {
+export function isChinese(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
 }
 
@@ -687,11 +687,13 @@ export function teamActorName(content: TeamContent, accountId: string, language:
     (role === 'owner' ? words.teamOwner : role === 'admin' ? words.anAdmin : words.someone);
 }
 
-function startOfSentence(text: string): string {
+/** The same with a capital letter, for a sentence in English that begins with it. */
+export function startOfSentence(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function deviceText(
+/** Whose device it is and what kind: `Tang’s phone`. */
+export function teamDeviceText(
   device: TeamWaitingDevice | TeamHandledDevice, me: string, isStart: boolean, language: string,
 ): string {
   const words = yuyuTeamCopy(language);
@@ -714,7 +716,10 @@ export interface TeamWaitingRow {
   detail: string;
 }
 
-function askedText({ invite, askedAt }: TeamWaitingDevice, isMine: boolean, now: number, language: string): string {
+/** When a device asked to be let in, and what its owner came by. */
+export function teamAskedText(
+  { invite, askedAt }: TeamWaitingDevice, isMine: boolean, now: number, language: string,
+): string {
   const words = yuyuTeamCopy(language);
   // Whoever comes with an open invitation has not joined before somebody approves them.
   const line = isMine || (invite !== 'web' && invite !== 'app') ? words.requested :
@@ -731,7 +736,7 @@ export function teamWaitingRows(team: TeamSnapshot, me: string, now: number, lan
     const isMine = device.accountId === me;
     return {
       requestId: device.requestId, kind: device.kind, isMine, person: device.name,
-      title: deviceText(device, me, true, language), detail: askedText(device, isMine, now, language),
+      title: teamDeviceText(device, me, true, language), detail: teamAskedText(device, isMine, now, language),
     };
   });
 }
@@ -1178,7 +1183,7 @@ export function teamOverviewRows(state: TeamDeskState | null, language: string):
     for (const team of isInUse ? teams.filter(isUsable) : []) {
       for (const device of team.content?.waiting ?? []) {
         const isMine = device.accountId === accountId;
-        const name = deviceText(device, accountId, false, language);
+        const name = teamDeviceText(device, accountId, false, language);
         rows.push({
           teamId: team.teamId, requestId: device.requestId, kind: device.kind, person: device.name, isMine,
           title: formatInstanceTemplate(words.overviewApprove, 'device', name),
@@ -1220,11 +1225,11 @@ export function teamHandledRows(state: TeamDeskState | null, language: string): 
         const title = wasFaster ?
           formatInstanceTemplate(words.overviewWasFaster, 'person', teamActorName(content, by, language)) :
           formatInstanceTemplate(device.isApproved ? words.overviewApproved : words.overviewRefused, 'device',
-            deviceText(device, accountId, false, language));
+            teamDeviceText(device, accountId, false, language));
         rows.push({
           teamId: team.teamId, requestId: device.requestId, kind: device.kind, person: device.name,
           isMine: device.accountId === accountId, title: startOfSentence(title),
-          detail: wasFaster ? `${name} · ${deviceText(device, accountId, true, language)}` : name, at: device.at,
+          detail: wasFaster ? `${name} · ${teamDeviceText(device, accountId, true, language)}` : name, at: device.at,
         });
       }
     }

@@ -777,6 +777,18 @@ function isAsciiWordCharCode(code: number): boolean {
     (code >= 0x61 && code <= 0x7a);
 }
 
+/** Puts a space between Chinese and what is filled in next to it, where that begins or ends in Latin letters. */
+export function spacedBetween(before: string, value: string, after: string): string {
+  if (value.length === 0) {
+    return value;
+  }
+  const isPaddedBefore = before.length > 0 && isCjkCharCode(before.charCodeAt(before.length - 1)) &&
+    isAsciiWordCharCode(value.charCodeAt(0));
+  const isPaddedAfter = after.length > 0 && isCjkCharCode(after.charCodeAt(0)) &&
+    isAsciiWordCharCode(value.charCodeAt(value.length - 1));
+  return `${isPaddedBefore ? ' ' : ''}${value}${isPaddedAfter ? ' ' : ''}`;
+}
+
 export function formatInstanceTemplate(template: string, key: string, value: string): string {
   const token = `{${key}}`;
   const idx = template.indexOf(token);
@@ -785,23 +797,7 @@ export function formatInstanceTemplate(template: string, key: string, value: str
   }
   const before = template.slice(0, idx);
   const after = template.slice(idx + token.length);
-  let padBefore = '';
-  let padAfter = '';
-  if (before.length > 0 && value.length > 0) {
-    const prevCode = before.charCodeAt(before.length - 1);
-    const valStart = value.charCodeAt(0);
-    if (isCjkCharCode(prevCode) && isAsciiWordCharCode(valStart)) {
-      padBefore = ' ';
-    }
-  }
-  if (after.length > 0 && value.length > 0) {
-    const valEnd = value.charCodeAt(value.length - 1);
-    const nextCode = after.charCodeAt(0);
-    if (isAsciiWordCharCode(valEnd) && isCjkCharCode(nextCode)) {
-      padAfter = ' ';
-    }
-  }
-  return `${before}${padBefore}${value}${padAfter}${after}`;
+  return `${before}${spacedBetween(before, value, after)}${after}`;
 }
 
 /** Formats a relative "last connected" label such as "2 小时前" / "2 hr ago". */
