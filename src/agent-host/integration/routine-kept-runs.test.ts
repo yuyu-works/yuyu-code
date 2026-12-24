@@ -710,6 +710,69 @@ it('takes it back from those that wait for a sign-in as well', async () => {
   expect([below, unsent].map((sessionId) => modeOf(window, sessionId))).toEqual(['agent', 'agent'])
 })
 
+it('does not give it back once the turn of a Bot there ends', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const options = { ...CODEX, userDataPath }
+  const first = await start(options)
+  /** A run that stays, and a session below it. */
+  const keptRun = async () => {
+    const routineId = await createRoutine(first.window, FULL_ACCESS)
+    const runId = await runsOf(first, routineId).run('pinned')
+    await first.window.request('sessions.pin', { sessionId: runId, pinned: true })
+    return { routineId, runId, below: await startFrom(first, runId) }
+  }
+  const over = await keptRun()
+  const working = await keptRun()
+  const beginning = await keptRun()
+  await first.host.stop()
+
+  const slow = { FAKE_AGENT_SET_CONFIG_MS: '300' }
+  const second = await start({ ...options, agentEnv: { ...options.agentEnv, ...slow } })
+  const { window } = second
+  const { sessions, threads } = second.host.host
+  const from = {
+    sessionId: 'chat',
+    title: 'Issues',
+    report: false,
+    bot: { id: 'issues', name: 'Issues', level: 'read' },
+  } as const
+  /** Begins a turn of a Bot that may only read, which goes on until it is stopped. */
+  const begin = async (sessionId: string) => {
+    await window.open(sessionId)
+    await sessions.sendFromBot(sessionId, '/cancel', from)
+    await untilStatus(window, sessionId, 'running')
+    expect(modeOf(window, sessionId)).toBe('read-only')
+  }
+  const stop = async (sessionId: string) => {
+    await window.request('sessions.cancel', { sessionId })
+    await untilStatus(window, sessionId, 'ready')
+  }
+  const stored = async (sessionId: string) => {
+    const thread = await threads!.head(sessionId)
+    return thread?.session.config.find(({ category }) => category === 'mode')?.value
+  }
+
+  // The mode from before the turn is on its way back when the routine goes.
+  await begin(over.below)
+  await stop(over.below)
+  await deleteElsewhere(second, over.routineId)
+  await begin(working.below)
+  await deleteElsewhere(second, working.routineId)
+  await stop(working.below)
+  // Once the run has the lower mode, that of the session below it is on its way.
+  await write(window, beginning.below, 'Go on')
+  const deleted = deleteElsewhere(second, beginning.routineId)
+  await vi.waitFor(async () => expect(await stored(beginning.runId)).toBe('agent'), PATIENT)
+  await begin(beginning.below)
+  await deleted
+  await stop(beginning.below)
+
+  for (const { below } of [over, working, beginning]) {
+    await vi.waitFor(() => expect(modeOf(window, below)).toBe('agent'), PATIENT)
+    await vi.waitFor(async () => expect(await stored(below)).toBe('agent'), PATIENT)
+  }
+})
+
 it('has the lower access on disk before the routine goes', async () => {
   const userDataPath = await tempFolder('yuyu-kept-runs-')
   const options = { ...CODEX, userDataPath }

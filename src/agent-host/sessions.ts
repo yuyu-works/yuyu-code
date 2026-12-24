@@ -13950,6 +13950,16 @@ export class SessionManager {
     const chosen = this.workflowDefaultPermission(agentId)
     const own = chosen?.mode ?? (await this.deps.agents.defaultMode?.(agentId, workDir(record)))
     const limit = chosen?.level ? workflowPermissionRank(chosen.level) : ownRank(harness, own)
+    // A Bot's turn there puts back the mode from before it when it ends.
+    const lowerRestore = () => {
+      const restore = record.botTurnRestore
+      if (!restore) return
+      const option = this.knownOptionsOf(agentId).find(({ id }) => id === restore.optionId)
+      restore.value = narrowedMode(harness, restore.value, limit, option?.choices)
+    }
+    lowerRestore()
+    // That one may be on its way already.
+    await this.configQueues.get(record.id)
     const narrow = (option: ConfigOption): ConfigOption => {
       if (option.category !== 'mode' || typeof option.value !== 'string') return option
       const value = narrowedMode(harness, option.value, limit, option.choices)
@@ -14023,7 +14033,10 @@ export class SessionManager {
       this.update(live, { config: live.thread.session.config.map(narrow) })
       this.persist(live)
     }
+    // A Bot's turn that began meanwhile may have noted the mode from before this.
+    await this.configQueues.get(record.id)
     await this.flushed(live)
+    lowerRestore()
     // A write that failed goes out again later, and some agents leave a mode only after the turn.
     if (await storedWide()) throw new Error(`The mode of session ${record.id} is not stored yet`)
   }
