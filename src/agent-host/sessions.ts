@@ -219,6 +219,7 @@ import {
   limitsForModel,
   modelOptionForValue,
 } from '@shared/plan-limits'
+import { relatedMessageBody } from '@shared/related-message'
 import { reachedLimit } from '@shared/session-groups'
 import { canShowAtTopLevel } from '@shared/session-top-level'
 import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
@@ -816,6 +817,7 @@ import {
   type StoppedSessionRef,
   type ToolChoices,
   type ToolDelivery,
+  type MessageMode,
   type ToolMode,
   type ToolSession,
   type ToolStopResult,
@@ -3119,7 +3121,8 @@ async function isFolder(value: string): Promise<boolean> {
 export function fallbackTitle(content: readonly UserContent[]): string | null {
   for (const item of content) {
     if (item.type !== 'text') continue
-    const text = stripPromptHeaders(stripLegacyBotContext(item.text))
+    const text =
+      relatedMessageBody(item.text) ?? stripPromptHeaders(stripLegacyBotContext(item.text))
     const line = text.trim().split('\n')[0]?.trim() ?? ''
     if (line === '') continue
     const chars = Array.from(line)
@@ -49807,6 +49810,30 @@ export class SessionManager {
     return { id: option.value, name: name ?? option.value }
   }
 
+  /** `toolMode` for a message between two sessions, from memory alone so that nothing is awaited. */
+  messageMode(sessionId: string): MessageMode {
+    const record = this.recordOf(sessionId)
+    const config = this.live.get(sessionId)?.thread.session.config ?? []
+    const known = config.length > 0 && !isSyntheticOnlyConfig(config)
+    const optionId = modeOptionId(record.agentId)
+    const option = config.find((candidate) =>
+      optionId === null
+        ? candidate.category === 'mode' && candidate.type === 'select'
+        : candidate.id === optionId,
+    )
+    const saved = optionId === null ? undefined : record.config?.[optionId]
+    const now =
+      typeof option?.value === 'string'
+        ? option.value
+        : known && !option
+          ? ''
+          : typeof saved === 'string'
+            ? saved
+            : null
+    const next = [option?.pending?.value, record.botTurnRestore?.value]
+    return { now, next: next.filter((value) => value !== undefined) }
+  }
+
   /** The latest agent reply of a session's latest turn, from memory or the stored thread. */
   async lastReply(sessionId: string): Promise<string | null> {
     const live = this.live.get(sessionId)
@@ -51588,13 +51615,15 @@ export class SessionManager {
    * sends immediately when idle, steers directly into a running turn when the agent supports
    * steering (without touching the user's composer queue or blocking on `queuePaused`), and
    * otherwise buffers in `pendingInterSession` (interrupting when `now` is set).
-   * Unlike a message from the user, this brings an archived session back.
+   * Unlike a message from the user, this brings an archived session back, unless `check` is given:
+   * it throws to refuse the message, called in the same tick as the delivery.
    */
   async sendFromTool(
     sessionId: string,
     text: string,
     from: FromSession | undefined,
     now: boolean,
+    check?: () => void,
   ): Promise<ToolDelivery> {
     const targetRecord = this.recordOf(sessionId)
     if (this.isProjectArchived(targetRecord)) {
@@ -51617,12 +51646,18 @@ export class SessionManager {
       )
     }
     await this.assertWithinTurn(sessionId, from)
-    await this.unarchive(sessionId)
+    if (check) this.refuseIfClosing(sessionId)
+    else await this.unarchive(sessionId)
     const live = await this.reviveForSend(sessionId)
     if (live.record.worktree?.removed === 'branch') {
       throw restrictedSession('session.worktreeGone')
     }
     await this.assertWithinTurn(sessionId, from)
+    if (check) {
+      // An archive may have begun or finished while the session was loading.
+      this.refuseIfClosing(sessionId)
+      check()
+    }
     const effectiveFrom =
       from ??
       (live.record.origin === 'bot_work' && live.record.bot
