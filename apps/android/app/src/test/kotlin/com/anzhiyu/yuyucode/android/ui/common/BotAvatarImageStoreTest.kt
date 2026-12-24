@@ -1230,6 +1230,22 @@ class BotAvatarImageStoreTest {
     }
 
     @Test
+    fun packSvgInsideAnotherIsFittedIntoItsOwnBox() {
+        val parsed = parseBotAvatarSvg(
+            """<svg viewBox="0 0 100 100">
+            <svg x="0" y="0" width="100" height="100" viewBox="-10 -20 200 200"><circle r="4"/></svg>
+            <svg x="10%" width="50" viewBox="0 0 25 25"><circle r="4"/></svg></svg>""".toByteArray(),
+        )
+        val (whole, tall) = parsed!!.root.children.map { ProjectIconSvgParser.parseNestedBox(it.attrs, parsed.viewBox) }
+        assertEquals(
+            listOf(SvgTransform.Translate(0f, 0f), SvgTransform.Scale(0.5f, 0.5f), SvgTransform.Translate(10f, 20f)),
+            whole.transforms,
+        )
+        assertEquals(listOf(10f, 0f, 50f, 100f), listOf(tall.left, tall.top, tall.width, tall.height))
+        assertEquals(listOf(SvgTransform.Translate(10f, 25f), SvgTransform.Scale(2f, 2f)), tall.transforms.take(2))
+    }
+
+    @Test
     fun packSvgThatRunsOrFetchesSomethingIsRefusedOrLosesTheReference() {
         val refused = listOf(
             "<svg><script>alert(1)</script><circle r=\"4\"/></svg>",

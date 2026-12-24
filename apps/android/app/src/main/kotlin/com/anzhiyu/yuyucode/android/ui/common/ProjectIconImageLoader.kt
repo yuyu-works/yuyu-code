@@ -249,6 +249,16 @@ internal sealed interface SvgTransform {
     data class SkewY(val degrees: Float) : SvgTransform
 }
 
+/** The box an `<svg>` inside the picture is cut off at, and what brings its own units into it. */
+internal data class SvgNestedBox(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+    val viewBox: SvgViewBox,
+    val transforms: List<SvgTransform>,
+)
+
 internal data class SvgCoord(
     val value: Float,
     val isPercent: Boolean,
@@ -790,6 +800,33 @@ internal object ProjectIconSvgParser {
         return SvgViewBox(minX, minY, w, h)
     }
 
+    /** An `<svg>` inside the picture shows its whole view box, as large as fits and in the middle. */
+    internal fun parseNestedBox(attrs: Map<String, String>, outer: SvgViewBox): SvgNestedBox {
+        fun length(name: String, full: Float): Float? =
+            parseCoord(attrs[name])?.let { if (it.isPercent) it.value / 100f * full else it.value }
+        val left = length("x", outer.width) ?: 0f
+        val top = length("y", outer.height) ?: 0f
+        val width = length("width", outer.width)?.takeIf { it > 0f } ?: outer.width
+        val height = length("height", outer.height)?.takeIf { it > 0f } ?: outer.height
+        val viewBox = attrs["viewbox"]?.let { parseViewBox(it) } ?: SvgViewBox(0f, 0f, width, height)
+        val scale = min(width / viewBox.width, height / viewBox.height)
+        return SvgNestedBox(
+            left = left,
+            top = top,
+            width = width,
+            height = height,
+            viewBox = viewBox,
+            transforms = listOf(
+                SvgTransform.Translate(
+                    left + (width - viewBox.width * scale) / 2f,
+                    top + (height - viewBox.height * scale) / 2f,
+                ),
+                SvgTransform.Scale(scale, scale),
+                SvgTransform.Translate(-viewBox.minX, -viewBox.minY),
+            ),
+        )
+    }
+
     internal fun parseLength(raw: String?): Float? {
         if (raw.isNullOrBlank()) return null
         val match = NUMERIC_LENGTH_REGEX.matchEntire(raw) ?: return null
@@ -1132,6 +1169,7 @@ private class SvgRasterizerState(
     private val activeUseIds = HashSet<String>()
     private val activeMaskIds = HashSet<String>()
     private var maskDraws: Int = 0
+    private var viewport: SvgViewBox = doc.viewBox
 
     fun drawChildren(children: List<SvgElementNode>, parentStyle: SvgStyleState, useDepth: Int = 0) {
         for (child in children) {
@@ -1169,7 +1207,8 @@ private class SvgRasterizerState(
 
         val draw = {
             when (node.tag) {
-                "g", "svg" -> drawChildren(node.children, style, useDepth)
+                "g" -> drawChildren(node.children, style, useDepth)
+                "svg" -> drawNested(node, style, useDepth)
                 "use" -> drawUse(node, style, useDepth)
                 else -> buildShapePath(node)?.let { path -> drawStyledPath(path, style) }
             }
@@ -1180,6 +1219,18 @@ private class SvgRasterizerState(
         if (needsSave) {
             canvas.restore()
         }
+    }
+
+    private fun drawNested(node: SvgElementNode, style: SvgStyleState, useDepth: Int) {
+        val outer = viewport
+        val box = ProjectIconSvgParser.parseNestedBox(node.attrs, outer)
+        canvas.save()
+        canvas.clipRect(box.left, box.top, box.left + box.width, box.top + box.height)
+        canvas.concat(toAndroidMatrix(box.transforms))
+        viewport = box.viewBox
+        drawChildren(node.children, style, useDepth)
+        viewport = outer
+        canvas.restore()
     }
 
     /** Draws [content] into its own layer, then keeps it only where [mask] is light (or, for an alpha mask, opaque). */
@@ -1244,7 +1295,7 @@ private class SvgRasterizerState(
         canvas.save()
         if (tx != 0f || ty != 0f) canvas.translate(tx, ty)
         try {
-            if (target.tag == "symbol" || target.tag == "g" || target.tag == "svg") {
+            if (target.tag == "symbol" || target.tag == "g") {
                 val merged = style.merge(target, doc.cssRules)
                 drawChildren(target.children, merged, useDepth + 1)
             } else {
