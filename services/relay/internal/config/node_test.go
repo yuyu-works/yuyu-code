@@ -18,11 +18,16 @@ func TestNodeMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Node != "https://account.example.com" || c.NodePort != 24443 || c.MaxConnections != DefaultNodeConnections {
+	if c.Node != "https://account.example.com" || c.NodePort != 24443 || c.MaxConnections != 0 || !c.AutoUpdate {
 		t.Errorf("got %+v", c)
 	}
 	if c.Web || c.Discovery || c.Webhooks || c.Sync || c.Regions {
 		t.Errorf("a node offers more than the relay: %+v", c)
+	}
+	for value, on := range map[string]bool{"on": true, "off": false, "no": false, "0": false, "OFF": false, "On": false} {
+		if c, err := parse("KETTU_RELAY_AUTO_UPDATE", value); err != nil || c.AutoUpdate != on || (len(c.Warnings) == 0) != (value == "on" || value == "off") {
+			t.Errorf("updates set to %q: %v, warnings %q, %v", value, c.AutoUpdate, c.Warnings, err)
+		}
 	}
 	for name, values := range map[string][]string{
 		"KETTU_RELAY_NODE":       {"http://account.example.com", "account.example.com", "https://u:p@account.example.com", "https://account.example.com/x"},

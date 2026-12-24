@@ -1,8 +1,13 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Project, RemoteDelegationRecordParams, SessionSummary } from '@shared/agent-host'
+import {
+  RECORD_DAMAGED,
+  type Project,
+  type RemoteDelegationRecordParams,
+  type SessionSummary,
+} from '@shared/agent-host'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeTarget } from '@shared/host-dispatch'
 import { type PersistedRemoteDispatch, SessionDispatcher } from './session-dispatcher'
 
@@ -1434,6 +1439,56 @@ describe('SessionDispatcher serial queue, interrupt, and stale error guards (#77
       { round: 2, settled: false, baseLastTurnAt: 200 },
     ])
   })
+
+  it('leaves a dispatch open while the record of its session does not read on its host', async () => {
+    const online = { kind: 'host_online', hostId: 'remote', hostName: 'Remote' } as const
+    let tick = 1000
+    let inspected: HostBridgeAnswer
+    let list: SessionSummary[]
+    const makeEnv = async () => {
+      inspected = { ok: true, data: { summary: makeSummary('running', 0), lastReply: null } }
+      list = []
+      const env = await createDispatcher({
+        now: () => (tick += 10),
+        bridge: async (call) => {
+          if (call.kind === 'create_session') return { ok: true, data: makeSummary('running', 0) }
+          if (call.kind === 'inspect_session') return inspected
+          if (call.kind === 'list_sessions') return { ok: true, data: list }
+          throw new Error(`Unexpected bridge call ${call.kind}`)
+        },
+      })
+      await env.dispatcher.startRemoteFromTool({
+        originSessionId: 'origin',
+        targetHost: REMOTE_TARGET,
+        targetProjectPath: null,
+        targetProjectName: null,
+        agentId: 'pi',
+        agentName: 'Pi',
+        prompt: 'Build it',
+        report: true,
+      })
+      return env
+    }
+    const gone = { ok: false, code: 'not_found', message: 'No such session' } as const
+
+    const env = await makeEnv()
+    inspected = { ...gone, data: { reason: RECORD_DAMAGED } }
+    await env.dispatcher.onHostBridgeEvent(online)
+    expect(env.reports).toEqual([])
+    expect((await env.readLedger()).map(({ settled }) => settled)).toEqual([false])
+    // The host lists it again, so what came of it is told once, not a failure first.
+    list = [makeSummary('ready', 200, 'end_turn')]
+    await env.dispatcher.onHostBridgeEvent(online)
+    await vi.waitFor(() => expect(env.reports).toHaveLength(1))
+    expect(env.reports[0]).toMatchObject({ targetSessionId: 'child', stopReason: 'end_turn' })
+    expect(env.storedDelegations.filter(({ phase }) => phase !== 'started')).toHaveLength(1)
+
+    // A version that gives no reason is taken at its word, as before.
+    const older = await makeEnv()
+    inspected = gone
+    await older.dispatcher.onHostBridgeEvent(online)
+    expect((await older.readLedger()).map(({ settled }) => settled)).toEqual([true])
+  })
 })
 
 describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', () => {
@@ -1866,5 +1921,31 @@ describe('SessionDispatcher work still open', () => {
     const open = dispatcher.hasOpenDispatchFrom('origin')
     expect({ unread: dispatcher.unread, open }).toEqual(expected)
     expect(dispatcher.hasOpenDispatchFrom('other')).toBe(false)
+  })
+
+  it('keeps a ledger that did not all read before it is written again', async () => {
+    const { dispatcher, userDataPath, readLedger } = await createDispatcher({
+      bridge: async () => ({ ok: true, data: makeSummary('running', 0) }),
+    })
+    const state = path.join(userDataPath, 'state')
+    const text = `{ "dispatches": [${entry(false)}, { "id": "b" }] }`
+    await mkdir(state)
+    await writeFile(path.join(state, 'dispatches.json'), text)
+    await dispatcher.load()
+    expect(await readdir(state)).toEqual(['dispatches.json'])
+    await dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'codex',
+      agentName: 'Codex',
+      prompt: 'Run task',
+      report: true,
+    })
+    expect((await readLedger()).map((item) => item.originSessionId)).toEqual(['origin', 'origin'])
+    const copies = (await readdir(state)).filter((name) => name.includes('.corrupt-'))
+    expect(copies).toEqual([expect.stringMatching(/^dispatches\.json\.corrupt-/)])
+    expect(await readFile(path.join(state, copies[0]!), 'utf8')).toBe(text)
   })
 })

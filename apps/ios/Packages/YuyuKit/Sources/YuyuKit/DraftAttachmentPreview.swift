@@ -449,7 +449,7 @@ public enum DraftAttachmentPreviewLoader {
       try Task.checkCancellation()
       // Return thumbnail fallback uncached so reconnecting can fetch full resolution later.
       guard let fallback = DraftAttachmentPreview.decodeDataURL(fallbackThumbDataURL) else { throw error }
-      return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false)
+      return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false, isThumbnail: true)
     }
   }
 
@@ -480,7 +480,7 @@ public enum DraftAttachmentPreviewLoader {
     } catch {
       try Task.checkCancellation()
       guard let fallback = DraftAttachmentPreview.decodeDataURL(fallbackThumbDataURL) else { throw error }
-      return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false)
+      return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false, isThumbnail: true)
     }
   }
 }

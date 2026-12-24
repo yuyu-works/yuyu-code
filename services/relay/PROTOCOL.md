@@ -391,6 +391,45 @@ From 90% of its limit, or when told `yield`, a node sends `drain`; at 100% it cl
 takes none until the limit or the month changes. After 24 hours without an answer it takes no new
 clients.
 
+### Nodes that update themselves
+
+`install-node.sh` sets a node up with a launcher, which starts the newest version of `yuyu-relay` that
+is signed and works on the computer. Such a node adds `updater` to its heartbeats, as
+`{"launcher":1,"enabled":true,"ready":"0.4.0"}`, and follows two more objects in the answers. The service
+leaves both out for a node without `updater`, which would ignore them.
+
+| `updater` | Meaning |
+| --- | --- |
+| `launcher` | Generation of the launcher, which no update changes. |
+| `enabled` | `false` when the owner turned updates off. No answer turns them on. |
+| `trial` | `true` while the running version has yet to prove itself. Omit otherwise. |
+| `ready` | The version that is downloaded, checked and found to run here. Omit for none. |
+| `failed` | `{"version","reason"}` of the newest version above the running one that failed on this node and is never tried again: `no_heartbeat`, `exited`, `stopped` or `not_started`. Omit for none. |
+| `problem` | `{"version","reason"}`: why the version named by the service is not ready. `not_newer` and `failed` stay; `download`, `no_space`, `signature`, `checksum`, `cannot_run` and `blocked` are tried again after 5 minutes, and after twice as long each time, up to 6 hours. `blocked`: what else is in the node's data would keep the launcher from starting that version, and the node cannot clear it away. Omit for none. |
+
+Each answer says everything anew: what it leaves out no longer holds.
+
+`"update":{"version":"0.4.0","switch":true}` names the version to have ready. The node downloads it from
+Yuyu Code's download service, at an address built into it, and checks its signature. With `switch` it
+then changes over, unless a remote desktop is being watched: it sends `drain`, takes no new clients and
+answers with 503 until all have left or a minute has passed, and exits for the launcher to start the
+new version. A version on trial does not switch. The new version has two minutes to have a heartbeat
+taken and ten to run without a break. When it misses the first, exits three times before the second, or
+exits with status 78, the one before it comes back and reports it as `failed`.
+
+`"tuning"` sets limits. The node goes by its own value for one that is missing, out of its bounds or of
+another type, and `KETTU_RELAY_MAX_CONNECTIONS` and `KETTU_RELAY_MAX_CONNECTIONS_PER_ADDRESS` in its
+settings come before both.
+
+| `tuning` | Own value | Bounds | Holds for |
+| --- | --- | --- | --- |
+| `maxConnections` | 1000 | 100 to 4000, and no more than four tenths of the computer's memory hold, at 200 KiB each and 50 KiB more for each queued message above 4 | new connections |
+| `maxConnectionsPerAddress` | 64 | 16 to 1000 | new connections |
+| `keepaliveSeconds` | 30 | 15 to 120 | new connections |
+| `writeTimeoutSeconds` | 15 | 5 to 60 | new connections |
+| `queuedMessages` | 4 | 2 to 8; more than 4 only where that memory holds 1000 connections | new connections |
+| `fairShare` | `true` | | all; `false` passes messages in the order they come |
+
 ### Remote Desktop on a sponsor node
 
 Any number of active, non-main `community` regions operated by a `sponsor` may
@@ -410,7 +449,13 @@ On signature failure, stale disk data or a missing sponsor list, keep ordinary r
 and disable this path. Discard the view
 and ETag on account change. A peer, node or historical address cannot confer permission.
 Both peers must support `rd-relay-v1` on their paired control connection. Only try this
-path if settings allow it and direct and P2P attempts failed.
+path if settings allow it and the user agreed to it, and beside direct and P2P attempts:
+the viewer may connect here while P2P is tried, and shows a picture from here once P2P
+failed or had three seconds. P2P goes on behind that picture, which moves over when it is
+through, so a node may see a pair end within seconds. When the line to the node breaks
+before there is a picture, the viewer may connect again after 1, 2, 4 and 8 seconds, until
+20 seconds after it began. A viewer whose connection dropped may go back to its node
+first, while that entry and its generation are unchanged.
 
 The optional signed `rd.load` is integer egress utilization in percent (0..100,
 default 0). It affects ranking only. The viewer ranks eligible nodes with measured
@@ -427,7 +472,8 @@ traffic. A legacy request or ineligible account gets no such claim. Free and pai
 accounts use the same rules. The request parameter alone grants nothing.
 
 - Use the signed IP, dedicated port and original SPKI pin. Require `rd-relay-v1` from
-  `GET /v1` there before sending a credential. Refuse redirects. Check `kr2.`, `n`,
+  `GET /v1` there and the entry in the catalog as revalidated before sending a credential;
+  the socket may open meanwhile. Refuse redirects. Check `kr2.`, `n`,
   `rd` and expiry against the verified entry. Never substitute the top-level token,
   a `kr1.`, an access token, another node's token or a credential supplied by a peer.
   On a missing token, 4401 or 4403, recheck account and catalog and coalesce refreshes
@@ -444,7 +490,12 @@ accounts use the same rules. The request parameter alone grants nothing.
   expiry, preserving each login, account, node and generation. No expiry grace.
   Close on expiry, failed renewal, either family's revocation or loss of policy.
   Host authorization failures use 4401, device failures 4403. A device whose host
-  disappears or loses authorization sees 4404.
+  disappears or loses authorization sees 4404, or 1000 when the host's accepted socket
+  goes before its registration. Both codes come alike from a host that ended the picture
+  and from one whose line broke. So before a viewer opens the picture again by itself, it
+  asks the host over the control connection it prepared the pair on, and leaves it to the
+  user if that answers within three seconds. A host that names `remote-desktop-replaces`
+  in its features needs no asking: it turns away a viewer its owner disconnected.
 - A pending or joined pair occupies one slot until it ends. A registration or accept
   socket takes no additional slot. Inside the encrypted data connection the peers
   enforce pairing, one prepared viewer and only its control and video streams.
@@ -452,10 +503,12 @@ accounts use the same rules. The request parameter alone grants nothing.
   viewer or preparation timeout. Keep ordinary traffic separate.
 - Reject a new pair with WebSocket **4431** (`rd_streams`) for the account limit or
   **4430** (`rd_bandwidth`) for bandwidth pressure. Keep 4429 distinct. Do not
-  automatically retry a capacity refusal. Divide the desktop budget equally among
-  accounts with pending or joined pairs. All rooms and both directions for one
-  account share its allocation. Pace each account before the aggregate limiter
-  under the whole-node budget, allowing 5% overhead. At 95% of its share over
+  automatically retry a capacity refusal, except for a viewer whose connection dropped:
+  the node may still count that pair, so the viewer may try again every few seconds for up
+  to a minute, and every ten seconds after that while its window is open. Divide the
+  desktop budget equally among accounts with pending or joined pairs. All rooms and both
+  directions for one account share its allocation. Pace each account before the aggregate
+  limiter under the whole-node budget, allowing 5% overhead. At 95% of its share over
   five seconds, stop admitting additional pairs for that account until usage
   stays below 90% for five seconds. A new account can still join. Reclaim a
   share when its last pair ends. Keep recent usage briefly across reconnects

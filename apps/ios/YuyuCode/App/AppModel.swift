@@ -256,6 +256,8 @@ final class AppModel {
   @ObservationIgnored private var lastNetwork: [String]?
   /// 当前是否仅处于蜂窝移动网络（无 Wi-Fi/有线且无 VPN），用于跳过局域网私有直连地址。
   @ObservationIgnored private var cellularOnly = false
+  /// What the network costs, by which the hosts read sessions ahead; nil until the system says.
+  @ObservationIgnored private(set) var networkCost: ThreadReadAhead.Network?
   /// Off until the scene first says the app is in front, so a launch in the background, as for a
   /// push or a notification's action, reaches no host of its own accord.
   @ObservationIgnored private var foreground = false
@@ -540,6 +542,9 @@ final class AppModel {
     defaults.removeObject(forKey: scope.hostFilterDefaultsKey)
     defaults.removeObject(forKey: scope.hostOrderDefaultsKey)
     if let root = scope.instanceRootFolder() {
+      for host in KnownHostStore(file: scope.knownHostsFile()).hosts {
+        PictureCache(diskFolder: PictureCache.diskFolder(for: host.id)).clearAll()
+      }
       try? FileManager.default.removeItem(at: root)
     }
   }
@@ -744,6 +749,11 @@ final class AppModel {
     cellularOnly = cellular
     let nowOffline = path.status == .unsatisfied
     if offline != nowOffline { offline = nowOffline }
+    let cost = ThreadReadAhead.Network(isExpensive: path.isExpensive, isConstrained: path.isConstrained)
+    if networkCost != cost {
+      networkCost = cost
+      allHosts.forEach { $0.networkChanged(costOnly: true) }
+    }
     let now =
       path.status == .satisfied ? path.availableInterfaces.map(\.name) + path.gateways.map(\.debugDescription) : []
     defer { lastNetwork = now }
@@ -756,6 +766,7 @@ final class AppModel {
     if !nowOffline { Task { [account] in await account.wake() } }
     companyWatch.restart()
     allHosts.forEach { host in Task { await host.remote?.networkChanged(cellularOnly: cellular) } }
+    allHosts.forEach { $0.networkChanged(costOnly: false) }
   }
 
   /// 判断当前系统网络路径是否仅为蜂窝移动网络（无 Wi-Fi、无有线网且无 VPN 隧道接口）。

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -65,6 +66,7 @@ import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.remote.loadTestResourceText
 import java.util.Base64
 
 /**
@@ -355,6 +357,34 @@ class BotTypesV2Test {
         )
         assertTrue(staleEntry.toPendingRequest() is ThreadRequest.BotDelivery)
         assertNull(staleEntry.toPendingRequest { reqId -> if (reqId == "req-live") mergedKept else null })
+    }
+
+    /** The cases every phone shares. The HarmonyOS kit's tests check them against the computer's rule. */
+    @Test
+    fun `waits for the user on the deliveries the computer counts`() {
+        val cases = YuyuJson.parseToJsonElement(loadTestResourceText("bot-delivery-waits.json")).jsonArray
+        assertTrue(cases.isNotEmpty())
+        for (case in cases) {
+            val name = case.str("name")
+            val waits = case.bool("waits")!!
+            val delivery = YuyuJson.decodeFromJsonElement(BotDelivery.serializer(), case.obj("delivery")!!)
+            val request = BotRequest(
+                id = "req-1",
+                botId = "b1",
+                title = "Fix the export",
+                status = BotRequestStatus.Delivered,
+                updatedAt = 1000.0,
+                delivery = delivery,
+            )
+            assertEquals(waits, request.awaitsDeliveryAction, name)
+            assertEquals(!waits, request.canArchive, name)
+            val sections = BotTaskSections.build(listOf(request), nowMs = 1000.0)
+            assertEquals(if (waits) 1 else 0, sections.needsYou.size, name)
+            assertEquals(if (waits) 0 else 1, sections.todayDone.size, name)
+            val card = ThreadEntry.BotDelivery(BotDeliveryEntry(id = "bd-1", requestId = "req-1", delivery = delivery))
+            assertEquals(waits, card.toPendingRequest() != null, name)
+            assertEquals(case.bool("pendingDecision"), isPendingBotWorktreeDelivery(request), name)
+        }
     }
 
     @Test

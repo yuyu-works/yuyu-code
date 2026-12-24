@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
+import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
+import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
+import { DesktopChoices, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
+
+const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {} };
+const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
+
+// Opens the desktop of a computer on a phone, which finds in `kept` what it stored before.
+function desktop(kept = {}) {
+  const drawn = {};
+  const sent = [];
+  let output;
+  const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
+    getSync: (key, fallback) => kept[key] ?? fallback,
+    putSync: (key, value) => { kept[key] = value; },
+    flush: async () => {},
+  }) } });
+  prefs.initializeAppearancePrefs({});
+  const draws = name => props => { drawn[name] = props; };
+  const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    ...parts, ...prefs, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
+    emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
+    TransitionEffect: { translate: () => ({ animation() {} }) },
+    RemoteDesktopVideoController: class { close() {} },
+    RemoteDesktopViewer: class {
+      constructor(to) { output = to; }
+      start() {}
+      release() {}
+      input(event) { sent.push(event); }
+    },
+    RemoteDesktopCanvas: draws('canvas'), RemoteDesktopControls: draws('controls'), RemoteDesktopPanel: draws('panel'),
+  });
+  const store = { hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [], desktopConnection: () => undefined };
+  const stage = open(DesktopStage, { store, hostId: 'h1', language: 'en', palette: {}, phone: true });
+  const live = more => output.update({ ...new DesktopViewState(), phase: 'live', control: true, ...more });
+  live();
+  const see = () => {
+    textOn(stage);
+    return drawn;
+  };
+  return {
+    stage, sent, see, live,
+    choose(way, value) {
+      see().controls.onPanel();
+      see().panel[way](value);
+      see().controls.onPanel();
+    },
+    // Whether there is a pointer, and whether there are mouse buttons.
+    mouse() {
+      const { canvas, controls } = see();
+      assert.equal(canvas.buttons, controls.buttons);
+      return [gestures.showsDesktopPointer(canvas.trackpad, true, false, canvas.buttons), controls.buttons];
+    },
+  };
+}
+
+test('direct touch starts without a pointer and mouse buttons, and each mode keeps its own choice', () => {
+  const kept = {};
+  const first = desktop(kept);
+  assert.deepEqual(first.mouse(), [true, true]);
+  first.choose('onPointer', false);
+  assert.deepEqual(first.mouse(), [false, false]);
+  first.choose('onButtons', true);
+  assert.deepEqual(first.mouse(), [true, true]);
+  first.choose('onPointer', true);
+  first.choose('onButtons', false);
+  assert.deepEqual(first.mouse(), [true, false]);
+  // Back and forth, and again the next time.
+  first.choose('onPointer', false);
+  assert.deepEqual(first.mouse(), [true, true]);
+  const next = desktop(kept);
+  assert.deepEqual(next.mouse(), [true, true]);
+  next.choose('onPointer', true);
+  assert.deepEqual(next.mouse(), [true, false]);
+});
+
+test('what was chosen for the mouse buttons before counts for pointer mode only', () => {
+  for (const chosen of [true, false]) {
+    const kept = { desktopMouseButtons: chosen };
+    const updated = desktop(kept);
+    assert.deepEqual(updated.mouse(), [true, chosen]);
+    updated.choose('onPointer', false);
+    assert.deepEqual(updated.mouse(), [false, false]);
+    updated.choose('onButtons', true);
+    updated.choose('onButtons', false);
+    updated.choose('onPointer', true);
+    assert.deepEqual(updated.mouse(), [true, chosen]);
+    assert.equal(kept.desktopMouseButtons, chosen);
+  }
+});
+
+test('the gestures know how wide the screen of the computer is, also after it changes', () => {
+  const { see, live } = desktop();
+  live({ screenWidth: 1728 });
+  assert.deepEqual([see().canvas.screenWidth, see().canvas.mac], [1728, true]);
+  let used;
+  const canvas = open(RemoteDesktopCanvas, {
+    free: { x: 0, y: 0, width: 400, height: 400 }, screenWidth: 1728, onGestures: of => { used = of; },
+    getUIContext: () => ({ animateTo: (_, change) => change() }),
+  });
+  textOn(canvas);
+  assert.equal(used.screenWidth, 1728);
+  canvas.screenWidth = 2560;
+  textOn(canvas);
+  assert.equal(used.screenWidth, 2560);
+});
+
+test('a video that gets smaller does not interrupt fingers that slide', () => {
+  const { stage, see } = desktop();
+  stage.video.onVideoSizeChanged(1440, 900);
+  const sent = [];
+  let used;
+  const canvas = open(RemoteDesktopCanvas, {
+    ...see().canvas, onInput: event => sent.push(event), onGestures: of => { used = of; },
+    getUIContext: () => ({ animateTo: (_, change) => change() }),
+  });
+  all(canvas, 'Stack')[0].onAreaChange[0]({}, { width: 360, height: 600 });
+  const slide = (y, down = false) => used.touch([{ x: 100, y }, { x: 200, y }], down);
+  slide(400, true);
+  slide(370);
+  assert.equal(sent.length, 1);
+  stage.video.onVideoSizeChanged(720, 450);
+  const next = see().canvas;
+  // As in ArkUI, one property comes after the other, and what watches it runs in between.
+  for (const [name, watch] of RemoteDesktopCanvas.struct.watches) {
+    if (!(name in next) || next[name] === canvas[name]) continue;
+    canvas[name] = next[name];
+    canvas[watch]();
+  }
+  slide(340);
+  assert.deepEqual(sent.map(event => event.kind), ['wheel', 'wheel']);
+  canvas.aboutToDisappear();
+});
+
+test('a touch beside the picture and typed text end a glide', () => {
+  const { stage, see, sent } = desktop();
+  let ended = 0;
+  see().canvas.onGestures({ stopGlide: () => ++ended });
+  const [{ onTouch }] = all(stage, 'Stack');
+  onTouch[0]({ type: 'TouchType.Down' });
+  assert.equal(ended, 1);
+  onTouch[0]({ type: 'TouchType.Move' });
+  onTouch[0]({ type: 'TouchType.Up' });
+  assert.equal(ended, 1);
+  // What the glide itself sends does not.
+  const wheel = { kind: 'wheel', deltaX: 0, deltaY: 4, x: 0.5, y: 0.5 };
+  see().canvas.onInput(wheel);
+  assert.equal(ended, 1);
+  const key = { kind: 'key', code: 'Tab', action: 'press', modifiers: [] };
+  see().controls.onPanel();
+  see().panel.onInput(key);
+  assert.equal(ended, 2);
+  assert.deepEqual(sent, [wheel, key]);
+});

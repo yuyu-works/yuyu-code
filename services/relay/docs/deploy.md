@@ -155,15 +155,23 @@ OpenCloudOS 8 and later), a public IPv4 address, and one TCP port, a random one 
 unless you add `--port`. The script checks a signature before it unpacks or runs anything, installs
 no packages and changes no firewall: when the port is closed it prints what to allow and waits.
 
+From then on the node updates itself. The service tells it when, and it takes only releases with our
+signature. It lets the people on it move to another relay first, and when a new version does not work
+on your server, it goes back to the one before by itself. If you do not want that, add
+`--no-auto-update` to the command, or set `KETTU_RELAY_AUTO_UPDATE=off` in `/etc/yuyu-node.env` and run
+`systemctl restart yuyu-node`. The service cannot turn it on again.
+
 | Command | What it does |
 | --- | --- |
-| `... \| sudo sh -s -- upgrade` | Switches to the latest version, and back if that does not start. |
+| `... \| sudo sh -s -- upgrade` | Switches to the latest version, and back if that does not start. A node set up before nodes updated themselves does so after this. |
 | `... \| sudo sh -s -- uninstall` | Stops the node and deletes its program, settings, identity and user. |
 | `systemctl status yuyu-node`, `journalctl -u yuyu-node` | Shows how it does. The log names no client and no code. |
 
-The program is in `/opt/yuyu-node`, its data in `/var/lib/yuyu-node` and its settings in
-`/etc/yuyu-node.env`: `KETTU_RELAY_NODE` (the account service's origin), `KETTU_RELAY_LISTEN` and
-`KETTU_RELAY_DATA`, and, if you like, the connection limits below. A node takes no other setting.
+The program is in `/opt/yuyu-node`, its data in `/var/lib/yuyu-node`, with the versions it updated to,
+and its settings in `/etc/yuyu-node.env`: `KETTU_RELAY_NODE` (the account service's origin),
+`KETTU_RELAY_LISTEN`, `KETTU_RELAY_DATA`, `KETTU_RELAY_AUTO_UPDATE`, and, if you like, the connection
+limits below. A node takes no other setting. Without limits of yours it holds 1000 connections, or what
+the service sets for it.
 
 ## Settings
 

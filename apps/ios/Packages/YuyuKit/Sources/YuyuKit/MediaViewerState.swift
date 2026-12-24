@@ -61,6 +61,37 @@ public enum MediaAvailability: Equatable, Sendable {
   }
 }
 
+/// Brings one picture to its page in the viewer.
+public enum MediaViewerPicture {
+  /// Calls `show` with the picture as soon as it is here, and again with its file, which is what is
+  /// saved and shared, once that is written. Until the first call the page has only a thumbnail.
+  ///
+  /// `kept` is what this device holds of a file on the computer: it shows before `read` asks the
+  /// computer about it, and what `read` answers replaces it only when the file has changed.
+  @MainActor
+  public static func load<Picture: Sendable>(
+    kept: MediaBytesPayload?,
+    read: @MainActor () async throws -> MediaBytesPayload,
+    decode: @MainActor (MediaBytesPayload) async throws -> Picture,
+    file: @MainActor (Picture) async throws -> URL,
+    show: @MainActor (Picture, URL?) -> Void
+  ) async throws {
+    var shown: UInt64?
+    func put(_ payload: MediaBytesPayload) async throws {
+      guard payload.revision != shown else { return }
+      let picture = try await decode(payload)
+      try Task.checkCancellation()
+      shown = payload.revision
+      show(picture, nil)
+      // A thumbnail standing in for a picture that can't be read is not what anyone means to save.
+      guard !payload.isThumbnail, let file = try? await file(picture), !Task.isCancelled else { return }
+      show(picture, file)
+    }
+    if let kept { try? await put(kept) }
+    try await put(read())
+  }
+}
+
 /// 全屏媒体查看器的去重、过滤与探测调度纯逻辑。
 public enum MediaViewerOrder {
   /// 按等价键去重媒体列表；保留首次出现顺序。

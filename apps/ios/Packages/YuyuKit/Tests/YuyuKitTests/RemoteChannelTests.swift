@@ -45,8 +45,14 @@ actor TestHost {
   private(set) var hellos: [JSONValue] = []
   private(set) var requests: [JSONValue] = []
   private(set) var desktopPreparations: [JSONValue] = []
-  private var desktopPrepareReason = "account-limit"
-  func setDesktopPrepareReason(_ reason: String) { desktopPrepareReason = reason }
+  /// Why it turns a desktop's viewer away; nil lets them in.
+  private var desktopPrepareReason: String? = "account-limit"
+  func setDesktopPrepareReason(_ reason: String?) { desktopPrepareReason = reason }
+  /// Whether it is still busy with the viewers that ask.
+  private var holdsDesktops = false
+  func holdDesktops(_ held: Bool) { holdsDesktops = held }
+  /// The viewers a device withdrew, each with how many hellos had come by then.
+  private(set) var desktopCancels: [(viewerId: String?, hellos: Int)] = []
   private(set) var connections = 0
   /// First messages the host dropped: neither a paired device's nor the open code's.
   private(set) var refusals = 0
@@ -472,12 +478,14 @@ actor TestHost {
       return
     case "rd.prepare":
       desktopPreparations.append(value)
+      if holdsDesktops { return }
       var prepared = value.objectValue!
       prepared["type"] = "rd.prepared"
-      prepared["reason"] = .string(desktopPrepareReason)
+      if let desktopPrepareReason { prepared["reason"] = .string(desktopPrepareReason) }
       try send(.object(prepared), on: transport)
       return
     case "rd.cancel":
+      desktopCancels.append((value["viewerId"]?.stringValue, hellos.count))
       return
     case "relay.prefer":
       prefers.append(value)
@@ -1019,6 +1027,25 @@ private var shortSessionTiming: RemoteChannel.Timing {
       #expect((error as? HostRequestError)?.code == "timeout")
     }
     #expect(try await channel.request("echo", "live") == "live")
+    await channel.stop()
+  }
+
+  @Test func stopsTheAnswerToARequestGivenUpBeforeItsHeaderCame() async throws {
+    let setup = await Setup()
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let reading = Task { try await channel.request("sessions.snapshot", ["sessionId": "s-1"]) }
+    try await waitFor { await setup.host.requests.count == 1 }
+    reading.cancel()
+    await #expect(throws: CancellationError.self) { try await reading.value }
+    #expect(await setup.host.cancelled.isEmpty)
+
+    // The host had begun to answer before it could hear of that, and would send it whole.
+    try await setup.host.send(["type": "response.stream", "id": 1, "stream": 2, "size": 100_000, "encoding": "deflate"])
+    try await waitFor { await setup.host.cancelled == [2] }
+    #expect(try await channel.request("echo", "live") == "live")
+    #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
 

@@ -1842,7 +1842,8 @@ export class RoutinesManager {
       const beyond = await this.call('beyond', { routineId, keep: kept })
       if (beyond.length === 0) return
       for (const { sessionId } of beyond) {
-        if (!sessions.has(sessionId)) await this.call('clearSession', { sessionId }).catch(() => {})
+        if (sessions.has(sessionId) || sessions.mayBeDamaged?.(sessionId)) continue
+        await this.call('clearSession', { sessionId }).catch(() => {})
       }
       const older: string[] = []
       let counted = 0

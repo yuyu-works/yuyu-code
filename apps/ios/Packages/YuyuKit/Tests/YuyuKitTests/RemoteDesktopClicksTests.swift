@@ -233,9 +233,9 @@ import Testing
     }
   }
 
-  @Test func aNewConnectionGoesByWhatItsComputerTakes() {
+  @Test func aNewConnectionGoesByWhatItsComputerTakesAndStartsOver() {
     var phone = Phone(counts: false)
-    for list in [["input.clicks"], nil, ["input.clicks"], ["other"]] as [JSONValue?] {
+    for list in [["input.clicks"], ["input.clicks"], nil, ["input.clicks"], ["other"]] as [JSONValue?] {
       var ready: JSONObject = ["type": "session.ready", "viewerId": "v"]
       ready["capabilities"] = list
       guard
@@ -245,12 +245,29 @@ import Testing
         Issue.record("no session.ready")
         return
       }
+      phone.buttons.forget()
       phone.buttons.countsClicks = capabilities.countsClicks
       // No click follows one that another connection was sent.
       phone.send(.click, .next)
       phone.send(.click, .next)
     }
     #expect(
-      Self.brief(phone.sent) == ["click 1", "click 2", "click", "click", "click 1", "click 2", "click", "click"])
+      Self.brief(phone.sent) == [
+        "click 1", "click 2", "click 1", "click 2", "click", "click", "click 1", "click 2", "click", "click",
+      ])
+  }
+
+  @Test func clearingHeldInputReleasesTheClickAndStartsOver() {
+    var phone = Phone(counts: true)
+    phone.send(.down, onKey: true)
+    phone.sent += phone.buttons.releaseAll(at: Self.place)
+    phone.send(.down, .next, onKey: true)
+    #expect(Self.brief(phone.sent) == ["down 1", "up 1", "down 1"])
+
+    var leftKey = RemoteDesktopLeftKey()
+    #expect(leftKey.down(.counted, at: 0) == [.press])
+    #expect(leftKey.down(.counted, at: 0.2) == [.nextPress])
+    leftKey = RemoteDesktopLeftKey()
+    #expect(leftKey.down(.counted, at: 0.3) == [.press])
   }
 }

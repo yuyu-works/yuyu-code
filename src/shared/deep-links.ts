@@ -1,10 +1,12 @@
-// Read-only `yuyu://` navigation deep links (`yuyu://session/<id>`, `yuyu://session/<host>/<id>`
-// and `yuyu://project?...`).
+// Read-only `yuyu://` navigation deep links (`yuyu://session/<id>`, `yuyu://session/<host>/<id>`,
+// `yuyu://project?...` and `yuyu://artifact/<id>[/<place>]`).
 // Shared across main, preload, and renderer without Node.js or DOM globals.
-// Security invariant: navigation deep links ONLY focus existing sessions or already-registered
-// projects; they NEVER execute prompts, register new projects, or mutate application state.
+// Security invariant: navigation deep links ONLY focus existing sessions, already-registered
+// projects or an artifact in its viewer; they NEVER execute prompts, register new projects, or
+// mutate application state.
 
 import type { Project, SessionSummary } from './agent-host'
+import { ARTIFACT_LINK_PREFIX, parseArtifactLink, type ArtifactLocation } from './artifact-links'
 import { sessionBelongsToProject } from './project-ownership'
 import { isYuyuDeepLink, YUYU_URL_PREFIX } from './provider-links'
 
@@ -34,6 +36,7 @@ export type NavigationDeepLinkTarget =
       id?: string
       hostId?: string
     }
+  | ({ kind: 'artifact' } & ArtifactLocation)
 
 export type NavigationDeepLinkErrorReason =
   | 'not_navigation_link'
@@ -91,7 +94,8 @@ function parseOptionalHost(params: URLSearchParams): { ok: true; hostId?: string
 }
 
 /**
- * Parses a read-only `yuyu://session/...` or `yuyu://project...` navigation deep link.
+ * Parses a read-only `yuyu://session/...`, `yuyu://project...` or `yuyu://artifact/...` navigation
+ * deep link.
  * Rejects unknown/mutating query parameters, embedded credentials, ports, fragments with payloads,
  * relative or traversal paths, and malformed identifiers.
  */
@@ -115,7 +119,7 @@ export function parseNavigationDeepLink(raw: string): NavigationDeepLinkParseRes
   }
 
   const host = parsed.hostname.toLowerCase()
-  if (host !== 'session' && host !== 'project') {
+  if (host !== 'session' && host !== 'project' && host !== 'artifact') {
     return { ok: false, reason: 'not_navigation_link' }
   }
 
@@ -134,6 +138,16 @@ export function parseNavigationDeepLink(raw: string): NavigationDeepLinkParseRes
   const rawPathname = slashIdx >= 0 ? rawAuthorityAndPath.slice(slashIdx) : ''
   if (TRAVERSAL_SEGMENT_RE.test(rawPathname) || /(?:^|\/)\.(?:\/|$)/.test(rawPathname)) {
     return { ok: false, reason: 'invalid_target' }
+  }
+
+  if (host === 'artifact') {
+    if (parsed.search) return { ok: false, reason: 'invalid_params' }
+    const path = rawPathname.replace(/^\/+|\/+$/g, '')
+    if (!path) return { ok: false, reason: 'missing_target' }
+    const location = parseArtifactLink(ARTIFACT_LINK_PREFIX + path)
+    return location
+      ? { ok: true, target: { kind: 'artifact', ...location } }
+      : { ok: false, reason: 'invalid_target' }
   }
 
   if (host === 'session') {

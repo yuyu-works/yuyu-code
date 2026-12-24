@@ -7,6 +7,12 @@
 /** Where a connection starts, before it has shown how fast it is. */
 export const START_WINDOW = 128 * 1024
 
+/**
+ * Where a connection starts that takes a session over. Much may wait by then, as for a phone that
+ * was away, and what is on its way before the user asks for something goes before the answer.
+ */
+export const RESUME_WINDOW = 32 * 1024
+
 /** The least, so a link whose answers take long still carries something meanwhile. */
 export const MIN_WINDOW = 16 * 1024
 
@@ -42,7 +48,7 @@ export class StreamWindow {
 
   /** Another connection carries the session: it may be slower, and shows by itself if faster. */
   moved(): void {
-    this.window = Math.min(this.window, START_WINDOW)
+    this.window = Math.min(this.window, RESUME_WINDOW)
     this.shortest = LONGEST_TRIP_MS
     this.onTheWay = 0
   }
@@ -62,9 +68,13 @@ export class StreamWindow {
     this.arrived += bytes
     this.since = now
     const carried = this.arrived - departure.arrived
-    const next = (carried * (this.shortest + HOLD_MS)) / Math.max(1, now - departure.since)
-    // Less than half a window says nothing against a link that was never asked to carry more.
-    if (next < this.window && carried < this.window / 2) return
+    let next = (carried * (this.shortest + HOLD_MS)) / Math.max(1, now - departure.since)
+    if (next < this.window && carried < this.window / 2) {
+      // Less than half a window says nothing against a link that was never asked to carry more,
+      // unless even that took too long. That may be a packet lost once, so it goes down in steps.
+      if (next >= carried) return
+      next = this.window / 2
+    }
     this.window = Math.round(Math.min(MAX_WINDOW, Math.max(MIN_WINDOW, next)))
   }
 }
