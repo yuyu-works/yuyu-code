@@ -189,7 +189,8 @@ struct MainView: View {
     .animation(.snappy, value: app.toast?.id)
     .coversVoiceInput(
       app.newSession != nil || requests.sheet || app.pickingComputer || app.pairingRequests.front != nil
-        || app.pairing != nil || app.remoteDesktop != nil || app.pairingLinks.needsDeviceReview
+        || app.pairing != nil || app.teams.flow != nil || app.remoteDesktop != nil
+        || app.pairingLinks.needsDeviceReview
         || app.hosts.contains { $0.actionError != nil }
     )
     .sheet(item: $app.newSession) { target in
@@ -200,6 +201,9 @@ struct MainView: View {
     .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
     .modifier(PairingCover(request: $app.pairing) { app.pairing = nil })
+    .modifier(
+      TeamCover(isScanning: app.pairing != nil) { AddServerFlow.open(in: app, address: $0, finished: $1) }
+    )
     .fullScreenCover(item: $app.remoteDesktop) { target in
       if let host = app.host(target.hostId) {
         RemoteDesktopView(host: host) { app.remoteDesktop = nil }

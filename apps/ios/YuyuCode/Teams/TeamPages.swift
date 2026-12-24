@@ -124,7 +124,7 @@ private struct TeamProjectPage: View {
 
   @ViewBuilder private var cards: some View {
     if project.key != .here {
-      Section { TeamKeyCard(team: team, key: project.key).formBareRow() }
+      Section { TeamKeyCard(team: team, project: project).formBareRow() }
     } else if let pause = team.pause {
       Section { TeamPauseCard(team: team, pause: pause).formBareRow() }
     } else if let pause = project.pause {
@@ -238,13 +238,9 @@ private struct TeamProjectGone: View {
 
 extension TeamDetail {
   /// What to say of a key that cannot be used, and what helps.
-  fileprivate func words(for key: TeamProject.Key) -> (title: String, text: String) {
+  fileprivate func words(for key: TeamProject.Key) -> TeamTrouble {
     key == .damaged
-      ? (
-        yuyuText("The key we received doesn’t work"),
-        yuyuText("Updating the team’s keys fixes it, and nobody’s work is interrupted.")
-      )
-      : (yuyuText("This project’s key hasn’t arrived"), waysToKeys)
+      ? .damagedKey : TeamTrouble(title: yuyuText("This project’s key hasn’t arrived"), text: waysToKeys)
   }
 }
 
@@ -264,13 +260,51 @@ private struct TryAgainButton: View {
   }
 }
 
-private struct TeamKeyCard: View {
+/// Has another key made in place of one that does not open.
+struct NewKeyButton: View {
   let team: TeamDetail
-  let key: TeamProject.Key
+  /// The projects whose key it is, or nil for the key of the team itself.
+  let projects: [String?]
+  @Environment(AppModel.self) private var app
+  @State private var isBusy = false
+  @State private var obstacle: TeamObstacle?
 
   var body: some View {
-    let words = team.words(for: key)
-    TeamCard(icon: .key, title: words.title, text: words.text) { TryAgainButton() }
+    WideButton(title: yuyuText("Update team keys"), icon: .refresh, kind: .primary) {
+      (isBusy, obstacle) = (true, nil)
+      Task {
+        for project in projects where obstacle == nil {
+          do throws(TeamObstacle) {
+            try await app.teams.run { [team = team.id] (sync) async throws(TeamObstacle) in
+              try await sync.replaceKey(of: project, in: team)
+            }
+          } catch { obstacle = error }
+        }
+        isBusy = false
+      }
+    }
+    .disabled(isBusy || team.isRestoring)
+    if let obstacle { TeamStepNote(text: note(on: obstacle), ink: Palette.danger) }
+  }
+
+  private func note(on obstacle: TeamObstacle) -> String {
+    obstacle == .tooOften
+      ? yuyuText("Updated too often. Try again later.")
+      : obstacle.note(
+        server: app.activeInstance.nameInText,
+        whileUpdating: yuyuText("You can read, but not change anything yet. It usually takes a few minutes."))
+  }
+}
+
+private struct TeamKeyCard: View {
+  let team: TeamDetail
+  let project: TeamProject
+
+  var body: some View {
+    let words = team.words(for: project.key)
+    TeamCard(icon: .key, title: words.title, text: words.text) {
+      if project.key == .damaged { NewKeyButton(team: team, projects: [project.id]) } else { TryAgainButton() }
+    }
   }
 }
 
@@ -282,16 +316,16 @@ private struct TeamKeyPage: View {
 
   var body: some View {
     let words = team.words(for: key)
-    let isOver = !team.projects.contains { $0.name == nil && $0.key == key }
+    let projects = team.projects.filter { $0.name == nil && $0.key == key }
     StartPage(floating: true) {
-      StartCenterHead(title: Text(verbatim: words.title), detail: Text(verbatim: words.text)) {
+      StartCenterHead(title: Text(verbatim: words.title), detail: words.text.map { Text(verbatim: $0) }) {
         Tile(icon: .key, size: .large)
       }
     } actions: {
-      TryAgainButton()
+      if key == .damaged { NewKeyButton(team: team, projects: projects.map(\.id)) } else { TryAgainButton() }
     }
     .navigationBarTitleDisplayMode(.inline)
-    .onChange(of: isOver) { if isOver { dismiss() } }
+    .onChange(of: projects.isEmpty) { if projects.isEmpty { dismiss() } }
   }
 }
 
@@ -302,17 +336,22 @@ private struct TeamMembersPage: View {
 
   var body: some View {
     Form {
+      TeamHoldup(team: team)
       if !team.waiting.isEmpty {
         Section {
           ForEach(team.waiting) { device in
             TimelineView(.periodic(from: .now, by: 30)) { context in
               HStack(spacing: 12) {
                 TeamDeviceMark(team: team, device: device, size: 30)
-                VStack(alignment: .leading, spacing: 1) {
-                  Text(verbatim: team.title(of: device)).foregroundStyle(Palette.ink)
-                  Text(verbatim: team.note(on: device, now: context.date))
-                    .font(Typography.facts)
-                    .foregroundStyle(Palette.ink3)
+                TeamLine {
+                  VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: team.title(of: device)).foregroundStyle(Palette.ink)
+                    Text(verbatim: team.note(on: device, now: context.date))
+                      .font(Typography.facts)
+                      .foregroundStyle(Palette.ink3)
+                  }
+                } trail: {
+                  TeamApproveButton(team: team, device: device)
                 }
               }
               .accessibilityElement(children: .combine)
@@ -500,13 +539,30 @@ private struct ReadingText: UIViewRepresentable {
 
 // MARK: - The user's devices
 
+/// Why nothing can be let in or taken out for now, over the buttons for that.
+private struct TeamHoldup: View {
+  let team: TeamDetail
+
+  var body: some View {
+    if let holdup = team.holdup {
+      Section {
+        TeamRemark(icon: team.pause == nil ? .serverStack : .alert, title: holdup.title, text: holdup.text ?? "")
+      }
+    }
+  }
+}
+
 private struct TeamDevicesPage: View {
   let team: TeamDetail
+  @Environment(AppModel.self) private var app
+  @State private var removal = TeamRemoval()
+  @State private var question: TeamQuestion?
 
   var body: some View {
     let others = team.devices.filter { !$0.isThis }
     let read = team.notices.filter(\.isRead)
     Form {
+      TeamHoldup(team: team)
       if let this = team.devices.first(where: \.isThis) {
         Section {
           TeamLine {
@@ -540,14 +596,24 @@ private struct TeamDevicesPage: View {
         } header: {
           Text("This phone", tableName: "Yuyu")
         }
+        Section {
+          Button {
+            app.approve(nil, in: team.id)
+          } label: {
+            ChevronRow {
+              Label {
+                Text("Scan to approve a device", tableName: "Yuyu").fontWeight(.medium)
+              } icon: {
+                Image(icon: .scan)
+              }
+              .labelStyle(TintedLabelStyle())
+            }
+          }
+          .disabled(team.holdup != nil)
+        }
       }
       Section {
-        ForEach(others) { device in
-          link(.device(device.id)) {
-            TwoLineLabel(
-              title: Text(verbatim: device.kind.name), note: Text(verbatim: device.line), icon: device.kind.icon)
-          }
-        }
+        ForEach(others) { row(for: $0) }
         if others.isEmpty {
           VStack(alignment: .leading, spacing: 1) {
             Text("No other devices", tableName: "Yuyu").foregroundStyle(Palette.ink)
@@ -561,6 +627,12 @@ private struct TeamDevicesPage: View {
         let title = Text("My other devices", tableName: "Yuyu")
         if others.isEmpty { title } else { CountedHeader(title: title, count: others.count) }
       } footer: {
+        if let note = removal.note(server: app.activeInstance.nameInText) {
+          FormFootnoteMark { TeamStepNote(text: note, ink: Palette.danger) }
+        }
+        if !others.isEmpty {
+          FormFootnoteMark { Text("Lost a phone? Revoke it here and it gets nothing new.", tableName: "Yuyu") }
+        }
         FormFootnoteMark { Text("Use a computer for recovery codes and ownership transfer.", tableName: "Yuyu") }
       }
       if !read.isEmpty {
@@ -578,6 +650,51 @@ private struct TeamDevicesPage: View {
       }
     }
     .formPage(Text("Devices & security", tableName: "Yuyu"), subtitle: Text(verbatim: team.title))
+    .teamQuestion($question)
+    .onDisappear { removal.close() }
+  }
+
+  private func row(for device: TeamOwnDevice) -> some View {
+    TeamLine {
+      TwoLineLabel(title: Text(verbatim: device.kind.name), note: Text(verbatim: device.line), icon: device.kind.icon)
+        .contentShape(Rectangle())
+        .onTapGesture { app.open(.team(TeamRoute(team: team.id, page: .device(device.id)))) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    } trail: {
+      if device.standing != .leaving {
+        Button {
+          ask(about: device)
+        } label: {
+          Text("Revoke", tableName: "Yuyu")
+        }
+        .buttonStyle(.danger(.small, pill: true))
+        .disabled(removal.isBusy || team.holdup != nil)
+      }
+    }
+  }
+
+  private func ask(about device: TeamOwnDevice) {
+    question = TeamQuestion(
+      title: device.kind == .phone ? yuyuText("team.revoke.title.phone") : yuyuText("team.revoke.title.computer"),
+      text: yuyuText(
+        "It gets nothing new, and clears what it saved as soon as it’s online. Team keys update on their own. If you find it, approve it again."
+      ),
+      action: yuyuText("Revoke")
+    ) {
+      Task {
+        guard await removal.revoke([device.id], in: team.id, teams: app.teams),
+          let other = app.teams.alsoIn(device.kind, besides: team.id)
+        else { return }
+        question = TeamQuestion(
+          title: yuyuText("Revoked"),
+          text: device.kind == .phone
+            ? yuyuText("You’re also in \(other.title). Revoke this phone there too.")
+            : yuyuText("You’re also in \(other.title). Revoke this computer there too."),
+          action: yuyuText("Go to \(other.title)"), kind: .primary, cancel: yuyuText("Done")
+        ) { app.openTeamDevices(other.id) }
+      }
+    }
   }
 
   private func link<Label: View>(_ page: TeamRoute.Page, @ViewBuilder label: () -> Label) -> some View {
@@ -585,35 +702,66 @@ private struct TeamDevicesPage: View {
   }
 }
 
-/// A device of the user's: its whole fingerprint, and who let it in when.
+/// A device of the user's: its whole fingerprint, and who let it in when. This phone can be taken out here.
 private struct TeamDevicePage: View {
   let team: TeamDetail
   let device: TeamOwnDevice
+  @Environment(AppModel.self) private var app
+  @State private var removal = TeamRemoval()
+  @State private var question: TeamQuestion?
 
   var body: some View {
-    let groups = device.fingerprint.split(separator: " ").map(String.init)
     Form {
       Section {
-        VStack(alignment: .leading, spacing: 6) {
-          ForEach(Array(stride(from: 0, to: groups.count, by: 3)), id: \.self) { start in
-            Text(verbatim: groups[start..<min(start + 3, groups.count)].joined(separator: "  "))
-              .font(Typography.mono(17, relativeTo: .body))
-              .foregroundStyle(Palette.ink)
-          }
-        }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-          Text(verbatim: groups.map { $0.map(String.init).joined(separator: " ") }.joined(separator: ", ")))
+        TeamFingerprint(text: device.fingerprint, size: 17).padding(.vertical, 4)
       } header: {
         Text("Device fingerprint", tableName: "Yuyu")
       } footer: {
         FormFootnoteMark { Text(verbatim: approval) }
       }
+      if device.isThis {
+        TeamHoldup(team: team)
+        Section {
+          DestructiveRow(title: Text("Revoke this phone", tableName: "Yuyu")) { ask() }
+            .disabled(removal.isBusy || team.holdup != nil)
+        } footer: {
+          if let note = removal.note(server: app.activeInstance.nameInText) {
+            FormFootnoteMark { TeamStepNote(text: note, ink: Palette.danger) }
+          }
+        }
+      }
     }
     .formPage(
       device.isThis ? Text("This phone", tableName: "Yuyu") : Text(verbatim: device.model ?? device.kind.name),
-      subtitle: Text(verbatim: team.title))
+      subtitle: Text(verbatim: team.title)
+    )
+    .teamQuestion($question)
+    .onDisappear { removal.close() }
+  }
+
+  /// The page is gone once this phone is out, and the team's home says what became of it.
+  private func ask() {
+    let isLast = !team.devices.contains { !$0.isThis && $0.standing == .active }
+    question = TeamQuestion(
+      title: isLast ? yuyuText("This is your last approved device") : yuyuText("team.revoke.title.phone"),
+      text: isLast ? lastWords : ownWords,
+      action: isLast ? yuyuText("Revoke anyway") : yuyuText("Revoke")
+    ) {
+      Task { _ = await removal.revoke([device.id], in: team.id, teams: app.teams) }
+    }
+  }
+
+  private var ownWords: String {
+    yuyuText(
+      "The team keys and what it saved are cleared from this phone, and team keys update on their own. To use it again, approve it once more."
+    )
+  }
+
+  private var lastWords: String {
+    team.role == .owner
+      ? yuyuText(
+        "After this, you’ll need the team recovery code to get back in. Make sure you have it.")
+      : yuyuText("After this, you’ll need the owner or an admin to check a security code with you.")
   }
 
   private var approval: String {
@@ -624,10 +772,12 @@ private struct TeamDevicePage: View {
 
 extension TeamOwnDevice {
   /// "Approved Dec 18".
-  fileprivate var approved: String { yuyuText("Approved \(approvedAt.teamDay)") }
+  var approved: String { yuyuText("Approved \(approvedAt.teamDay)") }
 
   /// "MacBook Pro · Approved Dec 3".
-  fileprivate var line: String { [model, approved].compactMap(\.self).joined(separator: " · ") }
+  fileprivate var line: String {
+    [model, standing == .leaving ? yuyuText("Revoking…") : approved].compactMap(\.self).joined(separator: " · ")
+  }
 
   fileprivate var fingerprintStart: String { fingerprint.split(separator: " ").prefix(3).joined(separator: " ") + "…" }
 }

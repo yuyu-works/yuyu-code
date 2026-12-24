@@ -112,7 +112,7 @@ final class PairingModel {
   /// Ignore repeated frames until the user explicitly returns to scanning.
   var takesCodes: Bool {
     switch step {
-    case .scanning: !closed
+    case .scanning: !closed && app.teams.flow == nil
     case .review, .renewal, .failed, .resolving, .connecting, .confirming, .added: false
     }
   }
@@ -120,6 +120,11 @@ final class PairingModel {
   /// A text a scan, paste, or manual entry gave: either a full pairing link or an 8-character code.
   func read(_ text: String) {
     guard takesCodes else { return }
+    // Or the code of a device that waits to be let into a team, whose pages take the place of these.
+    if app.teamInstancesEnabled, TeamSync.isApprovalCode(text) {
+      app.teams.flow = .approve(TeamApproval(code: text, teams: app.teams))
+      return
+    }
     guard let input = PairingInput(text) else {
       notACode = true
       return

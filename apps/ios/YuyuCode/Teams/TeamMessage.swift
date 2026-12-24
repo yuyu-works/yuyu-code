@@ -12,7 +12,7 @@ struct TeamEnded: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    let hasComputers = !app.showsCompanyHome || app.canUseOwnComputers
+    let canLeave = app.canLeaveTeam
     StartPage(floating: true) {
       StartCenterHead(title: Text(verbatim: title), detail: Text(verbatim: text)) {
         Image(icon: .lock)
@@ -22,9 +22,12 @@ struct TeamEnded: View {
           .background(Palette.subtle, in: Circle())
       }
     } actions: {
-      if hasComputers {
-        WideButton(title: yuyuText("Back to my computer"), kind: .primary) {
-          if app.showsCompanyHome { app.useOwnComputers() } else { app.teams.close() }
+      if ending.why == .revoked {
+        WideButton(title: yuyuText("Approve this phone again"), kind: .primary) { app.teams.startOver(team.id) }
+      }
+      if canLeave {
+        WideButton(title: yuyuText("Back to my computer"), kind: ending.why == .revoked ? .secondary : .primary) {
+          app.leaveTeam()
         }
       }
       if ending.why == .removed {
@@ -79,7 +82,7 @@ struct TeamStopped: View {
 }
 
 /// Copies what IT needs to look into a pause, and says so on the button.
-private struct CopyDetailsButton: View {
+struct CopyDetailsButton: View {
   let details: String
   var kind = YuyuButtonStyle.Kind.secondary
   @State private var copied = false
@@ -107,9 +110,16 @@ struct TeamPauseCard: View {
   @State private var stillPaused = false
 
   var body: some View {
-    TeamCard(icon: .alert, tone: .bad, title: title, text: text) {
-      if stillPaused { CopyDetailsButton(details: team.details(of: pause)) }
-      WideButton(title: action, icon: .refresh) { check() }.disabled(isChecking)
+    if project == nil, pause.isDamagedKey {
+      let words = TeamTrouble.damagedKey
+      TeamCard(icon: .key, tone: .bad, title: words.title, text: words.text) {
+        NewKeyButton(team: team, projects: [nil])
+      }
+    } else {
+      TeamCard(icon: .alert, tone: .bad, title: title, text: text) {
+        if stillPaused { CopyDetailsButton(details: team.details(of: pause)) }
+        WideButton(title: action, icon: .refresh) { check() }.disabled(isChecking)
+      }
     }
   }
 
