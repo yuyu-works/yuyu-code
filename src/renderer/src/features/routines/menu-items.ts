@@ -1,19 +1,4 @@
-// The actions a routine offers, as the shell's menu lists them.
-
-import {
-  ArrowUpRight01Icon,
-  Copy01Icon,
-  Delete02Icon,
-  PlayIcon,
-  StopCircleIcon,
-  Tick02Icon,
-  ToggleOffIcon,
-  ToggleOnIcon,
-} from '@hugeicons/core-free-icons'
-import type { TFunction } from 'i18next'
-import type { RoutineView } from '@shared/routines'
-import type { MenuItem } from '@renderer/components/affect/app-shell'
-import { routineUnseenKind } from './signal'
+// The actions a routine's menus offer; one left out has no item there.
 
 export interface MenuActions {
   /** The list's; the routine's page is already open. */
@@ -32,72 +17,4 @@ export interface MenuActions {
   onDuplicate?: () => void
   onToggle?: (enabled: boolean) => void
   onDelete: () => void
-}
-
-/** The actions as the shell's menu lists them. Active runs expose view/stop instead of Run now. */
-export function routineMenu(
-  routine: RoutineView,
-  t: TFunction<'routines'>,
-  {
-    onOpen,
-    onViewRun,
-    onViewLastRun,
-    onMarkRead,
-    onStopRun,
-    onRunNow,
-    onDuplicate,
-    onToggle,
-    onDelete,
-  }: MenuActions,
-): MenuItem[] {
-  const items: MenuItem[] = []
-  if (onOpen) items.push({ label: t('menu.open'), icon: ArrowUpRight01Icon, onSelect: onOpen })
-  if (onMarkRead && routineUnseenKind(routine) !== null) {
-    items.push({ label: t('menu.markRead'), icon: Tick02Icon, onSelect: onMarkRead })
-  }
-  if (routine.activeRun) {
-    if (onViewRun && routine.activeRun.sessionId) {
-      items.push({
-        label: t('routine.viewRunningSession'),
-        icon: ArrowUpRight01Icon,
-        onSelect: onViewRun,
-      })
-    }
-    if (onStopRun) {
-      items.push({
-        label: t('routine.stopRun'),
-        icon: StopCircleIcon,
-        danger: true,
-        onSelect: onStopRun,
-      })
-    }
-  } else {
-    if (onViewLastRun && routine.lastRun?.sessionId) {
-      items.push({
-        label: t('menu.viewLastRun'),
-        icon: ArrowUpRight01Icon,
-        onSelect: onViewLastRun,
-      })
-    }
-    if (onRunNow) {
-      items.push({ label: t('routine.runNow'), icon: PlayIcon, onSelect: onRunNow })
-    }
-  }
-  if (onDuplicate) {
-    items.push({ label: t('routine.duplicate'), icon: Copy01Icon, onSelect: onDuplicate })
-  }
-  if (onToggle)
-    items.push({
-      label: t(routine.enabled ? 'menu.turnOff' : 'menu.turnOn'),
-      icon: routine.enabled ? ToggleOffIcon : ToggleOnIcon,
-      onSelect: () => onToggle(!routine.enabled),
-    })
-  items.push({
-    label: t('routine.delete'),
-    icon: Delete02Icon,
-    danger: true,
-    divider: items.length > 0,
-    onSelect: onDelete,
-  })
-  return items
 }

@@ -485,6 +485,8 @@ export interface WorkflowToolsDeps {
   pick(sessionId: string, picks: PickInput[]): Promise<PickResult>
   /** The session works for a workflow step. */
   isStep(sessionId: string): boolean
+  /** The step's session hands in its result as text, so it is not offered the step's tools. */
+  reportsAsText?(sessionId: string): boolean
   /** The agent of a session Kettu has. */
   agentOf(sessionId: string): AgentId | null
   /** Host platform for path comparisons; defaults to `process.platform`. */
@@ -937,6 +939,7 @@ export class WorkflowTools {
   /** The tools the session sees: a step's own two, or the others. */
   listed(sessionId: string | null): Tool[] {
     if (sessionId !== null && this.deps.isStep(sessionId)) {
+      if (this.deps.reportsAsText?.(sessionId)) return []
       return WORKFLOW_TOOLS.filter((tool) => STEP_TOOL_NAMES.includes(tool.name))
     }
     if (!this.enabled) return []

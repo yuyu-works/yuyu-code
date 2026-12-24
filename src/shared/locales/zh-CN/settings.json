@@ -121,8 +121,8 @@
     },
     "routinePausePercent": {
       "name": "定时任务用到多少就先停",
-      "description": "智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置；Bot 正在跑的定时任务也不再用它开新会话。限额用完时一定会停。",
-      "keywords": "定时任务 套餐 限额 额度 用量 百分比 暂停 停止 重置 bot routine pause limit quota percent"
+      "description": "智能体的套餐额度用到这个数，它的定时任务就先停着，恢复后接着跑；Bot 正在跑的定时任务也不再用它开新会话。额度用完时一定会先停着。",
+      "keywords": "定时任务 套餐 限额 额度 用量 百分比 先停 暂停 停止 重置 恢复 bot routine hold pause limit quota percent"
     },
     "promptSuggestions": {
       "name": "建议下一条消息",
@@ -954,7 +954,7 @@
     },
     "routines": {
       "name": "定时任务运行",
-      "description": "一次运行结束，或因接近套餐限制而暂停。",
+      "description": "一次运行结束，或因套餐额度快用完而先停着。",
       "keywords": "定时任务 计划 后台"
     },
     "error": {
@@ -2565,7 +2565,7 @@
         "acpNoForkAtMessage": "仅支持整会话分叉；ACP 协议不支持指定消息分叉点",
         "acpNoRewind": "ACP 协议未提供会话回退接口",
         "acpStdioAlwaysHttpDepends": "始终支持 stdio；HTTP MCP 取决于适配器声明",
-        "acpStdioOnlyNoHttp": "仅支持 stdio；适配器未声明 HTTP MCP",
+        "acpStdioOnlyNoHttp": "仅支持 stdio；内置工具和 MCP 服务器通过本机桥接程序接入",
         "agyForkHistoryFallback": "支持原生整会话分叉（agy 1.5.23+）；历史消息点分叉自动降级为上下文延续",
         "agyForkMinVersion": "需要 Antigravity CLI 1.5.23 或更高版本",
         "agyRewindMinVersion": "需要 Antigravity CLI 1.5.28 或更高版本（通过原生按轮次分叉实现）",
@@ -6054,7 +6054,7 @@
       },
       "routines": {
         "name": "Routines 定时任务模板",
-        "description": "同步到其他电脑时默认置为「暂停」，防止同一条定时任务在多台电脑重复触发。"
+        "description": "同步到其他电脑时默认关着，防止同一条定时任务在多台电脑重复触发。"
       },
       "sshBookmarks": {
         "name": "SSH 主机书签元数据",
@@ -6522,7 +6522,7 @@
       "sessionsDesc": "保留原始执行目录用于续接，绝不纳入 Kettu 自动清理范围",
       "sessionsToggleLabel": "迁移历史会话",
       "botsCount": "{{count}} 个 Bot：{{names}}",
-      "botsRoutinesPausedPill": "{{count}} 条定时默认暂停",
+      "botsRoutinesPausedPill": "{{count}} 条定时默认关着",
       "botsDesc": "SOUL.md → ROLE.md、{{memories}} 条干净记忆、{{skills}} 个 Skill 提示；默认新建独立 Bot，不授权项目",
       "botsToggleLabel": "迁移 Bot",
       "reviewOrSkippedHeading": "需要审阅或已跳过",
@@ -6542,7 +6542,7 @@
       "receiptSessions": "导入历史会话",
       "receiptSessionsDetail": "{{count}} 条（{{native}} 热接续 · {{replica}} 副本）",
       "receiptBots": "新建独立 Bot",
-      "receiptBotsPaused": "{{count}} 个（定时规则保持暂停）",
+      "receiptBotsPaused": "{{count}} 个（定时规则先关着）",
       "receiptInitScripts": "保存初始化脚本",
       "receiptInitScriptsValue": "{{count}} 份（仅保存配置，未运行）",
       "receiptSkipped": "跳过敏感项",

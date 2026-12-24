@@ -1,8 +1,10 @@
-// The Routines pages that ROUTINE_ROWS keeps off, which app.render.test.tsx mounts only once it is on.
+// The Routines pages behind the list that app.render.test.tsx opens: each routine, the empty list,
+// the two settings that hold one permission between them, and the keyboard's way through them.
 
-import { act, cleanup, render } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as features from '@shared/yuyu/features'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MotionGlobalConfig } from 'motion/react'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { RoutineChanges, RoutineView } from '@shared/routines'
 import { Root } from '@renderer/app/root'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -10,21 +12,22 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { openRoutine, openRoutines } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
-beforeEach(() => {
-  vi.spyOn(features, 'ROUTINE_ROWS', 'get').mockReturnValue(true)
-})
-afterEach(() => {
-  cleanup()
-  vi.restoreAllMocks()
-})
+// happy-dom rejects a promise nobody waits for when an animation is cancelled.
+MotionGlobalConfig.skipAnimations = true
 
-describe.each(['en', 'zh-CN'] as const)('Routines as rows mount (%s)', (locale) => {
+function seed(locale: 'en' | 'zh-CN'): void {
+  applyLanguage(locale)
+  seedStores()
+  useSettingsStore.setState((s) => ({
+    settings: { ...s.settings, onboarding: { ...s.settings.onboarding, done: true } },
+  }))
+}
+
+afterEach(cleanup)
+
+describe.each(['en', 'zh-CN'] as const)('Routines mount (%s)', (locale) => {
   it('opens the list, each routine and the empty list without a crash', async () => {
-    applyLanguage(locale)
-    seedStores()
-    useSettingsStore.setState((s) => ({
-      settings: { ...s.settings, onboarding: { ...s.settings.onboarding, done: true } },
-    }))
+    seed(locale)
     const guard = mountGuard()
     const shows = async (where: string, selector: string) => {
       await settle()
@@ -47,5 +50,189 @@ describe.each(['en', 'zh-CN'] as const)('Routines as rows mount (%s)', (locale) 
     } finally {
       guard.restore()
     }
+  })
+})
+
+describe.each([
+  {
+    locale: 'en',
+    permissions: 'Permissions',
+    mode: 'Session permission mode',
+    full: 'Full access',
+    read: 'Read only',
+    follow: 'Follow the permissions',
+    also: 'Choosing another level also sets Session permission mode back to Follow the permissions.',
+  },
+  {
+    locale: 'zh-CN',
+    permissions: '权限',
+    mode: '会话权限模式',
+    full: '完全访问',
+    read: '只读',
+    follow: '遵循权限范围',
+    also: '换成别的档，「会话权限模式」也会一起改回「遵循权限范围」。',
+  },
+] as const)('Full access of a routine without a Bot ($locale)', (text) => {
+  const id = 'r-000000000003'
+  let updates: { routineId: string; changes: RoutineChanges }[] = []
+  let answer: (routine: RoutineView) => void = () => {}
+
+  beforeEach(() => {
+    updates = []
+    const api = window.kettu as unknown as Record<string, unknown>
+    const request = (method: string, params: (typeof updates)[number]) =>
+      new Promise<unknown>((resolve) => {
+        if (method !== 'routines.update') return
+        updates.push(params)
+        answer = resolve
+      })
+    api.agents = new Proxy({} as Record<PropertyKey, unknown>, {
+      get: (_target, key) => (key === 'request' ? request : () => () => {}),
+    })
+    seed(text.locale)
+  })
+
+  const line = (title: string) =>
+    [...document.querySelectorAll<HTMLElement>('.k-set__line')].find(
+      (item) => item.querySelector('span')?.textContent === title,
+    )!
+  const shown = () =>
+    [text.permissions, text.mode].map((title) => line(title).querySelector('b')?.textContent)
+
+  it('shows in both settings, and leaves both with another level (#897)', async () => {
+    const before: RoutineView = {
+      ...useRoutinesStore.getState().byId[id]!,
+      // Its sessions start with Full access, whatever its scope says.
+      scope: { level: 'read', web: false },
+      permissionMode: 'full-access',
+    }
+    act(() => {
+      useRoutinesStore.setState((s) => ({ byId: { ...s.byId, [id]: before } }))
+      openRoutine(id)
+    })
+    render(<Root />)
+    await settle()
+    expect(shown()).toEqual([text.full, text.full])
+
+    fireEvent.click(line(text.permissions))
+    await settle()
+    expect(screen.getByRole('menu').textContent).toContain(text.also)
+    fireEvent.click(screen.getByRole('menuitemradio', { name: new RegExp(`^${text.read}`) }))
+    await settle()
+    const scope = { level: 'read', web: false } as const
+    expect(updates).toEqual([{ routineId: id, changes: { scope, permissionMode: null } }])
+    expect(shown()).toEqual([text.full, text.full])
+
+    const after = { ...before, scope, updatedAt: before.updatedAt + 1 }
+    delete after.permissionMode
+    await act(async () => answer(after))
+    expect(shown()).toEqual([text.read, text.follow])
+  })
+})
+
+describe.each([
+  {
+    locale: 'en',
+    project: 'Project',
+    agent: 'Agent and model',
+    permissions: /^Permissions/,
+    hint: 'What its runs may do without asking',
+  },
+  {
+    locale: 'zh-CN',
+    project: '项目',
+    agent: '智能体和模型',
+    permissions: /^权限/,
+    hint: '它的运行可以不询问就做什么',
+  },
+] as const)('Routines by keyboard ($locale)', (text) => {
+  const [first, running, off] = ['r-000000000001', 'r-000000000002', 'r-000000000003'] as const
+  const change = (id: string, changes: Partial<RoutineView>) =>
+    act(() =>
+      useRoutinesStore.setState((s) => ({
+        byId: { ...s.byId, [id]: { ...s.byId[id]!, ...changes } },
+      })),
+    )
+  const inRow = (id: string, control: string) =>
+    document.querySelector<HTMLElement>(`[data-routine="${id}"] ${control}`)!
+  const focus = (element: HTMLElement) => {
+    act(() => element.focus())
+    expect(document.activeElement).toBe(element)
+  }
+  const show = async (open: () => void) => {
+    act(open)
+    render(<Root />)
+    await settle()
+  }
+
+  beforeEach(() => seed(text.locale))
+
+  it('names the settings that open a list to search, and says what a menu is for', async () => {
+    await show(() => openRoutine(off))
+    for (const name of [text.project, text.agent]) {
+      const line = document.querySelector(`.k-set__line[aria-label="${name}"]`)
+      expect(line?.getAttribute('role'), name).toBe('combobox')
+    }
+    const said = screen.getByRole('button', { name: text.permissions })
+    const [hint, rest] = said.getAttribute('aria-describedby')!.split(' ')
+    expect(document.getElementById(hint!)?.textContent).toBe(text.hint)
+    expect(document.getElementById(rest!)?.textContent).toBeTruthy()
+  })
+
+  it('stays on a switch whose row moves to another group', async () => {
+    await show(() => openRoutines({ toList: true }))
+    const before = inRow(off, '[role=switch]')
+    focus(before)
+    change(off, { enabled: true, state: 'on', nextRunAt: Date.now() + 3_600_000 })
+    await settle()
+    expect(before.isConnected).toBe(false)
+    expect(document.activeElement).toBe(inRow(off, '[role=switch]'))
+  })
+
+  it('goes on from the next row when one is deleted', async () => {
+    await show(() => openRoutines({ toList: true }))
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-routine]')]
+    const [gone, next] = rows.map(({ dataset }) => dataset.routine!)
+    focus(inRow(gone!, '.k-rl__more'))
+    act(() => useRoutinesStore.getState().removed(gone!))
+    await settle()
+    expect(document.activeElement).toBe(inRow(next!, '[data-routine-row]'))
+  })
+
+  it('goes between Run now and Stop as they take turns', async () => {
+    await show(() => openRoutine(running))
+    const { activeRun } = useRoutinesStore.getState().byId[running]!
+    const stop = document.querySelector<HTMLElement>('.k-routine-stop')!
+    focus(stop)
+    change(running, { activeRun: null })
+    await settle()
+    expect(stop.isConnected).toBe(false)
+    const run = document.querySelector('.k-routine__acts [data-run]')
+    expect(run).not.toBeNull()
+    expect(document.activeElement).toBe(run)
+    change(running, { activeRun })
+    await settle()
+    expect(document.activeElement).toBe(document.querySelector('.k-routine-stop'))
+  })
+
+  it('returns to the row of the routine, or to its place once deleted', async () => {
+    await show(() => openRoutines({ toList: true }))
+    const opened = inRow(first, '[data-routine-row]')
+    focus(opened)
+    fireEvent.click(opened)
+    await settle()
+    fireEvent.click(document.querySelector('.k-back')!)
+    await settle()
+    expect(document.activeElement).toBe(inRow(first, '[data-routine-row]'))
+
+    const next = document.querySelectorAll<HTMLElement>('[data-routine]')[1]!.dataset.routine!
+    act(() => openRoutine(first))
+    await settle()
+    act(() => {
+      useRoutinesStore.getState().removed(first)
+      openRoutines({ toList: true, restoreScroll: true })
+    })
+    await settle()
+    expect(document.activeElement).toBe(inRow(next, '[data-routine-row]'))
   })
 })

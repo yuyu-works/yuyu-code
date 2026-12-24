@@ -166,6 +166,37 @@ export const DECLARED_LIBRARY_BYTES = 12_000
 export const BRIDGE_ENV = { url: 'KETTU_MCP_URL', token: 'KETTU_MCP_TOKEN' } as const
 
 /**
+ * What an agent that speaks only stdio starts to reach a server of the host's: the bridge to
+ * `server`, with the session's token in its environment and nowhere else.
+ */
+export function bridgeEntry(
+  handed: Handed,
+  server: string,
+  agentId: AgentId,
+  access: Pick<RouterAccess, 'origin' | 'token'>,
+  options: { bridge: string; platform: Platform; env?: Env },
+): McpServer {
+  // Some agents start a server with these variables alone, and without this one Windows opens no
+  // socket.
+  const root =
+    options.platform === 'win32' && options.env
+      ? getEnv(options.env, 'SystemRoot', options.platform)
+      : undefined
+  return {
+    type: 'stdio',
+    ...handed,
+    command: options.bridge,
+    args: ['mcp', 'connect', server, '--agent', agentId],
+    env: [
+      { name: BRIDGE_ENV.url, value: access.origin },
+      { name: BRIDGE_ENV.token, value: access.token },
+      ...(root ? [{ name: 'SystemRoot', value: root }] : []),
+    ],
+    secret: true,
+  }
+}
+
+/**
  * Masks what a server's process may print of its keys: the values of its inputs and every fixed
  * header or environment value, which a server added by hand may hold a key in, then `then`.
  */
@@ -492,17 +523,13 @@ export function libraryServers(
     }
     const entryName = nameOf(server)
     options.handed?.(server, entryName.name, 'router')
-    out.push({
-      type: 'stdio',
-      ...entryName,
-      command: options.bridge,
-      args: ['mcp', 'connect', server.name, '--agent', agentId],
-      env: [
-        { name: BRIDGE_ENV.url, value: router.origin },
-        { name: BRIDGE_ENV.token, value: router.token },
-      ],
-      secret: true,
-    })
+    out.push(
+      bridgeEntry(entryName, server.name, agentId, router, {
+        bridge: options.bridge,
+        platform: options.platform,
+        env: options.env,
+      }),
+    )
     allowed.push(server.id)
   }
   if (router && allowed.length > 0) router.allow(allowed)
