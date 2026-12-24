@@ -4248,6 +4248,8 @@ export interface HostContract {
       note?: string
       answers?: QuestionAnswer[]
       values?: FormValues
+      /** The Bot's chat when a turn of it that someone else set off answers. */
+      from?: FromSession
     }
     result: { permissionResult: NonNullable<ToolEntry['permissionResult']> }
   }
