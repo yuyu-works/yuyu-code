@@ -281,6 +281,7 @@ async function setupOfficialRelayP2pEnv(options: { hostP2p: boolean; clientP2p: 
   return {
     relays,
     client,
+    hostPeers,
     knownHost,
     acceptedViaList,
     punchEvents,
@@ -398,9 +399,13 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
     expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBefore)
     expect(env.relays.relay(REGIONAL).sockets.length).toBe(regionalSocketsBefore)
     expect(env.acceptedViaList).toEqual(['p2p', 'p2p'])
+    // The real library's candidates and pair, read into a line that names no address or port.
+    const found = env.diagnostics.shift()
+    expect(found).toMatch(
+      /^Data lane: P2P connected in \d+ ms from (local|seen) to (local|seen) over IPv[46]; here: local .+; there: local .+$/,
+    )
+    expect(found).not.toMatch(/\d+\.\d+\.\d+\.\d+|[0-9a-f]+:[0-9a-f]*:|\bport \d/)
     expect(env.diagnostics).toEqual([
-      'Data lane: P2P offer received (direct=0)',
-      'Data lane: P2P answer sent',
       'Data lane: P2P channel opened',
       'Data lane: p2p authenticated',
       'Data lane: p2p welcome sent',
@@ -409,6 +414,27 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
 
     await videoStream.cancel()
     await openedControl.stream.cancel()
+  }, 20_000)
+
+  it('knows that the last punch came to nothing, until this computer wakes elsewhere', async () => {
+    const env = await setupOfficialRelayP2pEnv({ hostP2p: true, clientP2p: true })
+    const { id } = env.knownHost
+    const failed = (): boolean => env.client.hostRouteInfo(id).punchFailed === true
+    const punch = () => env.client.connectDataLane(id, 'p2p', new AbortController().signal, true)
+    const create = env.hostPeers!.create
+    env.hostPeers!.create = () => {
+      throw new Error('No peers')
+    }
+    expect(failed()).toBe(false)
+    await expect(punch()).rejects.toThrow()
+    expect(failed()).toBe(true)
+    env.client.resume()
+    expect(failed()).toBe(false)
+    await expect(punch()).rejects.toThrow()
+    expect(failed()).toBe(true)
+    env.hostPeers!.create = create
+    await punch()
+    expect(failed()).toBe(false)
   }, 20_000)
 
   it('fails closed with zero official relay fallback when P2P is unavailable on host', async () => {

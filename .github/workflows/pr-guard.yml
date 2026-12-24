@@ -7,6 +7,7 @@ on:
     types: [opened, edited, reopened, synchronize]
 
 permissions:
+  contents: read
   pull-requests: read
 
 jobs:
@@ -33,12 +34,6 @@ jobs:
             }
 
             const errors = []
-
-            if (pr.base.ref === 'main') {
-              errors.push(
-                'Pull requests must target the `dev` branch instead of `main`. Edit this PR and change the base branch to `dev`.'
-              )
-            }
 
             const title = (pr.title || '').trim()
             const conventionalRe =
@@ -75,6 +70,119 @@ jobs:
               errors.push(
                 'This pull request brings in the history of another project. Import an upstream release with `tools/yuyu/sync-upstream.mjs` as it is on `dev`, which adds it as one commit.'
               )
+            }
+
+            // Besides a promotion, main takes only exact backports: every commit is a `git cherry-pick -x`
+            // of one that a merged pull request brought into dev, and changes the same. Whatever
+            // cannot be read in full is refused.
+            const short = (sha) => sha.slice(0, 9)
+
+            const readModes = async (sha) => {
+              const { data } = await github.rest.git.getTree({
+                ...context.repo,
+                tree_sha: sha,
+                recursive: 'true'
+              })
+              if (data.truncated) throw new Error(`GitHub does not list every file of ${short(sha)}`)
+              return new Map(data.tree.map(({ path, mode }) => [path, mode]))
+            }
+
+            // What a commit does to each file. Line numbers are left out, since they differ between
+            // the branches, so the same lines changed at another place with the same context pass.
+            const readChanges = async (sha) => {
+              const { data } = await github.rest.repos.getCommit({ ...context.repo, ref: sha })
+              const files = data.files ?? []
+              // GitHub gives at most 300 files at once.
+              if (files.length === 0 || files.length >= 300) {
+                throw new Error(
+                  `GitHub lists ${files.length} files for ${short(sha)}, and only 1 to 299 can be compared`
+                )
+              }
+              const [before, after] = await Promise.all([
+                readModes(data.parents[0].sha),
+                readModes(sha)
+              ])
+              return new Map(
+                files.map(({ filename, status, previous_filename, patch }) => {
+                  // Binary files, large ones and changes of the mode alone have no patch.
+                  if (typeof patch !== 'string') {
+                    throw new Error(`GitHub gives no patch for ${filename} in ${short(sha)}`)
+                  }
+                  // A patch does not show a change of the file mode, so that comes from the trees.
+                  const oldMode = before.get(previous_filename ?? filename)
+                  const newMode = after.get(filename)
+                  const mode = oldMode === newMode ? 'kept' : `${oldMode} to ${newMode}`
+                  const lines = patch.split('\n').filter((line) => !line.startsWith('@@'))
+                  return [filename, JSON.stringify([status, previous_filename, mode, lines])]
+                })
+              )
+            }
+
+            const checkBackport = async ({ sha, parents, commit }) => {
+              if (parents.length !== 1) {
+                throw new Error(`it has ${parents.length} parents instead of one`)
+              }
+              const picked = [
+                ...commit.message.matchAll(/^\(cherry picked from commit ([0-9a-f]{40})\)$/gm)
+              ]
+              if (picked.length !== 1) {
+                throw new Error(
+                  `its message has ${picked.length} "(cherry picked from commit <sha>)" lines instead of the one \`git cherry-pick -x\` adds`
+                )
+              }
+              const original = picked[0][1]
+
+              const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
+                ...context.repo,
+                basehead: `${original}...dev`,
+                per_page: 1
+              })
+              if (!['ahead', 'identical'].includes(comparison.status)) {
+                throw new Error(
+                  `its original ${original} is not in \`dev\` (\`dev\` is ${comparison.status} compared with it)`
+                )
+              }
+              // This also lists pull requests that are open or were closed without a merge.
+              const pulls = await github.paginate(
+                github.rest.repos.listPullRequestsAssociatedWithCommit,
+                { ...context.repo, commit_sha: original, per_page: 100 }
+              )
+              if (!pulls.some(({ base, merged_at }) => base.ref === 'dev' && merged_at)) {
+                throw new Error(`no merged pull request brought its original ${original} into \`dev\``)
+              }
+
+              const [ours, theirs] = await Promise.all([readChanges(sha), readChanges(original)])
+              const different = [...new Set([...ours.keys(), ...theirs.keys()])].filter(
+                (filename) => ours.get(filename) !== theirs.get(filename)
+              )
+              if (different.length > 0) {
+                throw new Error(
+                  `it does not change the same as its original ${original}: ${different.join(', ')}`
+                )
+              }
+            }
+
+            if (pr.base.ref === 'main') {
+              const problems = []
+              if (!isSameRepo) {
+                problems.push('The source branch is not in this repository.')
+              } else if (commits.length === 0) {
+                problems.push('GitHub lists no commits for this pull request.')
+              } else {
+                for (const commit of commits) {
+                  try {
+                    await checkBackport(commit)
+                  } catch (error) {
+                    problems.push(`Commit ${commit.sha} could not be confirmed as an exact backport: ${error.message}.`)
+                  }
+                }
+              }
+              if (problems.length > 0) {
+                errors.push(
+                  'Pull requests must target the `dev` branch instead of `main`. Edit this PR and change the base branch to `dev`. Only exact backports of commits merged into `dev` may target `main`.',
+                  ...problems
+                )
+              }
             }
 
             // GitHub credits every author and co-author of a commit as a contributor, and a squash

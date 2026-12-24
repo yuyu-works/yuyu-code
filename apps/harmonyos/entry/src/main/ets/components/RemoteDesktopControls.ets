@@ -142,6 +142,8 @@ struct DesktopWheelKey {
       this.finger = down.id;
       this.held = true;
       desktopHaptic();
+      // A page that still glides stops now, not only once the wheel turns.
+      this.onScroll(0);
       this.thumb = this.wheel.start(down.y - this.spot.height / 2);
       return;
     }
