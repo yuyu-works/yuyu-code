@@ -4,6 +4,7 @@
 import { createRedactor } from '@shared/log/redact'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { AgentRequestError, type McpServer } from '../connection'
+import { BRIDGE_ENV } from '../marketplace/servers'
 import { SERVICE_BRIDGE_NAME } from '../service-name'
 
 const INVALID_PARAMS = -32602
@@ -20,6 +21,10 @@ function refusedServers(error: unknown): error is AgentRequestError {
   )
 }
 
+/** Any server's stdio bridge, which ends once the host lets its session go. */
+const isBridge = (server: McpServer): boolean =>
+  server.type === 'stdio' && server.env.some(({ name }) => name === BRIDGE_ENV.token)
+
 const isOwnBridge = (server: McpServer): server is Extract<McpServer, { type: 'stdio' }> =>
   server.type === 'stdio' && server.args.includes(SERVICE_BRIDGE_NAME)
 
@@ -31,6 +36,11 @@ export class OwnBridge {
   /** The agent refused it, so the later sessions of its process are not handed it either. */
   get refused(): boolean {
     return this.refusedOnce
+  }
+
+  /** Whether a session opened for these servers has a bridge. */
+  bridges(servers: readonly McpServer[] = []): boolean {
+    return servers.some((server) => isBridge(server) && !(this.refusedOnce && isOwnBridge(server)))
   }
 
   /** Opens a session by `send`, once more without the bridge when the agent refuses it. */

@@ -1113,6 +1113,8 @@ export class AcpConnection implements AgentConnection {
    * refuses to load one again, so a session Kettu let go goes on with these.
    */
   private readonly doubaoOpen = new Map<string, ConfigOption[]>()
+  /** The ones among them it opened with stdio bridges. */
+  private readonly doubaoBridged = new Set<string>()
   /** Latest Hermes `config.yaml` model option read for this connection. */
   private hermesConfigOption: ConfigOption | null = null
   /** Per-session serialization tail for config mutations and agy access restarts. */
@@ -3094,6 +3096,7 @@ export class AcpConnection implements AgentConnection {
     this.legacyModelSessions.clear()
     this.sessionModelConfigs.clear()
     this.doubaoOpen.clear()
+    this.doubaoBridged.clear()
     this.codebuddyUnsyncedModels.clear()
     this.codebuddySyncedModels.clear()
     this.hermesConfigOption = null
@@ -3848,7 +3851,7 @@ export class AcpConnection implements AgentConnection {
       options,
     )
     this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
-    if (this.doubao) this.doubaoOpen.set(response.sessionId, config)
+    this.doubaoOpened(response.sessionId, config, options)
     return {
       sessionId: response.sessionId,
       config,
@@ -3959,7 +3962,7 @@ export class AcpConnection implements AgentConnection {
       options,
     )
     this.noteCodebuddyUnsyncedModel(sessionId, config, options)
-    if (this.doubao) this.doubaoOpen.set(sessionId, config)
+    this.doubaoOpened(sessionId, config, options)
     return {
       config,
       ...(modelFallback ? { modelFallback } : {}),
@@ -7996,6 +7999,16 @@ export class AcpConnection implements AgentConnection {
 
   get refusesOwnBridge(): boolean {
     return this.ownBridge.refused
+  }
+
+  keepsEndedBridges(sessionId: string): boolean {
+    return this.doubaoBridged.has(sessionId)
+  }
+
+  private doubaoOpened(sessionId: string, config: ConfigOption[], options: SessionOptions): void {
+    if (!this.doubao) return
+    this.doubaoOpen.set(sessionId, config)
+    if (this.ownBridge.bridges(options.mcpServers)) this.doubaoBridged.add(sessionId)
   }
 
   async removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {

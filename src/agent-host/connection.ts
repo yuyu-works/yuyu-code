@@ -1177,6 +1177,11 @@ export interface AgentConnection {
    */
   readonly refusesOwnBridge?: boolean
   /**
+   * Whether the agent keeps a session open that Kettu let go, with stdio bridges that ended then. It
+   * goes on with those rather than take live ones, which only a new process of it does.
+   */
+  keepsEndedBridges?(sessionId: string): boolean
+  /**
    * yuyu: Whether it is sure to leave MCP tools out of a request to `model` until the model asks for
    * them. Missing where its harness does the same for every model, as `defersMcpTools` says.
    */

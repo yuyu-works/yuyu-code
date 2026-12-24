@@ -15,6 +15,7 @@ import type { HostSettings } from '@shared/settings'
 import { inProcessTransport } from '../acp/connection'
 import type { ExitInfo } from '../agent-process'
 import type { AgentLauncher } from '../agents'
+import type { ArtifactService } from '../artifacts/service'
 import { startTestHost, type TestHost } from '../testing/harness'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -35,12 +36,17 @@ interface ScriptedOptions {
   http?: boolean
   /** Throws to refuse a session for its servers. */
   refuses?(servers: McpServer[]): void
+  /** Whether its process keeps each session open until it ends, and loads none it has open. */
+  keeps?: boolean
 }
 
 /** An agent that records what its sessions are handed, and may refuse them for it. */
 class ScriptedAgent {
   readonly asked: Asked[] = []
+  /** The servers each session last opened with. */
+  readonly running = new Map<string, McpServer[]>()
   readonly prompts: string[] = []
+  processes = 0
   /** Whether it compacts its context as it answers. */
   compacts = false
   private sessions = 0
@@ -80,9 +86,17 @@ class ScriptedAgent {
   }
 
   private serve() {
-    const take = (method: Asked['method'], servers: McpServer[]): void => {
+    this.processes++
+    const open = new Set<string>()
+    const take = (method: Asked['method'], sessionId: string, servers: McpServer[]): void => {
       this.asked.push({ method, servers })
       this.takes.refuses?.(servers)
+      if (this.takes.keeps && open.has(sessionId)) {
+        const data = { reason: 'session_already_open' }
+        throw new RequestError(-32901, 'The session is busy.', data)
+      }
+      open.add(sessionId)
+      this.running.set(sessionId, servers)
     }
     return agent({ name: 'scripted' })
       .onRequest(methods.agent.initialize, () => ({
@@ -95,11 +109,12 @@ class ScriptedAgent {
         authMethods: [],
       }))
       .onRequest(methods.agent.session.new, (ctx) => {
-        take('new', ctx.params.mcpServers)
-        return { sessionId: `scripted-${++this.sessions}` }
+        const sessionId = `scripted-${++this.sessions}`
+        take('new', sessionId, ctx.params.mcpServers)
+        return { sessionId }
       })
       .onRequest(methods.agent.session.load, (ctx) => {
-        take('load', ctx.params.mcpServers)
+        take('load', ctx.params.sessionId, ctx.params.mcpServers)
         return {}
       })
       .onRequest(methods.agent.session.prompt, (ctx) => {
@@ -151,23 +166,26 @@ async function start(takes: ScriptedOptions = {}, options: StartOptions = {}) {
     await host.host.updateSettings({ ...settings, mcp: { kettu: { off: [agentId] } } })
   }
   const window = host.connect()
-  const { id } = await window.request('sessions.create', { agentId, projectPath: host.project })
-  await window.open(id)
-  const chat = async (text: string): Promise<string> => {
-    const turn = scripted.prompts.length + 1
-    await window.request('sessions.prompt', { sessionId: id, content: [{ type: 'text', text }] })
-    await window.untilEntry(
-      id,
-      (entry) => entry.kind === 'agent' && entry.markdown.includes(`answer ${turn}`),
-    )
-    await window.untilStatus(id, 'ready')
-    return scripted.prompts[turn - 1]!
-  }
-  const reopen = async (): Promise<void> => {
-    await window.request('sessions.close', { sessionId: id })
+  const open = async () => {
+    const { id } = await window.request('sessions.create', { agentId, projectPath: host.project })
     await window.open(id)
+    const chat = async (text: string): Promise<string> => {
+      const turn = scripted.prompts.length + 1
+      await window.request('sessions.prompt', { sessionId: id, content: [{ type: 'text', text }] })
+      await window.untilEntry(
+        id,
+        (entry) => entry.kind === 'agent' && entry.markdown.includes(`answer ${turn}`),
+      )
+      await window.untilStatus(id, 'ready')
+      return scripted.prompts[turn - 1]!
+    }
+    const reopen = async (): Promise<void> => {
+      await window.request('sessions.close', { sessionId: id })
+      await window.open(id)
+    }
+    return { chat, id, reopen }
   }
-  return { chat, host, id, reopen, scripted, window }
+  return { ...(await open()), host, open, scripted, window }
 }
 
 /** The one server of a bridged session, for the token its environment alone may hold. */
@@ -181,7 +199,7 @@ const bridged = (agentId: AgentId) => ({
   ],
 })
 
-const tokenOf = ({ servers }: Asked): string => {
+const tokenOf = ({ servers }: Pick<Asked, 'servers'>): string => {
   const [server] = servers
   if (!server || !('env' in server)) throw new Error('No bridge')
   return server.env.find(({ name }) => name === 'KETTU_MCP_TOKEN')!.value
@@ -222,6 +240,28 @@ it('tells a stdio-only agent of the tools in a session that began as an imported
   }
   records.get(id)!.instructionsAhead = true
   expect(await chat('hello')).toMatch(GUIDE)
+})
+
+// As Doubao CLI does: one process serves all its sessions and closes none before it ends.
+it('gives a session a live bridge again though the process that had it keeps it open', async () => {
+  const { chat, host, id, reopen, scripted } = await start({ keeps: true })
+  await chat('hello')
+  await reopen()
+  await chat('again')
+
+  const { artifactService } = host.host as unknown as { artifactService: ArtifactService }
+  const [servers] = scripted.running.values()
+  expect(tokenOf({ servers: servers! })).toBe(artifactService.bridgeAccess(id)!.token)
+})
+
+it('goes on in the process that keeps a session open while it serves another', async () => {
+  const { chat, open, reopen, scripted } = await start({ keeps: true })
+  await chat('hello')
+  await reopen()
+  const other = await open()
+  await other.chat('hi')
+  await chat('again')
+  expect(scripted.processes).toBe(1)
 })
 
 it('hands an agent that takes MCP over HTTP the same server as without a bridge', async () => {

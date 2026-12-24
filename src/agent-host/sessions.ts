@@ -4446,7 +4446,7 @@ export class SessionManager {
         this.propagateFreshModels(agentId, folder, config, null)
       },
       dropPrepared: (agentId) => this.dropPreparedFor(agentId),
-      leaveProcess: (agentId) => this.leaveProcess(agentId),
+      leaveProcess: (agentId, reopens) => this.leaveProcess(agentId, reopens),
       configChanged: (agentId) => this.configChanged(agentId),
     }
     const watchFile = (file: { onWrite?: JsonFile<unknown>['onWrite'] } | undefined): void => {
@@ -27480,13 +27480,24 @@ export class SessionManager {
     if (waits.length > 0) await Promise.all(waits)
   }
 
-  /** Takes the idle sessions of `agentId` off its process, unless one attached to it is busy. */
-  private leaveProcess(agentId: AgentId): boolean {
-    const attached = [...this.live.values()].filter(
-      (live) =>
-        live.record.agentId === agentId && live.record.origin !== 'subagent' && live.connection,
+  /**
+   * Takes the idle sessions of `agentId` off its process, unless one attached to it is busy. For
+   * `reopens` none but a draft may be there: what the others left running ends with the process.
+   */
+  private leaveProcess(agentId: AgentId, reopens?: string): boolean {
+    const own = [...this.live.values()].filter(
+      (live) => live.record.agentId === agentId && live.record.origin !== 'subagent',
     )
+    const attached = own.filter((live) => live.connection)
     if (attached.some((live) => this.isSessionBusy(live))) return false
+    const served = (live: Live): boolean =>
+      live.prepared ? !live.connection : live.connection !== null || this.isSessionBusy(live)
+    if (
+      reopens !== undefined &&
+      own.some((live) => live.record.acpSessionId !== reopens && served(live))
+    ) {
+      return false
+    }
     for (const live of attached) {
       // Nothing was sent to a draft, so the next process may not know it: New session gets another.
       if (live.prepared) void this.dropPrepared(live, { agentGone: true })
@@ -29872,7 +29883,10 @@ export class SessionManager {
     let own = live.thread.session.config
     await this.deps.agentProviders?.ensureAddedAgentConfig?.(record.agentId)
     await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(record.agentId, record.provider)
-    const runtime = await this.deps.agents.ensureReady(record.agentId)
+    const runtime = await this.deps.agents.ensureReady(
+      record.agentId,
+      record.acpSessionId || undefined,
+    )
     const caps = runtime.init.capabilities
     const { connection } = runtime
     // 先校验并按需重建工作树（用户主动续聊已删分支工作树时会在此基于最新默认分支新建工作树并置空旧 acpSessionId）。

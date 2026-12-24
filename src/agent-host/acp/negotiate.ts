@@ -428,6 +428,10 @@ export class DualAcpConnection implements AgentConnection {
     return this.delegate?.refusesOwnBridge
   }
 
+  keepsEndedBridges(sessionId: string): boolean {
+    return this.delegate?.keepsEndedBridges?.(sessionId) === true
+  }
+
   get offersFullAccess(): (() => boolean) | undefined {
     const fn = this.delegate?.offersFullAccess
     return fn ? () => fn.call(this.delegate) : undefined
