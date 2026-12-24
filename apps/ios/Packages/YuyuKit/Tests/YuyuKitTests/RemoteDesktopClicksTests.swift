@@ -165,17 +165,36 @@ import Testing
   @Test func directTapsFollowWhenSoonAndClose() {
     var taps = RemoteDesktopTapRow()
     let at = Point(x: 100, y: 100)
-    let near = Point(x: 130, y: 120)
+    let near = Point(x: 125, y: 125)
+    let atLimit = Point(x: 136, y: 100)
+    let outsideLimit = Point(x: 136.1, y: 100)
     #expect(!taps.isFollowed(at: at, time: 1))
     var follows = [taps.tap(down: at, at: 1, up: at, at: 1.06)]
     follows.append(taps.tap(down: near, at: 1.3, up: near, at: 1.36))
     follows.append(taps.tap(down: at, at: 1.6, up: at, at: 1.66))
     #expect(follows == [false, true, true])
-    #expect(taps.isFollowed(at: near, time: 1.9))
+    #expect(taps.isFollowed(at: atLimit, time: 1.9))
+    #expect(!taps.isFollowed(at: outsideLimit, time: 1.9))
     #expect(!taps.isFollowed(at: near, time: 2.1))
-    #expect(!taps.isFollowed(at: Point(x: 100, y: 160), time: 1.9))
     taps.end()
     #expect(!taps.isFollowed(at: at, time: 1.7))
+  }
+
+  @Test func directTapRowsMeasureFromTheirFirstTap() {
+    var taps = RemoteDesktopTapRow()
+    let first = Point(x: 100, y: 100)
+    let second = Point(x: 130, y: 100)
+    let third = Point(x: 160, y: 100)
+    let besideThird = Point(x: 175, y: 100)
+
+    let firstFollows = taps.tap(down: first, at: 1, up: first, at: 1.05)
+    let secondFollows = taps.tap(down: second, at: 1.2, up: second, at: 1.25)
+    let thirdFollows = taps.tap(down: third, at: 1.4, up: third, at: 1.45)
+    let fourthFollows = taps.tap(down: besideThird, at: 1.6, up: besideThird, at: 1.65)
+    #expect(!firstFollows)
+    #expect(secondFollows)
+    #expect(!thirdFollows)
+    #expect(fourthFollows)
   }
 
   // MARK: - The on-screen left button

@@ -164,27 +164,33 @@ public struct RemoteDesktopLeftKey: Sendable {
   }
 }
 
-/// Tells which taps follow one another when the finger clicks right where it is. Times and distances are
-/// those of the trackpad.
+/// Tells which taps follow one another when the finger clicks right where it is. The time matches the
+/// trackpad, while the distance matches direct touch on HarmonyOS.
 public struct RemoteDesktopTapRow: Sendable {
   public typealias Point = RemoteDesktopViewport.Point
 
-  private var last: (point: Point, time: TimeInterval)?
+  private var first: Point?
+  private var lastTime: TimeInterval?
 
   public init() {}
 
-  /// Whether a finger that comes down there follows the last tap.
+  /// Whether a finger that comes down there follows the current row of taps.
   public func isFollowed(at point: Point, time: TimeInterval) -> Bool {
-    guard let last else { return false }
-    return time - last.time < RemoteDesktopTrackpadTouch.doubleTapTime
-      && hypot(point.x - last.point.x, point.y - last.point.y) <= RemoteDesktopTrackpadTouch.doubleTapDistance
+    guard let first, let lastTime else { return false }
+    return time - lastTime < RemoteDesktopTrackpadTouch.doubleTapTime
+      && hypot(point.x - first.x, point.y - first.y) <= 36
   }
 
-  /// Takes a tap that came down and lifted there, and tells whether it follows the last one.
+  /// Takes a tap that came down and lifted there, and tells whether it follows the current row.
   public mutating func tap(down: Point, at downTime: TimeInterval, up: Point, at upTime: TimeInterval) -> Bool {
-    defer { last = (up, upTime) }
-    return isFollowed(at: down, time: downTime)
+    let follows = isFollowed(at: down, time: downTime)
+    if !follows { first = up }
+    lastTime = upTime
+    return follows
   }
 
-  public mutating func end() { last = nil }
+  public mutating func end() {
+    first = nil
+    lastTime = nil
+  }
 }
