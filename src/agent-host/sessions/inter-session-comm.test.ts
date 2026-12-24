@@ -2918,8 +2918,19 @@ describe('peer steered turn-end reporting (#8284)', () => {
       },
     )
 
-    it('refuses a sibling the user lets do more just as the message goes into its turn', async () => {
-      const { sessions, fake, file, b, c, send } = await family(true)
+    it.each<[string, (h: Awaited<ReturnType<typeof family>>, mode: ConfigOption) => unknown]>([
+      [
+        'lets do more',
+        ({ fake, c }, mode) => {
+          const config = [{ ...mode, value: 'agent-full-access' } as ConfigOption]
+          const patches = [{ op: 'session.update' as const, changes: { config } }]
+          fake.targets.get(c.turn.acpSessionId)!.apply({ patches, effects: [] })
+        },
+      ],
+      ['archives', ({ sessions, c }) => sessions.archive(c.id)],
+    ])('refuses a sibling the user %s just as the message goes into its turn', async (_, act) => {
+      const h = await family(true)
+      const { sessions, fake, b, c } = h
       c.turn.done.resolve({ stopReason: 'end_turn' })
       await vi.waitFor(() => expect(sessions.sessionInfo(c.id)?.status).toBe('ready'))
       const work = [{ type: 'text' as const, text: 'Work of the user' }]
@@ -2927,16 +2938,16 @@ describe('peer steered turn-end reporting (#8284)', () => {
       await vi.waitFor(() =>
         expect(fake.prompts.map((prompt) => prompt.text)).toContain('Work of the user'),
       )
-      // That it hears another session too is written first.
       const [mode] = (await sessions.open(c.id)).session.config
-      const config = [{ ...mode!, value: 'agent-full-access' } as ConfigOption]
-      const writes = vi.spyOn(file, 'flushWritten').mockImplementationOnce(async () => {
-        const patches = [{ op: 'session.update' as const, changes: { config } }]
-        fake.targets.get(c.turn.acpSessionId)!.apply({ patches, effects: [] })
+      // That it hears another session too is written first.
+      let acted: unknown
+      vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(async () => {
+        acted = act(h, mode!) ?? true
         return true
       })
-      expect((await send(b.id, c.id, 'Go on')).isError).toBe(true)
-      expect(writes).toHaveBeenCalled()
+      expect((await h.send(b.id, c.id, 'Go on')).isError).toBe(true)
+      expect(acted).toBeDefined()
+      await acted
       expect(fake.steers).toEqual([])
       expect(sessions.pendingInterSessionOf(c.id)).toEqual([])
     })
