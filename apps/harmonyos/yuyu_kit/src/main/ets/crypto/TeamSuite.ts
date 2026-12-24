@@ -81,14 +81,19 @@ export function sameTeamScope(a: TeamScope, b: TeamScope): boolean {
   return b.project !== undefined && bytesEqual(a.project, b.project);
 }
 
+/** `isReopened` is for keys this device read before, from the very same bytes. */
 export function parseTeamDeviceKeys(
   sign: TeamCborValue | undefined,
-  kem: TeamCborValue | undefined
+  kem: TeamCborValue | undefined,
+  isReopened: boolean = false
 ): TeamDeviceKeys {
   teamCryptoCheck(sign !== undefined && kem !== undefined, 'invalid_format');
   const signBytes = (sign as TeamCborValue).asBytes(32);
   const kemBytes = (kem as TeamCborValue).asBytes(32);
-  teamCryptoCheck(isValidTeamSigningKey(signBytes) && isValidTeamKemKey(kemBytes), 'invalid_format');
+  teamCryptoCheck(
+    isReopened || (isValidTeamSigningKey(signBytes) && isValidTeamKemKey(kemBytes)),
+    'invalid_format'
+  );
   return { sign: signBytes, kem: kemBytes };
 }
 

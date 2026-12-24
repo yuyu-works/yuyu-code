@@ -38,20 +38,18 @@ export class RdRelayControl {
       const finish = (reply?: RdRelayPrepared): void => {
         if (reply && !sameRdRelayBinding(binding, reply)) return
         clearTimeout(timer)
+        signal.removeEventListener('abort', cancel)
         this.pending.delete(binding.viewerId)
         if (reply && !reply.reason) resolve()
         else reject(new RdRelayFailure(reply?.reason ?? 'failed'))
       }
+      const cancel = (): void => {
+        if (!this.signal.aborted) send({ type: 'rd.cancel', ...binding })
+        finish()
+      }
       const timer = setTimeout(() => finish(), 30_000)
       this.pending.set(binding.viewerId, finish)
-      signal.addEventListener(
-        'abort',
-        () => {
-          if (!this.signal.aborted) send({ type: 'rd.cancel', ...binding })
-          finish()
-        },
-        { once: true },
-      )
+      signal.addEventListener('abort', cancel, { once: true })
       send({ type: 'rd.prepare', ...binding })
     })
   }

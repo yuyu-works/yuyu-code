@@ -109,6 +109,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppPhase
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.AppSection
+import com.anzhiyu.yuyucode.android.app.AppTeams
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
@@ -183,6 +184,11 @@ import com.anzhiyu.yuyucode.android.ui.session.SessionScreen
 import com.anzhiyu.yuyucode.android.ui.settings.YouScreen
 import com.anzhiyu.yuyucode.android.ui.settings.YouSubPageScreen
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmPanelScreen
+import com.anzhiyu.yuyucode.android.ui.teams.HomePlace
+import com.anzhiyu.yuyucode.android.ui.teams.TeamHome
+import com.anzhiyu.yuyucode.android.ui.teams.devicesToApprove
+import com.anzhiyu.yuyucode.android.ui.teams.homePlace
+import com.anzhiyu.yuyucode.android.ui.teams.rememberNow
 import com.anzhiyu.yuyucode.android.ui.welcome.WelcomeScreen
 import com.anzhiyu.yuyucode.android.ui.workbench.SessionWorkbenchArtifactsPane
 import com.anzhiyu.yuyucode.android.ui.workbench.SessionWorkbenchContent
@@ -239,6 +245,18 @@ fun YuyuAppRoot(
         if (lastActiveInstanceKey != ui.activeInstance.key) {
             lastActiveInstanceKey = ui.activeInstance.key
             AppSection.entries.forEach { sec -> backStacks[sec] = emptyList() }
+        }
+    }
+
+    // The same goes for the pages of a team once another one, or the computers, are opened.
+    val openTeams by app.teams.open.collectAsState()
+    // Until something is chosen, the official service shows the computers.
+    val openTeam = openTeams[ui.activeInstance.key] ?: AppTeams.COMPUTERS.takeIf { ui.activeInstance.isOfficial }
+    var lastOpenTeam by remember { mutableStateOf(openTeam) }
+    LaunchedEffect(openTeam) {
+        if (lastOpenTeam != openTeam) {
+            lastOpenTeam = openTeam
+            backStacks[AppSection.Sessions] = emptyList()
         }
     }
 
@@ -997,6 +1015,7 @@ private fun PhoneTabRootContent(
         }
     }
     val currentScrollReporter = scrollReportersBySection.getValue(section)
+    val isInTeam = section == AppSection.Sessions && app.homePlace() != HomePlace.Computers
     val onOpenYou = remember(onNavigate) { { onNavigate(AppRoute.You) } }
     val onOpenOverview = remember(onNavigate) { { onNavigate(AppRoute.Overview) } }
     val onOpenSearch = remember(onNavigate) { { onNavigate(AppRoute.Search) } }
@@ -1072,6 +1091,7 @@ private fun PhoneTabRootContent(
                 PhoneUnifiedTopBar(
                     app = app,
                     section = section,
+                    isInTeam = isInTeam,
                     hosts = hosts,
                     profile = profile,
                     onOpenYou = onOpenYou,
@@ -1093,14 +1113,17 @@ private fun PhoneTabRootContent(
                     app = app,
                     visible = true,
                 )
-                PhoneFloatingBottomBar(
-                    section = section,
-                    showLabels = showTabBarLabels,
-                    onSelectSection = onSelectSection,
-                    onNewSession = onNewSession,
-                    // 外层已通过 bottomSafeInsetPadding 处理导航栏与屏幕圆角避让，底部仅保留 2.dp 呼吸间距与输入托盘对齐
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 2.dp),
-                )
+                // The tabs are about the user's own computers.
+                if (!isInTeam) {
+                    PhoneFloatingBottomBar(
+                        section = section,
+                        showLabels = showTabBarLabels,
+                        onSelectSection = onSelectSection,
+                        onNewSession = onNewSession,
+                        // 外层已通过 bottomSafeInsetPadding 处理导航栏与屏幕圆角避让，底部仅保留 2.dp 呼吸间距与输入托盘对齐
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 2.dp),
+                    )
+                }
             }
         }
     }
@@ -1110,6 +1133,7 @@ private fun PhoneTabRootContent(
 private fun PhoneUnifiedTopBar(
     app: AppModel,
     section: AppSection,
+    isInTeam: Boolean,
     hosts: List<HostModel>,
     profile: AccountProfile?,
     onOpenYou: () -> Unit,
@@ -1130,12 +1154,15 @@ private fun PhoneUnifiedTopBar(
         UserAvatarButton(profile = profile, onClick = onOpenYou)
 
         // Computer scope glass capsule (tap -> sheet, long press -> quick menu)
-        ComputerScopeCapsule(
-            app = app,
-            onNavigate = onNavigate,
-        )
-
-        Spacer(Modifier.weight(1f))
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            ComputerScopeCapsule(
+                app = app,
+                onNavigate = onNavigate,
+            )
+        }
 
         // Trailing circular glass action controls (Overview / New routine / Refresh + Search)
         Row(
@@ -1179,12 +1206,14 @@ private fun PhoneUnifiedTopBar(
                     AppSection.Artifacts -> Spacer(Modifier.size(0.dp))
                 }
             }
-            YuyuGlassIconButton(
-                icon = YuyuIcon.Search,
-                contentDescription = YuyuStrings.t("Search"),
-                onClick = onOpenSearch,
-                iconSize = 18.dp,
-            )
+            if (!isInTeam) {
+                YuyuGlassIconButton(
+                    icon = YuyuIcon.Search,
+                    contentDescription = YuyuStrings.t("Search"),
+                    onClick = onOpenSearch,
+                    iconSize = 18.dp,
+                )
+            }
         }
     }
 }
@@ -1206,13 +1235,15 @@ private fun OverviewGlassActionButton(
     val scopedWaitingEntries = remember(globalWaitingEntries, effectiveHostFilter) {
         scopeWaitingEntries(globalWaitingEntries, effectiveHostFilter)
     }
-    // Strictly blocking-only orange attention badge: non-blocking deliveries, agentInbox
-    // messages, ready items, and unattended failures never inflate or trigger the badge.
+    // Orange attention badge for blocking requests and the devices that wait for a team's approval:
+    // non-blocking deliveries, agentInbox messages, ready items, and unattended failures never
+    // inflate or trigger it.
     val blockingCount = remember(scopedWaitingEntries) {
         countOverviewBlockingEntries(scopedWaitingEntries)
     }
-    val badge = remember(blockingCount) {
-        computeOverviewBlockingBadgeState(blockingCount)
+    val devicesToApprove = app.devicesToApprove(rememberNow()).size
+    val badge = remember(blockingCount, devicesToApprove) {
+        computeOverviewBlockingBadgeState(blockingCount + devicesToApprove)
     }
     YuyuGlassIconButton(
         icon = YuyuIcon.Overview,
@@ -1855,6 +1886,11 @@ private fun TabletMainShell(
                     onNavigate = onNavigate,
                 )
             },
+            emptyDetailContent = if (app.homePlace() == HomePlace.Computers) {
+                null
+            } else {
+                { TabletEmptyDetailState(onNewSession = null, onOpenShortcuts = workbenchState::openShortcuts) }
+            },
             detailContent = {
                 when (detailRoute) {
                     null -> Unit
@@ -2112,6 +2148,7 @@ private fun TabletSidebarPane(
     val scrollReporter = remember { { next: Boolean -> if (scrolled != next) scrolled = next } }
     val statusBarTop = rememberTopSafeInsetDp()
     val topOverlayPadding = statusBarTop + PHONE_TOP_BAR_HEIGHT_DP.dp
+    val place = app.homePlace()
 
     CompositionLocalProvider(
         LocalYuyuHazeState provides hazeState,
@@ -2133,18 +2170,22 @@ private fun TabletSidebarPane(
                     fallbackRegion = YuyuThemeBackgroundRegion.WINDOW,
                 )
                 saveableStateHolder.SaveableStateProvider("tablet_sidebar:sessions") {
-                    HomeScreen(
-                        app = app,
-                        onNavigate = onNavigate,
-                        hideGreeting = true,
-                        transparentBackground = true,
-                        topHeaderContent = {
-                            TabletSidebarSectionRows(
-                                selectedSection = selectedSection,
-                                onSelectSection = onSelectSection,
-                            )
-                        },
-                    )
+                    if (place != HomePlace.Computers) {
+                        TeamHome(app = app, place = place, onNavigate = onNavigate, isTransparent = true)
+                    } else {
+                        HomeScreen(
+                            app = app,
+                            onNavigate = onNavigate,
+                            hideGreeting = true,
+                            transparentBackground = true,
+                            topHeaderContent = {
+                                TabletSidebarSectionRows(
+                                    selectedSection = selectedSection,
+                                    onSelectSection = onSelectSection,
+                                )
+                            },
+                        )
+                    }
                 }
             }
             Box(
@@ -2158,6 +2199,7 @@ private fun TabletSidebarPane(
                 )
                 TabletSidebarTopBar(
                     app = app,
+                    isInTeam = place != HomePlace.Computers,
                     hosts = hosts,
                     profile = profile,
                     onOpenYou = { onNavigate(AppRoute.You) },
@@ -2174,6 +2216,7 @@ private fun TabletSidebarPane(
 @Composable
 private fun TabletSidebarTopBar(
     app: AppModel,
+    isInTeam: Boolean,
     hosts: List<HostModel>,
     profile: AccountProfile?,
     onOpenYou: () -> Unit,
@@ -2218,22 +2261,24 @@ private fun TabletSidebarTopBar(
                 touchSize = 36.dp,
                 iconSize = 17.dp,
             )
-            YuyuGlassIconButton(
-                icon = YuyuIcon.Search,
-                contentDescription = YuyuStrings.t("Search"),
-                onClick = onOpenSearch,
-                visualSize = 34.dp,
-                touchSize = 36.dp,
-                iconSize = 17.dp,
-            )
-            YuyuGlassIconButton(
-                icon = YuyuIcon.Plus,
-                contentDescription = YuyuStrings.t("New session"),
-                onClick = onNewSession,
-                visualSize = 34.dp,
-                touchSize = 36.dp,
-                iconSize = 17.dp,
-            )
+            if (!isInTeam) {
+                YuyuGlassIconButton(
+                    icon = YuyuIcon.Search,
+                    contentDescription = YuyuStrings.t("Search"),
+                    onClick = onOpenSearch,
+                    visualSize = 34.dp,
+                    touchSize = 36.dp,
+                    iconSize = 17.dp,
+                )
+                YuyuGlassIconButton(
+                    icon = YuyuIcon.Plus,
+                    contentDescription = YuyuStrings.t("New session"),
+                    onClick = onNewSession,
+                    visualSize = 34.dp,
+                    touchSize = 36.dp,
+                    iconSize = 17.dp,
+                )
+            }
         }
     }
 }
@@ -2423,7 +2468,8 @@ private fun TabletPrimaryTopBar(
                 }
                 AppSection.Artifacts -> Unit
             }
-            if (!showsDockedSidebar) {
+            val isInTeam = section == AppSection.Sessions && app.homePlace() != HomePlace.Computers
+            if (!showsDockedSidebar && !isInTeam) {
                 YuyuGlassIconButton(
                     icon = YuyuIcon.Search,
                     contentDescription = YuyuStrings.t("Search"),
@@ -2495,7 +2541,10 @@ private fun PrimarySectionContent(
     onNavigate: (AppRoute) -> Unit,
 ) {
     when (section) {
-        AppSection.Sessions -> HomeScreen(app = app, onNavigate = onNavigate)
+        AppSection.Sessions -> when (val place = app.homePlace()) {
+            HomePlace.Computers -> HomeScreen(app = app, onNavigate = onNavigate)
+            else -> TeamHome(app = app, place = place, onNavigate = onNavigate)
+        }
         AppSection.Artifacts,
         AppSection.Routines,
         AppSection.Usage -> SecondaryTabPlaceholder(

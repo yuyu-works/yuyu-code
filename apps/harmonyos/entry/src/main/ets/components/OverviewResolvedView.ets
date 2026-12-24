@@ -4,8 +4,9 @@
 // and Open session.
 
 import { groupResolvedByDay } from '@yuyu/kit';
-import type { AgentInboxItem, BotView, OverviewDoneDayGroup } from '@yuyu/kit';
+import type { AgentInboxItem, BotView, OverviewDoneDayGroup, TeamDeskState } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { TEAM_STATE_KEY } from '../state/TeamState';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -14,11 +15,13 @@ import {
   overviewStrings,
 } from '../theme/OverviewStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { teamHandledRows } from '../yuyu/YuyuTeamViewText';
 import { AgentBubble } from './AgentMark';
 import { BotAvatarView } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
 import { buildOverviewResolvedEntries } from './OverviewReviewTypes';
 import type { OverviewResolvedEntry } from './OverviewReviewTypes';
+import { TeamHandledLine } from './TeamOverviewParts';
 
 function formatResolvedClock(epochMs: number): string {
   const d = new Date(epochMs);
@@ -29,6 +32,7 @@ function formatResolvedClock(epochMs: number): string {
 
 @Component
 export struct OverviewResolvedView {
+  @StorageLink(TEAM_STATE_KEY) teamState: TeamDeskState | null = null;
   @ObjectLink store: AppStore;
   @Prop hostScope: string | null = null;
   @Prop isWide: boolean = false;
@@ -39,6 +43,7 @@ export struct OverviewResolvedView {
   @Prop isDark: boolean = false;
   onOpenSession: (sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
+  onOpenTeam: (teamId: string) => void = () => {};
   onReopened: () => void = () => {};
 
   @State reopeningKey: string = '';
@@ -75,7 +80,9 @@ export struct OverviewResolvedView {
   }
 
   build() {
-    this.ResolvedBody(buildOverviewResolvedEntries(this.store, this.hostScope, this.lang));
+    this.ResolvedBody(
+      buildOverviewResolvedEntries(this.store, this.hostScope, this.lang, teamHandledRows(this.teamState, this.lang)),
+    );
   }
 
   @Builder
@@ -152,7 +159,17 @@ export struct OverviewResolvedView {
                     (entry: OverviewResolvedEntry, idx: number) => {
                       Column() {
                         if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 50 });
-                        this.ResolvedRow(entry);
+                        if (entry.teamRow !== undefined) {
+                          TeamHandledLine({
+                            row: entry.teamRow,
+                            clock: formatResolvedClock(entry.at),
+                            palette: this.palette,
+                            textSizeIndex: this.textSizeIndex,
+                            onOpen: (): void => this.onOpenTeam(entry.teamRow?.teamId ?? ''),
+                          });
+                        } else {
+                          this.ResolvedRow(entry);
+                        }
                       }
                       .width('100%');
                     },

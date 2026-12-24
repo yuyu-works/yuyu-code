@@ -48,14 +48,22 @@ export function utf8Encode(text: string): Uint8Array {
   return new Uint8Array(bytes);
 }
 
+/** How many letters go into one call. */
+const ASCII_RUN = 1024;
+
 export function utf8Decode(bytes: Uint8Array): string {
   let out = '';
   let i = 0;
   while (i < bytes.length) {
     const b0 = bytes[i];
     if (b0 < 0x80) {
-      out += String.fromCharCode(b0);
-      i += 1;
+      // A long answer is nearly all ASCII, and one call for each of its letters would hold up the pages.
+      let end = i + 1;
+      while (end < bytes.length && end - i < ASCII_RUN && bytes[end] < 0x80) {
+        end += 1;
+      }
+      out += String.fromCharCode(...bytes.subarray(i, end));
+      i = end;
     } else if ((b0 & 0xe0) === 0xc0) {
       if (i + 1 >= bytes.length) {
         throw new Error('Invalid UTF-8 sequence');

@@ -28,10 +28,22 @@ export interface RdCatalog {
 }
 
 export class RdRelayFailure extends Error {
-  constructor(readonly reason: RdRelayReason) {
+  /** `code` is the node's when it closed the connection. */
+  constructor(
+    readonly reason: RdRelayReason,
+    readonly code?: number,
+  ) {
     super('Remote Desktop relay: ' + reason)
   }
+
+  /** Whether a line broke, which another try may mend, rather than somebody refusing. */
+  get lineBroke(): boolean {
+    return this.reason === 'failed' && this.code !== TOO_MANY
+  }
 }
+
+/** The node's limit for a minute, towards which another try would count too. */
+const TOO_MANY = 4429
 
 function refusal(code: number): RdRelayReason {
   switch (code) {
@@ -45,6 +57,14 @@ function refusal(code: number): RdRelayReason {
     default:
       return 'failed'
   }
+}
+
+/**
+ * Whether the node closed a viewer's connection because the host's is gone, by itself or with its
+ * line. The code is that of whichever of the host's two connections went first.
+ */
+export function isHostGone(code: number | undefined): boolean {
+  return code === 1000 || code === 4404
 }
 
 function valid(grant: RdRelayGrant): boolean {
@@ -93,18 +113,27 @@ interface Connection {
   id: string
   grant: RdRelayGrant
   signal: AbortSignal
+  /** Fulfilled once the login may go to the node. */
+  cleared: Promise<void>
   lost(reason: RdRelayReason, code?: number): void
 }
 
 const HANDSHAKE_MS = 15_000
+/** For how long a picked node is still thought to be the best. */
+const PICK_HOLDS_MS = 10 * 60_000
 const ACCEPT_HEADROOM = 2
 
 /** A registration is shared only by viewers of this host on the same node. */
 export class RdRelay {
   private readonly registrations = new Map<string, Registration>()
   private readonly watchers = new Set<() => void>()
+  /** The node a viewer here was given last. */
+  private picked: { id: string; at: number } | null = null
 
-  constructor(readonly catalog: RdCatalog) {}
+  constructor(
+    readonly catalog: RdCatalog,
+    private readonly now: () => number = () => performance.now(),
+  ) {}
 
   changed(): void {
     for (const check of [...this.watchers]) check()
@@ -120,23 +149,38 @@ export class RdRelay {
     check()
   }
 
+  /**
+   * The node for a picture: the one that it had when it comes back, or one picked lately, about
+   * which `connect` asks main while the host gets ready. Or else the best by main's list now.
+   */
+  async pick(comesBack: boolean): Promise<RdRelayGrant | null> {
+    const { picked } = this
+    if (picked && (comesBack || this.now() - picked.at < PICK_HOLDS_MS)) {
+      const had = this.catalog.rdCurrent(picked.id)
+      if (had && valid(had)) return had
+    }
+    const grant = await this.catalog.rdGrant()
+    this.picked = grant && { id: grant.id, at: this.now() }
+    return grant
+  }
+
   async prepare(
     host: HostRegistration,
     binding: RdRelayBinding,
     signal: AbortSignal,
   ): Promise<RdRelayReason | null> {
+    const asked = (grant: RdRelayGrant | null): grant is RdRelayGrant =>
+      grant?.id === binding.regionId && grant.generation === binding.generation
     try {
-      const grant = await this.catalog.rdGrant(binding.regionId)
-      if (
-        !grant ||
-        grant.id !== binding.regionId ||
-        grant.generation !== binding.generation ||
-        !matches(grant, this.catalog.rdCurrent(grant.id)) ||
-        signal.aborted
-      )
+      // The list as last read is enough to set out with. Main is asked meanwhile.
+      const held = this.catalog.rdCurrent(binding.regionId)
+      const known = asked(held) && valid(held)
+      const grant = known ? held : await this.catalog.rdGrant(binding.regionId)
+      if (!asked(grant) || !matches(grant, this.catalog.rdCurrent(grant.id)) || signal.aborted)
         return 'unavailable'
       let registration = this.registrations.get(grant.id)
       if (registration && !matches(registration.grant, grant)) return 'unavailable'
+      const cleared = this.clear(grant, known)
       if (!registration) {
         const abort = new AbortController()
         const ready = this.open({
@@ -144,6 +188,7 @@ export class RdRelay {
           host,
           grant,
           signal: abort.signal,
+          cleared,
           lost: (reason, code) => {
             if (this.registrations.get(grant.id)?.abort !== abort) return
             this.registrations.delete(grant.id)
@@ -164,7 +209,7 @@ export class RdRelay {
       registration.users.add(signal)
       signal.addEventListener('abort', release, { once: true })
       try {
-        await registration.ready
+        await Promise.all([registration.ready, cleared])
         return signal.aborted || registration.abort.signal.aborted ? 'failed' : null
       } catch (error) {
         release()
@@ -175,42 +220,72 @@ export class RdRelay {
     }
   }
 
+  /** Meets the host at the node, once it is `there`. What else that takes is done meanwhile. */
   async connect(
     id: string,
     grant: RdRelayGrant,
     signal: AbortSignal,
     lost: Connection['lost'],
+    there: Promise<void>,
   ): Promise<Transport> {
-    // The notice and host preparation can outlive the catalog used to offer this route.
+    // The notice can outlive the catalog used to offer this route.
     signal.throwIfAborted()
-    const current = await this.catalog.rdGrant(grant.id)
-    if (!valid(grant) || !matches(grant, current)) throw new RdRelayFailure('unavailable')
-    const socket = await this.open({ id, grant: current, signal, lost })
+    if (!matches(grant, this.catalog.rdCurrent(grant.id))) throw new RdRelayFailure('unavailable')
+    const cleared = this.clear(grant, true)
+    await Promise.all([there, cleared])
+    const socket = await this.open({ id, grant, signal, cleared, lost })
     return webSocketTransport(socket, true)
+  }
+
+  /**
+   * What a login waits for: main lists the node as before when it is asked `again`, and the node
+   * says that it carries desktops, which leaves a connection open there for the next socket.
+   */
+  private clear(grant: RdRelayGrant, again: boolean): Promise<void> {
+    const listed = again ? this.catalog.rdGrant(grant.id) : Promise.resolve(grant)
+    const cleared = Promise.all([
+      listed.then((now) => {
+        if (!matches(grant, now)) throw new RdRelayFailure('unavailable')
+      }),
+      readRelayInfo(grant.url + '/v1', grant.pin).then((info) => {
+        if (!parseRelayInfo(info)?.features.includes(RD_RELAY_FEATURE))
+          throw new RdRelayFailure('failed')
+      }),
+    ]).then(() => {})
+    // Whoever waits for it may have given up by then.
+    cleared.catch(() => {})
+    return cleared
   }
 
   private async open(options: Connection): Promise<WebSocket> {
     const { id, signal } = options
     if (!isRelayHostId(id)) throw new RdRelayFailure('unavailable')
-    let grant = options.grant
-    for (let attempt = 0; ; attempt++) {
-      signal.throwIfAborted()
-      if (!valid(grant)) throw new RdRelayFailure('unavailable')
-      const info = parseRelayInfo(await readRelayInfo(grant.url + '/v1', grant.pin))
-      if (!info?.features.includes(RD_RELAY_FEATURE)) throw new RdRelayFailure('failed')
+    let { grant } = options
+    let cleared = false
+    void options.cleared.then(
+      () => (cleared = true),
+      () => {},
+    )
+    for (let refused = false; ;) {
       signal.throwIfAborted()
       const fresh = this.catalog.rdCurrent(grant.id)
       if (!matches(grant, fresh)) throw new RdRelayFailure('unavailable')
       try {
         return await this.authenticate({ ...options, grant: fresh })
       } catch (error) {
+        if (!cleared && !signal.aborted) {
+          // The node waits 10 seconds for a login, and main may take longer to answer.
+          await options.cleared
+          continue
+        }
         if (
-          attempt ||
+          refused ||
           signal.aborted ||
           !(error instanceof RdRelayFailure) ||
           error.reason !== 'forbidden'
         )
           throw error
+        refused = true
         const renewed = await this.catalog.rdGrant(fresh.id, fresh.token)
         if (!matches(fresh, renewed) || renewed.token === fresh.token) throw error
         grant = renewed
@@ -218,11 +293,14 @@ export class RdRelay {
     }
   }
 
-  private authenticate({ id, grant, host, signal, lost }: Connection): Promise<WebSocket> {
+  private authenticate(options: Connection): Promise<WebSocket> {
+    const { id, host, signal, cleared, lost } = options
+    let { grant } = options
     const path = '/v1/rd/hosts/' + id
     const socket = openRelaySocket(
       relaySocketUrl(grant.url, host ? path : path + '/connect'),
       grant.pin,
+      true,
     )
     return new Promise((resolve, reject) => {
       let signed = false
@@ -243,7 +321,7 @@ export class RdRelay {
         this.watchers.delete(check)
         socket.close()
         for (const device of accepted) device.close()
-        if (!settled) reject(new RdRelayFailure(reason))
+        if (!settled) reject(new RdRelayFailure(reason, code))
         else if (!signal.aborted) lost(reason, code)
       }
       const cancel = (): void => stop()
@@ -286,6 +364,7 @@ export class RdRelay {
         const device = openRelaySocket(
           relaySocketUrl(grant.url, path + '/accept/' + token),
           grant.pin,
+          true,
         )
         accepted.add(device)
         device.addEventListener('close', () => accepted.delete(device))
@@ -319,7 +398,8 @@ export class RdRelay {
         const msg = parseRelayToHost(data)
         if (msg?.type === 'challenge' && !challenged) {
           challenged = true
-          void signInMessage(host.key, grant.url, id, msg.nonce, grant.token)
+          void cleared
+            .then(() => signInMessage(host.key, grant.url, id, msg.nonce, grant.token))
             .then((message) => {
               if (stopped || socket.readyState !== socket.OPEN) return
               if (!matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))
@@ -327,7 +407,7 @@ export class RdRelay {
               signed = true
               socket.send(JSON.stringify(message))
             })
-            .catch(() => stop())
+            .catch((error) => stop(error instanceof RdRelayFailure ? error.reason : 'failed'))
         } else if (msg?.type === 'ready') joined()
         else if (msg?.type === 'incoming') accept(msg.token)
         else stop()

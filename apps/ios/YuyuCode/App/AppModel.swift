@@ -44,9 +44,13 @@ final class AppModel {
     return allHosts.filter { $0.belongsElsewhere(signedIn: signedIn) }
   }
   /// The session open beside the list on iPad.
-  var selection: SessionRef?
+  var selection: SessionRef? {
+    didSet { if selection != nil { teams.close() } }
+  }
   /// The section in front: the iPhone's tab, the iPad sidebar's choice.
-  var section: AppSection = .sessions
+  var section: AppSection = .sessions {
+    didSet { if section != .sessions { teams.close() } }
+  }
   /// 每个 Tab 导航栈当前压入的路由序列（iPhone 按 Tab 分栈，iPad 详情列统一使用 `.sessions`）。
   var paths: [AppSection: [AppRoute]] = [:] {
     didSet { if isSample { keepToSample(oldValue) } }
@@ -176,6 +180,8 @@ final class AppModel {
   private(set) var instancePolicy: InstancePolicy
   /// Whether the company server in use answers, with the certificate the user trusted.
   let companyWatch = CompanyServerWatch()
+  /// The teams on the servers, and the one that shows in place of the computers.
+  let teams = TeamsModel()
   /// The computer picker, which a notification of one of the user's own computers opens too while a company server
   /// is in use.
   var pickingComputer = false
@@ -256,6 +262,8 @@ final class AppModel {
   @ObservationIgnored private var lastNetwork: [String]?
   /// 当前是否仅处于蜂窝移动网络（无 Wi-Fi/有线且无 VPN），用于跳过局域网私有直连地址。
   @ObservationIgnored private var cellularOnly = false
+  /// What the network costs, by which the hosts read sessions ahead; nil until the system says.
+  @ObservationIgnored private(set) var networkCost: ThreadReadAhead.Network?
   /// Off until the scene first says the app is in front, so a launch in the background, as for a
   /// push or a notification's action, reaches no host of its own accord.
   @ObservationIgnored private var foreground = false
@@ -350,6 +358,7 @@ final class AppModel {
       mainRelay: services.relay, defaults: defaults)
     pairingRequests.app = self
     companyWatch.app = self
+    teams.app = self
     // The example follows no account, network or notification, and keeps nothing.
     if sample { return }
     peerSystem = LibDataChannelPeerSystem { [weak self] in
@@ -362,6 +371,7 @@ final class AppModel {
     ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     if defaults.bool(forKey: "welcomeFinished") { phase = .main }
     readOwnComputers()
+    teams.serverChanged()
     startKnownHosts()
     followAccount()
     followNetwork()
@@ -545,6 +555,7 @@ final class AppModel {
       }
       try? FileManager.default.removeItem(at: root)
     }
+    teams.forget(removed)
   }
 
   /// Leaves no sign-in to any company server but the one in use on this device, as after that server moved.
@@ -615,6 +626,7 @@ final class AppModel {
 
     applyInstancePolicy()
     readOwnComputers()
+    if previousInstance.storageScope != next.storageScope { teams.serverChanged() }
     startKnownHosts()
     startHosts()
     followAccount()
@@ -681,6 +693,7 @@ final class AppModel {
       for await status in statuses {
         guard let self, !Task.isCancelled else { return }
         pairingLinks.accountChanged()
+        teams.follow(status)
         let now = status.account != nil
         if now && localMode { localMode = false }
         let relayAllowed = instancePolicy.allowsOfficialRelay && phase == .main
@@ -747,6 +760,11 @@ final class AppModel {
     cellularOnly = cellular
     let nowOffline = path.status == .unsatisfied
     if offline != nowOffline { offline = nowOffline }
+    let cost = ThreadReadAhead.Network(isExpensive: path.isExpensive, isConstrained: path.isConstrained)
+    if networkCost != cost {
+      networkCost = cost
+      allHosts.forEach { $0.networkChanged(costOnly: true) }
+    }
     let now =
       path.status == .satisfied ? path.availableInterfaces.map(\.name) + path.gateways.map(\.debugDescription) : []
     defer { lastNetwork = now }
@@ -758,7 +776,9 @@ final class AppModel {
     guard now != lastNetwork else { return }
     if !nowOffline { Task { [account] in await account.wake() } }
     companyWatch.restart()
+    teams.restart()
     allHosts.forEach { host in Task { await host.remote?.networkChanged(cellularOnly: cellular) } }
+    allHosts.forEach { $0.networkChanged(costOnly: false) }
   }
 
   /// 判断当前系统网络路径是否仅为蜂窝移动网络（无 Wi-Fi、无有线网且无 VPN 隧道接口）。
@@ -1245,6 +1265,7 @@ final class AppModel {
     phase = .main
     applyInstancePolicy()
     companyWatch.restart()
+    teams.restart()
   }
 
   /// Connects to every host not yet connecting, once the app is in front and the local network
@@ -1268,8 +1289,10 @@ final class AppModel {
     if foreground {
       refreshInstancePolicy()
       companyWatch.restart()
+      teams.restart()
     } else {
       companyWatch.stop()
+      teams.stop()
     }
     // While iOS still runs the app after it leaves, the hosts hear the background pace and their
     // pings are answered, so a quick switch keeps the connections.
@@ -1613,6 +1636,7 @@ final class AppModel {
       uniquingKeysWith: { a, _ in a })
     switch url.host() {
     case "home":
+      teams.close()
       section = .sessions
       popToRoot()
     case "overview":
@@ -1665,6 +1689,7 @@ final class AppModel {
       guard let hostId = query["host"], let id = query["id"] else { return }
       openExternalTask(hostId: hostId, taskId: id, regular: regular)
     case "new-session":
+      teams.close()
       section = .sessions
       startNewSession()
     default: break
@@ -1687,6 +1712,7 @@ final class AppModel {
   ) {
     artifactLink?.cancel()
     guard let host = host(hostId) else { return offerOwnComputer(hostId) }
+    teams.close()
     let ref = SessionRef(hostId: hostId, sessionId: sessionId)
     prefetch(ref)
     if let revealRequestId, !revealRequestId.isEmpty {
@@ -1735,6 +1761,7 @@ final class AppModel {
   func openExternalTask(hostId: String, taskId: String, regular: Bool) {
     artifactLink?.cancel()
     guard let host = host(hostId) else { return offerOwnComputer(hostId) }
+    teams.close()
     if regular && usesSplitSelection {
       pendingExternalBackfill = nil
       section = .sessions
