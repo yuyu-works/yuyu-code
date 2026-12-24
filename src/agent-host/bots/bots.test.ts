@@ -46,6 +46,7 @@ import type { ModeRank } from '@shared/permission-modes'
 import type { RoutineRun } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
+import type { TurnOrigin } from '@shared/turn-origin'
 import { HostError } from '../errors'
 import { setLocale } from '../i18n'
 import { MemoryService } from '../memory/service'
@@ -12176,6 +12177,11 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       ok: true,
       data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
     }))
+    const start = vi.fn(async (hostId: string): Promise<BotRemoteAnswer> => ({
+      ok: true,
+      data: { sessionId: session(hostId), branch: null },
+    }))
+    const state = vi.fn(async (): Promise<BotRemoteAnswer> => ({ ok: true, data: null }))
     const manager = makeRecoveryManager(sessions, {
       remote: async (call) => {
         if (call.kind === 'list_targets') {
@@ -12193,9 +12199,8 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
             })),
           }
         }
-        if (call.kind === 'dispatch_session') {
-          return { ok: true, data: { sessionId: session(call.hostId), branch: null } }
-        }
+        if (call.kind === 'dispatch_session') return start(call.hostId)
+        if (call.kind === 'session_state') return state()
         if (call.kind === 'read_work_requests') return read()
         if (call.kind === 'respond_permission') return respond(call)
         return { ok: true, data: null }
@@ -12222,13 +12227,14 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(req.status).toBe('running')
     expect(req.sessionId).toBe('work-remote-perm')
 
-    const update = (permissionCount: number, hostId = 'host-mac') =>
+    const update = (permissionCount: number, hostId = 'host-mac', received?: TurnOrigin) =>
       manager.onRemoteEvent({
         kind: 'session_update',
         hostId,
         sessionId: session(hostId),
         status: permissionCount ? 'awaiting_permission' : 'running',
         permissionCount,
+        ...(received ? { received } : {}),
       })
     const poll = async (ms = 2_000, hostId = 'host-mac') => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -12254,6 +12260,8 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       post,
       settle,
       entry,
+      start,
+      state,
       read,
       respond,
       poll,
@@ -12301,6 +12309,47 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       answer: { optionId: 'allow-once' },
     })
     expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), result]])
+  })
+
+  it('shows what work asks as the ledger still takes in who else reached it', async () => {
+    const h = await remoteApproval()
+    const heard = h.update(0, 'host-mac', 'outside')
+    await h.poll()
+    await heard
+    await vi.waitFor(async () => {
+      const work = (await h.manager.list()).requests.find((r) => r.id === h.req.id)
+      expect(work?.status).toBe('waiting_user')
+    })
+    expect(h.post).toHaveBeenCalledTimes(1)
+    expect(h.settle).not.toHaveBeenCalled()
+  })
+
+  it('shows what work asks right after it told where it stands', async () => {
+    const h = await remoteApproval()
+    h.start.mockResolvedValueOnce({ ok: false, code: 'timeout', message: 'Timed out' })
+    const work = await h.dispatch('host-other')
+    expect(work.status).toBe('waiting_host')
+    const asks = new Promise<void>((resolve, reject) => {
+      h.state.mockImplementationOnce(async () => {
+        setImmediate(() => h.poll(2_000, 'host-other').then(resolve, reject))
+        const stands = { status: 'running', permissionCount: 0, workPending: false }
+        const ended = { error: null, lastTurnEndedAt: null }
+        return { ok: true, data: { ...stands, ...ended, received: 'outside' } }
+      })
+    })
+    await h.manager.onLateRemoteDispatchResult({
+      hostId: 'host-other',
+      botId: work.botId,
+      requestId: work.id,
+      data: { sessionId: 'work-other' },
+    })
+    await asks
+    await vi.waitFor(async () => {
+      const { requests } = await h.manager.list()
+      expect(requests.find((r) => r.id === work.id)?.status).toBe('waiting_user')
+    })
+    expect(h.post).toHaveBeenCalledTimes(1)
+    expect(h.settle).not.toHaveBeenCalled()
   })
 
   it('passes on the plain text a computer before 0.2.6 lists access in', async () => {

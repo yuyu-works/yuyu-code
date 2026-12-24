@@ -1391,6 +1391,22 @@ interface BotRequestReworkBoundary {
   remote: boolean
 }
 
+/** Where the session of work stands, as the session itself or its computer tells. */
+interface WorkSessionUpdate {
+  agentId?: AgentId
+  status: string
+  permissionCount: number
+  directPermissionCount?: number
+  error?: string | null
+  branch?: string | null
+  archivedAt?: number | null
+  workPending?: boolean
+  lastTurnEndedAt?: number | null
+  lastTurnReason?: StopReason | 'failed' | 'limit' | null
+  interrupted?: SessionInterrupted | null
+  received?: TurnOrigin
+}
+
 function setWorkError(
   request: BotRequest,
   error: string | null,
@@ -2124,6 +2140,8 @@ export class BotManager {
   private readonly folderReported = new Set<string>()
   /** Work on other computers that told what it had received after its outcome was read. */
   private readonly provenOutcomes = new Set<string>()
+  /** The last update of each work to wait for its turn, while the ledger takes in an earlier one. */
+  private readonly updateTurns = new Map<string, Promise<unknown>>()
   /** 记录每条任务最近一次显式返工重新武装的令牌，用于并发回滚防覆盖。 */
   private readonly reworkRearmTokens = new WeakMap<BotRequest, symbol>()
   /** Rearmed requests waiting to observe the new rework turn enter running or end after rearm. */
@@ -16865,19 +16883,7 @@ export class BotManager {
   /** Applies a reconciled remote session state, settling terminal status before applying `archivedAt`. */
   private async applyAdoptedSessionState(
     request: BotRequest,
-    update: {
-      status: string
-      permissionCount: number
-      directPermissionCount?: number
-      error?: string | null
-      branch?: string | null
-      archivedAt?: number | null
-      workPending?: boolean
-      lastTurnEndedAt?: number | null
-      lastTurnReason?: StopReason | 'failed' | 'limit' | null
-      interrupted?: SessionInterrupted | null
-      received?: TurnOrigin
-    },
+    update: WorkSessionUpdate,
   ): Promise<void> {
     if (update.archivedAt != null && !BOT_TERMINAL_STATUSES.has(request.status)) {
       await this.applySessionState(request, { ...update, archivedAt: null })
@@ -16995,7 +17001,7 @@ export class BotManager {
     if (match.state) {
       await this.applyAdoptedSessionState(request, match.state)
     } else {
-      const probe = await this.readWorkStateProbe(request)
+      const probe = await this.readWorkStateProbe(request, { applied: true })
       if (!this.disposed && probe.kind === 'found') {
         await this.applyAdoptedSessionState(request, probe.state)
       }
@@ -22423,7 +22429,7 @@ export class BotManager {
     this.deps.log('info', `The session of Bot work ${request.id} reads again; it is taken back`)
     const verdict = this.classifyCutProbe(request, state)
     if (verdict.kind === 'settle') {
-      await this.applySessionState(request, state)
+      await this.applyInTurn(request, state)
       return
     }
     await this.interrupt(request, {
@@ -22436,6 +22442,7 @@ export class BotManager {
   /** 探测工作会话状态，明确区分「已读取」「明确不存在」「目标离线」「非离线失败」「本机探测不可用」。 */
   private async readWorkStateProbe(
     request: BotRequest,
+    options?: { applied?: true },
   ): Promise<
     | { kind: 'found'; state: BotWorkSessionState }
     | { kind: 'damaged' }
@@ -22459,7 +22466,10 @@ export class BotManager {
     if (res.ok) {
       if (res.data && typeof res.data === 'object') {
         const state = res.data as BotWorkSessionState
-        if (this.joinOrigin(request, state.received)) await this.persistRequests()
+        // Whoever applies it at once joins that there, in its turn among the updates.
+        if (!options?.applied && this.joinOrigin(request, state.received)) {
+          await this.persistRequests()
+        }
         return { kind: 'found', state }
       }
       return {
@@ -23350,29 +23360,30 @@ export class BotManager {
     }
   }
 
-  private async applySessionState(
-    request: BotRequest,
-    update: {
-      agentId?: AgentId
-      status: string
-      permissionCount: number
-      directPermissionCount?: number
-      error?: string | null
-      branch?: string | null
-      archivedAt?: number | null
-      workPending?: boolean
-      lastTurnEndedAt?: number | null
-      lastTurnReason?: StopReason | 'failed' | 'limit' | null
-      interrupted?: SessionInterrupted | null
-      received?: TurnOrigin
-    },
-  ): Promise<void> {
+  /**
+   * Takes in where the session of work stands now. Updates of the same work start in the order they
+   * came, also when one has to wait for the ledger; other work does not wait for them.
+   */
+  private async applySessionState(request: BotRequest, update: WorkSessionUpdate): Promise<void> {
+    if (!this.bots.has(request.botId)) return
+    // Whatever else becomes of it. An older computer does not say, which leaves it unknown.
+    const joined = request.targetHostId !== null && this.joinOrigin(request, update.received)
+    const earlier = this.updateTurns.get(request.id)
+    if (joined || earlier) {
+      // Only its start waits, since what an update sets off may wait for the next one.
+      const turn = Promise.allSettled([joined ? this.persistRequests() : undefined, earlier])
+      this.updateTurns.set(request.id, turn)
+      const [saved] = await turn
+      if (this.updateTurns.get(request.id) === turn) this.updateTurns.delete(request.id)
+      if (saved.status === 'rejected') throw saved.reason
+      if (this.disposed) return
+    }
+    await this.applyInTurn(request, update)
+  }
+
+  private async applyInTurn(request: BotRequest, update: WorkSessionUpdate): Promise<void> {
     const bot = this.bots.get(request.botId)
     if (!bot) return
-    // Whatever else becomes of it. An older computer does not say, which leaves it unknown.
-    if (request.targetHostId !== null && this.joinOrigin(request, update.received)) {
-      await this.persistRequests()
-    }
     if (request.sessionId && this.isStoppingSession(request.targetHostId, request.sessionId)) {
       return
     }
