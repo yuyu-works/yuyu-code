@@ -16,6 +16,7 @@ import {
   unlink,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { branchFormatProblem, normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import type {
   LooseCommits,
   WorktreeKeptRepository,
@@ -37,6 +38,7 @@ import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePa
 import { processControl, type ProcessControl } from '../process-tree'
 import { writeFileAtomic, type WorktreeRecord } from '../storage'
 import {
+  HiddenWorkError,
   worktreeOutOfReach,
   worktreeUnsettled,
   type AddRepositoryRequest,
@@ -51,6 +53,8 @@ import {
   type WorktreeRequest,
 } from './api'
 import { copyLocalFiles } from './copy'
+import { findHiddenWork } from './inside'
+import { readRefLog } from './ref-log'
 import {
   branchFromTemplate,
   checkWorktreeBase,
@@ -94,6 +98,8 @@ const BRANCH_MADE_MEANWHILE_RE =
 /** Room for the pairs of several hundred worktrees with a few targets and two checks each. */
 const MERGE_CHECK_CACHE_SIZE = 4096
 const DEFAULT_REMOVE_RETRY_DELAYS_MS = [100, 200, 400, 800] as const
+/** Begins the name of the folder in the project's `.git` that a worktree's new entry is made with. */
+const STAND_IN = 'yuyu-relink-'
 const RETRYABLE_WORKTREE_REMOVE_RE =
   /permission denied|resource busy|ebusy|directory not empty|failed to delete|unable to unlink|being used by another process/i
 
@@ -2013,6 +2019,69 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   }
 
   /**
+   * The branch `into` of the remote, which an agent named, and the commit it is at; null when there
+   * is none. The work's `own` branches do not count: pushed, they have its change unmerged.
+   */
+  async function deliveredTarget(
+    repoPath: string,
+    into: string,
+    own: readonly (string | null | undefined)[],
+  ): Promise<{ ref: string; oid: string } | null> {
+    const remote = await primaryRemote(repoPath)
+    const name = remote === null ? null : normalizeWorktreeBaseBranch(into, remote)
+    if (name === null || branchFormatProblem(name) !== null) return null
+    if (own.some((branch) => branch && fold(branch) === fold(name))) return null
+    const ref = `refs/remotes/${remote}/${name}`
+    const oid = await resolveCommit(repoPath, ref)
+    return oid === null ? null : { ref, oid }
+  }
+
+  /**
+   * Whether a branch of the remote may be the work itself, pushed under another name, which has its
+   * change without any merge. One that was there before the work began is not. One that turned up
+   * since may be, unless it started from what is `known` and nothing else was pushed there from
+   * here. Git's logs tell, and what they do not tell counts against it.
+   */
+  async function mayBePushedWork(
+    repoPath: string,
+    ref: string,
+    { path: worktreePath, branch, baseOid }: Pick<WorktreeRecord, 'path' | 'branch' | 'baseOid'>,
+    known: readonly string[],
+  ): Promise<boolean> {
+    const logs = p.join(await commonDirOf(repoPath), 'logs')
+    const linked = await verifyWorktreeDotGit(worktreePath, platform)
+    const [moves, ...own] = await Promise.all([
+      readRefLog(p.join(logs, ref)),
+      readRefLog(p.join(logs, 'refs', 'heads', branch)),
+      linked.ok ? readRefLog(p.join(linked.gitDir, 'logs', 'HEAD')) : null,
+    ])
+    // A branch or worktree that was made again starts later, at another commit than the base.
+    const starts = own.flatMap((log) => {
+      const start = log?.[0]
+      return start?.from === null && start.to === baseOid ? [start.at] : []
+    })
+    const first = moves?.[0]
+    if (!first || starts.length === 0) return true
+    // What it was at before its log goes back to the clone, unless the log was lost since.
+    const there = first.from === null ? first.at : await committedAt(repoPath, first.from)
+    if (there < Math.min(...starts)) return false
+    const pushed = moves.filter(({ why }) => why === 'update by push').map(({ to }) => to)
+    for (const oid of [first.from ?? first.to, ...pushed]) {
+      const found = await Promise.all(
+        known.map((at) => isAncestor(repoPath, oid, at).catch(() => false)),
+      )
+      if (!found.includes(true)) return true
+    }
+    return false
+  }
+
+  /** When a commit was made, in seconds; never, as far as git can tell, when that fails. */
+  async function committedAt(repoPath: string, oid: string): Promise<number> {
+    const shown = await git(repoPath, ['show', '-s', '--no-show-signature', '--format=%ct', oid])
+    return ok(shown) ? Number(shown.stdout) : Infinity
+  }
+
+  /**
    * Whether what the worktree has checked out beside its branch is not in the base, or git cannot
    * tell: its agent may have moved it to another branch or a detached HEAD.
    */
@@ -2047,6 +2116,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     branch: string,
     baseRefName: string,
     baseOid: string,
+    deliveredInto?: string,
     containerRoot?: string,
     managedChildPaths?: ReadonlySet<string>,
     container?: string,
@@ -2102,6 +2172,18 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       }
     }
     const targets = await mergeTargets(repoPath, baseRefName)
+    const delivered =
+      deliveredInto === undefined
+        ? null
+        : await deliveredTarget(repoPath, deliveredInto, [branch, own?.branch])
+    // At the work's own commit the branch only shows that it was pushed there, unmerged. A change
+    // pushed straight into the branch thus counts once that has a commit after it.
+    if (delivered && !tips.includes(delivered.oid) && !targets.includes(delivered.oid)) {
+      const work = { path: worktreePath, branch, baseOid }
+      if (!(await mayBePushedWork(repoPath, delivered.ref, work, [baseOid, ...targets]))) {
+        targets.push(delivered.oid)
+      }
+    }
     // Commits the base already has locally are not lost with the branch either.
     const known = [...new Set([baseOid, ...targets])]
     const count = await git(repoPath, [
@@ -2153,7 +2235,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return count === 0 ? null : { count, head: own.head }
   }
 
-  async function inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection> {
+  async function inspect(
+    projectPath: string,
+    record: WorktreeRecord,
+    deliveredInto?: string,
+  ): Promise<WorktreeInspection> {
     const container = await containerOf(projectPath, record)
     if (!record.repositories || record.repositories.length === 0) {
       return inspectOne(
@@ -2162,6 +2248,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         record.branch,
         record.base,
         record.baseOid,
+        deliveredInto,
         undefined,
         undefined,
         container,
@@ -2179,6 +2266,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           record.branch,
           entry.base,
           entry.baseOid,
+          deliveredInto,
           record.path,
           managedChildren.size > 0 ? managedChildren : undefined,
           container,
@@ -2294,11 +2382,15 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   /**
    * Drops git's entry for a worktree whose folder is gone, and no other: `git worktree prune` takes
    * those of every worktree it cannot see now, also of one on a drive that comes back. A locked one
-   * stays.
+   * stays, and a cleanup that nobody asked for stops there.
    */
-  async function dropEntry(repoPath: string, worktreePath: string): Promise<void> {
+  async function dropEntry(
+    repoPath: string,
+    worktreePath: string,
+    { onlySettled }: Pick<RemoveWorktreeOptions, 'onlySettled'> = {},
+  ): Promise<void> {
     const own = await entryOf(repoPath, worktreePath)
-    if (!own || own.locked) return
+    if (!own || (own.locked && !onlySettled)) return
     // Without its folder, git knows it only by the path it lists.
     const result = await git(
       repoPath,
@@ -2308,13 +2400,39 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     if (!ok(result)) throw gitError('git worktree remove', result)
   }
 
+  /** Stops when the folder has something to lose that `state` does not show. */
+  async function assertNothingHidden(
+    record: WorktreeRecord,
+    state: WorktreeInspection,
+  ): Promise<void> {
+    const seen = state.repositories ?? [{ ...state, path: record.path }]
+    const found = await findHiddenWork({
+      exec,
+      platform,
+      root: await canonicalOrResolved(record.path),
+      own: await Promise.all(
+        seen
+          .filter((entry) => entry.exists)
+          .map(async (entry) => ({
+            path: await canonicalOrResolved(entry.path),
+            listed: !entry.unlisted,
+          })),
+      ),
+      resolve: (folder, named) => canonicalOrResolved(resolveGitPath(folder, named, platform)),
+    })
+    if (found === null) return
+    const why = [found.reason, ...(found.cause ? [found.cause] : [])].join(', ')
+    deps.log?.('info', `Kept ${record.path} for ${found.path} (${why})`)
+    throw new HiddenWorkError(found)
+  }
+
   async function remove(
     projectPath: string,
     record: WorktreeRecord,
     options: RemoveWorktreeOptions,
   ): Promise<RemoveWorktreeResult> {
     const { expected } = options
-    const state = await inspect(projectPath, record)
+    const state = await inspect(projectPath, record, options.deliveredInto)
     if (state.outOfReach) throw worktreeOutOfReach(p.dirname(record.path))
     if (
       state.exists !== expected.exists ||
@@ -2339,6 +2457,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
 
     if (state.exists) {
+      if (options.onlySettled) await assertNothingHidden(record, state)
       const listed = await listWorktrees(projectPath)
       const own = listed.slice(1).some((entry) => samePath(entry.path, record.path, platform))
       if (own && !samePath(record.path, projectPath, platform)) {
@@ -2355,7 +2474,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         throw new HostError('conflict', t('worktree.notOfProject'))
       }
     } else if (await isDirectory(projectPath)) {
-      await dropEntry(projectPath, record.path)
+      await dropEntry(projectPath, record.path, options)
     }
 
     if (options.branch === 'keep') return { branchDeleted: false }
@@ -2393,6 +2512,19 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
 
     const ordered = sortDeepestFirst(record.repositories ?? [], (entry) => entry.path, platform)
+    if (options.onlySettled) {
+      // Git refuses to remove one that is locked or has submodules, by when the others would be gone.
+      for (const { repo, path: folder } of ordered) {
+        if ((await entryOf(repo, folder))?.locked) {
+          throw new HostError('git_error', `The worktree ${folder} is locked.`)
+        }
+        const linked = await verifyWorktreeDotGit(folder, platform)
+        if (linked.ok && (await exists(p.join(linked.gitDir, 'modules')))) {
+          throw new HostError('git_error', `The worktree ${folder} has submodules.`)
+        }
+      }
+      if (state.exists) await assertNothingHidden(record, state)
+    }
     const kept: WorktreeKeptRepository[] = []
     const branchesToDelete: Array<{
       repo: string
@@ -2450,7 +2582,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           await mkdir(entry.path, { recursive: true })
         }
       } else if (await isDirectory(entry.repo)) {
-        await dropEntry(entry.repo, entry.path)
+        await dropEntry(entry.repo, entry.path, options)
       }
 
       if (options.branch !== 'keep') {
@@ -2599,7 +2731,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   /** The folder an entry of git's says it is for; null when it does not say. */
   async function folderOfEntry(entry: string): Promise<string | null> {
-    const text = await readFile(p.join(entry, 'gitdir'), 'utf8').catch(() => '')
+    const file = p.join(entry, 'gitdir')
+    const text = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return ''
+      throw error
+    })
     const dotGit = text.split(/\r?\n/, 1)[0]!.trim()
     if (dotGit === '') return null
     return canonicalOrResolved(p.dirname(resolveGitPath(entry, dotGit, platform)))
@@ -2607,11 +2743,13 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   /**
    * Whether the entry that the `.git` file of `folder` leads to is still for that folder. Git gives
-   * the name of an entry it dropped to the next worktree named alike.
+   * the name of an entry it dropped to the next worktree named alike. Rejects when nothing tells.
    */
   async function isEntryFor(entry: string, folder: string, branch: string): Promise<boolean> {
     const named = await folderOfEntry(entry)
-    if (named === null || samePath(named, await canonicalOrResolved(folder), platform)) return true
+    // Git, or `linkBack`, was stopped while it made the entry or took it away.
+    if (named === null || p.basename(p.dirname(named)).startsWith(STAND_IN)) return false
+    if (samePath(named, await canonicalOrResolved(folder), platform)) return true
     const other = await verifyWorktreeDotGit(named, platform)
     if (other.ok && samePath(await canonicalOrResolved(other.gitDir), entry, platform)) {
       // The folder that has the entry now, or this one under another path, as in a container.
@@ -2621,8 +2759,18 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       return here!.dev === there!.dev && here!.ino === there!.ino
     }
     // Nothing is where the entry says, so this one was moved, or the entry's folder is gone since.
-    const head = await readFile(p.join(entry, 'HEAD'), 'utf8').catch(() => '')
-    return head.trim() === `ref: refs/heads/${branch}`
+    const ask = async (...args: string[]): Promise<string[]> => {
+      const result = await git(folder, [`--git-dir=${entry}`, ...args])
+      if (result.failure !== null) throw gitError(`git ${args[0]}`, result)
+      return result.stdout.split('\n')
+    }
+    if ((await ask('symbolic-ref', '--quiet', 'HEAD'))[0] === `refs/heads/${branch}`) return true
+    // Its agent may have switched to another branch, which shows in what HEAD was before.
+    const reflog = ['--no-show-signature', '--walk-reflogs', '--format=%gs', 'HEAD', '--']
+    const moves = await ask('log', ...reflog)
+    if (moves.some((move) => move.startsWith(`checkout: moving from ${branch} to `))) return true
+    if (await isGoneForSure(named, p.dirname(named))) return false
+    throw keptAsIs(folder, t('worktree.listedElsewhere', { path: named }))
   }
 
   /** The entry that says it is for `folder`, whatever the `.git` file there says. */
@@ -2632,7 +2780,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       throw error
     })
     for (const name of names) {
-      const named = await folderOfEntry(p.join(entries, name))
+      const named = await folderOfEntry(p.join(entries, name)).catch(() => null)
       if (named !== null && samePath(named, folder, platform)) return p.join(entries, name)
     }
     return null
@@ -2756,7 +2904,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       throw keptAsIs(target, t('worktree.notOfProject'))
     }
     const key = createHash('sha256').update(pathKey(folder, platform)).digest('hex')
-    const standIn = p.join(commonDir, `yuyu-relink-${key.slice(0, 8)}`)
+    const standIn = p.join(commonDir, `${STAND_IN}${key.slice(0, 8)}`)
     if (entry === null) {
       await clearStandIn(repoPath, standIn)
       const name = p.basename(leadsTo ?? folder)

@@ -339,6 +339,8 @@ public struct InstanceDiscovery: Equatable, Sendable {
   public var requiredCapabilities: [String]
   /// Whether the server renews sign-ins without the browser: `session.renewal` is `idp`.
   public var renewsSignIns: Bool
+  /// The keys the server signs receipts of team records with: the one in use, then earlier ones.
+  public var receiptKeys: [Data]
 
   public init(
     schemaVersion: Int = 1,
@@ -355,7 +357,8 @@ public struct InstanceDiscovery: Equatable, Sendable {
     policyExpiresAt: Date? = nil,
     policyFlags: InstancePolicyFlags? = nil,
     requiredCapabilities: [String] = [],
-    renewsSignIns: Bool = false
+    renewsSignIns: Bool = false,
+    receiptKeys: [Data] = []
   ) {
     self.schemaVersion = schemaVersion
     self.instanceId = instanceId
@@ -372,6 +375,7 @@ public struct InstanceDiscovery: Equatable, Sendable {
     self.policyFlags = policyFlags
     self.requiredCapabilities = requiredCapabilities
     self.renewsSignIns = renewsSignIns
+    self.receiptKeys = receiptKeys
   }
 
   /// Parses and strictly validates a discovery JSON payload against `expectedOrigin`.
@@ -537,7 +541,20 @@ public struct InstanceDiscovery: Equatable, Sendable {
       policyExpiresAt: policy?.expiresAt,
       policyFlags: policy?.flags,
       requiredCapabilities: policy?.requiredCapabilities ?? [],
-      renewsSignIns: mode == .selfHosted && json["session"]?["renewal"]?.stringValue == "idp")
+      renewsSignIns: mode == .selfHosted && json["session"]?["renewal"]?.stringValue == "idp",
+      receiptKeys: receiptKeys(json))
+  }
+
+  /// A server without teams names none, and one that cannot be read is left out: it verifies nothing.
+  private static func receiptKeys(_ json: JSONValue) -> [Data] {
+    var texts = [json["receiptPk"]?.stringValue]
+    if case .array(let more)? = json["receiptVerifyKeys"] { texts += more.map(\.stringValue) }
+    var keys: [Data] = []
+    for case let text? in texts {
+      guard let key = TeamWire.bytes(text), key.count == 32, !keys.contains(key) else { continue }
+      keys.append(key)
+    }
+    return keys
   }
 
   private static func isValidOIDCIssuer(_ raw: String, allowLoopbackHTTP: Bool) -> Bool {
@@ -637,6 +654,10 @@ public struct InstanceStorageScope: Hashable, Sendable {
 
   public var hostFilterDefaultsKey: String {
     isOfficial ? "computerFilter" : "instance.\(instanceKey).computerFilter"
+  }
+
+  public var openTeamDefaultsKey: String {
+    isOfficial ? "openTeam" : "instance.\(instanceKey).openTeam"
   }
 
   public var hostOrderDefaultsKey: String {

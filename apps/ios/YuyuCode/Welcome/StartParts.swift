@@ -31,6 +31,8 @@ struct StartPage<Content: View, Actions: View>: View {
   /// Floats the content a third of the way down the height left above the buttons, as the pages
   /// with one message do.
   var floating = false
+  /// As wide as it gets, on an iPad.
+  var width: CGFloat = 560
   @ViewBuilder let content: () -> Content
   @ViewBuilder let actions: () -> Actions
 
@@ -46,7 +48,7 @@ struct StartPage<Content: View, Actions: View>: View {
           }
         }
         .padding(.bottom, 24)
-        .frame(maxWidth: 560)
+        .frame(maxWidth: width)
         .frame(maxWidth: .infinity, minHeight: floating ? proxy.size.height : nil)
       }
       .scrollBounceBehavior(.basedOnSize)
@@ -56,14 +58,15 @@ struct StartPage<Content: View, Actions: View>: View {
         .padding(.horizontal, 20)
         .padding(.top, 14)
         .padding(.bottom, 8)
-        .frame(maxWidth: 560)
+        .frame(maxWidth: width)
         .frame(maxWidth: .infinity)
         .background {
+          // The fade ends above the buttons, or the text under them would show through.
           let ground = Palette.app
-          LinearGradient(
-            stops: [.init(color: ground.opacity(0), location: 0), .init(color: ground, location: 0.3)],
-            startPoint: .top, endPoint: .bottom
-          )
+          VStack(spacing: 0) {
+            LinearGradient(colors: [ground.opacity(0), ground], startPoint: .top, endPoint: .bottom).frame(height: 14)
+            ground
+          }
           .ignoresSafeArea()
         }
     }

@@ -1377,7 +1377,8 @@ fun KeyboardShortcutsButton(
  */
 @Composable
 fun TabletEmptyDetailState(
-    onNewSession: () -> Unit,
+    /** Null beside a team, where there are no sessions to pick or start. */
+    onNewSession: (() -> Unit)?,
     onOpenShortcuts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1412,25 +1413,27 @@ fun TabletEmptyDetailState(
         ) {
             YuyuBrandIcon(size = 52.dp, elevated = true)
             Spacer(Modifier.height(2.dp))
-            Text(
-                text = YuyuStrings.t("Select a session"),
-                style = YuyuType.navTitle.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = YuyuStrings.t("Pick a conversation from the sidebar, or start a new one."),
-                style = YuyuType.body,
-                color = colors.ink3,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(4.dp))
-            YuyuButton(
-                text = YuyuStrings.t("New session"),
-                icon = YuyuIcon.Plus,
-                style = YuyuButtonStyle.Primary,
-                onClick = onNewSession,
-            )
+            if (onNewSession != null) {
+                Text(
+                    text = YuyuStrings.t("Select a session"),
+                    style = YuyuType.navTitle.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = YuyuStrings.t("Pick a conversation from the sidebar, or start a new one."),
+                    style = YuyuType.body,
+                    color = colors.ink3,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(4.dp))
+                YuyuButton(
+                    text = YuyuStrings.t("New session"),
+                    icon = YuyuIcon.Plus,
+                    style = YuyuButtonStyle.Primary,
+                    onClick = onNewSession,
+                )
+            }
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))

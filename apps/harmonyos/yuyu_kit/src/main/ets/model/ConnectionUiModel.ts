@@ -102,6 +102,8 @@ export interface HostRouteCopy {
   updateHost: string;
   otherAccount: string;
   lanHost: string;
+  sponsorBadge?: string;
+  sponsorRegionBadge?: string;
 }
 
 export interface RemotePairedDevice {
@@ -522,6 +524,12 @@ function resolveSignalOf(host: HostSummary): HostSignal {
   return host.connection === 'offline' ? 'offline' : 'connected';
 }
 
+/** Formats a known sponsored node route without implying that it is project-operated. */
+export function formatSponsorRouteLabel(regionName: string, sponsorBadge: string, sponsorRegionBadge: string): string {
+  const safeName = regionName.trim();
+  return safeName.length > 0 ? sponsorRegionBadge.replace('%s', safeName) : sponsorBadge;
+}
+
 /**
  * Formats a host's live connection route cleanly across Computers list, Connection settings,
  * and Computer Detail, guaranteeing zero raw official hostname/IP exposure.
@@ -532,6 +540,7 @@ export function formatHostRouteDisplay(
   ownRows: ReadonlyArray<OfficialRegionRowLike>,
   caps: HostRelayCapabilities,
   copy: HostRouteCopy,
+  sponsorRows?: ReadonlyArray<OfficialRegionRowLike>,
 ): HostRouteDisplay {
   const dualRelay = isDualRelayHost(caps);
   const signal = resolveSignalOf(host);
@@ -581,6 +590,27 @@ export function formatHostRouteDisplay(
       return { kind: 'own', badge: copy.ownBadge, regionName: null, dualRelay };
     }
     if (origin.length > 0) {
+      const sponsor = sponsorRows?.find((row: OfficialRegionRowLike): boolean => row.origin === origin);
+      if (sponsor !== undefined) {
+        const fallbackBadge = copy.sponsorBadge ?? copy.officialBadge;
+        const name = safeOfficialRegionName(
+          sponsor.name,
+          sponsor.names,
+          copy.language,
+          sponsor.origin,
+          copy.mainRelay,
+          fallbackBadge,
+        );
+        const usableName = name === fallbackBadge ? '' : name;
+        const sponsorBadge = copy.sponsorBadge ?? copy.officialBadge;
+        const sponsorRegionBadge = copy.sponsorRegionBadge ?? copy.officialRegionBadge;
+        return {
+          kind: 'community',
+          badge: formatSponsorRouteLabel(usableName, sponsorBadge, sponsorRegionBadge),
+          regionName: usableName.length > 0 ? usableName : null,
+          dualRelay,
+        };
+      }
       if (origin === RELAY_URL) {
         const useCommunity = copy.communityRegionBadge !== undefined;
         return {

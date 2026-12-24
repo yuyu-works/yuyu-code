@@ -39,6 +39,8 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
   let cursor: RemoteDesktopCursorState
   let cursorIncluded: Bool
   let canControl: Bool
+  /// The computer takes which click in a row one is, so that none has to wait for the next.
+  let countsClicks: Bool
   let hasStickyModifiers: Bool
   let showsMouseKeys: Bool
   /// Where the keyboard's keys start, while it is up.
@@ -64,6 +66,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
       cursor: cursor,
       cursorIncluded: cursorIncluded,
       canControl: canControl,
+      countsClicks: countsClicks,
       hasStickyModifiers: hasStickyModifiers,
       showsMouseKeys: showsMouseKeys,
       keyboardTop: keyboardTop,
@@ -88,6 +91,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   private var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
   private var cursorIncluded = true
   private var canControl = false
+  private var countsClicks = false
   private var hasStickyModifiers = false
   private var showsMouseKeys = true
   private var keyboardTop: CGFloat?
@@ -174,6 +178,9 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   private var isDirectDragging = false
   private var isTrackpadDragging = false
   private var primaryTouchDownPoint: CGPoint = .zero
+  private var primaryTouchDownTime: TimeInterval = 0
+  /// The taps of direct touch, for a computer that counts clicks.
+  private var taps = RemoteDesktopTapRow()
   private let hapticLight = UIImpactFeedbackGenerator(style: .light)
   private let hapticMedium = UIImpactFeedbackGenerator(style: .medium)
 
@@ -197,8 +204,6 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     addSubview(stage)
     stage.addSubview(videoContainer)
     stage.addSubview(cursorPin)
-
-    singleTapGesture.require(toFail: doubleTapGesture)
 
     addGestureRecognizer(trackpadGesture)
     addGestureRecognizer(singleTapGesture)
@@ -227,6 +232,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     cursor: RemoteDesktopCursorState,
     cursorIncluded: Bool,
     canControl: Bool,
+    countsClicks: Bool,
     hasStickyModifiers: Bool,
     showsMouseKeys: Bool,
     keyboardTop: CGFloat?,
@@ -239,7 +245,13 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
       self.touchMode = touchMode
       needsRelayout = true
     }
-    if modeChanged || !canControl {
+    let countsChanged = self.countsClicks != countsClicks
+    let controlLost = self.canControl && !canControl
+    if modeChanged || countsChanged || controlLost {
+      self.countsClicks = countsClicks
+      taps.end()
+    }
+    if modeChanged || countsChanged || !canControl {
       if isPanTrackingTrackpad || trackpadGesture.isFollowing {
         isPanTrackingTrackpad = false
         stream.endTrackpadInteraction()
@@ -261,12 +273,15 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     self.cursorIncluded = cursorIncluded
     self.canControl = canControl
     let usesTrackpad = canControl && touchMode == .trackpad
+    trackpadGesture.countsClicks = countsClicks
     if trackpadGesture.isEnabled != usesTrackpad {
       trackpadGesture.isEnabled = usesTrackpad
-      for gesture in [singleTapGesture, doubleTapGesture, oneFingerPanGesture, longPressGesture] {
+      for gesture in [singleTapGesture, oneFingerPanGesture, longPressGesture] {
         gesture.isEnabled = !usesTrackpad
       }
     }
+    let takesDoubleTaps = !usesTrackpad && !countsClicks
+    if doubleTapGesture.isEnabled != takesDoubleTaps { doubleTapGesture.isEnabled = takesDoubleTaps }
     self.pointerSpeed = pointerSpeed
     self.hasStickyModifiers = hasStickyModifiers
     self.showsMouseKeys = showsMouseKeys
@@ -366,10 +381,21 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     return pair == pinchPanPair
   }
 
+  /// A tap waits for a second one only where that makes a double click.
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool {
+    gestureRecognizer === singleTapGesture && otherGestureRecognizer === doubleTapGesture && !countsClicks
+  }
+
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
     super.touchesBegan(touches, with: event)
     if touches.count == 1, event?.touches(for: self)?.count == 1, let touch = touches.first {
       primaryTouchDownPoint = touch.location(in: self)
+      primaryTouchDownTime = touch.timestamp
+    } else {
+      taps.end()
     }
   }
 
@@ -381,13 +407,14 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     for action in actions {
       switch action {
       case .click: click(.left, .click, haptic: hapticLight, intensity: 0.45)
+      case .nextClick: click(.left, .click, order: .next, haptic: hapticLight, intensity: 0.65)
       case .doubleClick: click(.left, .doubleClick, haptic: hapticLight, intensity: 0.65)
       case .press:
         // An on-screen button drags already.
         guard canControl, !stream.holdsMouseKey else { continue }
         isTrackpadDragging = true
         hapticMedium.impactOccurred(intensity: 0.7)
-        stream.sendTrackpadMouseButton(.left, action: .down)
+        stream.sendTrackpadMouseButton(.left, action: .down, order: .drag)
         syncCursorOverlayFromStream()
       case .move(let dx, let dy, let dt):
         stream.sendTrackpadMove(dx: dx, dy: dy, dt: dt, zoomScale: viewport.scale, sensitivity: pointerSpeed)
@@ -396,7 +423,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         guard isTrackpadDragging else { continue }
         isTrackpadDragging = false
         stream.endTrackpadInteraction()
-        stream.sendTrackpadMouseButton(.left, action: .up, applyStickyModifiers: false)
+        stream.sendTrackpadMouseButton(.left, action: .up)
         syncCursorOverlayFromStream()
       }
     }
@@ -404,7 +431,14 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-    click(.left, .click, at: gesture.location(in: self), haptic: hapticLight, intensity: 0.45)
+    let point = gesture.location(in: self)
+    let follows =
+      countsClicks
+      && taps.tap(
+        down: Self.point(primaryTouchDownPoint), at: primaryTouchDownTime, up: Self.point(point),
+        at: ProcessInfo.processInfo.systemUptime)
+    click(
+      .left, .click, at: point, order: follows ? .next : .first, haptic: hapticLight, intensity: follows ? 0.65 : 0.45)
   }
 
   @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
@@ -419,16 +453,18 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   /// beside the picture. A click would let go of what an on-screen button holds.
   private func click(
     _ button: RemoteDesktopInputEvent.MouseButton, _ action: RemoteDesktopInputEvent.MouseAction,
-    at point: CGPoint? = nil, haptic: UIImpactFeedbackGenerator, intensity: CGFloat
+    at point: CGPoint? = nil, order: RemoteDesktopMouseButtons.Order = .first, haptic: UIImpactFeedbackGenerator,
+    intensity: CGFloat
   ) {
     guard canControl, !stream.holdsMouseKey else { return }
     switch touchMode {
     case .trackpad:
-      stream.sendTrackpadMouseButton(button, action: action)
+      stream.sendTrackpadMouseButton(button, action: action, order: order)
     case .direct:
       guard let point, let norm = picturePoint(at: point) else { return }
-      stream.sendDirectMove(x: norm.x, y: norm.y)
-      stream.sendMouseButton(button, action: action, x: norm.x, y: norm.y)
+      // One that follows goes where the first went, so the pointer stays there.
+      if order == .first { stream.sendDirectMove(x: norm.x, y: norm.y) }
+      stream.sendMouseButton(button, action: action, x: norm.x, y: norm.y, order: order)
       syncCursorOverlayFromStream()
     }
     haptic.impactOccurred(intensity: intensity)
@@ -456,7 +492,9 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         // Press where the finger went down, not where the slide was told from a tap.
         isDirectDragging = true
         stream.sendDirectMove(x: start.x, y: start.y)
-        stream.sendMouseButton(.left, action: .down, x: start.x, y: start.y)
+        let follows = taps.isFollowed(at: Self.point(primaryTouchDownPoint), time: primaryTouchDownTime)
+        taps.end()
+        stream.sendMouseButton(.left, action: .down, x: start.x, y: start.y, order: follows ? .drag : .first)
         syncCursorOverlayFromStream()
       }
 
@@ -493,10 +531,10 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
       if isDirectDragging {
         isDirectDragging = false
         if let norm = normalizedPoint(for: point) {
-          stream.sendMouseButton(.left, action: .up, x: norm.x, y: norm.y, applyStickyModifiers: false)
+          stream.sendMouseButton(.left, action: .up, x: norm.x, y: norm.y)
           syncCursorOverlayFromStream()
         } else {
-          stream.sendMouseButton(.left, action: .up, applyStickyModifiers: false)
+          stream.sendMouseButton(.left, action: .up)
         }
       }
 
@@ -571,6 +609,10 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
   // MARK: - Coordinate Helpers
 
+  private static func point(_ point: CGPoint) -> RemoteDesktopViewport.Point {
+    RemoteDesktopViewport.Point(x: Double(point.x), y: Double(point.y))
+  }
+
   /// Where on the computer's screen a point of this view is, or nil beside the picture.
   private func picturePoint(at point: CGPoint) -> RemoteDesktopViewport.Point? {
     let near = videoContainer.frame.insetBy(dx: -Self.edgeSlack, dy: -Self.edgeSlack)
@@ -641,16 +683,30 @@ private final class RemoteDesktopTrackpadGesture: UIGestureRecognizer {
     super.init(target: nil, action: nil)
   }
 
+  /// A change drops what the finger did so far, which was for another computer.
+  var countsClicks = false {
+    didSet {
+      guard countsClicks != oldValue else { return }
+      drop()
+      // Has UIKit end a gesture that is under way, which would hear no more of its finger.
+      if isEnabled {
+        isEnabled = false
+        isEnabled = true
+      }
+    }
+  }
+
   /// Whether the pointer goes where the finger goes.
   var isFollowing: Bool { trackpad.isFollowing }
 
   override var isEnabled: Bool {
-    didSet {
-      guard !isEnabled else { return }
-      finger = nil
-      trackpad = RemoteDesktopTrackpadTouch()
-      keepTime()
-    }
+    didSet { if !isEnabled { drop() } }
+  }
+
+  private func drop() {
+    finger = nil
+    trackpad = RemoteDesktopTrackpadTouch(countsClicks: countsClicks)
+    keepTime()
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {

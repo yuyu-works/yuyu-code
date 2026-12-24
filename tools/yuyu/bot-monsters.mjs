@@ -33,7 +33,6 @@ export interface YuyuText {
 }
 
 export const YUYU_AVATAR_TAB: YuyuText = ${pair(tab)};
-export const YUYU_AVATAR_SET_LABEL: YuyuText = ${pair(text.set)};
 export const YUYU_AVATAR_OUTFIT_LABEL: YuyuText = ${pair(text.outfit)};
 export const YUYU_AVATAR_NO_OUTFIT: YuyuText = ${pair(text.noOutfit)};
 export const YUYU_AVATAR_SET_NAMES: Map<string, YuyuText> = ${map(text.sets, '')};

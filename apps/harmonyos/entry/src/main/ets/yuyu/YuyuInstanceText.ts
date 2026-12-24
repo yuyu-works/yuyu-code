@@ -13,6 +13,8 @@ export interface YuyuInstanceCopy {
   serverSwitchBackSubtitle: string;
   serverAddCompanyAction: string;
   serverStatusNoTeams: string;
+  serverStatusOneTeam: string;
+  serverStatusTeams: string;
   serverStatusSignedOut: string;
   serverStatusConnecting: string;
   serverStatusOffline: string;
@@ -271,6 +273,8 @@ const ZH: YuyuInstanceCopy = {
   serverSwitchBackSubtitle: '切回去就能用',
   serverAddCompanyAction: '添加公司服务器…',
   serverStatusNoTeams: '公司服务器 · 还没有团队',
+  serverStatusOneTeam: '公司服务器 · 1 个团队',
+  serverStatusTeams: '公司服务器 · {count} 个团队',
   serverStatusSignedOut: '公司服务器 · 没登录',
   serverStatusConnecting: '正在连接…',
   serverStatusOffline: '连不上',
@@ -292,7 +296,7 @@ const ZH: YuyuInstanceCopy = {
   serverVerifyCertAction: '核对证书',
   serverRemoveAction: '移除这台服务器…',
   serverRemoveDialogTitle: '移除{server}？',
-  serverRemoveDialogMessage: '这台设备会忘掉它的证书和你在那里的登录。服务器上的东西不会删。以后要用，得重新添加、核对、登录。',
+  serverRemoveDialogMessage: '这台手机会忘掉它的证书、登录和团队密钥。以后要用，得重新添加、登录，再核准一次。',
   serverRemoveConfirm: '移除',
   serverCancel: '取消',
   serverCertCheckedPrefix: '证书：已核对 · {date}',
@@ -519,6 +523,8 @@ const EN: YuyuInstanceCopy = {
   serverSwitchBackSubtitle: 'Switch back to use it',
   serverAddCompanyAction: 'Add company server…',
   serverStatusNoTeams: 'Company server · No teams yet',
+  serverStatusOneTeam: 'Company server · 1 team',
+  serverStatusTeams: 'Company server · {count} teams',
   serverStatusSignedOut: 'Company server · Not signed in',
   serverStatusConnecting: 'Connecting…',
   serverStatusOffline: 'Can’t connect',
@@ -540,7 +546,7 @@ const EN: YuyuInstanceCopy = {
   serverVerifyCertAction: 'Check certificate',
   serverRemoveAction: 'Remove this server…',
   serverRemoveDialogTitle: 'Remove {server}?',
-  serverRemoveDialogMessage: 'This device forgets its certificate and your sign-in there. Nothing on the server is deleted. To use it again, you’ll add, check and sign in again.',
+  serverRemoveDialogMessage: 'This phone forgets its certificate, your sign-in and its team keys. To use it again, you’ll add it, sign in and get approved again.',
   serverRemoveConfirm: 'Remove',
   serverCancel: 'Cancel',
   serverCertCheckedPrefix: 'Certificate: Checked · {date}',
@@ -893,6 +899,9 @@ export interface CompanyServerStatusInput {
   accessTrouble?: string;
   lastConnectedAtMs?: number;
   nowMs?: number;
+  /** How many teams on it are known, and whether it has said which there are. */
+  teamCount?: number;
+  teamsAnswer?: 'waiting' | 'told' | 'failed';
 }
 
 export interface CompanyServerStatusDisplay {
@@ -907,6 +916,9 @@ export function resolveCompanyServerStatus(
   language: string,
 ): CompanyServerStatusDisplay {
   const c = yuyuInstanceCopy(language);
+  const count = input.teamCount ?? 0;
+  const teams = count === 1 ? c.serverStatusOneTeam :
+    formatInstanceTemplate(c.serverStatusTeams, 'count', String(count));
   if (input.hasCertAlert) {
     return { text: c.serverStatusCertChanged, isAlert: true, icon: 'alert' };
   }
@@ -974,11 +986,15 @@ export function resolveCompanyServerStatus(
       return { text: c.serverStatusSignInFailed, isAlert: true, icon: 'alert' };
     }
     if (input.accountStatus === 'signedIn') {
-      return { text: c.serverStatusNoTeams, isAlert: false, icon: 'shield-check' };
+      if (count === 0 && input.teamsAnswer === 'failed') {
+        return { text: c.serverStatusOffline, isAlert: true, icon: 'alert' };
+      }
+      const none = input.teamsAnswer === 'waiting' ? c.serverStatusConnecting : c.serverStatusNoTeams;
+      return { text: count > 0 ? teams : none, isAlert: false, icon: 'shield-check' };
     }
   }
   // Leaving a company server signs out there.
-  return { text: c.serverStatusSignedOut, isAlert: false, icon: 'shield-check' };
+  return { text: !input.isActive && count > 0 ? teams : c.serverStatusSignedOut, isAlert: false, icon: 'shield-check' };
 }
 
 export interface CompanyAccountPageInput {

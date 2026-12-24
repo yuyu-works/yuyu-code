@@ -1,0 +1,407 @@
+// The teams the app has open: on every server it knows, those of the account that was signed in there last. Only the
+// server in use can be asked. The others show what was saved.
+
+import { AccountError } from '../protocol/AccountClient';
+import type { AccountRequest, AccountResponse, ServerSigner } from '../protocol/AccountClient';
+import { isTeamUuid } from './TeamHttp';
+import type { TeamSender } from './TeamHttp';
+import { TeamStore } from './TeamStore';
+import type { TeamFiles, TeamLastUse, TeamSafe } from './TeamStore';
+import { TeamSync } from './TeamSync';
+import type { TeamListAnswer, TeamSnapshot } from './TeamSync';
+
+export interface TeamServer {
+  /** This app's own ID for it. */
+  id: string;
+  /** The name this app keeps the server's things under. */
+  scope: string;
+  /** Whether it is the official service. */
+  isHosted: boolean;
+}
+
+/** Who requests go out as. */
+export interface TeamSeat {
+  /** The server in use, by the name its things are kept under. */
+  scope: string;
+  /** '' while nobody is signed in. */
+  accountId: string;
+}
+
+export interface TeamDeskOptions {
+  files: TeamFiles;
+  safe: TeamSafe;
+  /** The servers whose saved things may be opened now, in the order they are listed in. */
+  servers: () => TeamServer[];
+  /** Who a request would go out as right now, or null while that is not known yet. */
+  seat: () => TeamSeat | null;
+  sender: TeamSender;
+  signer: () => Promise<ServerSigner>;
+  /** In milliseconds. */
+  now: () => number;
+  /** Runs something later, unless the result is called first. */
+  after: (delayMs: number, run: () => void) => () => void;
+  /** Told once for everything that changes together. */
+  changed: (state: TeamDeskState) => void;
+  /** Takes nothing that says whom or what it is about. */
+  log: (line: string) => void;
+}
+
+export interface TeamServerTeams {
+  serverId: string;
+  isInUse: boolean;
+  /** Whose teams they are. */
+  accountId: string;
+  teams: TeamSnapshot[];
+}
+
+export interface TeamDeskState {
+  /** The servers with teams. */
+  servers: TeamServerTeams[];
+  /** The team on the server in use whose pages are open, or ''. */
+  openTeam: string;
+  /** Whether the server in use has said which teams there are. */
+  answer: TeamListAnswer;
+}
+
+/** A team with the server it is on. */
+export interface OpenTeam {
+  server: TeamServerTeams;
+  team: TeamSnapshot;
+}
+
+/** A team on the server in use, whether it is open or not. */
+export function teamInUse(state: TeamDeskState | null, id: string): OpenTeam | null {
+  for (const server of state?.servers ?? []) {
+    const team = server.isInUse ? server.teams.find(({ teamId }: TeamSnapshot): boolean => teamId === id) : undefined;
+    if (team !== undefined) {
+      return { server, team };
+    }
+  }
+  return null;
+}
+
+/** The team whose pages are open. */
+export function openTeamOf(state: TeamDeskState | null): OpenTeam | null {
+  return teamInUse(state, state?.openTeam ?? '');
+}
+
+/** The teams of one account on one server. */
+interface Held {
+  accountId: string;
+  sync: TeamSync;
+  /** Whether all that was saved is there. */
+  isOpen: boolean;
+}
+
+const REFRESH_MS = 60 * 1000;
+
+export class TeamDesk {
+  private readonly options: TeamDeskOptions;
+  private servers: TeamServer[] = [];
+  private seat: TeamSeat | null = null;
+  /** By the server's scope, like everything here. */
+  private readonly held = new Map<string, Held>();
+  private readonly uses = new Map<string, TeamLastUse>();
+  /** Where the last use is not saved yet. */
+  private readonly unsaved = new Set<string>();
+  /** The team whose pages are open, or go on once the server is in use. */
+  private readonly chosen = new Map<string, string>();
+  /** What still ends after it was let go. The files are not to be opened again before that. */
+  private readonly ending = new Map<string, Promise<void>>();
+  private tail: Promise<void> = Promise.resolve();
+  private isInFront = false;
+  private stopTimer: (() => void) | null = null;
+  private isTelling = false;
+  /** Whether what was saved for the server in use is open by now, or could not be opened. */
+  private isSettled = false;
+
+  constructor(options: TeamDeskOptions) {
+    this.options = options;
+  }
+
+  state(): TeamDeskState {
+    const servers: TeamServerTeams[] = [];
+    for (const server of this.servers) {
+      const held = this.shown(server.scope);
+      const teams = held?.sync.teams() ?? [];
+      if (held !== undefined && teams.length > 0) {
+        const { accountId } = held;
+        servers.push({ serverId: server.id, isInUse: server.scope === this.seat?.scope, accountId, teams });
+      }
+    }
+    const scope = this.seat?.scope ?? '';
+    const chosen = this.chosen.get(scope) ?? '';
+    const isThere = servers.some(({ isInUse, teams }: TeamServerTeams): boolean =>
+      isInUse && teams.some(({ teamId }: TeamSnapshot): boolean => teamId === chosen));
+    const mayHaveTeams = this.seat === null || isTeamUuid(this.seat.accountId);
+    const unopened: TeamListAnswer = !mayHaveTeams ? 'told' : this.isSettled ? 'failed' : 'waiting';
+    const answer = this.shown(scope)?.sync.listAnswer() ?? unopened;
+    return { servers, openTeam: isThere ? chosen : '', answer };
+  }
+
+  /** The servers, or who is signed in, may be different now. */
+  follow(): Promise<void> {
+    const before = this.seat;
+    const seat = this.options.seat();
+    this.seat = seat;
+    this.servers = this.options.servers();
+    if (seat === null) {
+      return Promise.resolve();
+    }
+    const isSame = before?.scope === seat.scope && before.accountId === seat.accountId;
+    this.isSettled = this.isSettled && isSame;
+    this.tell();
+    return this.inOrder('opening', (): Promise<void> => this.settle())
+      .then((): Promise<void> => isSame ? Promise.resolve() : this.update(true));
+  }
+
+  setInFront(isInFront: boolean): Promise<void> {
+    this.isInFront = isInFront;
+    return this.update(true);
+  }
+
+  networkIsBack(): Promise<void> {
+    return this.update(true);
+  }
+
+  /** The user waits for it. */
+  refresh(): Promise<void> {
+    return this.update(false);
+  }
+
+  /** Opens the pages of a team as soon as its server is in use, or with '' none, so that computers show there. */
+  choose(serverId: string, teamId: string): Promise<void> {
+    const server = this.servers.find(({ id }: TeamServer): boolean => id === serverId);
+    if (server === undefined) {
+      return Promise.resolve();
+    }
+    // A team that opened by itself is chosen without having been saved.
+    const isSaved = this.uses.get(server.scope)?.teamId === teamId && !this.unsaved.has(server.scope);
+    if (isSaved && this.chosen.get(server.scope) === teamId) {
+      return Promise.resolve();
+    }
+    this.chosen.set(server.scope, teamId);
+    this.tell();
+    return this.inOrder('saving a choice', async (): Promise<void> => {
+      const { accountId } = await this.lastUse(server.scope);
+      await this.saveUse(server.scope, accountId);
+    });
+  }
+
+  resync(teamId: string): Promise<void> {
+    return this.act((sync: TeamSync): Promise<void> => sync.resync(teamId));
+  }
+
+  dismiss(teamId: string, noticeId: string): Promise<void> {
+    return this.act((sync: TeamSync): Promise<void> => sync.dismiss(teamId, noticeId));
+  }
+
+  remove(teamId: string): Promise<void> {
+    return this.act((sync: TeamSync): Promise<void> => sync.remove(teamId));
+  }
+
+  /** Destroys everything there is of the teams on a server that the app no longer knows. */
+  forget(scope: string): Promise<void> {
+    return this.inOrder('forgetting a server', async (): Promise<void> => {
+      this.letGo(scope);
+      this.uses.delete(scope);
+      this.unsaved.delete(scope);
+      this.chosen.delete(scope);
+      await this.ending.get(scope);
+      await TeamStore.forgetServer(this.options.files, this.options.safe, scope);
+    });
+  }
+
+  private inOrder(what: string, run: () => Promise<void>): Promise<void> {
+    this.tail = this.tail.then((): Promise<void> => this.attempt(what, run()));
+    return this.tail;
+  }
+
+  private async attempt(what: string, work: Promise<void>): Promise<void> {
+    try {
+      await work;
+    } catch (error) {
+      const { name, code } = error as { name: string; code?: number | string };
+      this.options.log(`Teams: ${what} failed (${name} ${code ?? ''})`);
+    }
+  }
+
+  /** Opens the teams that are to be seen now, and closes the others. */
+  private async settle(): Promise<void> {
+    const { scope } = this.seat as TeamSeat;
+    for (const known of [...this.held.keys()]) {
+      if (!this.servers.some((server: TeamServer): boolean => server.scope === known)) {
+        this.letGo(known);
+      }
+    }
+    const isInUse = (server: TeamServer): boolean => server.scope === scope;
+    for (const server of [...this.servers.filter(isInUse), ...this.servers.filter((one) => !isInUse(one))]) {
+      await this.attempt('opening', this.openServer(server));
+      this.tell();
+    }
+    this.isSettled = true;
+    this.tell();
+  }
+
+  private async openServer(server: TeamServer): Promise<void> {
+    const { scope } = server;
+    const last = await this.lastUse(scope);
+    const accountId = this.accountOn(scope, last);
+    if (this.held.get(scope)?.accountId !== accountId) {
+      this.letGo(scope);
+    }
+    if (accountId !== last.accountId) {
+      this.chosen.set(scope, '');
+    }
+    if (accountId !== last.accountId || this.unsaved.has(scope)) {
+      await this.attempt('saving who is signed in', this.saveUse(scope, accountId));
+    }
+    if (this.held.has(scope) || !isTeamUuid(accountId)) {
+      return;
+    }
+    await this.ending.get(scope);
+    const { files, safe, now, after } = this.options;
+    const sync = new TeamSync({
+      place: { isHosted: server.isHosted, accountId },
+      store: new TeamStore(files, safe, scope, accountId),
+      sender: (request: AccountRequest): Promise<AccountResponse> =>
+        this.as(scope, accountId, (): Promise<AccountResponse> => this.options.sender(request)),
+      signer: (): Promise<ServerSigner> => this.as(scope, accountId, this.options.signer),
+      now,
+      after,
+      first: (): string => this.chosen.get(scope) ?? '',
+      changed: (): void => this.tell(),
+    });
+    const held: Held = { accountId, sync, isOpen: false };
+    this.held.set(scope, held);
+    try {
+      await sync.open();
+    } finally {
+      held.isOpen = true;
+    }
+    const isSignedIn = this.seat?.scope === scope && this.seat.accountId.length > 0;
+    if (!isSignedIn && sync.teams().length === 0 && this.chosen.get(scope) !== '') {
+      // All that is known is which team was open, as on a phone that was set up from a backup.
+      this.chosen.set(scope, '');
+      await this.attempt('saving a choice', this.saveUse(scope, accountId));
+    }
+  }
+
+  /**
+   * Asks a server as an account, if that is who the request would go out as. Any other server, and the same one for
+   * somebody else, would say that it knows no such team, and then this device would give the team up.
+   */
+  private as<T>(scope: string, accountId: string, ask: () => Promise<T>): Promise<T> {
+    const seat = this.options.seat();
+    if (seat?.scope === scope && seat.accountId === accountId) {
+      return ask();
+    }
+    const isNobody = seat?.scope === scope && seat.accountId.length === 0;
+    return Promise.reject(new AccountError(isNobody ? 'expired' : 'cancelled'));
+  }
+
+  /** Whose teams are to be seen on a server, '' for nobody's. Without a sign-in it is whoever had the last one. */
+  private accountOn(scope: string, last: TeamLastUse): string {
+    const seat = this.seat as TeamSeat;
+    return seat.scope === scope && seat.accountId.length > 0 ? seat.accountId : last.accountId;
+  }
+
+  private async lastUse(scope: string): Promise<TeamLastUse> {
+    const known = this.uses.get(scope);
+    if (known !== undefined) {
+      return known;
+    }
+    const last = await TeamStore.readLastUse(this.options.files, scope);
+    this.uses.set(scope, last);
+    if (!this.chosen.has(scope)) {
+      this.chosen.set(scope, last.teamId);
+    }
+    return last;
+  }
+
+  private async saveUse(scope: string, accountId: string): Promise<void> {
+    const last: TeamLastUse = { accountId, teamId: this.chosen.get(scope) ?? '' };
+    this.uses.set(scope, last);
+    this.unsaved.add(scope);
+    await TeamStore.writeLastUse(this.options.files, scope, last);
+    this.unsaved.delete(scope);
+  }
+
+  private letGo(scope: string): void {
+    const held = this.held.get(scope);
+    if (held === undefined) {
+      return;
+    }
+    this.held.delete(scope);
+    const end = this.attempt('closing', held.sync.close());
+    this.ending.set(scope, end);
+    void end.then((): void => {
+      if (this.ending.get(scope) === end) {
+        this.ending.delete(scope);
+      }
+    });
+  }
+
+  private act(run: (sync: TeamSync) => Promise<void>): Promise<void> {
+    const held = this.held.get(this.seat?.scope ?? '');
+    return held === undefined ? Promise.resolve() : this.attempt('a change', run(held.sync));
+  }
+
+  /** Brings the teams on the server in use up to date, and again after a while. */
+  private async update(isQuiet: boolean): Promise<void> {
+    this.stopTimer?.();
+    this.stopTimer = null;
+    if (this.seat === null || !this.isInFront) {
+      return;
+    }
+    if (!this.held.has(this.seat.scope)) {
+      // What could not be opened before may open now.
+      await this.inOrder('opening', (): Promise<void> => this.settle());
+    }
+    const held = this.held.get(this.seat.scope);
+    if (held !== undefined) {
+      await this.attempt('a refresh', held.sync.refresh(isQuiet));
+    }
+    const { answer, servers } = this.state();
+    const isWorthAsking = answer === 'failed' || servers.some(({ isInUse }: TeamServerTeams): boolean => isInUse);
+    if (isWorthAsking && this.stopTimer === null) {
+      this.stopTimer = this.options.after(REFRESH_MS, (): void => {
+        void this.update(true);
+      });
+    }
+  }
+
+  /** What may be seen on a server. Whoever signs in there does not see the teams of the one before. */
+  private shown(scope: string): Held | undefined {
+    const held = this.held.get(scope);
+    const accountId = this.seat?.scope === scope ? this.seat.accountId : '';
+    return accountId.length > 0 && held?.accountId !== accountId ? undefined : held;
+  }
+
+  /** A company server has nothing to show but teams, so one is open there until the user picks another. */
+  private openFirst(): void {
+    const server = this.servers.find(({ scope }: TeamServer): boolean => scope === this.seat?.scope);
+    const held = this.shown(server?.scope ?? '');
+    if (server === undefined || server.isHosted || held === undefined || !held.isOpen) {
+      return;
+    }
+    const teams = held.sync.teams();
+    const chosen = this.chosen.get(server.scope) ?? '';
+    // A team that nothing was saved of yet is only there again once the server has told.
+    const mayStillCome = chosen.length > 0 && held.sync.listAnswer() === 'waiting';
+    if (teams.length > 0 && !mayStillCome && !teams.some(({ teamId }: TeamSnapshot): boolean => teamId === chosen)) {
+      this.chosen.set(server.scope, teams[0].teamId);
+    }
+  }
+
+  private tell(): void {
+    this.openFirst();
+    if (!this.isTelling) {
+      this.isTelling = true;
+      this.options.after(0, (): void => {
+        this.isTelling = false;
+        this.options.changed(this.state());
+      });
+    }
+  }
+}

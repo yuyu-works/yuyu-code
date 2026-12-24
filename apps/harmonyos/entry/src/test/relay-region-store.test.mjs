@@ -278,6 +278,18 @@ test('STUN uses verified current lists only while active and never falls back be
   assert.deepEqual(f.store.stunServers(), []);
 });
 
+test('a selected sponsor id persists as the relay preference across app restarts', async () => {
+  const first = setup();
+  await first.initialize();
+  first.store.setPreference({ kind: 'official', id: 'sponsor-sg' });
+  assert.equal(first.prefs.get('preferredRelay'), 'official:sponsor-sg');
+
+  const reopened = setup();
+  reopened.prefs.set('preferredRelay', first.prefs.get('preferredRelay'));
+  await reopened.initialize();
+  assert.equal(reopened.snapshot().preference, 'official:sponsor-sg');
+});
+
 test('manual pin choice leads relay.prefer while official:main never wastes a regional slot', async () => {
   const f = setup();
   f.answer = f.signed(1, [
@@ -550,8 +562,11 @@ test('rotating a pin during measurement schedules the replacement and discards t
 const page = readFileSync(new URL('../main/ets/pages/ConnectionSettings.ets', import.meta.url), 'utf8');
 const methods = [
   'regionName',
+  'sponsorDisplayName',
   'effectiveOfficialPreference',
   'officialRegionRows',
+  'selectedSponsorRow',
+  'sponsorPickerRows',
   'selectedOfficialSummary',
   'inUseOrigins',
   'reachLabel',
@@ -570,6 +585,10 @@ const comboSource = readFileSync(new URL('../main/ets/theme/RelayComboStrings.et
 const relayComboStrings = new Function(
   stripTypeScriptTypes(comboSource.replace(/^export /gm, '')) + '\nreturn relayComboStrings;',
 )();
+const sponsorCopySource = readFileSync(new URL('../main/ets/yuyu/ConnectionStrings.ets', import.meta.url), 'utf8');
+const connectionSponsorStrings = new Function(
+  stripTypeScriptTypes(sponsorCopySource.replace(/^export /gm, '')) + '\nreturn connectionSponsorStrings;',
+)();
 const pageFactory = new Function(
   'RELAY_URL',
   'safeOfficialRegionName',
@@ -580,6 +599,8 @@ const pageFactory = new Function(
   'regionGroupOf',
   'relayComboStrings',
   'relayRegions',
+  'connectionSponsorStrings',
+  'formatSponsorRouteLabel',
   stripTypeScriptTypes(`class PageLogic {\n${methods.join('\n')}\n}`) + '\nreturn PageLogic;',
 );
 const PageLogic = pageFactory(
@@ -592,6 +613,8 @@ const PageLogic = pageFactory(
   kit.regionGroupOf,
   relayComboStrings,
   setup().store,
+  connectionSponsorStrings,
+  kit.formatSponsorRouteLabel,
 );
 const strings = {
   language: 'en',
@@ -624,11 +647,13 @@ function pageLogic(regionStore = setup().store) {
     kit.regionGroupOf,
     relayComboStrings,
     regionStore,
+    connectionSponsorStrings,
+    kit.formatSponsorRouteLabel,
   );
   const view = new Logic();
   view.strings = { ...strings };
   view.store = { hosts: [] };
-  view.regions = { rows: [], ownRows: [], preference: 'auto', relayOn: true };
+  view.regions = { rows: [], sponsorRows: [], ownRows: [], preference: 'auto', relayOn: true, officialOnly: false };
   return view;
 }
 
@@ -654,7 +679,8 @@ test('the relay picker and route badges use one official relay in both languages
   );
   assert.match(tables, /raOfficialRelayTitle: 'Official relay'/);
   assert.match(tables, /connOfficialAccountNeeded: 'Official relay'/);
-  assert.match(tables, /connPickerAutoNote: '自动选择延迟最低的官方中继节点'/);
+  assert.match(tables, /connPickerAutoNote: '自动选择延迟最低的节点'/);
+  assert.match(tables, /connPickerAutoNote: 'Picks the fastest node automatically'/);
   assert.match(tables, /remoteOfficialRelay: 'Official relay'/);
   assert.match(tables, /remoteOfficialRelay: '官方中继'/);
   assert.match(tables, /hostRelayOfficial: 'Official relay'/);
@@ -705,6 +731,78 @@ test('the free picker excludes paid regions even when selected or in use', () =>
   assert.deepEqual(view.officialRegionRows().map(row => row.id), ['main']);
 });
 
+test('used sponsor origins never enter the official picker', () => {
+  const view = pageLogic();
+  const sponsor = { ...region('sponsor-ip', { origin: 'https://192.0.2.45:7443', name: 'City Sponsor' }),
+    rtt: 11, measured: true };
+  view.regions.rows = [region('main', { origin: main, group: 'main', state: 'active' })];
+  view.regions.sponsorRows = [sponsor];
+  view.store.hosts = [{ id: 'host', connection: 'relay', relayOrigin: sponsor.origin, relayIsOwn: false }];
+  assert.equal(view.officialRegionRows().some(row => row.origin === sponsor.origin), false);
+});
+
+test('unavailable global preferences show Automatic until their node returns', () => {
+  const view = pageLogic();
+  view.regions.rows = [region('main', { origin: main, group: 'main', state: 'active' })];
+  view.regions.preference = 'official:missing-sponsor';
+  assert.equal(view.effectiveOfficialPreference(), 'auto');
+  assert.equal(view.selectedOfficialSummary(), 'Automatic');
+  view.regions.sponsorRows = [region('missing-sponsor', { name: 'Returned Sponsor' })];
+  assert.equal(view.effectiveOfficialPreference(), 'official:missing-sponsor');
+  assert.equal(view.selectedOfficialSummary(), 'Returned Sponsor');
+  view.regions.officialOnly = true;
+  assert.equal(view.effectiveOfficialPreference(), 'auto');
+  view.regions.officialOnly = false;
+  assert.equal(view.effectiveOfficialPreference(), 'official:missing-sponsor');
+});
+
+test('sponsor picker rows sort in-use first and then by latency with unknown timings last', () => {
+  const view = pageLogic();
+  const slowUsed = { ...region('s-slow', { origin: 'https://192.0.2.50:7443' }), rtt: 50, measured: true };
+  const fast = { ...region('s-fast', { origin: 'https://192.0.2.51:7443' }), rtt: 10, measured: true };
+  const unknown = { ...region('s-unknown', { origin: 'https://192.0.2.52:7443' }), rtt: null, measured: false };
+  view.regions.sponsorRows = [unknown, fast, slowUsed];
+  view.store.hosts = [{ id: 'used', connection: 'relay', relayOrigin: slowUsed.origin }];
+  assert.deepEqual(view.sponsorPickerRows().map(row => row.id), ['s-slow', 's-fast', 's-unknown']);
+});
+
+test('sponsor selection shows its safe name and becomes automatic while official-only is on', () => {
+  const view = pageLogic();
+  const sponsor = { ...region('sponsor-1', { name: 'Singapore Sponsor', names: { 'zh-CN': '新加坡赞助' } }),
+    rtt: 19, measured: true };
+  view.regions.sponsorRows = [sponsor];
+  view.regions.preference = 'official:sponsor-1';
+  assert.equal(view.selectedOfficialSummary(), 'Singapore Sponsor');
+  view.store.hosts = [{ id: 'host', connection: 'relay', relayOrigin: sponsor.origin }];
+  assert.equal(view.nodeStateLabel(sponsor), 'In use · 19 ms');
+  view.store.hosts = [];
+  view.strings.language = 'zh-CN';
+  assert.equal(view.selectedOfficialSummary(), '新加坡赞助');
+  view.regions.officialOnly = true;
+  assert.equal(view.effectiveOfficialPreference(), 'auto');
+  assert.equal(view.selectedOfficialSummary(), 'Automatic');
+  view.regions.officialOnly = false;
+  assert.equal(view.selectedOfficialSummary(), '新加坡赞助');
+  const privateSponsor = { ...sponsor, name: '192.0.2.45', names: {}, origin: 'https://192.0.2.45:7443' };
+  view.regions.sponsorRows = [privateSponsor];
+  assert.equal(view.selectedOfficialSummary(), '赞助节点');
+});
+
+test('sponsored host routes use the sponsored label in connection settings', () => {
+  const view = pageLogic();
+  const sponsor = { ...region('sponsor-route', {
+    origin: 'https://192.0.2.45:7443', name: 'Singapore Sponsor',
+  }) };
+  view.regions.sponsorRows = [sponsor];
+  const host = {
+    id: 'sponsor-host', connection: 'relay', relayOrigin: sponsor.origin, relayIsOwn: false,
+    relayRegion: 'Singapore Sponsor',
+  };
+  assert.equal(view.reachLabel(host), 'Sponsored · Singapore Sponsor');
+  view.strings.language = 'zh-CN';
+  assert.equal(view.reachLabel(host), '赞助 · Singapore Sponsor');
+});
+
 test('node row identity changes for timing, failure, selection, usage and language', () => {
   const view = pageLogic();
   const row = { ...region('hk'), pinned: false, measured: false, rtt: null };
@@ -716,6 +814,7 @@ test('node row identity changes for timing, failure, selection, usage and langua
   const failed = { ...row, measured: true };
   assert.notEqual(view.rowKey(failed), initial);
   assert.equal(view.nodeStateLabel(failed), 'Standing by');
+  view.regions.rows = [row];
   view.regions.preference = 'official:hk';
   assert.notEqual(view.rowKey(row), initial);
   const selected = view.rowKey(row);
@@ -776,6 +875,24 @@ test('pure-official region picker excludes own relays, never leaks hostnames/IPs
   assert.match(page, /OfficialRegionPickerSheet/);
   assert.match(page, /ForEach\(this\.groupedPickerRows\(\)\.official/);
   assert.match(page, /ForEach\(this\.groupedPickerRows\(\)\.community/);
+  assert.match(page, /ForEach\(this\.sponsorPickerRows\(\)/);
+  assert.match(page, /if \(!this\.regions\.officialOnly && this\.sponsorPickerRows\(\)\.length > 0\)/);
+  assert.match(page, /connectionSponsorStrings/);
+  assert.match(page, /private selectedSponsorRow/);
+  assert.match(page, /private sponsorPickerRows/);
+  const sponsorGroup = page.match(/if \(!this\.regions\.officialOnly && this\.sponsorPickerRows\(\)\.length > 0\) \{[\s\S]*?\n          \}/);
+  assert.ok(sponsorGroup, 'sponsor group builder exists');
+  assert.match(sponsorGroup[0], /\.alignItems\(HorizontalAlign\.Start\)/);
+  assert.match(page, /\.constraintSize\(\{ maxWidth: '45%' \}\)/);
+  assert.doesNotMatch(page, /\.width\(8\)\n\s*\.height\(8\)\n\s*\.borderRadius\(4\)/);
+  const connectionCopy = readFileSync(new URL('../main/ets/yuyu/ConnectionStrings.ets', import.meta.url), 'utf8');
+  assert.match(connectionCopy, /Sponsored nodes/);
+  assert.match(connectionCopy, /赞助节点/);
+  assert.match(connectionCopy, /Sponsored · %s/);
+  assert.match(connectionCopy, /赞助 · %s/);
+  const hostsPage = readFileSync(new URL('../main/ets/pages/HostsView.ets', import.meta.url), 'utf8');
+  assert.match(hostsPage, /formatSponsorRouteLabel/);
+  assert.match(hostsPage, /this\.regions\.sponsorRows/);
   assert.doesNotMatch(page, /sortedOwnRows/, 'Global official picker must never mix own relays');
 
   // Official region picker sheet must constrain Scroll viewport height and disable colliding system close button
@@ -2678,6 +2795,10 @@ test('RelayRegionStore verifies signed Pro sponsor pools, isolates mirrors and h
   ]);
   f.answer = { ...f.signed(1, [region('hk'), region('primary', { origin: main })]), sponsors: proSponsors };
   await f.start();
+  assert.deepEqual(f.snapshot().sponsorRows.map(row => row.id), ['s-prem', 's-ord']);
+  assert.ok(f.snapshot().sponsorRows.every(row => typeof row.rtt === 'number'));
+  assert.doesNotMatch(readFileSync(new URL('../main/ets/state/RelayRegionStore.ets', import.meta.url), 'utf8'), /sponsor\?: boolean/);
+  assert.ok(f.snapshot().rows.every(row => !['s-prem', 's-ord'].includes(row.id)));
 
   // Authenticated main request carries Bearer relay token and adopts Pro pools.
   assert.equal(f.listRequests()[0].options.header.Authorization, 'Bearer fixture-relay-token');
@@ -2715,6 +2836,7 @@ test('RelayRegionStore verifies signed Pro sponsor pools, isolates mirrors and h
   assert.equal(f.store.proPool(premOrigin), undefined);
   assert.equal(f.store.proPool(ordOrigin), undefined);
   assert.equal(f.store.verifiedSponsorList().regions.length, 2);
+  assert.deepEqual(f.snapshot().sponsorRows, []);
 
   // Mirror fallback (unauthenticated) strips proPool and never sends Authorization.
   f.account.state.status = 'signedIn';

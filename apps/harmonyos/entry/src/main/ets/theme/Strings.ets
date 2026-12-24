@@ -1055,7 +1055,7 @@ const EN_STRINGS: YuyuStrings = {
   connChoose: 'Choose',
   connRecommended: 'Recommended',
   connPickerTitle: 'Node preference',
-  connPickerAutoNote: 'Picks the fastest official relay region automatically',
+  connPickerAutoNote: 'Picks the fastest node automatically',
   connPickerFooter:
     'Applies to the official relay only. Per-computer own relay preferences live in each computer’s details.',
   connPerHostRouteNote:
@@ -1704,7 +1704,7 @@ const ZH_STRINGS: YuyuStrings = {
   connChoose: '选择',
   connRecommended: '推荐',
   connPickerTitle: '中继节点',
-  connPickerAutoNote: '自动选择延迟最低的官方中继节点',
+  connPickerAutoNote: '自动选择延迟最低的节点',
   connPickerFooter: '仅影响官方中继；每台电脑的自建中继偏好请在对应电脑详情中单独设置。',
   connPerHostRouteNote: '各电脑的自建中继路由偏好可在「电脑 › 电脑详情」中单独设置。',
   connPausedLanOnly: '仅局域网（官方已关）',

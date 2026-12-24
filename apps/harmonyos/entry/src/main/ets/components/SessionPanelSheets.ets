@@ -55,7 +55,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { prStateColor } from './SessionBarMenus';
 import type { SessionSheetPanelKind } from './SessionBarMenus';
 import { SiteIconBadge } from './SiteIconBadge';
-import { SwarmMemberMark, SwarmWorkingSpinner } from './SwarmMarks';
+import { SwarmMemberMark } from './SwarmMarks';
 import { UsageFormat } from './UsageFormat';
 import { ArtifactViewerPage } from '../pages/ArtifactViewerPage';
 import { DeviceViewerPage } from '../pages/DeviceViewerPage';
@@ -919,9 +919,10 @@ export struct SessionPanelSheet {
                       .borderRadius(3.5)
                       .backgroundColor(this.palette.attDot);
                   } else if (this.swarmMemberForSubagent(sub)!.working) {
-                    SwarmWorkingSpinner({
-                      spinnerSize: 13,
-                      color: this.palette.control,
+                    TurnDots({
+                      phase: 'chase',
+                      color: this.palette.fox,
+                      dotGridSize: 13,
                       reduceMotion: this.store.reduceMotion,
                     });
                   }

@@ -172,6 +172,22 @@ sealed interface AppRoute {
     @Serializable data class AddServer(val initialOrigin: String? = null) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "VerifyServerCertificate")
     @Serializable data class VerifyServerCertificate(val instanceKey: String) : AppRoute
+
+    /** The invitation that is looked at there is kept in memory only, see [OpenInvitation]. */
+    @SerialName(LEGACY_ROUTE_PREFIX + "JoinTeam")
+    @Serializable data object JoinTeam : AppRoute
+
+    // The pages of a team on the server in use.
+    @SerialName(LEGACY_ROUTE_PREFIX + "TeamProject")
+    @Serializable data class TeamProject(val team: String, val project: String) : AppRoute
+    @SerialName(LEGACY_ROUTE_PREFIX + "TeamMembers")
+    @Serializable data class TeamMembers(val team: String) : AppRoute
+    @SerialName(LEGACY_ROUTE_PREFIX + "TeamResources")
+    @Serializable data class TeamResources(val team: String) : AppRoute
+    @SerialName(LEGACY_ROUTE_PREFIX + "TeamResource")
+    @Serializable data class TeamResource(val team: String, val resource: String, val version: Long) : AppRoute
+    @SerialName(LEGACY_ROUTE_PREFIX + "TeamDevices")
+    @Serializable data class TeamDevices(val team: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "AddComputer")
     @Serializable data object AddComputer : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Pairing")
