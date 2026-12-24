@@ -200,6 +200,8 @@ import com.anzhiyu.yuyucode.kit.remote.RelayRegions
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.remote.Welcome
+import com.anzhiyu.yuyucode.kit.teams.ScannedDevice
+import com.anzhiyu.yuyucode.kit.teams.TeamStanding
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcenginePolishOptions
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
@@ -894,6 +896,7 @@ class AppModel(val context: Context) {
                 }
             }
             launch { targetScope.followTeams() }
+            targetScope.teams?.let { launch { teams.follow(it) } }
             // On a company server they are read whenever it answers, see [onCompanyServerAnswered].
             if (targetScope.teams != null && targetScope.instance.isOfficial) {
                 launch {
@@ -1020,10 +1023,29 @@ class AppModel(val context: Context) {
         return true
     }
 
-    /** Removes a company server and destroys its isolated Keystore key, prefs, and caches. */
-    fun removeCompanyServer(instanceKey: String): Boolean {
+    private val _serverBeingRemoved = MutableStateFlow<String?>(null)
+
+    /** The key of the company server that goes once this phone has left the teams there. */
+    val serverBeingRemoved: StateFlow<String?> = _serverBeingRemoved.asStateFlow()
+
+    /**
+     * Removes a company server and destroys its isolated Keystore key, prefs, and caches. This phone leaves the
+     * teams there first, as far as the server is in use and answers within a few seconds.
+     */
+    fun removeCompanyServer(instanceKey: String, onRemoved: () -> Unit) {
+        if (_serverBeingRemoved.value != null) return
+        _serverBeingRemoved.value = instanceKey
+        scope.launch {
+            if (activeScope.instance.key == instanceKey) teams.leaveAll()
+            forgetCompanyServer(instanceKey)
+            _serverBeingRemoved.value = null
+            onRemoved()
+        }
+    }
+
+    private fun forgetCompanyServer(instanceKey: String) {
         val wasActive = activeScope.instance.key == instanceKey
-        val removed = instanceManager.registry.remove(instanceKey) ?: return false
+        val removed = instanceManager.registry.remove(instanceKey) ?: return
         if (companySignIn.value?.instanceKey == instanceKey) cancelCompanySignIn()
         teams.forgetServer(instanceKey)
         if (wasActive) {
@@ -1039,7 +1061,6 @@ class AppModel(val context: Context) {
         if (_state.value.pendingCertificateChange?.instanceKey == instanceKey) {
             _state.update { it.copy(pendingCertificateChange = null) }
         }
-        return true
     }
 
     fun reportCertificateChange(change: PendingCertificateChange) {
@@ -1150,6 +1171,7 @@ class AppModel(val context: Context) {
         onPreviousSignedOut: () -> Unit = {},
     ) {
         val previousScope = activeScope
+        val staysInvited = isAtInvitation && previousScope.instance.key != target.key
         cancelPendingOAuth()
         externalPairing.clear()
         incomingLinkJob?.cancel()
@@ -1215,6 +1237,63 @@ class AppModel(val context: Context) {
         attachScopeObservers(nextScope)
         rebuildVisibleHosts(removedHostIds = previousHostIds)
         followActiveServer(hasJustAnswered = prepared != null)
+        if (staysInvited) showInvitation()
+    }
+
+    /** Whether the user looks at an invitation, or at a page that was opened from there. */
+    private val isAtInvitation: Boolean
+        get() = teams.invitation.isOverWelcome ||
+            AppRoute.JoinTeam in activeTabStacks[_state.value.section].orEmpty()
+
+    /** Shows the page of the invitation, also once more when another server was taken into use for it. */
+    private fun showInvitation() {
+        teams.invitation.isOverWelcome = false
+        navigateTo(AppRoute.JoinTeam)
+    }
+
+    /** Opens an invitation once the user is through with what they do about a team. */
+    private var nextInvitation: Job? = null
+
+    /** Shows what an invitation in a link is to. It is up to the user whether anything comes of that. */
+    private fun openInvitation(link: String) {
+        nextInvitation?.cancel()
+        if (teams.errand.value == null) {
+            openInvitationNow(link)
+        } else {
+            nextInvitation = scope.launch {
+                teams.awaitNoErrand()
+                openInvitationNow(link)
+            }
+        }
+    }
+
+    private fun openInvitationNow(link: String) {
+        teams.closeInvitation()
+        teams.invitation.open(link)
+        if (_state.value.phase == AppPhase.Welcome) {
+            teams.invitation.isOverWelcome = true
+        } else {
+            navigateTo(AppRoute.JoinTeam)
+        }
+    }
+
+    /** The user leaves the invitation, so its page does not come back either for a server that was just changed. */
+    internal fun leaveInvitation() {
+        if (_navigationQueue.value == AppRoute.JoinTeam) consumePendingRoute()
+    }
+
+    /** Forgets the invitation once nothing leads back to its page. */
+    internal fun closeLeftInvitation() {
+        val isOpen = teams.invitation.isOverWelcome || _navigationQueue.value == AppRoute.JoinTeam ||
+            activeTabStacks.values.any { AppRoute.JoinTeam in it }
+        if (!isOpen && teams.invitation.pages == 0) teams.closeInvitation()
+    }
+
+    /** Opens [team], which the user just joined, and goes on with getting this phone in. */
+    internal fun openJoinedTeam(team: String) {
+        if (_state.value.phase == AppPhase.Welcome) finishWelcome()
+        openTeam(activeScope.instance.key, team)
+        teams.enter(team)
     }
 
     private var regionsSyncJob: Job? = null
@@ -1489,6 +1568,7 @@ class AppModel(val context: Context) {
 
     fun finishWelcome() {
         _state.update { it.copy(phase = AppPhase.Main, scannerRequest = null) }
+        if (teams.invitation.isOverWelcome) showInvitation()
         scope.launch(Dispatchers.IO) {
             prefs.edit().putBoolean("welcomeFinished", true).remove(ONBOARDING_STEPS).commit()
         }
@@ -1538,6 +1618,40 @@ class AppModel(val context: Context) {
         setSection(AppSection.Sessions)
         return true
     }
+
+    /** A team that is not over for the user, whether its server is in use or not, or null when there is no such team. */
+    internal suspend fun findTeam(id: String): FoundTeam? {
+        for (server in _state.value.instances) {
+            val teams = instanceManager.teamsOf(server) ?: continue
+            teams.load()
+            val view = teams.directory.value?.state?.value?.teams?.firstOrNull { it.id == id } ?: continue
+            if (view.ending?.isOver != true) return FoundTeam(server, view)
+        }
+        return null
+    }
+
+    /** Opens the team that another device waits in, which showed its code to this phone, and goes on with that. */
+    internal fun openScanned(device: ScannedDevice) {
+        scope.launch {
+            val found = findTeam(device.team)
+            if (found == null) {
+                showToast(YuyuTeamStrings.t("That’s not an approval code"))
+            } else if (openTeam(found.server.key, device.team) && found.view.standing == TeamStanding.APPROVED) {
+                teams.begin(TeamErrand.Scanned(device.team, device))
+            }
+        }
+    }
+
+    /** Goes on with a code that any of the app's scanners read, when it is that of a device that waits in a team. */
+    internal fun openApprovalCode(text: String): Boolean {
+        val device = approvalCode(text) ?: return false
+        openScanned(device)
+        return true
+    }
+
+    internal fun isApprovalCode(text: String): Boolean = approvalCode(text) != null
+
+    private fun approvalCode(text: String): ScannedDevice? = if (YuyuBrand.TEAM_INSTANCES) ScannedDevice.of(text) else null
 
     /** Reads the teams because the user asked for it, and looks whether their server answers again. */
     internal suspend fun readTeams() {
@@ -2056,6 +2170,7 @@ class AppModel(val context: Context) {
     /** Keeps [AppModel] informed of the active Compose back stacks for warm-launch preservation. */
     fun updateActiveNavigationSnapshot(stacks: Map<AppSection, List<AppRoute>>) {
         activeTabStacks = stacks.mapValues { it.value.toList() }
+        closeLeftInvitation()
     }
 
     /**
@@ -2709,6 +2824,13 @@ class AppModel(val context: Context) {
      * App Shortcut URIs, and `kettu://session/...`).
      */
     fun handleIncomingUri(uri: Uri, preferredHostId: String? = null, fromHistory: Boolean = false) {
+        val isInvitation = uri.scheme.equals(YuyuBrand.URL_SCHEME, ignoreCase = true) && uri.host == "team" &&
+            uri.pathSegments.firstOrNull() == "invite"
+        if (YuyuBrand.TEAM_INSTANCES && isInvitation) {
+            // Opened from the recent apps, the same link comes once more.
+            if (!fromHistory) openInvitation(uri.toString())
+            return
+        }
         when (externalPairing.open(uri.scheme, uri.host, uri.path, uri.encodedFragment, fromHistory)) {
             ExternalPairing.Route.Handled -> return
             ExternalPairing.Route.Scan -> {

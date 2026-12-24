@@ -56,6 +56,14 @@ public struct TeamInviteLink: Equatable, Hashable, Sendable {
   }
 }
 
+/// The code a new device shows to another device of the same account: the body of its request, and a secret that was
+/// made for that request alone. The body proves nothing until it is compared with the signed request the server has.
+struct TeamScanCode: Equatable, Sendable {
+  let body: Data
+  let enrollment: TeamEnrollment
+  let secret: TeamSecret
+}
+
 /// Derived key pair for a recovery identity (kinds 3, 4, or 5).
 public struct TeamRecoveryKeys: Equatable, Hashable, Sendable {
   public let signSeed: Data
@@ -135,26 +143,31 @@ public enum TeamIdentity {
 
   /// Strictly decodes and verifies a self-signed device enrollment request.
   public static func verifyEnrollment(_ record: TeamSigned) throws -> TeamEnrollment {
-    let m = try TeamCBOR.map(
-      try TeamCBOR.decode(record.body),
-      required: [0, 1, 2, 3, 4, 5, 6, 7],
-      optional: [8, 9]
-    )
-    try TeamCBOR.check(m[9] == nil || m[8] != nil)
-    let k = try TeamSuite.validateKeys(sign: m[3], kem: m[4])
+    let enrollment = try readEnrollment(record.body)
     try TeamCBOR.check(
       TeamSuite.verify(
-        publicKey: k.sign,
+        publicKey: enrollment.applicant.keys.sign,
         message: TeamSuite.domainMessage("enroll-request", record.body),
         signature: record.signature
       ),
       .invalidSignature
     )
+    return enrollment
+  }
+
+  /// Strictly decodes the body of a device enrollment request, whoever wrote it.
+  private static func readEnrollment(_ body: Data) throws -> TeamEnrollment {
+    let m = try TeamCBOR.map(
+      try TeamCBOR.decode(body),
+      required: [0, 1, 2, 3, 4, 5, 6, 7],
+      optional: [8, 9]
+    )
+    try TeamCBOR.check(m[9] == nil || m[8] != nil)
     let applicant = TeamApplicant(
       instance: try TeamCBOR.bytes(m[0], size: 16),
       team: try TeamCBOR.bytes(m[1], size: 16),
       account: try TeamCBOR.bytes(m[2], size: 16),
-      keys: k,
+      keys: try TeamSuite.validateKeys(sign: m[3], kem: m[4]),
       kind: try TeamCBOR.uint(m[5], min: 1, max: 2)
     )
     return TeamEnrollment(
@@ -164,6 +177,51 @@ public enum TeamIdentity {
       invite: try m[8].map { try TeamCBOR.bytes($0, size: 16) },
       mac: try m[9].map { try TeamCBOR.bytes($0, size: 32) }
     )
+  }
+
+  // MARK: - Scanning a new device
+
+  private static let scanPrefix = "yuyu-team-enroll:"
+
+  /// Whether a code is meant to be one of a new device, also when it is damaged.
+  static func isScanCode(_ text: String) -> Bool { text.hasPrefix(scanPrefix) }
+
+  static func scanCode(body: Data, secret: Data) throws -> String {
+    try TeamCBOR.check(secret.count == 16)
+    return "\(scanPrefix)\(base64URL(body)).\(base64URL(secret))"
+  }
+
+  static func parseScanCode(_ input: String) throws -> TeamScanCode {
+    try TeamCBOR.check(isScanCode(input))
+    let parts = input.dropFirst(scanPrefix.count).split(separator: ".", omittingEmptySubsequences: false)
+    try TeamCBOR.check(parts.count == 2)
+    let body = try decodeStrictBase64URL(String(parts[0]))
+    let secret = try decodeStrictBase64URL(String(parts[1]), byteLength: 16)
+    return TeamScanCode(body: body, enrollment: try readEnrollment(body), secret: TeamSecret(secret))
+  }
+
+  /// What a device answers with once it has read the code of a request. The new device can tell by it which one did.
+  static func scanAnswer(_ enrollment: TeamEnrollment, secret: Data, approver: TeamKeys) throws -> Data {
+    let applicant = enrollment.applicant
+    try TeamCBOR.check(secret.count == 16 && applicant.instance.count == 16 && applicant.team.count == 16)
+    try TeamCBOR.check(applicant.account.count == 16)
+    try TeamSuite.validateKeys(applicant.keys)
+    try TeamSuite.validateKeys(approver)
+    var key = Array(TeamSuite.derive(secret: secret, domain: "scan-key"))
+    defer { TeamSuite.zeroize(&key) }
+    let payload = try TeamCBOR.encode(
+      TeamCBOR.fields([
+        .bytes(applicant.instance),
+        .bytes(applicant.team),
+        .bytes(try TeamSuite.validateUUIDv4(enrollment.request)),
+        .bytes(applicant.account),
+        .array([.bytes(applicant.keys.sign), .bytes(applicant.keys.kem)]),
+        .array([.bytes(approver.sign), .bytes(approver.kem)]),
+      ])
+    )
+    let code = HMAC<SHA256>.authenticationCode(
+      for: TeamSuite.domainMessage("scan-mac", payload), using: SymmetricKey(data: key))
+    return Data(Data(code).prefix(16))
   }
 
   /// Verifies the revealed applicant nonce and locked approver challenge, returning the 3-group SAS.
@@ -271,10 +329,21 @@ public enum TeamIdentity {
     return true
   }
 
-  private static func decodeStrictBase64URL(_ input: String, byteLength: Int) throws -> Data {
-    let expectedChars = (byteLength * 8 + 5) / 6
+  private static func base64URL(_ data: Data) -> String {
+    data.base64EncodedString()
+      .replacingOccurrences(of: "+", with: "-")
+      .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: "=", with: "")
+  }
+
+  /// - Parameter byteLength: how many bytes it has to be, nil when any number will do.
+  private static func decodeStrictBase64URL(_ input: String, byteLength: Int? = nil) throws -> Data {
     let bytes = Array(input.utf8)
-    try TeamCBOR.check(bytes.count == expectedChars)
+    if let byteLength {
+      try TeamCBOR.check(bytes.count == (byteLength * 8 + 5) / 6)
+    } else {
+      try TeamCBOR.check(!bytes.isEmpty && bytes.count % 4 != 1)
+    }
     for b in bytes {
       let valid =
         (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
@@ -287,14 +356,10 @@ public enum TeamIdentity {
     if pad > 0 {
       standard.append(String(repeating: "=", count: pad))
     }
-    guard let decoded = Data(base64Encoded: standard), decoded.count == byteLength else {
+    guard let decoded = Data(base64Encoded: standard), byteLength == nil || decoded.count == byteLength else {
       throw TeamProtocolError(.invalidFormat)
     }
-    let canonical = decoded.base64EncodedString()
-      .replacingOccurrences(of: "+", with: "-")
-      .replacingOccurrences(of: "/", with: "_")
-      .replacingOccurrences(of: "=", with: "")
-    try TeamCBOR.check(canonical == input)
+    try TeamCBOR.check(base64URL(decoded) == input)
     return decoded
   }
 
@@ -304,8 +369,13 @@ public enum TeamIdentity {
   ) throws -> TeamInviteLink {
     try TeamCBOR.check(isCanonicalLowercaseUUIDv4(instance))
     let prefix = "yuyu://team/invite/\(instance)#"
-    let fragment = input.hasPrefix(prefix) ? String(input.dropFirst(prefix.count)) : input
-    let parts = fragment.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+    return try parseInviteCode(
+      input.hasPrefix(prefix) ? String(input.dropFirst(prefix.count)) : input, directed: directed)
+  }
+
+  /// Parses what an invite says besides the server it is for.
+  static func parseInviteCode(_ code: String, directed: Bool) throws -> TeamInviteLink {
+    let parts = code.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
     try TeamCBOR.check(!parts.isEmpty)
     let token = try decodeStrictBase64URL(parts[0], byteLength: 32)
     if parts.count == 1 {

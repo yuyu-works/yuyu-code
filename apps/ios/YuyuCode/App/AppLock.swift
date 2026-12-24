@@ -216,6 +216,13 @@ final class AppLock {
     }
   }
 
+  /// Whether the phone has a lock at all, which giving away a team's keys takes.
+  static var hasPasscode: Bool {
+    var problem: NSError?
+    return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem)
+      || problem?.code != LAError.passcodeNotSet.rawValue
+  }
+
   static func confirm(reason: String) async -> Outcome {
     let context = LAContext()
     var problem: NSError?

@@ -6,12 +6,23 @@ import YuyuKit
 struct TeamMain: View {
   let team: TeamDetail
   @Environment(AppModel.self) private var app
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// The team as it was when something came to cover it. What changed meanwhile shows once that is gone.
+  @State private var before: TeamDetail?
 
   var body: some View {
-    SectionStack(section: .sessions) { TeamHome(team: team).id(team.id) }
-      // A notification, a widget or a shortcut leads to something on a computer.
-      .onChange(of: app.selection) { if app.selection != nil { app.teams.close() } }
-      .onChange(of: app.section) { app.teams.close() }
+    let isCovered = app.teams.flow != nil
+    SectionStack(section: .sessions) {
+      TeamHome(team: before.flatMap { $0.id == team.id ? $0 : nil } ?? team).id(team.id)
+    }
+    .task(id: isCovered) {
+      if isCovered { return before = team }
+      guard before != nil, (try? await Task.sleep(for: .seconds(0.35))) != nil else { return }
+      withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) { before = nil }
+    }
+    // A notification, a widget or a shortcut leads to something on a computer.
+    .onChange(of: app.selection) { if app.selection != nil { app.teams.close() } }
+    .onChange(of: app.section) { app.teams.close() }
   }
 }
 
@@ -53,7 +64,7 @@ private struct TeamHome: View {
             projects
             remarks
             if team.phone == .approved { pages }
-          } else if team.pause == nil, !isAway {
+          } else if team.pause == nil, team.joining == nil, !isAway {
             ForEach(0..<3, id: \.self) { TeamGrayRow(index: $0) }.padding(.top, 8)
           }
         }
@@ -81,7 +92,8 @@ private struct TeamHome: View {
   private var line: String {
     if isAway { return team.awayLine(server: app.activeInstance.nameInText) }
     if team.pause != nil || team.isRestoring { return yuyuText("Read-only for now") }
-    guard !team.people.isEmpty else {
+    // Nothing of its record is read before somebody new is let in.
+    guard !team.people.isEmpty || team.joining != nil else {
       return app.teams.isSlow ? yuyuText("Still connecting to \(app.activeInstance.nameInText)…") : " "
     }
     if team.phone == .unapproved { return yuyuText("This phone isn’t approved yet") }
@@ -121,10 +133,13 @@ private struct TeamHome: View {
       }
       if let pause = team.pause {
         TeamPauseCard(team: team, pause: pause)
-      } else if team.isRestoring {
-        TeamCard(
-          icon: .serverStack, title: yuyuText("Your company is restoring the server"),
-          text: yuyuText("You can read, but not change anything for now. It picks up on its own."))
+      } else {
+        if team.isRestoring {
+          TeamCard(
+            icon: .serverStack, title: yuyuText("Your company is restoring the server"),
+            text: yuyuText("You can read, but not change anything for now. It picks up on its own."))
+        }
+        if team.phone == .unapproved, !team.people.isEmpty || team.joining != nil { TeamJoinCard(team: team) }
       }
     }
     .padding(.horizontal, 16)
@@ -173,6 +188,8 @@ private struct TeamHome: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
           TeamRow(title: team.title(of: device), note: team.note(on: device, now: context.date)) {
             TeamDeviceMark(team: team, device: device)
+          } trail: {
+            TeamApproveButton(team: team, device: device)
           }
         }
       }

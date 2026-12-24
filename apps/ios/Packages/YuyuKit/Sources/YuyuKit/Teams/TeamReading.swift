@@ -22,9 +22,12 @@ extension TeamSync {
   /// - Parameter isFull: also reads what the record tells nothing of when it changes, such as the projects.
   /// - Returns: whether it was read in full, which it also is when the projects are other ones than before.
   func read(_ held: Held, _ record: TeamRecord, _ look: Look, isFull: Bool) async -> Bool {
-    let listed = await readLists(held, record, look, isFull: isFull)
-    let isFull = isFull || (listed != nil && listed != held.listed)
+    let isWanted = isFull && !look.isBrief
+    let listed = await readLists(held, record, look, isFull: isWanted)
+    let isFull = !look.isBrief && (isWanted || (listed != nil && listed != held.listed))
     guard isFull, !isOver else { return isFull }
+    // Who waits and who was let in shows at once, before all the rest is read.
+    save(held)
     held.listed = listed
     if held.device != nil {
       await readContent(held, record, look, projects: listed)
@@ -52,6 +55,12 @@ extension TeamSync {
       isFull ? Result { () async throws(TeamServerError) in try await api.devices(id) } : .success([])
     let projects = came(await someProjects, look)
     let requests = came(await someRequests, look)
+    var invites: [TeamWire.Invite]? = []
+    if held.device != nil, Self.role(of: account.bytes, in: record.state).approvesOthers,
+      requests?.contains(where: { $0.accountId != account.id }) == true
+    {
+      invites = came(await Result { () async throws(TeamServerError) in try await api.invites(id) }, look)
+    }
     let tasks = came(await someTasks, look)
     let members = isFull ? came(await someMembers, look) : nil
     let devices = isFull ? came(await someDevices, look) : nil
@@ -64,10 +73,10 @@ extension TeamSync {
     }
     held.saved.detail.people = Self.people(
       in: state, rows: members, before: held.saved.detail.people, me: account.bytes)
-    held.saved.detail.devices = Self.devices(
-      of: account.bytes, in: record, this: held.device?.id, rows: devices, before: held.saved.detail.devices)
+    if let tasks { held.renewals = tasks.map(TeamRenewal.init) }
+    readOwnDevices(held, record, rows: devices, knowsWhoLeaves: tasks != nil)
     notice(held, record)
-    if let requests, held.device != nil { readRequests(requests, held, record) }
+    if let requests, held.device != nil { readRequests(requests, invites, held, record) }
     if let tasks {
       for project in held.saved.scopes.keys { held.saved.scopes[project]?.updatingSince = nil }
       for (project, tasks) in Dictionary(grouping: tasks, by: \.projectId) {
@@ -88,7 +97,7 @@ extension TeamSync {
     }
   }
 
-  private static func role(of account: Data, in state: TeamChainState) -> TeamRole {
+  static func role(of account: Data, in state: TeamChainState) -> TeamRole {
     state.owner == account ? .owner : state.members[account]?.role == 1 ? .admin : .member
   }
 
@@ -125,23 +134,29 @@ extension TeamSync {
     return [.owner, .admin, .member].flatMap { role in people.filter { $0.role == role } }
   }
 
-  private static func devices(
-    of account: Data, in record: TeamRecord, this: Data?, rows: [TeamWire.Device]?, before: [TeamOwnDevice]
-  ) -> [TeamOwnDevice] {
+  /// - Parameters:
+  ///   - rows: the server's list, nil when it was not read.
+  ///   - knowsWhoLeaves: whether what the server waits for was read.
+  private func readOwnDevices(_ held: Held, _ record: TeamRecord, rows: [TeamWire.Device]?, knowsWhoLeaves: Bool) {
+    let before = held.saved.detail.devices
     let devices = record.state.devices.compactMap { id, device -> TeamOwnDevice? in
-      guard device.account == account, !device.revoked, let kind = TeamDeviceKind(rawValue: Int(device.kind)),
-        let added = record.addition(of: id)?.commit
+      guard device.account == account.bytes, !device.revoked,
+        let kind = TeamDeviceKind(rawValue: Int(device.kind)), let added = record.addition(of: id)?.commit
       else { return nil }
       let name = TeamIDs.text(id)
-      let model =
-        rows == nil
-        ? before.first { $0.id == name }?.model : Self.name(rows?.first { $0.deviceId == name }?.deviceModel)
+      let known = before.first { $0.id == name }
+      let isLeaving = knowsWhoLeaves ? held.renewals.contains { $0.isFor(id) } : known?.standing == .leaving
       return TeamOwnDevice(
-        id: name, kind: kind, model: model, fingerprint: TeamIdentity.fingerprint(device.keys),
-        approvedAt: added.date, approvedBy: added.account == account ? nil : added.account.map(TeamIDs.text),
-        isThis: id == this)
+        id: name, kind: kind,
+        model: rows == nil ? known?.model : Self.name(rows?.first { $0.deviceId == name }?.deviceModel),
+        fingerprint: TeamIdentity.fingerprint(device.keys), approvedAt: added.date,
+        approvedBy: added.account == account.bytes ? nil : added.account.map(TeamIDs.text),
+        isThis: id == held.device?.id,
+        standing: isLeaving ? .leaving : held.saved.past.contains(name) ? .abandoned : .active)
     }
-    return devices.sorted { ($0.isThis ? 1 : 0, $0.approvedAt, $0.id) > ($1.isThis ? 1 : 0, $1.approvedAt, $1.id) }
+    held.saved.detail.devices = devices.sorted {
+      ($0.isThis ? 1 : 0, $0.approvedAt, $0.id) > ($1.isThis ? 1 : 0, $1.approvedAt, $1.id)
+    }
   }
 
   /// Notes what everybody in the team should know of, from when this account came to it.
@@ -163,39 +178,54 @@ extension TeamSync {
   // MARK: - Devices that ask to be let in
 
   /// Takes the requests that prove whose they are and that this account may answer.
-  private func readRequests(_ rows: [TeamWire.Request], _ held: Held, _ record: TeamRecord) {
+  ///
+  /// - Parameter invites: the ones nobody confirmed yet, nil when they did not come.
+  private func readRequests(
+    _ rows: [TeamWire.Request], _ invites: [TeamWire.Invite]?, _ held: Held, _ record: TeamRecord
+  ) {
     let state = record.state
     held.saved.refusedRequests = 0
+    held.saved.aside.formIntersection(rows.map(\.requestId))
+    (held.applications, held.invites) = ([:], [:])
     var waiting: [TeamWaitingDevice] = []
     for row in rows {
-      guard let body = TeamWire.bytes(row.body), let signature = TeamWire.bytes(row.signature),
-        let request = try? TeamIdentity.verifyEnrollment(TeamSigned(body: body, signature: signature)),
-        request.applicant.instance == state.scope.instance, request.applicant.team == state.scope.team,
-        TeamIDs.text(request.request) == row.requestId, TeamIDs.text(request.applicant.account) == row.accountId,
-        TeamIDs.text(TeamSuite.deviceID(request.applicant.keys)) == row.deviceId,
-        let kind = TeamDeviceKind(rawValue: Int(request.applicant.kind)), kind.rawValue == row.kind,
-        let expiresAt = TeamWire.date(row.expiresAt)
-      else {
+      guard let request = TeamApplication(row, in: state.scope) else {
         held.saved.refusedRequests += 1
         continue
       }
-      let person = request.applicant.account
+      let person = request.account
       let isMine = person == account.bytes
       // Whoever has a device in the team approves their next one with it, and nobody but the owner lets the owner in.
-      let hasDevice = state.devices.values.contains { !$0.revoked && $0.kind <= 2 && $0.account == person }
+      let theirs = state.devices.values.filter { $0.kind <= 2 && $0.account == person }
+      let hasDevice = theirs.contains { !$0.revoked }
       let isMineToAnswer = isMine || (held.saved.detail.role.approvesOthers && !hasDevice && person != state.owner)
-      guard isMineToAnswer, expiresAt > time.date(), record.approval(of: request.request) == nil else { continue }
+      guard isMineToAnswer, !held.saved.aside.contains(row.requestId),
+        record.approval(of: request.enrollment.request) == nil
+      else { continue }
       if let name = Self.name(row.displayName) { held.saved.detail.names[row.accountId] = name }
-      waiting.append(
-        TeamWaitingDevice(
-          id: row.requestId, account: row.accountId, isMine: isMine, kind: kind, model: Self.name(row.deviceModel),
-          invite: request.invite == nil ? nil : request.mac == nil ? .web : .app,
-          fingerprint: TeamIdentity.fingerprint(request.applicant.keys),
-          askedAt: expiresAt.addingTimeInterval(-48 * 3600), expiresAt: expiresAt))
+      var device = self.waiting(request, row)
+      if !isMine {
+        device.isReturning = !theirs.isEmpty
+        device.invite = request.enrollment.invite == nil ? nil : request.enrollment.mac == nil ? .web : .app
+        let before = held.saved.detail.waiting.first { $0.id == row.requestId }
+        let open = invites?.first { invite in
+          invite.accountId == nil && (invite.id == row.inviteId || invite.claimedBy == row.accountId)
+        }
+        if let open {
+          held.invites[row.requestId] = open
+          (device.invite, device.inviter, device.project) = (.open, open.inviterId, open.projectId)
+          if let name = Self.name(open.inviterDisplayName) { held.saved.detail.names[open.inviterId] = name }
+        } else if invites == nil, let before {
+          (device.invite, device.inviter, device.project) = (before.invite, before.inviter, before.project)
+        }
+      }
+      held.applications[row.requestId] = request
+      waiting.append(device)
     }
     let ids = Set(waiting.map(\.id))
     held.saved.gone += held.saved.detail.waiting.filter { !ids.contains($0.id) }
     held.saved.detail.waiting = waiting
+    forgetChecks(held, except: ids)
     for device in held.saved.gone {
       guard let request = TeamIDs.bytes(device.id), let answer = record.approval(of: request),
         !held.saved.detail.handled.contains(where: { $0.id == device.id })
@@ -203,10 +233,21 @@ extension TeamSync {
       let handled = TeamHandledDevice(
         id: device.id, account: device.account, isMine: device.isMine, kind: device.kind, isApproved: true,
         by: answer.account == account.bytes ? nil : answer.account.map(TeamIDs.text), at: answer.date)
-      held.saved.detail.handled = Array(([handled] + held.saved.detail.handled).prefix(20))
+      held.saved.detail.handled = Array(([handled] + held.saved.detail.handled).prefix(Self.mostHandled))
     }
     let handled = Set(held.saved.detail.handled.map(\.id))
     held.saved.gone.removeAll { ids.contains($0.id) || handled.contains($0.id) || $0.expiresAt <= time.date() }
+  }
+
+  /// How many requests that somebody saw to are kept.
+  static let mostHandled = 20
+
+  /// A device that waits, as its request tells of it.
+  func waiting(_ request: TeamApplication, _ row: TeamWire.Request) -> TeamWaitingDevice {
+    TeamWaitingDevice(
+      id: row.requestId, account: row.accountId, isMine: request.account == account.bytes, kind: request.kind,
+      model: Self.name(row.deviceModel), fingerprint: TeamIdentity.fingerprint(request.keys),
+      askedAt: request.expiresAt.addingTimeInterval(-48 * 3600), expiresAt: request.expiresAt)
   }
 
   // MARK: - What the team's keys open
@@ -244,6 +285,8 @@ extension TeamSync {
     guard !isOver, !team.isStopped else { return }
     save(held)
     tidy(held)
+    await handOver(held, look, [team] + areas)
+    for area in [team] + areas { await reseal(area) }
   }
 
   /// Fetches the keys this account may have and this phone has not, and keeps them before anything is opened.
@@ -278,10 +321,10 @@ extension TeamSync {
     }
   }
 
-  /// Brings the record of a project up to date and reads what it names. Nil when that is not possible now.
-  private func readProject(
+  /// Brings the record of a project up to date. Nil when that is not possible now.
+  func bringUp(
     _ id: String, _ held: Held, _ team: TeamRecord, _ look: Look, isListed: Bool
-  ) async -> Area? {
+  ) async -> (record: TeamRecord, effective: TeamEffectiveResult)? {
     guard look.isRecheck || held.saved[id].pause == nil, let bytes = TeamIDs.bytes(id) else { return nil }
     let known = held.commits.projects[id] ?? []
     let pulled: (commits: [TeamRecord.Commit], end: TeamWire.Head?)
@@ -301,7 +344,13 @@ extension TeamSync {
       let rest = look.isRecheck ? [] : known[base.commits.count...]
       record = try await extend(base, with: rest + pulled.commits, team: team)
       try Self.check(record.commits, against: pulled.end)
-      if look.isRecheck { try Self.check(record.commits, goOnFrom: known, to: pulled.end) }
+      if look.isRecheck {
+        try Self.check(record.commits, goOnFrom: known, to: pulled.end)
+        guard record.commits.count >= known.count else {
+          look.missed(id)
+          return nil
+        }
+      }
       effective = try TeamLocal.effective(project: record.verified, team: team.verified)
     } catch let error as TeamProtocolError {
       if error.code == .syncRequired { fellBehind(held, id, look) } else { pause(held, id, .failed(error.code), look) }
@@ -313,6 +362,16 @@ extension TeamSync {
     guard !isOver else { return nil }
     held.projects[id] = record
     held.commits.projects[id] = record.commits
+    return (record, effective)
+  }
+
+  /// Brings the record of a project up to date and reads what it names. Nil when that is not possible now.
+  private func readProject(
+    _ id: String, _ held: Held, _ team: TeamRecord, _ look: Look, isListed: Bool
+  ) async -> Area? {
+    guard let bytes = TeamIDs.bytes(id),
+      let (record, effective) = await bringUp(id, held, team, look, isListed: isListed)
+    else { return nil }
     guard TeamChain.active(record.state, team: team.state, account: account.bytes) else {
       if !isListed { leave(id, held, look) }
       return nil
@@ -473,6 +532,83 @@ extension TeamSync {
       keys: area.reader.keys.count, at: time.now())
   }
 
+  // MARK: - For whoever was let in here
+
+  /// Hands the keys that are here over to devices that this phone let in. It is tried again until each of them has all
+  /// that its account may have.
+  private func handOver(_ held: Held, _ look: Look, _ areas: [Area]) async {
+    guard let own = held.device, let team = held.record else { return }
+    for (id, owed) in held.saved.owed {
+      let bytes = TeamIDs.bytes(id) ?? Data()
+      let known = team.state.devices[bytes]
+      guard let device = known, !device.revoked,
+        device.account == account.bytes || team.addition(of: bytes)?.commit.commit.signer == own.id
+      else {
+        // It may be in the record a little later. One that was taken out again gets nothing.
+        if known != nil || owed.until <= time.date() { held.saved.owed[id] = nil }
+        continue
+      }
+      for area in areas where !isOver && !area.isStopped && !owed.done.contains(area.project ?? "") {
+        let state = area.record.state
+        // Whoever is not in a project gets a key of their own once they are.
+        if let first = state.firstKey(for: device, team: team.state) {
+          // It can start with the newest key only, so that one goes first.
+          guard area.reader.keys[state.epoch] != nil,
+            let keys = try? area.record.seal(area.reader.keys, to: device.keys, from: first)
+          else { continue }
+          do throws(TeamServerError) {
+            for batch in keys.batches(of: TeamServer.mostKeys) {
+              try await look.api.handOver(batch, from: own.id, in: area.team, project: area.project)
+            }
+          } catch {
+            Logger.teams.error("Could not hand keys over: \(String(describing: error), privacy: .public)")
+            continue
+          }
+        }
+        held.saved.owed[id]?.done.insert(area.project ?? "")
+      }
+      let all = [""] + held.saved.detail.projects.map(\.id)
+      if look.isWhole, let done = held.saved.owed[id]?.done, done.isSuperset(of: all) { held.saved.owed[id] = nil }
+    }
+    save(held)
+  }
+
+  /// Seals the published texts again for the newest key, so that somebody new can read them who has none of the older
+  /// ones.
+  private func reseal(_ area: Area) async {
+    let (held, look, project, state) = (area.held, area.look, area.project, area.record.state)
+    guard !isOver, !area.isStopped, held.saved[project].mustReseal, let own = held.device else { return }
+    let mayDoSo =
+      area.reader.team.map { TeamChain.lead(state, team: $0.state, account: account.bytes) }
+      ?? TeamChain.manager(state, account: account.bytes)
+    if mayDoSo {
+      guard area.reader.keys[state.epoch] != nil else { return }
+      var copies: [TeamSigned] = []
+      for key in state.publications.keys {
+        guard let kind = TeamObjectKind(rawValue: key.type),
+          let published = area.record.published(kind, id: key.id, effective: area.effective)
+        else { continue }
+        for version in TeamLocal.requiredVersions(selected: published.inForce, latest: published.latest.version) {
+          do {
+            let object = try await look.api.object(
+              area.team, project: project, kind: kind, id: TeamIDs.text(key.id), version: Int(version))
+            if let copy = try area.reader.seal(object, key, version: version, by: own) { copies.append(copy) }
+          } catch { return Logger.teams.error("Could not seal a text again: \(error.localizedDescription)") }
+        }
+      }
+      do throws(TeamServerError) {
+        for batch in copies.batches(of: TeamServer.mostCopies) {
+          try await look.api.keep(batch, in: area.team, project: project)
+        }
+      } catch {
+        return Logger.teams.error("Could not keep texts sealed again: \(String(describing: error), privacy: .public)")
+      }
+    }
+    guard !isOver else { return }
+    held.saved[project].mustReseal = false
+    save(held)
+  }
+
   // MARK: - Skills and prompts
 
   /// Reads the newest version of each skill and prompt, and next to them the versions in use.
@@ -585,6 +721,12 @@ extension TeamSync {
         try files.delete(name, of: held.place)
       }
     } catch { Logger.teams.error("Could not tidy up after a team: \(error.localizedDescription)") }
+  }
+}
+
+extension Array {
+  fileprivate func batches(of most: Int) -> [[Element]] {
+    stride(from: 0, to: count, by: most).map { Array(self[$0..<Swift.min($0 + most, count)]) }
   }
 }
 
