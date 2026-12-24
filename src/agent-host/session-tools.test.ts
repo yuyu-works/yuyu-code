@@ -13660,7 +13660,9 @@ describe('the turn that what a Bot sends goes by', () => {
       shared: 'write',
       child: 'write',
       part: 'write',
+      old: 'write',
       'far-own': 'write',
+      'far-old': 'write',
       'far-shared': 'write',
     }
     const here: HostBridgeTarget = { ...devbox, hostId: null, name: 'This Mac', self: true }
@@ -13672,6 +13674,7 @@ describe('the turn that what a Bot sends goes by', () => {
       { ...session('shared', null), ...own, botVisibility: 'project' },
       { ...session('child', 'bot-main'), ...idle },
       { ...session('part', 'own'), ...idle },
+      { ...session('old', null), ...own, projectPath: '/other' },
       { ...session('job', null), ...own, botId: 'bot-b' },
       { ...session('user-a', null), ...idle, origin: 'user', botId: null },
       { ...session('user-b', null), ...idle, projectPath: '/other', origin: 'user', botId: null },
@@ -13698,6 +13701,7 @@ describe('the turn that what a Bot sends goes by', () => {
     /** The sessions on the other computer, each by what tells it from the Bot's work there. */
     const far: Record<string, Partial<SessionSummary>> = {
       'far-own': {},
+      'far-old': { projectPath: '/other' },
       'far-shared': { bot: { ...summary.bot!, visibility: 'project' } },
       'far-part': users('far-own'),
       'far-run': { origin: 'routine' },
@@ -13912,6 +13916,14 @@ describe('the turn that what a Bot sends goes by', () => {
       expect(h.rearmBotWork.mock.lastCall).toEqual([null, 'own', origin, ceiling])
     },
   )
+
+  it('goes no higher than the turn in work whose project the Bot may not use any more', async () => {
+    const h = harness(theirs, mine)
+    await h.call('send_message', { host: 'here', id: 'old', text: 'Go on' })
+    expect(h.send.mock.lastCall![2].bot?.level).toBe('write')
+    await h.call('send_message', { host: 'devbox', id: 'far-old', text: 'Go on' })
+    expect(h.sendRemoteFromTool.mock.lastCall![0].bot?.level).toBe('write')
+  })
 
   it('asks for no more access than the turn may use', async () => {
     const h = harness(theirs, theirs)
