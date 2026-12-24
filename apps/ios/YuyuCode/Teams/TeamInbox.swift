@@ -31,20 +31,22 @@ struct TeamInboxGroup: View {
         let (team, device) = (request.team, request.device)
         let way = device.isMine ? yuyuText("Scan") : yuyuText("Check 3 groups of digits")
         if request.id != waiting.first?.id { InboxRowDivider(leading: 64) }
-        TeamInboxRow(
-          team: team, title: team.task(for: device), note: "\(team.title) · \(way)", at: device.askedAt, isDone: false
-        ) {
+        TeamInboxRow(title: team.task(for: device), note: "\(team.title) · \(way)", at: device.askedAt, isDone: false) {
           TeamDeviceMark(team: team, device: device, size: 30)
+        } open: {
+          app.approve(device, in: team.id)
         }
       }
       ForEach(handled) { request in
         let (team, device) = (request.team, request.device)
         if request.id != handled.first?.id { InboxRowDivider(leading: 64) }
         TeamInboxRow(
-          team: team, title: team.outcome(of: device),
+          title: team.outcome(of: device),
           note: device.by == nil ? team.title : "\(team.title) · \(team.title(of: device))", at: device.at, isDone: true
         ) {
           TeamDeviceMark(team: team, account: device.account, isMine: device.isMine, kind: device.kind, size: 30)
+        } open: {
+          app.open(.team(TeamRoute(team: team.id, page: .members)))
         }
       }
     }
@@ -52,20 +54,17 @@ struct TeamInboxGroup: View {
 }
 
 private struct TeamInboxRow<Mark: View>: View {
-  let team: TeamDetail
   let title: String
   let note: String
   let at: Date
   let isDone: Bool
   @ViewBuilder var mark: Mark
-  @Environment(AppModel.self) private var app
+  let open: () -> Void
   @Environment(\.dynamicTypeSize) private var textSize
 
   var body: some View {
     let isLarge = textSize.isAccessibilitySize
-    Button {
-      app.open(.team(TeamRoute(team: team.id, page: .members)))
-    } label: {
+    Button(action: open) {
       HStack(alignment: .top, spacing: 12) {
         mark.opacity(isDone ? 0.6 : 1).padding(.top, 1)
         VStack(alignment: .leading, spacing: 3) {

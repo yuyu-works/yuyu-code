@@ -811,6 +811,45 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
   }
 }
 
+/// The code of a new device, and what the device that read it answers with. All clients share these vectors, which are
+/// a file of their own.
+@Suite struct TeamScanVectors {
+  private static let file = (try? resource("team-scan")) ?? Data()
+  private static let vectors = (try? JSONDecoder().decode([TeamVector].self, from: file)) ?? []
+
+  @Test func theFileIsTheOneAllClientsShare() {
+    #expect(
+      toHex(Data(SHA256.hash(data: Self.file))) == "636eb18396f5935a420c08822c58c49c0bbeeb127f8a769e490d77660ff1a379")
+    #expect(Self.vectors.count == 8)
+  }
+
+  @Test(arguments: vectors) private func passes(_ vector: TeamVector) throws {
+    func read(_ key: String) -> Data { fromHex(vector.input[key] ?? "") }
+    let code = try #require(vector.input["code"])
+    guard let output = vector.output else {
+      let error = #expect(throws: TeamProtocolError.self) { try TeamIdentity.parseScanCode(code) }
+      #expect(error?.code.rawValue == vector.expect)
+      return
+    }
+    let scan = try TeamIdentity.parseScanCode(code)
+    #expect(try TeamIdentity.scanCode(body: scan.body, secret: scan.secret.bytes) == code)
+    let approver = TeamKeys(sign: read("sign"), kem: read("kem"))
+    let answer = try TeamIdentity.scanAnswer(scan.enrollment, secret: scan.secret.bytes, approver: approver)
+    #expect(toHex(answer) == output["answer"])
+    #expect((answer == read("nonce")) == (vector.expect == "ok"))
+  }
+
+  @Test func printingACodeShowsNoSecret() throws {
+    let code = try #require(Self.vectors.first?.input["code"])
+    let scan = try TeamIdentity.parseScanCode(code)
+    #expect(!"\(scan) \(String(reflecting: scan))".contains(scan.secret.bytes.base64EncodedString()))
+    var dumped = ""
+    dump(scan, to: &dumped)
+    #expect(dumped.contains("secret"))
+    #expect(!dumped.contains("2B2B") && !dumped.contains("43, 43"))
+  }
+}
+
 @Suite struct TeamCryptoSecurityChecks {
   @Test func edwards25519RejectsAllTorsionAndMixedOrderPoints() throws {
     // Basepoint B must be accepted.

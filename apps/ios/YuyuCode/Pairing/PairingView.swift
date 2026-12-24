@@ -48,6 +48,8 @@ private struct PairingDeviceReview: ViewModifier {
 /// Adding a host from the welcome pages or the tabs. External links always start in review.
 private struct PairingView: View {
   @State private var model: PairingModel
+  /// The code that was scanned was for a team. Those pages close this cover.
+  @State private var isForTeam = false
   private let onboarding: OnboardingWay?
   private let close: () -> Void
 
@@ -60,6 +62,8 @@ private struct PairingView: View {
   var body: some View {
     ZStack {
       switch model.step {
+      case .scanning where isForTeam || model.app.teams.flow != nil:
+        TeamFlowPages(closed: cancel).onAppear { isForTeam = true }
       case .review(let request):
         if case .review(let preview) = request.action {
           PairingReview(

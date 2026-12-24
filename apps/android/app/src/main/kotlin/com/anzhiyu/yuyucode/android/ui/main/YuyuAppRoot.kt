@@ -185,6 +185,7 @@ import com.anzhiyu.yuyucode.android.ui.settings.YouScreen
 import com.anzhiyu.yuyucode.android.ui.settings.YouSubPageScreen
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmPanelScreen
 import com.anzhiyu.yuyucode.android.ui.teams.HomePlace
+import com.anzhiyu.yuyucode.android.ui.teams.TeamErrandPages
 import com.anzhiyu.yuyucode.android.ui.teams.TeamHome
 import com.anzhiyu.yuyucode.android.ui.teams.devicesToApprove
 import com.anzhiyu.yuyucode.android.ui.teams.homePlace
@@ -569,6 +570,8 @@ fun YuyuAppRoot(
         PairingRequestSheetHost(app = app, activity = activity)
         // Every link, scan, paste and short code stops here until it is confirmed.
         ExternalPairingPage(app.externalPairing, activity, isOfficialRelay = app.regions::isOfficialOrigin)
+        // What the user does about a team, one step at a time.
+        TeamErrandPages(app, activity)
 
         // Global host action error alert isolated so host streaming updates never recompose YuyuAppRoot.
         HostActionErrorDialogHost(hosts = ui.hosts)
@@ -1608,6 +1611,7 @@ private fun TabletMainShell(
         ((detailRoute is AppRoute.CompanyServer ||
             detailRoute is AppRoute.Servers ||
             detailRoute is AppRoute.AddServer ||
+            detailRoute is AppRoute.JoinTeam ||
             detailRoute is AppRoute.VerifyServerCertificate) &&
             currentStack.any { it is AppRoute.You })
 
@@ -1687,6 +1691,7 @@ private fun TabletMainShell(
             detailRoute is AppRoute.CompanyServer ||
             detailRoute is AppRoute.Servers ||
             detailRoute is AppRoute.AddServer ||
+            detailRoute is AppRoute.JoinTeam ||
             detailRoute is AppRoute.VerifyServerCertificate
     } else {
         effectiveDetailStack.size > 1

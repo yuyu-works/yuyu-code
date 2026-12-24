@@ -176,6 +176,7 @@ private fun ChangedCertificateStep(
 
     if (isScanning) {
         ServerSetupScanner(
+            app = app,
             onRead = { text, readFrom ->
                 val hex = ServerSetupText.parse(text)?.fingerprintSha256
                 if (hex != null) {

@@ -11,7 +11,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -62,16 +61,6 @@ class TeamDirectoryTest {
     }
 
     private fun askedSince(mark: Int, part: String): Int = world.asked.drop(mark).count { part in it }
-
-    /** An answer that names [head] as the last record, and gives none. */
-    private fun naming(head: ChainHead) = TeamWorld.answer {
-        putJsonObject("head") {
-            put("seq", head.seq)
-            put("hash", TeamBytes.encode(head.hash))
-        }
-        putJsonArray("commits") {}
-        put("hasMore", false)
-    }
 
     private fun viewOf(project: WorldProject) = view.projects.single { it.id == project.id }
 
@@ -414,6 +403,22 @@ class TeamDirectoryTest {
     }
 
     @Test
+    fun `a phone that is back before the records had it out knows that its former device is of no use`() = runTest {
+        settle()
+        phone.app.refresh()
+        assertFalse(view.devices.single().isLost)
+        team.people.remove(tang.account)
+        phone.app.refresh()
+        assertEquals(TeamEnding.REMOVED, view.ending)
+
+        team.people[tang.account] = tang
+        phone.app.refresh()
+        assertEquals(TeamStanding.NOT_APPROVED, view.standing)
+        assertEquals(TeamIds.text(phone.gear.id), view.devices.single().id)
+        assertTrue(view.devices.single().isLost)
+    }
+
+    @Test
     fun `a stopped team lets go of a phone that was taken out`() = runTest {
         settle()
         team.records.withdraw(desk, Triple(checklist, true, 1))
@@ -638,13 +643,51 @@ class TeamDirectoryTest {
         // The last record is named before it is there, of the project and then of the team.
         for (chain in listOf("/teams/${team.id}/projects/${project.id}/chain/", "/teams/${team.id}/chain/")) {
             val mark = world.asked.size
-            world.instead = { path -> naming(ChainHead(99, ByteArray(32))).takeIf { path.startsWith(chain) } }
+            world.instead = { path -> TeamWorld.naming(ChainHead(99, ByteArray(32))).takeIf { path.startsWith(chain) } }
             phone.app.refresh()
             assertTrue(askedSince(mark, chain) > 0)
             assertNull(view.stop)
             assertEquals(read.projects, view.projects)
         }
         assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `a server that went back to a backup and does not say so takes no project from the phone`() = runTest {
+        settle()
+        val project = team.project("Checkout")
+        val backup = listOf(team.records, project.records).map { it to it.rows.size }
+        // This account came to the project after the backup, and then somebody else to the team.
+        project.place(tang)
+        val zhou = Person("Zhou Yuan")
+        team.admit(Gear(zhou))
+        phone.app.refresh()
+        val read = view
+        assertEquals(setOf("Settlement", "Checkout"), read.projects.map { it.name }.toSet())
+        fun kept() = phone.keys(team)!!.projects.mapValues { it.value.keys }
+        val keys = kept()
+        assertTrue(project.id in keys)
+
+        val bringBack = backup.map { (records, count) -> records.loseFrom(count) }
+        project.people.remove(tang.account)
+        team.people.remove(zhou.account)
+        repeat(2) {
+            phone.app.refresh()
+            assertEquals(TeamReach.ANSWERED, state.reach)
+            assertEquals(read, view)
+            assertEquals(keys, kept())
+            phone.restart()
+        }
+        assertTrue(world.alarms.isEmpty())
+
+        // Once all of it is there again, the phone goes on with the keys it has.
+        bringBack.forEach { it() }
+        project.people[tang.account] = tang
+        team.people[zhou.account] = zhou
+        project.rename("Checkout 2")
+        phone.app.refresh()
+        assertEquals("Checkout 2", viewOf(project).name)
+        assertEquals(keys, kept())
     }
 
     @Test
@@ -885,7 +928,7 @@ class TeamDirectoryTest {
         team.admit(Gear(Person("Zhou Yuan")))
         val chain = "/teams/${team.id}/chain/"
         // The next look can have what was made in between.
-        val wasAsked = once(chain, naming(team.records.state.head!!))
+        val wasAsked = once(chain, TeamWorld.naming(team.records.state.head!!))
         phone.app.refresh()
         assertTrue(wasAsked())
         assertNull(view.stop)
@@ -893,7 +936,7 @@ class TeamDirectoryTest {
 
         val before = view
         team.admit(Gear(Person("He Jia")))
-        world.instead = { path -> naming(team.records.state.head!!).takeIf { path.startsWith(chain) } }
+        world.instead = { path -> TeamWorld.naming(team.records.state.head!!).takeIf { path.startsWith(chain) } }
         val mark = world.asked.size
         phone.app.refresh()
         assertEquals(4, askedSince(mark, chain))
@@ -1497,13 +1540,14 @@ class TeamDirectoryTest {
         val seen = owner.view(team).waiting.single()
         assertEquals(fromWeb, seen.request)
         assertEquals("Zhou Yuan", seen.name)
-        assertTrue(seen.isFromWeb)
+        assertEquals(JoinedBy.WEB_LINK, seen.joinedBy)
 
         team.revoke(phone.gear)
         owner.app.refresh()
         val waitingNow = owner.view(team).waiting.associateBy { it.request }
         assertEquals(setOf(request, fromWeb), waitingNow.keys)
-        assertFalse(waitingNow.getValue(request).isMine || waitingNow.getValue(request).isFromWeb)
+        assertFalse(waitingNow.getValue(request).isMine)
+        assertNull(waitingNow.getValue(request).joinedBy)
     }
 
     @Test
@@ -1555,7 +1599,7 @@ class TeamDirectoryTest {
     @Test
     fun `the most pressing thing comes first`() {
         val stop = TeamStop("chain_conflict", atMs = 0)
-        val waiting = WaitingDevice("r", "a", kind = TeamDeviceKind.PHONE, askedAtMs = 0, expiresAtMs = 0)
+        val waiting = WaitingDevice("r", "a", kind = TeamDeviceKind.PHONE, fingerprint = "", askedAtMs = 0, expiresAtMs = 0)
         val everything = TeamView(
             "t", "Payments", standing = TeamStanding.NOT_APPROVED, waiting = listOf(waiting), stop = stop, ending = TeamEnding.REMOVED,
         )
@@ -1574,7 +1618,7 @@ class TeamDirectoryTest {
 
     @Test
     fun `a device is offered for approval only while nothing is in the way`() {
-        val waiting = WaitingDevice("r", "a", kind = TeamDeviceKind.PHONE, askedAtMs = 0, expiresAtMs = 10)
+        val waiting = WaitingDevice("r", "a", kind = TeamDeviceKind.PHONE, fingerprint = "", askedAtMs = 0, expiresAtMs = 10)
         val well = TeamView("t", "Payments", standing = TeamStanding.APPROVED, waiting = listOf(waiting))
         assertEquals(listOf(waiting), well.devicesToApprove(nowMs = 9))
         assertTrue(well.devicesToApprove(nowMs = 10).isEmpty())

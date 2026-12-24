@@ -85,8 +85,10 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -114,6 +116,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoveryStore
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoverySummary
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
@@ -827,6 +830,8 @@ internal fun SettingsItemRow(
     showExternal: Boolean = false,
     titleColor: Color = Palette.colors.ink,
     enabled: Boolean = true,
+    /** Whether long text goes on in more lines instead of being cut. */
+    wraps: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -855,7 +860,7 @@ internal fun SettingsItemRow(
                     text = title,
                     style = YuyuType.rowTitle,
                     color = titleColor,
-                    maxLines = 1,
+                    maxLines = if (wraps) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!subtitle.isNullOrBlank()) {
@@ -863,7 +868,7 @@ internal fun SettingsItemRow(
                         text = subtitle,
                         style = YuyuType.facts,
                         color = subtitleColor,
-                        maxLines = 2,
+                        maxLines = if (wraps) Int.MAX_VALUE else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -2558,6 +2563,21 @@ private fun AccountSettingsSubScreen(
                                 onClick = { onNavigate(AppRoute.VerifyServerCertificate(activeInst.key)) },
                             )
                         }
+                    }
+                }
+                item(key = "acct_self_hosted_id") {
+                    val clipboard = LocalClipboardManager.current
+                    SettingsGroupSection(footer = YuyuTeamStrings.t("The person inviting you may ask for this.")) {
+                        SettingsItemRow(
+                            title = YuyuTeamStrings.t("Account ID"),
+                            subtitle = signedIn.profile.id,
+                            icon = YuyuIcon.User,
+                            trailing = { YuyuIconView(icon = YuyuIcon.Copy, size = 16.dp, tint = colors.ink3) },
+                            onClick = {
+                                clipboard.setText(AnnotatedString(signedIn.profile.id))
+                                app.showToast(YuyuStrings.t("Copied"))
+                            },
+                        )
                     }
                 }
                 item(key = "acct_self_hosted_sign_out") {
