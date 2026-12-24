@@ -133,6 +133,12 @@ async function cleanUp({ project, record }: Work) {
   return worktrees.remove(project, record, { branch: 'delete', onlySettled: true, expected })
 }
 
+/** Removes it with only the nested-work check enabled. */
+async function cleanUpHidden({ project, record }: Work) {
+  const expected = await worktrees.inspect(project, record)
+  return worktrees.remove(project, record, { branch: 'delete', expected, checkHiddenWork: true })
+}
+
 const clone = (work: Work, name: string, ...options: string[]): string => {
   git(work.inside, 'clone', '-q', ...options, work.origin, name)
   return path.join(work.inside, name)
@@ -433,6 +439,18 @@ describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_na
     await expectWhole(work)
   })
 
+  it.each(ONLY_HERE)(
+    'stays with %s inside when only nested work is checked',
+    async (_what, reason, put) => {
+      const work = await makeWork(names)
+      const folder = await put(work)
+      const found = { path: folder, reason }
+      await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'conflict', found })
+      expect(await isThere(folder)).toBe(true)
+      await expectWhole(work)
+    },
+  )
+
   it.each(['--skip-worktree', '--assume-unchanged'])(
     'stays with a change that %s hides',
     async (how) => {
@@ -466,6 +484,17 @@ describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_na
     expect(await cleanUp(work)).toEqual({ branchDeleted: true })
     expect(await isThere(work.record.path)).toBe(false)
   })
+
+  it.each(ELSEWHERE_TOO)(
+    'goes with %s inside when only nested work is checked',
+    async (_what, put) => {
+      const work = await makeWork(names)
+      expect(await isThere(await put(work))).toBe(true)
+      expect(await cleanUpHidden(work)).toEqual({ branchDeleted: true })
+      expect(await isThere(work.record.path)).toBe(false)
+    },
+    15_000,
+  )
 
   it('checks nested work independently of the parent worktree state', async () => {
     const work = await makeWork(names)

@@ -7942,6 +7942,23 @@ steps:
       expect(existsSync(main.path)).toBe(true)
     }, 15_000)
 
+    it('removes a merged lane with a clean pushed nested clone', async () => {
+      const { main, a, finish } = await joined((worktree, fixture) => {
+        const origin = path.join(fixture.fixture, 'nested-origin.git')
+        fixture.runGit(fixture.fixture, 'clone', '-q', '--bare', fixture.repo, origin)
+        const nested = path.join(worktree.path, '.worktrees', 'nested')
+        mkdirSync(path.dirname(nested), { recursive: true })
+        const exclude = fixture.runGit(worktree.path, 'rev-parse', '--git-path', 'info/exclude')
+        writeFileSync(path.resolve(worktree.path, exclude), '.worktrees/\n')
+        fixture.runGit(worktree.path, 'clone', '-q', origin, nested)
+      })
+
+      const result = await finish()
+
+      expect(result.branches).toEqual([main.branch, 'main'])
+      expect(existsSync(a.path)).toBe(false)
+    }, 15_000)
+
     it('is also a branch with a commit made after it was merged', async () => {
       const { fixture, main, a, finish } = await joined()
       fixture.commitFile(a.path, 'late.txt', 'late\n', 'late')
