@@ -23,6 +23,7 @@ import {
 } from '@yuyu/kit';
 import type { HostSummary } from '@yuyu/kit';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
+import { connectionSponsorStrings } from '../yuyu/ConnectionStrings';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import { formatInstanceTemplate, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
@@ -68,6 +69,11 @@ export struct ConnectionSettings {
   }
 
   private effectiveOfficialPreference(): string {
+    const sponsorId = this.regions.preference.startsWith('official:')
+      ? this.regions.preference.slice('official:'.length) : '';
+    if (this.regions.officialOnly && this.regions.sponsorRows.some((row: RelayRegionRow): boolean => row.id === sponsorId)) {
+      return 'auto';
+    }
     return resolveGlobalOfficialPreference(this.regions.preference, this.regions.rows);
   }
 
@@ -96,6 +102,14 @@ export struct ConnectionSettings {
   private selectedOfficialSummary(): string {
     if (!this.regions.relayOn) {
       return this.strings.youOff;
+    }
+    const sponsorId = this.regions.preference.startsWith('official:')
+      ? this.regions.preference.slice('official:'.length) : '';
+    if (!this.regions.officialOnly) {
+      const sponsor = this.regions.sponsorRows.find((row: RelayRegionRow): boolean => row.id === sponsorId);
+      if (sponsor !== undefined) {
+        return this.regionName(sponsor);
+      }
     }
     return officialPreferenceSummary(
       this.regions.preference,
@@ -666,6 +680,29 @@ export struct ConnectionSettings {
 
               Column() {
                 ForEach(this.groupedPickerRows().community, (row: RelayRegionRow, index: number) => {
+                  if (index > 0) {
+                    Divider()
+                      .color(this.palette.lineSubtle)
+                      .strokeWidth(0.5)
+                      .margin({ left: 48 });
+                  }
+                  this.OfficialRegionRow(row);
+                }, (row: RelayRegionRow) => this.rowKey(row));
+              }
+              .groupCard();
+            }
+            .width('100%');
+          }
+
+          if (!this.regions.officialOnly && this.regions.sponsorRows.length > 0) {
+            Column({ space: 6 }) {
+              Text(connectionSponsorStrings(this.strings.language).sectionTitle)
+                .fontSize(scaledFont(YuyuType.section.size, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink3)
+                .padding({ left: 6, right: 6 });
+              Column() {
+                ForEach(this.regions.sponsorRows, (row: RelayRegionRow, index: number) => {
                   if (index > 0) {
                     Divider()
                       .color(this.palette.lineSubtle)

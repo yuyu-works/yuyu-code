@@ -58,6 +58,8 @@ export interface RelayRegionRow {
   measured: boolean;
   /** Cloud tier group (`'official'`, `'community'`, or `'main'`), omitted on own rows. */
   group?: RelayGroup | 'main';
+  /** Identifies a sponsored node in the settings picker. */
+  sponsor?: boolean;
 }
 
 /** The whole relay state the UI reads, replaced as one object on every change. */
@@ -70,12 +72,13 @@ export interface RelayRegionSnapshot {
   officialOnly: boolean;
   rdNodes: RdNode[];
   rows: RelayRegionRow[];
+  sponsorRows: RelayRegionRow[];
   ownRows: RelayRegionRow[];
 }
 
 export function emptyRelaySnapshot(): RelayRegionSnapshot {
   return { loaded: false, measuring: false, relayOn: true, preference: 'auto', officialOnly: false, rdNodes: [],
-    rows: [], ownRows: [] };
+    rows: [], sponsorRows: [], ownRows: [] };
 }
 
 export interface RelayHostStatus {
@@ -2608,6 +2611,14 @@ class RelayRegionStore {
   /** Publishes the whole state as one object; ArkUI V1 re-renders on the replacement. */
   private publish(): void {
     const rows = this.knownRegionRows();
+    const sponsorRows: RelayRegionRow[] = this.officialActive() && this.sponsorList !== null
+      ? this.sponsorList.regions.filter((region: ListedRegion): boolean => region.state === 'active')
+        .map((region: ListedRegion): RelayRegionRow => {
+          const row = this.rowOf(region.id, region.origin, region.name, region.names, region.state, region.pin !== null);
+          row.sponsor = true;
+          return row;
+        })
+      : [];
     const ownRows = Array.from(this.ownRelays.values()).map((own: OwnRelayEndpoint): RelayRegionRow => {
       const displayName = own.name !== undefined && own.name.length > 0
         ? own.name
@@ -2626,6 +2637,7 @@ class RelayRegionStore {
       rdNodes: this.rd.visible(),
       preference: relayPreferenceRaw(this.preference),
       rows,
+      sponsorRows,
       ownRows,
     });
     this.onStateChange?.();

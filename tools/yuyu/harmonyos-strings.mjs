@@ -145,9 +145,9 @@ const OWN_BY_KEY = new Map([
   ],
   [
     'entry/src/main/ets/theme/Strings.ets:en:connPickerAutoNote',
-    'Picks the fastest official relay region automatically',
+    'Picks the fastest node automatically, including sponsored nodes',
   ],
-  ['entry/src/main/ets/theme/Strings.ets:zh:connPickerAutoNote', '自动选择延迟最低的官方中继节点'],
+  ['entry/src/main/ets/theme/Strings.ets:zh:connPickerAutoNote', '自动选择延迟最低的节点，包括赞助节点'],
   [
     'entry/src/main/ets/theme/Strings.ets:en:connPickerFooter',
     'Applies to the official relay only. Per-computer own relay preferences live in each computer’s details.',
