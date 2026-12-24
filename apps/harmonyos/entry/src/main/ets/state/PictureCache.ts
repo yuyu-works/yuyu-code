@@ -244,7 +244,7 @@ export class PictureCache {
   }
 
   /** An attachment was taken out of its draft. */
-  private removed(attachmentId: string): void {
+  removed(attachmentId: string): void {
     this.changing((): Promise<void> => this.update((index: PictureIndex): void => {
       const hash = index.attachments[attachmentId];
       if (hash === undefined) return;

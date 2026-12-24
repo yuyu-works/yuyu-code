@@ -7813,9 +7813,10 @@ export class AppStore {
     if (box !== undefined) {
       for (const item of box.items) if (item.record !== undefined) addAttachment(box.hostId, item.record.id);
     }
-    for (const [attachmentHost, attachments] of attachmentsByHost) {
-      for (const attachmentId of attachments) this.deviceCache?.pictures?.of(attachmentHost).removed(attachmentId);
-    }
+    attachmentsByHost.forEach((attachments: Set<string>, attachmentHost: string): void => {
+      const pictures = this.deviceCache?.pictures?.of(attachmentHost);
+      attachments.forEach((attachmentId: string): void => pictures?.removed(attachmentId));
+    });
     const timer = this.draftTimers.get(fullSessionId);
     if (timer !== undefined) {
       clearTimeout(timer);
