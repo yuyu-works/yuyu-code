@@ -11710,7 +11710,7 @@ export class AgentHost {
       'market.search': ({ query }) => this.marketCatalog.search(query),
       'market.keys': () => keyState(this.settings.marketplace.mcp, this.marketKeys),
       'market.heldKeys': (_, { device }) =>
-        heldKeyState(this.settings.marketplace.mcp, this.marketKeys, device === undefined),
+        heldKeyState(this.settings.marketplace.mcp, this.marketKeys, device === null),
       'market.discoverMcp': () => this.mcpDiscovery.scan(),
       'market.dismissMcpNotice': ({ id }) => this.mcpDiscovery.dismiss(id),
       'market.importMcp': ({ choices }) => this.installMcp(this.mcpDiscovery.prepare(choices)),

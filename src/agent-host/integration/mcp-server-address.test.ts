@@ -1,11 +1,16 @@
 // Where the saved keys of a library MCP server go once its address changed.
 
+import { mkdtemp, rm } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
 import type { McpCheck } from '@shared/mcp-discovery'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
+import { MarketKeys, marketKeysFile } from '../../main/market-keys'
 import { startTestHost } from '../testing/harness'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -132,6 +137,60 @@ it('asks before it sends the saved keys of a server to a new address', async () 
     expect(await shown()).toMatchObject({ state: 'error', reason: 'http' })
   })
   expect(two.seen).toEqual(['Bearer key-1'])
+})
+
+it('shows its own window what its user confirms, with the values beside the keys', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kettu-mcp-address-'))
+  closers.push(() => rm(dir, { recursive: true, force: true }))
+  const run = (...args: string[]): Partial<MarketServer> => ({
+    spec: {
+      type: 'stdio',
+      command: 'notes',
+      args,
+      env: [
+        { name: 'NOTES_KEY', input: true, secret: true, required: true },
+        { name: 'NOTES_HOST', input: true, secret: false, required: false },
+      ],
+    },
+  })
+  let settings = settingsWith('', run('--one'))
+  const keys = await MarketKeys.load({
+    file: marketKeysFile(dir),
+    cipher: NO_SYSTEM_ENCRYPTION,
+    plainTextAllowed: true,
+    servers: () => settings.marketplace.mcp,
+    changed: () => {},
+    log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+  })
+  const host = await startTestHost({ settings })
+  closers.push(() => host.stop())
+  const window = host.connect()
+  const phone = host.connect({ id: 'phone', name: 'Phone' })
+  const heldFor = async (client: typeof window) => {
+    const { values, keyTargets } = keys.contentsForHost()
+    const unchanged = Array.from({ length: 9 }) as undefined[]
+    host.host.setMarketKeys(values, ...unchanged, keyTargets)
+    return (await client.request('market.heldKeys', undefined))[ID]
+  }
+  const type = (values: Record<string, string>) => keys.set({ serverId: ID, values })
+  const confirmShown = async (now: string): Promise<void> => {
+    const held = await heldFor(window)
+    expect(held).toMatchObject({ names: ['NOTES_KEY'], now: [now] })
+    // A device is told that there are others, and none of them.
+    expect((await heldFor(phone))?.now).toEqual([now.replace(/^NOTES_HOST=\S+ /, '')])
+    await keys.confirm(ID, held!.now, () => {})
+    expect(await heldFor(window)).toBeUndefined()
+  }
+
+  await type({ NOTES_KEY: 'fixture-key-0001', NOTES_HOST: 'one.example' })
+  expect(await heldFor(window)).toBeUndefined()
+  settings = settingsWith('', run('--two'))
+  keys.prune()
+  await keys.flush()
+  await host.host.updateSettings(settings)
+  await confirmShown('NOTES_HOST=one.example NOTES_KEY=<REDACTED> notes --two')
+  await type({ NOTES_HOST: 'two.example' })
+  await confirmShown('NOTES_HOST=two.example NOTES_KEY=<REDACTED> notes --two')
 })
 
 it('says from its start that a server waits for its own keys', async () => {
