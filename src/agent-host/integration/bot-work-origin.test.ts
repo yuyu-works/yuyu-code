@@ -1048,7 +1048,8 @@ it('goes by each turn that writes on about a job handed over', async () => {
   const job = { bot: '@helper', title: 'Handed on', text: 'Look' }
   const { botSessionId } = await callTool(h.home, chat, 'handoff_to_bot', job)
   const id = botSessionId as string
-  const goOn = () => tell(h.home, chat, { id })
+  // It then runs on, so that no report of it sets off a turn of the chat meanwhile.
+  const goOn = () => tell(h.home, chat, { id, text: '/cancel' })
   await goOn()
   await hearFromOutside(h.home, chat)
   await refused(h, id, goOn, 'cannot be handed to any Bot')
@@ -1064,19 +1065,22 @@ it('keeps with each work whose word it was sent on', async () => {
   const helper = await h.window.request('bots.create', {
     name: 'Helper',
     handle: 'helper',
-    agentId: 'fake-agent',
+    agentId: 'antigravity',
     grants: [{ kind: 'computer', hostId: null, level: 'full' }],
   })
   const chat = await h.say('Look at the queue')
   const handOff = (title: string) =>
     callTool(h.home, chat, 'handoff_to_bot', { bot: '@helper', title, text: 'Look' })
-  await startWork(h, chat, 'Mine there', { there: true })
-  const mine = await startWork(h, chat, 'Mine here', { prompt: '/cancel' })
-  const other = await startWork(h, chat, 'Mine as well', { prompt: '/cancel' })
+  // What goes out runs on, so that no report sets off a turn of the chat meanwhile.
+  const prompt = '/cancel'
+  await startWork(h, chat, 'Mine there', { there: true, prompt })
+  const mine = await startWork(h, chat, 'Mine here', { prompt })
+  const other = await startWork(h, chat, 'Mine as well', { prompt })
   await tell(h.home, chat, { id: mine, now: false })
-  await handOff('Mine handed on')
+  const { botSessionId } = await handOff('Mine handed on')
+  await tell(h.home, chat, { id: botSessionId, text: prompt })
   await hearFromOutside(h.home, chat)
-  await startWork(h, chat, 'Theirs there', { there: true })
+  await startWork(h, chat, 'Theirs there', { there: true, prompt })
   await refused(h, mine, () => tell(h.home, chat, { id: mine }))
   await expect(handOff('Theirs')).rejects.toThrow('cannot be handed to any Bot')
   // The user goes on, beside something that such a turn started.

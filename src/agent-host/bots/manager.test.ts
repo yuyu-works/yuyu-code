@@ -4838,9 +4838,10 @@ describe('What a Bot may do with the work it sent out itself', () => {
           text: 'Look into it',
           turnOrigin: 'owner' as const,
         }
-        const { handoffId, requestId } = await manager.handoff(job)
-        handoffs.get(handoffId!)!.requestIds.push(...gone)
-        await end(manager, ledger(manager).get(requestId!)!)
+        const { requestId } = await manager.handoff(job)
+        const request = ledger(manager).get(requestId!)!
+        handoffs.get(request.source.handoffId!)!.requestIds.push(...gone)
+        await end(manager, request)
       }
       await vi.waitFor(() => expect(h.workReports).toHaveLength(2))
       expect(h.workReports.map(({ from }) => from.ceiling)).toEqual([null, undefined])
