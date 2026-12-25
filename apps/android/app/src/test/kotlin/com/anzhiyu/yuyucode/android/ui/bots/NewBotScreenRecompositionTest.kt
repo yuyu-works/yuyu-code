@@ -9,7 +9,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.requests.BotGrantLookup
+import com.anzhiyu.yuyucode.android.ui.requests.formatBotGrantDialogTarget
+import com.anzhiyu.yuyucode.android.ui.requests.resolveBotGrantDisplay
+import com.anzhiyu.yuyucode.kit.model.BotGrant
+import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotHostTarget
+import com.anzhiyu.yuyucode.kit.model.Project
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -19,6 +27,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -176,5 +185,134 @@ class NewBotScreenRecompositionTest {
             recompose()
             assertEquals("claude-code", agentSel!!.agentId)
             assertEquals(beforeClear + 1, agentClearedCount)
+        }
+
+    @Test
+    fun `switching home computer re-confirms local Full access for new computer, clears verification, and keeps other levels`() =
+        runCompositionTest { setContent, recompose ->
+            YuyuStrings.currentLocale = "zh-CN"
+
+            val hostAState = HostUiState(
+                id = "host-a",
+                name = "办公室 Mac",
+                projects = listOf(Project(path = "/work/app", name = "A 项目")),
+                botTargets = listOf(
+                    BotHostTarget(hostId = null, name = "办公室 Mac", isSelf = true),
+                    BotHostTarget(hostId = "host-b", name = "家里 Linux"),
+                    BotHostTarget(hostId = "host-c", name = "机房构建机"),
+                ),
+            )
+            val hostBState = HostUiState(
+                id = "host-b",
+                name = "家里 Linux",
+                projects = listOf(Project(path = "/work/app", name = "B 项目")),
+                botTargets = listOf(
+                    BotHostTarget(hostId = null, name = "家里 Linux", isSelf = true),
+                    BotHostTarget(hostId = "host-a", name = "办公室 Mac"),
+                    BotHostTarget(hostId = "host-c", name = "机房构建机"),
+                ),
+            )
+
+            var hosts by mutableStateOf(
+                listOf(
+                    NewBotHostChoice("host-a", "办公室 Mac", online = true),
+                    NewBotHostChoice("host-b", "家里 Linux", online = true),
+                ),
+            )
+            val localFullComputer = BotGrant.Computer(hostId = null, hostName = "假名字", level = BotGrantLevel.FULL)
+            val localCommandsProject = BotGrant.Project(
+                hostId = null,
+                hostName = "假名字",
+                path = "/work/app",
+                name = "假项目",
+                level = BotGrantLevel.COMMANDS,
+            )
+            val remoteFullComputer = BotGrant.Computer(hostId = "host-c", hostName = "假构建机", level = BotGrantLevel.FULL)
+
+            var homeSel: NewBotHomeSelection? = null
+            var accessSel: NewBotFullAccessState? = null
+            var latestLookup: BotGrantLookup = BotGrantLookup.EMPTY
+
+            setContent {
+                val access = rememberNewBotFullAccessState(
+                    prefillKey = null,
+                    initialGrants = listOf(localCommandsProject, remoteFullComputer),
+                    initialDefaultChatLevel = BotGrantLevel.COMMANDS,
+                )
+                val home = rememberNewBotHomeSelection(
+                    initialHostId = "host-a",
+                    hosts = hosts,
+                    onHomeComputerSwitched = { _, _, _, _ ->
+                        access.onHomeComputerSwitched()
+                    },
+                )
+                val activeHostState = if (home.selectedHostId == "host-b") hostBState else hostAState
+                latestLookup = BotGrantLookup.from(activeHostState)
+                homeSel = home
+                accessSel = access
+            }
+
+            // Confirm local Full access and Full chat level on A.
+            accessSel!!.requestAddGrant(localFullComputer)
+            recompose()
+            assertEquals("整台电脑 · 办公室 Mac", formatBotGrantDialogTarget(accessSel!!.pendingFullGrant!!, latestLookup))
+            accessSel!!.confirmCurrentPendingGrant()
+            recompose()
+            accessSel!!.confirmFullChatLevelPrompt()
+            recompose()
+            accessSel!!.confirmFullChatLevelAccess()
+            recompose()
+            assertTrue(accessSel!!.grants.any { it.isLocalHostGrant() && it.isFullAccess })
+            assertEquals(BotGrantLevel.FULL, accessSel!!.defaultChatLevel)
+
+            // Switch home computer from A to B.
+            homeSel!!.selectHost("host-b", "家里 Linux")
+            recompose()
+
+            assertEquals("host-b", homeSel!!.selectedHostId)
+            // Verification marks MUST be cleared, so remaining remote full grant requires re-verification on create.
+            assertTrue(accessSel!!.hasUnverifiedFullAccess, "switching home computer must clear prior Full access verification")
+            // Local FULL grant must NOT stay active until re-confirmed for B.
+            assertFalse(
+                accessSel!!.grants.any { it.isLocalHostGrant() && it.isFullAccess },
+                "local Full access grant must be pulled out for re-confirmation on new computer",
+            )
+            // Non-full local grant and explicit remote grant stay; local row displays B's real name.
+            val keptLocal = accessSel!!.grants.first { it is BotGrant.Project && it.isLocalHostGrant() }
+            assertEquals("家里 Linux · /work/app", resolveBotGrantDisplay(keptLocal, latestLookup).detail)
+            assertTrue(accessSel!!.grants.any { it is BotGrant.Computer && it.hostId == "host-c" })
+            // Default chat level FULL must also downgrade & prompt re-confirmation for B.
+            assertEquals(BotGrantLevel.COMMANDS, accessSel!!.defaultChatLevel)
+            assertTrue(accessSel!!.confirmFullChatLevel)
+            accessSel!!.dismissFullChatLevel()
+            recompose()
+            assertEquals(BotGrantLevel.COMMANDS, accessSel!!.defaultChatLevel)
+
+            // Now the local Full grant confirmation dialog is active and names the NEW computer B.
+            val pending = accessSel!!.pendingFullGrant
+            assertNotNull(pending, "local Full access grant must prompt re-confirmation for new computer")
+            val dialogTarget = formatBotGrantDialogTarget(pending!!, latestLookup)
+            assertEquals("整台电脑 · 家里 Linux", dialogTarget)
+            assertFalse("办公室 Mac" in dialogTarget)
+
+            // Dismissing keeps it out; re-adding and confirming on B restores it.
+            accessSel!!.dismissCurrentPendingGrant()
+            recompose()
+            assertNull(accessSel!!.pendingFullGrant)
+            assertFalse(accessSel!!.grants.any { it.isLocalHostGrant() && it.isFullAccess })
+
+            // Also verify automatic fallback when B goes offline triggers the same re-confirmation for A.
+            accessSel!!.requestAddGrant(localFullComputer)
+            recompose()
+            accessSel!!.confirmCurrentPendingGrant()
+            recompose()
+            assertTrue(accessSel!!.grants.any { it.isLocalHostGrant() && it.isFullAccess })
+
+            hosts = listOf(NewBotHostChoice("host-a", "办公室 Mac", online = true))
+            recompose()
+            assertEquals("host-a", homeSel!!.selectedHostId)
+            assertFalse(accessSel!!.grants.any { it.isLocalHostGrant() && it.isFullAccess })
+            assertNotNull(accessSel!!.pendingFullGrant)
+            assertEquals("整台电脑 · 办公室 Mac", formatBotGrantDialogTarget(accessSel!!.pendingFullGrant!!, latestLookup))
         }
 }

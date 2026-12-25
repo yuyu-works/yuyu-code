@@ -122,9 +122,14 @@ fun NewBotScreen(
     var handle by remember(prefill) { mutableStateOf(prefill?.handle.orEmpty()) }
     var description by remember(prefill) { mutableStateOf(prefill?.description.orEmpty()) }
     var roleMarkdown by remember(prefill) { mutableStateOf(prefill?.roleMarkdown.orEmpty()) }
-    var grants by remember(prefill) { mutableStateOf(prefill?.grants.orEmpty()) }
+    val accessState = rememberNewBotFullAccessState(
+        prefillKey = prefill,
+        initialGrants = prefill?.grants.orEmpty(),
+        initialDefaultChatLevel = prefill?.defaultChatLevel ?: BotGrantLevel.COMMANDS,
+    )
+    val grants = accessState.grants
+    val defaultChatLevel = accessState.defaultChatLevel
     var limits by remember { mutableStateOf(BotLimits.STANDARD) }
-    var defaultChatLevel by remember(prefill) { mutableStateOf(prefill?.defaultChatLevel ?: BotGrantLevel.COMMANDS) }
     var model by remember(prefill) { mutableStateOf(prefill?.model.orEmpty()) }
     var effort by remember(prefill) { mutableStateOf(prefill?.effort.orEmpty()) }
 
@@ -134,6 +139,7 @@ fun NewBotScreen(
         onHomeComputerSwitched = { _, _, _, _ ->
             model = ""
             effort = ""
+            accessState.onHomeComputerSwitched()
         },
     )
     val selectedHostId = homeSelection.selectedHostId
@@ -181,9 +187,7 @@ fun NewBotScreen(
     var levelMenuOpen by remember { mutableStateOf(false) }
     var avatarPickerOpen by remember { mutableStateOf(false) }
     var addResourceOpen by remember { mutableStateOf(false) }
-    var confirmFullChatLevel by remember { mutableStateOf(false) }
-    var pendingFullGrant by remember { mutableStateOf<BotGrant?>(null) }
-    var verifiedFullInForm by remember(prefill) { mutableStateOf(false) }
+
     var creating by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -193,7 +197,7 @@ fun NewBotScreen(
         handle = spec.defaultHandle
         description = BotV2Labels.exampleSubtitle(spec)
         roleMarkdown = BotV2Labels.exampleRoleMarkdown(spec)
-        defaultChatLevel = spec.defaultChatLevel
+        accessState.setChatLevel(spec.defaultChatLevel)
         limits = spec.limits
     }
 
@@ -565,9 +569,9 @@ fun NewBotScreen(
                                     onClick = {
                                         levelMenuOpen = false
                                         if (lvl == BotGrantLevel.FULL && defaultChatLevel != BotGrantLevel.FULL) {
-                                            confirmFullChatLevel = true
+                                            accessState.confirmFullChatLevelPrompt()
                                         } else {
-                                            defaultChatLevel = lvl
+                                            accessState.setChatLevel(lvl)
                                         }
                                     },
                                 )
@@ -667,7 +671,7 @@ fun NewBotScreen(
                                     size = 15.dp,
                                     tint = colors.faint,
                                     modifier = Modifier.clickable {
-                                        grants = grants.filterNot { it.id == grant.id }
+                                        accessState.removeGrant(grant.id)
                                     },
                                 )
                             }
@@ -735,8 +739,7 @@ fun NewBotScreen(
                         scope.launch {
                             val answeringChange = !prefill?.changeSessionId.isNullOrBlank() &&
                                 !prefill?.changeRequestId.isNullOrBlank()
-                            val grantsFull = !verifiedFullInForm &&
-                                (defaultChatLevel == BotGrantLevel.FULL || grants.any { it.isFullAccess })
+                            val grantsFull = accessState.hasUnverifiedFullAccess
                             if (!h.answers.verifyAllow(allows = answeringChange, grantsFullAccess = grantsFull)) {
                                 creating = false
                                 return@launch
@@ -796,37 +799,40 @@ fun NewBotScreen(
             onAdd = { added ->
                 addResourceOpen = false
                 if (added.isFullAccess) {
-                    pendingFullGrant = added
+                    accessState.requestAddGrant(added)
                 } else if (added is BotGrant.Ssh &&
                     added.level == BotSshGrantLevel.EXEC &&
                     (grants.firstOrNull { it.id == added.id } as? BotGrant.Ssh)?.level != BotSshGrantLevel.EXEC
                 ) {
                     scope.launch {
                         if (!app.lock.mayChooseFullAccess()) return@launch
-                        grants = BotGrant.merging(grants, listOf(added))
+                        accessState.requestAddGrant(added)
                     }
                 } else {
-                    grants = BotGrant.merging(grants, listOf(added))
+                    accessState.requestAddGrant(added)
                 }
             },
             onDismiss = { addResourceOpen = false },
         )
     }
 
-    if (confirmFullChatLevel) {
+    if (accessState.confirmFullChatLevel) {
+        val currentHostName = hostState?.name?.takeIf { it.isNotBlank() }
+            ?: host?.knownHost?.name?.takeIf { it.isNotBlank() }
+            ?: host?.id.orEmpty()
         AlertDialog(
-            onDismissRequest = { confirmFullChatLevel = false },
+            onDismissRequest = { accessState.dismissFullChatLevel() },
             containerColor = colors.card,
             title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.dangerStrong) },
             text = {
                 Text(
-                    text = BotV2Labels.grantLevelSummary(BotGrantLevel.FULL),
+                    text = YuyuNewBotText.fullChatLevelConfirmation(currentHostName),
                     style = YuyuType.body,
                     color = colors.ink2,
                 )
             },
             dismissButton = {
-                TextButton(onClick = { confirmFullChatLevel = false }) {
+                TextButton(onClick = { accessState.dismissFullChatLevel() }) {
                     Text(YuyuStrings.t("Cancel"), color = colors.ink2)
                 }
             },
@@ -835,9 +841,7 @@ fun NewBotScreen(
                     onClick = {
                         scope.launch {
                             if (!app.lock.mayChooseFullAccess()) return@launch
-                            confirmFullChatLevel = false
-                            defaultChatLevel = BotGrantLevel.FULL
-                            verifiedFullInForm = true
+                            accessState.confirmFullChatLevelAccess()
                         }
                     },
                 ) {
@@ -847,10 +851,10 @@ fun NewBotScreen(
         )
     }
 
-    pendingFullGrant?.let { target ->
+    accessState.pendingFullGrant?.let { target ->
         val botLabel = visibleRequestSingleLine(name.trim().ifBlank { YuyuStrings.t("Bot") })
         AlertDialog(
-            onDismissRequest = { pendingFullGrant = null },
+            onDismissRequest = { accessState.dismissCurrentPendingGrant() },
             containerColor = colors.card,
             title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.dangerStrong) },
             text = {
@@ -865,7 +869,7 @@ fun NewBotScreen(
                 )
             },
             dismissButton = {
-                TextButton(onClick = { pendingFullGrant = null }) {
+                TextButton(onClick = { accessState.dismissCurrentPendingGrant() }) {
                     Text(YuyuStrings.t("Cancel"), color = colors.ink2)
                 }
             },
@@ -874,9 +878,7 @@ fun NewBotScreen(
                     onClick = {
                         scope.launch {
                             if (!app.lock.mayChooseFullAccess()) return@launch
-                            pendingFullGrant = null
-                            grants = BotGrant.merging(grants, listOf(target))
-                            verifiedFullInForm = true
+                            accessState.confirmCurrentPendingGrant()
                         }
                     },
                 ) {

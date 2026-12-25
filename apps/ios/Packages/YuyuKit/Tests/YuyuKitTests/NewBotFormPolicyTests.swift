@@ -99,4 +99,47 @@ struct NewBotFormPolicyTests {
     let catalog = try read("YuyuCode/Resources/Yuyu.xcstrings")
     #expect(catalog.contains("%@ is no longer available. Home computer switched to %@."))
   }
+
+  @Test func switchingHomeComputerClearsVerificationReconfirmsLocalFullAndKeepsOtherLevels() throws {
+    let localFullComputer = BotGrant.computer(hostId: nil, hostName: "Spoofed", level: .full)
+    let localFullProject = BotGrant.project(
+      hostId: nil, hostName: "Spoofed", path: "/work/app", name: "Fake", level: .full)
+    let localCommandsFolder = BotGrant.folder(
+      hostId: nil, hostName: "Spoofed", path: "/tmp/docs", name: "Docs", level: .commands)
+    let remoteFullComputer = BotGrant.computer(hostId: "host-c", hostName: "Spoofed C", level: .full)
+    let sshExec = BotGrant.ssh(serverId: "srv-1", name: "prod", level: .exec)
+
+    let switched = NewBotFormPolicy.switchHomeGrants(
+      grants: [localFullComputer, localFullProject, localCommandsFolder, remoteFullComputer, sshExec],
+      pendingFullGrants: [],
+      verifiedFullGrantIds: [localFullComputer.id, remoteFullComputer.id, sshExec.id]
+    )
+
+    // Verification marks are completely cleared on home switch.
+    #expect(switched.verifiedFullGrantIds.isEmpty)
+    // Local FULL grants are pulled out for re-confirmation against the new computer.
+    #expect(switched.pendingFullGrants.map(\.id) == [localFullComputer.id, localFullProject.id])
+    // Non-full local grants and explicit remote/SSH grants stay intact.
+    #expect(switched.grants.map(\.id) == [localCommandsFolder.id, remoteFullComputer.id, sshExec.id])
+
+    // Dialog target for the re-confirmation alert always names the NEW computer (never spoofed hostName).
+    let hostBCtx = BotGrantDisplay.Context(
+      homeHostId: "host-b",
+      homeHostName: "Linux Box",
+      homeProjects: [BotHostProject(path: "/work/app", name: "B App")],
+      botTargets: [BotHostTarget(hostId: nil, name: "Linux Box", isSelf: true)]
+    )
+    let compTarget = BotGrantDisplay.dialogTarget(
+      for: localFullComputer, in: hostBCtx, entireComputerLabel: "Entire computer")
+    #expect(compTarget == "Linux Box · Entire computer")
+    #expect(!compTarget.contains("Spoofed"))
+    let projTarget = BotGrantDisplay.dialogTarget(for: localFullProject, in: hostBCtx)
+    #expect(projTarget == "B App (Linux Box · /work/app)")
+    #expect(!projTarget.contains("Fake"))
+
+    let source = try read("YuyuCode/Bots/NewBotPage.swift")
+    #expect(source.contains("NewBotFormPolicy.switchHomeGrants("))
+    #expect(source.contains("BotPlaces.dialogTarget("))
+    #expect(!source.contains("grants = []"))
+  }
 }

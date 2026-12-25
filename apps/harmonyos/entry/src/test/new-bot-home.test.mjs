@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { homeComputerSwitchedText } from '../main/ets/yuyu/YuyuNewBotText.ts';
+import {
+  fullAccessVerifyPrompt,
+  homeComputerSwitchedText,
+  reconfirmFullAccessGrantMessage,
+  reconfirmFullChatLevelMessage,
+} from '../main/ets/yuyu/YuyuNewBotText.ts';
 
 const palette = {
   ink: '#111111',
@@ -110,6 +115,10 @@ function loadNewBotPage(extraParts = {}) {
   return load('pages/NewBotPage.ets', {
     ...kit,
     homeComputerSwitchedText,
+    reconfirmFullAccessGrantMessage,
+    reconfirmFullChatLevelMessage,
+    fullAccessVerifyPrompt,
+    securityLock: { async confirmRoutineFullAccess() { return true; } },
     botStrings: () => botS,
     botExampleDescription: (id) => `desc-${id}`,
     botExampleRoleMarkdown: (id) => `role-${id}`,
@@ -194,4 +203,116 @@ test('HarmonyOS NewBotPage keeps chosen computer when another joins/leaves, rese
   store.setAgents(page.hostId, [{ id: 'claude-code', name: 'Claude Code' }]);
   textOn(page);
   assert.equal(page.agentId, 'claude-code');
+});
+
+test('HarmonyOS NewBotPage re-confirms local full-access grants naming new computer on home switch, clears verification, and keeps other levels', async () => {
+  const dialogs = [];
+  const authCalls = [];
+  const { NewBotPage } = loadNewBotPage({
+    securityLock: {
+      async confirmRoutineFullAccess(prompt) {
+        authCalls.push(prompt);
+        return true;
+      },
+    },
+  });
+  const store = makeStore(
+    [
+      { id: 'host-a', name: 'Office Mac', online: true },
+      { id: 'host-b', name: 'Linux Box', online: true },
+      { id: 'host-c', name: 'Build Server', online: true },
+    ],
+    {
+      'host-a': [{ id: 'claude-code', name: 'Claude Code' }],
+      'host-b': [{ id: 'claude-code', name: 'Claude Code' }],
+      'host-c': [{ id: 'claude-code', name: 'Claude Code' }],
+    },
+  );
+  const localFullComputer = { kind: 'computer', hostId: null, hostName: 'Spoofed Name', level: 'full' };
+  const localCommandsProject = {
+    kind: 'project',
+    hostId: null,
+    hostName: 'Spoofed Name',
+    path: '/work/app',
+    name: 'Spoofed App',
+    level: 'commands',
+  };
+  const remoteFullComputer = { kind: 'computer', hostId: 'host-c', hostName: 'Spoofed C', level: 'full' };
+
+  const page = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: {
+      name: 'Ops',
+      handle: 'ops',
+      description: '',
+      avatar: kit.defaultBotAvatar(),
+      agentId: 'claude-code',
+      grants: [localFullComputer, localCommandsProject, remoteFullComputer],
+      roleMarkdown: '',
+      limits: kit.standardBotLimits(),
+    },
+    setAsPersonal: false,
+    palette,
+    strings: { language: 'zh-CN' },
+    isDark: false,
+    topInset: 0,
+    bottomInset: 0,
+    onBack: () => {},
+    onCreated: () => {},
+    getUIContext: () => ({
+      showAlertDialog(opts) {
+        dialogs.push(opts);
+      },
+    }),
+  });
+
+  // Switch home computer from A (Office Mac) to B (Linux Box).
+  controls(page).find((c) => c.label.includes('Linux Box')).press();
+
+  assert.equal(page.hostId, 'host-b');
+  assert.equal(dialogs.length, 1, 'switching home computer must re-confirm local full-access grant');
+  assert.match(dialogs[0].message, /Linux Box/, 're-confirm dialog must name the new computer');
+  assert.doesNotMatch(dialogs[0].message, /Office Mac|Spoofed Name/);
+
+  // Before confirmation, local full grant MUST NOT be active in page.grants;
+  // local commands grant and remote grant stay, with real new-computer name on screen.
+  assert.equal(
+    page.grants.some((g) => g.kind === 'computer' && g.hostId === null && g.level === 'full'),
+    false,
+    'unconfirmed local full grant must not stay active on new computer',
+  );
+  assert.equal(
+    page.grants.some((g) => g.kind === 'project' && g.hostId === null && g.level === 'commands'),
+    true,
+    'non-full local grant should stay when switching home computer',
+  );
+  assert.equal(
+    page.grants.some((g) => g.kind === 'computer' && g.hostId === 'host-c' && g.level === 'full'),
+    true,
+    'explicit remote grant should stay when switching home computer',
+  );
+  const shown = textOn(page);
+  assert.match(shown, /Linux Box · \/work\/app/);
+
+  // Cancelling the dialog keeps the local full grant out.
+  dialogs[0].primaryButton.action();
+  assert.equal(
+    page.grants.some((g) => g.kind === 'computer' && g.hostId === null && g.level === 'full'),
+    false,
+  );
+
+  // Add local full grant back on B, then switch B -> A and confirm this time:
+  page.grants = kit.mergeBotGrants(page.grants, [localFullComputer]);
+  dialogs.length = 0;
+  controls(page).find((c) => c.label.includes('Office Mac')).press();
+  assert.equal(dialogs.length, 1);
+  assert.match(dialogs[0].message, /Office Mac/);
+  await dialogs[0].secondaryButton.action();
+  assert.equal(
+    page.grants.some((g) => g.kind === 'computer' && g.hostId === null && g.level === 'full'),
+    true,
+    'confirming re-confirmation restores local full grant for new computer',
+  );
+  assert.ok(authCalls.length >= 1, 'confirming local full access must verify through securityLock');
 });

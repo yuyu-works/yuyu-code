@@ -150,4 +150,66 @@ public enum NewBotFormPolicy {
     let next = availableAgentIds[0]
     return AgentReconciliation(agentId: next, changed: !currentAgentId.isEmpty && currentAgentId != next)
   }
+
+  public struct HomeSwitchGrantsResult: Hashable, Sendable {
+    public var grants: [BotGrant]
+    public var pendingFullGrants: [BotGrant]
+    public var verifiedFullGrantIds: Set<String>
+
+    public init(
+      grants: [BotGrant],
+      pendingFullGrants: [BotGrant],
+      verifiedFullGrantIds: Set<String>
+    ) {
+      self.grants = grants
+      self.pendingFullGrants = pendingFullGrants
+      self.verifiedFullGrantIds = verifiedFullGrantIds
+    }
+  }
+
+  /// True when `grant` targets the Bot's home computer (`hostId == nil` or empty).
+  public static func isLocalHostGrant(_ grant: BotGrant) -> Bool {
+    switch grant {
+    case .project(let hostId, _, _, _, _),
+      .folder(let hostId, _, _, _, _),
+      .computer(let hostId, _, _):
+      return hostId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+    case .ssh, .mcpTool:
+      return false
+    }
+  }
+
+  /// Reconciles grants and full-access verification when the home computer changes.
+  /// Clears all prior full-access verification marks, pulls local (`hostId == nil`) full-access
+  /// grants out for re-confirmation against the new computer, and keeps non-full local grants as
+  /// well as explicit remote/SSH/MCP grants intact.
+  public static func switchHomeGrants(
+    grants: [BotGrant],
+    pendingFullGrants: [BotGrant],
+    verifiedFullGrantIds _: Set<String>
+  ) -> HomeSwitchGrantsResult {
+    var kept: [BotGrant] = []
+    var reconfirm: [BotGrant] = []
+    var seenIds: Set<String> = []
+
+    for pending in pendingFullGrants where isLocalHostGrant(pending) && pending.isFullAccess {
+      if seenIds.insert(pending.id).inserted {
+        reconfirm.append(pending)
+      }
+    }
+    for grant in grants {
+      if isLocalHostGrant(grant) && grant.isFullAccess {
+        if seenIds.insert(grant.id).inserted {
+          reconfirm.append(grant)
+        }
+      } else {
+        kept.append(grant)
+      }
+    }
+    return HomeSwitchGrantsResult(
+      grants: kept,
+      pendingFullGrants: reconfirm,
+      verifiedFullGrantIds: []
+    )
+  }
 }

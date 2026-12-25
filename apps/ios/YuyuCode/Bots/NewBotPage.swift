@@ -25,6 +25,7 @@ struct NewBotPage: View {
   @State private var writing = false
   @State private var adding = false
   @State private var full: BotGrant?
+  @State private var queuedFullGrants: [BotGrant] = []
   @State private var verifiedFullGrantIds: Set<String> = []
   @State private var creating = false
   @State private var failure: String?
@@ -184,18 +185,33 @@ struct NewBotPage: View {
       }
     }
     .alert(
-      "Give full access?", isPresented: Binding(get: { full != nil }, set: { if !$0 { full = nil } }), presenting: full
+      "Give full access?",
+      isPresented: Binding(
+        get: { full != nil },
+        set: {
+          if !$0 {
+            full = nil
+            advanceFullAlertQueue()
+          }
+        }
+      ),
+      presenting: full
     ) { grant in
       Button("Give full access", role: .destructive) {
+        let expectedHome = home
         Task {
           guard await AppLock.mayChooseFullAccess() else { return }
-          verifiedFullGrantIds.insert(grant.id)
-          if let index = grants.firstIndex(where: { $0.id == grant.id }) { grants[index] = grant.withLevel(.full) }
+          guard home == expectedHome else { return }
+          let confirmed = grant.withLevel(.full)
+          verifiedFullGrantIds.insert(confirmed.id)
+          grants = BotGrant.merging(grants, with: [confirmed])
         }
       }
       Button("Cancel", role: .cancel) {}
     } message: { grant in
-      let placeName = host.map { BotPlaces.title(grant, on: $0, app: app) } ?? VisibleText.singleLine(grant.displayName)
+      let placeName =
+        host.map { BotPlaces.dialogTarget(grant, on: $0, app: app) }
+        ?? VisibleText.singleLine(grant.displayName)
       Text(
         "\(trimmedName.isEmpty ? String(localized: "It") : trimmedName) then edits files and runs commands in \(placeName) without asking."
       )
@@ -304,15 +320,48 @@ struct NewBotPage: View {
       initialHostId: initial ? hostId : nil,
       hosts: hostSnapshot
     )
-    home = result.homeId
-    lastHomeName = result.homeName
     if result.switched {
-      if let notice = result.notice {
-        homeSwitchedNotice = notice
+      applyHomeSwitch(to: result.homeId, name: result.homeName, automatic: true, notice: result.notice)
+    } else {
+      home = result.homeId
+      lastHomeName = result.homeName
+    }
+  }
+
+  private func applyHomeSwitch(
+    to nextId: String,
+    name nextName: String,
+    automatic: Bool,
+    notice: NewBotHomeSwitchNotice?
+  ) {
+    home = nextId
+    lastHomeName = nextName
+    homeSwitchedNotice = automatic ? notice : nil
+    model = nil
+    effort = nil
+    let activePending = full.map { [$0] + queuedFullGrants } ?? queuedFullGrants
+    let switched = NewBotFormPolicy.switchHomeGrants(
+      grants: grants,
+      pendingFullGrants: activePending,
+      verifiedFullGrantIds: verifiedFullGrantIds
+    )
+    grants = switched.grants
+    verifiedFullGrantIds = switched.verifiedFullGrantIds
+    full = nil
+    queuedFullGrants = switched.pendingFullGrants
+    advanceFullAlertQueue()
+    reconcileAgent()
+  }
+
+  private func advanceFullAlertQueue() {
+    guard full == nil, !queuedFullGrants.isEmpty else { return }
+    let next = queuedFullGrants.removeFirst()
+    Task { @MainActor in
+      if full == nil {
+        full = next
+      } else {
+        queuedFullGrants.insert(next, at: 0)
       }
-      model = nil
-      effort = nil
-      reconcileAgent()
     }
   }
 
@@ -340,14 +389,7 @@ struct NewBotPage: View {
             on: other.id == host.id, disabled: !other.state.isConnected
           ) {
             guard other.id != host.id else { return }
-            homeSwitchedNotice = nil
-            home = other.id
-            lastHomeName = other.displayName
-            // What was picked is another computer's: its projects, agents and models.
-            grants = []
-            agentId = ""
-            model = nil
-            effort = nil
+            applyHomeSwitch(to: other.id, name: other.displayName, automatic: false, notice: nil)
           }
         }
       }
@@ -447,7 +489,10 @@ struct NewBotPage: View {
         }
       }
       .swipeActions(edge: .trailing) {
-        Button("Remove", role: .destructive) { grants.removeAll { $0.id == grant.id } }
+        Button("Remove", role: .destructive) {
+          verifiedFullGrantIds.remove(grant.id)
+          grants.removeAll { $0.id == grant.id }
+        }
       }
     }
   }

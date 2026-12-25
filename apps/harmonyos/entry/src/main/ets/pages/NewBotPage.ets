@@ -11,8 +11,10 @@ import {
   BOT_EXAMPLE_SPECS,
   botGrantDisplayLabel,
   botGrantId,
+  botGrantIsFullAccess,
   defaultBotAvatar,
   mergeBotGrants,
+  partitionGrantsForHomeSwitch,
   reconcileNewBotAgent,
   reconcileNewBotHome,
   sanitizeBotHandleInput,
@@ -48,7 +50,13 @@ import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
-import { homeComputerSwitchedText } from '../yuyu/YuyuNewBotText';
+import {
+  fullAccessVerifyPrompt,
+  homeComputerSwitchedText,
+  reconfirmFullAccessGrantMessage,
+  reconfirmFullChatLevelMessage,
+} from '../yuyu/YuyuNewBotText';
+import { securityLock } from '../state/SecurityLockStore';
 import { BotAddResourceSheet } from '../components/BotAddResourceSheet';
 import { BotAvatarPickerSheet } from '../components/BotAvatarPickerSheet';
 import { BotAvatarView } from '../components/BotAvatarView';
@@ -95,6 +103,11 @@ export struct NewBotPage {
   @State createError: string = '';
   @State homeSwitchedNotice: string = '';
   private lastKnownHostName: string = '';
+  private verifiedFullGrantIds: Set<string> = new Set<string>();
+  private verifiedFullChatLevel: boolean = false;
+  private pendingFullGrants: BotGrant[] = [];
+  private pendingFullChatLevel: boolean = false;
+  private fullConfirmDialogOpen: boolean = false;
 
   aboutToAppear(): void {
     if (this.prefill !== null) {
@@ -153,6 +166,7 @@ export struct NewBotPage {
       }
       this.model = '';
       this.effort = '';
+      this.handleHomeComputerSwitched();
       if (res.hostId.length > 0 && res.hostId !== prevHostId) {
         void this.store.refreshAgentOptions(res.hostId);
         void this.store.refreshBotTargets(res.hostId);
@@ -181,10 +195,91 @@ export struct NewBotPage {
     if (previous !== h.id) {
       this.model = '';
       this.effort = '';
+      this.handleHomeComputerSwitched();
       this.reconcileAgent();
       void this.store.refreshAgentOptions(h.id);
       void this.store.refreshBotTargets(h.id);
     }
+  }
+
+  private handleHomeComputerSwitched(): void {
+    this.verifiedFullGrantIds.clear();
+    this.verifiedFullChatLevel = false;
+    const split = partitionGrantsForHomeSwitch(this.grants, this.pendingFullGrants);
+    this.grants = split.keptGrants;
+    this.pendingFullGrants = split.reconfirmLocalFullGrants;
+    if (this.chatLevel === 'full') {
+      this.chatLevel = BOT_DEFAULT_CHAT_LEVEL;
+      this.pendingFullChatLevel = true;
+    }
+    this.presentNextFullAccessConfirm();
+  }
+
+  private presentNextFullAccessConfirm(): void {
+    if (this.fullConfirmDialogOpen) return;
+    const s = botV2Strings(this.lang());
+    const expectedHostId = this.hostId;
+    if (this.pendingFullChatLevel) {
+      this.fullConfirmDialogOpen = true;
+      const computerName = this.store.hostById(this.hostId)?.name ?? this.hostId;
+      this.getUIContext().showAlertDialog({
+        title: s.fullAccessConfirmTitle,
+        message: reconfirmFullChatLevelMessage(this.lang(), this.name, computerName),
+        primaryButton: {
+          value: s.cancel,
+          action: (): void => {
+            this.pendingFullChatLevel = false;
+            this.fullConfirmDialogOpen = false;
+            this.presentNextFullAccessConfirm();
+          },
+        },
+        secondaryButton: {
+          value: s.grantFullAccessAction,
+          fontColor: this.palette.dangerStrong,
+          action: async (): Promise<void> => {
+            this.pendingFullChatLevel = false;
+            const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
+            if (ok && this.hostId === expectedHostId) {
+              this.chatLevel = 'full';
+              this.verifiedFullChatLevel = true;
+            }
+            this.fullConfirmDialogOpen = false;
+            this.presentNextFullAccessConfirm();
+          },
+        },
+      });
+      return;
+    }
+    if (this.pendingFullGrants.length === 0) return;
+    const target = this.pendingFullGrants[0];
+    this.fullConfirmDialogOpen = true;
+    const targetLabel = this.grantLabel(target);
+    this.getUIContext().showAlertDialog({
+      title: s.fullAccessConfirmTitle,
+      message: reconfirmFullAccessGrantMessage(this.lang(), this.name, targetLabel),
+      primaryButton: {
+        value: s.cancel,
+        action: (): void => {
+          this.pendingFullGrants = this.pendingFullGrants.slice(1);
+          this.fullConfirmDialogOpen = false;
+          this.presentNextFullAccessConfirm();
+        },
+      },
+      secondaryButton: {
+        value: s.grantFullAccessAction,
+        fontColor: this.palette.dangerStrong,
+        action: async (): Promise<void> => {
+          this.pendingFullGrants = this.pendingFullGrants.slice(1);
+          const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
+          if (ok && this.hostId === expectedHostId) {
+            this.grants = mergeBotGrants(this.grants, [target]);
+            this.verifiedFullGrantIds.add(botGrantId(target));
+          }
+          this.fullConfirmDialogOpen = false;
+          this.presentNextFullAccessConfirm();
+        },
+      },
+    });
   }
 
   private lang(): AppLanguage {
@@ -266,11 +361,24 @@ export struct NewBotPage {
       this.agentId.length > 0;
   }
 
+  private hasUnverifiedFullAccess(): boolean {
+    if (this.chatLevel === 'full' && !this.verifiedFullChatLevel) return true;
+    return this.grants.some((g: BotGrant): boolean =>
+      botGrantIsFullAccess(g) && !this.verifiedFullGrantIds.has(botGrantId(g)),
+    );
+  }
+
   private async submitCreate(): Promise<void> {
     if (!this.canCreate()) return;
     this.creating = true;
     this.createError = '';
     try {
+      if (this.hasUnverifiedFullAccess()) {
+        const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
+        if (!ok) {
+          return;
+        }
+      }
       const draft: BotDraft = {
         name: this.name.trim(),
         handle: sanitizeBotHandleInput(this.handle.length > 0 ? this.handle : deriveBotHandle(this.name)),
@@ -383,7 +491,7 @@ export struct NewBotPage {
   }
 
   private grantLabel(g: BotGrant): string {
-    return botGrantDisplayLabel(g, this.store, this.hostId, this.lang());
+    return botGrantDisplayLabel(g, this.store, this.hostId, this.lang(), botV2Strings(this.lang()).wholeComputer);
   }
 
   build() {
@@ -816,6 +924,7 @@ export struct NewBotPage {
                     .height(24)
                     .onClick((): void => {
                       const gid = botGrantId(g);
+                      this.verifiedFullGrantIds.delete(gid);
                       this.grants = this.grants.filter((x: BotGrant): boolean => botGrantId(x) !== gid);
                     });
                   }
@@ -925,6 +1034,11 @@ export struct NewBotPage {
           lang: this.lang(),
           onDismiss: (): void => { this.addResourceOpen = false; },
           onAddGrants: (added: BotGrant[]): void => {
+            for (let i = 0; i < added.length; i++) {
+              if (botGrantIsFullAccess(added[i])) {
+                this.verifiedFullGrantIds.add(botGrantId(added[i]));
+              }
+            }
             this.grants = mergeBotGrants(this.grants, added);
           },
         });

@@ -1,3 +1,6 @@
+import { botGrantId, botGrantIsFullAccess } from './BotModelsV2';
+import type { BotGrant } from './BotModelsV2';
+
 // Pure state helpers for NewBotPage: stable home-computer and agent selection,
 // local full-access re-confirmation on home switch, and origin-host answer routing.
 
@@ -142,4 +145,57 @@ export function reconcileNewBotAgent(
     agentId: next,
     changed: currentAgentId.length > 0 && currentAgentId !== next,
   };
+}
+
+export interface NewBotHomeSwitchResult {
+  keptGrants: BotGrant[];
+  reconfirmLocalFullGrants: BotGrant[];
+}
+
+/** True when a grant targets the Bot's home computer (`hostId` is null or blank). */
+export function isLocalHostBotGrant(grant: BotGrant): boolean {
+  if (grant.kind === 'project' || grant.kind === 'folder' || grant.kind === 'computer') {
+    return grant.hostId === null || grant.hostId.trim().length === 0;
+  }
+  return false;
+}
+
+/**
+ * Separates grants on a home-computer switch: keeps non-full local grants and explicit remote/SSH/MCP
+ * grants, while pulling local (`hostId === null`) full-access grants out for re-confirmation against
+ * the newly selected home computer.
+ */
+export function partitionGrantsForHomeSwitch(
+  grants: BotGrant[],
+  existingPending: BotGrant[],
+): NewBotHomeSwitchResult {
+  const keptGrants: BotGrant[] = [];
+  const reconfirmLocalFullGrants: BotGrant[] = [];
+  const seenIds: Set<string> = new Set<string>();
+
+  for (let i = 0; i < existingPending.length; i++) {
+    const pending = existingPending[i];
+    if (isLocalHostBotGrant(pending) && botGrantIsFullAccess(pending)) {
+      const id = botGrantId(pending);
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        reconfirmLocalFullGrants.push(pending);
+      }
+    }
+  }
+
+  for (let i = 0; i < grants.length; i++) {
+    const grant = grants[i];
+    if (isLocalHostBotGrant(grant) && botGrantIsFullAccess(grant)) {
+      const id = botGrantId(grant);
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        reconfirmLocalFullGrants.push(grant);
+      }
+    } else {
+      keptGrants.push(grant);
+    }
+  }
+
+  return { keptGrants, reconfirmLocalFullGrants };
 }
