@@ -7829,7 +7829,9 @@ steps:
 
   describe('what is left of branch steps once a task is done (#984)', () => {
     /** Runs a task over two real branch steps that each commit a file, up to its last step. */
-    async function joined() {
+    async function joined(
+      prepare?: (worktree: WorktreeRecord, fixture: ReturnType<typeof makeGitRepoFixture>) => void,
+    ) {
       const fixture = makeGitRepoFixture('kettu-wf-left-')
       const exec = createExec(() => fixture.gitEnv).exec
       const worktrees = createWorktreeGit({
@@ -7858,10 +7860,10 @@ steps:
             ...request,
           }),
         // As the host removes them.
-        removeWorktree: async (projectPath, record, branch) => {
+        removeWorktree: async (projectPath, record, branch, options) => {
           const expected = await worktrees.inspect(projectPath, record)
           if (expected.uncommitted > 0) return
-          await worktrees.remove(projectPath, record, { branch, expected })
+          await worktrees.remove(projectPath, record, { branch, expected, ...options })
         },
       })
       const task = await h.start('parallel', { model: 'opus' })
@@ -7883,6 +7885,7 @@ steps:
         await working(stepId)
         fixture.commitFile(treeOf(stepId).path, `${stepId}.txt`, `${stepId}\n`, stepId)
       }
+      if (prepare) prepare(treeOf('a'), fixture)
       await report('a')
       await report('b')
       await working('join')
@@ -7917,6 +7920,43 @@ steps:
       })
       expect(fixture.runGit(fixture.repo, 'show', `${main.branch}:a.txt`)).toBe('a')
       expect(fixture.runGit(fixture.repo, 'show', `${main.branch}:b.txt`)).toBe('b')
+    }, 15_000)
+
+    it('keeps a merged lane with nested uncommitted work', async () => {
+      let nested!: string
+      const { main, a, finish } = await joined((worktree, fixture) => {
+        nested = path.join(worktree.path, '.worktrees', 'nested')
+        mkdirSync(path.dirname(nested), { recursive: true })
+        const exclude = fixture.runGit(worktree.path, 'rev-parse', '--git-path', 'info/exclude')
+        writeFileSync(path.resolve(worktree.path, exclude), '.worktrees/\n')
+        fixture.runGit(worktree.path, 'worktree', 'add', '-q', '-b', 'nested', nested, 'HEAD')
+        writeFileSync(path.join(nested, 'only-here.txt'), 'preserve\n')
+      })
+
+      const result = await finish()
+
+      expect(existsSync(path.join(nested, 'only-here.txt'))).toBe(true)
+      expect(result.branches).toContain(a.branch)
+      expect(existsSync(a.path)).toBe(true)
+      expect(result.warnings.some((entry) => entry.message.includes(nested))).toBe(true)
+      expect(existsSync(main.path)).toBe(true)
+    }, 15_000)
+
+    it('removes a merged lane with a clean pushed nested clone', async () => {
+      const { main, a, finish } = await joined((worktree, fixture) => {
+        const origin = path.join(fixture.fixture, 'nested-origin.git')
+        fixture.runGit(fixture.fixture, 'clone', '-q', '--bare', fixture.repo, origin)
+        const nested = path.join(worktree.path, '.worktrees', 'nested')
+        mkdirSync(path.dirname(nested), { recursive: true })
+        const exclude = fixture.runGit(worktree.path, 'rev-parse', '--git-path', 'info/exclude')
+        writeFileSync(path.resolve(worktree.path, exclude), '.worktrees/\n')
+        fixture.runGit(worktree.path, 'clone', '-q', origin, nested)
+      })
+
+      const result = await finish()
+
+      expect(result.branches).toEqual([main.branch, 'main'])
+      expect(existsSync(a.path)).toBe(false)
     }, 15_000)
 
     it('is also a branch with a commit made after it was merged', async () => {
