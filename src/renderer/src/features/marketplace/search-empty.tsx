@@ -33,7 +33,7 @@ export function SearchNothing({ title, text }: { title: string; text: string }) 
 }
 
 export function SearchFailed({ query, buckets }: { query: string; buckets: SearchBuckets }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const { t: tc } = useTranslation('common')
   const { useMarketplaceStore } = useHostScope()
   const clear = useClearSearch()
@@ -56,10 +56,16 @@ export function SearchFailed({ query, buckets }: { query: string; buckets: Searc
     }
   }
 
-  const detail = combineMarketErrorDetails([
-    buckets.communityError,
-    buckets.registry === 'failed' ? registryError : null,
-  ])
+  const detail = combineMarketErrorDetails(
+    [
+      { label: t('page.title'), error: buckets.communityError },
+      {
+        label: t('notes.sourceMcpCatalog'),
+        error: buckets.registry === 'failed' ? registryError : null,
+      },
+    ],
+    i18n.language,
+  )
   return (
     <EmptyState
       title={t('search.failedTitle')}

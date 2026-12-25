@@ -610,6 +610,8 @@ describe('catalogHasItems & resolveCatalogViewState', () => {
                 description: 'Example server',
                 version: '1.0.0',
                 updated: null,
+                repository: null,
+                website: null,
                 spec: {
                   type: 'http',
                   transport: 'streamable-http',
@@ -658,7 +660,7 @@ describe('catalogHasItems & resolveCatalogViewState', () => {
 })
 
 describe('extractMarketErrorDetail & combineMarketErrorDetails', () => {
-  it('strips duplicated unreachable prefixes and deduplicates identical errors', () => {
+  it('strips only known Marketplace wrapper prefixes including read templates and multiline errors', () => {
     expect(
       extractMarketErrorDetail(
         '没能读到鱼鱼 Code 市场：连不上鱼鱼 Code 市场：net::ERR_NAME_NOT_RESOLVED',
@@ -669,24 +671,75 @@ describe('extractMarketErrorDetail & combineMarketErrorDetails', () => {
         'Couldn’t reach the MCP Registry: Could not reach the MCP Registry: fetch failed',
       ),
     ).toBe('fetch failed')
+    expect(extractMarketErrorDetail('Could not read the MCP Registry: unexpected EOF')).toBe(
+      'unexpected EOF',
+    )
+    expect(extractMarketErrorDetail('没能读取 MCP Registry：连接提前断开')).toBe('连接提前断开')
+    expect(extractMarketErrorDetail('Could not read the MCP Registry: line 1\nline 2')).toBe(
+      'line 1\nline 2',
+    )
+    expect(extractMarketErrorDetail('没能读取 MCP Registry：第一行\n第二行')).toBe('第一行\n第二行')
     expect(extractMarketErrorDetail('MCP Registry 返回了 503。')).toBe('MCP Registry 返回了 503。')
     expect(extractMarketErrorDetail('   ')).toBeNull()
+  })
 
+  it('preserves URLs, host:port, and non-delimiter colons instead of truncating them', () => {
     expect(
-      combineMarketErrorDetails([
-        { label: 'MCP Registry', error: '连不上 MCP Registry：net::ERR_NAME_NOT_RESOLVED' },
-        { label: '市场', error: '连不上鱼鱼 Code 市场：net::ERR_NAME_NOT_RESOLVED' },
-      ]),
+      extractMarketErrorDetail(
+        'Could not reach https://registry.modelcontextprotocol.io:443 (ECONNREFUSED)',
+      ),
+    ).toBe('Could not reach https://registry.modelcontextprotocol.io:443 (ECONNREFUSED)')
+    expect(extractMarketErrorDetail('Could not reach github.com:443: connect ETIMEDOUT')).toBe(
+      'Could not reach github.com:443: connect ETIMEDOUT',
+    )
+    expect(extractMarketErrorDetail('连不上代理 127.0.0.1:7890')).toBe('连不上代理 127.0.0.1:7890')
+    expect(extractMarketErrorDetail('无法连接 https://api.github.com：超时')).toBe(
+      '无法连接 https://api.github.com：超时',
+    )
+  })
+
+  it('redacts embedded URL credentials, Bearer tokens, and token query parameters', () => {
+    const out = extractMarketErrorDetail(
+      'Could not reach the MCP Registry: proxy http://alice:s3cr3t@127.0.0.1:7890 failed with Authorization: Bearer tok_secret_123 on https://api.example.com/list?token=abc999&page=1',
+    )
+    expect(out).not.toContain('alice:s3cr3t')
+    expect(out).not.toContain('tok_secret_123')
+    expect(out).not.toContain('abc999')
+    expect(out).toContain('http://127.0.0.1:7890')
+    expect(out).toContain('Bearer <redacted>')
+    expect(out).toContain('token=<redacted>&page=1')
+  })
+
+  it('omits source label for a single source and groups shared errors across multiple sources', () => {
+    expect(
+      combineMarketErrorDetails(
+        [{ label: 'MCP 目录', error: '连不上 MCP Registry：net::ERR_NAME_NOT_RESOLVED' }],
+        'zh-CN',
+      ),
     ).toBe('net::ERR_NAME_NOT_RESOLVED')
 
     expect(
-      combineMarketErrorDetails([
-        { label: 'MCP Registry', error: 'Could not reach the MCP Registry: fetch failed' },
-        {
-          label: 'Marketplace',
-          error: 'Could not reach the Yuyu Code Marketplace: net::ERR_NAME_NOT_RESOLVED',
-        },
-      ]),
-    ).toBe('MCP Registry: fetch failed\nMarketplace: net::ERR_NAME_NOT_RESOLVED')
+      combineMarketErrorDetails(
+        [
+          { label: 'MCP 目录', error: '连不上 MCP Registry：net::ERR_NAME_NOT_RESOLVED' },
+          { label: '市场', error: '连不上鱼鱼 Code 市场：net::ERR_NAME_NOT_RESOLVED' },
+        ],
+        'zh-CN',
+      ),
+    ).toBe('MCP 目录、市场：net::ERR_NAME_NOT_RESOLVED')
+
+    expect(
+      combineMarketErrorDetails(
+        [
+          { label: 'MCP Registry', error: 'Could not reach the MCP Registry: fetch failed' },
+          {
+            label: 'Marketplace',
+            error: 'Could not reach the Yuyu Code Marketplace: fetch failed',
+          },
+          { label: 'anthropics/skills', error: 'HTTP 403 rate limit' },
+        ],
+        'en',
+      ),
+    ).toBe('MCP Registry, Marketplace: fetch failed\nanthropics/skills: HTTP 403 rate limit')
   })
 })

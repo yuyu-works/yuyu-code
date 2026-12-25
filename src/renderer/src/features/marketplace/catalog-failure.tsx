@@ -85,17 +85,20 @@ export function CatalogFailedState({
 
 /** Unreachable state for the MCP servers kind page. */
 export function McpCatalogFailed({ model }: { model: McpPageModel }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
   const catalogOff = useMarketplaceCatalogOffHere()
   return (
     <CatalogFailedState
       title={model.catalogError ? t('catalog.failedTitle') : t('notes.communityBrief')}
       text={t('catalog.failedText')}
-      detail={combineMarketErrorDetails([
-        { label: 'MCP Registry', error: model.catalogError },
-        { label: t('v2.spaces.discover'), error: model.communityError },
-      ])}
+      detail={combineMarketErrorDetails(
+        [
+          { label: t('notes.sourceMcpCatalog'), error: model.catalogError },
+          { label: t('page.title'), error: model.communityError },
+        ],
+        i18n.language,
+      )}
       onRetry={async () => {
         const store = useMarketplaceStore.getState()
         const tasks: Promise<unknown>[] = []
@@ -131,7 +134,7 @@ export function WorkflowsCatalogFailed({
   model: SimpleKindPageModel
   src: DiscoverSources
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
   const communityError = src.communityPages[communityScopeKey(model.communityScope)]?.error
   return (
@@ -142,7 +145,13 @@ export function WorkflowsCatalogFailed({
           : t('notes.communityBrief')
       }
       text={t('catalog.failedText')}
-      detail={combineMarketErrorDetails([model.error, src.workflowsError])}
+      detail={combineMarketErrorDetails(
+        [
+          { label: t('page.title'), error: communityError },
+          { label: t('page.tabs.workflow'), error: src.workflowsError },
+        ],
+        i18n.language,
+      )}
       onRetry={async () => {
         await Promise.all([
           scope.useMarketplaceStore.getState().loadCommunity(model.communityScope, true),
@@ -155,7 +164,7 @@ export function WorkflowsCatalogFailed({
 
 /** Unreachable state for the Skills kind page. */
 export function SkillsCatalogFailed({ model }: { model: SkillsPageModel }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
   const catalogOff = useMarketplaceCatalogOffHere()
   return (
@@ -164,7 +173,16 @@ export function SkillsCatalogFailed({ model }: { model: SkillsPageModel }) {
         model.skillsErrors.length > 0 ? t('notes.skillsFailedTitle') : t('notes.communityBrief')
       }
       text={t('catalog.failedText')}
-      detail={combineMarketErrorDetails([...model.skillsErrors, model.communityError])}
+      detail={combineMarketErrorDetails(
+        [
+          ...model.skillsErrors.map((entry) => ({
+            label: entry.repoId ?? t('page.tabs.skills'),
+            error: entry.error,
+          })),
+          { label: t('page.title'), error: model.communityError },
+        ],
+        i18n.language,
+      )}
       onRetry={async () => {
         const store = useMarketplaceStore.getState()
         const tasks: Promise<unknown>[] = [store.loadSkills(true)]

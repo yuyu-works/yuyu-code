@@ -1,7 +1,9 @@
 // Pure Marketplace Discover logic: publisher display names, skill scenario mapping,
 // relevance-ranked search scoring, and case-insensitive match highlighting.
 
+import { REDACTED } from './log/redact'
 import type { CatalogServer, MarketCatalog, MarketSearch, SkillCategory } from './marketplace'
+import { redactCredentialsInText } from './proxy-text'
 
 export type DiscoverSearchKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
 
@@ -777,14 +779,26 @@ export function resolveCatalogViewState(input: CatalogViewStateInput): CatalogVi
   return 'empty'
 }
 
+// Match only our own localized Marketplace/registry wrapper prefixes (including multiline causes),
+// never splitting on URL schemes (`://`), `host:port`, or colons inside arbitrary error messages.
 const DUPLICATE_ERROR_PREFIXES: readonly RegExp[] = [
-  /^(?:Could not reach|Couldn[’']t (?:reach|read|search)) [^:]+:\s*(.+)$/i,
-  /^(?:连不上|无法连接|无法读取|无法搜索|没能读到|读不到)[^：:]+[：:]\s*(.+)$/,
+  /^(?:Could not (?:reach|read)|Couldn[’']t (?:reach|read|search)) (?:the MCP Registry|(?:more of )?the (?:Kettu|Yuyu Code) Marketplace|the skills catalog(?:, so it may be out of date)?|the plugins|\d+ skill repositor(?:y|ies), so some skills may be missing or out of date|[^\s/:]+\/[^\s/:]+(?: again, so these may be out of date)?):(?![/]{2}|\d+\b)\s*([\s\S]+)$/i,
+  /^(?:(?:连不上|无法连接|无法读取|无法重新读取|无法搜索|没能读到|没能读取|读不到)\s*(?:MCP Registry|(?:Kettu|鱼鱼 Code)\s*市场(?:后面的内容)?|技能目录(?:，内容可能不是最新的)?|插件|[^\s/：:]+\/[^\s/：:]+(?:，下面的可能不是最新的)?)|有 \d+ 个技能仓库没能读到，部分技能可能缺失或不是最新的)(?:：|:(?![/]{2}|\d+\b))\s*([\s\S]+)$/,
 ]
 
+const BEARER_OR_BASIC_CRED = /\b(Bearer|Basic)([ \t]+)[^\s"'\\,;)]+/gi
+const QUERY_TOKEN_CRED =
+  /([?&;\s,]|\b)((?:access_|auth_|refresh_|id_)?token|api_?key)=([^&\s"'\\,;)#]+)/gi
+
+function redactMarketCredentials(text: string): string {
+  return redactCredentialsInText(text)
+    .replace(BEARER_OR_BASIC_CRED, `$1$2${REDACTED}`)
+    .replace(QUERY_TOKEN_CRED, `$1$2=${REDACTED}`)
+}
+
 /**
- * Strips repeated "Could not reach …:" / "连不上…：" prefixes from a Marketplace error so the
- * technical detail shown inside Details does not echo the user-facing summary sentence.
+ * Strips repeated localized Marketplace wrapper prefixes and redacts embedded credentials
+ * (`user:pass@`, `Bearer ...`, `token=...`) before showing technical details inside Details.
  */
 export function extractMarketErrorDetail(raw: string | null | undefined): string | null {
   let text = raw?.trim() ?? ''
@@ -802,38 +816,58 @@ export function extractMarketErrorDetail(raw: string | null | undefined): string
     if (!stripped || stripped === text) break
     text = stripped
   }
-  return text
+  const safe = redactMarketCredentials(text).trim()
+  return safe || null
+}
+
+export interface MarketErrorEntry {
+  label?: string
+  error: string | null | undefined
 }
 
 /**
- * Combines failure details from one or more Marketplace sources into a single deduplicated text
- * block suitable for a collapsible Details panel.
+ * Combines failure details from one or more Marketplace sources for a collapsible Details panel.
+ * A single failing source omits its label; multiple sources are grouped by error text so each
+ * distinct error appears once as `Source A, Source B: error` (or `来源 A、来源 B：报错` in zh).
  */
 export function combineMarketErrorDetails(
-  entries: readonly (
-    string | { label?: string; error: string | null | undefined } | null | undefined
-  )[],
+  entries: readonly (string | MarketErrorEntry | null | undefined)[],
+  locale?: string,
 ): string | null {
-  const cleaned: { label?: string; detail: string }[] = []
+  const uniqueEntries: { label?: string; detail: string }[] = []
+  const seenPairs = new Set<string>()
   for (const entry of entries) {
     if (!entry) continue
     const raw = typeof entry === 'string' ? entry : entry.error
     const label = typeof entry === 'string' ? undefined : entry.label?.trim() || undefined
     const detail = extractMarketErrorDetail(raw)
     if (!detail) continue
-    cleaned.push({ label, detail })
+    const pairKey = `${label ?? ''}\0${detail}`
+    if (seenPairs.has(pairKey)) continue
+    seenPairs.add(pairKey)
+    uniqueEntries.push({ label, detail })
   }
-  if (cleaned.length === 0) return null
-  const uniqueDetails = [...new Set(cleaned.map((item) => item.detail))]
-  const [onlyDetail] = uniqueDetails
-  if (uniqueDetails.length === 1 && onlyDetail !== undefined) return onlyDetail
-  const seen = new Set<string>()
+  if (uniqueEntries.length === 0) return null
+  if (uniqueEntries.length === 1) {
+    const [only] = uniqueEntries
+    return only ? only.detail : null
+  }
+  const groups = new Map<string, string[]>()
+  for (const item of uniqueEntries) {
+    const labels = groups.get(item.detail) ?? []
+    if (item.label && !labels.includes(item.label)) labels.push(item.label)
+    groups.set(item.detail, labels)
+  }
+  const isZh = locale
+    ? locale.toLowerCase().startsWith('zh')
+    : uniqueEntries.some(
+        (item) => /[\u4e00-\u9fff]/.test(item.label ?? '') || /[\u4e00-\u9fff]/.test(item.detail),
+      )
+  const listSep = isZh ? '、' : ', '
+  const colon = isZh ? '：' : ': '
   const lines: string[] = []
-  for (const item of cleaned) {
-    const line = item.label ? `${item.label}: ${item.detail}` : item.detail
-    if (seen.has(line)) continue
-    seen.add(line)
-    lines.push(line)
+  for (const [detail, labels] of groups) {
+    lines.push(labels.length > 0 ? `${labels.join(listSep)}${colon}${detail}` : detail)
   }
   return lines.join('\n')
 }

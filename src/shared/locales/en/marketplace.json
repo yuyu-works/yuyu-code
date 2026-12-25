@@ -484,7 +484,8 @@
     "skillRepositoriesBrief_other": "Couldn’t read {{count}} skill repositories, so some skills may be missing or out of date.",
     "searchBrief": "Couldn’t search the MCP Registry.",
     "themesBrief": "Couldn’t load Marketplace themes.",
-    "avatarPacksBrief": "Couldn’t load Marketplace Bot avatar packs."
+    "avatarPacksBrief": "Couldn’t load Marketplace Bot avatar packs.",
+    "sourceMcpCatalog": "MCP catalog"
   },
   "empty": {
     "skillsTitle": "No skills to show",

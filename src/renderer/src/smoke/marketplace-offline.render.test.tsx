@@ -276,7 +276,10 @@ describe.each(['en', 'zh-CN'] as const)(
 
       const detailsToggle = screen.getByRole('button', { name: isZh ? '详情' : 'Details' })
       fireEvent.click(detailsToggle)
-      expect(view.container.textContent).toContain('net::ERR_NAME_NOT_RESOLVED')
+      const detailCode = view.container.querySelector('.k-mkt-details__code')?.textContent ?? ''
+      expect(detailCode).toContain('net::ERR_NAME_NOT_RESOLVED')
+      expect(detailCode).toContain(isZh ? 'MCP 目录、市场：' : 'MCP catalog, Marketplace: ')
+      expect(detailCode).not.toContain(isZh ? '发现' : 'Discover')
 
       const beforeCatalog = catalogCalls.mock.calls.length
       const beforeCommunity = communityCalls.mock.calls.length
@@ -403,6 +406,12 @@ describe.each(['en', 'zh-CN'] as const)(
         expect(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })).toBeTruthy()
         expect(view.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
         expect(view.container.querySelectorAll('.k-mkt-stale').length).toBe(0)
+        if (tab === 'skills') {
+          fireEvent.click(screen.getByRole('button', { name: isZh ? '详情' : 'Details' }))
+          const detailCode = view.container.querySelector('.k-mkt-details__code')?.textContent ?? ''
+          expect(detailCode).toContain('anthropics/skills')
+          expect(detailCode).not.toContain(isZh ? '发现' : 'Discover')
+        }
         cleanup()
       }
     })

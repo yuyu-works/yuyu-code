@@ -580,14 +580,17 @@ function DiscoverBody({
             <CatalogFailedState
               title={t('catalog.discoverFailedTitle')}
               text={t('catalog.failedText')}
-              detail={combineMarketErrorDetails([
-                { label: t('sections.mcp'), error: discoverState.catalogError },
-                { label: t('v2.spaces.discover'), error: discoverState.communityError },
-                ...discoverState.skillsErrors.map((error) => ({
-                  label: t('page.tabs.skills'),
-                  error,
-                })),
-              ])}
+              detail={combineMarketErrorDetails(
+                [
+                  { label: t('notes.sourceMcpCatalog'), error: discoverState.catalogError },
+                  { label: t('page.title'), error: discoverState.communityError },
+                  ...discoverState.skillsErrors.map((entry) => ({
+                    label: entry.repoId ?? t('page.tabs.skills'),
+                    error: entry.error,
+                  })),
+                ],
+                locale,
+              )}
               onRetry={retryDiscoverHome}
             />
           ) : sections.length === 0 ? (
@@ -697,7 +700,7 @@ function DiscoverNotes({
   src: DiscoverSources
   appearanceFilter?: AppearanceFilter
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
   const { useMarketplaceStore } = scope
   const catalogError = useMarketplaceStore((s) => s.catalogError)
@@ -819,6 +822,7 @@ function DiscoverNotes({
           key="community"
           detail={combineMarketErrorDetails(
             failedScopes.map((entry) => ({ label: entry.label, error: entry.error })),
+            i18n.language,
           )}
           action={<Retry onRetry={retryAppearance} />}
         >

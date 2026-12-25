@@ -587,11 +587,16 @@ export function buildDiscoverAllSections(
   return sections
 }
 
+export interface SkillSourceError {
+  repoId: string | null
+  error: string
+}
+
 export interface DiscoverAllState {
   viewState: CatalogViewState
   catalogError: string | null
   communityError: string | null
-  skillsErrors: string[]
+  skillsErrors: SkillSourceError[]
 }
 
 /** Classifies Discover home when no shelves have items: loading, failed, empty, or ready. */
@@ -602,11 +607,13 @@ export function buildDiscoverAllState(
   const communityPage = src.catalogOff ? undefined : src.communityPages[communityScopeKey({})]
   const catalogError = src.catalog?.error ?? src.catalogError ?? null
   const communityError = src.catalogOff ? null : (communityPage?.error ?? null)
-  const skillsErrors: string[] = []
+  const skillsErrors: SkillSourceError[] = []
   const topSkillsError = src.skills?.error ?? src.skillsError ?? null
-  if (topSkillsError && !src.skills?.repositories) skillsErrors.push(topSkillsError)
+  if (topSkillsError && !src.skills?.repositories) {
+    skillsErrors.push({ repoId: null, error: topSkillsError })
+  }
   for (const repo of src.skills?.repositories ?? []) {
-    if (repo.error) skillsErrors.push(repo.error)
+    if (repo.error) skillsErrors.push({ repoId: repo.id, error: repo.error })
   }
   const communityPending =
     !src.catalogOff && (!communityPage || (communityPage.at === 0 && communityPage.loading))
@@ -615,7 +622,7 @@ export function buildDiscoverAllState(
   const viewState = resolveCatalogViewState({
     itemCount: sections.length,
     pending,
-    errors: [catalogError, communityError, ...skillsErrors],
+    errors: [catalogError, communityError, ...skillsErrors.map((e) => e.error)],
   })
   return { viewState, catalogError, communityError, skillsErrors }
 }
@@ -1040,7 +1047,7 @@ export interface SkillsPageModel extends KindPaginationMeta {
   publishers: { name: string; count: number }[]
   pending: boolean
   viewState: CatalogViewState
-  skillsErrors: string[]
+  skillsErrors: SkillSourceError[]
   communityError: string | null
   communityScope: { kind: 'skill' }
 }
@@ -1056,11 +1063,13 @@ export function buildSkillsPageModel(
   const comm = communityTotalOf(pages)
   const communityError = src.catalogOff ? null : (pages?.error ?? null)
   const communityPending = !src.catalogOff && (!pages || (pages.at === 0 && pages.loading))
-  const skillsErrors: string[] = []
+  const skillsErrors: SkillSourceError[] = []
   const topSkillsError = src.skills?.error ?? src.skillsError ?? null
-  if (topSkillsError && !src.skills?.repositories) skillsErrors.push(topSkillsError)
+  if (topSkillsError && !src.skills?.repositories) {
+    skillsErrors.push({ repoId: null, error: topSkillsError })
+  }
   for (const repo of src.skills?.repositories ?? []) {
-    if (repo.error) skillsErrors.push(repo.error)
+    if (repo.error) skillsErrors.push({ repoId: repo.id, error: repo.error })
   }
 
   interface RankedSkill {
@@ -1148,7 +1157,7 @@ export function buildSkillsPageModel(
   const viewState = resolveCatalogViewState({
     itemCount: all.length,
     pending,
-    errors: [...skillsErrors, communityError],
+    errors: [...skillsErrors.map((e) => e.error), communityError],
   })
 
   const unfiltered = opts.publisher === 'all' && opts.scenario === 'all'
