@@ -89,7 +89,7 @@ function makeRemoteScope(
     loaded: true,
     error: null,
     load: async () => {},
-    update: async () => DEFAULT_SETTINGS,
+    update: async () => {},
   }))
   return {
     ...LOCAL_SCOPE,
@@ -169,6 +169,9 @@ describe.each([
     const dialog = screen.getByRole('dialog')
     expect(dialog.textContent).toContain('agent-inbox.json.corrupt-2026-10-20T12-00-00-000Z.json')
     expect(dialog.textContent).toContain('threads.db.corrupt-2026-10-20T12-00-00-000Z')
+    if (copy.locale === 'en') {
+      expect(dialog.textContent).toContain('once these backup files are moved away or removed')
+    }
 
     // Removing the backups clears the pause immediately without restart.
     await act(async () => {
@@ -291,6 +294,10 @@ describe.each([
     const dialog = screen.getByRole('dialog')
     expect(dialog.textContent).toContain('bots-requests.json.corrupt-2026-10-20T12-00-00-000Z.json')
     expect(dialog.textContent).toContain(copy.remoteHostHint)
+    if (copy.locale === 'en') {
+      expect(dialog.textContent).toContain('This backup file is on “Build Box”.')
+      expect(dialog.textContent).toContain('once it is moved away or removed')
+    }
     expect(within(dialog).queryByRole('button', { name: copy.showInFinder })).toBeNull()
   })
 
@@ -315,6 +322,10 @@ describe.each([
 
     const dialog = screen.getByRole('dialog')
     expect(dialog.textContent).toContain('threads.db')
+    if (copy.locale === 'en') {
+      expect(dialog.textContent).toContain('while this file has unreadable records.')
+      expect(dialog.textContent).toContain('Once it is resolved, auto-archive can resume.')
+    }
     expect(dialog.textContent).not.toContain(
       copy.locale === 'en' ? 'moved away or removed' : '移走或删掉',
     )

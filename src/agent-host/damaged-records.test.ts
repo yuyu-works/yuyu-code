@@ -264,3 +264,43 @@ it('refreshes open-work copies and session-wide holds without restart once backu
   expect(damaged.allSessionHoldFiles()).toEqual([])
   expect(damaged.mayUse('sessions', 'any-session')).toBe(false)
 })
+
+it('keeps an unwritten backup as unread across refresh until seen on disk', async () => {
+  const sessionsBackup = path.join(state, 'sessions.json.corrupt-2026-10-20T12-00-00-000Z.json')
+  const requestsBackup = path.join(
+    state,
+    'bots-requests.json.corrupt-2026-10-20T12-00-00-000Z.json',
+  )
+  const damaged = await loaded()
+  await damaged.note('sessions', { backup: sessionsBackup, records: [{ id: 's1' }] })
+  await damaged.note('bot-requests', {
+    backup: requestsBackup,
+    records: [{ id: 'r1', sessionId: 's2' }],
+  })
+
+  // Before either backup copy lands on disk, refresh must not mistake ENOENT for removal.
+  await damaged.refresh()
+  expect(damaged.mayBe('sessions', 's1')).toBe(true)
+  expect(damaged.mayUse('sessions', 'any-session')).toBe(true)
+  expect(damaged.allSessionHoldFiles()).toEqual([path.join(state, 'sessions.json')])
+  expect(damaged.mayBe('bot-requests', 'r1')).toBe(true)
+  expect(damaged.mayBe('bot-requests', 's2')).toBe(true)
+
+  // Once the copy lands on disk, refresh sees it and reports the backup path.
+  await copyOf('sessions.json')
+  await copyOf('bots-requests.json')
+  await damaged.refresh()
+  expect(damaged.allSessionHoldFiles()).toEqual([sessionsBackup])
+
+  // Removing a copy that has been seen on disk clears only that entry.
+  await rm(sessionsBackup)
+  await damaged.refresh()
+  expect(damaged.allSessionHoldFiles()).toEqual([])
+  expect(damaged.mayUse('sessions', 'any-session')).toBe(false)
+  expect(damaged.mayBe('sessions', 's1')).toBe(false)
+  expect(damaged.mayBe('bot-requests', 'r1')).toBe(true)
+
+  await rm(requestsBackup)
+  await damaged.refresh()
+  expect(damaged.mayBe('bot-requests', 'r1')).toBe(false)
+})

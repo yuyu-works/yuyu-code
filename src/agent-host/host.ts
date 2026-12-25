@@ -823,6 +823,8 @@ export interface HostOptions {
   ensureProtocolBridge?: (onProgress: (percent: number) => void) => Promise<string>
   /** Optional protocol conversion sidecar spawner override for tests. */
   spawnProtocolBridge?: SpawnBridgeHelper
+  /** yuyu: Optional state-folder watcher override for tests. */
+  watchState?: (dir: string, listener: () => void) => Pick<FSWatcher, 'close' | 'on'>
   /**
    * What the daemon's own entries in agents' files run, its `kettu` command; the desktop app's
    * run the bridge itself.
@@ -1085,7 +1087,7 @@ export class AgentHost {
   private readonly returnedStore: ReturnType<typeof returnedFile>
   /** yuyu: Last reported pause key so changes broadcast once and clear the sweep wait. */
   private lastIdleArchivePauseKey = ''
-  private idleArchivePauseWatcher: FSWatcher | null = null
+  private idleArchivePauseWatcher: Pick<FSWatcher, 'close' | 'on'> | null = null
   private idleArchivePauseWatchTimer: ReturnType<typeof setTimeout> | null = null
   private idleArchivePauseRefresh: Promise<string[]> = Promise.resolve([])
   /** yuyu: Some stored task could not be read, so what is still open is not known. */
@@ -6773,6 +6775,20 @@ export class AgentHost {
     if (JSON.stringify(previous.idleSessions) !== JSON.stringify(next.idleSessions)) {
       this.idleRelease.notify()
     }
+    // yuyu: Only watch state/ for pause recovery while auto-archive is active and paused.
+    const prevIdleArchiveActive =
+      effectiveIdleArchiveDays(
+        previous.archiveInactiveDays,
+        previous.archiveInactiveConfirmedDays,
+      ) !== null
+    const nextIdleArchiveActive = this.idleArchiveActive()
+    if (prevIdleArchiveActive !== nextIdleArchiveActive) {
+      if (!nextIdleArchiveActive) {
+        this.closeIdleArchivePauseWatcher()
+      } else {
+        void this.refreshIdleArchivePause()
+      }
+    }
     if (
       JSON.stringify(resolveExternalMcpSettings(previous.mcp.kettu.external)) !==
       JSON.stringify(resolveExternalMcpSettings(next.mcp.kettu.external))
@@ -11007,6 +11023,16 @@ export class AgentHost {
     return next
   }
 
+  /** yuyu: Whether auto-archive is currently enabled and confirmed on this host. */
+  private idleArchiveActive(): boolean {
+    return (
+      effectiveIdleArchiveDays(
+        this.settings.archiveInactiveDays,
+        this.settings.archiveInactiveConfirmedDays,
+      ) !== null
+    )
+  }
+
   private closeIdleArchivePauseWatcher(): void {
     if (this.idleArchivePauseWatchTimer) {
       clearTimeout(this.idleArchivePauseWatchTimer)
@@ -11017,24 +11043,24 @@ export class AgentHost {
   }
 
   private syncIdleArchivePauseWatcher(paused: boolean): void {
-    if (!paused || this.stopping) {
+    if (!paused || !this.idleArchiveActive() || this.stopping) {
       this.closeIdleArchivePauseWatcher()
       return
     }
     if (this.idleArchivePauseWatcher) return
+    const stateDir = path.join(this.options.userDataPath, 'state')
+    const onChange = (): void => {
+      if (this.idleArchivePauseWatchTimer) clearTimeout(this.idleArchivePauseWatchTimer)
+      this.idleArchivePauseWatchTimer = setTimeout(() => {
+        this.idleArchivePauseWatchTimer = null
+        if (!this.stopping) void this.refreshIdleArchivePause()
+      }, 150)
+      this.idleArchivePauseWatchTimer.unref?.()
+    }
     try {
-      const watcher = fsWatch(
-        path.join(this.options.userDataPath, 'state'),
-        { persistent: false },
-        () => {
-          if (this.idleArchivePauseWatchTimer) clearTimeout(this.idleArchivePauseWatchTimer)
-          this.idleArchivePauseWatchTimer = setTimeout(() => {
-            this.idleArchivePauseWatchTimer = null
-            if (!this.stopping) void this.refreshIdleArchivePause()
-          }, 150)
-          this.idleArchivePauseWatchTimer.unref?.()
-        },
-      )
+      const watcher = this.options.watchState
+        ? this.options.watchState(stateDir, onChange)
+        : fsWatch(stateDir, { persistent: false }, onChange)
       watcher.on('error', () => this.closeIdleArchivePauseWatcher())
       this.idleArchivePauseWatcher = watcher
     } catch {

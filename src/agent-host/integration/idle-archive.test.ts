@@ -1,6 +1,7 @@
 // Archiving what was left alone, over a whole host: beside plain sessions, the chats next to a
 // Bot's main one and the workflow tasks that ended go too, each in its own list as well.
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { watch as fsWatch } from 'node:fs'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest'
@@ -595,4 +596,167 @@ it('reports unreadable dispatches.json and resumes without restart once handled'
   expect(
     (await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt,
   ).not.toBeNull()
+})
+
+it('resumes via state watcher and clears the sweep wait without calling idleArchivePause', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+
+  const copy = path.join(dir, 'state', 'agent-inbox.json.corrupt-2026-10-20T12-00-00-000Z.json')
+  await writeFile(copy, '{ "version": 1, ')
+
+  const restarted = await start({ userDataPath: dir })
+  const w = restarted.window
+  await pass(8)
+  expect((await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt).toBeNull()
+
+  // Remove the backup without calling sessions.idleArchivePause; the watcher broadcasts the change.
+  await rm(copy)
+  await w.until(
+    () =>
+      w.events.some(
+        (event) => event.type === 'idleArchive.changed' && event.pause.files.length === 0,
+      ),
+    10_000,
+  )
+
+  // Advancing one minute (well under the 1-hour sweep interval) must archive immediately via resume().
+  const archiver = ticks.mock.contexts.at(-1) as IdleArchiver
+  vi.setSystemTime(Date.now() + IDLE_ARCHIVE_TICK_MS)
+  await archiver.tick()
+  expect(
+    (await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt,
+  ).not.toBeNull()
+})
+
+it('resumes on the next archiver tick when the state folder cannot be watched', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+
+  const copy = path.join(dir, 'state', 'agent-inbox.json.corrupt-2026-10-20T12-00-00-000Z.json')
+  await writeFile(copy, '{ "version": 1, ')
+
+  const restarted = await start({
+    userDataPath: dir,
+    watchState: () => {
+      throw Object.assign(new Error('watch limit reached'), { code: 'ENOSPC' })
+    },
+  })
+  const w = restarted.window
+  await pass(8)
+  expect((await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt).toBeNull()
+
+  // Without a watcher or manual RPC, the next 1-minute tick refreshes pause state and archives.
+  await rm(copy)
+  const archiver = ticks.mock.contexts.at(-1) as IdleArchiver
+  vi.setSystemTime(Date.now() + IDLE_ARCHIVE_TICK_MS)
+  await archiver.tick()
+  expect(
+    w.events.some(
+      (event) => event.type === 'idleArchive.changed' && event.pause.files.length === 0,
+    ),
+  ).toBe(true)
+  expect(
+    (await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt,
+  ).not.toBeNull()
+})
+
+it('archives nothing when a damaged sessions backup fails to write before refresh', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const first = await newSession(window, host.project)
+  const second = await newSession(window, host.project)
+  await host.stop()
+
+  // Inject a damaged session record without parentId (session-wide hold) and block damaged-records.json
+  // writes so the backup copy cannot be written during startup before host.damaged.refresh() runs.
+  const sessionsPath = path.join(dir, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(sessionsPath, 'utf8')) as SessionsFile
+  await writeFile(
+    sessionsPath,
+    JSON.stringify({
+      ...saved,
+      sessions: [...saved.sessions, { id: 'corrupt-session', agentId: 7 }],
+    }),
+  )
+  const blocker = path.join(dir, 'state', 'damaged-records.json.tmp')
+  await mkdir(blocker)
+
+  const restarted = await start({ userDataPath: dir })
+  const w = restarted.window
+  expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({
+    files: [sessionsPath],
+  })
+  await pass(8)
+  expect((await w.request('sessions.summary', { sessionId: first })).summary?.archivedAt).toBeNull()
+  expect(
+    (await w.request('sessions.summary', { sessionId: second })).summary?.archivedAt,
+  ).toBeNull()
+
+  // Once disk writes succeed again, saving writes the backup copy and removing it resumes archiving.
+  await rm(blocker, { recursive: true })
+  await w.request('sessions.pin', { sessionId: second, pinned: true })
+  await w.request('sessions.pin', { sessionId: second, pinned: false })
+  await expect
+    .poll(async () => (await w.request('sessions.idleArchivePause', undefined)).files, PATIENT)
+    .toEqual([expect.stringMatching(/sessions\.json\.corrupt-/)])
+
+  await removeCopies(dir)
+  await w.until(
+    () =>
+      w.events.some(
+        (event) => event.type === 'idleArchive.changed' && event.pause.files.length === 0,
+      ),
+    10_000,
+  )
+  const archiver = ticks.mock.contexts.at(-1) as IdleArchiver
+  vi.setSystemTime(Date.now() + IDLE_ARCHIVE_TICK_MS)
+  await archiver.tick()
+  expect(
+    (await w.request('sessions.summary', { sessionId: first })).summary?.archivedAt,
+  ).not.toBeNull()
+})
+
+it('watches state/ only while auto-archive is enabled and closes the watcher when turned off', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host } = await start({ userDataPath: dir, settings: settingsWith(null) })
+  await host.stop()
+
+  const copy = path.join(dir, 'state', 'agent-inbox.json.corrupt-2026-10-20T12-00-00-000Z.json')
+  await writeFile(copy, '{ "version": 1, ')
+
+  const watchers: { closed: boolean }[] = []
+  const watchState = (stateDir: string, listener: () => void) => {
+    const entry = { closed: false }
+    watchers.push(entry)
+    const real = fsWatch(stateDir, { persistent: false }, listener)
+    return {
+      on: real.on.bind(real),
+      close: () => {
+        entry.closed = true
+        real.close()
+      },
+    }
+  }
+
+  // Disabled on startup: no watcher is opened, yet Settings can still read the pause reason.
+  const started = await start({ userDataPath: dir, settings: settingsWith(null), watchState })
+  expect(watchers).toHaveLength(0)
+  expect(await started.window.request('sessions.idleArchivePause', undefined)).toEqual({
+    files: [copy],
+  })
+  expect(watchers).toHaveLength(0)
+
+  // Turning auto-archive on starts watching state/.
+  await started.host.host.updateSettings(settingsWith(7))
+  await expect.poll(() => watchers.length, PATIENT).toBe(1)
+  expect(watchers[0]!.closed).toBe(false)
+
+  // Turning auto-archive off closes the watcher immediately.
+  await started.host.host.updateSettings(settingsWith(null))
+  expect(watchers[0]!.closed).toBe(true)
 })

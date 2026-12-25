@@ -73,11 +73,17 @@ export function IdleArchiveDescription() {
           >
             {hostId === null
               ? allBackups
-                ? t('yuyu:idleArchive.filesHint')
-                : t('yuyu:idleArchive.filesHintLive')
+                ? t('yuyu:idleArchive.filesHint', { count: note.files.length })
+                : t('yuyu:idleArchive.filesHintLive', { count: note.files.length })
               : allBackups
-                ? t('yuyu:idleArchive.filesHintOn', { host: resolveHostLabel(hostId) })
-                : t('yuyu:idleArchive.filesHintLiveOn', { host: resolveHostLabel(hostId) })}
+                ? t('yuyu:idleArchive.filesHintOn', {
+                    count: note.files.length,
+                    host: resolveHostLabel(hostId),
+                  })
+                : t('yuyu:idleArchive.filesHintLiveOn', {
+                    count: note.files.length,
+                    host: resolveHostLabel(hostId),
+                  })}
           </SettingsDialogHeader>
           <SettingsDialogBody className="grid gap-1.5">
             {note.files.map((file) => (
