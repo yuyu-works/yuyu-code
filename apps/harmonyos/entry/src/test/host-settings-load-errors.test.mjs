@@ -808,3 +808,61 @@ test('Unseen snake_case error codes fall back to localized copy instead of showi
     assert.ok(!pluginText.includes('brand_new_code'), `[${lang}] must not expose raw code: ${pluginText}`);
   }
 });
+
+
+test('ModelProvidersPage refreshes clean detail drafts when endpoints change before reconnect', async () => {
+  const initial = {
+    id: 'prov-1',
+    name: 'OpenRouter',
+    category: 'compatible',
+    key: { set: true, last4: '1111' },
+    endpoints: {
+      anthropic: 'https://old.example',
+      openaiChat: 'https://chat-old.example',
+      openaiResponses: 'https://resp-old.example',
+    },
+    models: [{ id: 'm1', name: 'Model One', enabled: true }],
+  };
+  const updatedOnOtherDevice = {
+    ...initial,
+    endpoints: {
+      anthropic: 'https://updated-elsewhere.example',
+      openaiChat: 'https://chat-updated.example',
+      openaiResponses: 'https://resp-updated.example',
+    },
+  };
+  const mac = paired({
+    'providers.list': [initial],
+    'providers.presets': [],
+    'providers.discover': [],
+    'providers.bindings': [],
+  });
+  const page = await openPage(ModelProvidersPage, mac, 'en');
+  page.openDetail(page.providers[0]);
+  assert.equal(page.viewMode, 'detail');
+  assert.equal(page.endpointAnthropic, 'https://old.example');
+  assert.equal(page.apiKeyDraft, '');
+
+  // Provider endpoints change on another device while offline; untouched drafts must refresh on reconnect.
+  mac.handlers['providers.list'] = [updatedOnOtherDevice];
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+  assert.equal(mac.asked.filter((m) => m === 'providers.list').length, 2);
+  assert.equal(
+    page.endpointAnthropic,
+    'https://updated-elsewhere.example',
+    'reconnect reload must update untouched endpointAnthropic to the new server value',
+  );
+  assert.equal(
+    page.endpointChat,
+    'https://chat-updated.example',
+    'reconnect reload must update untouched endpointChat to the new server value',
+  );
+  assert.equal(
+    page.endpointResponses,
+    'https://resp-updated.example',
+    'reconnect reload must update untouched endpointResponses to the new server value',
+  );
+  assert.equal(page.apiKeyDraft, '');
+});

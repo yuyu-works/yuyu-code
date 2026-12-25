@@ -158,7 +158,7 @@ export struct ModelProvidersPage {
     const online = this.isOnline();
     if (online && !this.wasOnline) {
       this.wasOnline = true;
-      void this.reloadAll('none');
+      void this.reloadAll('ifClean');
     } else if (!online) {
       this.wasOnline = false;
       if (this.loading) {
