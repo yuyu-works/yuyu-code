@@ -551,7 +551,7 @@ fun WorkflowDetailScreen(
                                                     }
                                                     val arrowPrefix = if (edge.back) "↩ " else "→ "
                                                     Text(
-                                                        text = "$arrowPrefix${edge.outcome}: $dest",
+                                                        text = "$arrowPrefix${workflow.outcomeName(edge.from, edge.outcome, locale)}: $dest",
                                                         style = YuyuType.facts,
                                                         color = if (edge.back) colors.warning else colors.ink3,
                                                     )

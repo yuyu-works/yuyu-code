@@ -9,7 +9,12 @@ import {
   computeTaskFlowLayout,
   computeTaskStepFacts,
   isNoteOnlyReview,
+  TASK_FLOW_BACK_LABEL_GAP,
+  TASK_FLOW_BACK_LABEL_WIDTH,
   TASK_FLOW_END_SIZE,
+  taskFlowBackLabelHeight,
+  workflowOutcomeDisplayName,
+  workflowOutcomeName,
   workflowStepDisplayName,
 } from '@yuyu/kit';
 import type {
@@ -248,15 +253,17 @@ export struct TaskFlowchart {
 
   private edgeOutcomeLabel(edge: TaskFlowEdge): string {
     if (edge.outcomes.length === 0) return '';
+    const wf = this.taskView.fullWorkflow;
     // Omit boilerplate single default outcome labels unless it's a back-loop or branch decision.
     if (!edge.back && edge.outcomes.length === 1 && edge.outcomes[0].toLowerCase() === 'done') {
-      const wf = this.taskView.fullWorkflow;
       if (wf !== undefined) {
         const src = wf.steps.find((s: WorkflowStep): boolean => s.id === edge.from);
         if (src !== undefined && src.outcomes.length <= 1) return '';
       }
     }
-    return edge.outcomes.join(' / ');
+    return edge.outcomes
+      .map((o: string): string => wf !== undefined ? workflowOutcomeDisplayName(wf, edge.from, o, this.lang) : o)
+      .join(' / ');
   }
 
   private stepActorText(facts: TaskStepFacts, narrow: boolean = false): string {
@@ -338,19 +345,44 @@ export struct TaskFlowchart {
           ForEach(
             this.layout().edges.filter((e: TaskFlowEdge): boolean => this.edgeOutcomeLabel(e).length > 0),
             (edge: TaskFlowEdge) => {
-              Text(this.edgeOutcomeLabel(edge))
-                .fontSize(10.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.isEdgeTaken(edge)
-                  ? (edge.back ? this.palette.fox : this.palette.control)
-                  : this.palette.ink3)
-                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                .borderRadius(5)
-                .backgroundColor(this.palette.desk)
-                .maxLines(1)
-                .position({ x: Math.max(4, edge.label.x - 28), y: Math.max(4, edge.label.y - 9) });
+              if (edge.back) {
+                Row() {
+                  Text(this.edgeOutcomeLabel(edge))
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.isEdgeTaken(edge) ? this.palette.fox : this.palette.ink3)
+                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                    .borderRadius(5)
+                    .backgroundColor(this.palette.desk)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: TASK_FLOW_BACK_LABEL_WIDTH });
+                }
+                .width(TASK_FLOW_BACK_LABEL_WIDTH)
+                .height(taskFlowBackLabelHeight(edge.labelLines ?? 1))
+                .justifyContent(edge.rightLane ? FlexAlign.Start : FlexAlign.End)
+                .alignItems(VerticalAlign.Center)
+                .position({
+                  x: edge.rightLane
+                    ? edge.label.x + TASK_FLOW_BACK_LABEL_GAP
+                    : edge.label.x - TASK_FLOW_BACK_LABEL_GAP - TASK_FLOW_BACK_LABEL_WIDTH,
+                  y: Math.max(4, edge.label.y - taskFlowBackLabelHeight(edge.labelLines ?? 1) / 2),
+                });
+              } else {
+                Text(this.edgeOutcomeLabel(edge))
+                  .fontSize(10.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.isEdgeTaken(edge) ? this.palette.control : this.palette.ink3)
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .borderRadius(5)
+                  .backgroundColor(this.palette.desk)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ maxWidth: TASK_FLOW_BACK_LABEL_WIDTH })
+                  .position({ x: Math.max(4, edge.label.x - 28), y: Math.max(4, edge.label.y - 9) });
+              }
             },
-            (edge: TaskFlowEdge): string => `lbl:${edge.id}`,
+            (edge: TaskFlowEdge): string => `lbl:${edge.id}:${edge.label.x}:${edge.label.y}:${edge.labelLines ?? 1}:${this.edgeOutcomeLabel(edge)}`,
           );
 
           // Positioned step cards
@@ -638,7 +670,7 @@ export struct TaskFlowchart {
     const f = computeTaskStepFacts(this.taskView, stepId);
     if (f === undefined) return '';
     if (f.sees) return this.lang === 'zh-CN' ? '需你审阅' : 'Review gate';
-    if (f.reportedBack !== undefined) return `↩ ${f.reportedBack}`;
+    if (f.reportedBack !== undefined) return `↩ ${workflowOutcomeName(this.taskView, stepId, f.reportedBack, this.lang)}`;
     return '';
   }
 }

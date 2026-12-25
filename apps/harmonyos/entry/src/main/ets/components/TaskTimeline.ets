@@ -3,7 +3,7 @@
 // card with pace badge, round cards with outcomes & documents, user notes, and
 // deliverables summary.
 
-import { workflowStepDisplayName } from '@yuyu/kit';
+import { workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
 import type {
   RoundView,
   TaskNeedSummary,
@@ -207,7 +207,9 @@ export struct TaskTimeline {
                     .backgroundColor(this.palette.subtle);
                 }
 
-                Text(round.outcome ?? taskStatusLabel(round.state, this.lang))
+                Text(round.outcome !== undefined
+                  ? workflowOutcomeName(this.taskView, round.stepId, round.outcome, this.lang)
+                  : taskStatusLabel(round.state, this.lang))
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.roundStateColor(round));

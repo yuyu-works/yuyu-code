@@ -454,37 +454,122 @@ public enum PluginText {
     return (fallback, texts)
   }
 
+  private struct LocaleTag: Sendable {
+    let normalized: String
+    let language: String
+    let script: String?
+    let region: String?
+  }
+
+  private static func isAsciiLetters(_ value: String) -> Bool {
+    !value.isEmpty && value.unicodeScalars.allSatisfy { (97...122).contains($0.value) }
+  }
+
+  private static func isAsciiDigits(_ value: String) -> Bool {
+    !value.isEmpty && value.unicodeScalars.allSatisfy { (48...57).contains($0.value) }
+  }
+
+  private static func parseTag(_ raw: String) -> LocaleTag? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-")
+    guard !trimmed.isEmpty else { return nil }
+    let segments = trimmed.split(separator: "-").map { $0.lowercased() }.filter { !$0.isEmpty }
+    guard let language = segments.first, isAsciiLetters(language) else { return nil }
+    var script: String?
+    var region: String?
+    for seg in segments.dropFirst() {
+      if script == nil && seg.count == 4 && isAsciiLetters(seg) {
+        script = seg
+      } else if region == nil && ((seg.count == 2 && isAsciiLetters(seg)) || (seg.count == 3 && isAsciiDigits(seg))) {
+        region = seg
+      }
+    }
+    if script == nil {
+      if language == "zh" {
+        script = (region == "tw" || region == "hk" || region == "mo") ? "hant" : "hans"
+      } else if language == "en" {
+        script = "latn"
+      }
+    }
+    return LocaleTag(normalized: segments.joined(separator: "-"), language: language, script: script, region: region)
+  }
+
+  private static func closest<T>(
+    _ candidates: [(rawKey: String, tag: LocaleTag, value: T)],
+    wanted: LocaleTag
+  ) -> (rawKey: String, tag: LocaleTag, value: T)? {
+    var best: (candidate: (rawKey: String, tag: LocaleTag, value: T), rank: Int)?
+    for candidate in candidates where candidate.tag.language == wanted.language {
+      let scriptPenalty = candidate.tag.script == wanted.script ? 0 : 4
+      let regionPenalty = candidate.tag.region == nil ? 0 : (candidate.tag.region == "us" ? 1 : 2)
+      let rank = scriptPenalty + regionPenalty
+      if let current = best {
+        if rank < current.rank
+          || (rank == current.rank
+            && (candidate.tag.normalized < current.candidate.tag.normalized
+              || (candidate.tag.normalized == current.candidate.tag.normalized
+                && candidate.rawKey < current.candidate.rawKey)))
+        {
+          best = (candidate, rank)
+        }
+      } else {
+        best = (candidate, rank)
+      }
+    }
+    return best?.candidate
+  }
+
+  /// Picks an entry from a language-keyed map in the desktop `pickLocalized` fallback order:
+  /// exact tag (case/underscore-insensitive) -> same language (same script first) -> English -> nil.
+  public static func pickLocale<T>(
+    _ entries: [String: T],
+    locale: String,
+    usable: (T) -> Bool = { _ in true }
+  ) -> T? {
+    guard !entries.isEmpty, let wanted = parseTag(locale) else { return nil }
+    let trimmed = locale.trimmingCharacters(in: .whitespacesAndNewlines)
+    var candidates: [(rawKey: String, tag: LocaleTag, value: T)] = []
+    candidates.reserveCapacity(entries.count)
+    for (rawKey, value) in entries where usable(value) {
+      if let tag = parseTag(rawKey) {
+        candidates.append((rawKey: rawKey, tag: tag, value: value))
+      }
+    }
+    guard !candidates.isEmpty else { return nil }
+
+    var exact: (rawKey: String, tag: LocaleTag, value: T)?
+    for candidate in candidates where candidate.tag.normalized == wanted.normalized {
+      if candidate.rawKey == trimmed { return candidate.value }
+      if let current = exact {
+        if candidate.rawKey < current.rawKey { exact = candidate }
+      } else {
+        exact = candidate
+      }
+    }
+    if let exact { return exact.value }
+
+    if let sameLanguage = closest(candidates, wanted: wanted) {
+      return sameLanguage.value
+    }
+
+    if wanted.language != "en",
+      let english = closest(
+        candidates,
+        wanted: LocaleTag(normalized: "en", language: "en", script: "latn", region: nil))
+    {
+      return english.value
+    }
+    return nil
+  }
+
   public static func pick(_ texts: [String: String], own: String, locale: String) -> String {
     func nonEmpty(_ text: String?) -> String? {
       guard let text else { return nil }
       return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
-    let normalized = locale.replacingOccurrences(of: "_", with: "-")
-    if let exact = nonEmpty(texts[normalized]) ?? nonEmpty(texts[locale]) { return exact }
-    let lower = normalized.lowercased()
-    for (key, value) in texts where key.replacingOccurrences(of: "_", with: "-").lowercased() == lower {
-      if let picked = nonEmpty(value) { return picked }
+    if let matched = pickLocale(texts, locale: locale, usable: { nonEmpty($0) != nil }) {
+      return matched
     }
-    let short = lower.split(separator: "-").first.map(String.init) ?? lower
-    if short == "zh" {
-      if lower.contains("hant") || lower.contains("tw") || lower.contains("hk") || lower.contains("mo") {
-        if let zhHant = nonEmpty(texts["zh-TW"]) ?? nonEmpty(texts["zh-Hant"]) ?? nonEmpty(texts["zh-HK"]) {
-          return zhHant
-        }
-      }
-      if let zhHans = nonEmpty(texts["zh-CN"]) ?? nonEmpty(texts["zh-Hans"]) ?? nonEmpty(texts["zh"]) {
-        return zhHans
-      }
-    }
-    if let base = nonEmpty(texts[short]) { return base }
-    if let byPrefix = texts.sorted(by: { $0.key < $1.key }).first(where: {
-      $0.key.replacingOccurrences(of: "_", with: "-").lowercased().hasPrefix(short + "-")
-        && nonEmpty($0.value) != nil
-    }) {
-      return byPrefix.value
-    }
-    if let en = nonEmpty(texts["en"]) ?? nonEmpty(texts["en-US"]) { return en }
     if let ownValue = nonEmpty(own) { return ownValue }
     if let any = texts.sorted(by: { $0.key < $1.key }).first(where: { nonEmpty($0.value) != nil }) {
       return any.value

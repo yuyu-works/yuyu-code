@@ -7,6 +7,9 @@ import type { HostWireEvent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
+import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle } from '../yuyu/YuyuServerCopy';
+import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 import { scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
@@ -20,8 +23,10 @@ export struct HostArtifactsPermissionsPage {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @State private loading: boolean = true;
+  @State private loadFailure: HostLoadFailure | null = null;
   @State private consents: ArtifactConsent[] = [];
   @State private revokingId: string = '';
+  private loadSeq: number = 0;
   private unsub: HostEventUnsubscribe | null = null;
   onBack: () => void = () => {};
 
@@ -46,13 +51,22 @@ export struct HostArtifactsPermissionsPage {
   }
 
   async reload(): Promise<void> {
+    const seq = ++this.loadSeq;
     this.loading = true;
+    this.loadFailure = null;
     try {
-      this.consents = await this.store.listArtifactConsents(this.hostId);
-    } catch {
-      this.consents = [];
+      const list = await this.store.listArtifactConsents(this.hostId);
+      if (seq === this.loadSeq) {
+        this.consents = list;
+      }
+    } catch (err) {
+      if (seq === this.loadSeq) {
+        this.loadFailure = classifyHostLoadFailure(err);
+      }
     } finally {
-      this.loading = false;
+      if (seq === this.loadSeq) {
+        this.loading = false;
+      }
     }
   }
 
@@ -92,10 +106,10 @@ export struct HostArtifactsPermissionsPage {
 
       Divider().color(this.palette.lineSubtle);
 
-      if (this.loading) {
+      if (this.loading && this.consents.length === 0) {
         Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 }); }
           .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
-      } else if (this.consents.length === 0) {
+      } else if (this.consents.length === 0 && this.loadFailure === null) {
         Column({ space: 8 }) {
           YuyuIcon({ icon: 'artifacts', iconSize: 28, tint: this.palette.faint });
           Text(this.copy().noPagePermissions).fontSize(15).fontWeight(600).fontColor(this.palette.ink);
@@ -104,6 +118,41 @@ export struct HostArtifactsPermissionsPage {
       } else {
         Scroll() {
           Column({ space: 8 }) {
+            if (this.loadFailure !== null) {
+              if (this.loadFailure.kind === 'older') {
+                Row({ space: 10 }) {
+                  YuyuIcon({ icon: 'info', iconSize: 18, tint: this.palette.ink3 });
+                  Text(hostAdminStrings(this.language).olderHostNotice)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
+                }
+                .width('100%').padding(14).borderRadius(14).backgroundColor(this.palette.subtle)
+                .border({ width: 0.5, color: this.palette.line });
+              } else {
+                Column({ space: 8 }) {
+                  Row({ space: 8 }) {
+                    YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.dangerStrong });
+                    Text(hostSettingsLoadFailedTitle('pagePermissions', this.language))
+                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
+                      .fontColor(this.palette.dangerStrong).layoutWeight(1);
+                  }.width('100%');
+                  Text(hostLoadFailureReason(this.loadFailure, this.language, undefined, this.store.hostById(this.hostId)?.name))
+                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).width('100%');
+                  Row() {
+                    Button(hostAdminStrings(this.language).retry)
+                      .height(34).padding({ left: 14, right: 14 })
+                      .fontSize(scaledFont(13, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink).backgroundColor(this.palette.card)
+                      .border({ width: 0.5, color: this.palette.line })
+                      .borderRadius(10)
+                      .enabled(!this.loading)
+                      .onClick((): void => { void this.reload(); });
+                  }.width('100%');
+                }
+                .alignItems(HorizontalAlign.Start).width('100%').padding(14).borderRadius(14)
+                .backgroundColor(this.palette.dangerTint)
+                .border({ width: 0.5, color: this.palette.dangerBorder });
+              }
+            }
             ForEach(this.consents, (c: ArtifactConsent) => {
               Row({ space: 10 }) {
                 YuyuIcon({ icon: 'artifacts', iconSize: 18, tint: this.palette.control });
