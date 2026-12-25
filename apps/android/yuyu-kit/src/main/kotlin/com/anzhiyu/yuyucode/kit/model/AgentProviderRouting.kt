@@ -403,7 +403,11 @@ object AgentProviderRouting {
         val levels = effortLevels(harness, modelMeta)
         if (levels.isEmpty()) return null
         val carried = carriedEffort(levels, currentVal)
-        val chosen = carried ?: if ("medium" in levels) "medium" else levels.first()
+        val chosen = carried ?: if ("medium" in levels) {
+            "medium"
+        } else {
+            levels.firstOrNull { it !in nonTunableEffortValues } ?: levels.first()
+        }
         val optionName = when (harness) {
             "codex" -> "Reasoning effort"
             "pi" -> "Thinking"

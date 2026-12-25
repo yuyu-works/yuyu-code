@@ -426,6 +426,7 @@ test('selectableEffortOption matches desktop option id and levels for opencode a
     ocCustom?.choices.map((c) => c.value),
     ['none', 'minimal', 'high'],
   );
+  assert.equal(ocCustom?.value, 'minimal');
 
   const ocDefault = selectableEffortOption(
     'opencode',
@@ -438,6 +439,7 @@ test('selectableEffortOption matches desktop option id and levels for opencode a
     ocDefault?.choices.map((c) => c.value),
     ['low', 'medium', 'high', 'max'],
   );
+  assert.equal(ocDefault?.value, 'medium');
 
   const dsCustom = selectableEffortOption(
     'deepseek',
@@ -450,6 +452,7 @@ test('selectableEffortOption matches desktop option id and levels for opencode a
     dsCustom?.choices.map((c) => c.value),
     ['off', 'minimal', 'xhigh'],
   );
+  assert.equal(dsCustom?.value, 'minimal');
 
   const dsDefault = selectableEffortOption(
     'deepseek',
@@ -462,6 +465,7 @@ test('selectableEffortOption matches desktop option id and levels for opencode a
     dsDefault?.choices.map((c) => c.value),
     ['low', 'medium', 'high', 'max'],
   );
+  assert.equal(dsDefault?.value, 'medium');
 
   assert.equal(
     selectableEffortOption(

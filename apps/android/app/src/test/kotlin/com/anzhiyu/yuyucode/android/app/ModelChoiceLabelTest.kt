@@ -402,6 +402,7 @@ class ModelChoiceLabelTest {
         )
         assertEquals("effort", ocCustom?.id)
         assertEquals(listOf("none", "minimal", "high"), ocCustom?.choices?.map { it.value })
+        assertEquals("minimal", ocCustom?.stringValue)
 
         val ocDefault = state.selectableEffortOption(
             "opencode",
@@ -409,6 +410,7 @@ class ModelChoiceLabelTest {
         )
         assertEquals("effort", ocDefault?.id)
         assertEquals(listOf("low", "medium", "high", "max"), ocDefault?.choices?.map { it.value })
+        assertEquals("medium", ocDefault?.stringValue)
 
         val dsCustom = state.selectableEffortOption(
             "deepseek",
@@ -416,6 +418,7 @@ class ModelChoiceLabelTest {
         )
         assertEquals("effort", dsCustom?.id)
         assertEquals(listOf("off", "minimal", "xhigh"), dsCustom?.choices?.map { it.value })
+        assertEquals("minimal", dsCustom?.stringValue)
 
         val dsDefault = state.selectableEffortOption(
             "deepseek",
@@ -423,6 +426,7 @@ class ModelChoiceLabelTest {
         )
         assertEquals("effort", dsDefault?.id)
         assertEquals(listOf("low", "medium", "high", "max"), dsDefault?.choices?.map { it.value })
+        assertEquals("medium", dsDefault?.stringValue)
 
         assertNull(
             state.selectableEffortOption(

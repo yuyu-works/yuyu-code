@@ -805,7 +805,11 @@ export function resolveProviderEffortOption(
   const levels = providerModelEffortLevels(harness, modelMeta);
   if (levels.length === 0) return undefined;
   const carried = carriedEffort(levels, currentVal);
-  const chosen = carried ?? (levels.includes('medium') ? 'medium' : levels[0]);
+  const chosen =
+    carried ??
+    (levels.includes('medium')
+      ? 'medium'
+      : (levels.find((l: string): boolean => !NON_TUNABLE_EFFORT_VALUES.includes(l)) ?? levels[0]));
   const optionName = harness === 'codex' ? 'Reasoning effort' : harness === 'pi' ? 'Thinking' : 'Effort';
   const choices: ConfigChoice[] = [];
   for (let i = 0; i < levels.length; i++) {

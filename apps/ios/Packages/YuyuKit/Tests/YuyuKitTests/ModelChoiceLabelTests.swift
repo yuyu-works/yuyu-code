@@ -524,6 +524,7 @@ import Testing
     )
     #expect(ocCustom?.id == "effort")
     #expect(ocCustom?.choices?.map(\.value) == ["none", "minimal", "high"])
+    #expect(ocCustom?.stringValue == "minimal")
 
     let ocDefault = AgentProviderRouting.selectableEffortOption(
       agentId: "opencode",
@@ -533,6 +534,7 @@ import Testing
     )
     #expect(ocDefault?.id == "effort")
     #expect(ocDefault?.choices?.map(\.value) == ["low", "medium", "high", "max"])
+    #expect(ocDefault?.stringValue == "medium")
 
     let dsCustom = AgentProviderRouting.selectableEffortOption(
       agentId: "deepseek",
@@ -542,6 +544,7 @@ import Testing
     )
     #expect(dsCustom?.id == "effort")
     #expect(dsCustom?.choices?.map(\.value) == ["off", "minimal", "xhigh"])
+    #expect(dsCustom?.stringValue == "minimal")
 
     let dsDefault = AgentProviderRouting.selectableEffortOption(
       agentId: "deepseek",
@@ -551,6 +554,7 @@ import Testing
     )
     #expect(dsDefault?.id == "effort")
     #expect(dsDefault?.choices?.map(\.value) == ["low", "medium", "high", "max"])
+    #expect(dsDefault?.stringValue == "medium")
 
     #expect(
       AgentProviderRouting.selectableEffortOption(

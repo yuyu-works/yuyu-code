@@ -446,7 +446,11 @@ public enum AgentProviderRouting {
     let levels = effortLevels(for: harness, model: modelMeta)
     guard !levels.isEmpty else { return nil }
     let carried = carriedEffort(levels: levels, current: currentVal)
-    let chosen = carried ?? (levels.contains("medium") ? "medium" : levels[0])
+    let chosen =
+      carried
+      ?? (levels.contains("medium")
+        ? "medium"
+        : (levels.first(where: { !nonTunableEffortValues.contains($0) }) ?? levels[0]))
     let optionName = harness == "codex" ? "Reasoning effort" : harness == "pi" ? "Thinking" : "Effort"
     let choices = levels.map { level in
       let title = harness == "pi" ? "Thinking: \(level)" : level.prefix(1).uppercased() + level.dropFirst()
