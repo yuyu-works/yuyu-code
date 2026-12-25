@@ -85,6 +85,19 @@ extension HostModel {
   func words(for error: any Error) -> String? {
     FailureWords.of(error, computer: displayName)
   }
+
+  /// What to say of a message that went out and got no answer: neither done nor failed.
+  var unsureWords: String {
+    String(localized: "\(displayName) didn't answer, so this message may have arrived. It stays here for now.")
+  }
+
+  /// The same for a send that keeps no draft.
+  var unsureSentWords: String { String(localized: "\(displayName) didn't answer, so the message may have arrived.") }
+
+  /// `words(for:)` for a send that keeps no draft.
+  func words(forSend error: any Error) -> String? {
+    PendingSend.mayHaveArrived(error) ? unsureSentWords : words(for: error)
+  }
 }
 
 extension Logger {

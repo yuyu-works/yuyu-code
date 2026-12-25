@@ -37,13 +37,14 @@ internal object KeepAlivePolicy {
         runningSessions: Int,
         waitingRequests: Int,
         manuallyStopped: Boolean = false,
+        holdsForBackgroundTasks: Boolean = false,
     ): Boolean =
         notificationsEnabled &&
             featureEnabled &&
             hasNotificationPermission &&
             inBackground &&
             !manuallyStopped &&
-            (runningSessions > 0 || waitingRequests > 0)
+            (runningSessions > 0 || waitingRequests > 0 || holdsForBackgroundTasks)
 
     /** Returns true when [host] has a live snapshot and is either online or within [offlineGraceMs]. */
     fun isHostEligibleForBackgroundKeepAlive(
@@ -69,11 +70,12 @@ internal object KeepAlivePolicy {
         hostWaitingRequests: Int,
         hostEligible: Boolean,
         manuallyStopped: Boolean = false,
+        holdsForBackgroundTasks: Boolean = false,
     ): Boolean =
         featureEnabled &&
             !manuallyStopped &&
             hostEligible &&
-            (hostRunningSessions > 0 || hostWaitingRequests > 0)
+            (hostRunningSessions > 0 || hostWaitingRequests > 0 || holdsForBackgroundTasks)
 
     /**
      * Returns the earliest remaining delay (ms) until an offline active host exits [offlineGraceMs]
@@ -403,6 +405,8 @@ class YuyuKeepAliveService : Service() {
             runningSessions: Int,
             waitingRequests: Int,
             manuallyStopped: Boolean = false,
+            /** Whether [BackgroundTaskHold] still stays connected for background tasks, which do not count as running. */
+            holdsForBackgroundTasks: Boolean = false,
         ) {
             val shouldRun = KeepAlivePolicy.shouldRun(
                 notificationsEnabled = notificationsEnabled,
@@ -412,6 +416,7 @@ class YuyuKeepAliveService : Service() {
                 runningSessions = runningSessions,
                 waitingRequests = waitingRequests,
                 manuallyStopped = manuallyStopped,
+                holdsForBackgroundTasks = holdsForBackgroundTasks,
             )
             val syncAction = synchronized(lock) {
                 val next = stateMachine.sync(
@@ -615,12 +620,7 @@ class YuyuKeepAliveService : Service() {
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            val openPi = PendingIntent.getActivity(
-                context,
-                NOTIFICATION_ID,
-                openIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+            val openPi = openAppPendingIntent(context, NOTIFICATION_ID, openIntent)
             // 通过广播接收器停止保活，避免在进程已退后台且服务已停时触发 PendingIntent.getService 失败
             val stopIntent = Intent(context, NotificationActionReceiver::class.java).apply {
                 action = ACTION_STOP_BROADCAST

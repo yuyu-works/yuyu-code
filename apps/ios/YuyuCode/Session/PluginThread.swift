@@ -148,7 +148,6 @@ struct PluginLinkSheet: View {
   @State private var unreachable = false
   @State private var confirming = false
   @State private var copied = false
-  @State private var height: CGFloat = 320
   @Environment(\.openURL) private var openURL
 
   var body: some View {
@@ -168,16 +167,7 @@ struct PluginLinkSheet: View {
     .padding(.top, 24)
     .padding(.bottom, 12)
     .frame(maxWidth: .infinity, alignment: .top)
-    .onGeometryChange(for: CGFloat.self) {
-      GeometrySafety.nonNegativeFinite($0.size.height)
-    } action: { measured in
-      guard measured > 0, GeometrySafety.valueChangedMeaningfully(from: height, to: measured) else { return }
-      height = measured
-    }
-    .presentationDetents([.height(GeometrySafety.detentHeight(height, fallback: 320))])
-    .presentationDragIndicator(.visible)
-    .presentationBackground(Palette.card)
-    .presentationCornerRadius(26)
+    .drawerHeight(.fit, fill: Palette.card)
     .task { await load() }
     .linkConfirmation()
     .alert("Open this link?", isPresented: $confirming) {

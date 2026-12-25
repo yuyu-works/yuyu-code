@@ -9,7 +9,10 @@ import {
   type PointerEvent,
   type ReactNode,
 } from 'react'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
+import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { useShallow } from 'zustand/react/shallow'
@@ -18,6 +21,7 @@ import { getProjectOwnershipIndex, normalizeProjectPathKey } from '@shared/proje
 import { projectGroupCollapseKey } from '@shared/project-groups'
 import { collectSidebarCollapsibleScope, hasAnyOpenSidebarGroup } from '@shared/sidebar-collapsed'
 import {
+  ACTIVITY_VIEW_HEADER_HEIGHT,
   computeActivitySashDrag,
   resetActivityViewHeights,
   resolveActivityViewLayouts,
@@ -25,6 +29,7 @@ import {
   type ActivityViewId,
   type ActivityViewSizingMode,
 } from '@shared/sidebar-activity-layout'
+import { needsYou, userWaitingCount } from '@shared/session-groups'
 import { isGloballyPinned } from '@shared/session-pin'
 import { retryHostState } from '@renderer/app/bootstrap'
 import { Button } from '@renderer/components/ui/button'
@@ -43,6 +48,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHosted } from '@renderer/lib/platform'
+import { uiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
 import { parseShownProjectBotIds, shownProjectBotIdsKey, useBotsStore } from '@renderer/stores/bots'
 import {
@@ -97,7 +103,6 @@ import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive
 import { BotList, GlobalBotList } from './bot-group'
 import { useBotsSectionSummary } from './bot-group-hooks'
 import { useBotViewHead } from './bot-view-head'
-import { EditProjectDialog } from './edit-project'
 import { HostEmpty, HostStateText } from './host-groups'
 import { HostHover } from './host-hover'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
@@ -109,10 +114,18 @@ import {
   useSidebarGlide,
 } from './sidebar-glide'
 import { moveHost, moveRowFocus, toggleGroup, useHasNoProjectRow } from './sidebar-group-actions'
+import { useShownRows } from './shown-rows'
 import { SidebarFilterBar } from './sidebar-view-controls'
 import { FilterChip, ProjectsHeadingMenuItems, ProjectsHeadingTools } from './projects-heading'
 import { SortableList } from './sortable-list'
 import { useSidebarStatusMatches } from './use-sidebar-status-matches'
+import { useViewFold } from './view-fold'
+import { UnreadHosts } from './unread-hosts'
+
+// Not among the code that every start reads.
+const EditProjectDialog = lazyPart(() =>
+  import('./edit-project').then((m) => ({ default: m.EditProjectDialog })),
+)
 
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroup[] = []
 
@@ -135,10 +148,12 @@ function FoldedViewSignals({
 
 /** Independently scrollable explorer view body with glide-fill hover and header scroll hairline. */
 function ExplorerViewBody({
+  closing,
   syncScroll,
   onScrolledChange,
   children,
 }: {
+  closing: boolean
   syncScroll?: boolean
   onScrolledChange: (scrolled: boolean) => void
   children: ReactNode
@@ -168,7 +183,7 @@ function ExplorerViewBody({
   }, [onScrolledChange, syncScroll])
 
   return (
-    <div ref={bodyRef} className="kettu-ab-view__body">
+    <div ref={bodyRef} inert={closing} className="kettu-ab-view__body">
       <div ref={contentRef} className="flex min-h-0 flex-col">
         {children}
       </div>
@@ -183,6 +198,7 @@ function ExplorerViewSection({
   headless = false,
   count,
   open,
+  closing,
   sizing,
   height,
   sashDraggable,
@@ -208,6 +224,8 @@ function ExplorerViewSection({
   headless?: boolean
   count?: number | null
   open: boolean
+  /** Folded, with its list still gliding shut. */
+  closing: boolean
   sizing: ActivityViewSizingMode
   height?: number
   sashDraggable?: boolean
@@ -261,7 +279,7 @@ function ExplorerViewSection({
         {count != null && <span className="kettu-ab-view__count">{count}</span>}
       </button>
       {chip}
-      {!open && foldedSummary}
+      <AnimatePresence initial={false}>{!open && foldedSummary}</AnimatePresence>
       {headerEnd}
       {tools && <span className="kettu-ab-view__tools">{tools}</span>}
     </div>
@@ -313,8 +331,8 @@ function ExplorerViewSection({
         headContent
       )}
       {open && subHeader}
-      {open && (
-        <ExplorerViewBody syncScroll={syncScroll} onScrolledChange={setScrolled}>
+      {(open || closing) && (
+        <ExplorerViewBody closing={closing} syncScroll={syncScroll} onScrolledChange={setScrolled}>
           {children}
         </ExplorerViewBody>
       )}
@@ -361,8 +379,10 @@ function useProjectsFoldedSignals({
         if (task.pinnedAt || task.archivedAt) continue
         const owner = ownership.ownerForPath(task.projectPath)
         if (!owner || !scopedProjectKeys.has(normalizeProjectPathKey(owner.path))) continue
-        if (task.status === 'running' && task.needsYou) waiting = true
-        if (task.status === 'running') running = true
+        if (task.status !== 'running') continue
+        // One that only waits for the user, as after a merge that failed, does not run.
+        if (task.needsYou) waiting = true
+        if (task.running || !task.needsYou) running = true
         if (waiting && running) break
       }
       return [waiting, running]
@@ -386,8 +406,11 @@ function useProjectsFoldedSignals({
           ? includePins || !noProjectPinned(noProjects, h)
           : owner !== undefined && scopedProjectKeys.has(normalizeProjectPathKey(owner.path))
         if (!inScope) continue
-        if (summary.status === 'awaiting_permission' || summary.permissionCount > 0) {
+        if (needsYou(summary) || userWaitingCount(summary) > 0 || summary.folderAsk) {
           waiting = true
+        } else if (summary.status === 'awaiting_permission' || summary.permissionCount > 0) {
+          // A Bot answers for its work session.
+          running = true
         }
         if (summary.status === 'running' || summary.status === 'starting') {
           running = true
@@ -412,6 +435,7 @@ function useProjectsFoldedSignals({
 export function ActivityPanel() {
   const { t } = useTranslation(['sidebar', 'bots', 'common'])
   const panelRef = useRef<HTMLDivElement>(null)
+  useShownRows(panelRef)
   const viewsRef = useRef<HTMLDivElement>(null)
   const viewElsRef = useRef<Partial<Record<ActivityViewId, HTMLElement | null>>>({})
 
@@ -635,6 +659,8 @@ export function ActivityPanel() {
     ]
   }, [byHost, showBots, botsOpen, projectsOpen])
 
+  const listed = useViewFold(viewsRef, orderedViews, loaded && sidebarView !== 'activity')
+
   // Sash resize state (live drag preview + persisted client heights).
   const storedHeights = useViewStore((s) => s.activityViewHeights)
   const [dragHeights, setDragHeights] = useState<ActivityViewHeightsMap | null>(null)
@@ -679,6 +705,7 @@ export function ActivityPanel() {
           containerHeight,
           deltaY: moveEvent.clientY - startY,
           currentCustomHeights: initialHeights,
+          headerHeight: ACTIVITY_VIEW_HEADER_HEIGHT * uiScale(),
         })
         latestHeights = result.heights
         setDragHeights(result.heights)
@@ -723,6 +750,7 @@ export function ActivityPanel() {
         containerHeight: container.clientHeight,
         deltaY,
         currentCustomHeights: useViewStore.getState().activityViewHeights,
+        headerHeight: ACTIVITY_VIEW_HEADER_HEIGHT * uiScale(),
       })
       setActivityViewHeights(result.heights)
     },
@@ -805,6 +833,7 @@ export function ActivityPanel() {
       {/* yuyu: plugin pages get rows here, as in the classic sidebar. The Activity bar has room for
           an icon only, and a plugin's entry always says which plugin put it there. */}
       <PluginSidebarGroup />
+      {loaded && <UnreadHosts hosts={shownHostList} />}
 
       {!loaded && (loadError || sessionsError) ? (
         <div className="ui-as-side__empty mt-4 flex flex-col items-start gap-2">
@@ -852,6 +881,7 @@ export function ActivityPanel() {
                     name={t('bots:sidebar.section')}
                     count={botsSummary.totalCount > 0 ? botsSummary.totalCount : null}
                     open={botsOpen}
+                    closing={!botsOpen && listed.has('bots')}
                     sizing={layout.mode}
                     height={layout.height}
                     sashDraggable={sashDraggable}
@@ -888,6 +918,7 @@ export function ActivityPanel() {
                   headless={byHost}
                   count={shownProjects.length > 0 ? shownProjects.length : null}
                   open={projectsOpen}
+                  closing={!projectsOpen && listed.has('projects')}
                   sizing={layout.mode}
                   height={layout.height}
                   sashDraggable={sashDraggable}
@@ -1006,7 +1037,7 @@ export function ActivityPanel() {
                               (singleHostId === null ? (
                                 <span className="ui-as-side__empty">{t('nav.empty')}</span>
                               ) : (
-                                <HostEmpty />
+                                <HostEmpty hostId={singleHostId} />
                               ))}
                           <div data-row-host={hostGroup(singleHostId)}>
                             <ProjectList
@@ -1043,12 +1074,14 @@ export function ActivityPanel() {
       </div>
 
       {editing && editingProject && (
-        <EditProjectDialog
-          project={editingProject}
-          open={editing.open}
-          onOpenChange={(open) => setEditing(open ? editing : { ...editing, open: false })}
-          onRequestRemove={removeProject}
-        />
+        <PartBoundary>
+          <EditProjectDialog
+            project={editingProject}
+            open={editing.open}
+            onOpenChange={(open) => setEditing(open ? editing : { ...editing, open: false })}
+            onRequestRemove={removeProject}
+          />
+        </PartBoundary>
       )}
       {archiving && (
         <ArchiveProjectDialog

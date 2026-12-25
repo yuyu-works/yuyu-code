@@ -2,6 +2,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 // Discover presentation components: quiet GetPill, 3-up Featured cards, borderless 2-column
 // uniform-height row grid, Skills scenario page, and relevance-ranked Search results with Best matches.
 
+import { useListingText } from './use-item-text'
 import {
   useMemo,
   useRef,
@@ -20,14 +21,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  communityDescription,
-  communityName,
-  kettuId,
-  mergeCommunityLocales,
-  pluginContentsLocales,
-  type CommunityItem,
-} from '@shared/market-community'
+import { kettuId, type CommunityItem } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/marketplace'
 import type { MarketplacePluginFilter } from '@shared/marketplace-sync'
@@ -45,6 +39,7 @@ import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { RingSpinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
@@ -76,6 +71,7 @@ import {
   type DiscoverKind,
   type DiscoverSources,
   type McpCategory,
+  searchFailedEmpty,
   type SearchBuckets,
   type SkillScenario,
 } from './discover-model'
@@ -87,19 +83,23 @@ import { McpInstallDialog } from './install-dialogs'
 import { MarketPageHead } from './market-rail'
 import { useMarketRailContext } from './market-rail-context'
 import { SearchInstalledSection } from './search-installed'
+import { SearchFailed, SearchNothing } from './search-empty'
 import type { InstalledSearchMatches } from './search-installed-hooks'
 import { PublisherField } from './market-card'
 import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor } from './model'
 import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
+import { useListMemory } from './list-memory'
 import { MarketPagination } from './pagination'
 import { useMarketPagination } from './pagination-model'
 import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
 import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-install'
+import { needsDesktopApp } from './plugin-model'
 import { requestQuickAgents } from './quick-agents'
 import { useMarketplaceThemeAction } from './theme-hooks'
+import { UseHerePill } from './theme-use-here'
 import {
   communitySubject,
   featuredCoverArt,
@@ -112,13 +112,9 @@ import { ItemTile } from './tiles'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { useNativeInstall } from './native-install'
 import { useListingWorkflow, useWorkflowStanding } from './workflow-actions'
-import {
-  communityWorkflowDescription,
-  communityWorkflowName,
-  kettuPublisher,
-  workflowName,
-} from './workflow-model'
+import { kettuPublisher, workflowName } from './workflow-model'
 import { WorkflowUpdateButton } from './workflows'
+import { MarketCardPart, type MarketCardKind } from './item-parts'
 import { catalogSkillGet, getSkill, listingSkillGet } from './skill-get'
 
 const glideRows = pageGlide('.mx-drow:not(.mx-drow--skeleton)')
@@ -204,7 +200,7 @@ export function GetPill({
         onClick()
       }}
     >
-      {state === 'busy' && <span className="mx-get__spin" aria-hidden="true" />}
+      {state === 'busy' && <RingSpinner aria-hidden className="border-[1.6px] border-t-current" />}
       {state === 'done' && <Icon icon={Tick02Icon} size={13} />}
       <span>{label}</span>
     </button>
@@ -214,6 +210,7 @@ export function GetPill({
 type PresentationVariant = 'featured' | 'row' | 'hit'
 
 interface PresentationFrameProps {
+  kind: MarketCardKind
   variant: PresentationVariant
   tile: ReactNode
   cover?: FeaturedCoverArt
@@ -221,6 +218,8 @@ interface PresentationFrameProps {
   verified: boolean
   publisher: string
   kindLabel: string | null
+  /** Which other computer has it, said in place of the kind while its Marketplace is shown. */
+  installedOn?: string | null
   alsoCount?: number
   description: string | null
   whyText?: string | null
@@ -234,23 +233,26 @@ function MetaLine({
   publisher,
   verified,
   kindLabel,
+  installedOn,
   alsoCount,
 }: {
   publisher: string
   verified: boolean
   kindLabel: string | null
+  installedOn?: string | null
   alsoCount?: number
 }) {
   const { t } = useTranslation('marketplace')
-  if (!publisher && !kindLabel && !(alsoCount && alsoCount > 0)) return null
+  const about = installedOn ?? kindLabel
+  if (!publisher && !about && !(alsoCount && alsoCount > 0)) return null
   return (
     <>
       {publisher && <PublisherField name={publisher} verified={verified} size={12} />}
-      {publisher && kindLabel && <span> · </span>}
-      {kindLabel && <span>{kindLabel}</span>}
+      {publisher && about && <span> · </span>}
+      {about && <span title={installedOn ?? undefined}>{about}</span>}
       {alsoCount !== undefined && alsoCount > 0 && (
         <>
-          {(publisher || kindLabel) && <span> · </span>}
+          {(publisher || about) && <span> · </span>}
           <span className="mk4-also">
             {t('computers.search.onYourComputers', { count: alsoCount })}
           </span>
@@ -292,7 +294,39 @@ function FeaturedCover({
   )
 }
 
-function EntryPresentationFrame({
+/** Something to add, as a row, a search hit or a featured card; a theme may draw all three. */
+function EntryPresentationFrame(props: PresentationFrameProps) {
+  const { kind, variant, tile, cover, name, verified, publisher, kindLabel, whyText } = props
+  const { t } = useTranslation('marketplace')
+  const also = props.alsoCount ?? 0
+  return (
+    <MarketCardPart
+      place={variant === 'hit' ? 'card' : variant}
+      kind={kind}
+      kindName={kindLabel}
+      name={name}
+      publisher={publisher}
+      verified={verified}
+      description={summarizeListDescription(props.description)}
+      also={also > 0 ? t('computers.search.onYourComputers', { count: also }) : null}
+      why={whyText}
+      icon={tile}
+      picture={
+        cover && (
+          <div style={{ '--c': cover.color } as CSSProperties}>
+            <FeaturedCover cover={cover} kindLabel={kindLabel} />
+          </div>
+        )
+      }
+      action={props.action}
+      onOpen={props.onOpen}
+    >
+      <EntryDrawing {...props} />
+    </MarketCardPart>
+  )
+}
+
+function EntryDrawing({
   variant,
   tile,
   cover,
@@ -300,6 +334,7 @@ function EntryPresentationFrame({
   verified,
   publisher,
   kindLabel,
+  installedOn,
   alsoCount,
   description: rawDescription,
   whyText,
@@ -382,6 +417,7 @@ function EntryPresentationFrame({
               publisher={publisher}
               verified={verified}
               kindLabel={kindLabel}
+              installedOn={installedOn}
               alsoCount={alsoCount}
             />
           </div>
@@ -424,6 +460,7 @@ function EntryPresentationFrame({
             publisher={publisher}
             verified={verified}
             kindLabel={kindLabel}
+            installedOn={installedOn}
             alsoCount={alsoCount}
           />
         </div>
@@ -444,6 +481,7 @@ function EntryPresentationFrame({
  * shows how a listing will look; it can be neither opened nor focused.
  */
 export function DiscoverRowPreview({
+  kind,
   tile,
   name,
   publisher,
@@ -451,6 +489,7 @@ export function DiscoverRowPreview({
   kindLabel,
   description,
 }: {
+  kind: PublishKind
   tile: ReactNode
   name: string
   publisher: string
@@ -461,6 +500,7 @@ export function DiscoverRowPreview({
   return (
     <div className="mx-rowpreview" inert>
       <EntryPresentationFrame
+        kind={COMMUNITY_KIND_KEY[kind]}
         variant="row"
         first
         tile={tile}
@@ -570,6 +610,7 @@ function McpDiscoverItem({
   return (
     <>
       <EntryPresentationFrame
+        kind="mcp"
         variant={variant}
         tile={<ItemTile subject={subject} />}
         cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
@@ -660,16 +701,17 @@ function SkillDiscoverItem({
 
   return (
     <EntryPresentationFrame
+      kind="skill"
       variant={variant}
       tile={<ItemTile subject={subject} />}
       cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
       name={title}
       verified={verified}
       publisher={formatCatalogPublisher(skill.publisher)}
-      kindLabel={hideKind ? null : t('kind.skill')}
+      kindLabel={(variant !== 'featured' && skill.blocked) || (hideKind ? null : t('kind.skill'))}
       alsoCount={alsoCount}
       description={skill.description || null}
-      whyText={whyText}
+      whyText={skill.blocked ?? whyText}
       query={query}
       first={first}
       onOpen={open}
@@ -696,7 +738,7 @@ function SkillDiscoverItem({
             state={busy ? 'busy' : 'install'}
             label={busy ? t('row.installing') : t('row.install')}
             ariaLabel={t('row.action', { action: t('row.install'), name: title })}
-            disabled={offline}
+            disabled={offline || Boolean(skill.blocked)}
             onClick={handleInstall}
           />
         )
@@ -738,6 +780,7 @@ function WorkflowDiscoverItem({
 
   return (
     <EntryPresentationFrame
+      kind="workflow"
       variant={variant}
       tile={<ItemTile subject={subject} />}
       cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
@@ -829,11 +872,8 @@ function CommunityThemeDiscoverItem({
   first?: boolean
   whyText?: string | null
 }) {
-  const { t, i18n } = useTranslation('marketplace')
-  const locale = i18n.language
-  const scope = useHostScope()
-  const name = communityName(item, locale)
-  const description = communityDescription(item, locale)
+  const { t } = useTranslation('marketplace')
+  const { name, description } = useListingText(item)
   const publisher = formatPublisherLabel(item.handle, item.official)
   // A theme follows the account to every computer, so it has no picker of computers.
   const action = useMarketplaceThemeAction(item.id, name)
@@ -842,6 +882,7 @@ function CommunityThemeDiscoverItem({
 
   return (
     <EntryPresentationFrame
+      kind="theme"
       variant={variant}
       tile={<CommunityThemeCompactTile item={item} installedTheme={action.installed?.theme} />}
       cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
@@ -849,13 +890,20 @@ function CommunityThemeDiscoverItem({
       verified={item.official}
       publisher={publisher}
       kindLabel={hideKind ? null : t('kind.theme')}
+      installedOn={
+        action.hostName !== null && action.installed
+          ? t('themes.installedOnHost', { host: action.hostName })
+          : null
+      }
       description={description}
       whyText={whyText}
       query={query}
       first={first}
       onOpen={open}
       action={
-        action.inUse ? (
+        action.hostName !== null ? (
+          <UseHerePill action={action} name={name} onOpen={open} />
+        ) : action.inUse ? (
           <GetPill
             state="done"
             label={t('themes.inUse')}
@@ -870,21 +918,12 @@ function CommunityThemeDiscoverItem({
             onClick={() => void action.install({ update: true })}
           />
         ) : action.installed ? (
-          scope.hostId === null ? (
-            <GetPill
-              state={action.busy === 'use' ? 'busy' : 'use'}
-              label={t('get.verb.use')}
-              ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
-              onClick={() => void action.useTheme()}
-            />
-          ) : (
-            <GetPill
-              state="done"
-              label={t('listing.installed')}
-              ariaLabel={t('mcp.openNamed', { name })}
-              onClick={open}
-            />
-          )
+          <GetPill
+            state={action.busy === 'use' ? 'busy' : 'use'}
+            label={t('get.verb.use')}
+            ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
+            onClick={() => void action.useTheme()}
+          />
         ) : (
           <GetPill
             state={action.busy === 'install' ? 'busy' : 'install'}
@@ -963,22 +1002,8 @@ function CommunityNonThemeDiscoverItem({
   first?: boolean
   whyText?: string | null
 }) {
-  const { t, i18n } = useTranslation('marketplace')
-  const locale = i18n.language
-  const addedWorkflow = useListingWorkflow(item.kind === 'workflow' ? item.id : null)
-  const installedPlugin = usePluginOfListing(item.kind === 'agent-plugin' ? item.id : null)
-  const localizedItem =
-    item.kind === 'agent-plugin'
-      ? mergeCommunityLocales(item, pluginContentsLocales(installedPlugin?.contents))
-      : item
-  const name =
-    item.kind === 'workflow'
-      ? communityWorkflowName(item, addedWorkflow?.workflow, locale)
-      : communityName(localizedItem, locale)
-  const description =
-    item.kind === 'workflow'
-      ? communityWorkflowDescription(item, addedWorkflow?.workflow, locale)
-      : communityDescription(localizedItem, locale)
+  const { t } = useTranslation('marketplace')
+  const { name, description } = useListingText(item)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
   const publisher = formatPublisherLabel(item.handle, item.official)
   const kindKey = COMMUNITY_KIND_KEY[item.kind]
@@ -986,6 +1011,7 @@ function CommunityNonThemeDiscoverItem({
 
   return (
     <EntryPresentationFrame
+      kind={kindKey}
       variant={variant}
       tile={<ItemTile subject={subject} />}
       cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
@@ -1143,7 +1169,7 @@ function CommunityPluginPill({
   const reading = useSourceReading(source)
   const updating = useBusy(plugin ? pluginBusy(plugin.id) : '')
 
-  if (hasMultipleComputers && item.runtimeTier === 3 && chosen.desktop === false) {
+  if (hasMultipleComputers && needsDesktopApp(item) && chosen.desktop === false) {
     return (
       <span className="mk4-cant">
         {t('computers.notOnPlatform', { system: platformName(chosen.platform) })}
@@ -1334,6 +1360,7 @@ function NativePluginDiscoverItem({
   return (
     <>
       <EntryPresentationFrame
+        kind="plugin"
         variant={variant}
         tile={<NativePluginIcon id={plugin.id} size="row" />}
         cover={
@@ -1668,12 +1695,14 @@ const NO_COMMUNITY = {}
 
 /** Entries that are all here already, a page at a time: a list may hold several hundred. */
 export function PagedRows({
+  list,
   entries,
   scopeKey,
   tab,
   presenceCounts,
   query,
 }: {
+  list: string
   entries: readonly DiscoverEntry[]
   scopeKey: string
   tab: MarketplaceTab
@@ -1682,6 +1711,7 @@ export function PagedRows({
 }) {
   const sectionRef = useRef<HTMLDivElement | null>(null)
   const pager = useMarketPagination({
+    list,
     scopeKey,
     entries,
     totalCount: entries.length,
@@ -1739,14 +1769,15 @@ function RegistrySearchRow() {
 export function McpKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
-  const [category, setCategory] = useState<McpCategory | 'all'>('all')
-  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [category, setCategory] = useListMemory<McpCategory | 'all'>('mcp.category', 'all')
+  const [sort, setSort] = useListMemory<CatalogSort>('mcp.sort', 'popular')
 
   const model = useMemo(
     () => buildMcpPageModel(src, { category, sort }, i18n.language),
     [src, category, sort, i18n.language],
   )
   const pager = useMarketPagination({
+    list: 'mcp',
     scopeKey: `${category}|${sort}`,
     entries: model.entries,
     totalCount: model.totalCount,
@@ -1858,10 +1889,11 @@ export function PluginsKindPage({
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
   const catalogOff = useMarketplaceCatalogOffHere()
-  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [sort, setSort] = useListMemory<CatalogSort>('plugins.sort', 'popular')
 
   const model = buildPluginsPageModel(src, { sort, filter }, i18n.language)
   const pager = useMarketPagination({
+    list: 'plugins',
     scopeKey: `${filter}|${sort}`,
     entries: model.entries,
     totalCount: model.totalCount,
@@ -1964,10 +1996,11 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
   const catalogOff = useMarketplaceCatalogOffHere()
-  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [sort, setSort] = useListMemory<CatalogSort>('workflow.sort', 'popular')
 
   const model = buildWorkflowsPageModel(src, { sort }, i18n.language)
   const pager = useMarketPagination({
+    list: 'workflow',
     scopeKey: sort,
     entries: model.entries,
     totalCount: model.totalCount,
@@ -2039,9 +2072,9 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
 export function SkillsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
-  const [scenario, setScenario] = useState<SkillScenario | 'all'>('all')
-  const [publisher, setPublisher] = useState<string>('all')
-  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [scenario, setScenario] = useListMemory<SkillScenario | 'all'>('skills.scenario', 'all')
+  const [publisher, setPublisher] = useListMemory<string>('skills.publisher', 'all')
+  const [sort, setSort] = useListMemory<CatalogSort>('skills.sort', 'popular')
   const [pubOpen, setPubOpen] = useState(false)
 
   const model = useMemo(
@@ -2049,6 +2082,7 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
     [src, scenario, publisher, sort, i18n.language],
   )
   const pager = useMarketPagination({
+    list: 'skills',
     scopeKey: `${scenario}|${publisher}|${sort}`,
     entries: model.entries,
     totalCount: model.totalCount,
@@ -2231,7 +2265,7 @@ export function DiscoverSearchView({
   const { hasMultipleComputers, selectHost } = useMarketplaceScopeInfo()
   const chosen = useChosenComputerFacts()
   const { computers, things } = useComputerThings(hasMultipleComputers)
-  const [selected, setSelected] = useState<{ q: string; kind: DiscoverKind }>({
+  const [selected, setSelected] = useListMemory<{ q: string; kind: DiscoverKind }>('search.kind', {
     q: query,
     kind: 'all',
   })
@@ -2299,17 +2333,17 @@ export function DiscoverSearchView({
       return t('search.resultsSubtitle', { total: totalDisplay })
     }
     if (installed > 0) return t('search.installedOnlySubtitle', { installed })
-    return buckets.pending ? undefined : t('search.noneTitle')
+    return undefined
   })()
 
   // Says where it looked too, since the Registry takes no short query and may not answer.
   const noneText = (() => {
     if (effectiveKind === 'all' || effectiveKind === 'mcp') {
-      if (buckets.registry === 'searched') return t('search.searchedRegistry', { query })
-      if (buckets.registry === 'short') return t('search.searchedShort', { query })
-      if (buckets.registry === 'failed') return t('search.searchedFailed', { query })
+      if (buckets.registry === 'searched') return t('search.searchedRegistry')
+      if (buckets.registry === 'short') return t('search.searchedShort')
+      if (buckets.registry === 'failed') return t('search.searchedFailed')
     }
-    return t('search.none', { query })
+    return t('search.searchedMarketplace')
   })()
 
   const hasAnyMatches =
@@ -2355,16 +2389,20 @@ export function DiscoverSearchView({
         </section>
       ) : activeEntries.length === 0 && visibleInstalledCount === 0 ? (
         <div className="ui-as-rise ui-as-int-empty">
-          <EmptyState
-            title={buckets.hasMorePages ? t('search.noneLoadedYetTitle') : t('search.noneTitle')}
-            text={
-              buckets.hasMorePages
-                ? effectiveKind === 'all'
+          {searchFailedEmpty(buckets, installedMatches.total) ? (
+            <SearchFailed query={query} buckets={buckets} />
+          ) : buckets.hasMorePages ? (
+            <EmptyState
+              title={t('search.noneLoadedYetTitle')}
+              text={
+                effectiveKind === 'all'
                   ? t('search.noneLoadedYetAll', { query })
                   : t('search.noneLoadedYet', { kind: kindTitle(effectiveKind), query })
-                : noneText
-            }
-          />
+              }
+            />
+          ) : (
+            <SearchNothing title={t('search.noneTitle', { query })} text={noneText} />
+          )}
         </div>
       ) : activeEntries.length === 0 ? null : effectiveKind === 'all' ? (
         <>
@@ -2434,6 +2472,7 @@ export function DiscoverSearchView({
             </span>
           </div>
           <PagedRows
+            list="search"
             entries={activeEntries}
             scopeKey={`${effectiveKind}|${query}`}
             tab={effectiveKind}

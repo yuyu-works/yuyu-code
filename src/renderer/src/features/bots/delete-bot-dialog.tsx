@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { Trans } from '@renderer/components/trans'
+import type { BotKeptWork } from '@shared/bot-paging'
 import { botChannelConnection, channelModeOf, type BotView } from '@shared/bots'
 import { pluginText } from '@shared/plugins'
 import {
@@ -24,9 +25,11 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { storageBytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { readBotKeptWork } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useBotChannels, useBotChatCount } from './bot-page-model'
+import { useUninstalledWith } from './bot-tools-model'
 import './bot-pages.css'
 
 const SHOWN_PROJECTS = 2
@@ -47,6 +50,7 @@ export function DeleteBotDialog({
   const removeBot = useBotsStore((s) => s.remove)
   const exportBot = useBotsStore((s) => s.exportBot)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null)
   const chats = useBotChatCount(bot.id, open)
   // The work it ran in its own space goes with it; what it ran in projects stays there.
   const keptCount = useBotsStore((s) => {
@@ -79,7 +83,10 @@ export function DeleteBotDialog({
     }),
   )
   const channels = useBotChannels(bot.id)
+  const toolCount = useUninstalledWith(bot, botHome)
   const [spaceBytes, setSpaceBytes] = useState<number | null>(null)
+  // The host counts every request; this window may have loaded only the newest.
+  const [keptWork, setKeptWork] = useState<BotKeptWork | null>(null)
   const [exportFirst, setExportFirst] = useState(true)
   const [busy, setBusy] = useState(false)
   const [lastShown, setLastShown] = useState<{
@@ -101,6 +108,11 @@ export function DeleteBotDialog({
   useEffect(() => {
     if (!open) return
     let live = true
+    readBotKeptWork(bot.id)
+      .then((work) => {
+        if (live) setKeptWork(work)
+      })
+      .catch(() => {})
     listWorkspace(bot.id)
       .then((list) => {
         if (live) setSpaceBytes(list.totalBytes)
@@ -112,8 +124,8 @@ export function DeleteBotDialog({
   }, [open, bot.id, listWorkspace])
 
   const kept = {
-    count: keptCount ?? lastShown.keptCount,
-    projects: open ? keptProjects : lastShown.keptProjects,
+    count: keptWork?.sessions ?? keptCount ?? lastShown.keptCount,
+    projects: keptWork?.projects ?? (open ? keptProjects : lastShown.keptProjects),
   }
   const shownRoutines = open ? routineNames : lastShown.routineNames
 
@@ -191,6 +203,9 @@ export function DeleteBotDialog({
                 components={bold}
               />,
             ]
+          : []),
+        ...(toolCount > 0
+          ? [<Trans key="tools" t={t} i18nKey="delete.tools" count={toolCount} components={bold} />]
           : []),
       ],
     },

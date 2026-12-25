@@ -1,7 +1,7 @@
 // The level of the work a Bot's chat sends out, on a whole host: it follows who set off the turn that
 // sends it, as of when the call comes in.
-import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { BotRemoteCall, BotRequest } from '@shared/bots'
 import type { HostBridgeCall } from '@shared/host-dispatch'
@@ -149,12 +149,17 @@ async function setup({ here = true } = {}) {
 
   /** The work of that title, as the ledger has it once it has started. */
   const workOf = (title: string) =>
-    vi.waitFor(async () => {
-      const file = await readFile(path.join(userDataPath, 'state', 'bots-requests.json'), 'utf8')
-      const { requests } = JSON.parse(file) as { requests: BotRequest[] }
-      const work = requests.find((item) => item.title === title)
-      expect(work?.sessionId).toBeTruthy()
-      return work!
+    vi.waitFor(() => {
+      const db = new DatabaseSync(path.join(userDataPath, 'state', 'bots.db'), { readOnly: true })
+      try {
+        const rows = db.prepare('SELECT json FROM requests').all() as { json: string }[]
+        const requests = rows.map((row) => JSON.parse(row.json) as BotRequest)
+        const work = requests.find((item) => item.title === title)
+        expect(work?.sessionId).toBeTruthy()
+        return work!
+      } finally {
+        db.close()
+      }
     }, PATIENT)
   /** Starts work out of a chat, here or on the other computer, and gives its level. */
   const start = async (chat: string, title: string, args: Record<string, unknown> = {}) => {

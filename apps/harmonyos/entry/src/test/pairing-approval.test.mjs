@@ -16,6 +16,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { approvalAuthDecision, isAuthUnavailable } from '../main/ets/state/SecurityLockModel.ts';
 import {
@@ -140,6 +141,8 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
     'ownRelayDiscoveryStore',
     'deviceInfo',
     'i18n',
+    ...Object.keys(drafts),
+    'PreferencesDraftStorage',
     source + '\nreturn AppStore;',
   )(
     ...Object.values(kit),
@@ -165,6 +168,8 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
     },
     { marketName: 'Test Phone', osFullName: 'HarmonyOS' },
     { System: { getSystemLanguage: () => 'en' } },
+    ...Object.values(drafts),
+    class { read() { return ''; } async write() {} },
   );
 
   const store = new Store();
@@ -338,7 +343,7 @@ test('HarmonyOS ArkUI sheets, Index, SecurityLockStore, and Strings uphold desig
   assert.match(indexSrc, /this\.store\.dismissPairingRequestSheet\(\)/);
   assert.match(indexSrc, /PairingRequestSheet\(/);
   assert.ok(
-    indexSrc.indexOf('this.PairingRequestOverlay(this.store.frontPairingRequest)') <
+    indexSrc.indexOf('this.PairingRequestOverlay()') <
       indexSrc.indexOf('AppLockOverlay({'),
     'PairingRequestSheet must render beneath AppLockOverlay',
   );

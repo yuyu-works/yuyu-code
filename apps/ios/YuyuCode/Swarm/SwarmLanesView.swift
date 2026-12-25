@@ -467,25 +467,23 @@ struct SwarmLanesView: View {
   }
 
   private func approvalPopover(_ task: SwarmLaneTask) -> some View {
-    let command = task.approval?.command
-    return VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: 6) {
       // The words scroll on their own, so that the answers under them stay on the screen.
       ScrollView {
         VStack(alignment: .leading, spacing: 6) {
-          if let heading = command == nil ? task.title : task.approval?.heading {
-            Text(verbatim: heading)
-              .font(Typography.scaled(13.5, .medium, relativeTo: .subheadline))
+          if let subject = task.approval?.subject {
+            subjectTitle(subject)
+              .yuyuFont(.scaled(13.5, .medium, relativeTo: .subheadline))
               .foregroundStyle(Palette.ink)
-          }
-
-          if let command {
-            RequestCommand(text: command, scrolls: false)
-          }
-
-          if let ask = task.ask, !ask.isEmpty {
-            Text(verbatim: ask)
-              .font(Typography.scaled(12.5, relativeTo: .caption))
-              .foregroundStyle(Palette.ink2)
+              .fixedSize(horizontal: false, vertical: true)
+            AskSubject(subject: subject, indent: 0)
+            if let reason = subject.reason { AskFact(icon: .shield, text: Text("Why it asks: \(reason)"), lines: 4) }
+            AgentWords(words: subject.agentWords)
+          } else {
+            Text(verbatim: task.title)
+              .yuyuFont(.scaled(13.5, .medium, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink)
+              .fixedSize(horizontal: false, vertical: true)
           }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -496,41 +494,41 @@ struct SwarmLanesView: View {
 
       HStack(spacing: 8) {
         Spacer(minLength: 0)
-        Button {
+        Button("Reject") {
           openedTaskId = nil
           onReject(task)
-        } label: {
-          Text("Reject")
-            .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink)
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .background(Palette.card, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-              RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Palette.line, lineWidth: 0.75)
-            )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(YuyuButtonStyle(kind: .deny, size: .small))
 
-        Button {
-          openedTaskId = nil
-          onApprove(task)
-        } label: {
-          Text("Approve")
-            .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-            .foregroundStyle(Palette.onFill)
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .background(Palette.inkFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        // Without an answer that approves from here, approving opens the member's session instead.
+        if task.approval?.approveOptionId != nil {
+          Button("Approve") {
+            openedTaskId = nil
+            onApprove(task)
+          }
+          .buttonStyle(YuyuButtonStyle(kind: .allow, size: .small))
+        } else {
+          Button("Open request") {
+            openedTaskId = nil
+            onApprove(task)
+          }
+          .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
         }
-        .buttonStyle(.plain)
       }
       .padding(.top, 6)
     }
     .padding(14)
     .frame(width: 276, alignment: .leading)
     .background(Palette.card)
+    .yuyuProtectedSurface()
+  }
+
+  /// What kind of thing it asks for, in Kettu's words; a tool by its name.
+  private func subjectTitle(_ subject: AskedSubject) -> Text {
+    switch subject.kind {
+    case .command: Text("Run a command")
+    case .file, .address, .input: Text(verbatim: subject.agentTitle ?? String(localized: "Approval requested"))
+    }
   }
 
   private func detailsTooltip(_ task: SwarmLaneTask, agent: SwarmLaneAgent, endTs: Double) -> some View {

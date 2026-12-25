@@ -212,13 +212,28 @@ extension PermissionResult.AnswerDetails {
 }
 
 extension PendingPermission.Option {
+  /// Non-nil when structured `ruleMeta` or `nameTemplate` resolved cleanly in the shown language.
+  var resolvedLocalizedName: String? {
+    if var label = HostMessage(json: ruleMeta?["label"]) {
+      if case .array(let changes) = ruleMeta?["changes"] {
+        let parts = changes.compactMap(Self.change)
+        guard parts.count == changes.count, let separator = HostMessage("permission.changeSeparator").text
+        else { return nameTemplate?.text }
+        label.params["changes"] = .string(parts.joined(separator: separator))
+      }
+      if let text = label.text { return text }
+    }
+    return nameTemplate?.text
+  }
+
   /// The option's whole name in the shown language, with what it remembers where the computer says
   /// so: "Always allow `pnpm test` in this project". Else the computer's or the agent's own.
   public var shownName: String {
     let name = nameTemplate?.text ?? name
     guard var label = HostMessage(json: ruleMeta?["label"]) else {
       // An older computer says what it remembers in its own words alone.
-      return id == "allow_always" ? name : PermissionOptionCopy.title(optionId: id, note: note == true) ?? name
+      return id == "allow_always" && kind == .allowAlways
+        ? name : PermissionOptionCopy.title(optionId: id, kind: kind, note: note == true) ?? name
     }
     if case .array(let changes) = ruleMeta?["changes"] {
       let parts = changes.compactMap(Self.change)

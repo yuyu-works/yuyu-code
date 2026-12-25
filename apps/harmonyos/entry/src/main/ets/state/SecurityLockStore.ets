@@ -9,7 +9,10 @@ import { BusinessError, systemDateTime } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { userAuth } from '@kit.UserAuthenticationKit';
+import { downgradePendingAllowEnvelope, PENDING_NOTIFICATION_ACTION_KEY } from './NotificationAnswers';
 import {
+  applyGuardedPinFallbackChange,
+  applyGuardedTimeoutChange,
   approvalAuthDecision,
   AuthAttemptOutcome,
   AuthMethodKind,
@@ -71,6 +74,7 @@ class SecurityLockStore {
   private loaded: boolean = false;
   private locked: boolean = false;
   private authenticating: boolean = false;
+  private lockedDuringAuth: boolean = false;
   private lastErrorCode: number = 0;
   private rev: number = 0;
 
@@ -122,51 +126,78 @@ class SecurityLockStore {
     return this.capability;
   }
 
+  nowMs(): number {
+    return this.monotonicMs();
+  }
+
   onBackground(): void {
+    this.downgradePendingNotificationAllow();
     if (!this.loaded) {
       return;
     }
-    if (this.config.enabled && !this.locked && !this.authenticating) {
+    if (this.config.enabled && !this.locked) {
       this.backgroundedAt = this.monotonicMs();
     }
+  }
+
+  /**
+   * Locks the app if it was away for as long as the setting allows. Whatever opens the app from outside
+   * calls this before it is taken in: it can arrive before the app is in front again.
+   */
+  lockIfDue(): void {
+    if (!this.loaded || this.locked || this.backgroundedAt === null) {
+      return;
+    }
+    this.probeCapabilities();
+    if (!shouldLockOnForeground(
+      this.config.enabled,
+      this.backgroundedAt,
+      this.monotonicMs(),
+      this.config.timeoutMs,
+      this.capability,
+    )) {
+      return;
+    }
+    this.backgroundedAt = null;
+    this.locked = true;
+    if (this.authenticating) {
+      this.lockedDuringAuth = true;
+    }
+    this.lastErrorCode = 0;
+    this.publish();
+    this.applyWindowPrivacy();
   }
 
   onForeground(): void {
     if (!this.loaded) {
       return;
     }
-    this.probeCapabilities();
-    const bgAt = this.backgroundedAt;
+    this.lockIfDue();
     this.backgroundedAt = null;
+    this.probeCapabilities();
     if (this.locked && !hasAnyEnrolledAuth(this.capability)) {
       this.locked = false;
-    } else if (!this.locked && shouldLockOnForeground(
-      this.config.enabled,
-      bgAt,
-      this.monotonicMs(),
-      this.config.timeoutMs,
-      this.capability,
-    )) {
-      this.locked = true;
-      this.lastErrorCode = 0;
     }
     this.publish();
     this.applyWindowPrivacy();
   }
 
   lockNow(): void {
+    this.downgradePendingNotificationAllow();
     this.probeCapabilities();
     if (!this.config.enabled || !hasAnyEnrolledAuth(this.capability)) {
       return;
     }
     this.backgroundedAt = null;
     this.locked = true;
+    this.lockedDuringAuth = false;
     this.lastErrorCode = 0;
     this.publish();
     this.applyWindowPrivacy();
   }
 
   cancelAuthentication(): void {
+    this.downgradePendingNotificationAllow();
     const active = this.activeAuth;
     if (active === null) {
       return;
@@ -197,6 +228,8 @@ class SecurityLockStore {
       this.lastErrorCode = 0;
       this.publish();
       this.applyWindowPrivacy();
+    } else if (outcome !== 'busy') {
+      this.downgradePendingNotificationAllow();
     }
     return outcome;
   }
@@ -278,33 +311,51 @@ class SecurityLockStore {
     return outcome;
   }
 
-  setTimeoutMs(ms: number): void {
-    const normalized = normalizeTimeoutMs(ms);
-    if (this.config.timeoutMs === normalized) {
-      return;
+  async setTimeoutMs(ms: number, promptTitle: string): Promise<AuthAttemptOutcome> {
+    this.probeCapabilities();
+    const result = await applyGuardedTimeoutChange(
+      this.config,
+      ms,
+      this.locked,
+      this.capability,
+      (allowPin: boolean): Promise<AuthAttemptOutcome> => this.authenticate(promptTitle, allowPin),
+    );
+    if (result.changed) {
+      this.config = result.prefs;
+      this.lastErrorCode = 0;
+      this.writePref(KEY_TIMEOUT_MS, result.prefs.timeoutMs);
+      this.publish();
+    } else {
+      if (result.outcome === 'notEnrolled') {
+        this.lastErrorCode = USER_AUTH_NOT_ENROLLED;
+      }
+      this.publish();
     }
-    this.config = {
-      enabled: this.config.enabled,
-      timeoutMs: normalized,
-      allowPinFallback: this.config.allowPinFallback,
-      hideInRecents: this.config.hideInRecents,
-    };
-    this.writePref(KEY_TIMEOUT_MS, normalized);
-    this.publish();
+    return result.outcome;
   }
 
-  setAllowPinFallback(allow: boolean): void {
-    if (this.config.allowPinFallback === allow) {
-      return;
+  async setAllowPinFallback(allow: boolean, promptTitle: string): Promise<AuthAttemptOutcome> {
+    this.probeCapabilities();
+    const result = await applyGuardedPinFallbackChange(
+      this.config,
+      allow,
+      this.locked,
+      this.capability,
+      (allowPin: boolean): Promise<AuthAttemptOutcome> => this.authenticate(promptTitle, allowPin),
+    );
+    if (result.changed) {
+      this.config = result.prefs;
+      this.lastErrorCode = 0;
+      this.writePref(KEY_ALLOW_PIN_FALLBACK, result.prefs.allowPinFallback);
+      this.publish();
+    } else {
+      if (result.outcome === 'notEnrolled') {
+        this.lastErrorCode = USER_AUTH_NOT_ENROLLED;
+      }
+      // Republish so the UI Toggle snaps back to the persisted state.
+      this.publish();
     }
-    this.config = {
-      enabled: this.config.enabled,
-      timeoutMs: this.config.timeoutMs,
-      allowPinFallback: allow,
-      hideInRecents: this.config.hideInRecents,
-    };
-    this.writePref(KEY_ALLOW_PIN_FALLBACK, allow);
-    this.publish();
+    return result.outcome;
   }
 
   setHideInRecents(hide: boolean): void {
@@ -332,6 +383,7 @@ class SecurityLockStore {
       this.publish();
       return Promise.resolve('notEnrolled');
     }
+    const mayUnlockAppLock = !allowPinFallback || this.config.allowPinFallback;
     const authTypes = this.toUserAuthTypes(methods);
     const trustLevel = this.selectTrustLevel(methods);
     const authParam: userAuth.AuthParam = {
@@ -354,7 +406,16 @@ class SecurityLockStore {
         settled = true;
         this.activeAuth = null;
         this.authenticating = false;
+        const lockedByBackground = this.lockedDuringAuth;
+        this.lockedDuringAuth = false;
         const outcome = mapUserAuthResultCode(code);
+        if (outcome === 'success' && mayUnlockAppLock) {
+          this.backgroundedAt = null;
+          if (lockedByBackground) {
+            this.locked = false;
+            this.applyWindowPrivacy();
+          }
+        }
         this.lastErrorCode = outcome === 'success' || outcome === 'canceled' ? 0 : code;
         this.publish();
         resolve(outcome);
@@ -363,6 +424,7 @@ class SecurityLockStore {
       try {
         instance = userAuth.getUserAuthInstance(authParam, widgetParam);
         this.activeAuth = instance;
+        this.lockedDuringAuth = false;
         this.authenticating = true;
         this.lastErrorCode = 0;
         this.publish();
@@ -535,6 +597,17 @@ class SecurityLockStore {
       return typeof value === 'number' ? value : fallback;
     } catch {
       return fallback;
+    }
+  }
+
+  private downgradePendingNotificationAllow(): void {
+    const pending = AppStorage.get<string>(PENDING_NOTIFICATION_ACTION_KEY);
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    const next = downgradePendingAllowEnvelope(pending);
+    if (next !== pending) {
+      AppStorage.setOrCreate<string>(PENDING_NOTIFICATION_ACTION_KEY, next);
     }
   }
 

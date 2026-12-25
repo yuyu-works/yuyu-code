@@ -28,9 +28,9 @@ import { harnessOf, isFullAccessMode } from '@shared/agents'
 import { modelHasNoLevels } from '@shared/effort'
 import { isSpeedOption } from '@shared/speed-option'
 import {
-  explicitFastFromValues,
   fallbackFastOptionId,
-  fastValueFromConfig,
+  stepSpeedFromConfig,
+  stepSpeedFromValues,
 } from '@shared/workflow-fast'
 import {
   CODEX_COLLABORATION_OPTION_ID,
@@ -87,7 +87,7 @@ import { usePane } from '@renderer/features/split/pane-context'
 import { chartShown, chartToTask, holdChart } from '@renderer/features/tasks/chart-morph'
 import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
 import { count, runningFor } from '@renderer/lib/format'
-import { errorMessage, host, hostAt, sessionHost } from '@renderer/lib/host'
+import { errorMessage, hostAt, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import {
   optionsOn,
@@ -100,9 +100,11 @@ import { agentName, agentsOn, usableAgents, useAgentsStore } from '@renderer/sto
 import { loadProjectRepositories } from '@renderer/stores/git'
 import { HostScopeContext, hostScope, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { needsRepositorySummaries, sameRepoPath } from '@renderer/stores/project-repos'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { openTaskOn } from '@renderer/stores/task-absence'
 import { useSuggestion, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import {
@@ -110,9 +112,12 @@ import {
   keepWorktreeSettings,
   useWorktreeChoice,
 } from '@renderer/stores/worktree-choice'
+import { readWorktreeSettings } from '@renderer/stores/worktree-settings'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { AgentMenu } from '../new-session/agent-menu'
-import { openTask, openWorkflowMarketplace } from '../new-session/open-task'
+import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
+import { openWorkflowMarketplace } from '../new-session/open-task'
 import { readFirstOptions } from '../new-session/prepared'
 import {
   applyMenuModelChoice,
@@ -142,6 +147,7 @@ import {
 } from '../new-session/worktree-repos'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { useSessionView } from '../use-thread'
+import { observeOverviewAnswer, useOverviewAnswerObserver } from './answer-observer'
 import { revealWaiting } from './helpers'
 import { canEditSuggestion, cardIdOf, suggestionFallbackName } from './workflow-tools'
 
@@ -237,6 +243,7 @@ function Card({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   const answer = card.answer
   const pressed = useSuggestionsStore((s) => s.pressed[card.id] === true)
   const taskId = answer.kind === 'started' ? answer.taskId : null
+  const { hostId } = useHostScope()
   // The window that pressed Start opens the task once it started.
   useEffect(() => {
     if (!taskId || !pressed) return
@@ -246,8 +253,8 @@ function Card({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
       return { pressed: rest }
     })
     chartToTask(card.id, taskId)
-    openTask(taskId, { flow: true })
-  }, [taskId, pressed, card.id])
+    openTaskOn(taskId, hostId)
+  }, [taskId, pressed, card.id, hostId])
 
   switch (answer.kind) {
     case 'started':
@@ -386,10 +393,10 @@ function resolveLockedPick(params: {
       : typeof levelOpt?.value === 'string'
         ? levelOpt.value
         : null
-  const fast = isProviderModel
-    ? undefined
+  const speed = isProviderModel
+    ? {}
     : entry
-      ? fastValueFromConfig(
+      ? stepSpeedFromConfig(
           startConfig(
             entry,
             modelValue !== null && values[modelId] !== modelValue
@@ -397,13 +404,15 @@ function resolveLockedPick(params: {
               : values,
           ),
         )
-      : (explicitFastFromValues(values, liveConfig, fallbackFastOptionId(harnessOf(agentId))) ??
-        (liveConfig ? fastValueFromConfig(liveConfig) : undefined))
+      : {
+          ...(liveConfig ? stepSpeedFromConfig(liveConfig) : {}),
+          ...stepSpeedFromValues(values, liveConfig, fallbackFastOptionId(harnessOf(agentId))),
+        }
   return {
     agentId,
     model: modelValue,
     effort: effortValue,
-    ...(fast !== undefined ? { fast } : {}),
+    ...speed,
   }
 }
 
@@ -455,10 +464,12 @@ function initialStepModelSelection(
 function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   const { t, i18n } = useTranslation('session')
   const root = useRef<HTMLDivElement>(null)
+  const overviewAnswer = useOverviewAnswerObserver()
   const scope = useHostScope()
   const paneId = usePane()?.paneId ?? null
   const summary = useSessionsStore((s) => s.byId[card.sessionId])
   const archived = useSessionsStore((s) => sessionArchived(s.byId, card.sessionId))
+  const kept = useKeptPage(card.sessionId)
   const otherHost = useOtherHost(scope.hostId)
   const away = !!(otherHost && isAway(otherHost.connection))
   const config = useSessionView(card.sessionId)?.config
@@ -512,7 +523,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   useEffect(() => {
     if (save || !multiRepo || !ownerProjectPath || away) return
     let live = true
-    host('projects.worktreeSettings', { path: ownerProjectPath })
+    readWorktreeSettings(ownerProjectPath)
       .then((settings) => {
         if (!live) return
         keepWorktreeSettings(ownerProjectPath, settings)
@@ -598,6 +609,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   const answerWith = async (
     kind: 'start' | 'decline' | 'another' | 'save' | 'not_save' | 'revoke',
   ) => {
+    if (pageIsKept(card.sessionId)) return
     setError(null)
     const stepModel: TaskStepModelPolicy | undefined =
       kind !== 'start'
@@ -645,18 +657,30 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
               : gitStatus
                 ? { base: currentBase(gitStatus) ?? 'HEAD' }
                 : {}
-      const view = await hostAt(scope.hostId, 'workflows.answerSuggestion', {
-        id: card.id,
-        answer: kind,
-        ...(stepModel?.mode === 'locked' ? { agentId: stepModel.pick.agentId } : {}),
-        ...(options ? { options } : {}),
-        ...(kind === 'start' ? { permissionMode } : {}),
-        ...(stepModel ? { stepModel } : {}),
-        ...(sendBreaker ? { maxRounds: breakerState.maxRounds } : {}),
-        ...(sendBreaker ? { maxDurationMinutes: breakerState.maxDurationMinutes } : {}),
-        ...(worktree !== undefined ? { worktree } : {}),
-        ...(language ? { language } : {}),
-      })
+      const sendSuggestionAnswer = () =>
+        hostAt(scope.hostId, 'workflows.answerSuggestion', {
+          id: card.id,
+          answer: kind,
+          ...(stepModel?.mode === 'locked' ? { agentId: stepModel.pick.agentId } : {}),
+          ...(options ? { options } : {}),
+          ...(kind === 'start' ? { permissionMode } : {}),
+          ...(stepModel ? { stepModel } : {}),
+          ...(sendBreaker ? { maxRounds: breakerState.maxRounds } : {}),
+          ...(sendBreaker ? { maxDurationMinutes: breakerState.maxDurationMinutes } : {}),
+          ...(worktree !== undefined ? { worktree } : {}),
+          ...(language ? { language } : {}),
+        })
+      const view =
+        kind === 'revoke'
+          ? await sendSuggestionAnswer()
+          : await observeOverviewAnswer(overviewAnswer, sendSuggestionAnswer, {
+              hint:
+                kind === 'decline' || kind === 'another' || kind === 'not_save'
+                  ? 'denied'
+                  : 'allowed',
+              isSuccess: (nextView) =>
+                nextView.answer.kind !== 'waiting' && nextView.answer.kind !== 'failed',
+            })
       useSuggestionsStore.getState().receive(view)
     } catch (caught) {
       setError(errorMessage(caught))
@@ -697,7 +721,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
         description={<Summary card={card} />}
         icon={<Icon icon={WORKFLOW_ICON} size={15} />}
         badge={
-          !save && (waiting || failed) && !away ? (
+          !save && (waiting || failed) && !away && !kept ? (
             <button
               type="button"
               disabled={revoking}
@@ -724,6 +748,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
         editLabel={t('workflow.card.edit')}
         onEdit={editable ? edit : undefined}
         allowAlways={false}
+        actionsDisabled={kept || away}
         shortcuts
         status="pending"
         note={note && <span className={cn(warningNote && 'text-warning')}>{note}</span>}
@@ -1008,7 +1033,7 @@ function Facts({
           <Glyph icon={SlidersHorizontalIcon} size={11} className="shrink-0" />
           <span>{t('newSession.workflow.executionSettings')}</span>
           {customCount > 0 && (
-            <span className="inline-flex size-3.75 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--control-on)_18%,transparent)] text-[10px] tabular-nums">
+            <span className="inline-flex size-3.75 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--control-on)_18%,transparent)] text-[calc(10px*var(--ui-scale))] tabular-nums">
               {customCount}
             </span>
           )}
@@ -1331,6 +1356,7 @@ function StepModelPicker({
   onChange: (next: StepModelSelection) => void
   disabled: boolean
 }) {
+  const levelName = useLevelName()
   const { t } = useTranslation('session')
   const { hostId } = useHostScope()
   const entries = useAgentOptionsStore((s) => optionsOn(s, hostId))
@@ -1350,7 +1376,11 @@ function StepModelPicker({
       names.effort ??
       optionChoiceName(live, 'thought_level', lockedPick.effort) ??
       lockedPick.effort
-    return [agentName(lockedPick.agentId, hostId), modelLabel, effortLabel]
+    return [
+      agentName(lockedPick.agentId, hostId),
+      modelLabel,
+      lockedPick.effort && levelName(lockedPick.effort, effortLabel),
+    ]
       .filter(Boolean)
       .join(' · ')
   })()
@@ -1536,6 +1566,15 @@ function StepModelPicker({
                 }
               />
             </div>
+            <StepSpeedNote
+              pick={resolveLockedPick({
+                ...value,
+                entry: value.agentId
+                  ? optionsOn(useAgentOptionsStore.getState(), hostId)[value.agentId]
+                  : undefined,
+              })}
+              taskHostId={hostId}
+            />
             {value.agentId !== null && (
               <input
                 type="text"
@@ -2026,6 +2065,7 @@ function StartedLine({
   taskId: string
   agent: string
 }) {
+  const { hostId } = useHostScope()
   const { t, i18n } = useTranslation('session')
   return (
     <div className="flex min-w-0 flex-col gap-1">
@@ -2045,7 +2085,7 @@ function StartedLine({
         </span>
         <button
           type="button"
-          onClick={() => openTask(taskId)}
+          onClick={() => openTaskOn(taskId, hostId)}
           className="inline-flex shrink-0 items-center gap-0.5 text-link hover:underline"
         >
           {t('workflow.delivery.openTask')}

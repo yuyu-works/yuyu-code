@@ -215,6 +215,23 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(typed.type == ArtifactTypeInfo(name: "slides", format: 1))
     #expect(typed.has("slides.json") && !typed.has("index.html"))
   }
+
+  @Test func tellsWhatItCannotShowFromAPageAndACanvas() {
+    func content(_ paths: [String], type: ArtifactTypeInfo? = nil) -> ArtifactContent {
+      ArtifactContent(
+        title: "Refunds", version: 1, html: "",
+        files: paths.map { ArtifactFileInfo(path: $0, size: 9, type: ArtifactPaths.contentType($0)) }, type: type)
+    }
+    #expect(!content(["index.html", "style.css"]).isUnknown)
+    #expect(!content(["canvas.json", "home.html"]).isUnknown)
+    // A host tells an app older than a type nothing of it, so only its file is there.
+    #expect(content(["diagram.json"]).isUnknown)
+    // An older host lists no files; its version is its entry page.
+    #expect(!content([]).isUnknown)
+    #expect(!content(["slides.json"], type: ArtifactTypeInfo(name: "slides", format: 1)).isUnknown)
+    #expect(content(["slides.json"], type: ArtifactTypeInfo(name: "slides", format: 2)).isUnknown)
+    #expect(content(["diagram.json"], type: ArtifactTypeInfo(name: "diagram", format: 1)).isUnknown)
+  }
 }
 
 @Suite struct CanvasDocuments {

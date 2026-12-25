@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.artifacts
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
@@ -81,6 +82,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -1627,8 +1629,11 @@ fun ArtifactsTabScreen(
             if (YuyuStrings.isChinese()) {
                 "这些产物将移到「最近删除」保留 30 天。其中 $publishedCount 个已发布的链接在删除期间将无法访问。"
             } else {
-                val linkWord = if (publishedCount == 1) "1 published link" else "$publishedCount published links"
-                "They move to Recently deleted for 30 days. $linkWord will stop working while deleted."
+                CountForms.english(
+                    "They move to Recently deleted for 30 days. " +
+                        "%lld published {link|links} will stop working while deleted.",
+                    publishedCount,
+                )
             }
         } else {
             YuyuStrings.t("They move to Recently deleted and stay there for 30 days before being removed for good.")
@@ -1673,7 +1678,7 @@ fun ArtifactsTabScreen(
                                     if (YuyuStrings.isChinese()) {
                                         "已将 ${deleted.size} 个产物移到最近删除"
                                     } else {
-                                        "Moved ${deleted.size} artifacts to Recently deleted"
+                                        CountForms.english("Moved %lld {artifact|artifacts} to Recently deleted", deleted.size)
                                     }
                                 }
                                 app.showAsyncToast(
@@ -1827,9 +1832,9 @@ fun SessionArtifactsPanelScreen(
     LaunchedEffect(host.id, sessionRef.sessionId, reloadTick) {
         loading = true
         error = null
-        runCatching {
+        runCatchingActive {
             val list = host.client.artifacts(deleted = false)
-            val sh = runCatching { if (host.client.publishes()) host.client.sharingStatus() else null }.getOrNull()
+            val sh = runCatchingActive { if (host.client.publishes()) host.client.sharingStatus() else null }.getOrNull()
             allArtifacts = list
             sharing = sh
             // 若当前会话尚无产物但同项目下有产物，自动切到展示同项目产物，避免空屏幕
@@ -1846,7 +1851,7 @@ fun SessionArtifactsPanelScreen(
             coroutineScope {
                 relevant.take(20).map { art ->
                     async {
-                        val threads = runCatching { host.client.artifactComments(art.id) }.getOrNull()
+                        val threads = runCatchingActive { host.client.artifactComments(art.id) }.getOrNull()
                         if (threads != null) art.id to threads.count { !it.isResolved } else null
                     }
                 }.awaitAll().filterNotNull().forEach { (id, cnt) -> counts[id] = cnt }

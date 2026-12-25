@@ -69,17 +69,6 @@ extension MarketplaceModel {
       sort: .popular)
   }
 
-  /// Compatibility scope builder for legacy tab callers.
-  func communityScope(_ tab: MarketTab) -> CommunityScope {
-    let text = query.trimmingCharacters(in: .whitespaces)
-    return CommunityScope(
-      kind: tab.communityKind,
-      query: text.isEmpty ? nil : String(text.prefix(100)),
-      category: nil,
-      publisher: nil,
-      sort: .popular)
-  }
-
   /// Reads the first page of a scope once.
   func loadCommunity(_ scope: CommunityScope, refresh: Bool = false) async {
     if !refresh, let pages = communityPages[scope], pages.read || pages.loading { return }

@@ -250,7 +250,7 @@ describe('AgentInboxStore', () => {
     expect(store.list({ status: 'open' }).map((i) => i.id)).toContain(b.id)
   })
 
-  it('caps done history alone and prunes items on session delete', async () => {
+  it('caps finished history only and prunes items on session delete', async () => {
     const dir = await makeTempDir()
     let now = 1_000
     const events: AgentInboxChangedEvent[] = []
@@ -266,6 +266,9 @@ describe('AgentInboxStore', () => {
     const o2 = store.add({ sessionId: 's1', kind: 'report', title: 'O2', taskTitle: 'T' })
     const o3 = store.add({ sessionId: 's2', kind: 'report', title: 'O3', taskTitle: 'T' })
     const o4 = store.add({ sessionId: 's2', kind: 'report', title: 'O4', taskTitle: 'T' })
+
+    expect(store.list({ status: 'open' }).map((i) => i.id)).toEqual([o4.id, o3.id, o2.id, o1.id])
+    expect(events.some((e) => e.removedId)).toBe(false)
 
     // Archive 3 items -> oldest done item evicted when > maxDoneItems (2)
     store.archive(o2.id)
@@ -342,13 +345,14 @@ describe('AgentInboxStore', () => {
     }
     const ids = items.map((item) => item.id)
 
+    const pageSize = AGENT_INBOX_LIMITS.pageItems
     const pages = readPages(store)
-    expect(pages.map((page) => page.length)).toEqual(Array(10).fill(AGENT_INBOX_LIMITS.pageItems))
+    expect(pages.map((page) => page.length)).toEqual(Array(1_000 / pageSize).fill(pageSize))
     expect(pages.flat()).toEqual(ids.toReversed())
 
     // What changes between two pages: one read, one answered, one new, one deleted.
     const first = store.page({ cursor: null })
-    expect(first.items.map((item) => item.id)).toEqual(ids.slice(-100).toReversed())
+    expect(first.items.map((item) => item.id)).toEqual(ids.slice(-pageSize).toReversed())
     now += 1_000
     store.markRead(ids[500]!)
     store.archive(ids[400]!)
@@ -358,7 +362,7 @@ describe('AgentInboxStore', () => {
     const done = [ids[0]!, ids[400]!]
     expect(rest).toEqual([
       ...ids
-        .slice(0, -100)
+        .slice(0, -pageSize)
         .filter((id) => !done.includes(id))
         .toReversed(),
       ...done.toSorted().toReversed(),
@@ -395,9 +399,12 @@ describe('AgentInboxStore', () => {
 
     // The newest open ones, and room for the done ones behind them.
     const newest = openIds.slice(-AGENT_INBOX_LIMITS.unpagedOpenItems).toReversed()
-    expect(store.list().map((item) => item.id)).toEqual([...newest, ...doneIds.toReversed()])
-    expect(store.list({ status: 'open' }).map((item) => item.id)).toEqual(newest)
-    expect(store.list({ status: 'all', limit: 5 }).map((item) => item.id)).toEqual(
+    expect(store.read({}).items.map((item) => item.id)).toEqual([
+      ...newest,
+      ...doneIds.toReversed(),
+    ])
+    expect(store.read({ status: 'open' }).items.map((item) => item.id)).toEqual(newest)
+    expect(store.read({ status: 'all', limit: 5 }).items.map((item) => item.id)).toEqual(
       newest.slice(0, 5),
     )
   })
@@ -973,16 +980,13 @@ describe('AgentInboxStore', () => {
   it('reopens an old done item behind any number of open ones (#7479, #1005)', async () => {
     const dir = await makeTempDir()
     let now = 10_000
-    let seq = 0
     const events: AgentInboxChangedEvent[] = []
     const store = new AgentInboxStore({
       file: agentInboxFile(dir, () => {}),
       onChanged: (event) => events.push(event),
       now: () => (now += 10),
-      random: () => `item${String(++seq).padStart(8, '0')}`,
     })
     await store.load()
-
     const oldItem = store.add({
       sessionId: 's-old',
       kind: 'hand_off',
@@ -1022,7 +1026,34 @@ describe('AgentInboxStore', () => {
     expect(reloaded.requireAnswerable(oldItem.id, { text: 'Second reply' })).toEqual(reopened)
   })
 
-  it('unsnoozes an already-open item and then has nothing left to reopen (#7479)', async () => {
+  it('keeps every open item across a restart in the same order, and 200 finished ones', async () => {
+    const dir = await makeTempDir()
+    let now = 10_000
+    const events: AgentInboxChangedEvent[] = []
+    const store = new AgentInboxStore({
+      file: agentInboxFile(dir, () => {}),
+      onChanged: (event) => events.push(event),
+      now: () => (now += 10),
+    })
+    await store.load()
+    const added = Array.from({ length: 1_250 }, (_, i) =>
+      store.add({ sessionId: `s${i % 7}`, kind: 'hand_off', title: `Item ${i}`, taskTitle: 'T' }),
+    ).map((item) => item.id)
+    const done = added.splice(0, 250)
+    for (const id of done) store.archive(id)
+    expect(events.filter((e) => e.removedId).map((e) => e.removedId)).toEqual(done.slice(0, 50))
+    // Nothing keeps a finished item from coming back, however many are open.
+    added.unshift(store.reopen(done.pop()!).id)
+    await store.flush()
+
+    const reloaded = new AgentInboxStore({ file: agentInboxFile(dir, () => {}) })
+    await reloaded.load()
+    expect(reloaded.list({ status: 'open' }).map((i) => i.id)).toEqual([...added].reverse())
+    expect(reloaded.list({ status: 'done' }).map((i) => i.id)).toEqual(done.slice(50).reverse())
+    expect(reloaded.list()).toEqual(store.list())
+  })
+
+  it('unsnoozes an open item, and leaves one that is not snoozed as it is', async () => {
     const dir = await makeTempDir()
     let now = 20_000
     const events: AgentInboxChangedEvent[] = []
@@ -1069,8 +1100,18 @@ describe('AgentInboxStore', () => {
     // Fill done to capacity (2) at a newer timestamp than anything that follows.
     const o1 = store.add({ sessionId: 's1', kind: 'report', title: 'O1', taskTitle: 'T' })
     const o2 = store.add({ sessionId: 's1', kind: 'report', title: 'O2', taskTitle: 'T' })
+    events.length = 0
+
+    // Clock steps backwards AND id ('ibx-aaaa0003') sorts after existing ids.
+    now = 40_000
+    const o3 = store.add({ sessionId: 's1', kind: 'report', title: 'O3', taskTitle: 'T' })
+    expect(store.get(o3.id)).toEqual(o3)
+    expect(events).toEqual([{ type: 'agentInbox.changed', item: o3 }])
+    store.archive(o1.id)
+
+    // Fill done to capacity (2) at a newer timestamp (60_000).
     now = 60_000
-    const d1 = store.archive(o1.id)
+    const d1 = store.archive(o3.id)
     const d2 = store.archive(o2.id)
     expect(
       store

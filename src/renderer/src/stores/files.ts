@@ -21,6 +21,7 @@ import {
 import type { FileDiff } from '@shared/git'
 import { mediaUrlVersion, sameMediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
+import type { TextEncoding } from '@shared/text-encoding'
 import {
   buildNfcPathMap,
   classifyReplyProjectRef,
@@ -30,6 +31,7 @@ import {
 import { botWorkspaceHost, errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
+import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
@@ -313,6 +315,8 @@ export function ensureAgentFolder(sessionId: string, agentId: AgentId): void {
 export interface Buffer {
   path: string
   version: string
+  /** The encoding `base` was read in, since choosing another changes the text but not the file. */
+  encoding?: TextEncoding | null
   base: Text
   state: EditorState
   /** Serializes `state` back to disk text, preserving per-line breaks when tracked. */
@@ -395,6 +399,9 @@ const isTrackedRoot = (projectPath: string): boolean =>
 /** Projects whose working tree changed since their list was read, while nothing showed it. */
 const staleLists = new Set<string>()
 
+/** The host's digest of each list read from it, which goes with that very snapshot. */
+const listDigests = new WeakMap<ProjectFiles, string>()
+
 const samePaths = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((path, i) => path === b[i])
 
@@ -412,9 +419,13 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
     return running
   }
   staleLists.delete(projectPath)
-  const request = host('files.list', { projectPath })
+  const held = useFilesStore.getState().byProject[projectPath]
+  const known = held && listDigests.get(held)
+  const request = host('files.list', { projectPath, ...(known && { known }) })
     .then(
       ({
+        digest,
+        unchanged,
         paths,
         folders = [],
         ignored = [],
@@ -424,6 +435,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         truncated,
       }): ProjectFiles => {
         // An unchanged list keeps its arrays, so nothing that indexes them works again.
+        if (unchanged && held) return held
         const before = useFilesStore.getState().byProject[projectPath]
         if (
           before &&
@@ -436,6 +448,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           samePaths(before.partialFolders, partialFolders) &&
           samePaths(before.externalSymlinks, externalSymlinks)
         ) {
+          if (digest) listDigests.set(before, digest)
           return before
         }
         const knownFolders = collectKnownFolders(
@@ -449,7 +462,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         const normalizedKnown = buildNfcPathMap(paths)
         const normalizedIgnored = buildNfcPathMap(ignored)
         const normalizedFolders = buildNfcPathMap(knownFolders)
-        return {
+        const files: ProjectFiles = {
           paths,
           folders,
           ignored,
@@ -464,6 +477,8 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           truncated,
           error: null,
         }
+        if (digest) listDigests.set(files, digest)
+        return files
       },
     )
     .catch((error: unknown) => {
@@ -1155,9 +1170,13 @@ export function ensureLinkChecked(
 const UNWATCH_DELAY_MS = 1000
 const unwatching = new Map<string, ReturnType<typeof setTimeout>>()
 
+const hostWatches = new KeepTrying()
+
 function watchOnHost(projectPath: string): void {
   // A host from before `files.watch` refreshes on focus and git status alone.
-  void host('files.watch', { projectPath }).catch(() => {})
+  void hostWatches.start(projectPath, () => host('files.watch', { projectPath }), {
+    again: timedOut,
+  })
 }
 
 /**
@@ -1193,6 +1212,7 @@ export function watchFiles(projectPath: string): () => void {
       projectPath,
       setTimeout(() => {
         unwatching.delete(projectPath)
+        hostWatches.stop(projectPath)
         void host('files.unwatch', { projectPath }).catch(() => {})
       }, UNWATCH_DELAY_MS),
     )
@@ -2434,6 +2454,8 @@ function saveOnce(projectPath: string, path: string): InFlightSave {
                 text,
                 version: written.version,
                 editable: true,
+                ...(latestFile.content?.kind === 'text' &&
+                  latestFile.content.encoding && { encoding: latestFile.content.encoding }),
               },
             }),
           })

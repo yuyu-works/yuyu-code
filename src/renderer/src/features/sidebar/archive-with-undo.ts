@@ -1,6 +1,7 @@
-import { Archive01Icon } from '@hugeicons/core-free-icons'
+import { Archive03Icon } from '@hugeicons/core-free-icons'
 import type { SessionSummary } from '@shared/agent-host'
 import { archiveMany, archiveSession, unarchiveSession } from '@renderer/app/actions'
+import { isGoneSession } from '@renderer/app/gone-sessions'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { toast, undoToast } from '@renderer/components/ui/toast'
 import { setTaskArchived } from '@renderer/features/tasks/actions'
@@ -59,7 +60,9 @@ export async function archivePickedWithUndo(
     archiveMany(sessionIds, subSessions),
     settle(taskIds, (id) => setTaskArchived(id, true)),
   ])
-  const sessions = sessionIds.filter((_, index) => sessionResults[index]?.status === 'fulfilled')
+  const sessions = sessionIds.filter(
+    (id, index) => sessionResults[index]?.status === 'fulfilled' && !isGoneSession(id),
+  )
   const errors = [
     ...sessionResults.flatMap((result) => (result.status === 'rejected' ? [result.reason] : [])),
     ...tasks.errors,
@@ -68,7 +71,7 @@ export async function archivePickedWithUndo(
   const done = sessions.length + tasks.done.length
   if (done === 0) {
     if (failure) toast(failure)
-    return false
+    return failure === null
   }
   toast(
     failure
@@ -91,7 +94,7 @@ export async function archivePickedWithUndo(
         })
       },
     },
-    { icon: Archive01Icon },
+    { icon: Archive03Icon },
   )
   void offerWorktreeRemoval(
     before.filter((s) => sessions.includes(s.id)),
@@ -151,7 +154,7 @@ function quickArchiveToast(done: readonly string[], title: string): void {
     {
       ...(quickBatch && { id: quickBatch.toastId }),
       duration: 6000,
-      icon: Archive01Icon,
+      icon: Archive03Icon,
       onDismiss: () => {
         if (quickBatch?.toastId === toastId) quickBatch = null
       },
@@ -184,7 +187,8 @@ function archiveNow(
     const errors: unknown[] = []
     for (const wave of waves) {
       const result = await settle(wave, (id) => archiveSession(id, subSessions))
-      done.push(...result.done)
+      // One its host no longer has just leaves: there is nothing to undo.
+      done.push(...result.done.filter((id) => !isGoneSession(id)))
       errors.push(...result.errors)
     }
     return { done, errors }
@@ -219,7 +223,7 @@ function archiveNow(
           })
         },
       },
-      { icon: Archive01Icon },
+      { icon: Archive03Icon },
     )
     void offerWorktreeRemoval(
       before.filter((s) => done.includes(s.id)),

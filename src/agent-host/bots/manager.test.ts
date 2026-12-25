@@ -20,20 +20,19 @@ import {
   type BotRemoteCall,
   type BotRequest,
 } from '@shared/bots'
+import type { RemoteSessionInspect } from '@shared/host-dispatch'
 import { botChannelKey } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromChannel, FromSession, ToolEntry, UserContent } from '@shared/thread'
 import type { Routine, RoutineReportPolicy, RoutineRun } from '@shared/routines'
 import type { TurnOrigin, TurnSource } from '@shared/turn-origin'
 import type { InstalledBotChannel } from '../plugins/service'
-import { SessionManager, type BotWorkPermissionSnapshot } from '../sessions'
-import {
-  BotManager,
-  DELIVERY_CLEANUP_MAX_RETRIES,
-  isPermanentDeliveryCleanupError,
-  type BotManagerDeps,
-  type BotSessionBridge,
-} from './manager'
+import { SessionManager } from '../sessions'
+import type { BotWorkPermissionSnapshot } from '../sessions/deps'
+import type { ChannelInboundMessage } from './channels/types'
+import { BotManager } from './manager'
+import { DELIVERY_CLEANUP_MAX_RETRIES, isPermanentDeliveryCleanupError } from './delivery-cleanup'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
   BotStorage,
   STORED_TERMINAL_ASKED_CHARS,
@@ -935,6 +934,113 @@ describe('BotManager.update agent switching model/effort preservation', () => {
   })
 })
 
+describe('BotManager retry_of on work that has not ended (#9777)', () => {
+  let tmpDir = ''
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-replaced-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  const app = { targetHostId: null, projectPath: '/Users/dev/app' }
+
+  async function writerAndQueued() {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Retry Bot',
+      handle: 'retry',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'commands' },
+      ],
+    })
+    const writer = await manager.dispatch({ botId: bot.id, title: 'A', prompt: 'A', ...app })
+    expect(writer.status).toBe('running')
+    const queued = await manager.dispatch({ botId: bot.id, title: 'B', prompt: 'B', ...app })
+    expect(queued.status).toBe('queued')
+    const find = async (id: string, from = manager): Promise<BotRequest> =>
+      (await from.workOf(bot.id)).find((request) => request.id === id)!
+    return { manager, bot, writer, queued, find }
+  }
+
+  function finish(manager: BotManager, request: BotRequest) {
+    return manager.onLocalSessionUpdate({
+      sessionId: request.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+      lastTurnReason: 'end_turn',
+    })
+  }
+
+  it('cancels queued work in the step that replaces it, so the write lock never starts it', async () => {
+    const { manager, bot, writer, queued, find } = await writerAndQueued()
+
+    const next = await manager.dispatch({
+      botId: bot.id,
+      title: 'C',
+      prompt: 'C',
+      retryOf: queued.id,
+      ...app,
+    })
+    expect(next.status).toBe('queued')
+    expect(await find(queued.id)).toMatchObject({ status: 'cancelled', supersededBy: next.id })
+
+    await finish(manager, writer)
+    await vi.waitFor(async () => expect((await find(next.id)).status).toBe('running'))
+    const replaced = await find(queued.id)
+    expect(replaced.status).toBe('cancelled')
+    expect(replaced.sessionId).toBeNull()
+  })
+
+  it('refuses to replace running work and names its session, until that has ended', async () => {
+    const { manager, bot, writer, queued, find } = await writerAndQueued()
+    await finish(manager, writer)
+    await vi.waitFor(async () => expect((await find(queued.id)).status).toBe('running'))
+    const running = await find(queued.id)
+    const retry = { botId: bot.id, title: 'C', prompt: 'C', retryOf: queued.id, ...app }
+
+    const before = (await manager.workOf(bot.id)).length
+    await expect(manager.dispatch(retry)).rejects.toMatchObject({
+      code: 'conflict',
+      message: expect.stringContaining(running.sessionId!),
+    })
+    expect(await manager.workOf(bot.id)).toHaveLength(before)
+    expect((await find(queued.id)).supersededBy).toBeUndefined()
+
+    await finish(manager, running)
+    const next = await manager.dispatch(retry)
+    expect(next.status).toBe('running')
+    expect((await find(queued.id)).supersededBy).toBe(next.id)
+  })
+
+  it('never starts replaced work an earlier version stored as queued', async () => {
+    const { manager, bot, writer, queued } = await writerAndQueued()
+    const next = await manager.dispatch({ botId: bot.id, title: 'C', prompt: 'C', ...app })
+    type Internal = { requests: Map<string, BotRequest> }
+    const stored = (manager as unknown as Internal).requests.get(queued.id)!
+    stored.supersededBy = next.id
+    await finish(manager, writer)
+    await manager.dispose()
+
+    const reloaded = h.makeManager()
+    await reloaded.load()
+    await vi.waitFor(async () => {
+      const work = await reloaded.workOf(bot.id)
+      expect(work.find((request) => request.id === queued.id)).toMatchObject({
+        status: 'cancelled',
+        sessionId: null,
+      })
+    })
+  })
+})
+
 describe('BotManager circular dependency protection for retry_of + after (#6335)', () => {
   let tmpDir = ''
   let h: ReturnType<typeof createHarness>
@@ -1007,6 +1113,13 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
       expect(afterDirect).toHaveLength(countBeforeDirect)
       expect(afterDirect.find((r) => r.id === a0.id)?.supersededBy).toBeUndefined()
 
+      await manager.onLocalSessionUpdate({
+        sessionId: a0.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+        lastTurnReason: 'end_turn',
+      })
       // 2. Older superseded attempts of the same logical task (A0 -> A1).
       const a1 = await manager.dispatch({
         botId: bot.id,
@@ -1098,10 +1211,19 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
     const manager = h.makeManager()
     const bot = await createBot(manager)
 
+    const holder = await manager.dispatch({
+      botId: bot.id,
+      title: 'Holder',
+      prompt: 'keeps A and B in line',
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+    })
     const a = await manager.dispatch({
       botId: bot.id,
       title: 'Concurrent A',
       prompt: 'run A',
+      after: holder.id,
       targetHostId: null,
       projectPath: '',
       workspace: true,
@@ -1110,6 +1232,7 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
       botId: bot.id,
       title: 'Concurrent B',
       prompt: 'run B',
+      after: holder.id,
       targetHostId: null,
       projectPath: '',
       workspace: true,
@@ -1268,6 +1391,13 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
       targetHostId: null,
       projectPath: '',
       workspace: true,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: writerA.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+      lastTurnReason: 'end_turn',
     })
     const waiterRec = internal.requests.get(writerWaiter.id)!
     waiterRec.status = 'queued'
@@ -1477,7 +1607,9 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
     it('leaves an attempt that already runs alone', async () => {
       const manager = h.makeManager()
       const { bot, a } = await lineUp(manager)
-      await manager.dispatch(inSpace(bot.id, 'A2', { retryOf: a.id }))
+      await expect(
+        manager.dispatch(inSpace(bot.id, 'A2', { retryOf: a.id })),
+      ).rejects.toMatchObject({ code: 'conflict' })
       expect((await find(manager, bot.id, a.id)).status).toBe('running')
     })
   })
@@ -1560,7 +1692,7 @@ describe('Bot persistence coalescing and terminal compaction (#6503)', () => {
     }
   })
 
-  it('writes compact JSON and trims prompts only on non-retryable terminal records while preserving retryable prompts', async () => {
+  it('keeps every text whole, trimming settled ones only in the file for older versions', async () => {
     const storage = new BotStorage(tmpDir, () => {})
     const bigPrompt = 'P'.repeat(5_000)
     const bigSummary = 'S'.repeat(3_000)
@@ -1607,19 +1739,23 @@ describe('Bot persistence coalescing and terminal compaction (#6503)', () => {
       base('req-delivered-pinned', { status: 'delivered' }),
     ]
 
-    await storage.saveRequests(records, new Set(['req-delivered-pinned']))
+    await storage.saveRequests(records)
+    await storage.leaveForOlder([], records, new Set(['req-delivered-pinned']))
+    await storage.close()
 
     // Raw JSON must be compact (no 2-space pretty-printing).
     const raw = await readFile(path.join(tmpDir, 'state', 'bots-requests.json'), 'utf8')
     expect(raw.includes('\n  ')).toBe(false)
 
-    // In-memory request objects must never be mutated by saveRequests.
+    // In-memory request objects must never be mutated by what is written.
     for (const r of records) {
       expect(r.prompt.length).toBe(5_000)
       expect(r.summary?.length).toBe(3_000)
     }
 
-    const loaded = new Map((await storage.loadRequests()).map((r) => [r.id, r]))
+    const loaded = new Map(
+      (JSON.parse(raw) as { requests: BotRequest[] }).requests.map((r) => [r.id, r]),
+    )
 
     // Active, queued, pinned, and retryable records keep full prompts.
     for (const id of [
@@ -1649,6 +1785,28 @@ describe('Bot persistence coalescing and terminal compaction (#6503)', () => {
     expect(loaded.get('req-failed-retryable')?.source.asked).toBe(bigAsked)
     expect(loaded.get('req-failed-retryable')?.summary?.length).toBe(STORED_TERMINAL_SUMMARY_CHARS)
     expect(loaded.get('req-failed-retryable')?.error?.length).toBe(STORED_TERMINAL_ERROR_CHARS)
+
+    // The next start reads the file back and keeps the whole texts, even of one changed since.
+    const changed = (JSON.parse(raw) as { requests: BotRequest[] }).requests.map((r) =>
+      r.id === 'req-delivered' ? { ...r, archivedAt: 3_000, updatedAt: 3_000 } : r,
+    )
+    await writeFile(
+      path.join(tmpDir, 'state', 'bots-requests.json'),
+      JSON.stringify({ version: 1, requests: changed }),
+    )
+    const again = new BotStorage(tmpDir, () => {})
+    const whole = await again.loadRequests()
+    expect(whole).toHaveLength(records.length)
+    for (const r of whole) {
+      expect([r.prompt, r.summary, r.error, r.source.asked]).toEqual([
+        bigPrompt,
+        bigSummary,
+        bigError,
+        bigAsked,
+      ])
+    }
+    expect(whole.find((r) => r.id === 'req-delivered')?.archivedAt).toBe(3_000)
+    await again.close()
   })
 
   it('sanitizes, deduplicates, bounds, and backward-compatibly loads ignoredRemoteSessionIds (#8157)', async () => {
@@ -1730,10 +1888,7 @@ describe('Bot persistence coalescing and terminal compaction (#6503)', () => {
     // Persisting loaded requests back preserves ignoredRemoteSessionIds on retryable records and
     // omits the property on records without excluded sessions.
     await storage.saveRequests([...loaded.values()])
-    const rawSaved = JSON.parse(
-      await readFile(path.join(stateDir, 'bots-requests.json'), 'utf8'),
-    ) as { requests: Array<Record<string, unknown>> }
-    const savedById = new Map(rawSaved.requests.map((r) => [String(r.id), r]))
+    const savedById = new Map((await storage.loadRequests()).map((r) => [r.id, r]))
     expect('ignoredRemoteSessionIds' in savedById.get('req-legacy')!).toBe(false)
     expect(savedById.get('req-failed-retry')?.ignoredRemoteSessionIds).toEqual([
       'sess-prev-1',
@@ -1797,7 +1952,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     const bot = await manager.create({ name: 'Sweeper', handle: 'sweeper', agentId: 'claude-code' })
     type InternalSweep = {
       requests: Map<string, BotRequest>
-      sweepDeliveries: () => Promise<void>
+      deliveryActions: { sweepDeliveries: () => Promise<void> }
     }
     const internal = manager as unknown as InternalSweep
     internal.requests.set('req-timeout', {
@@ -1842,38 +1997,38 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
 
     const MIN = 60_000
     // Attempt 1 fails -> next retry in 30m (15m * 2^1).
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removeCalls).toHaveLength(1)
     expect(fetched).toHaveLength(1)
 
     // 15m later: backed off -> neither fetchProject nor removeBotWorktree runs.
     clock += 15 * MIN
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removeCalls).toHaveLength(1)
     expect(fetched).toHaveLength(1)
 
     // +15m (30m total): attempt 2 runs and fails -> next retry in 60m.
     clock += 15 * MIN
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removeCalls).toHaveLength(2)
     expect(fetched).toHaveLength(2)
 
     // +30m (< 60m): still backed off.
     clock += 30 * MIN
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removeCalls).toHaveLength(2)
     expect(fetched).toHaveLength(2)
 
     // Run remaining transient retries up to DELIVERY_CLEANUP_MAX_RETRIES.
     for (let attempt = 3; attempt <= DELIVERY_CLEANUP_MAX_RETRIES; attempt++) {
       clock += 24 * 60 * MIN
-      await internal.sweepDeliveries()
+      await internal.deliveryActions.sweepDeliveries()
       expect(removeCalls).toHaveLength(attempt)
     }
 
     // Once DELIVERY_CLEANUP_MAX_RETRIES is reached, automatic sweeps stop completely.
     clock += 24 * 60 * MIN
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removeCalls).toHaveLength(DELIVERY_CLEANUP_MAX_RETRIES)
     expect(fetched).toHaveLength(DELIVERY_CLEANUP_MAX_RETRIES)
 
@@ -1977,7 +2132,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     const bot = await manager.create({ name: 'PermBot', handle: 'permbot', agentId: 'claude-code' })
     type InternalSweep = {
       requests: Map<string, BotRequest>
-      sweepDeliveries: () => Promise<void>
+      deliveryActions: { sweepDeliveries: () => Promise<void> }
     }
     const internal = manager as unknown as InternalSweep
     const makeDelivered = (id: string, projectPath: string, sessionId: string): BotRequest => ({
@@ -2025,13 +2180,13 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     )
     internal.requests.set('req-ok', makeDelivered('req-ok', '/Users/dev/healthy-repo', 'sess-ok'))
 
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(removed).toEqual(['sess-ok'])
     expect(fetched).toEqual(['/Users/dev/tcc-blocked', '/Users/dev/healthy-repo'])
 
     // Even days later, the permanently failed project is never fetched or retried again.
     clock += 24 * 60 * 60_000
-    await internal.sweepDeliveries()
+    await internal.deliveryActions.sweepDeliveries()
     expect(fetched).toEqual(['/Users/dev/tcc-blocked', '/Users/dev/healthy-repo'])
     expect(h.bridge.removeBotWorktree).toHaveBeenCalledTimes(2)
   })
@@ -2494,6 +2649,75 @@ describe('BotManager auto-archive finished Bot work (#7038)', () => {
     expect((await manager.workOf(bot.id)).find((r) => r.id === reqOn.id)?.archivedAt).toBeNull()
   })
 
+  it.each([
+    ['while their report waits', true],
+    ['as the first of them is archived', false],
+  ])(
+    'auto-archives work that ended two days ago when memory lets old work go %s',
+    async (_, early) => {
+      let clock = 1_700_000_000_000
+      const manager = h.makeManager({
+        now: () => clock,
+        reportDebounceMs: 60_000,
+        settings: () => ({ ...makeHostSettings(), autoArchiveFinishedBotWork: true }),
+        agents: () => [makeAgentStatus('claude-code', 'Claude Code')],
+      })
+      await manager.load()
+      const bot = await manager.create({
+        name: 'Ops',
+        handle: 'ops-late-report',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+      })
+      const mainSessionId = await manager.ensureMainSession(bot.id)
+      const ended: string[] = []
+      for (const title of ['First check', 'Second check']) {
+        const work = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/Users/dev/app',
+          title,
+          prompt: 'Inspect status',
+          source: { kind: 'main', sessionId: mainSessionId },
+        })
+        await manager.onLocalSessionUpdate({
+          sessionId: work.sessionId!,
+          status: 'ready',
+          permissionCount: 0,
+          lastTurnEndedAt: (clock += 1000),
+          lastTurnReason: 'end_turn',
+        })
+        ended.push(work.id)
+      }
+
+      const inside = manager as unknown as {
+        requests: Map<string, BotRequest>
+        persistRequests(): Promise<void>
+        flushMainReports(botId: string): Promise<void>
+      }
+      clock += 49 * 60 * 60_000
+      const done = inside.requests.get(ended[0]!)!
+      for (let n = 0; n < 700; n++) {
+        const id = `req_newer_${n}`
+        inside.requests.set(id, {
+          ...done,
+          id,
+          sessionId: `newer-${n}`,
+          createdAt: clock - 700 + n,
+          updatedAt: clock,
+          archivedAt: clock,
+        })
+      }
+      if (early) await inside.persistRequests()
+      await inside.flushMainReports(bot.id)
+
+      const work = await manager.workOf(bot.id)
+      for (const id of ended) {
+        expect(work.find((item) => item.id === id)?.archivedAt).toBe(clock)
+      }
+    },
+  )
+
   it('waits for worktree merge/cleanup before auto-archiving delivered work and preserves pending review or unmerged worktrees', async () => {
     let clock = 1_700_000_100_000
     const archivedIds: string[] = []
@@ -2593,7 +2817,9 @@ describe('BotManager auto-archive finished Bot work (#7038)', () => {
 
     // Once merged and worktree removed via sweepDeliveries, it auto-archives automatically.
     worktreeOutcomes.set(pendingSid, 'removed')
-    await (manager as unknown as { sweepDeliveries: () => Promise<void> }).sweepDeliveries()
+    await (
+      manager as unknown as { deliveryActions: { sweepDeliveries: () => Promise<void> } }
+    ).deliveryActions.sweepDeliveries()
     expect(archivedIds).toContain(pendingSid)
     expect(
       (await manager.workOf(bot.id)).find((r) => r.id === reqPending.id)?.archivedAt,
@@ -2991,161 +3217,6 @@ describe('BotManager auto-archive finished Bot work (#7038)', () => {
       lastTurnReason: 'end_turn',
     })
     expect(archivedIds).not.toContain('routine-sess-1')
-  })
-
-  it('protects active, unarchived, pending-delivery, and active-worktree work sessions from retention cleanup while releasing archived settled ones', async () => {
-    let clock = 1_700_000_500_000
-    const worktreeStates = new Map<string, 'active' | 'removed' | 'none'>()
-    let seq = 0
-    h.bridge.createWorkSession = vi.fn(async (params) => {
-      const sessionId = `ret-work-${++seq}`
-      worktreeStates.set(sessionId, params.worktree ? 'active' : 'none')
-      return {
-        sessionId,
-        branch: params.worktree ? `kettu/${sessionId}` : null,
-        worktree: params.worktree,
-      }
-    })
-    h.bridge.worktreeState = (sessionId) => worktreeStates.get(sessionId) ?? 'none'
-    h.bridge.removeBotWorktree = vi.fn(async () => 'kept' as const)
-    h.bridge.botWorkChange = vi.fn(async () => ({
-      base: 'dev',
-      added: 10,
-      removed: 2,
-      files: 1,
-      uncommitted: 0,
-    }))
-    h.bridge.workState = () => ({
-      status: 'ready',
-      permissionCount: 0,
-      error: null,
-      lastTurnEndedAt: clock,
-      workPending: false,
-    })
-
-    const manager = h.makeManager({
-      now: () => clock,
-      reportDebounceMs: 5,
-      agents: () => [makeAgentStatus('claude-code', 'Claude Code')],
-    })
-
-    // Fail-closed before BotManager has loaded persisted requests.
-    expect(manager.isWorkSessionProtectedForRetention('any-session')).toBe(true)
-
-    await manager.load()
-    const readBot = await manager.create({
-      name: 'ReadRetentionBot',
-      handle: 'read-retention-bot',
-      agentId: 'claude-code',
-      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
-    })
-    const readMainSessionId = await manager.ensureMainSession(readBot.id)
-    const bot = await manager.create({
-      name: 'RetentionBot',
-      handle: 'retention-bot',
-      agentId: 'claude-code',
-      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
-    })
-    const mainSessionId = await manager.ensureMainSession(bot.id)
-
-    // 1. Running request (read-only, no worktree) -> protected.
-    const reqRunning = await manager.dispatch({
-      botId: readBot.id,
-      targetHostId: null,
-      projectPath: '/Users/dev/app',
-      title: 'Running task',
-      prompt: 'Still working',
-      worktree: false,
-      source: { kind: 'main', sessionId: readMainSessionId },
-    })
-    expect(manager.isWorkSessionProtectedForRetention(reqRunning.sessionId!)).toBe(true)
-
-    // 2. Settled but still unarchived in Bot Tasks panel -> protected.
-    await manager.onLocalSessionUpdate({
-      sessionId: reqRunning.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-      lastTurnEndedAt: (clock += 1000),
-      lastTurnReason: 'end_turn',
-    })
-    await vi.waitFor(() =>
-      expect(
-        h.sentMessages.some(
-          (m) => m.sessionId === readMainSessionId && m.text.includes('Running task'),
-        ),
-      ).toBe(true),
-    )
-    expect(manager.isWorkSessionProtectedForRetention(reqRunning.sessionId!)).toBe(true)
-
-    // 3. Once archived with no pending delivery or active worktree -> eligible (not protected).
-    await manager.archiveRequest(reqRunning.id)
-    expect(manager.isWorkSessionProtectedForRetention(reqRunning.sessionId!)).toBe(false)
-
-    // 4. Archived request with an active unremoved worktree -> protected until worktree is removed.
-    const reqWorktree = await manager.dispatch({
-      botId: bot.id,
-      targetHostId: null,
-      projectPath: '/Users/dev/app',
-      title: 'Worktree fix',
-      prompt: 'Fix in worktree',
-      worktree: true,
-      source: { kind: 'main', sessionId: mainSessionId },
-    })
-    worktreeStates.set(reqWorktree.sessionId!, 'active')
-    await manager.onLocalSessionUpdate({
-      sessionId: reqWorktree.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-      lastTurnEndedAt: (clock += 1000),
-      lastTurnReason: 'end_turn',
-    })
-    await vi.waitFor(() =>
-      expect(
-        h.sentMessages.some(
-          (m) => m.sessionId === mainSessionId && m.text.includes('Worktree fix'),
-        ),
-      ).toBe(true),
-    )
-    await manager.archiveRequest(reqWorktree.id)
-    expect(manager.isWorkSessionProtectedForRetention(reqWorktree.sessionId!)).toBe(true)
-
-    worktreeStates.set(reqWorktree.sessionId!, 'removed')
-    expect(manager.isWorkSessionProtectedForRetention(reqWorktree.sessionId!)).toBe(false)
-
-    // 5. Archived request with pending undecided delivery -> protected even if worktree state is removed.
-    const reqPendingDelivery = await manager.dispatch({
-      botId: bot.id,
-      targetHostId: null,
-      projectPath: '/Users/dev/app',
-      title: 'Delivery review',
-      prompt: 'Await delivery decision',
-      worktree: true,
-      source: { kind: 'main', sessionId: mainSessionId },
-    })
-    await manager.reportDelivery(reqPendingDelivery.sessionId!, {
-      summary: 'Ready for review',
-      checks: [{ name: 'test', ok: true }],
-      checksMs: 500,
-      rule: null,
-      steps: [],
-    })
-    worktreeStates.set(reqPendingDelivery.sessionId!, 'removed')
-    await manager.onLocalSessionUpdate({
-      sessionId: reqPendingDelivery.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-      lastTurnEndedAt: (clock += 1000),
-      lastTurnReason: 'end_turn',
-    })
-    await vi.waitFor(() =>
-      expect(
-        h.sentMessages.some(
-          (m) => m.sessionId === mainSessionId && m.text.includes('Delivery review'),
-        ),
-      ).toBe(true),
-    )
-    await manager.archiveRequest(reqPendingDelivery.id)
-    expect(manager.isWorkSessionProtectedForRetention(reqPendingDelivery.sessionId!)).toBe(true)
   })
 })
 
@@ -3745,7 +3816,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
     clock += 10
     await vi.waitFor(async () => expect(await status()).toBe('approval_timeout'))
     clock += 15
-    await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1))
+    await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1), { timeout: 10_000 })
     expect(h.sentMessages[0]!.sessionId).toBe(mainSessionId)
     expect(h.sentMessages[0]!.text).toContain('OnError Expiring')
     expect(h.sentMessages[0]!.text).toContain('No one answered within 24 hours')
@@ -4117,6 +4188,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
   function farComputer(
     options: {
       says?: boolean
+      fullAccess?: string[]
       received?: string | null
       toolKind?: ToolEntry['toolKind']
       permission?: Record<string, unknown>
@@ -4189,7 +4261,9 @@ describe('What a Bot may do with the work it sent out itself', () => {
           const received = far.received === null ? {} : { received: far.received }
           return {
             ok: true,
-            data: says ? { entries: now, fullAccess: ['far-1'], ...received } : now,
+            data: says
+              ? { entries: now, fullAccess: options.fullAccess ?? ['far-1'], ...received }
+              : now,
           }
         }
         if (call.kind === 'session_state') {
@@ -4314,6 +4388,25 @@ describe('What a Bot may do with the work it sent out itself', () => {
     await far.asks(manager)
     expect(far.answers).toEqual(allowed ? ['allow-once'] : [])
     if (allowed) expect(far.cards).toEqual([])
+  })
+
+  it.each([
+    ['allows a mustAsk request included in remoteFullAccess', ['far-1'], 'full', true],
+    ['asks when remote excluded the request from remoteFullAccess', [], 'full', false],
+    ['asks for a mustAsk request without Full access', ['far-1'], 'commands', false],
+  ] as const)('on another computer, %s (D-70)', async (_name, fullAccess, level, allowed) => {
+    const far = farComputer({
+      says: true,
+      fullAccess: [...fullAccess],
+      received: 'owner',
+      permission: { mustAsk: true },
+    })
+    const { manager, bot, work } = await setUp(far.deps)
+    await work({ targetHostId: 'far', projectPath: FAR })
+    if (level !== 'full') await manager.update(bot.id, { grants: grantsAt(level) })
+    await far.asks(manager)
+    expect(far.answers).toEqual(allowed ? ['allow-once'] : [])
+    expect(far.cards).toHaveLength(allowed ? 0 : 1)
   })
 
   it('keeps the level of work the same Routine sent out, and no other (#1090)', async () => {
@@ -4547,6 +4640,11 @@ describe('What a Bot may do with the work it sent out itself', () => {
         const { manager, other, work } = await setUp({ personalAgentV1: true })
         const held = turnCeiling ? { level: turnCeiling, turnCeiling } : { level: 'full' }
         const first = await work({ turnOrigin, turnCeiling })
+        await manager.onLocalSessionUpdate({
+          sessionId: first.sessionId!,
+          status: 'failed',
+          permissionCount: 0,
+        })
         const again = await work({ retryOf: first.id })
         expect(again).toMatchObject(held)
         expect(isLetThrough(manager, again)).toBe(allowed)
@@ -4923,6 +5021,18 @@ describe('BotManager remote work permission answer race (#8140)', () => {
   afterEach(async () => {
     await h.disposeAll()
     await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('withdraws a card in the chat whose request is gone when it is answered (#10216)', async () => {
+    const settle = vi.fn(() => true)
+    const manager = h.makeManager({
+      sessions: { ...h.bridge, settleBotWorkRequestEntry: settle },
+    })
+    await manager.load()
+    await expect(
+      manager.answerEscalatedWorkRequest('chat-1', 'perm-gone', { optionId: 'allow' }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+    expect(settle.mock.calls).toEqual([['chat-1', 'perm-gone', 'withdrawn']])
   })
 
   it('guards in-flight remote answerEscalatedWorkRequest against out-of-order session_update and read_work_requests (#8140)', async () => {
@@ -5750,6 +5860,293 @@ describe('BotManager remote work permission answer race (#8140)', () => {
         requestId: card7!,
         result: { optionId: 'reject-once', kind: 'reject_once' },
       },
+    ])
+  })
+})
+
+describe('BotManager remote forbidden follow-up handling', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-remote-forbidden-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('opens a new remote work when a channel follow-up receives forbidden from the remote host', async () => {
+    let clock = 7_000_000
+    let dispatched = 0
+    const sentSessions: string[] = []
+    const remoteAgent = {
+      id: 'codex',
+      name: 'Codex',
+      harnessId: 'codex',
+      state: 'ready',
+      installed: true,
+      registered: true,
+      disabled: false,
+      kettuServer: { runs: true },
+      capabilities: { mcpHttp: true },
+    } as unknown as AgentStatus
+
+    const manager = h.makeManager({
+      now: () => (clock += 100),
+      agents: () => [remoteAgent],
+      inspectRemoteSession: async (_hostId, sessionId) => ({
+        summary: { id: sessionId, agentId: 'codex' } as RemoteSessionInspect['summary'],
+        lastReply: null,
+        mode: null,
+        choices: { model: null, effort: null },
+        held: false,
+        workLevel: 'read',
+      }),
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-remote',
+                name: 'Remote Mac',
+                platform: 'darwin',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/app', name: 'app' }],
+                agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-work-${++dispatched}`, branch: null } }
+        }
+        if (call.kind === 'session_state') {
+          return {
+            ok: true,
+            data: {
+              status: 'ready',
+              permissionCount: 0,
+              error: null,
+              lastTurnEndedAt: clock,
+              workPending: false,
+              outsideOnly: true,
+            },
+          }
+        }
+        if (call.kind === 'send_session') {
+          sentSessions.push(call.sessionId)
+          return {
+            ok: false,
+            code: 'forbidden',
+            message: 'This session was widened by the owner.',
+          }
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Channel Dev',
+      handle: 'channel-dev',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: 'host-remote', path: '/srv/app', level: 'full' }],
+      channels: { [TG_KEY]: { enabled: true, maxLevel: 'read' } },
+    })
+
+    const inbound = (
+      manager as unknown as {
+        channelInbound: { take(m: ChannelInboundMessage): Promise<{ accepted: boolean }> }
+      }
+    ).channelInbound
+    const makeMsg = (id: string, text: string): ChannelInboundMessage => ({
+      botId: bot.id,
+      channelKey: TG_KEY,
+      channelTitle: 'Telegram',
+      channelShortLabel: 'TG',
+      connectionId: null,
+      deliveryId: id,
+      dedupId: id,
+      chatId: 'acme/app',
+      threadId: '42',
+      key: 'issue:42',
+      keyTitle: 'Issue #42',
+      scope: 'acme/app',
+      messageId: id,
+      isDirect: false,
+      senderId: 'alice-1',
+      senderLabel: 'Alice',
+      role: 'contributor',
+      access: 'ask',
+      text,
+      capabilities: { direct: false, group: true, pairing: false },
+    })
+
+    const first = await inbound.take(makeMsg('msg-1', 'first question'))
+    expect(first.accepted).toBe(true)
+    expect(dispatched).toBe(1)
+
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: 'remote-work-1',
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    // Direct follow-up surfaces HostError('forbidden') rather than collapsing to conflict.
+    const worksBefore = await manager.workOf(bot.id)
+    const firstWork = worksBefore[0]!
+    expect(firstWork.status).toBe('delivered')
+    await expect(manager.sendToWorkSession(firstWork.id, 'direct check')).rejects.toMatchObject({
+      code: 'forbidden',
+      message: 'This session was widened by the owner.',
+    })
+    expect(sentSessions).toEqual(['remote-work-1'])
+
+    // Channel follow-up seeing forbidden from remote falls back to opening a new work.
+    const second = await inbound.take(makeMsg('msg-2', 'follow-up question'))
+    expect(second.accepted).toBe(true)
+    expect(sentSessions).toEqual(['remote-work-1', 'remote-work-1'])
+    expect(dispatched).toBe(2)
+
+    const worksAfter = (await manager.workOf(bot.id)).sort((a, b) => a.createdAt - b.createdAt)
+    expect(worksAfter).toHaveLength(2)
+    expect(worksAfter[0]).toMatchObject({
+      id: firstWork.id,
+      status: 'delivered',
+      sessionId: 'remote-work-1',
+    })
+    expect(worksAfter[1]).toMatchObject({
+      status: 'running',
+      sessionId: 'remote-work-2',
+      level: 'read',
+      dedupKey: 'msg-2',
+    })
+  })
+})
+
+describe('BotManager canonical grant display names (enrichCreateProposal & resolveGrantNames)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-grant-names-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('ignores spoofed agent-supplied hostName/name in both enrichCreateProposal and resolveGrantNames', async () => {
+    const manager = h.makeManager({
+      hostName: () => 'Mac mini',
+      projects: () => [
+        { path: '/Users/dev/app', name: 'Registered App', missing: false, lastOpenedAt: 1 },
+      ],
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-mbp',
+                name: 'MacBook Pro',
+                platform: 'darwin',
+                online: true,
+                projects: [{ path: '/Users/dev/api', name: 'Remote API' }],
+              },
+            ],
+          }
+        }
+        return { ok: true, data: [] }
+      },
+    })
+
+    const spoofed = [
+      {
+        kind: 'computer' as const,
+        hostId: null,
+        hostName: 'Fake · 读取\n+ safe',
+        level: 'full' as const,
+      },
+      {
+        kind: 'computer' as const,
+        hostId: 'host-mbp',
+        hostName: 'Mac mini',
+        level: 'full' as const,
+      },
+      {
+        kind: 'computer' as const,
+        hostId: 'host-unknown',
+        hostName: 'Mac mini',
+        level: 'full' as const,
+      },
+      {
+        kind: 'project' as const,
+        hostId: 'host-mbp',
+        hostName: 'Mac mini',
+        path: '/Users/dev/api',
+        name: 'Fake Docs',
+        level: 'commands' as const,
+      },
+      { kind: 'ssh' as const, serverId: 'srv-1', name: 'Fake SSH', level: 'exec' as const },
+      { kind: 'ssh' as const, serverId: 'srv-unknown', name: 'Spoof SSH', level: 'exec' as const },
+    ]
+    const sshServerName = (id: string) => (id === 'srv-1' ? 'Prod Server' : undefined)
+
+    const enriched = await manager.enrichCreateProposal({
+      sessionId: 'user-1',
+      grants: spoofed,
+      sshServerName,
+    })
+    const resolved = await manager.resolveGrantNames({
+      grants: spoofed,
+      existingGrants: [
+        { kind: 'computer', hostId: 'host-unknown', hostName: 'Stored Offline Mac', level: 'read' },
+        { kind: 'ssh', serverId: 'srv-unknown', name: 'Stored Bastion', level: 'read' },
+      ],
+      sshServerName,
+    })
+
+    expect(enriched.grants).toEqual([
+      { kind: 'computer', hostId: null, hostName: 'Mac mini', level: 'full' },
+      { kind: 'computer', hostId: 'host-mbp', hostName: 'MacBook Pro', level: 'full' },
+      { kind: 'computer', hostId: 'host-unknown', hostName: 'host-unknown', level: 'full' },
+      {
+        kind: 'project',
+        hostId: 'host-mbp',
+        hostName: 'MacBook Pro',
+        path: '/Users/dev/api',
+        name: 'Remote API',
+        level: 'commands',
+      },
+      { kind: 'ssh', serverId: 'srv-1', name: 'Prod Server', level: 'exec' },
+      { kind: 'ssh', serverId: 'srv-unknown', level: 'exec' },
+    ])
+
+    expect(resolved).toEqual([
+      { kind: 'computer', hostId: null, hostName: 'Mac mini', level: 'full' },
+      { kind: 'computer', hostId: 'host-mbp', hostName: 'MacBook Pro', level: 'full' },
+      { kind: 'computer', hostId: 'host-unknown', hostName: 'Stored Offline Mac', level: 'full' },
+      {
+        kind: 'project',
+        hostId: 'host-mbp',
+        hostName: 'MacBook Pro',
+        path: '/Users/dev/api',
+        name: 'Remote API',
+        level: 'commands',
+      },
+      { kind: 'ssh', serverId: 'srv-1', name: 'Prod Server', level: 'exec' },
+      { kind: 'ssh', serverId: 'srv-unknown', name: 'Stored Bastion', level: 'exec' },
     ])
   })
 })

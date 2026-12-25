@@ -14,11 +14,17 @@ in and the agent; after Yuyu Code answers `101 Switching Protocols`, the connect
 client's newline-separated JSON-RPC both ways, unchanged. The binary, the variables and the
 upgrade keep Kettu's names, which the MCP configurations agents already have name.
 
-A terminal's agent starts it without them; the bridge then reads the port and token from a file in
-the `Yuyu Code` folder where Electron keeps the app's data, or in the folder `--data` names.
+Without that environment, as in a terminal, it reads the address and the key from `mcp-bridge.txt` in
+the data folder of the Yuyu Code that runs: the desktop app's (`Yuyu Code`), else the daemon's.
+`--data <folder>` names the only folder to look in.
 
 It connects only to a loopback address. When Yuyu Code is not running, or refuses the connection,
 it writes one line to stderr and exits with status 1; it never starts Yuyu Code.
+
+A command run by hand, so without `--agent` and outside Yuyu Code's sessions, is refused when Yuyu
+Code has no server of that name or the server is off. An entry in an agent's file is answered as a
+server with no tools instead, so the agent still starts, and the `Kettu-Note` header of the answer
+says why: the bridge writes it to stderr, and Yuyu Code to its log.
 
 `kettu-mcp-bridge agents <subcommand>` is the desktop app's `yuyu agents`: it runs
 `out/main/agents-cli.js` of the app it ships in on the app's own Electron, as Node.js. The app shows

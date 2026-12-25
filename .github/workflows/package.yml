@@ -67,6 +67,8 @@ jobs:
       # lists its license in the notices.
       - name: Fetch Cua Driver
         run: node tools/install/cua-driver.mjs
+      - name: Fetch Remote Desktop's program
+        run: node tools/install/remote-desktop.mjs --allow-unconfigured
       # CI checks types separately. Build the files as committed on the selected ref.
       - run: pnpm build:only
         if: inputs.updates == 'default'

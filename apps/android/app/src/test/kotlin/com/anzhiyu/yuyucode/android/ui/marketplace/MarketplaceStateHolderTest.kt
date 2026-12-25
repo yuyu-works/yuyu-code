@@ -1,6 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -557,7 +559,9 @@ class MarketplaceStateHolderTest {
         advanceUntilIdle()
 
         assertFalse(holder.state.value.loadingMoreCommunity)
-        assertEquals("network timeout", holder.state.value.error)
+        assertNull(holder.state.value.error)
+        assertEquals("network timeout", holder.state.value.communityError)
+        assertEquals(CommunityFooter.Failed("network timeout"), holder.state.value.communityFooter)
         assertEquals("cursor-page-2", holder.state.value.communityNext)
 
         // Starting another loadMore and receiving a primary page reload cancels the in-flight job.
@@ -587,5 +591,86 @@ class MarketplaceStateHolderTest {
         assertFalse(holder.state.value.loadingMoreCommunity)
         assertEquals(listOf("fresh-1"), holder.state.value.communityItems.map { it.id })
         assertEquals("fresh-cursor-2", holder.state.value.communityNext)
+    }
+
+    @Test
+    fun `a next page the computer could not read shows why and can be asked for again`() = runTest {
+        val holder = MarketplaceStateHolder()
+        seedLoadedState(holder)
+        val before = holder.state.value.communityItems
+
+        holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-1",
+            activeHostId = { "host-1" },
+            fetchPage = { _, _, _ -> CommunityDirectory(error = "Could not reach the Marketplace") },
+        )
+        advanceUntilIdle()
+
+        assertEquals(CommunityFooter.Failed("Could not reach the Marketplace"), holder.state.value.communityFooter)
+        assertEquals(before, holder.state.value.communityItems)
+        assertEquals("cursor-page-2", holder.beginLoadMoreCommunity("host-1")?.cursor)
+    }
+
+    @Test
+    fun `load more reads the category again when its first page did not come`() = runTest {
+        val holder = MarketplaceStateHolder()
+        seedLoadedState(holder)
+        assertEquals(CommunityFooter.More, holder.state.value.communityFooter)
+        assertFalse(holder.retryCommunityFirstPage())
+
+        holder.setDiscoverFilter(DiscoverKindFilter.Themes)
+        val themes = holder.state.value.desiredCommunityQuery
+        assertEquals(CommunityFooter.Loading, holder.state.value.communityFooter)
+
+        assertNull(holder.loadCommunityFirstPage(themes) { _, _ -> throw IllegalStateException("offline") })
+        assertEquals(CommunityFooter.Failed("offline"), holder.state.value.communityFooter)
+        assertNull(holder.state.value.error)
+
+        val retry = holder.state.value.communityRetry
+        assertTrue(holder.retryCommunityFirstPage())
+        assertEquals(retry + 1, holder.state.value.communityRetry)
+        assertEquals(CommunityFooter.Loading, holder.state.value.communityFooter)
+        assertTrue(holder.shouldFetchDiscoverQuery("", DiscoverKindFilter.Themes))
+
+        val theme = communityItem("theme-1", "Dusk", kind = "theme")
+        val asked = mutableListOf<Pair<String?, String?>>()
+        val page = holder.loadCommunityFirstPage(themes) { query, kind ->
+            asked += query to kind
+            CommunityDirectory(items = listOf(theme), next = "themes-2")
+        }
+        assertNotNull(page)
+        assertEquals(listOf<Pair<String?, String?>>(null to "theme"), asked)
+        assertEquals(listOf(theme), holder.state.value.communityItems)
+        assertEquals(CommunityFooter.More, holder.state.value.communityFooter)
+        assertEquals("themes-2", holder.beginLoadMoreCommunity("host-1")?.cursor)
+    }
+
+    @Test
+    fun `a first page that fails after another category was picked says nothing there`() = runTest {
+        val holder = MarketplaceStateHolder()
+        seedLoadedState(holder)
+        holder.setDiscoverFilter(DiscoverKindFilter.Themes)
+        val themes = holder.state.value.desiredCommunityQuery
+        holder.loadCommunityFirstPage(themes) { _, _ ->
+            holder.setDiscoverFilter(DiscoverKindFilter.All)
+            throw IllegalStateException("offline")
+        }
+        assertNull(holder.state.value.communityError)
+        assertEquals(CommunityFooter.More, holder.state.value.communityFooter)
+    }
+
+    @Test
+    fun `a page that times out is a failure to show`() = runTest {
+        val holder = MarketplaceStateHolder()
+        seedLoadedState(holder)
+        holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-1",
+            activeHostId = { "host-1" },
+            fetchPage = { _, _, _ -> withTimeout(10) { awaitCancellation() } },
+        )
+        advanceUntilIdle()
+        assertTrue(holder.state.value.communityFooter is CommunityFooter.Failed)
     }
 }

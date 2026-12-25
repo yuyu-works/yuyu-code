@@ -160,32 +160,35 @@ private struct PublishedPageRow: View {
   }
 
   private var menu: some View {
-    Menu {
+    PopButton(items: {
+      var items: [PopItem] = []
       if !page.takenDown {
-        Section {
-          Button("Copy link", image: .link) {
+        items += [
+          .row(String(localized: "Copy link"), icon: .link) {
             UIPasteboard.general.string =
               page.code.map { String(localized: "\(page.url)\nAccess code: \($0)") } ?? page.url
-          }
-          Button("Open in Safari", image: .browser) {
+          },
+          .row(String(localized: "Open in Safari"), icon: .browser) {
             Task {
               let own = page.target == .kettu && changeable ? try? await host.client.openSharedLink(page.id) : nil
               if let url = own ?? URL(string: page.url) { openURL(url) }
             }
-          }
-        }
+          },
+          .line,
+        ]
       }
-      Section {
-        Button("Unpublish\u{2026}", image: .eyeOff, role: .destructive) { asking = true }
-          .disabled(!changeable || !host.state.isConnected)
-      } footer: {
-        FormFootnoteMark {
-          if !changeable { Text(verbatim: whyNot) }
-        }
-      }
-    } label: {
+      items.append(
+        .row(String(localized: "Unpublish\u{2026}"), icon: .eyeOff, danger: true, disabled: !host.state.isConnected) {
+          // One that another account published says so instead of asking.
+          if changeable { asking = true } else { failure = whyNot }
+        })
+      return items
+    }) {
       RoundIcon(icon: .more, size: 30)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
     }
+    .buttonStyle(.plain)
     .accessibilityLabel(Text("More"))
   }
 

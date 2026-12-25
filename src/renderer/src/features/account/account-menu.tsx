@@ -10,6 +10,7 @@ import {
   LaptopPhoneSyncIcon,
   Logout01Icon,
   News01Icon,
+  PieChartIcon,
   ServerStack01Icon,
   SquareLock02Icon,
   UserIcon,
@@ -22,8 +23,9 @@ import { accountValues, isPaidPlan, UNLIMITED, type UsageValue } from '@shared/a
 import { RELEASES_URL, resolveUpdateStatusReleaseNotesTarget } from '@shared/updates'
 import { siteUrl } from '@shared/yuyu/brand'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
+import { ProfileMenu } from '@renderer/components/affect/profile-menu'
 import { RingSpinner } from '@renderer/components/ui/spinner'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { connectionText } from '@renderer/features/settings/host-text'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { storageBytes } from '@renderer/lib/format'
@@ -49,11 +51,17 @@ import {
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
-import { openSettingsRow, openTeamServerInfo, showShortcuts } from '@renderer/stores/view'
+import {
+  openSettingsRow,
+  openTeamServerInfo,
+  openUsage,
+  showShortcuts,
+} from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
 import { systemName, type Identity } from './model'
 import { useMenuClose } from './menu-close'
+import { ThemedAccountMenu, type AccountEntry } from './themed-account-menu'
 import { useThisComputerName } from './use-account'
 import { useStarMenuItem } from '@renderer/features/github-star/use-star'
 
@@ -96,7 +104,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
     close()
     run()
   }
-  const lock: ProfileMenuItem[] = []
+  const lock: AccountEntry[] = []
   if (isWeb && webLockEnabled) {
     lock.push({
       id: 'web-lock',
@@ -111,9 +119,10 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
   const signingIn = !noAccount && status?.state === 'signing-in'
   const signedOut = !noAccount && status?.state === 'signed-out'
   const usage = useUsageItems(signedIn, close)
+  const themed = useThemeComponent('menu.account')
 
   // The one thing to do without an account, under the header.
-  const prompt: ProfileMenuItem[] = signedOut
+  const prompt: AccountEntry[] = signedOut
     ? [
         { id: 'sign-in-note', label: t('account.signedOutNote'), heading: true },
         {
@@ -144,7 +153,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
       : hidden
         ? MASK
         : companySession.account?.name?.trim() || companyAccount
-    const server: ProfileMenuItem[] = [
+    const server: AccountEntry[] = [
       {
         id: 'server-info',
         label: ty('teamInstances.account.serverInfo', { server: activeCompany.name }),
@@ -153,7 +162,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
       },
     ]
     // The web client signs in to no company server.
-    const session: ProfileMenuItem[] = companySignedIn
+    const session: AccountEntry[] = companySignedIn
       ? [
           {
             id: 'company-sign-out',
@@ -206,7 +215,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
     )
   }
 
-  const leave: ProfileMenuItem[] = [...lock]
+  const leave: AccountEntry[] = [...lock]
   if (signedIn) {
     leave.push({
       id: 'sign-out',
@@ -237,7 +246,9 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
     line = !identity.email ? t('account.signedOutLine') : hidden ? MASK : identity.email
   }
 
-  return (
+  const picture = <Avatar identity={identity} hidden={hidden || noAccount} />
+  const groups = [prompt.length > 0 ? prompt : usage, help, leave]
+  const own = (
     <div
       role="presentation"
       className="kettu-account"
@@ -248,13 +259,38 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
         name={name}
         tag={PAID_PLANS && signedIn?.plan ? <PlanTag plan={signedIn.plan} /> : undefined}
         email={line}
-        avatar={<Avatar identity={identity} hidden={hidden || noAccount} />}
-        items={inGroups(prompt.length > 0 ? prompt : usage, help, leave)}
+        avatar={picture}
+        items={inGroups(...groups)}
         labels={{ menu: t('account.menuLabel') }}
         onUser={editProfile}
         userLabel={t('account.editProfile')}
       />
     </div>
+  )
+  if (!themed) return own
+  return (
+    <ThemedAccountMenu
+      of={themed}
+      label={t('account.menuLabel')}
+      name={name}
+      line={line}
+      state={
+        plain
+          ? 'host'
+          : cloudOff
+            ? 'self-hosted'
+            : signingIn
+              ? 'signing-in'
+              : identity.name
+                ? 'signed-in'
+                : 'signed-out'
+      }
+      plan={PAID_PLANS ? (signedIn?.plan ?? null) : null}
+      groups={groups}
+      picture={picture}
+      profile={editProfile && { label: t('account.editProfile'), onPress: editProfile }}
+      fallback={own}
+    />
   )
 }
 
@@ -262,7 +298,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
 const MASK = '•'.repeat(8)
 
 /** The groups that have rows, with a divider between each two. */
-function inGroups(...groups: ProfileMenuItem[][]): ProfileMenuItem[] {
+function inGroups(...groups: AccountEntry[][]): AccountEntry[] {
   return groups
     .filter((group) => group.length > 0)
     .flatMap((group, at) =>
@@ -282,7 +318,7 @@ function PlanTag({ plan }: { plan: AccountPlan }) {
 function useUsageItems(
   status: Extract<AccountStatus, { state: 'signed-in' }> | null,
   close: () => void,
-): ProfileMenuItem[] {
+): AccountEntry[] {
   const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
   if (!status) return []
@@ -293,7 +329,8 @@ function useUsageItems(
     icon: IconSvgElement,
     value: ReactNode,
     say: (label: string) => string | undefined,
-  ): ProfileMenuItem => {
+    amount: AccountEntry['amount'],
+  ): AccountEntry => {
     const label = ts(`account.${id}.name`)
     return {
       id,
@@ -304,6 +341,7 @@ function useUsageItems(
           —
         </span>
       ),
+      amount,
       ariaLabel: say(label),
       onSelect: () => {
         close()
@@ -327,6 +365,7 @@ function useUsageItems(
           : value.limit === UNLIMITED
             ? t('account.usedUnlimited', { label, used: value.used })
             : t('account.usedOf', { label, used: value.used, limit: value.limit }),
+      value,
     )
   const balance = points === null ? null : t('account.points', { points })
   return [
@@ -339,6 +378,7 @@ function useUsageItems(
             Award01Icon,
             balance && <span className="kettu-account__value">{balance}</span>,
             (label) => (balance ? t('account.valueOf', { label, value: balance }) : undefined),
+            balance === null ? null : { used: balance },
           ),
         ]
       : []),
@@ -360,9 +400,9 @@ function Avatar({ identity, hidden }: { identity: Identity; hidden: boolean }) {
   )
 }
 
-/** Help, laid open: what's new with the version, the keyboard shortcuts, the docs and the star. */
-function useHelpItems(close: () => void, allowPublicEgress = true): ProfileMenuItem[] {
-  const { t, i18n } = useTranslation('sidebar')
+/** Usage, which the sidebar may hide, then help, laid open: what's new with the version, the keyboard shortcuts, the docs and the star. */
+function useHelpItems(close: () => void, allowPublicEgress = true): AccountEntry[] {
+  const { t, i18n } = useTranslation(['sidebar', 'usage'])
   const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
   const state = status?.state
@@ -372,8 +412,17 @@ function useHelpItems(close: () => void, allowPublicEgress = true): ProfileMenuI
   const showShortcutsKey = useFormattedShortcut('showShortcuts')
   return [
     {
+      id: 'usage',
+      label: t('usage:nav.usage'),
+      icon: <MenuIcon icon={PieChartIcon} />,
+      onSelect: () => {
+        close()
+        openUsage()
+      },
+    },
+    {
       id: 'whats-new',
-      label: t('account.whatsNew'),
+      label: t('sidebar:account.whatsNew'),
       icon: <MenuIcon icon={News01Icon} />,
       // Not a shortcut, which phones hide.
       note: latest ?? undefined,
@@ -389,7 +438,7 @@ function useHelpItems(close: () => void, allowPublicEgress = true): ProfileMenuI
     },
     {
       id: 'shortcuts',
-      label: t('account.shortcuts'),
+      label: t('sidebar:account.shortcuts'),
       icon: <MenuIcon icon={KeyboardIcon} />,
       shortcut: showShortcutsKey,
       onSelect: () => {
@@ -401,7 +450,7 @@ function useHelpItems(close: () => void, allowPublicEgress = true): ProfileMenuI
       ? [
           {
             id: 'docs',
-            label: t('account.docs'),
+            label: t('sidebar:account.docs'),
             icon: <MenuIcon icon={Book02Icon} />,
             note: '↗',
             onSelect: () => {

@@ -61,7 +61,8 @@ import {
 } from '@renderer/lib/workspace-popover'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
-import { runProjectScriptInTerminal, SCRIPT_ICON_GLYPH } from './project-scripts'
+import { useHeaderChip } from './header-chip'
+import { runProjectScriptInTerminal, SCRIPT_ICON_GLYPH, scriptFailed } from './project-scripts'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useSessionWorkspaceModel, type SessionWorkspaceModel } from './session-header-hooks'
 import { TurnDots } from './turn-dots'
@@ -121,6 +122,7 @@ export function SessionWorkspaceChip({
   onOpenChange?: (open: boolean) => void
 }) {
   const { t } = useTranslation('session')
+  const chip = useHeaderChip()
   const [ownOpen, setOwnOpen] = useState(false)
   const open = controlledOpen ?? ownOpen
   const setOpen = onOpenChange ?? setOwnOpen
@@ -155,7 +157,7 @@ export function SessionWorkspaceChip({
         <TooltipTrigger
           render={
             <PopoverTrigger
-              render={
+              render={chip(
                 <button
                   type="button"
                   data-session-workspace=""
@@ -165,8 +167,16 @@ export function SessionWorkspaceChip({
                     'ks-chip ks-chip--icon ks-workspace-chip app-region-no-drag',
                     model.limitedToCwd && 'ks-chip--warn',
                   )}
-                />
-              }
+                />,
+                {
+                  id: 'workspace',
+                  label: chipHint,
+                  tone: model.limitedToCwd ? 'warning' : undefined,
+                },
+                (size = 14) => (
+                  <Glyph icon={chipIcon} size={size} />
+                ),
+              )}
             />
           }
         >
@@ -353,7 +363,7 @@ export function SessionWorkspacePopoverContent({
       await runProjectScriptInTerminal(model, projectPath, script)
       onClose?.()
     } catch (failure: unknown) {
-      toast(errorMessage(failure))
+      scriptFailed(script, failure)
     } finally {
       setRunningScriptId(null)
     }
@@ -368,12 +378,20 @@ export function SessionWorkspacePopoverContent({
     toast(t('session:workspace.scripts.deleted', { name: script.name }), {
       label: t('sidebar:row.undo'),
       onClick: () => {
-        if (model.ownerProjectPath) {
-          void useProjectsStore
-            .getState()
-            .update(model.ownerProjectPath, { scripts: previous })
-            .catch((failure: unknown) => toast(errorMessage(failure)))
-        }
+        const owner = model.ownerProjectPath
+        if (!owner) return
+        // Only this script comes back; the others stay as they are by now.
+        const store = useProjectsStore.getState()
+        const now = store.projects.find((item) => item.path === owner)?.scripts ?? []
+        if (now.some((item) => item.id === script.id)) return
+        const scripts = now.toSpliced(
+          previous.findIndex((item) => item.id === script.id),
+          0,
+          script,
+        )
+        void store
+          .update(owner, { scripts })
+          .catch((failure: unknown) => toast(errorMessage(failure)))
       },
     })
   }

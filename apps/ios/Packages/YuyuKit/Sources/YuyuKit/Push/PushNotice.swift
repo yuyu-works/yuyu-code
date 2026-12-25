@@ -17,6 +17,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public static let sessionCategory = "session.mute"
   /// Completed Bot deliverable notification category: View artifact + Open + Mute this session.
   public static let deliverableCategory = "bot.deliverable"
+  /// What a Bot said or finished: write back, open, or keep it quiet for an hour.
+  public static let botCategory = "bot.message"
   /// 套餐额度告警分类：直达用量页。
   public static let planLimitCategory = "plan.limit"
 
@@ -28,6 +30,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public static let viewArtifactAction = "view.artifact"
   public static let questionOptionPrefix = "question."
   public static let questionReplyAction = "question.reply"
+  public static let botReplyAction = "bot.reply"
+  public static let quietAction = "bot.quiet"
 
   private static let key = "kettu"
 
@@ -65,6 +69,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public var primaryDeliverable: PushDeliverable?
   /// Optional plan limit level (`"warning"`, `"reached"`, or `"reset"`) carried on `.planLimit` notices.
   public var limitLevel: String?
+  /// The Bot whose chat or job it is, as `BotCard.key` names it.
+  public var botKey: String?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
@@ -150,7 +156,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
     }
 
     let isDestructive = content.facts.risk == .destructive
-    let allowId = isDestructive ? nil : actions?.allow.optionId
+    let bodyAllowsQuickApprove = !content.facts.redacted && Self.allowsRemoteQuickApproval(content.body)
+    let allowId = (isDestructive || !bodyAllowsQuickApprove) ? nil : actions?.allow.optionId
     let denyId = actions?.deny?.optionId ?? content.facts.denyOnly?.optionId
     if isDestructive {
       quickOptionIds = nil
@@ -193,14 +200,73 @@ public struct PushNotice: Codable, Hashable, Sendable {
       {
         return Self.deliverableCategory
       }
-      return Self.sessionCategory
+      return botKey == nil ? Self.sessionCategory : Self.botCategory
     case .error, .routineEnded:
-      return sessionId != nil ? Self.sessionCategory : nil
+      return sessionId == nil ? nil : botKey == nil ? Self.sessionCategory : Self.botCategory
     case .planLimit:
       return Self.planLimitCategory
     case .routinePaused, .deviceRequest, .deviceJoined:
       return nil
     }
+  }
+
+  /// Whether a remote push permission body shows the full subject on one line without truncation,
+  /// hidden characters, wide padding gaps, or chained shell steps, allowing an inline Allow action
+  /// even when an older host sends `actions.allow` for long or complex commands.
+  public static func allowsRemoteQuickApproval(_ body: String?) -> Bool {
+    guard let raw = body?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return false }
+    guard !raw.contains(where: \.isNewline) else { return false }
+    let shown = YuyuBrand.permissionBody(raw)
+    if shown.contains("…") || shown.contains("...") || raw.contains("…") || raw.contains("...") {
+      return false
+    }
+    let gap = String(repeating: " ", count: 16)
+    if raw.contains(gap) || shown.contains(gap) {
+      return false
+    }
+    let hasHidden: (String) -> Bool = { text in
+      text.unicodeScalars.contains {
+        $0.properties.generalCategory == .control || $0.properties.generalCategory == .format
+      }
+    }
+    guard !hasHidden(raw), !hasHidden(shown) else { return false }
+    let multiStepOperators = ["&&", "||", ";", "|"]
+    if multiStepOperators.contains(where: { raw.contains($0) || shown.contains($0) }) {
+      return false
+    }
+    return AskedSubject.fitsLine(raw) && AskedSubject.fitsLine(shown)
+  }
+
+  /// Outcome of re-reading live session entries before allowing a request from a notification.
+  public enum NotificationAllowCheck: Equatable, Sendable {
+    /// Safe to submit the permission answer (including all regular session requests).
+    case allow
+    /// Escalated Bot work file change without shown change details; user must open the app.
+    case rejectUnshownBotWorkEdit
+    /// Request is no longer waiting in the session.
+    case notFound
+  }
+
+  /// Checks live session entries for a non-widget notification Allow action. Refuses escalated Bot
+  /// work edits that lack both diff content and `rawInput` change details, without blocking Bot
+  /// edits that carry changes, long-path deletes/moves, or regular sessions.
+  public static func checkNotificationAllow(
+    entries: [ThreadEntry], requestId: String
+  ) -> NotificationAllowCheck {
+    for entry in entries {
+      switch entry {
+      case .botWorkRequest(let work) where work.waits && work.permission?.requestId == requestId:
+        if work.lacksEditChanges {
+          return .rejectUnshownBotWorkEdit
+        }
+        return .allow
+      case .tool(let tool) where tool.permissionResult == nil && tool.permission?.requestId == requestId:
+        return .allow
+      default:
+        continue
+      }
+    }
+    return .notFound
   }
 
   /// Builds a single-question custom ("Something else") answer from inline notification text input.
@@ -299,6 +365,27 @@ public struct PushPresentation: Hashable, Sendable {
     self.interruptionLevel = level
     self.relevanceScore = Self.relevance(for: level)
     self.notice = notice
+  }
+
+  /// Says whose session it is, by what the app last kept: a Bot's carries the Bot's name, and one
+  /// in a project carries the project, whose notifications stack together. Nothing is added to a
+  /// notification that keeps its details to itself.
+  public mutating func tellWhose(_ faces: BotFaces, content: PushContent) {
+    guard content.title != nil, content.body != nil, !content.facts.redacted, let sessionId = notice.sessionId else {
+      return
+    }
+    if let (key, face) = faces.face(forSession: sessionId) {
+      notice.botKey = key
+      category = notice.category ?? ""
+      let chat = title
+      title = face.name
+      subtitle = [notice.kind == .error ? t("Error") : "", chat == face.name ? "" : chat].filter { !$0.isEmpty }
+        .joined(separator: " · ")
+      threadIdentifier = "\(content.host):bot:\(key)"
+    } else if let project = faces.projects?[sessionId], !project.isEmpty {
+      subtitle = notice.kind == .error ? "\(t("Error")) · \(project)" : project
+      threadIdentifier = "\(content.host):project:\(project)"
+    }
   }
 
   /// 构建原生副标题：`[状态/关键指标, 电脑名, 智能体名]`，彻底避免长标题截断电脑名。

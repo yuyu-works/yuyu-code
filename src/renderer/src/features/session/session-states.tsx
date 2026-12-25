@@ -1,7 +1,7 @@
 import { useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import {
   AlertCircleIcon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowUp02Icon,
   Bug01Icon,
   Download04Icon,
@@ -75,7 +75,7 @@ export function ThreadSkeleton({ className }: { className?: string }) {
       )}
       aria-hidden
     >
-      <Skeleton className="ml-auto h-[42px] w-2/5 rounded-2xl" />
+      <Skeleton className="ml-auto h-[calc(42px*var(--ui-scale))] w-2/5 rounded-2xl" />
       {/* Bars of 10 px on the prose's 26 px lines, and a folded run's shorter line between. */}
       <div className="flex flex-col gap-4 pt-12">
         <Skeleton className="h-2.5 w-11/12" />
@@ -143,7 +143,7 @@ export function StartingAgent({ agentId, hostId }: { agentId: AgentId; hostId: s
         <StatusGlintLabel text={label} />
       </span>
       {progress.length > 0 && (
-        <div className="flex max-w-[560px] flex-col gap-0.5 font-mono text-meta text-tertiary">
+        <div className="flex max-w-[calc(560px*var(--ui-scale))] flex-col gap-0.5 font-mono text-meta text-tertiary">
           {progress.slice(-3).map((line, i) => (
             <span
               key={`${i}-${line}`}
@@ -529,7 +529,7 @@ export function ArchivedComposer({ sessionId }: { sessionId: string }) {
     <div className="flex flex-col gap-2">
       <div className="ks-bar">
         <HugeiconsIcon
-          icon={Archive01Icon}
+          icon={Archive03Icon}
           strokeWidth={1.9}
           aria-hidden
           className="ks-bar__icon size-4 shrink-0"
@@ -560,7 +560,7 @@ export function LeftBotChatComposer({ bot }: { bot: BotSessionRef }) {
   return (
     <div className="ks-bar">
       <HugeiconsIcon
-        icon={Archive01Icon}
+        icon={Archive03Icon}
         strokeWidth={1.9}
         aria-hidden
         className="ks-bar__icon size-4 shrink-0"
@@ -590,7 +590,7 @@ export function ArchivedProjectComposer({ project }: { project: Project }) {
     <div className="flex flex-col gap-2">
       <div className="ks-bar">
         <HugeiconsIcon
-          icon={Archive01Icon}
+          icon={Archive03Icon}
           strokeWidth={1.9}
           aria-hidden
           className="ks-bar__icon size-4 shrink-0"
@@ -647,7 +647,7 @@ export function HostAway({ host, inline = false }: { host: OtherHost; inline?: b
   return (
     <div
       role="status"
-      className="flex max-w-sm animate-in flex-col items-center gap-1.5 text-center fade-in animation-duration-(--duration-slow)"
+      className="flex max-w-[calc(24rem*var(--ui-scale))] animate-in flex-col items-center gap-1.5 text-center fade-in animation-duration-(--duration-slow)"
     >
       <HugeiconsIcon
         icon={WifiDisconnected01Icon}

@@ -14,7 +14,7 @@ import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { ArrowRight01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { AgentStatus } from '@shared/agent-host'
+import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import {
   nextModelPickerFillState,
   shouldFillModelPickerList,
@@ -56,11 +56,14 @@ import {
   useComboboxFilter,
 } from '@renderer/components/ui/combobox'
 import { InputGroupAddon } from '@renderer/components/ui/input-group'
+import { Ring } from '@renderer/components/ui/ring'
 import { Separator } from '@renderer/components/ui/separator'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { effortUnavailableNote } from '@renderer/features/agents/effort-note'
+import { ModelsNeedSession } from '@renderer/features/agents/model-refresh'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { ChoiceName } from '@renderer/features/session/composer/control-row'
 import {
@@ -78,13 +81,13 @@ import {
   splitChoiceName,
 } from '@renderer/features/session/composer/model-list'
 import { ModelMark, ProviderModelMark } from '@renderer/features/session/composer/model-mark'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { useOptionNames } from '@renderer/features/session/composer/option-names'
 import { SwitchRows } from '@renderer/features/session/composer/switch-rows'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { FixButton } from '@renderer/features/agents/fix-button'
-import { fixAction } from '@renderer/features/agents/problem-fix'
+import { fixAction, foundBinaryAction } from '@renderer/features/agents/problem-fix'
 import { listedInstalled } from '@renderer/features/agents/readiness'
-import { Ring } from '@renderer/features/session/composer/usage'
 import { planReset } from '@renderer/features/sidebar/plan-usage'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import { limitsForModel } from '@shared/plan-limits'
@@ -93,7 +96,7 @@ import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { limitLabel } from '@renderer/lib/format'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { statusDetail } from '@renderer/lib/host-words'
-import { LIMIT_TEXT, limitLevel, limitPercent, type LimitLevel } from '@renderer/lib/plan-limit'
+import { LIMIT_STROKE, LIMIT_TEXT, limitLevel, limitPercent } from '@renderer/lib/plan-limit'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -122,6 +125,7 @@ import {
 import { useSettingsStore } from '@renderer/stores/settings'
 import { refreshLimits } from '@renderer/stores/usage'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
+import { openProxySettings } from '@renderer/features/settings/proxy-action'
 import { openAgentSettings, openHarnessSettings } from '@renderer/stores/view'
 import {
   agentLists,
@@ -991,6 +995,7 @@ export function AgentMenu({
                     hostId={hostId}
                     hostLabel={hostLabel}
                     config={shown ? (configs.get(shown) ?? null) : null}
+                    options={shown ? entries[shown] : undefined}
                     officialDisabled={shownInfo?.officialDisabled === true}
                     hasBoundProvider={shownInfo?.hasBoundProvider === true}
                     cleared={shownInfo?.cleared ?? []}
@@ -1210,7 +1215,7 @@ function resolveButtonLabels({
     const effortId = providerEffortOptionId(harnessOf(agentId))
     const rawEffort =
       effortId && typeof values?.[effortId] === 'string' ? (values[effortId] as string) : null
-    if (rawEffort) {
+    if (rawEffort && rawEffort !== 'default') {
       const name = resolveProviderChoiceEffortLabel(agentId, rawModelVal, rawEffort, providers)
       if (name) level = { value: rawEffort, name }
     }
@@ -1237,7 +1242,7 @@ function AgentButtonLabel({
   emptyLabel?: ReactNode
 }) {
   const { t } = useTranslation('session')
-  const names = useOptionNames()
+  const levelName = useLevelName()
   const start = useStartConfig(agentId, values, hostId)
   if (!agentId) {
     return (
@@ -1265,7 +1270,9 @@ function AgentButtonLabel({
           {shownModelName}
         </span>
       )}
-      {level && <span className="shrink-0 text-secondary">{names.level(level)}</span>}
+      {level && (
+        <span className="shrink-0 text-secondary">{levelName(level.value, level.name)}</span>
+      )}
     </>
   )
 }
@@ -1287,7 +1294,7 @@ function ModelButtonLabel({
   hostId: string | null
 }) {
   const { t } = useTranslation('session')
-  const names = useOptionNames()
+  const levelName = useLevelName()
   const start = useStartConfig(agentId, values, hostId)
   const { modelName, shownModelName, level } = resolveButtonLabels({
     agentId,
@@ -1301,7 +1308,7 @@ function ModelButtonLabel({
       <span className="min-w-0 truncate text-secondary" title={modelName ?? undefined}>
         {shownModelName ?? t('newSession.modelMenu.model')}
       </span>
-      {level && <span className="shrink-0">{names.level(level)}</span>}
+      {level && <span className="shrink-0">{levelName(level.value, level.name)}</span>}
     </>
   )
 }
@@ -1369,12 +1376,6 @@ function RailRow({
   )
 }
 
-const RING_TONE = {
-  ok: 'limit-ok',
-  warn: 'limit-warn',
-  bad: 'limit-bad',
-} as const satisfies Record<LimitLevel, string>
-
 /** The tightest window's pie and percentage, with every window in the tooltip. */
 function UsageNote({ limits, now }: { limits: AgentStatus['limits']; now: number }) {
   const { t } = useTranslation('session')
@@ -1396,7 +1397,7 @@ function UsageNote({ limits, now }: { limits: AgentStatus['limits']; now: number
           />
         }
       >
-        <Ring share={(percent ?? 0) / 100} tone={RING_TONE[level]} className="size-3" />
+        <Ring look="pie" value={(percent ?? 0) / 100} size={12} className={LIMIT_STROKE[level]} />
         {percent === null ? '—' : `${percent}%`}
       </TooltipTrigger>
       <TooltipContent side="right" className="flex flex-col items-start gap-0.5">
@@ -1431,6 +1432,7 @@ function Pane({
   hostId,
   hostLabel,
   config,
+  options,
   officialDisabled,
   hasBoundProvider,
   cleared,
@@ -1455,6 +1457,8 @@ function Pane({
   hostId: string | null
   hostLabel: string
   config: ConfigOption[] | null
+  /** The agent's kept options, for what is known of its models. */
+  options: AgentOptions | undefined
   officialDisabled: boolean
   hasBoundProvider: boolean
   /** The bound providers whose models the user unticked. */
@@ -1505,6 +1509,18 @@ function Pane({
     !isSelect(effort) &&
     agentSupportsEffort,
   )
+  const picked = isSelect(model) ? decodeProviderModelChoice(String(model.value)) : null
+  const effortNote = effortUnsupported
+    ? effortUnavailableNote(
+        tc,
+        status.harnessId,
+        picked && {
+          view: { providerId: picked.providerId, model: picked.modelId },
+          record: providerById.get(picked.providerId),
+        },
+        options,
+      )
+    : null
   const modelSelects =
     config?.filter((o): o is SelectOption => o.category === 'model_config' && isSelect(o)) ?? []
   const switches = config?.filter((o) => o.type === 'boolean') ?? []
@@ -1529,8 +1545,10 @@ function Pane({
       )
     } else if (need === 'blocked') {
       const problem = harnessProblem(status)
+      const useFound = foundBinaryAction(status, hostId)
       notice = problem && (
         <Notice text={problem.text} tone="danger">
+          {useFound && <FixButton action={useFound} />}
           {hostId === null && problem.fix && (
             <FixButton action={fixAction(status, problem.fix, hostId, onLeave)} />
           )}
@@ -1719,6 +1737,14 @@ function Pane({
           </ComboboxList>
         </div>
       )}
+      {!searching && !officialDisabled && (
+        <ModelsNeedSession
+          hostId={hostId}
+          status={status}
+          onLeave={onLeave}
+          className="mx-0.5 my-1 h-7 px-2 text-small"
+        />
+      )}
       {!searching && <ChooseModelsRows providers={cleared} hostId={hostId} onLeave={onLeave} />}
       {searching && groups.length === 0 && (
         <p className="px-2 py-5 text-center text-small text-muted-foreground">
@@ -1727,23 +1753,20 @@ function Pane({
       )}
       {!searching &&
         config &&
-        (isSelect(effort) ||
-          effortUnsupported ||
-          modelSelects.length > 0 ||
-          switches.length > 0) && (
+        (isSelect(effort) || effortNote || modelSelects.length > 0 || switches.length > 0) && (
           <div className="kettu-am-settings">
             {isSelect(model) && <ComboboxSeparator />}
             {isSelect(effort) ? (
               <PaneEffort effort={effort} onPick={(v) => onOption(status.id, effort.id, v)} />
             ) : (
-              effortUnsupported && (
+              effortNote && (
                 <div className="flex h-7 items-center justify-between gap-2 px-2 text-xs">
                   <span className="font-medium text-muted-foreground">{tc('controls.effort')}</span>
                   <span
-                    className="min-w-0 truncate text-[11px] text-muted-foreground"
-                    title={tc('controls.effortUnsupportedHint')}
+                    className="min-w-0 truncate text-[calc(11px*var(--ui-scale))] text-muted-foreground"
+                    title={effortNote.hint}
                   >
-                    {tc('controls.effortUnsupported')}
+                    {effortNote.text}
                   </span>
                 </div>
               )
@@ -1787,13 +1810,13 @@ function PaneSelect({ option, onPick }: { option: SelectOption; onPick: (value: 
         <SegmentedControl
           aria-labelledby={labelId}
           value={value}
-          segments={option.choices.map((c) => ({ value: c.value, label: c.name }))}
+          segments={option.choices.map((c) => ({ value: c.value, label: names.choice(c.name) }))}
           onChange={onPick}
           className="w-full"
           itemClassName="px-1.5"
         />
         {active?.description && (
-          <p className="mt-1 truncate px-0.5 text-[11px] text-muted-foreground">
+          <p className="mt-1 truncate px-0.5 text-[calc(11px*var(--ui-scale))] text-muted-foreground">
             {active.description}
           </p>
         )}
@@ -1805,6 +1828,7 @@ function PaneSelect({ option, onPick }: { option: SelectOption; onPick: (value: 
 /** The shown agent's effort as segments, as the composer's model menu has it. */
 function PaneEffort({ effort, onPick }: { effort: SelectOption; onPick: (value: string) => void }) {
   const names = useOptionNames()
+  const levelName = useLevelName()
   const labelId = useId()
   const { stops, shown } = dialStops(effort, String(effort.value))
   return (
@@ -1819,7 +1843,7 @@ function PaneEffort({ effort, onPick }: { effort: SelectOption; onPick: (value: 
         <SegmentedControl
           aria-labelledby={labelId}
           value={shown ?? ''}
-          segments={stops.map((s) => ({ value: s.value, label: names.level(s) }))}
+          segments={stops.map((s) => ({ value: s.value, label: levelName(s.value, s.name) }))}
           onChange={onPick}
           wrap
           className="w-full"
@@ -1916,7 +1940,6 @@ export function ModelGroup({
                     providerIcon={provider?.icon}
                     presetId={provider?.presetId}
                     isLocal={provider?.isLocal}
-                    agentId={agent.agentId}
                     size={14}
                   />
                 ) : (
@@ -1937,7 +1960,7 @@ export function ModelGroup({
                 role="presentation"
                 data-provider-group={read.provider}
                 title={read.provider}
-                className="truncate px-2 pt-2 pb-0.5 text-[10px] leading-4 font-medium tracking-[0.5px] text-muted-foreground uppercase"
+                className="truncate px-2 pt-2 pb-0.5 text-[calc(10px*var(--ui-scale))] leading-4 font-medium tracking-[0.5px] text-muted-foreground uppercase"
               >
                 {read.provider}
               </div>
@@ -2010,6 +2033,7 @@ function UpdateNotice({
   onLeave: () => void
 }) {
   const { t } = useTranslation('session')
+  const { t: ts } = useTranslation('settings')
   if (hostId !== null) {
     return (
       <Notice
@@ -2027,30 +2051,44 @@ function UpdateNotice({
       text={failure ?? harnessProblem(status)?.text ?? ''}
       tone={failure ? 'danger' : 'warning'}
     >
-      <Button
-        variant="outline"
-        size="xs"
-        disabled={running}
-        onClick={() => {
-          if (update) {
-            void confirmCliUpdate(status)
-            return
-          }
-          onLeave()
-          openHarnessSettings(status.harnessId)
-        }}
-      >
-        {running ? (
-          <>
-            <Spinner className="size-3" />
-            {t('newSession.agentMenu.updating')}
-          </>
-        ) : update ? (
-          t('newSession.agentMenu.updateTo', { version: update.version })
-        ) : (
-          t('newSession.agentMenu.howToUpdate')
+      <span className="flex shrink-0 flex-col items-stretch gap-1">
+        <Button
+          variant="outline"
+          size="xs"
+          disabled={running}
+          onClick={() => {
+            if (update) {
+              void confirmCliUpdate(status)
+              return
+            }
+            onLeave()
+            openHarnessSettings(status.harnessId)
+          }}
+        >
+          {running ? (
+            <>
+              <Spinner className="size-3" />
+              {t('newSession.agentMenu.updating')}
+            </>
+          ) : update ? (
+            t('newSession.agentMenu.updateTo', { version: update.version })
+          ) : (
+            t('newSession.agentMenu.howToUpdate')
+          )}
+        </Button>
+        {failure && task?.network && (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              onLeave()
+              openProxySettings()
+            }}
+          >
+            {ts('agents.task.proxySettings')}
+          </Button>
         )}
-      </Button>
+      </span>
     </Notice>
   )
 }

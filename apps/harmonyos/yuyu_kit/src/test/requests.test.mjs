@@ -40,6 +40,7 @@ import {
   permissionReasons,
   permissionRiskOf,
   permissionSubject,
+  permissionTarget,
   permissionWasAllowed,
   planBuildOptions,
   planDiffStats,
@@ -152,7 +153,7 @@ test('OpenRequests classifies risky commands, plan modes, inline vs dock, and wo
   assert.equal(planFeedbackOption(planOpts)?.optionId, 'keep');
 
   assert.equal(
-    permissionSubject({ requestId: 'r', sessionId: 's', actionKind: 'edit', title: 'Edit', filePath: '/repo/app/src/a.ts', summary: '', options: [] }, '/repo/app', 'en'),
+    permissionTarget({ requestId: 'r', sessionId: 's', actionKind: 'edit', title: 'Edit', toolKind: 'edit', filePath: '/repo/app/src/a.ts', summary: '', options: [] }, '/repo/app').text,
     'src/a.ts',
   );
   assert.equal(isValidPublisherHandle('@kettu-dev'), true);
@@ -590,7 +591,7 @@ test('An approval shows the command it would run, and what the agent says of it 
   const shows = permission => [permissionSubject(permission, '/repo', 'en'), ...permissionReasons(permission, '/repo')];
 
   assert.deepEqual(shows(asked({})), [forcePush, 'Publish the branch']);
-  assert.equal(extractPermissionCommand(asked({}), '/repo', 'en'), forcePush);
+  assert.equal(extractPermissionCommand(asked({})), forcePush);
   // A computer that sends no risk leaves it to the command, and so whether a batch may allow it.
   assert.equal(permissionRiskOf(asked({})), 'risky');
   // Some agents send the description as a text, too. It asks for no access.
@@ -600,13 +601,17 @@ test('An approval shows the command it would run, and what the agent says of it 
     [forcePush, 'Rewrites history', 'Publish the branch'],
   );
 
-  // Without a command of its own, the whole input, or else the title.
+  // Without a command of its own, a structured tool input keeps its raw input as detail, and a missing command says so.
   const script = JSON.stringify({ script: forcePush, path: 'deploy.sh' });
-  assert.deepEqual(shows(asked({ rawInput: script, locations: [{ path: '/repo' }] })), [script, 'Publish the branch']);
+  const scriptPerm = asked({ rawInput: script, locations: [{ path: '/repo' }] });
+  assert.equal(permissionTarget(scriptPerm, '/repo').text, forcePush);
+  assert.equal(permissionTarget(scriptPerm, '/repo').detail, script);
+  assert.deepEqual(permissionReasons(scriptPerm, '/repo'), ['Publish the branch']);
+  assert.equal(permissionTarget(asked({ rawInput: undefined, title: 'Run a command' }), '/repo').missing, true);
   assert.deepEqual(shows(asked({ rawInput: undefined, title: 'Run a command' })), ['Run a command', 'Publish the branch']);
 
-  // A step that asks nothing keeps the description.
-  assert.equal(threadOf({ ...bash, permission: null, status: 'completed' }).entries[0].tool.target, 'Publish the branch');
+  // An execute step never substitutes the description for its command.
+  assert.equal(threadOf({ ...bash, permission: null, status: 'completed' }).entries[0].tool.target, forcePush);
 });
 
 test('A command to approve is shown where a Bot or a teammate asks, too', () => {
@@ -618,11 +623,11 @@ test('A command to approve is shown where a Bot or a teammate asks, too', () => 
   assert.equal(permissionSubject(threadOf(passedOn(named)).entries[0].botWorkRequest.permission, '/repo', 'en'), forcePush);
 
   const asks = entry => {
-    const { command, headline } = extractPendingAsk('h1', 's1', threadOf(entry));
-    return [command, headline];
+    const ask = extractPendingAsk('h1', 's1', threadOf(entry));
+    return [ask.command ?? permissionTarget(ask.permission).text, ask.headline];
   };
-  assert.deepEqual(asks(bash), [forcePush, 'Publish the branch']);
-  assert.deepEqual(asks(named), [forcePush, 'Publish the branch']);
+  assert.deepEqual(asks(bash), [forcePush, `Run ${forcePush}`]);
+  assert.deepEqual(asks(named), [forcePush, `Run ${forcePush}`]);
   assert.deepEqual(asks(passedOn(bash)), [forcePush, 'The release waits for it']);
   assert.deepEqual(asks(passedOn(named)), [forcePush, 'Publish the branch: The release waits for it']);
 
@@ -632,7 +637,7 @@ test('A command to approve is shown where a Bot or a teammate asks, too', () => 
     const [{ title, ask }] = extractSwarmPendingApprovals([member], 'Request', 'en');
     return [title, ask];
   };
-  assert.deepEqual(teammate(bash), [forcePush, 'Publish the branch']);
+  assert.deepEqual(teammate(bash), [forcePush, `${forcePush}\nThe agent says: Publish the branch`]);
   assert.deepEqual(
     teammate({ ...named, permission: { ...bash.permission, reason: 'Rewrites history' } }),
     ['Publish the branch', `${forcePush}\nRewrites history`],
@@ -819,7 +824,7 @@ test('Overview Inbox request fan-out, filter counts, titles, last agent message,
   assert.deepEqual(countInboxFilterCategories(cats), { all: 3, permissions: 1, questions: 1, plans: 1 });
   assert.equal(inboxFilterMatches('permissions', 'all'), true);
   assert.equal(inboxFilterMatches('questions', 'permissions'), false);
-  assert.equal(extractPermissionCommand(permEntry.permission, '/repo/app', 'en'), 'pnpm vitest run src/main/relay');
+  assert.equal(extractPermissionCommand(permEntry.permission), '2 lines · pnpm vitest run ⏎ src/main/relay');
   assert.equal(extractQuestionPrompt(qEntry), 'Which database should we target?');
   assert.equal(extractPlanTitle(planEntry.permission.plan.markdown, 'Fallback'), 'Migrate inbox rows');
   assert.equal(formatWaitingDuration(1000, 1000 + 45_000, false), 'now');
@@ -936,4 +941,58 @@ test('Batch eligibility selects only unflagged safe permissions and executes onc
   assert.equal(verifyCalls, 0);
   assert.deepEqual(denySent, [['h1/s1', 'req-p-safe', 'deny-p-safe']]);
   assert.deepEqual(denyOutcome.succeededIds, ['h1/s1::p-safe']);
+});
+
+test('a question that ended without an answer says why, and offers nothing to pick', () => {
+  const options = [{ label: 'Staging', description: '' }, { label: 'Production', description: '' }];
+  const asked = {
+    id: 'ask-1', kind: 'tool', toolKind: 'other', title: 'Question', status: 'in_progress',
+    question: '\n  Where should this go?  \nIt restarts the service.',
+    permission: { requestId: 'req-1', questions: [{ question: 'Where should this go?', options }], options: [] },
+    permissionResult: null,
+  };
+  const ended = (questionEnd, permissionResult) =>
+    ({ ...asked, status: 'cancelled', permission: null, permissionResult, questionEnd });
+  const client = new LiveSessions('h1', 'Mac');
+  let seq = 0;
+  const change = (changes) => {
+    seq += 1;
+    return client.receive({ type: 'event', event: { type: 'session.patches', batch: {
+      sessionId: 'session-1', seq, patches: [{ op: 'entry.update', id: 'ask-1', changes }],
+    } } }).thread.entries[0];
+  };
+
+  const open = openEntries(client, [asked]).thread.entries[0];
+  assert.equal(open.question.submitted, false);
+  assert.equal(waitingOpenRequests([open]).length, 1);
+
+  for (const [reason, result] of [['cancelled', 'cancelled'], ['interrupted', 'withdrawn'], ['replaced', 'withdrawn']]) {
+    // As the change arrives, and from the stored entry when the session is opened.
+    const live = change({ permission: null, permissionResult: result, questionEnd: reason });
+    const stored = openEntries(new LiveSessions('h1', 'Mac'), [ended(reason, result)]).thread.entries[0];
+    for (const entry of [live, stored]) {
+      assert.equal(entry.kind, 'question');
+      assert.equal(entry.question.questionEnd, reason);
+      assert.equal(entry.question.prompt, 'Where should this go?');
+      assert.equal(entry.question.submitted, true);
+      assert.deepEqual(entry.question.choices, []);
+      assert.equal(waitingOpenRequests([entry]).length, 0);
+    }
+  }
+
+  // Asked again, it is open as before.
+  const again = change({ permission: asked.permission, permissionResult: null, questionEnd: null });
+  assert.equal(again.question.submitted, false);
+  assert.equal(again.question.questionEnd, undefined);
+  assert.equal(again.question.choices.length, 2);
+
+  // An answer never carries a reason, and one this app does not know changes nothing.
+  const questions = [{ question: 'Where should this go?', answered: true, answer: 'Staging' }];
+  const answered = change({ permission: null, permissionResult: { kind: 'answered', questions }, questionEnd: null });
+  assert.equal(answered.question.questionEnd, undefined);
+  assert.equal(answered.question.answeredQuestions[0].answer, 'Staging');
+  const read = (entry) => openEntries(new LiveSessions('h1', 'Mac'), [entry]).thread.entries[0];
+  const { questionEnd: _absent, ...without } = ended(null, 'withdrawn');
+  assert.deepEqual(read(ended('melted', 'withdrawn')), read(without));
+  assert.deepEqual(read(ended(null, 'withdrawn')), read(without));
 });

@@ -13,6 +13,7 @@ import { BotAvatarView } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from './Scrim';
 
 @Component
 export struct ProjectBotsAtWorkSheet {
@@ -44,11 +45,7 @@ export struct ProjectBotsAtWorkSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 10 }) {
         Column()
@@ -97,7 +94,7 @@ export struct ProjectBotsAtWorkSheet {
                       botHostId: this.resolveHomeHostId(s),
                       botId: this.resolveBot(s)!.id,
                       botUpdatedAt: this.resolveBot(s)!.updatedAt,
-                      customImageUrl: this.store.botAvatars[`${this.resolveHomeHostId(s)}/${this.resolveBot(s)!.id}`] ?? '',
+                      customImageUrl: this.store.botAvatarUrl(this.resolveHomeHostId(s), this.resolveBot(s)!.id),
                       palette: this.palette,
                       isDark: this.isDark,
                       listItem: true,

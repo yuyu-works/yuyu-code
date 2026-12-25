@@ -11,6 +11,7 @@ import {
 import type {
   RoundView,
   StepPick,
+  TaskKeptWorktree,
   TaskDeliverable,
   TaskNeedSummary,
   TaskSummary,
@@ -18,12 +19,14 @@ import type {
   WorkflowStep,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { taskWorktreeQuestion } from '../state/WorktreeQuestions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
   taskStatusLabel,
   workflowCopy,
 } from '../theme/WorkflowStrings';
+import { countedWords, worktreeStrings } from '../theme/WorktreeStrings';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { StepPickSheet } from '../components/StepPickSheet';
 import { TaskDeliverablesList } from '../components/TaskDeliverables';
@@ -31,6 +34,9 @@ import { TaskDock, taskNeedKey } from '../components/TaskDock';
 import { TaskFlowchart } from '../components/TaskFlowchart';
 import { TaskTimeline } from '../components/TaskTimeline';
 import { TurnDots } from '../components/TurnDots';
+import { askWorktreeRemoval } from '../components/WorktreeRemovalSheet';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 type TaskViewTab = 'flowchart' | 'timeline';
 
@@ -192,13 +198,27 @@ export struct TaskScreen {
     });
   }
 
+  /** How many worktrees the ended task left on disk. */
+  private keptCount(): number {
+    return this.isTaskActive() ? 0 : (this.taskView()?.keptWorktrees?.length ?? 0);
+  }
+
+  private askRemoveWorktree(kept: TaskKeptWorktree): void {
+    const question = taskWorktreeQuestion(this.store, this.hostId, this.taskId, kept,
+      this.summary()?.branch ?? '', this.lang);
+    question.onRemoved = (text: string): void => {
+      if (text.length > 0) this.store.showToast(text);
+    };
+    askWorktreeRemoval(question);
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         // Top header bar
         Row({ space: 8 }) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+            BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
           }
           .width(36)
           .height(36)
@@ -360,6 +380,7 @@ export struct TaskScreen {
                 this.onOpenDocument(this.hostId, this.taskId, artifactId, version, title, reviewRoundId ?? '');
               },
               onOpenLink: this.onOpenLink,
+              onRemoveWorktree: (kept: TaskKeptWorktree): void => this.askRemoveWorktree(kept),
             })
             .layoutWeight(1);
           }
@@ -368,6 +389,27 @@ export struct TaskScreen {
       .width('100%')
       .height('100%')
       .backgroundColor(this.palette.desk);
+
+      // The worktrees an ended task left, which opens them
+      if (this.activeTab === 'flowchart' && this.keptCount() > 0) {
+        Row({ space: 7 }) {
+          YuyuIcon({ icon: 'folder', iconSize: 15, tint: this.palette.ink2 });
+          Text(countedWords(this.keptCount(), worktreeStrings(this.lang).taskKeptOne,
+            worktreeStrings(this.lang).taskKeptMany))
+            .fontSize(14.5)
+            .fontColor(this.palette.ink)
+            .maxLines(1);
+          YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 });
+        }
+        .height(38)
+        .padding({ left: 13, right: 10 })
+        .borderRadius(19)
+        .backgroundColor(this.palette.card)
+        .border({ width: 0.5, color: this.palette.line })
+        // Above the flowchart's zoom buttons.
+        .margin({ bottom: this.bottomAreaClearance() + 64 })
+        .onClick((): void => { this.activeTab = 'timeline'; });
+      }
 
       // Bottom TaskDock or Note composer
       if (this.taskView() !== undefined && this.taskView()!.needs.length > 0) {
@@ -568,11 +610,7 @@ export struct TaskScreen {
   @Builder
   private DocumentsSheet() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => { this.showDocsSheet = false; });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.showDocsSheet = false; } });
 
       Column({ space: 12 }) {
         Row() {
@@ -663,11 +701,7 @@ export struct TaskScreen {
   @Builder
   private RenameModal() {
     Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => { this.showRenameModal = false; });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.showRenameModal = false; } });
 
       Column({ space: 12 }) {
         Text(workflowCopy(this.lang).renameTask)
@@ -723,11 +757,7 @@ export struct TaskScreen {
   @Builder
   private ConfirmModal() {
     Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => { this.confirmAction = ''; });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.confirmAction = ''; } });
 
       Column({ space: 12 }) {
         Text(this.confirmAction === 'cancel' ? workflowCopy(this.lang).cancelTask : workflowCopy(this.lang).deleteTask)

@@ -4,7 +4,7 @@
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import type { ClockRequest, ScanProgress } from '@shared/usage'
-import type { DbSummaryFilter, SourceMap, UsageDbStatus } from './db'
+import type { BucketQuery, DbSummaryFilter, SourceMap, UsageDbStatus } from './db'
 import type { StoredCost, UsageRow } from './model'
 
 export interface ScanRequest {
@@ -54,6 +54,7 @@ export type UsageRequest =
       filter?: DbSummaryFilter
     }
   | { id: number; op: 'projects' }
+  | { id: number; op: 'buckets'; query: BucketQuery }
   | { id: number; op: 'ownTurns'; from: number; to: number } // yuyu: ours
   | { id: number; op: 'totals'; from: number; to: number; sources: SourceMap }
   | { id: number; op: 'sessionTurnUsage'; sessionId: string; turnEntryIds?: string[] }

@@ -49,6 +49,25 @@ class LiveUpdateReducerTest {
     )
 
     @Test
+    fun `a running turn counts from when it began by the phone's clock`() {
+        val reducer = LiveUpdateReducer()
+        fun reduce(offsetMs: Long, nowMs: Long) = reducer.reduce(
+            sessions = listOf(snapshot(sessionId = "s-1", turnStartedAtMs = 500_000L).copy(clockOffsetMs = offsetMs)),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = nowMs,
+        )
+        // Before the difference is known, then once it is.
+        val before = reduce(offsetMs = 0L, nowMs = 460_000L)
+        val after = reduce(offsetMs = -45_000L, nowMs = 461_000L)
+        assertEquals(500_000L, before.startedAtMs)
+        assertEquals(455_000L, after.startedAtMs)
+        assertEquals(455_000L, after.activeItems.single().startedAtMs)
+        // It is still the same turn.
+        assertEquals(before.digestTurnKey, after.digestTurnKey)
+    }
+
+    @Test
     fun `active sessions viewed in foreground stay counted so multi-session shade matches Overview`() {
         val reducer = LiveUpdateReducer()
         val viewed = snapshot(

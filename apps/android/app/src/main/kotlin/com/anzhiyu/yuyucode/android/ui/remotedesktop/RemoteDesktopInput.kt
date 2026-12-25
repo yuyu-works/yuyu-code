@@ -33,17 +33,30 @@ internal class RemoteDesktopInput(
     enum class Source { PICTURE, KEY }
 
     /** Presses of the left key in a row, which all go with the modifiers of the first one. */
-    private class Presses(val count: Int, val modifiers: List<RemoteDesktopModifier>, val startedAt: Long) {
+    private class Presses(
+        val count: Int,
+        val modifiers: List<RemoteDesktopModifier>,
+        val startedAt: Long,
+        private val startX: Double?,
+        private val startY: Double?,
+    ) {
         var endedAt = startedAt
         private var dx = 0.0
         private var dy = 0.0
 
         /** Whether another one can still follow after [event]. */
-        fun outlast(event: RemoteDesktopInputEvent): Boolean {
-            if (event !is RemoteDesktopInputEvent.MouseMoveRel) return false
-            dx += event.dx
-            dy += event.dy
-            return hypot(dx, dy) <= DOUBLE_PRESS_DISTANCE
+        fun outlast(event: RemoteDesktopInputEvent): Boolean = when (event) {
+            is RemoteDesktopInputEvent.MouseMoveRel -> {
+                dx += event.dx
+                dy += event.dy
+                hypot(dx, dy) <= DOUBLE_PRESS_DISTANCE
+            }
+            is RemoteDesktopInputEvent.MouseMove -> {
+                val ox = startX
+                val oy = startY
+                ox != null && oy != null && hypot(event.x - ox, event.y - oy) <= DOUBLE_PRESS_NORM_DISTANCE
+            }
+            else -> false
         }
     }
 
@@ -51,6 +64,10 @@ internal class RemoteDesktopInput(
 
     /** Which click in a row the left button is down for. */
     private var leftClicks = 1
+
+    /** Last known normalized pointer coordinates, for gauging absolute-move tremble between presses. */
+    private var lastX: Double? = null
+    private var lastY: Double? = null
 
     /** The last ones that a computer which takes clicks was told of, while another one can follow. */
     private var presses: Presses? = null
@@ -69,6 +86,10 @@ internal class RemoteDesktopInput(
     fun send(event: RemoteDesktopInputEvent) {
         settle()
         presses = presses?.takeIf { it.outlast(event) }
+        if (event is RemoteDesktopInputEvent.MouseMove) {
+            lastX = event.x
+            lastY = event.y
+        }
         sink(event)
     }
 
@@ -83,6 +104,10 @@ internal class RemoteDesktopInput(
     ) {
         settle()
         presses = null
+        if (x != null && y != null) {
+            lastX = x
+            lastY = y
+        }
         val sources = held.getOrPut(button) { HashSet() }
         if (sources.isEmpty()) {
             if (button == RemoteDesktopMouseButton.LEFT) leftClicks = clicks
@@ -99,6 +124,10 @@ internal class RemoteDesktopInput(
         val sources = held[button] ?: return
         if (!sources.remove(source) || sources.isNotEmpty()) return
         settle()
+        if (x != null && y != null) {
+            lastX = x
+            lastY = y
+        }
         sink(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.UP, x, y, clicks = clicksOf(button)))
     }
 
@@ -117,7 +146,7 @@ internal class RemoteDesktopInput(
             // The first one has used up what was armed for a single click.
             val shared = before?.modifiers ?: modifiers
             press(button, Source.KEY, shared, clicks = count)
-            presses = Presses(count, shared, startedAt = time)
+            presses = Presses(count, shared, startedAt = time, startX = lastX, startY = lastY)
             return
         }
         pressing = modifiers
@@ -188,5 +217,8 @@ internal class RemoteDesktopInput(
          * rests on the picture meanwhile trembles.
          */
         const val DOUBLE_PRESS_DISTANCE: Double = 16.0
+
+        /** Equivalent normalized displacement bound for absolute [RemoteDesktopInputEvent.MouseMove] events. */
+        const val DOUBLE_PRESS_NORM_DISTANCE: Double = 0.01
     }
 }

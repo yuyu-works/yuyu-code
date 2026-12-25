@@ -4,10 +4,8 @@ import 'streamdown/styles.css'
 import {
   createContext,
   isValidElement,
-  lazy,
   memo,
   startTransition,
-  Suspense,
   useContext,
   useDeferredValue,
   useEffect,
@@ -18,7 +16,11 @@ import {
   useSyncExternalStore,
   type ComponentProps,
   type ReactNode,
+  type RefObject,
 } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { useChunkWindow } from './chunk-window'
 import { createCodePlugin } from './code-plugin'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -33,6 +35,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
+import { fenceBareJson } from '@shared/markdown-bare-json'
 import { resolveMarkdownContainCutoff, syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import { shouldPreserveFileLinkLabel } from '@shared/reply-file-link'
@@ -65,12 +68,15 @@ import {
   namedMedia,
   type MediaClaim,
 } from '@renderer/features/session/media/named'
+import { holdCutOffElement } from '@renderer/features/session/reading-position'
 import { HAN } from '@renderer/lib/han'
 import { cn } from '@renderer/lib/utils'
 import { usePrefersReducedMotion } from '@renderer/stores/settings'
 import { Blockquote } from './alert'
 import { parseMarkdownBlocks, splitIntoChunks } from './chunks'
 import { codeThemeInput, useCodeThemes, type CodeThemes } from './code-themes'
+import { InlineImage } from './inline-image'
+import { TOO_LARGE_IMAGE } from './inline-images'
 import { localImageTarget, parseImageDimension, pictureRun, spacedImages } from './local-images'
 import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
@@ -91,7 +97,7 @@ import { InsideLink, LiveContext } from './live'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
-const InlineMath = lazy(() => import('./math').then((m) => ({ default: m.InlineMath })))
+const InlineMath = lazyPart(() => import('./math').then((m) => ({ default: m.InlineMath })))
 
 // Fenced blocks go through BlockCode, which picks maths, SVG, diagrams or code by language.
 function createPlugins({ light, dark }: CodeThemes) {
@@ -286,7 +292,7 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
 /**
  * An image: a local file from the media scheme, in the Files pane's preview a project file found
  * from the previewed file's folder, a remote one as a link to it, since the CSP loads nothing
- * remote, or a `data:` or `blob:` picture as it comes. Anything else, such as `//host/x.png`,
+ * remote, one written into the text (inline-images.ts), or a `blob:` picture as it comes. Anything else, such as `//host/x.png`,
  * would resolve against the page, so it stays text.
  */
 function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
@@ -324,7 +330,19 @@ function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
   if (remote) {
     return <ConfirmedLink url={src}>{remote.host}</ConfirmedLink>
   }
-  if (/^(?:data|blob):/i.test(src)) return <DefaultImage {...props} />
+  if (src === TOO_LARGE_IMAGE || src.startsWith('data:')) {
+    return (
+      <InlineImage
+        key={src}
+        src={src === TOO_LARGE_IMAGE ? null : src}
+        alt={props.alt ?? ''}
+        title={props.title}
+        width={width}
+        height={heightPx}
+      />
+    )
+  }
+  if (/^blob:/i.test(src)) return <DefaultImage {...props} />
   return <span title={src}>{props.alt}</span>
 }
 
@@ -376,9 +394,9 @@ function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps
   if (math) {
     const tex = textOf(children)
     return (
-      <Suspense fallback={<code data-streamdown="inline-code">{tex}</code>}>
+      <PartBoundary fallback={<code data-streamdown="inline-code">{tex}</code>}>
         <InlineMath tex={tex} />
-      </Suspense>
+      </PartBoundary>
     )
   }
   if (!insideLink && typeof children === 'string' && canBeInlineCodeRef(children)) {
@@ -518,6 +536,34 @@ const linkSafety = { enabled: false }
 // The blocks and tables draw their own actions (code-frame.tsx, markdown-table.tsx).
 const controls = false
 
+/**
+ * A finished text that is nothing but JSON as a code block, else null. One that finishes while
+ * shown changes in a second pass before the paint, for its place in the thread to be read first.
+ */
+function useBareJson(
+  markdown: string,
+  finished: boolean,
+  root: RefObject<HTMLElement | null>,
+): string | null {
+  const fenced = useMemo(() => (finished ? fenceBareJson(markdown) : null), [markdown, finished])
+  const isJson = fenced !== null
+  const [shown, setShown] = useState(isJson)
+  const putBack = useRef<(() => void) | null>(null)
+  if (shown && !isJson) setShown(false)
+  useLayoutEffect(() => {
+    if (!isJson) return
+    if (!shown) {
+      putBack.current = root.current && holdCutOffElement(root.current)
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the place is read from the DOM
+      setShown(true)
+      return
+    }
+    putBack.current?.()
+    putBack.current = null
+  }, [isJson, shown, root])
+  return shown ? fenced : null
+}
+
 /** Preprocessed markdown (`fenceInlineSvg` + `fenceBracketMath` + `fenceBareMath`), reusing settled prefixes while streaming. */
 function usePreprocessedMarkdown(
   markdown: string,
@@ -624,7 +670,9 @@ function MarkdownImpl({
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
   hardBreaks = true,
+  bareJson = false,
   progressive = false,
+  windowed = false,
 }: MarkdownProps) {
   const reducedMotion = usePrefersReducedMotion()
   // Smooth bursty streaming into ~31Hz increments to keep layout and reveal steady.
@@ -640,7 +688,14 @@ function MarkdownImpl({
   // React split that work across frames instead of blocking one.
   const live = useDeferredValue(activeStreaming)
   const projectPath = useContext(ProjectPathContext)
-  const preprocessed = usePreprocessedMarkdown(smoothText, live, appendEpoch)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const json = useBareJson(smoothText, bareJson && !activeStreaming && !live, rootRef)
+  // The block does not continue the text it replaces, so nothing kept from that is reused.
+  const preprocessed = usePreprocessedMarkdown(
+    json ?? smoothText,
+    live,
+    json === null ? appendEpoch : -1 - appendEpoch,
+  )
   const rawChunks = useChunks(preprocessed.output, preprocessed.appendEpoch)
   const progressiveEnabled = progressive !== false
   const chunks = useMemo<readonly SettledMarkdownSlice[]>(() => {
@@ -698,6 +753,7 @@ function MarkdownImpl({
     }
   }, [progressive, shouldProgressivelyMount, mountedChunks, chunks.length, preprocessed.output])
   const visibleChunks = mountedChunks < chunks.length ? chunks.slice(0, mountedChunks) : chunks
+  const away = useChunkWindow(rootRef, visibleChunks, windowed)
   const themes = useCodeThemes()
   const plugins = useMemo(() => pluginsFor(themes), [themes])
   const [named] = useState(() => new NamedMedia(undefined, projectPath))
@@ -705,7 +761,6 @@ function MarkdownImpl({
     named.setWorkspaceRoot(projectPath)
   }, [named, projectPath])
   const allowReveal = live && !reducedMotion && !multiStreaming && pace === 'normal'
-  const rootRef = useRef<HTMLDivElement>(null)
   const containCutoff = resolveMarkdownContainCutoff(visibleChunks.length, live)
   // Toggle containment and last-chunk markers on the DOM directly so settled chunks do not
   // re-render as the tail grows.
@@ -713,17 +768,32 @@ function MarkdownImpl({
     const root = rootRef.current
     if (!root) return
     syncMarkdownChunkAttributes(root.children, containCutoff)
-  }, [containCutoff, visibleChunks.length])
+  }, [containCutoff, visibleChunks.length, away])
   return (
-    <div ref={rootRef} className={cn('markdown', className)}>
+    <div
+      ref={rootRef}
+      className={cn('markdown', className)}
+      data-bare-json={json === null ? undefined : ''}
+    >
       <NamedMediaContext value={named}>
         {visibleChunks.map((chunk, i) => {
           const isTail = i === chunks.length - 1
+          const space = away.get(i)
+          if (space !== undefined) {
+            return (
+              <div
+                key={`away-${i}`}
+                className="markdown-chunk"
+                data-chunk-away=""
+                style={{ height: space }}
+              />
+            )
+          }
           return (
             // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
             // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
             <Chunk
-              key={i}
+              key={json === null ? i : `json-${i}`}
               markdown={chunk.text}
               continued={chunk.continued}
               live={live && isTail}

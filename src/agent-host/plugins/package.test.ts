@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { YUYU_PLUGIN_NAMESPACE } from '@shared/plugins'
 import { jpeg, png } from './icon-fixture'
 import { expand, serverSpec } from './mcp'
 import { readPackage, readPackageFolder, safePackagePath, type PackageFile } from './package'
@@ -112,6 +113,33 @@ describe('a plugin package', () => {
     ])
     expect(contents.servers.map((item) => item.name)).toEqual(['good'])
     expect(contents.warnings).toHaveLength(1)
+  })
+
+  it('leaves out a server that names a secret the plugin does not declare as one', () => {
+    const setting = (key: string, type: string) => ({ key, type, title: key })
+    const settings = [setting('token', 'secret'), setting('team', 'string')]
+    const http = (value: string) => ({
+      type: 'sse',
+      url: 'https://a.example',
+      headers: { Authorization: value },
+    })
+    const { contents } = read([
+      manifest({ extensions: { 'sh.kettu': { format: 1, api: 1, settings } } }),
+      file('mcp.json', {
+        $schema: MCP_SCHEMA,
+        mcpServers: {
+          good: http('Bearer {{secret:token}}'),
+          program: { type: 'stdio', command: 'npx', env: { KEY: '{{secret:token}}' } },
+          other: http('{{secret:missing}}'),
+          plain: http('{{secret:team}}'),
+          form: http('{{secret:}}'),
+          args: { type: 'stdio', command: 'npx', args: ['{{secret:token}}'] },
+        },
+      }),
+    ])
+    expect(contents.servers.map((item) => item.name)).toEqual(['good', 'program'])
+    expect(contents.warnings).toHaveLength(4)
+    expect(contents.warnings.join('\n')).toContain('Write {{secret:key}}')
   })
 
   it('turns MCP off for a file of another format version, or with a field it does not have', () => {
@@ -315,6 +343,45 @@ describe('a plugin package', () => {
   })
 })
 
+describe('a package with a page of the plugin’s own', () => {
+  const files = (...pages: PackageFile[]): PackageFile[] => [
+    manifest({
+      extensions: {
+        'sh.kettu': {
+          format: 1,
+          api: 1,
+          script: './main.js',
+          views: [
+            {
+              id: 'own',
+              kind: 'custom',
+              title: 'Own',
+              entry: './sh.kettu/ui/a.html',
+              fallback: 'b',
+            },
+            { id: 'b', kind: 'list', title: 'B' },
+          ],
+        },
+      },
+    }),
+    file('main.js', ''),
+    ...pages,
+  ]
+  const page = file('sh.kettu/ui/a.html', '<h1>Hi</h1>')
+
+  it('is taken with the page in it, and refused without', () => {
+    const { contents } = read(files(page, file('sh.kettu/ui/a.js', '')))
+    expect(contents.views[0]).toMatchObject({ entry: './sh.kettu/ui/a.html', fallback: 'b' })
+    expect(contents.warnings).toEqual([])
+    expect(() => read(files())).toThrow('./sh.kettu/ui/a.html, isn’t in the package')
+  })
+
+  it('is refused when its pages are too large to draw', () => {
+    const big = file('sh.kettu/ui/a.png', 'x'.repeat(5 * 1024 * 1024))
+    expect(() => read(files(page, big))).toThrow('larger than 5 MB')
+  })
+})
+
 describe('a server of a package, as Kettu keeps it', () => {
   it('runs a bundled program by its path in the package, with both folders in its environment', () => {
     const { servers } = read([
@@ -371,6 +438,20 @@ describe('a package folder', () => {
     await expect(readPackageFolder(folder)).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
+  it('passes over the dependencies of a folder its author works in, and links beside them not', async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'kettu-plugin-folder-'))
+    await writeFile(path.join(root, 'plugin.json'), manifest().data)
+    await mkdir(path.join(root, 'node_modules', '.bin'), { recursive: true })
+    await symlink(root, path.join(root, 'node_modules', '.bin', 'tool'), 'dir')
+    await expect(readPackageFolder(root)).rejects.toMatchObject({ code: 'invalid_params' })
+    const files = await readPackageFolder(root, undefined, true)
+    expect(files.map((file) => file.path)).toEqual(['plugin.json'])
+    await symlink(root, path.join(root, 'up'), 'dir')
+    await expect(readPackageFolder(root, undefined, true)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+  })
+
   it('stops at the limits', async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'kettu-plugin-folder-'))
     await writeFile(path.join(root, 'plugin.json'), manifest().data)
@@ -381,5 +462,123 @@ describe('a package folder', () => {
     await expect(readPackageFolder(root, { files: 1, bytes: 1 << 20 })).rejects.toMatchObject({
       code: 'invalid_params',
     })
+  })
+})
+
+describe('.kettu/listing.json name filtering', () => {
+  it('drops impersonating names from listing.json for plugins with platform pages without refusing', () => {
+    const files: PackageFile[] = [
+      file('plugin.json', {
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+        name: 'image-studio',
+        displayName: 'Image Studio',
+        version: '1.0.0',
+        locales: { 'zh-CN': { title: '生图工作室' }, en: { title: 'Image Studio' } },
+        extensions: {
+          'sh.kettu': { format: 1, api: 1, script: './sh.kettu/main.js' },
+          [YUYU_PLUGIN_NAMESPACE]: {
+            platform: 2,
+            app: '>=0.1.0',
+            requires: ['yuyu.pages@1'],
+            permissions: ['yuyu.pages'],
+            pages: [{ id: 'studio', title: { en: 'Studio', 'zh-CN': '工作室' } }],
+          },
+        },
+      }),
+      file('sh.kettu/main.js', 'export {}'),
+      file('.kettu/listing.json', {
+        kind: 'plugin',
+        locales: {
+          en: { name: 'Yuyu Code', description: 'Safe EN description' },
+          'zh-CN': { name: '设置', description: '安全中文说明' },
+          ja: { name: 'スタジオ', description: 'JA desc' },
+        },
+      }),
+    ]
+    const { contents } = readPackage(files, { kettu: '0.3.0', app: '0.3.0' })
+    expect(contents.titles.en).toBe('Image Studio')
+    expect(contents.titles['zh-CN']).toBe('生图工作室')
+    expect(contents.titles.ja).toBe('スタジオ')
+    expect(contents.descriptions.en).toBe('Safe EN description')
+    expect(contents.descriptions['zh-CN']).toBe('安全中文说明')
+    expect(contents.locales?.en?.name).toBeUndefined()
+    expect(contents.locales?.['zh-CN']?.name).toBeUndefined()
+  })
+
+  it('drops impersonating names from listing.json for plugins with sidebar.page without refusing', () => {
+    const files: PackageFile[] = [
+      file('plugin.json', {
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+        name: 'board-kit',
+        displayName: 'Board Kit',
+        version: '1.0.0',
+        locales: { 'zh-CN': { title: '看板工具' } },
+        extensions: {
+          'sh.kettu': {
+            format: 1,
+            api: 1,
+            script: './sh.kettu/main.js',
+            views: [{ id: 'board', kind: 'list', title: 'Board' }],
+            slots: [{ slot: 'sidebar.page', id: 'board', title: 'Board', view: 'board' }],
+          },
+        },
+      }),
+      file('sh.kettu/main.js', 'export {}'),
+      file('.kettu/listing.json', {
+        kind: 'plugin',
+        locales: {
+          en: { name: 'Settings', description: 'Listing desc' },
+          'zh-CN': { name: '鱼鱼 Code' },
+        },
+      }),
+    ]
+    const { contents } = read(files)
+    expect(contents.titles.en).toBeUndefined()
+    expect(contents.titles['zh-CN']).toBe('看板工具')
+    expect(contents.descriptions.en).toBe('Listing desc')
+    expect(contents.title).toBe('Board Kit')
+  })
+
+  it('drops impersonating listing.json names for plugins with custom views without refusing', () => {
+    const manifest = {
+      $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+      name: 'review-studio',
+      displayName: 'Review Studio',
+      extensions: {
+        'sh.kettu': {
+          format: 1,
+          api: 1,
+          script: './sh.kettu/main.js',
+          views: [
+            {
+              id: 'own',
+              kind: 'custom',
+              title: 'Own',
+              entry: './sh.kettu/ui/index.html',
+              fallback: 'plain',
+            },
+            { id: 'plain', kind: 'list', title: 'Plain' },
+          ],
+        },
+      },
+    }
+    const listing = {
+      locales: {
+        en: { name: 'Yuyu Code', description: 'English desc' },
+        'zh-CN': { name: '鱼鱼 Code', description: '中文说明' },
+      },
+    }
+    const { contents } = readPackage(
+      [
+        file('plugin.json', JSON.stringify(manifest)),
+        file('sh.kettu/main.js', ''),
+        file('sh.kettu/ui/index.html', '<!doctype html><p>ok</p>'),
+        file('.kettu/listing.json', JSON.stringify(listing)),
+      ],
+      '0.3.0',
+    )
+    expect(contents.title).toBe('Review Studio')
+    expect(contents.titles).toEqual({})
+    expect(contents.descriptions).toEqual({ en: 'English desc', 'zh-CN': '中文说明' })
   })
 })

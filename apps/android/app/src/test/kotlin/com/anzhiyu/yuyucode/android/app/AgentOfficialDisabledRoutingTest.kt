@@ -97,7 +97,7 @@ class AgentOfficialDisabledRoutingTest {
                 "claude-code" to AgentProvidersConfig(officialDisabled = true),
                 "claude-code~work" to AgentProvidersConfig(officialDisabled = true),
                 "codex" to AgentProvidersConfig(officialDisabled = false),
-                "antigravity" to AgentProvidersConfig(officialDisabled = true),
+                "cursor" to AgentProvidersConfig(officialDisabled = true),
             ),
         )
 
@@ -105,7 +105,7 @@ class AgentOfficialDisabledRoutingTest {
         assertTrue(state.isOfficialDisabled("claude-code~work"))
         assertFalse(state.isOfficialDisabled("codex"))
         assertFalse(state.isOfficialDisabled("opencode"))
-        assertFalse(state.isOfficialDisabled("antigravity"))
+        assertFalse(state.isOfficialDisabled("cursor"))
     }
 
     @Test

@@ -65,6 +65,16 @@ public enum ToolStepTarget {
     }
   }
 
+  /// The query, address or thought a call's input names; nil when its input names none.
+  static func semanticInput(for tool: ToolEntry) -> String? {
+    switch tool.toolKind {
+    case .search: resolveSemanticInput(tool.rawInput, keys: searchKeys)
+    case .fetch: resolveSemanticInput(tool.rawInput, keys: fetchKeys)
+    case .think: resolveSemanticInput(tool.rawInput, keys: thinkKeys)
+    default: nil
+    }
+  }
+
   private static func resolveExecuteInput(_ rawInput: String?) -> String? {
     guard let raw = rawInput else { return nil }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -130,14 +140,14 @@ public enum ToolStepTarget {
 
   private static func parseJSONObject(_ text: String) -> [String: Any]? {
     guard let data = text.data(using: .utf8),
-      let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+      let parsed = try? JSONValue.object(parsing: data) as? [String: Any]
     else { return nil }
     return parsed
   }
 
   private static func parseJSONArray(_ text: String) -> [Any]? {
     guard let data = text.data(using: .utf8),
-      let parsed = try? JSONSerialization.jsonObject(with: data) as? [Any]
+      let parsed = try? JSONValue.object(parsing: data) as? [Any]
     else { return nil }
     return parsed
   }

@@ -32,6 +32,9 @@ import {
   isUnsupportedTerminalSettingError,
   isUnknownMethodError,
   isNotFoundRpcError,
+  areMcpDriftsDecided,
+  firstMcpDriftChoices,
+  mcpSpecCommandLine,
 } from '../main/ets/index.ts';
 
 import {
@@ -62,6 +65,7 @@ import {
   parseMcpToolChangesList,
   parseMcpToolDiffs,
   parseMcpTerminalRows,
+  parseMcpTerminalDrifts,
   parseMcpTerminalPlan,
   buildMarketplaceSetKeysParams,
   parseMarketWireEvent,
@@ -363,6 +367,76 @@ test('MarketServer.terminal lossless round-trip, per-server terminal helpers & o
   assert.equal(isUnknownMethodError('network timeout'), false);
   assert.equal(isNotFoundRpcError('not_found: login expired'), true);
   assert.equal(isNotFoundRpcError('Login not found'), true);
+});
+
+test('what was changed by hand in a terminal stays unless the user picks Kettu\'s', () => {
+  const drifts = parseMcpTerminalDrifts([
+    { name: 'github', kind: 'changed', command: 'npx -y @modelcontextprotocol/server-github', keys: true },
+    { name: 'sentry', kind: 'removed' },
+  ]);
+  const first = firstMcpDriftChoices(drifts);
+  assert.deepEqual(first, [{ name: 'github', choice: 'file' }, { name: 'sentry', choice: 'file' }]);
+  assert.equal(areMcpDriftsDecided(drifts, first), true);
+});
+
+test('nothing is picked for an entry that cannot be read, and nothing can be applied until it is', () => {
+  const drifts = parseMcpTerminalDrifts([
+    { name: 'github', kind: 'changed', command: 'npx -y @modelcontextprotocol/server-github' },
+    { name: 'linear', kind: 'changed', command: '' },
+    { name: 'postgres', kind: 'moved', command: 'uvx postgres-mcp' },
+  ]);
+  const first = firstMcpDriftChoices(drifts);
+  assert.deepEqual(first, [{ name: 'github', choice: 'file' }]);
+  assert.equal(areMcpDriftsDecided(drifts, first), false);
+  assert.equal(areMcpDriftsDecided(drifts,
+    first.concat([{ name: 'linear', choice: 'file' }, { name: 'postgres', choice: 'kettu' }])), true);
+  // The answer could not be read at all.
+  assert.equal(areMcpDriftsDecided(parseMcpTerminalDrifts({}), []), false);
+});
+
+test('the sheet names the file, shows both sides and applies only what was picked', () => {
+  const read = (path) => readFileSync(new URL(`../../../entry/src/main/ets/${path}`, import.meta.url), 'utf8');
+  const method = (source, name) => source.match(new RegExp(`\\n  private (?:async )?${name}\\([\\s\\S]*?\\n  }\\n`))[0];
+  const sheet = read('components/McpTerminalSheet.ets');
+  // A side says what it does in sentences, whose words stay whole at the end of a line.
+  assert.match(sheet.slice(sheet.indexOf('private DriftSide(')), /^[\s\S]*?wordBreak\(WordBreak\.BREAK_WORD\)/);
+  assert.doesNotMatch(sheet, /WordBreak\.BREAK_ALL/);
+  const names = ['load', 'choiceFor', 'setChoice', 'fileSide', 'kettuSide', 'applyDrift'];
+  const deps = { areMcpDriftsDecided, firstMcpDriftChoices, mcpSpecCommandLine, terminalTargetDisplayName,
+    isMcpDriftReadable: (drift) => firstMcpDriftChoices([drift]).length > 0 };
+  const View = new Function(...Object.keys(deps),
+    stripTypeScriptTypes(`class View { ${names.map((name) => method(sheet, name)).join('')} }`) + '\nreturn View;')(...Object.values(deps));
+  const strings = new Function(stripTypeScriptTypes(read('theme/McpStrings.ets')).replace(/^import[^;]*;\n/gm, '')
+    .replace(/^export /gm, '') + '\nreturn mcpStrings;')();
+  const applied = [];
+  const view = Object.assign(new View(), {
+    hostId: 'h1', activeMode: 'drift', activeTarget: 'claude-code', drifts: [], driftChoices: [], driftFile: '', kettuServers: [],
+    ms: () => strings('en'), finishSubAction() {},
+    store: {
+      fetchMcpTerminalDrift: async () => parseMcpTerminalDrifts([
+        { name: 'github', kind: 'changed', command: 'npx -y @modelcontextprotocol/server-github', keys: true },
+        { name: 'linear', kind: 'changed', command: '' }, { name: 'sentry', kind: 'removed' }]),
+      fetchMcpTerminalRows: async () => [{ target: 'codex', file: '~/.codex/config.toml' }, { target: 'claude-code', file: '~/.claude.json' }],
+      fetchMcpLibraryServers: async () => [{ name: 'github', spec: { type: 'http', url: 'https://mcp.example.com/github', args: [] } }],
+      resolveMcpTerminalDrift: async (host, target, choices) => { applied.push([host, target, { ...choices }]); },
+    },
+  });
+  return view.load().then(async () => {
+    assert.equal(view.driftFile, '~/.claude.json');
+    const [github, linear, sentry] = view.drifts;
+    assert.equal(view.choiceFor('github'), 'file');
+    assert.equal(view.choiceFor('linear'), undefined);
+    assert.equal(view.fileSide(github), 'npx -y @modelcontextprotocol/server-github · has a key\n' +
+      'Claude Code runs it itself, and Yuyu Code lists it under Found elsewhere');
+    assert.equal(view.kettuSide(github), 'https://mcp.example.com/github\nClaude Code gets it through Yuyu Code again');
+    assert.match(view.fileSide(linear), /can’t be read/);
+    assert.equal(view.fileSide(sentry), 'Claude Code goes without this server in a terminal');
+    await view.applyDrift();
+    assert.deepEqual(applied, []);
+    view.setChoice('linear', 'kettu');
+    await view.applyDrift();
+    assert.deepEqual(applied, [['h1', 'claude-code', { github: 'file', sentry: 'file', linear: 'kettu' }]]);
+  });
 });
 
 test('Remote browser OAuth protocol encodes openOnHost & decodes openedOnHost and market.openConnect', () => {

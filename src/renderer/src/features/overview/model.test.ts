@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotRequest } from '@shared/bots'
 import { buildRunningNowTasks } from '@shared/home-inbox'
+import type { ProjectMcpEntry } from '@shared/thread'
 import type { TaskStepSummary, TaskSummary } from '@shared/workflow'
 import { botTaskLists, botTodayCount } from '@renderer/features/bots/bot-tasks'
+import { entryToInboxItem, isEntryWaiting } from './inbox-model'
 import { frontStep, overviewRows, runningJobs, taskSteps } from './model'
 
 const NOW = new Date(2026, 11, 23, 15).getTime()
@@ -117,5 +119,24 @@ describe('what Overview counts (#963)', () => {
       request('cancelled', { status: 'cancelled', endedAt: NOW }),
     ]
     expect(botTodayCount(botTaskLists(requests, NOW), NOW)).toBe(2)
+  })
+
+  it('does not count notice-only project_mcp cards as waiting in the inbox', () => {
+    const base: ProjectMcpEntry = {
+      kind: 'project_mcp',
+      id: 'pmcp-1',
+      servers: [{ name: 'local-tool', target: 'npx tool' }],
+      decision: null,
+      after: null,
+    }
+    const noticeOnly: ProjectMcpEntry = { ...base, id: 'pmcp-notice', notice: true }
+    const decided: ProjectMcpEntry = { ...base, id: 'pmcp-decided', decision: 'skip' }
+    const summary = session('s-1', { agentId: 'claude-code' })
+
+    expect(isEntryWaiting(noticeOnly)).toBe(false)
+    expect(entryToInboxItem(noticeOnly, summary, NOW)).toBeNull()
+    expect(isEntryWaiting(base)).toBe(true)
+    expect(entryToInboxItem(base, summary, NOW)?.entryId).toBe('pmcp-1')
+    expect(isEntryWaiting(decided)).toBe(false)
   })
 })

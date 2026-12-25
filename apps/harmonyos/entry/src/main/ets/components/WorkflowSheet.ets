@@ -21,6 +21,7 @@ import {
   workflowCopy,
 } from '../theme/WorkflowStrings';
 import { YuyuIcon } from './YuyuIcon';
+import { Scrim } from './Scrim';
 
 const PACE_OPTIONS: WorkflowPace[] = ['quick', 'balanced', 'thorough'];
 
@@ -45,11 +46,7 @@ export struct WorkflowSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => this.onClose());
+      Scrim({ tint: this.palette.scrim, onBack: (): void => this.onClose() });
 
       Column({ space: 12 }) {
         Row() {

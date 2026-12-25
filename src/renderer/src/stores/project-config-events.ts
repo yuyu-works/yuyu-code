@@ -1,5 +1,6 @@
 // Event fan-out for `projectConfig.consentsChanged` across local and paired remote hosts.
 
+import type { HarnessId } from '@shared/agents'
 import { clearFolderProjectConfigSkipped } from './threads'
 
 type Listener = (hostId: string | null) => void
@@ -21,10 +22,10 @@ export function subscribeProjectConfigConsentsChanged(
 
 export function notifyProjectConfigConsentsChanged(
   hostId: string | null,
-  event?: { folder?: string; action?: 'allow' | 'reset' | 'answer' },
+  event?: { folder?: string; action?: 'allow' | 'reset' | 'answer'; harness?: HarnessId },
 ): void {
   if (event?.folder && (event.action === 'allow' || event.action === 'reset')) {
-    clearFolderProjectConfigSkipped(hostId, event.folder)
+    clearFolderProjectConfigSkipped(hostId, event.folder, event.harness)
   }
   for (const listener of [...listeners]) listener(hostId)
 }

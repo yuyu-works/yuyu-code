@@ -289,6 +289,7 @@ export struct NewRoutinePage {
         .padding({ left: 16, right: 16, top: 14, bottom: this.bottomInset + 32 })
         .alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .width('100%')
       .layoutWeight(1)
       .scrollBar(BarState.Off)

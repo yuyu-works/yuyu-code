@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +13,8 @@ import { DamagedRecords } from '../damaged-records'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents, type SessionManagerDeps } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents, SessionManagerDeps } from './deps'
 import {
   JsonFile,
   parseSessionsFile,
@@ -531,7 +532,22 @@ describe('what did not read', () => {
     const records = ['p', 'other'].map((id) => idle(id, { title: null }))
     const sessions = await hostWith(records, [{ id: 'c', parentId: 'p' }], { threads })
     await sessions.removeEmptyOnce()
-    expect(['p', 'other'].filter((id) => sessions.has(id))).toEqual(['p'])
+    expect(['p', 'other'].filter((id) => sessions.has(id))).toEqual(['p', 'other'])
+    await stopManagers()
+
+    const stateDir = path.join(dir, 'state')
+    const copies = (await readdir(stateDir)).filter((name) => name.includes('.corrupt-'))
+    expect(copies.length).toBeGreaterThan(0)
+    await Promise.all(copies.map((name) => rm(path.join(stateDir, name))))
+
+    const notes = new DamagedRecords(dir, () => {})
+    await notes.load()
+    const file = sessionsFile(dir, () => {}, {
+      onDamaged: (found) => notes.note('sessions', found),
+    })
+    const again = await host(null, { file, damaged: notes, threads })
+    await again.removeEmptyOnce()
+    expect(['p', 'other'].filter((id) => again.has(id))).toEqual([])
   })
 
   it("keeps the subagents under it with its project gone, as a routine's stay", async () => {

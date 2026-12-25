@@ -32,6 +32,7 @@ const MAIN_ONLY_EVENTS = new Set([
 const MAIN_METADATA_EVENTS = new Set([
   'session.summary',
   'session.removed',
+  'reminder.changed',
   'agent.status',
   'agent.removed',
   'agent.options',

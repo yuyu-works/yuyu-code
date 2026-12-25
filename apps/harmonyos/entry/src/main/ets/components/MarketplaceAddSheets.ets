@@ -10,6 +10,8 @@ import {
 } from '@yuyu/kit';
 import {
   formatMemoryLayerList,
+  groupPluginAllowances,
+  listPluginPermissions,
   pickMemoryBackendText,
 } from '@yuyu/kit';
 import type {
@@ -22,6 +24,8 @@ import type {
   ParsedBuiltinSkillInfo,
   ParsedBundlePlan,
   ParsedExternalSkill,
+  PluginAllowanceRow,
+  PluginPermission,
 } from '@yuyu/kit';
 import { HostFolderBrowser } from './HostFolderBrowser';
 import { YuyuIcon } from './YuyuIcon';
@@ -34,6 +38,14 @@ import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import {
+  yuyuPluginAllowsFrom,
+  yuyuPluginAllowsHeading,
+  yuyuPluginAllowsUnknown,
+  yuyuPluginHighRisk,
+  yuyuPluginNativeHeading,
+  yuyuPluginNativeNote,
+} from '../yuyu/YuyuMarketText';
 
 type AddGitHubKind = 'skill' | 'plugin' | 'workflow';
 type AddFolderKind = 'skill' | 'plugin' | 'bundle';
@@ -392,6 +404,7 @@ export struct MarketplaceImportAllSheet {
           .width('100%')
           .padding({ left: 16, right: 16, top: 4, bottom: 16 });
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .scrollBar(BarState.Off);
       }
@@ -594,14 +607,106 @@ export struct MarketplaceAddGitHubSheet {
                   .fontColor(this.palette.danger);
               }
               if (this.pluginPlan.permissions.length > 0) {
-                Text(`${this.ms().installSheetPluginPermissions}: ${this.pluginPlan.permissions.join(', ')}`)
-                  .fontSize(scaledFont(12.5, this.textSizeIndex))
-                  .fontFamily(MONO_FONT_FAMILY)
-                  .fontColor(this.palette.ink3);
-              } else if (!this.pluginPlan.hasScript) {
+                Column({ space: 6 }) {
+                  Text(this.ms().installSheetPluginPermissions)
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink3);
+                  ForEach(listPluginPermissions(this.pluginPlan.permissions), (perm: PluginPermission) => {
+                    Row({ space: 8 }) {
+                      Text(perm.raw)
+                        .fontSize(scaledFont(12.5, this.textSizeIndex))
+                        .fontFamily(MONO_FONT_FAMILY)
+                        .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.att : this.palette.ink2))
+                        .layoutWeight(1);
+                      if (perm.risk === 'high') {
+                        Text(yuyuPluginHighRisk(this.strings.language))
+                          .fontSize(scaledFont(11, this.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.dangerStrong)
+                          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                          .borderRadius(6)
+                          .backgroundColor(this.palette.dangerTint);
+                      }
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center);
+                  }, (perm: PluginPermission, idx: number): string => `gh-${perm.raw}-${idx}`);
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start);
+              } else if (!this.pluginPlan.hasScript && !this.pluginPlan.native) {
                 Text(this.ms().installSheetPluginNoScript)
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontColor(this.palette.ink3);
+              }
+              if (this.pluginPlan.allows.length > 0) {
+                Column({ space: 4 }) {
+                  Text(yuyuPluginAllowsHeading(this.strings.language))
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink3);
+                  ForEach(groupPluginAllowances(this.pluginPlan.allows), (row: PluginAllowanceRow) => {
+                    Column({ space: 2 }) {
+                      Row({ space: 8 }) {
+                        Text(row.kind === 'unknown' ? yuyuPluginAllowsUnknown(this.strings.language) : row.what)
+                          .fontSize(scaledFont(12.5, this.textSizeIndex))
+                          .fontFamily(row.kind === 'unknown' ? '' : MONO_FONT_FAMILY)
+                          .fontColor(row.high ? this.palette.dangerStrong : this.palette.ink2)
+                          .layoutWeight(1);
+                        if (row.high) {
+                          Text(yuyuPluginHighRisk(this.strings.language))
+                            .fontSize(scaledFont(11, this.textSizeIndex))
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.dangerStrong)
+                            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                            .borderRadius(6)
+                            .backgroundColor(this.palette.dangerTint);
+                        }
+                      }
+                      .width('100%');
+                      if (row.items.length > 0) {
+                        Text(yuyuPluginAllowsFrom(row.items.join(', '), this.strings.language))
+                          .fontSize(scaledFont(11.5, this.textSizeIndex))
+                          .fontColor(this.palette.ink3);
+                      }
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Start);
+                  }, (row: PluginAllowanceRow, idx: number): string => `gh-allow-${row.kind}-${row.what}-${idx}`);
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start);
+              }
+              if (this.pluginPlan.native || this.pluginPlan.nativePrograms.length > 0) {
+                Column({ space: 4 }) {
+                  Row({ space: 8 }) {
+                    Text(yuyuPluginNativeHeading(this.strings.language))
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink)
+                      .layoutWeight(1);
+                    Text(yuyuPluginHighRisk(this.strings.language))
+                      .fontSize(scaledFont(11, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.dangerStrong)
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .borderRadius(6)
+                      .backgroundColor(this.palette.dangerTint);
+                  }
+                  .width('100%');
+                  Text(yuyuPluginNativeNote(this.strings.language))
+                    .fontSize(scaledFont(12, this.textSizeIndex))
+                    .fontColor(this.palette.dangerStrong);
+                  ForEach(this.pluginPlan.nativePrograms, (prog: string) => {
+                    Text(prog)
+                      .fontSize(scaledFont(12, this.textSizeIndex))
+                      .fontFamily(MONO_FONT_FAMILY)
+                      .fontColor(this.palette.ink2);
+                  }, (prog: string, idx: number): string => `gh-prog-${prog}-${idx}`);
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start);
               }
             }
             .width('100%')
@@ -657,6 +762,7 @@ export struct MarketplaceAddGitHubSheet {
         .width('100%')
         .padding({ left: 16, right: 16, top: 4, bottom: 16 });
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
 
@@ -807,8 +913,14 @@ export struct MarketplaceAddFolderSheet {
     }
   }
 
+  private folderPlanBlocked(): boolean {
+    if (this.pluginPlan !== null && this.pluginPlan.blocked !== null) return true;
+    if (this.bundlePlan !== null && (this.bundlePlan.blocked !== null || this.bundlePlan.token === null)) return true;
+    return false;
+  }
+
   private async confirmInstall(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.folderPlanBlocked()) return;
     this.busy = true;
     this.errorText = '';
     try {
@@ -933,11 +1045,108 @@ export struct MarketplaceAddFolderSheet {
                   .width('100%')
                   .alignItems(HorizontalAlign.Start);
                 }
+                if (this.pluginPlan.blocked !== null) {
+                  Text(`${this.ms().installSheetPluginBlocked}: ${this.pluginPlan.blocked}`)
+                    .fontSize(scaledFont(13, this.textSizeIndex))
+                    .fontColor(this.palette.danger);
+                }
                 if (this.pluginPlan.permissions.length > 0) {
-                  Text(`${this.ms().installSheetPluginPermissions}: ${this.pluginPlan.permissions.join(', ')}`)
-                    .fontSize(scaledFont(12.5, this.textSizeIndex))
-                    .fontFamily(MONO_FONT_FAMILY)
-                    .fontColor(this.palette.ink3);
+                  Column({ space: 6 }) {
+                    Text(this.ms().installSheetPluginPermissions)
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink3);
+                    ForEach(listPluginPermissions(this.pluginPlan.permissions), (perm: PluginPermission) => {
+                      Row({ space: 8 }) {
+                        Text(perm.raw)
+                          .fontSize(scaledFont(12.5, this.textSizeIndex))
+                          .fontFamily(MONO_FONT_FAMILY)
+                          .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.att : this.palette.ink2))
+                          .layoutWeight(1);
+                        if (perm.risk === 'high') {
+                          Text(yuyuPluginHighRisk(this.strings.language))
+                            .fontSize(scaledFont(11, this.textSizeIndex))
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.dangerStrong)
+                            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                            .borderRadius(6)
+                            .backgroundColor(this.palette.dangerTint);
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center);
+                    }, (perm: PluginPermission, idx: number): string => `folder-${perm.raw}-${idx}`);
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                }
+                if (this.pluginPlan.allows.length > 0) {
+                  Column({ space: 4 }) {
+                    Text(yuyuPluginAllowsHeading(this.strings.language))
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink3);
+                    ForEach(groupPluginAllowances(this.pluginPlan.allows), (row: PluginAllowanceRow) => {
+                      Column({ space: 2 }) {
+                        Row({ space: 8 }) {
+                          Text(row.kind === 'unknown' ? yuyuPluginAllowsUnknown(this.strings.language) : row.what)
+                            .fontSize(scaledFont(12.5, this.textSizeIndex))
+                            .fontFamily(row.kind === 'unknown' ? '' : MONO_FONT_FAMILY)
+                            .fontColor(row.high ? this.palette.dangerStrong : this.palette.ink2)
+                            .layoutWeight(1);
+                          if (row.high) {
+                            Text(yuyuPluginHighRisk(this.strings.language))
+                              .fontSize(scaledFont(11, this.textSizeIndex))
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(this.palette.dangerStrong)
+                              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                              .borderRadius(6)
+                              .backgroundColor(this.palette.dangerTint);
+                          }
+                        }
+                        .width('100%');
+                        if (row.items.length > 0) {
+                          Text(yuyuPluginAllowsFrom(row.items.join(', '), this.strings.language))
+                            .fontSize(scaledFont(11.5, this.textSizeIndex))
+                            .fontColor(this.palette.ink3);
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(HorizontalAlign.Start);
+                    }, (row: PluginAllowanceRow, idx: number): string => `folder-allow-${row.kind}-${row.what}-${idx}`);
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                }
+                if (this.pluginPlan.native || this.pluginPlan.nativePrograms.length > 0) {
+                  Column({ space: 4 }) {
+                    Row({ space: 8 }) {
+                      Text(yuyuPluginNativeHeading(this.strings.language))
+                        .fontSize(scaledFont(12.5, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.ink)
+                        .layoutWeight(1);
+                      Text(yuyuPluginHighRisk(this.strings.language))
+                        .fontSize(scaledFont(11, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.dangerStrong)
+                        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                        .borderRadius(6)
+                        .backgroundColor(this.palette.dangerTint);
+                    }
+                    .width('100%');
+                    Text(yuyuPluginNativeNote(this.strings.language))
+                      .fontSize(scaledFont(12, this.textSizeIndex))
+                      .fontColor(this.palette.dangerStrong);
+                    ForEach(this.pluginPlan.nativePrograms, (prog: string) => {
+                      Text(prog)
+                        .fontSize(scaledFont(12, this.textSizeIndex))
+                        .fontFamily(MONO_FONT_FAMILY)
+                        .fontColor(this.palette.ink2);
+                    }, (prog: string, idx: number): string => `folder-prog-${prog}-${idx}`);
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
                 }
               }
               .width('100%')
@@ -1045,6 +1254,7 @@ export struct MarketplaceAddFolderSheet {
           .width('100%')
           .padding({ left: 16, right: 16, top: 4, bottom: 16 });
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .scrollBar(BarState.Off);
 
@@ -1057,8 +1267,8 @@ export struct MarketplaceAddFolderSheet {
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFF')
-              .backgroundColor(!this.busy ? this.palette.control : this.palette.disabled)
-              .enabled(!this.busy)
+              .backgroundColor(!this.busy && !this.folderPlanBlocked() ? this.palette.control : this.palette.disabled)
+              .enabled(!this.busy && !this.folderPlanBlocked())
               .onClick((): void => {
                 void this.confirmInstall();
               });
@@ -1306,6 +1516,7 @@ export struct MarketplaceBuiltInSheet {
         .width('100%')
         .padding({ left: 16, right: 16, top: 4, bottom: 28 });
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
     }

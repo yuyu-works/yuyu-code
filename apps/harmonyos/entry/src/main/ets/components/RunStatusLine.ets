@@ -72,9 +72,7 @@ export struct RunStatusLine {
 
   build() {
     Row({ space: 8 }) {
-      if (this.status === 'awaiting_permission') {
-        Column().width(7).height(7).borderRadius(4).backgroundColor(this.palette.attDot).margin({ left: 3, right: 4 });
-      } else {
+      if (this.status !== 'awaiting_permission') {
         TurnDots({
           phase: this.phase(),
           color: this.palette.fox,
@@ -83,7 +81,8 @@ export struct RunStatusLine {
         });
       }
       Text(this.label()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.threadMuted);
+        .fontSize(scaledFont(14, this.textSizeIndex))
+        .fontColor(this.status === 'awaiting_permission' ? this.palette.att : this.palette.threadMuted);
       if (this.startedAt > 0 && this.status === 'running') {
         Text(`· ${elapsed(this.now - this.startedAt, this.language === 'zh-CN')}`)
           .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.threadMuted).maxLines(1);

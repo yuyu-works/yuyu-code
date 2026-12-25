@@ -2,6 +2,7 @@
   "macControl": "在应用中点击与输入。那台 Mac 的系统设置里的名称：{{names}}。",
   "routineAccessRevoked": "完全访问权限已撤销，本轮运行已停止。",
   "routineDispatchCancelled": "完全访问权限已撤销，未向另一台电脑派发这项工作。",
+  "botMoveUnread": "Kettu 读不出「{{name}}」的一部分工作记录，搬走会丢掉它们，所以没有搬。如果这些记录是新版 Kettu 写的，请先更新这台电脑上的 Kettu，再试一次。",
   "providers": {
     "sponsored": {
       "name": "显示赞助的服务商",
@@ -870,6 +871,8 @@
       "policyCapabilityBody": "更新鱼鱼 Code 后再试。",
       "managedUnreadableTitle": "读不到这台电脑的公司设置",
       "managedUnreadableBody": "为了安全，先只开{{server}}，不连公网。找 IT 检查这台电脑。",
+      "registryUnreadableTitle": "暂时读不到已保存的公司服务器名单",
+      "registryUnreadableBody": "为了避免公司内网流量连到公网，在重新读到服务器名单前已暂时关闭联网服务。请点重试再次读取。",
       "serverErrorTitle": "{{server}}出了点问题",
       "serverErrorBody": "不是你这边的事。过一会儿再试；一直这样就找 IT。",
       "differentServerTitle": "{{host}} 上换了一台服务器",

@@ -75,6 +75,8 @@ import type { SendBackContent } from '../components/PersonalAgentSheets';
 import { TurnDots } from '../components/TurnDots';
 import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy, revisionPrompt, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 const NO_PEERS_SCRIPT: string =
   "for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceCandidate'," +
@@ -387,10 +389,16 @@ export struct ArtifactViewerPage {
     } else if (ev.type === 'sharing.changed') {
       void this.refreshPublished();
     } else if (ev.type === 'artifacts.changed') {
-      const updated = this.store.artifacts.find((a: ArtifactSummary): boolean => a.hostId === this.art.hostId && a.id === this.art.id);
-      if (updated !== undefined && updated.title.length > 0) {
-        this.localTitle = updated.title;
-      }
+      void this.refreshTitle();
+    }
+  }
+
+  /** The event does not say what changed, so the list is read again first. */
+  private async refreshTitle(): Promise<void> {
+    await this.store.refreshArtifacts(this.art.hostId);
+    const updated = this.store.artifacts.find((a: ArtifactSummary): boolean => a.hostId === this.art.hostId && a.id === this.art.id);
+    if (updated !== undefined && updated.title.length > 0) {
+      this.localTitle = updated.title;
     }
   }
 
@@ -918,10 +926,7 @@ export struct ArtifactViewerPage {
   @Builder
   private RenameModal() {
     Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%').height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => { this.renaming = false; });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.renaming = false; } });
 
       Column({ space: 14 }) {
         Text(this.copy().renameArtifact)
@@ -960,7 +965,7 @@ export struct ArtifactViewerPage {
       Column({ space: 0 }) {
         // Top navigation bar with Liquid Glass chrome buttons
         Row({ space: 10 }) {
-          Row() { YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink }); }
+          Row() { BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onClose() }); }
             .width(36).height(36).borderRadius(18)
             .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
               policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,

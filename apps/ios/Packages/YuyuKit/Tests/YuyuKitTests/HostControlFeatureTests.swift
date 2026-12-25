@@ -28,22 +28,11 @@ import Testing
     try await client.browserRevokeAccess("s", tabId: "t")
     let browser = channel.requests.map(\.method) + ["browser.back", "browser.forward"]
 
-    let approvals = CallRecorder()
-    let sync = HostClient(channel: approvals)
-    _ = try? await sync.resolveSyncGateItems(approveIds: ["a"], rejectIds: [])
-    _ = try? await sync.approveSyncKeyHandoff(requestId: "r")
-    _ = try? await sync.rejectSyncKeyHandoff(requestId: "r")
-    #expect(approvals.requests.count == 3)
-
     let tables = try Self.read("src/shared/agent-host.ts", "src/shared/remote/host-admin.ts", from: Self.repoRoot)
     #expect(tables.contains("'browser.tabs': {") && tables.contains("'sync.status': {"))
     let host = try Self.read("src/remote-host/server.ts", "src/shared/remote/protocol.ts", from: Self.repoRoot)
-    for (feature, methods) in [
-      (browserControlFeature, browser), (syncApprovalsFeature, approvals.requests.map(\.method)),
-    ] {
-      let missing = methods.filter { !tables.contains("'\($0)': {") }
-      #expect(host.contains("'\(feature)'") == missing.isEmpty, "\(feature) is missing \(missing)")
-    }
+    let missing = browser.filter { !tables.contains("'\($0)': {") }
+    #expect(host.contains("'\(browserControlFeature)'") == missing.isEmpty, "\(browserControlFeature) is missing \(missing)")
   }
 
   @Test func theScreensAskForTheFeatureFirst() throws {
@@ -62,8 +51,10 @@ import Testing
 
     let sync = try Self.read("YuyuCode/Hosts/HostSyncPage.swift", from: Self.iosRoot)
     #expect(!sync.contains("Sheet = true"))
-    let opening = try #require(sync.range(of: "sheet.wrappedValue = true"))
-    #expect(Self.isInside("supportsSyncApprovals", opening.lowerBound, of: sync))
+    #expect(!sync.contains("sheet.wrappedValue = true"))
+    #expect(!sync.contains("resolveSyncGateItems"))
+    #expect(!sync.contains("approveSyncKeyHandoff"))
+    #expect(!sync.contains("rejectSyncKeyHandoff"))
   }
 
   /// Whether a check of `condition` opens one of the blocks around `index`.

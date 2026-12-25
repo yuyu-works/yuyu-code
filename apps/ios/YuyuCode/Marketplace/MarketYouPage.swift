@@ -8,7 +8,6 @@ struct MarketYouPage: View {
   let model: MarketplaceModel
   @Environment(AppModel.self) private var app
   @State private var sheet: MarketSheet?
-  @State private var nextSheet: MarketSheet?
   @State private var openPublicProfile = false
 
   private var host: HostModel { model.host }
@@ -60,23 +59,8 @@ struct MarketYouPage: View {
           since: model.published?.mine?.publisher?.since)
       }
     }
-    .sheet(item: $sheet) {
-      if let next = nextSheet {
-        nextSheet = nil
-        sheet = next
-      }
-    } content: {
-      MarketSheetView(model: model, sheet: $0) { nextSheet = $0 }
-    }
-    .overlay(alignment: .bottom) {
-      if let toast = model.toast, sheet == nil {
-        MarketToastView(toast: toast) { model.toast = nil }
-          .padding(.bottom, 8)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-          .id(toast.id)
-      }
-    }
-    .animation(.snappy, value: model.toast)
+    .marketSheets(model, $sheet)
+    .marketToasts(quiet: sheet != nil)
     .refreshable { await model.loadAccount() }
   }
 
@@ -289,7 +273,7 @@ struct MarketYouPage: View {
   ) -> some View {
     let refused = version.status == .refused
     return VStack(alignment: .leading, spacing: 10) {
-      NavigationLink {
+      RowLink {
         MineListingPage(model: model, listingId: listing.id)
       } label: {
         HStack(alignment: .top, spacing: 12) {
@@ -318,7 +302,6 @@ struct MarketYouPage: View {
           .frame(maxWidth: .infinity, alignment: .leading)
         }
       }
-      .navigationLinkIndicatorVisibility(.hidden)
 
       if refused && model.canPublish {
         HStack(spacing: 8) {
@@ -439,7 +422,7 @@ struct MarketYouPage: View {
         .padding(.vertical, 12)
       } else {
         ForEach(listings) { listing in
-          NavigationLink {
+          RowLink {
             MineListingPage(model: model, listingId: listing.id)
           } label: {
             youListingRow(
@@ -447,7 +430,6 @@ struct MarketYouPage: View {
               refused: published.refused(listing.id) != nil,
               icon: published.icons?[listing.id] ?? listing.icon?.url)
           }
-          .navigationLinkIndicatorVisibility(.hidden)
           .marketRowInsets(tight: true)
         }
       }

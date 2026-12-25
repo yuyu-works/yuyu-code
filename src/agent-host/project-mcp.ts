@@ -68,6 +68,66 @@ export class ProjectMcpAnswers {
   }
 
   /**
+   * Migrates any legacy `earlier` / `named` answers matching `servers` onto their current content
+   * digests in one pass. A legacy skip applies to every matching server so a shared name or
+   * `namesDigest` never drops another server's refusal, while a legacy allow applies only to the
+   * first matching server so a second server with a different command or value still asks.
+   */
+  migrateLegacy(folder: string, servers: readonly AnsweredServer[]): void {
+    const before = this.of(folder)
+    if (!before || (!before.earlier && !before.named) || servers.length === 0) return
+    const nextServers = { ...before.servers }
+    const consumedEarlier = new Set<string>()
+    const consumedNames = new Set<string>()
+    let changed = false
+    for (const server of servers) {
+      if (Object.hasOwn(nextServers, server.digest)) continue
+      if (
+        server.namesDigest !== undefined &&
+        before.earlier &&
+        Object.hasOwn(before.earlier, server.namesDigest)
+      ) {
+        const kept = before.earlier[server.namesDigest]!
+        if (kept && consumedEarlier.has(server.namesDigest)) continue
+        nextServers[server.digest] = kept
+        consumedEarlier.add(server.namesDigest)
+        changed = true
+        continue
+      }
+      if (before.named) {
+        const { use, skip } = before.named
+        const kept = skip.includes(server.name) ? false : use.includes(server.name) ? true : null
+        if (kept !== null && !(kept && consumedNames.has(server.name))) {
+          nextServers[server.digest] = kept
+          consumedNames.add(server.name)
+          changed = true
+        }
+      }
+    }
+    if (!changed) return
+    const restEarlier = before.earlier
+      ? Object.fromEntries(
+          Object.entries(before.earlier).filter(([digest]) => !consumedEarlier.has(digest)),
+        )
+      : undefined
+    const restNamed = before.named
+      ? {
+          use: before.named.use.filter((name) => !consumedNames.has(name)),
+          skip: before.named.skip.filter((name) => !consumedNames.has(name)),
+        }
+      : undefined
+    this.set(folder, {
+      ...before,
+      servers: nextServers,
+      earlier: restEarlier && Object.keys(restEarlier).length > 0 ? restEarlier : undefined,
+      named:
+        restNamed && (restNamed.use.length > 0 || restNamed.skip.length > 0)
+          ? restNamed
+          : undefined,
+    })
+  }
+
+  /**
    * An answer an older version kept, by the server's names alone or by its name, stands for the
    * server as it is now and is kept by its digest from then on.
    */

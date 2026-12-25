@@ -26,6 +26,7 @@ import type {
   PluginMemoryBackendDecl,
   PluginMemoryCapabilities,
 } from './MemoryModels';
+import type { PluginAllowanceItem } from './HostAdminModels';
 import type { MemoryLayer } from './ThreadRequestModels';
 
 /** Top-level two-space segment ids: Discover and Installed. */
@@ -193,6 +194,10 @@ export interface InspectedPluginPlan {
   hasScript: boolean;
   memoryBackend?: PluginMemoryBackendDecl | null;
   permissions: string[];
+  allows: PluginAllowanceItem[];
+  native: boolean;
+  nativePrograms: string[];
+  nativeSource: string | null;
   replaces: string | null;
   blocked: string | null;
   warnings: string[];
@@ -1256,6 +1261,45 @@ function parseRawMemoryBackendDecl(raw: unknown): PluginMemoryBackendDecl | null
   return decl;
 }
 
+function parsePluginAllowanceItems(raw: unknown): PluginAllowanceItem[] {
+  const list = arrOf(raw);
+  const out: PluginAllowanceItem[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const it = recOf(list[i]);
+    if (it === null) continue;
+    const rawItem = strOf(it['item']);
+    const item: 'skill' | 'command' = rawItem === 'command' ? 'command' : 'skill';
+    const name = strOf(it['name']);
+    const rawKind = strOf(it['kind']);
+    const kind: 'tool' | 'field' | 'runs' | 'unknown' =
+      rawKind === 'tool' || rawKind === 'field' || rawKind === 'runs' || rawKind === 'unknown'
+        ? rawKind
+        : 'unknown';
+    const what = strOf(it['what']);
+    const high = it['high'] === true || kind === 'unknown' || kind === 'runs';
+    out.push({ item, name, kind, what, high });
+  }
+  return out;
+}
+
+function extractProgramLabel(raw: unknown): string {
+  const p = recOf(raw);
+  if (p === null) return '';
+  const run = strOf(p['run']);
+  const path = strOf(p['path']);
+  const url = strOf(p['url']);
+  const at = run.length > 0 ? run : (path.length > 0 ? path : url);
+  if (at.length === 0) return '';
+  const parts = at.split('/');
+  const tail = parts.length > 0 ? parts[parts.length - 1] : at;
+  if (run.length > 0 || path.length > 0) return tail;
+  try {
+    return decodeURIComponent(tail);
+  } catch {
+    return tail;
+  }
+}
+
 /** Decodes `plugins.inspect` response (`PluginPlan`). */
 export function parseInspectedPluginPlan(raw: Object | null | undefined): InspectedPluginPlan | null {
   const rec = recOf(raw);
@@ -1300,6 +1344,26 @@ export function parseInspectedPluginPlan(raw: Object | null | undefined): Inspec
     if (label.length > 0) tools.push(label);
   }
 
+  const allows = parsePluginAllowanceItems(c['allows']);
+  const programsRec = recOf(c['programs']);
+  const plannedProgramRec = recOf(rec['program']);
+  const nativePrograms: string[] = [];
+  if (plannedProgramRec !== null) {
+    const ownLabel = extractProgramLabel(plannedProgramRec['own']);
+    if (ownLabel.length > 0) nativePrograms.push(ownLabel);
+  }
+  if (nativePrograms.length === 0 && programsRec !== null) {
+    const rawProgs = arrOf(programsRec['programs']);
+    for (let i = 0; i < rawProgs.length; i++) {
+      const label = extractProgramLabel(rawProgs[i]);
+      if (label.length > 0 && nativePrograms.indexOf(label) < 0) {
+        nativePrograms.push(label);
+      }
+    }
+  }
+  const nativeSource = programsRec !== null ? optStrOf(programsRec['source']) : null;
+  const hasNative = c['native'] === true || programsRec !== null || plannedProgramRec !== null || nativePrograms.length > 0;
+
   return {
     token,
     name: strOf(c['name']),
@@ -1324,6 +1388,10 @@ export function parseInspectedPluginPlan(raw: Object | null | undefined): Inspec
     hasScript: recOf(c['script']) !== null,
     memoryBackend: parseRawMemoryBackendDecl(c['memoryBackend']),
     permissions: strListOf(c['permissions']),
+    allows,
+    native: hasNative,
+    nativePrograms,
+    nativeSource,
     replaces: optStrOf(rec['replaces']),
     blocked: optStrOf(rec['blocked']),
     warnings: strListOf(c['warnings']),

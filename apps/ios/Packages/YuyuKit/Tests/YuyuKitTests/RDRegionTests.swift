@@ -850,7 +850,7 @@ private final class Viewing: Sendable {
   var modes: [(mode: RemoteDesktopMode, controller: RemoteDesktopControllerInfo?, viewerId: String, isFirst: Bool)] {
     all.compactMap {
       switch $0 {
-      case .control(.sessionReady(let id, let mode?, _, _, _, _, _, _, let controller, _, _)):
+      case .control(.sessionReady(let id, let mode?, _, _, _, _, _, _, let controller, _, _, _)):
         (mode, controller, id, true)
       case .control(.modeChanged(let id, let mode, let controller)): (mode, controller, id, false)
       default: nil
@@ -2072,6 +2072,24 @@ extension RDRegionTests {
     try await waitFor { bench.desktop.heard(from: shown).count == 2 }
     #expect(bench.desktop.heard(from: shown).map { $0["type"] } == ["session.setQuality", "input"])
     #expect(!bench.desktop.heard.contains { $0["event"] == RemoteDesktopInputEvent.text("early").json })
+    await bench.control.stop()
+  }
+
+  /// Clipboard parts sent before a viewer is live are dropped like input, while settings still
+  /// replay once a viewer connects.
+  @Test func dropsEarlyClipboardWhileReplayingSettingsWhenViewerConnects() async throws {
+    let bench = try await NodeBench(p2p: .hanging)
+    let viewer = bench.watch()
+    try await waitFor { bench.peers.count == 1 }
+    viewer.session.send(.sessionSetQuality(.crisp))
+    viewer.session.send(.clipboard(RemoteDesktopClipboardPart(id: 0, part: 0, parts: 1, text: "early", paste: true)))
+    bench.peers.letThrough()
+    try await waitFor { viewer.pictures == 1 }
+    viewer.session.send(.input(.text("late")))
+    let shown = try #require(viewer.viewerId)
+    try await waitFor { bench.desktop.heard(from: shown).contains { $0["event"] == RemoteDesktopInputEvent.text("late").json } }
+    #expect(bench.desktop.heard(from: shown).map { $0["type"] } == ["session.setQuality", "input"])
+    #expect(!bench.desktop.heard.contains { $0["type"] == "clipboard" })
     await bench.control.stop()
   }
 

@@ -4,6 +4,7 @@
 import { GENUI_LIMITS, validateGenUiHtml } from './genui'
 import { isAgentId, type AgentId } from './agents'
 import { formatRetryAtIso } from './session-failure'
+import { cutText } from './whole-text'
 
 export const AGENT_INBOX_FORMAT = 1
 
@@ -75,7 +76,11 @@ export const AGENT_INBOX_LIMITS = {
   /** Open messages, newest first, in a list read without one, which a slow line takes whole. */
   unpagedOpenItems: 200,
   maxListLimit: 500,
-  defaultListLimit: 200,
+  /** JSON of a page, so none holds up what else a device is sent. */
+  maxPageBytes: 1024 * 1024,
+  /** JSON of the whole list for a client that reads no pages, below what a channel message holds. */
+  maxListBytes: 24 * 1024 * 1024,
+  maxCursorChars: 200,
   defaultHtmlWidth: 720,
   defaultHtmlHeight: 480,
 } as const
@@ -170,11 +175,14 @@ export interface AgentInboxItem {
   agentName?: string
   harness?: string
   botId?: string
+  /** The routine whose run posted it. */
+  routineId?: string
   kind: AgentInboxKind
   renderKind: AgentInboxRenderKind
   title: string
   context?: string
   taskTitle: string
+  /** When it was posted, or last posted again while it was open. */
   createdAt: number
   updatedAt: number
   unread: boolean
@@ -841,7 +849,7 @@ export function defaultAgentInboxAnswerLabel(
   }
   if (answer.option !== undefined) return answer.option
   const text = answer.text?.trim() ?? ''
-  return text.length > 80 ? `${text.slice(0, 79)}…` : text || 'Replied'
+  return text.length > 80 ? `${cutText(text, 79)}…` : text || 'Replied'
 }
 
 /** How long an answer may wait for its session before the agent is told that it did. */
@@ -1186,6 +1194,9 @@ export function parseAgentInboxItem(raw: unknown): AgentInboxItem | null {
       : {}),
     ...(typeof raw.harness === 'string' && raw.harness !== '' ? { harness: raw.harness } : {}),
     ...(typeof raw.botId === 'string' && raw.botId !== '' ? { botId: raw.botId } : {}),
+    ...(typeof raw.routineId === 'string' && raw.routineId !== ''
+      ? { routineId: raw.routineId }
+      : {}),
     kind: raw.kind,
     renderKind: raw.renderKind,
     title: raw.title,

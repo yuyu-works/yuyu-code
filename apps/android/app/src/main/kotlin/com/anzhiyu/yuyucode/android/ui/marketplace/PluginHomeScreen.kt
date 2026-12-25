@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,7 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -84,6 +86,7 @@ import com.anzhiyu.yuyucode.kit.model.CommandsAndRolesResult
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
 import com.anzhiyu.yuyucode.kit.model.PluginNoticeKind
+import com.anzhiyu.yuyucode.kit.model.PluginAllowance
 import com.anzhiyu.yuyucode.kit.model.PluginPermission
 import com.anzhiyu.yuyucode.kit.model.PluginRisk
 import com.anzhiyu.yuyucode.kit.model.PluginSettingValue
@@ -428,7 +431,47 @@ fun PluginHomeScreen(
                                     PluginRisk.CAUTION -> colors.warning
                                     PluginRisk.NORMAL -> colors.ink2
                                 }
-                                Text(text = "+ ${perm.raw}", style = YuyuType.code, color = fg)
+                                Text(text = "+ ${visibleRequestText(perm.raw)}", style = YuyuType.code, color = fg)
+                            }
+                        }
+                        if (held.native == true) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = YuyuStrings.t("Adds or updates a bundled native program."),
+                                style = YuyuType.facts,
+                                color = colors.dangerStrong,
+                            )
+                        }
+                        val heldAllowances = PluginAllowance.listed(held.allows)
+                        if (heldAllowances.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = YuyuStrings.t("Allowed without asking"),
+                                style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.ink2,
+                            )
+                            heldAllowances.forEach { row ->
+                                val fg = if (row.high) colors.dangerStrong else colors.warning
+                                val suffix = row.items.takeIf { it.isNotEmpty() }?.joinToString(", ")?.let { " ($it)" }.orEmpty()
+                                Text(text = "+ ${visibleRequestText(row.displayText)}${visibleRequestText(suffix)}", style = YuyuType.code, color = fg)
+                            }
+                        }
+                        if (held.servers.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = YuyuStrings.t("Added or changed MCP servers"),
+                                style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.ink2,
+                            )
+                            held.servers.forEach { srv ->
+                                Text(
+                                    text = "+ ${visibleRequestText(srv.name)} (${visibleRequestText(srv.type)})",
+                                    style = YuyuType.facts,
+                                    color = colors.ink,
+                                )
+                                if (srv.runs.isNotBlank()) {
+                                    Text(text = visibleRequestText(srv.runs), style = YuyuType.code, color = colors.ink3)
+                                }
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -440,6 +483,10 @@ fun PluginHomeScreen(
                                 onClick = {
                                     busy = true
                                     scope.launch {
+                                        if (!host.answers.verifyAllow(allows = true, grantsFullAccess = false)) {
+                                            busy = false
+                                            return@launch
+                                        }
                                         runCatching {
                                             plugin = host.client.applyPluginUpdate(current.id)
                                             host.marketplaceState.markInstalledDirty()

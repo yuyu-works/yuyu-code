@@ -124,10 +124,6 @@
       "title": "打开项目",
       "description": "输入 {{host}} 上一个文件夹的路径。"
     },
-    "folder": {
-      "title": "选择文件夹",
-      "description": "输入 {{host}} 上一个文件夹的路径。"
-    },
     "agentFolder": {
       "title": "选择智能体的配置目录",
       "description": "输入 {{host}} 上智能体配置目录的路径。"
@@ -148,12 +144,21 @@
       "title": "选择无项目会话根目录",
       "description": "输入 {{host}} 上新建无项目会话默认存放工作目录的文件夹路径。"
     },
+    "folder": {
+      "title": "选择文件夹",
+      "description": "输入 {{host}} 上一个文件夹的路径。"
+    },
+    "file": {
+      "title": "选择文件",
+      "description": "输入 {{host}} 上一个文件的路径。"
+    },
     "label": "{{host}} 上的路径",
     "start": "输入完整路径，或以 ~ 开头表示你的主目录。",
     "keys": "Tab 补全名字；↑ 和 ↓ 在列表里移动，Enter 选中当前那一项。",
     "list": "这里的文件夹和文件",
     "notFolder": "这是一个文件，请选文件夹。",
     "folderNotProgram": "这是一个文件夹，请选其中的程序。",
+    "folderNotFile": "这是一个文件夹，请选其中的文件。",
     "notRunnable": "{{host}} 不能运行这个文件。",
     "noMatch": "这里没有以“{{name}}”开头的。",
     "empty": "这个文件夹里没有可选的。",
@@ -162,7 +167,8 @@
     "choose": "选择"
   },
   "notifications": {
-    "stillRunning_other": "后台仍有 {{count}} 个任务运行 · {{body}}",
+    "onHost": "{{host}} · {{title}}",
+    "stillRunning_other": "本轮已回复，还有 {{count}} 个后台任务 · {{body}}",
     "testTitle": "Kettu",
     "testBody": "通知已打开。这个页面开着时，需要你的智能体会这样找到你。",
     "openOnly": "这个页面要在浏览器里开着才有通知，放在后台标签页也行；关掉的页面收不到。",
