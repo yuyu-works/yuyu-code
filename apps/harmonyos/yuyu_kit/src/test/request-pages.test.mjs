@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../main/ets/index.ts';
 import { botWorkAskedInChats } from '../../../entry/src/main/ets/state/RequestStore.ts';
+import * as overviewNote from '../../../entry/src/main/ets/state/OverviewDecisionNote.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts';
 import { yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
@@ -18,13 +19,14 @@ let menu;
 let beside;
 
 const parts = {
-  ...kit, ...serverCopy, ...teamText, yuyuUiCopy, botWorkAskedInChats, QuestionCard, RequestDock, $r: name => name,
+  ...kit, ...overviewNote, ...serverCopy, ...teamText, yuyuUiCopy, botWorkAskedInChats, QuestionCard, RequestDock, $r: name => name,
   scaledFont: size => size, stringsFor: () => ({}), showsAskedAccess: () => false,
   PageTitleBar: props => { bar = props; },
 };
 for (const path of [
   'theme/OverviewStrings.ets', 'theme/ProjectStrings.ets', 'theme/RequestStrings.ets', 'theme/WorkflowStrings.ets',
   'theme/BotV2Strings.ets', 'yuyu/YuyuBotDiscard.ets',
+  'yuyu/YuyuOverviewNoteStrings.ets',
   'components/RequestCopy.ets', 'components/RequestCardParts.ets', 'components/OverviewReviewTypes.ets',
 ]) Object.assign(parts, load(path, parts));
 const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', parts);
