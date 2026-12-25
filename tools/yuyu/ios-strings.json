@@ -332,6 +332,9 @@
     "%lldh (compact)": "%lld时",
     "%lldm": "%lld分"
   },
+  "YuyuShare/Localizable.xcstrings": {
+    "Loading": "正在加载"
+  },
   "Packages/YuyuKit/Sources/YuyuKit/Resources/Localizable.xcstrings": {
     "Studio PC": "书房台式机",
     "Fix the midnight streak reset": "修复零点后连续天数归零",

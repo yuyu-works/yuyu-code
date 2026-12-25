@@ -26,6 +26,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 function copyClipboardText(text: string): void {
   try {
@@ -540,6 +541,8 @@ interface KeyFieldItem {
   name: string;
   description: string;
   isSet: boolean;
+  /** Saved for another address or command, and not confirmed on the computer yet. */
+  isHeld: boolean;
   value: string;
 }
 
@@ -549,6 +552,7 @@ export struct McpKeysSheet {
   @Prop hostId: string = '';
   @Prop server: McpLibraryServer;
   @Prop configuredKeys: string[] = [];
+  @Prop heldKeys: string[] = [];
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -567,10 +571,12 @@ export struct McpKeysSheet {
         if (!s.input && s.secret !== true) continue;
         if (seen.has(s.name)) continue;
         seen.add(s.name);
+        const isHeld = this.heldKeys.indexOf(s.name) >= 0;
         items.push({
           name: s.name,
           description: s.description ?? '',
-          isSet: this.configuredKeys.indexOf(s.name) >= 0,
+          isSet: isHeld || this.configuredKeys.indexOf(s.name) >= 0,
+          isHeld,
           value: '',
         });
       }
@@ -581,7 +587,7 @@ export struct McpKeysSheet {
       const k = this.configuredKeys[i];
       if (!seen.has(k)) {
         seen.add(k);
-        items.push({ name: k, description: '', isSet: true, value: '' });
+        items.push({ name: k, description: '', isSet: true, isHeld: false, value: '' });
       }
     }
     this.fields = items;
@@ -629,6 +635,7 @@ export struct McpKeysSheet {
         name: f.name,
         description: f.description,
         isSet: f.name === name ? false : f.isSet,
+        isHeld: f.name === name ? false : f.isHeld,
         value: f.name === name ? '' : f.value,
       }));
       this.fields = next;
@@ -674,6 +681,11 @@ export struct McpKeysSheet {
                   .fontWeight(600)
                   .fontColor(this.palette.ink)
                   .layoutWeight(1);
+                if (field.isHeld) {
+                  Text(yuyuUiCopy(this.lang).mcpKeyHeld)
+                    .fontSize(scaledFont(12, this.textSizeIndex))
+                    .fontColor(this.palette.warning);
+                }
                 if (field.isSet) {
                   Text(this.ms().clearSelection)
                     .fontSize(scaledFont(12, this.textSizeIndex))
@@ -703,7 +715,13 @@ export struct McpKeysSheet {
                 .height(38)
                 .onChange((v: string): void => {
                   const next = this.fields.slice();
-                  next[idx] = { name: field.name, description: field.description, isSet: field.isSet, value: v };
+                  next[idx] = {
+                    name: field.name,
+                    description: field.description,
+                    isSet: field.isSet,
+                    isHeld: field.isHeld,
+                    value: v,
+                  };
                   this.fields = next;
                 });
             }
@@ -712,7 +730,7 @@ export struct McpKeysSheet {
             .borderRadius(12)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line });
-          }, (field: KeyFieldItem): string => `${field.name}:${field.isSet}`);
+          }, (field: KeyFieldItem): string => `${field.name}:${field.isSet}:${field.isHeld}`);
         }
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 16 });

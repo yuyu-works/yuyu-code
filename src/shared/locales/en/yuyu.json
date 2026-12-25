@@ -447,10 +447,9 @@
     "refreshing": "Refreshing…"
   },
   "avatar": {
-    "set": "Set",
     "sets": {
-      "geo": "Monsters",
-      "blob": "Plush"
+      "geo": "Geometric monsters",
+      "blob": "Plush monsters"
     },
     "outfit": "Outfit",
     "outfits": {
@@ -461,7 +460,7 @@
       "crown": "Crown",
       "bowtie": "Bow tie"
     },
-    "noOutfit": "Only monsters wear an outfit",
+    "noOutfit": "Only geometric monsters wear an outfit",
     "plush": {
       "whale": "Bean",
       "fox": "Pebble",

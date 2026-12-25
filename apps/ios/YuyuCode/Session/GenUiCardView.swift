@@ -318,6 +318,7 @@ struct GenUiCardView: View {
           .lineLimit(1)
       }
       .foregroundStyle(Palette.ink2)
+      .loadingInk(Palette.ink2)
       .padding(.horizontal, 8)
       .frame(height: 26)
       .background(Palette.subtle, in: Capsule())

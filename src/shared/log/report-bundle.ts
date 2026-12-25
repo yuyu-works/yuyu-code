@@ -19,6 +19,7 @@ import {
   type ReportRequest,
 } from '../report'
 import type { SettingsFile } from '../settings'
+import { withMaskedMcpServers } from '../yuyu/mcp-server-mask'
 import { LOCAL_ONLY, redactLogText, VERBOSE_PREFIX } from './process-log'
 
 export type ReportContent = string | Uint8Array
@@ -87,22 +88,26 @@ function withoutRelayRefs(remote: Record<string, unknown>): Record<string, unkno
   return next
 }
 
-/** A settings change as the log holds it: without the own relays it refers to. */
+/** A settings change as the log holds it: without the own relays it refers to and MCP keys. */
 export function settingsPatchForLog(patch: unknown): unknown {
-  if (!isObject(patch) || !isObject(patch['remote'])) return patch
-  return { ...patch, remote: withoutRelayRefs(patch['remote']) }
+  if (!isObject(patch)) return patch
+  const next = { ...patch }
+  if (isObject(patch['remote'])) next['remote'] = withoutRelayRefs(patch['remote'])
+  if ('marketplace' in patch) next['marketplace'] = withMaskedMcpServers(patch['marketplace'])
+  return next
 }
 
 /**
  * Settings without what says who the user is or what they visit: the sites links open in, this
  * computer's name and own addresses, the own relays, the agents' given names, the pictures picked
- * for them and a proxy's credentials. Paths stay, as they show how things are set up. Takes the
- * whole file or a patch of it, as a settings change in the log holds, and changes only the keys it
- * has.
+ * for them, a proxy's credentials and the keys typed into an MCP server. Paths stay, as they show
+ * how things are set up. Takes the whole file or a patch of it, as a settings change in the log
+ * holds, and changes only the keys it has.
  */
 export function settingsForReport(settings: SettingsFile | Record<string, unknown>): unknown {
   const copy = structuredClone(withoutAgentPictures(settings)) as Record<string, unknown>
   const { thread, browser, agents, addedAgents, proxy, agentProxies, remote } = copy
+  if ('marketplace' in copy) copy['marketplace'] = withMaskedMcpServers(copy['marketplace'])
   if (isObject(thread) && 'alwaysOpenIn' in thread) {
     copy['thread'] = { ...thread, alwaysOpenIn: count(thread['alwaysOpenIn']) }
   }

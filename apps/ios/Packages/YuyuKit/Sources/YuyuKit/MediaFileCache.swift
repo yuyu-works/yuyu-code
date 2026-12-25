@@ -207,10 +207,14 @@ public enum MediaReadFailure: Error, Equatable, Sendable {
 }
 
 /// Reference-counted in-flight async operation: multiple waiters share one underlying task, and a
-/// waiter cancelling only cancels the underlying task when zero waiters remain.
+/// waiter cancelling only cancels the underlying task when zero waiters remain. Each joins with
+/// `join()` before it calls `value(for:)`, so one that is already cancelled when it comes to wait
+/// still leaves, and none that has yet to wait is overlooked.
 private final class SharedMediaOperation<Value: Sendable>: @unchecked Sendable {
   private struct State {
     var result: Result<Value, any Error>?
+    /// Everyone who joined and has not left, whether waiting yet or not.
+    var joined: Set<UUID> = []
     var waiters: [UUID: CheckedContinuation<Value, any Error>] = [:]
     var task: Task<Void, Never>?
   }
@@ -244,14 +248,23 @@ private final class SharedMediaOperation<Value: Sendable>: @unchecked Sendable {
     }
   }
 
-  func value() async throws -> Value {
-    try Task.checkCancellation()
+  /// Takes part in the operation, until `value(for:)` returns; nil once everyone left it, though it
+  /// may still be ending.
+  func join() -> UUID? {
     let waiterId = UUID()
-    return try await withTaskCancellationHandler {
+    return state.withLock { s in
+      if case .failure(is CancellationError) = s.result { return nil }
+      s.joined.insert(waiterId)
+      return waiterId
+    }
+  }
+
+  func value(for waiterId: UUID) async throws -> Value {
+    try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         let immediate: Result<Value, any Error>? = state.withLock { s in
-          if let result = s.result { return result }
           if Task.isCancelled { return .failure(CancellationError()) }
+          if let result = s.result { return result }
           s.waiters[waiterId] = continuation
           return nil
         }
@@ -262,14 +275,16 @@ private final class SharedMediaOperation<Value: Sendable>: @unchecked Sendable {
     } onCancel: {
       let cancelled = state.withLock { s -> (CheckedContinuation<Value, any Error>?, Task<Void, Never>?) in
         let cont = s.waiters.removeValue(forKey: waiterId)
-        guard s.waiters.isEmpty, s.result == nil else { return (cont, nil) }
+        s.joined.remove(waiterId)
+        guard s.joined.isEmpty, s.result == nil else { return (cont, nil) }
         s.result = .failure(CancellationError())
         let task = s.task
         s.task = nil
         return (cont, task)
       }
-      cancelled.0?.resume(throwing: CancellationError())
+      // First, so that whoever sees this waiter cancelled finds the operation cancelled too.
       cancelled.1?.cancel()
+      cancelled.0?.resume(throwing: CancellationError())
     }
   }
 }
@@ -333,6 +348,21 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
     let token: UUID
     let requestEpoch: UInt64
     let operation: SharedMediaOperation<ThumbnailProbeOutcome>
+  }
+
+  /// An operation with this caller among those it runs for, made while the state is locked; nil
+  /// for one given up, which a new one takes the place of.
+  private struct Joined<Value: Sendable> {
+    private let operation: SharedMediaOperation<Value>
+    private let waiterId: UUID
+
+    init?(_ operation: SharedMediaOperation<Value>) {
+      guard let waiterId = operation.join() else { return nil }
+      self.operation = operation
+      self.waiterId = waiterId
+    }
+
+    func value() async throws -> Value { try await operation.value(for: waiterId) }
   }
 
   private struct CachedSnapshot: Sendable {
@@ -629,14 +659,14 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
     let storageKey = key.storageKey
     while true {
       try Task.checkCancellation()
-      let step: (hit: MediaBytesPayload?, operation: SharedMediaOperation<MediaBytesPayload>?) = state.withLock { s in
+      let step: (hit: MediaBytesPayload?, joined: Joined<MediaBytesPayload>?) = state.withLock { s in
         if let kept = byteCache.object(forKey: storageKey as NSString) {
           return (
             MediaBytesPayload(data: kept.data, media: kept.media, revision: kept.revision, contentChanged: false), nil
           )
         }
-        if let active = s.inFlightBytes[key] {
-          return (nil, active.operation)
+        if let active = s.inFlightBytes[key], let joined = Joined(active.operation) {
+          return (nil, joined)
         }
         let opToken = UUID()
         let op = SharedMediaOperation<MediaBytesPayload> { [weak self] in
@@ -661,12 +691,12 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
           }
         }
         s.inFlightBytes[key] = InFlightBytes(token: opToken, requestEpoch: 0, operation: op)
-        return (nil, op)
+        return (nil, Joined(op))
       }
       if let hit = step.hit { return hit }
-      guard let op = step.operation else { continue }
+      guard let joined = step.joined else { continue }
       do {
-        return try await op.value()
+        return try await joined.value()
       } catch is CancellationError where !Task.isCancelled {
         continue
       }
@@ -685,7 +715,7 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
     let storageKey = key.storageKey
     while true {
       try Task.checkCancellation()
-      let step: (hit: MediaBytesPayload?, operation: SharedMediaOperation<MediaBytesPayload>?) = state.withLock { s in
+      let step: (hit: MediaBytesPayload?, joined: Joined<MediaBytesPayload>?) = state.withLock { s in
         let now = clock()
         let requiredEpoch = s.effectiveEpoch(for: key)
         let keptBytes = byteCache.object(forKey: storageKey as NSString)
@@ -706,8 +736,10 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
         }
 
         // Deduplicate against an active in-flight request that already covers `requiredEpoch`.
-        if let active = s.inFlightBytes[key], active.requestEpoch >= requiredEpoch {
-          return (nil, active.operation)
+        if let active = s.inFlightBytes[key], active.requestEpoch >= requiredEpoch,
+          let joined = Joined(active.operation)
+        {
+          return (nil, joined)
         }
 
         let opToken = UUID()
@@ -741,13 +773,13 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
             readFull: readFull)
         }
         s.inFlightBytes[key] = InFlightBytes(token: opToken, requestEpoch: opEpoch, operation: op)
-        return (nil, op)
+        return (nil, Joined(op))
       }
 
       if let hit = step.hit { return hit }
-      guard let op = step.operation else { continue }
+      guard let joined = step.joined else { continue }
       do {
-        return try await op.value()
+        return try await joined.value()
       } catch is CancellationError where !Task.isCancelled {
         // Shared op cancelled because its previous sole waiter left; retry for this active caller.
         continue
@@ -1036,9 +1068,11 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
   ) async throws -> ThumbnailProbeOutcome {
     while true {
       try Task.checkCancellation()
-      let op: SharedMediaOperation<ThumbnailProbeOutcome> = state.withLock { s in
-        if let active = s.inFlightThumbnailProbes[key], active.requestEpoch >= requiredEpoch {
-          return active.operation
+      let joined: Joined<ThumbnailProbeOutcome>? = state.withLock { s in
+        if let active = s.inFlightThumbnailProbes[key], active.requestEpoch >= requiredEpoch,
+          let joined = Joined(active.operation)
+        {
+          return joined
         }
         let opToken = UUID()
         let opSequence = s.nextSequence()
@@ -1088,10 +1122,11 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
         }
         s.inFlightThumbnailProbes[key] = InFlightThumbnailProbe(
           token: opToken, requestEpoch: opEpoch, operation: created)
-        return created
+        return Joined(created)
       }
+      guard let joined else { continue }
       do {
-        return try await op.value()
+        return try await joined.value()
       } catch is CancellationError where !Task.isCancelled {
         continue
       }

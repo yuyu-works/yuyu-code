@@ -1236,6 +1236,10 @@ func (s *socket) writeFrame(f frame) bool {
 
 // keepalive pings the socket and drops it when a ping goes unanswered. The answer comes behind the
 // messages sent before it, so while the relay reads those, or holds one back, it is only late.
+// A ping that never went, since a message held the socket for all of the 5 seconds the library
+// gives a ping to go out, says nothing of the peer: the next one asks again. A peer that is gone
+// still ends the socket then, by the message's own write timeout. A ping that did begin to go out
+// and got stuck has closed the connection, which ends the socket where it is read.
 func (s *socket) keepalive() {
 	every := s.keepalives
 	if every <= 0 {
@@ -1254,6 +1258,9 @@ func (s *socket) keepalive() {
 			cancel()
 			since := s.silentSince.Load()
 			if late && (since == nil || time.Since(*since) < every) {
+				continue
+			}
+			if !late && errors.Is(err, context.DeadlineExceeded) {
 				continue
 			}
 			if err != nil {

@@ -27,13 +27,17 @@ class TeamCryptoVectorsTest {
     companion object {
         private const val SUITE1_RESOURCE = "team-crypto/suite1.json"
         private const val EXPECTED_SHA256 = "01502d9849aa9984aacb35871b01003ed2b81581d30639ee4ca1d292ec491131"
+        private const val SCAN_RESOURCE = "team-crypto/scan.json"
+        private const val SCAN_SHA256 = "636eb18396f5935a420c08822c58c49c0bbeeb127f8a769e490d77660ff1a379"
         private const val CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-        private val sourceBytes: ByteArray by lazy {
-            val stream = Thread.currentThread().contextClassLoader.getResourceAsStream(SUITE1_RESOURCE)
-                ?: error("Missing test vector resource: $SUITE1_RESOURCE")
-            stream.use { it.readBytes() }
+        private fun resource(name: String): ByteArray {
+            val stream = Thread.currentThread().contextClassLoader.getResourceAsStream(name)
+                ?: error("Missing test vector resource: $name")
+            return stream.use { it.readBytes() }
         }
+
+        private val sourceBytes: ByteArray by lazy { resource(SUITE1_RESOURCE) }
 
         private val vectors: List<Suite1Vector> by lazy {
             Json.decodeFromString<List<Suite1Vector>>(sourceBytes.toString(Charsets.UTF_8))
@@ -548,6 +552,13 @@ class TeamCryptoVectorsTest {
                 if (v.expect != "ok") return
                 assertEquals(o.getValue("dek"), hex(dek))
             }
+            "scan" -> {
+                val scanned = TeamIdentity.parseScanCode(i.getValue("code"))
+                assertEquals(i.getValue("code"), TeamIdentity.scanCode(scanned.body, scanned.secret))
+                val answer = TeamIdentity.scanAnswer(scanned.enrollment, scanned.secret, DeviceKeys(read("sign"), read("kem")))
+                assertEquals(o.getValue("answer"), hex(answer))
+                protocolCheck(TeamSuite.equalConstantTime(answer, read("nonce")), ProtocolReason.INVALID_SIGNATURE)
+            }
             else -> error("Unknown vector kind: ${v.kind}")
         }
     }
@@ -563,18 +574,36 @@ class TeamCryptoVectorsTest {
     }
 
     @TestFactory
-    fun `all 455 suite1 interop vectors match expected outcome and reason`(): List<DynamicTest> =
-        vectors.map { v ->
-            DynamicTest.dynamicTest("${v.kind}:${v.name}") {
-                var actual = "ok"
-                try {
-                    runVector(v)
-                } catch (e: TeamCryptoException) {
-                    actual = e.reason.code
-                }
-                assertEquals(v.expect, actual, "Vector ${v.name} (${v.kind}) mismatch")
+    fun `all 455 suite1 interop vectors match expected outcome and reason`(): List<DynamicTest> = checking(vectors)
+
+    @Test
+    fun `records are written the way they are read`() {
+        val signed = setOf(2, 3, 6, 7, 8, 22, 23, 25, 27)
+        val bodies = vectors.filter { it.kind == "chain" && it.expect == "ok" }
+            .map { TeamSuite.parseSigned(raw(it.input.getValue("signed"))).body }
+            .filter { body -> TeamCommitCodec.parseCommit(body).ops.all { it.code in signed } }
+        assertEquals(signed, bodies.flatMap { TeamCommitCodec.parseCommit(it).ops }.map { it.code }.toSet())
+        for (body in bodies) assertEquals(hex(body), hex(TeamCbor.encode(TeamCommitCodec.written(TeamCommitCodec.parseCommit(body)))))
+    }
+
+    @TestFactory
+    fun `scan codes and the answers to them match the shared vectors`(): List<DynamicTest> {
+        val source = resource(SCAN_RESOURCE)
+        assertEquals(SCAN_SHA256, hex(TeamSuite.sha256(source)))
+        return checking(Json.decodeFromString<List<Suite1Vector>>(source.toString(Charsets.UTF_8)))
+    }
+
+    private fun checking(vectors: List<Suite1Vector>): List<DynamicTest> = vectors.map { v ->
+        DynamicTest.dynamicTest("${v.kind}:${v.name}") {
+            var actual = "ok"
+            try {
+                runVector(v)
+            } catch (e: TeamCryptoException) {
+                actual = e.reason.code
             }
+            assertEquals(v.expect, actual, "Vector ${v.name} (${v.kind}) mismatch")
         }
+    }
 
     @Test
     fun `cbor rejects uint64 overflow above 2^53-1 and unpaired utf16 surrogates`() {

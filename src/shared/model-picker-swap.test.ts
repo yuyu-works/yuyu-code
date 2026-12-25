@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import en from './locales/en/composer.json'
+import zhCN from './locales/zh-CN/composer.json'
 import {
   isModelPickerReducedMotion,
   MODEL_PICKER_SWAP_CSS,
@@ -160,6 +162,11 @@ describe('nextModelPickerSwapState and resolveVisibleOutgoingSwap', () => {
 })
 
 describe('MODEL_PICKER_SWAP_CSS invariants', () => {
+  it('provides localized movement and selection labels', () => {
+    expect(en.agentPicker).toMatchObject({ move: 'Move', select: 'Select' })
+    expect(zhCN.agentPicker).toMatchObject({ move: '移动', select: '选择' })
+  })
+
   it('gives outgoing [data-out] items a static hidden fallback so disabled animations never overlap', () => {
     const outRule = ruleBlock(MODEL_PICKER_SWAP_CSS, '.ui-mdpc__swap-item[data-out]')
     expect(outRule).toContain('opacity: 0')
@@ -189,6 +196,8 @@ describe('MODEL_PICKER_SWAP_CSS invariants', () => {
   it('keeps footer captions truncated inside a shrinking grid track beside non-shrinking key hints', () => {
     const footRule = ruleBlock(MODEL_PICKER_SWAP_CSS, '.ui-mdpc__foot')
     expect(footRule).toContain('min-width: 0')
+    expect(footRule).toContain('gap: 12px')
+    expect(footRule).toContain('padding: 6px 10px 6px 12px')
 
     const captionRule = ruleBlock(MODEL_PICKER_SWAP_CSS, '.ui-mdpc__caption')
     expect(captionRule).toContain('min-width: 0')
@@ -200,5 +209,33 @@ describe('MODEL_PICKER_SWAP_CSS invariants', () => {
 
     const keysRule = ruleBlock(MODEL_PICKER_SWAP_CSS, '.ui-mdpc__keys')
     expect(keysRule).toContain('flex-shrink: 0')
+    expect(keysRule).toContain('gap: 10px')
+
+    const keyHintRule = ruleBlock(MODEL_PICKER_SWAP_CSS, '.ui-mdpc__key-hint')
+    expect(keyHintRule).toContain('gap: 5px')
+    expect(keyHintRule).toContain('flex: none')
+    expect(keyHintRule).toContain('font-size: 11.5px')
+
+    expect(MODEL_PICKER_SWAP_CSS).toContain(
+      '@container (width < 340px) { .ui-mdpc__key-label { display: none; } }',
+    )
+
+    const keyGroupRule = ruleBlock(MODEL_PICKER_SWAP_CSS, '.ui-mdpc__key-group')
+    expect(keyGroupRule).toContain('gap: 3px')
+
+    const keyRule = ruleBlock(MODEL_PICKER_SWAP_CSS, '.ui-mdpc__key')
+    expect(keyRule).toContain('width: 18px')
+    expect(keyRule).toContain('height: 18px')
+    expect(keyRule).toContain('border-radius: 5px')
+    expect(keyRule).toContain('border: 0')
+    expect(keyRule).toContain('box-shadow: none')
+    expect(keyRule).toContain(
+      'background: color-mix(in srgb, var(--ui-mdpc-strong) 7%, transparent)',
+    )
+
+    const iconRule = ruleBlock(MODEL_PICKER_SWAP_CSS, '.ui-mdpc__key svg')
+    expect(iconRule).toContain('width: 12px')
+    expect(iconRule).toContain('height: 12px')
+    expect(iconRule).toContain('stroke-linecap: round')
   })
 })

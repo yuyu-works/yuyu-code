@@ -97,7 +97,7 @@ export function clockTime(at: number): string {
 }
 
 /** Days from `now`'s day to `at`'s, in local time: 0 today, 1 tomorrow, -1 yesterday. */
-function dayDelta(at: number, now: number): number {
+export function dayDelta(at: number, now: number): number {
   const day = (t: number): number => new Date(t).setHours(0, 0, 0, 0)
   // Rounded, since a day across a clock change is not 24 hours.
   return Math.round((day(at) - day(now)) / DAY)
@@ -144,17 +144,6 @@ export function runDay(at: number, now = Date.now()): string {
 /** When something began: the time today, else its day and time. */
 export function sinceTime(at: number, now = Date.now()): string {
   return dayDelta(at, now) === 0 ? format().clock.format(at) : runDay(at, now)
-}
-
-/** Under an empty history: what Run now does, and when the first scheduled run comes. */
-export function runsHint(routine: RoutineView, now = Date.now()): string {
-  const at = routine.nextRunAt
-  if (at === null) return i18n.t('routines:runsHint.now')
-  const days = dayDelta(at, now)
-  const time = format().clock.format(at)
-  if (days === 0) return i18n.t('routines:runsHint.today', { time })
-  if (days === 1) return i18n.t('routines:runsHint.tomorrow', { time })
-  return i18n.t('routines:runsHint.later', { when: runDay(at, now) })
 }
 
 /** Under New routine's empty history: what Run now does once it exists, and its first run. */
@@ -259,7 +248,7 @@ export function runEntries(runs: readonly RunView[]): RunEntry[] {
   return entries
 }
 
-/** "Run now", "Catch-up" or "Scheduled", after a run's time. */
+/** "By hand", "Catch-up" or "Scheduled", after a run's time. */
 export function runTrigger(run: RoutineRun): string {
   if (run.trigger === 'manual') return i18n.t('routines:trigger.manual')
   if (run.trigger === 'catch-up') return i18n.t('routines:trigger.catchUp')
@@ -391,67 +380,12 @@ export function routineState(routine: RoutineView): RoutineState {
   return { kind: 'on' }
 }
 
-/** What a row's status metadata shows: active run, pause, last run with optional next run, or next run. */
-export type LastRunCell =
-  | Extract<RoutineState, { kind: 'waiting' | 'running' | 'queued' | 'paused' }>
-  | { kind: 'failed'; at: number | null; run: RoutineRun; nextAt: number | null }
-  | { kind: 'succeeded'; at: number | null; nextAt: number | null }
-  | {
-      kind: 'ended'
-      status: 'cancelled' | 'interrupted' | 'skipped'
-      at: number | null
-      nextAt: number | null
-    }
-  | { kind: 'next'; at: number }
-  | { kind: 'done' }
-  | { kind: 'never' }
-
-export function lastRunCell(routine: RoutineView): LastRunCell {
-  const state = routineState(routine)
-  if (
-    state.kind === 'waiting' ||
-    state.kind === 'running' ||
-    state.kind === 'queued' ||
-    state.kind === 'paused'
-  ) {
-    return state
-  }
-  const nextAt = state.kind === 'next' ? state.at : null
-  const last = routine.lastRun
-  const at = last ? (last.endedAt ?? last.startedAt ?? last.scheduledFor) : null
-  // Preserve the last run outcome and time even when a next scheduled run exists.
-  if (last && FAILED_RUN_STATUSES.includes(last.status)) {
-    return { kind: 'failed', at, run: last, nextAt }
-  }
-  if (last?.status === 'succeeded') return { kind: 'succeeded', at, nextAt }
-  if (
-    last?.status === 'cancelled' ||
-    last?.status === 'interrupted' ||
-    last?.status === 'skipped'
-  ) {
-    return { kind: 'ended', status: last.status, at, nextAt }
-  }
-  if (state.kind === 'next') return state
-  return state.kind === 'done' ? { kind: 'done' } : { kind: 'never' }
-}
-
-/** A next run in a row's Status: "Today, 9:00 AM · in 3 h". */
-export function nextRunText(at: number, now = Date.now()): string {
-  return i18n.t('routines:row.nextAt', { when: runDay(at, now), away: untilTime(at, now) })
-}
-
 /** A run ahead in a schedule's preview: "Today · 9:00 AM", "Fri, Nov 6 · 9:00 AM". */
 export function previewTime(at: number, now = Date.now()): string {
   const time = format().clock.format(at)
   return dayDelta(at, now) === 0
     ? i18n.t('routines:schedule.previewToday', { time })
     : i18n.t('routines:schedule.previewAt', { date: dayDate(at, now), time })
-}
-
-/** Under a routine's name: its prompt's first line, or its project when the name is that line. */
-export function rowDescription(routine: RoutineView, project: string): string {
-  const line = firstLine(routine.prompt)
-  return line && line !== routine.name ? line : project
 }
 
 /** A routine's state as a sentence, for its page under the name. */
@@ -505,7 +439,7 @@ export function pausePercentsText(routines: readonly RoutineView[]): string {
   )
 }
 
-/** "Paused until 2:30 PM: Claude Code's 5-hour limit is 92% used", under a routine's name. */
+/** "On hold until 2:30 PM: 92% of Claude Code's 5-hour limit used", under a routine's name. */
 function pausedText(pause: RoutinePause | null, now: number, hostId: string | null): string {
   if (!pause) return i18n.t('routines:state.paused')
   const reason = pauseReason(pause, hostId)
@@ -549,7 +483,7 @@ export function pauseNotice(
 }
 
 /** The window a pause names, by the label the agent's limits give it. */
-function pauseWindow(pause: RoutinePause, hostId: string | null): string {
+export function pauseWindow(pause: RoutinePause, hostId: string | null): string {
   const limit = agentsOn(useAgentsStore.getState(), hostId).byId[pause.agentId]?.limits.find(
     (known) => known.window === pause.window,
   )
@@ -578,21 +512,6 @@ function urgency(routine: RoutineView): number {
   if (routine.unseen.failed > 0) return 2
   if (routine.unseen.ended > 0) return 3
   return 4
-}
-
-/** Routines under On: waiting, active, and unseen results first, then by next run, then by name. */
-export function onRoutines(routines: RoutineView[]): RoutineView[] {
-  return routines
-    .filter((routine) => routine.state !== 'off' && routine.state !== 'done')
-    .sort((a, b) => {
-      const rankDiff = urgency(a) - urgency(b)
-      if (rankDiff !== 0) return rankDiff
-      if (routineUnseenKind(a) !== null) {
-        const recentDiff = lastRunTimestamp(b) - lastRunTimestamp(a)
-        if (recentDiff !== 0) return recentDiff
-      }
-      return (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity) || a.name.localeCompare(b.name)
-    })
 }
 
 /** Routines under Off: active and unseen results first, then off before done, then by name. */
@@ -813,20 +732,15 @@ export function dayWord(at: number, now = Date.now()): string {
   return format().monthDay.format(at)
 }
 
-/** What the strip covers: "Last 24 runs · past 3 days", or the runs before it was turned off. */
-export function stripSpan(runs: readonly RunDigest[], on: boolean, now = Date.now()): string {
-  // The card's last block already says it has not run.
-  if (runs.length === 0) return ''
-  if (!on) return i18n.t('routines:card.beforeOff', { count: runs.length })
-  const first = runAt(runs[0]!) ?? now
+/** How far back the runs go, from the oldest of them: "past 12 hours", "past 3 days". */
+export function spanWords(runs: readonly RunDigest[], now = Date.now()): string {
+  const first = (runs[0] && runAt(runs[0])) ?? now
   const hours = Math.max(1, Math.ceil((now - first) / HOUR))
-  const span =
-    hours < 24
-      ? i18n.t('routines:card.spanHours', { count: hours })
-      : hours < 24 * 60
-        ? i18n.t('routines:card.spanDays', { count: Math.ceil(hours / 24) })
-        : i18n.t('routines:card.spanMonths', { count: Math.round(hours / 24 / 30) })
-  return i18n.t('routines:card.recent', { count: runs.length, span })
+  return hours < 24
+    ? i18n.t('routines:card.spanHours', { count: hours })
+    : hours < 24 * 60
+      ? i18n.t('routines:card.spanDays', { count: Math.ceil(hours / 24) })
+      : i18n.t('routines:card.spanMonths', { count: Math.round(hours / 24 / 30) })
 }
 
 /** The strip's verdict in a phrase: a streak of failures, else the counts that matter. */
@@ -857,19 +771,6 @@ export function stripVerdict(runs: readonly RunDigest[]): StripVerdict {
   }
 }
 
-/** How far along the wait for the next run is, 0 to 1, from the newest run (or the last change). */
-export function nextProgress(
-  routine: RoutineView,
-  runs: readonly RunDigest[],
-  next: number,
-  now = Date.now(),
-): number {
-  const newest = runs.length > 0 ? runAt(runs[runs.length - 1]!) : null
-  const from = newest !== null && newest < now ? newest : routine.updatedAt
-  if (next <= from) return 1
-  return Math.min(1, Math.max(0.02, (now - from) / (next - from)))
-}
-
 /** A run's status in a word, for the strip's popover and the card's last result. */
 export function runWord(run: RunDigest): string {
   switch (run.status) {
@@ -893,15 +794,4 @@ export function runWord(run: RunDigest): string {
     case 'running':
       return i18n.t('routines:card.status.running')
   }
-}
-
-/** What a run said, for the popover and the card: why it failed or skipped, else its answer's first line. */
-export function runLine(run: RunDigest): string {
-  if (run.status === 'succeeded') {
-    const line = run.output ? firstLine(run.output) : ''
-    return line || i18n.t('routines:run.noOutput')
-  }
-  if (run.status === 'skipped' || FAILED_RUN_STATUSES.includes(run.status)) return runStatus(run)
-  if (run.output) return firstLine(run.output)
-  return ''
 }

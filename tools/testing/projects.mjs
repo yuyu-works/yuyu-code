@@ -21,6 +21,7 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/pi/connection.test.ts',
   'src/agent-host/worktrees/copy.test.ts',
   'src/agent-host/worktrees/git.test.ts',
+  'src/agent-host/worktrees/inside.test.ts',
   'src/agent-host/worktrees/task-folder.test.ts',
   'src/agent-host/worktrees/unplugged.test.ts',
   'src/agent-host/plugin-runtime/client.test.ts',

@@ -24,6 +24,7 @@ const DRAFT: RoutineDraft = {
   keptRunSessions: 100,
 }
 const ALL = { keptRunSessions: 200, keepAllRunSessions: true } as const
+const NO_RUNS = { unseenFailed: 0, unseenEnded: 0, last: null, active: null, recent: [] }
 
 /** Two computers that have the same routine, each with sessions of its runs by now. */
 async function computers() {
@@ -33,8 +34,7 @@ async function computers() {
     routine: async (call: string) => {
       if (call === 'beyond') runs.trims += 1
       if (call !== 'stats') return []
-      const none = { unseenFailed: 0, unseenEnded: 0, last: null, active: null, recent: [] }
-      return { ...none, runs: runs.sessions, sessions: runs.sessions }
+      return { ...NO_RUNS, runs: runs.sessions, sessions: runs.sessions }
     },
   } as unknown as RoutinesDeps['threads']
   const a = await host(gateway, 'dev-a', undefined, ['optional'], threads)
@@ -152,4 +152,39 @@ describe('the kept runs of a synced routine', () => {
     await settled()
     expect(runs.trims).toBe(0)
   })
+})
+
+it('leaves the runs still needed here when the routine is deleted on another computer', async () => {
+  const gateway = new FakeSyncGateway()
+  const runs = ['untouched', 'pinned']
+  const present = new Set(runs)
+  const kept = new Set<string>()
+  let saves = false
+  const threads = {
+    routine: async (call: string) => {
+      if (call === 'page') return { runs: runs.map((sessionId) => ({ sessionId })), older: null }
+      return call === 'stats' ? { ...NO_RUNS, runs: runs.length, sessions: runs.length } : []
+    },
+  } as unknown as RoutinesDeps['threads']
+  const a = await host(gateway, 'dev-a', undefined, ['optional'])
+  const b = await host(gateway, 'dev-b', a, ['optional'], threads, {
+    has: (sessionId) => present.has(sessionId) && !kept.has(sessionId),
+    mustStay: async (sessionId) => sessionId === 'pinned',
+    delete: async (sessionId) => void present.delete(sessionId),
+    keep: async (sessionId) => void kept.add(sessionId),
+    flush: async () => saves,
+  })
+  const { id } = await a.routines().create(DRAFT)
+  await sync(a, b)
+  expect(await routineOf(b)).toMatchObject({ id })
+
+  // It stays until what it leaves is saved, and does not go back to where it was deleted meanwhile.
+  await a.routines().syncDeleteTemplate(id)
+  await a.sync.sync()
+  await b.sync.sync()
+  expect(await routineOf(b)).toMatchObject({ id })
+  saves = true
+  for (const each of [a, b, a, b]) await each.sync.sync()
+  expect([await routineOf(a), await routineOf(b)]).toEqual([undefined, undefined])
+  expect([[...present], [...kept]]).toEqual([['pinned'], ['pinned']])
 })

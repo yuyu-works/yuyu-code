@@ -626,6 +626,13 @@ function brandTable(source) {
       'Its chats don’t move: they will be permanently deleted from %@.',
       '对话不会搬过去，会从 %@ 上永久删除。',
     ],
+    ['Keys not confirmed', '密钥待确认'],
+    ['not confirmed', '待确认'],
+    ['Confirm them on %@', '请在 %@ 上确认'],
+    [
+      'Agents can use it once you confirm its saved keys on %@.',
+      '在 %@ 上确认已存的密钥后，智能体才能使用它。',
+    ],
     ['Allow loopback port forwarding', '允许转发本机端口'],
     [
       'Also allow forwarding private LAN targets reachable from %@.',

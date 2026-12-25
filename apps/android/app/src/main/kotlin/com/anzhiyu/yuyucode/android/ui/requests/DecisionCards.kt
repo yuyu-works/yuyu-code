@@ -97,6 +97,7 @@ import com.anzhiyu.yuyucode.android.ui.session.imageBlobCacheKey
 import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.client.blob
+import com.anzhiyu.yuyucode.kit.client.sessionPicture
 import com.anzhiyu.yuyucode.kit.client.undoDecision
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
 import com.anzhiyu.yuyucode.kit.model.DecisionAnswerKind
@@ -151,7 +152,7 @@ internal fun DecisionPreviewView(
         if (host == null || !connected) return@LaunchedEffect
         if (!blobId.isNullOrBlank() && imageBytes == null) {
             loading = true
-            runCatching { host.client.blob(sessionId, blobId).bytes }
+            runCatching { host.client.sessionPicture(sessionId, blobId) }
                 .onSuccess { bytes ->
                     cacheKey?.let { sessionBlobCache.put(it, bytes) }
                     imageBytes = bytes

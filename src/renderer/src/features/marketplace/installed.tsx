@@ -27,6 +27,7 @@ import {
   type NativePluginRecord,
 } from '@shared/native-plugins'
 import { missingSettings, pluginState, type InstalledYuyuPlugin } from '@shared/plugins'
+import { takesOwnServer } from '@shared/own-server'
 import type { InstalledTheme } from '@shared/themes'
 import type { AgentId } from '@shared/thread'
 import type { WireWorkflowEntry } from '@shared/workflow'
@@ -146,7 +147,7 @@ export function AgentSwitchRow({
   const name = status?.name ?? agentId
   const active = status?.kettuServer.active ?? null
   const runs = status?.kettuServer.runs ?? !off
-  const takesNone = status?.capabilities.mcpHttp === false
+  const takesNone = status !== undefined && !takesOwnServer(status)
   const note = takesNone
     ? t('kettu.agent.takesNone', { name })
     : active !== null && active !== runs
@@ -485,7 +486,8 @@ function HostInstalledView({
           (Boolean(oauthFlow(server.spec)) && Boolean(conn) && conn!.state !== 'connected')
         const specKey = lacksSpecKey(server)
         const unset = unsetInput(server.spec, marketKeys?.[server.id])
-        if (specKey || unset) {
+        const keysHeld = check?.state === 'error' && check.held === true
+        if (keysHeld || specKey || unset) {
           candidates.push({
             itemKey: `mcp:${server.id}`,
             kind: 'mcp',
@@ -496,14 +498,18 @@ function HostInstalledView({
               title: server.title,
               shortKind: 'setup',
               marker: t(
-                specKey || unset === 'key'
-                  ? 'marketplace:redesign.installed.keyMissing'
-                  : 'marketplace:redesign.installed.needsSetup',
+                keysHeld
+                  ? 'marketplace:mcp.heldKeys.pill'
+                  : specKey || unset === 'key'
+                    ? 'marketplace:redesign.installed.keyMissing'
+                    : 'marketplace:redesign.installed.needsSetup',
               ),
               note: t(
-                specKey
-                  ? 'marketplace:redesign.installed.keyMissingNote'
-                  : 'marketplace:redesign.installed.inputMissingNote',
+                keysHeld
+                  ? 'marketplace:mcp.heldKeys.note'
+                  : specKey
+                    ? 'marketplace:redesign.installed.keyMissingNote'
+                    : 'marketplace:redesign.installed.inputMissingNote',
               ),
               action: null,
               onOpen: openServer,

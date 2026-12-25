@@ -619,6 +619,110 @@ describe('settingsForReport', () => {
     })
   })
 
+  it("holds an MCP server's address, command and names without the keys in them", async () => {
+    const spec = {
+      type: 'http',
+      transport: 'streamable-http',
+      url: 'https://me:fixture-user-0001@mcp.example.com/fixture-path-0001/notes?k=fixture-query-0001#fixture-hash-0001',
+      headers: [
+        { name: 'X-Notes-Key', value: 'fixture-header-0001' },
+        {
+          name: 'X-Team',
+          input: true,
+          secret: true,
+          required: true,
+          default: 'fixture-default-0001',
+        },
+      ],
+    }
+    const command = {
+      type: 'stdio',
+      command: 'npx',
+      args: [
+        '-y',
+        'notes-mcp',
+        ...['--api-key', 'fixture-arg-0001', '--notes-key=fixture-flag-0001'],
+        ...['--header', 'X-Notes: fixture-header-0001', '-e', 'NOTES_PAT=fixture-variable-0001'],
+        ...['--headers', 'X-Notes', 'fixture-header-0001', '--auth-header', 'fixture-header-0001'],
+        ...['-e', 'NOTES_PAT', 'fixture-variable-0001', '-u', 'me:fixture-user-0001'],
+        ...['--bearer', '--token', 'fixture-arg-0001'],
+        ...['-c', 'NOTES_KEY=fixture-script-0001 notes'],
+        ...['-c', 'notes -H "Authorization: Key fixture-script-0001"'],
+        'postgres://me:fixture-user-0001@db.example/notes',
+        'https://mcp.example.com/fixture-path-0001?k=fixture-query-0001',
+        '--verbose',
+      ],
+      env: [{ name: 'NOTES_TOKEN', value: 'fixture-env-0001' }],
+    }
+    const server = (id: string, own: unknown): Record<string, unknown> => ({
+      id,
+      name: id,
+      spec: own,
+      keyTargets: { NOTES_TOKEN: ['["NOTES_URL=fixture-variable-0001","npx"]'] },
+    })
+    const image = {
+      type: 'stdio',
+      command: 'docker',
+      args: ['run', '-e', 'NOTES_KEY', 'notes-2024'],
+    }
+    const servers = [
+      server('notes', spec),
+      server('local', command),
+      server('image', image),
+      'fixture-broken-0001',
+    ]
+    const patches = [
+      { marketplace: { mcp: servers } },
+      { marketplace: { mcpEdit: { put: servers, remove: ['old'] } } },
+    ]
+    const base = await parts([])
+    base.settings = {
+      ...settings,
+      marketplace: { ...settings.marketplace, mcp: servers },
+    } as unknown as SettingsFile
+    const log = path.join(base.logDir!, 'main.log')
+    const records = patches.map((patch) => ({
+      time: new Date(NOW).toISOString(),
+      source: 'action',
+      message: 'settings.update',
+      data: { patch },
+    }))
+    await writeFile(log, records.map((record) => JSON.stringify(record)).join('\n'))
+    await utimes(log, new Date(NOW), new Date(NOW))
+
+    const files = await buildReportFiles(base)
+    const logged = JSON.stringify(patches.map((patch) => settingsPatchForLog(patch)))
+    expect(text(files) + logged).not.toMatch(/fixture-\w+-0001/)
+    const shown = JSON.parse(files.get('settings.json') as string).marketplace.mcp
+    expect(shown[0].spec).toMatchObject({
+      url: 'https://mcp.example.com',
+      headers: [
+        { name: 'X-Notes-Key', value: '<set>' },
+        { name: 'X-Team', input: true },
+      ],
+    })
+    expect(shown[1].spec).toMatchObject({
+      command: 'npx',
+      args: [
+        '-y',
+        'notes-mcp',
+        ...['--api-key', '<REDACTED>', '--notes-key=<REDACTED>'],
+        ...['--header', 'X-Notes: <REDACTED>', '-e', 'NOTES_PAT=<REDACTED>'],
+        ...['--headers', 'X-Notes', '<REDACTED>', '--auth-header', '<REDACTED>'],
+        ...['-e', 'NOTES_PAT', '<REDACTED>', '-u', 'me:<REDACTED>'],
+        ...['--bearer', '<REDACTED>', '<REDACTED>'],
+        ...['-c', 'NOTES_KEY=<REDACTED> notes'],
+        ...['-c', 'notes -H "Authorization: <redacted>"'],
+        'postgres://db.example',
+        'https://mcp.example.com',
+        '--verbose',
+      ],
+      env: [{ name: 'NOTES_TOKEN', value: '<set>' }],
+    })
+    expect(shown[1].keyTargets).toEqual(['NOTES_TOKEN'])
+    expect(shown[2].spec).toEqual(image)
+  })
+
   it('redacts renamed default agent names in agentForReport while keeping unchanged harness names', () => {
     const baseAgent = host.agents[0]!
     const renamed = agentForReport({

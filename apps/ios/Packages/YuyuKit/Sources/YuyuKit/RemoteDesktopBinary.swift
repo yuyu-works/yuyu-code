@@ -466,7 +466,8 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
     width: Int,
     height: Int,
     activeController: RemoteDesktopControllerInfo?,
-    agentOperator: RemoteDesktopAgentOperator?
+    agentOperator: RemoteDesktopAgentOperator?,
+    capabilities: RemoteDesktopCapabilities
   )
   case displaysChanged(displays: [RemoteDesktopDisplay], activeDisplayIndex: Int)
   case cursorState(RemoteDesktopCursorState)
@@ -516,7 +517,8 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
         width: width,
         height: height,
         activeController: activeController,
-        agentOperator: agentOperator
+        agentOperator: agentOperator,
+        capabilities: RemoteDesktopCapabilities(obj["capabilities"])
       )
 
     case "displays.changed":
@@ -691,6 +693,8 @@ public enum RemoteDesktopBinaryInbound: Sendable {
   case video(RemoteDesktopVideoPacket)
   /// Older host without `"data-lane"` on a non-official-relay route; caller may fall back to legacy RPC.
   case fallbackRpc(routeKind: RemoteDesktopRouteKind)
+  /// The picture has stopped, and the computer is asked whether it ended it. `closed` says what came of it.
+  case asking
   case error(HostRequestError)
   /// `transportDropped` says that a connection went rather than that somebody ended the picture: its
   /// own by `routeKind`, or without one the session's, before the picture had a way.
@@ -1129,7 +1133,10 @@ public final class RemoteDesktopBinarySession: Sendable {
             var isOver = lane.closingReason.map { $0 == .remoteOff || !$0.reconnects } ?? (error?.code == "forbidden")
             // That word does not always get through. One that left the node, or closed the picture and
             // not the connection, ended it if it still answers.
-            if !isOver, hasLeft || !lane.isClosed { isOver = await hostAnswers?() ?? false }
+            if !isOver, hasLeft || !lane.isClosed {
+              emit(.asking)
+              isOver = await hostAnswers?() ?? false
+            }
             let route = RemoteDesktopRouteKind(dataLaneRoute: lane.routeKind)
             emit(.closed(reason: nil, transportDropped: !isOver, routeKind: route))
           }

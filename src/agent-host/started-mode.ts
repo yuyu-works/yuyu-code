@@ -295,6 +295,27 @@ export function defaultMode(harness: RankedHarness): string {
   }
 }
 
+/** The rank a session the user starts has: that of `own`, or of its harness's default mode. */
+export function ownRank(harness: HarnessId, own: string | null | undefined): ModeRank {
+  if (isRanked(harness)) return modeRank(harness, own ?? defaultMode(harness)) ?? 1
+  return own != null && isUnrankedFullAccessMode(own) ? FULL_ACCESS_RANK : STARTED_MAX
+}
+
+/** `mode` as it is up to `limit`, and otherwise the widest one the harness has under that. */
+export function narrowedMode(
+  harness: HarnessId,
+  mode: string,
+  limit: ModeRank,
+  choices: ConfigOption['choices'] = [],
+): string {
+  if (isRanked(harness)) {
+    const rank = modeRank(harness, mode)
+    return rank !== null && rank > limit ? startedMode(harness, mode, limit) : mode
+  }
+  if (limit >= FULL_ACCESS_RANK || !isUnrankedFullAccessMode(mode)) return mode
+  return safeUnrankedModeFrom(choices.map((choice) => choice.value)) ?? mode
+}
+
 export interface ModeLabel {
   name: string
   description: string

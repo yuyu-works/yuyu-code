@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
+import type { MarketServer } from '@shared/marketplace'
 import { publicLookup } from '../plugin-runtime/network'
 import { MarketConnectionsService } from './connections'
 import { createPublicFetch } from './mcp-fetch'
@@ -676,26 +677,25 @@ describe('renew', () => {
         ),
     })
 
+    const server: MarketServer = {
+      id: 'github-mcp',
+      name: 'github',
+      title: 'GitHub',
+      source: 'registry',
+      version: '1.0.0',
+      agents: 'all',
+      on: true,
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: githubUrl,
+        headers: [],
+        oauth: { flow: 'device' },
+      },
+    }
     const service = new MarketConnectionsService({
       log: (_level, message) => logs.push(message),
-      servers: () => [
-        {
-          id: 'github-mcp',
-          name: 'github',
-          title: 'GitHub',
-          source: 'registry',
-          version: '1.0.0',
-          agents: 'all',
-          on: true,
-          spec: {
-            type: 'http',
-            transport: 'streamable-http',
-            url: githubUrl,
-            headers: [],
-            oauth: { flow: 'device' },
-          },
-        },
-      ],
+      servers: () => [server],
       headers: () => ({}),
       keep: (id, state) => {
         kept[id] = state
@@ -718,7 +718,7 @@ describe('renew', () => {
     }
     service.load({ 'github-mcp': JSON.stringify(initial) })
 
-    expect(await service.token('github-mcp')).toBeNull()
+    expect(await service.token(server)).toBeNull()
     expect(service.view()['github-mcp']).toMatchObject({
       state: 'needs-reconnect',
       reason: expect.stringContaining('incorrect_client_credentials'),
@@ -729,7 +729,7 @@ describe('renew', () => {
 
     // Advancing past the 30s retry window must not trigger further refresh attempts.
     now += 60_000
-    expect(await service.token('github-mcp')).toBeNull()
+    expect(await service.token(server)).toBeNull()
     expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1)
   })
 })

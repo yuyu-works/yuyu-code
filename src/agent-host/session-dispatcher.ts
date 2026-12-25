@@ -14,7 +14,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { harnessOf, type AgentId } from '@shared/agents'
-import { countHostWorkingSessions, type BotWorkVisibility } from '@shared/bots'
+import { countHostWorkingSessions, type BotGrantLevel, type BotWorkVisibility } from '@shared/bots'
 import {
   ACTIVE_DISPATCH_STATUSES,
   resolveToolAgentStatus,
@@ -39,6 +39,7 @@ import {
   type ReportPendingWork,
 } from '@shared/host-dispatch'
 import type { ModeRank, WorkflowPermissionMode } from '@shared/permission-modes'
+import { reachesOwnServer } from '@shared/own-server'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, type PortErrorCode } from '@shared/port-rpc'
 import type { SessionEndedFailure, SessionFailureReason } from '@shared/session-failure'
@@ -49,6 +50,7 @@ import { classifyRemoteSessionFailure } from './session-failure'
 import { isRanked, normalizeModeAlias } from './started-mode'
 import type { CliSessionEvent } from './cli-agents'
 import { DamagedOriginal, writeFileAtomic, type LogFn } from './storage'
+import type { OutsideMark } from './turn-origin'
 
 const LEDGER_VERSION = 1
 const MAX_KEPT_DISPATCHES = 200
@@ -116,6 +118,8 @@ export interface SessionDispatcherDeps {
   isOwnerDelegationSource?(sessionId: string): boolean
   /** Whether someone else's text set off the session's turn, which what it sends keeps. */
   turnFromOutside?(sessionId: string): boolean
+  /** The highest level work sent out in such a turn may get, as the session's record says. */
+  turnCeiling?(sessionId: string): BotGrantLevel | null | undefined
   /** Records a dispatch's started or report card in the local origin session. */
   recordDelegation(params: RemoteDelegationRecordParams): Promise<{ entryId: string }>
   /** Delivers a remote completion or failure report to the local origin session, waking it. */
@@ -249,8 +253,10 @@ export class SessionDispatcher {
   }
 
   /** Marks what a session sends to another computer when someone else's text set off its turn. */
-  private outsideMark(sessionId: string): { outside?: true } {
-    return this.deps.turnFromOutside?.(sessionId) ? { outside: true } : {}
+  private outsideMark(sessionId: string): OutsideMark {
+    if (!this.deps.turnFromOutside?.(sessionId)) return {}
+    const ceiling = this.deps.turnCeiling?.(sessionId)
+    return { ...(ceiling !== undefined ? { ceiling } : {}), outside: true }
   }
 
   private summaryCacheKey(hostId: string, sessionId: string): string {
@@ -483,7 +489,7 @@ export class SessionDispatcher {
           harnessName: agent.harnessName,
           ready: status === 'ready',
           status,
-          mcp: agent.kettuServer?.runs !== false && agent.capabilities?.mcpHttp !== false,
+          mcp: reachesOwnServer(agent),
         },
       ]
     })
@@ -938,6 +944,8 @@ export class SessionDispatcher {
     bot?: FromBot
     /** True when `bot` only attributes a follow-up to the Bot's own `bot_work` session. */
     ownBotWork?: boolean
+    /** What the turn that asked for it says of itself, over what the session's turn now says. */
+    mark?: OutsideMark
   }): Promise<RemoteToolDelivery> {
     await this.load()
     if (!params.targetHost.hostId) {
@@ -953,6 +961,7 @@ export class SessionDispatcher {
       sessionId: params.originSessionId,
       title: originTitle,
       ...this.outsideMark(params.originSessionId),
+      ...params.mark,
       hostId: localHostId,
       hostName: localHostName,
       ...(params.report ? {} : { report: false }),
@@ -1308,6 +1317,8 @@ export class SessionDispatcher {
     report: boolean
     bot?: FromBot
     botUserSession?: boolean
+    /** The mark of the turn that sends it, as for `sendRemoteFromTool`. */
+    mark?: OutsideMark
   }): Promise<RemoteToolSwitchAgentResult> {
     await this.load()
     if (!params.targetHost.hostId) {
@@ -1327,6 +1338,7 @@ export class SessionDispatcher {
             sessionId: params.originSessionId,
             title: originTitle,
             ...this.outsideMark(params.originSessionId),
+            ...params.mark,
             hostId: localHostId,
             hostName: localHostName,
             ...(trackReport ? {} : { report: false }),

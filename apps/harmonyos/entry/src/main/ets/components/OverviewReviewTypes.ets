@@ -38,6 +38,7 @@ import { botWorkAskedInChats } from '../state/RequestStore';
 import type { NeedItem } from '../state/RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { overviewStrings } from '../theme/OverviewStrings';
+import type { TeamHandledRow } from '../yuyu/YuyuTeamViewText';
 import { inboxRequestRowTitle } from './RequestCopy';
 
 export type ReviewItemKind = 'blocking' | 'bot_delivery' | 'message';
@@ -109,7 +110,7 @@ export interface PanoramaDeliveryRow {
 
 export interface OverviewResolvedEntry {
   key: string;
-  kind: 'message' | 'blocking';
+  kind: 'message' | 'blocking' | 'team';
   hostId: string;
   hostName: string;
   title: string;
@@ -124,6 +125,7 @@ export interface OverviewResolvedEntry {
   sessionId?: string;
   taskId?: string;
   inboxItem?: AgentInboxItem;
+  teamRow?: TeamHandledRow;
 }
 
 const DAY_MS: number = 24 * 60 * 60 * 1000;
@@ -747,6 +749,7 @@ export function buildOverviewResolvedEntries(
   store: AppStore,
   hostScope: string | null,
   lang: AppLanguage,
+  teamRows: TeamHandledRow[] = [],
 ): OverviewResolvedEntry[] {
   const zh = lang === 'zh-CN';
   const entries: OverviewResolvedEntry[] = [];
@@ -806,6 +809,26 @@ export function buildOverviewResolvedEntries(
       note: rec.note ?? '',
       sessionId: rec.sessionId,
       taskId: rec.taskId,
+    });
+  }
+
+  // 3. Devices that were let into a team, which are on no computer
+  for (const row of teamRows) {
+    entries.push({
+      key: `team:${JSON.stringify(row)}`,
+      kind: 'team',
+      hostId: '',
+      hostName: '',
+      title: row.title,
+      outcomeLabel: '',
+      declined: false,
+      at: row.at,
+      agentId: '',
+      agentName: '',
+      botId: '',
+      projectName: '',
+      note: '',
+      teamRow: row,
     });
   }
 

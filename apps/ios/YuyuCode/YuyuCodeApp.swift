@@ -34,17 +34,20 @@ struct YuyuCodeApp: App {
           RequestGallery()
             .environment(themeStore)
             .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .progressViewStyle(.dots)
             .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.string(forKey: "KettuGallery") == "mcp" {
           McpGallery()
             .environment(app)
             .environment(themeStore)
             .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .progressViewStyle(.dots)
             .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.string(forKey: "KettuGallery") == "thread" {
           ThreadGallery()
             .environment(themeStore)
             .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .progressViewStyle(.dots)
             .onAppear { themeStore.syncWindowScenes() }
         } else if let voiceScene = UserDefaults.standard.string(forKey: "KettuGallery"),
           voiceScene == "voice-composer" || voiceScene == "voice-desktop"
@@ -53,6 +56,7 @@ struct YuyuCodeApp: App {
             .environment(app)
             .environment(themeStore)
             .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .progressViewStyle(.dots)
             .onAppear { themeStore.syncWindowScenes() }
         } else if PersonalAgentGallery.isStandaloneSheet {
           PersonalAgentSheetGallery(stage: PersonalAgentGallery.stageName)
@@ -61,6 +65,7 @@ struct YuyuCodeApp: App {
             .environment(themeStore)
             .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
             .toggleStyle(.soft)
+            .progressViewStyle(.dots)
             .tint(Palette.control)
             .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
             .onAppear { themeStore.syncWindowScenes() }
@@ -87,6 +92,7 @@ struct YuyuCodeApp: App {
       .environment(themeStore)
       .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
       .toggleStyle(.soft)
+      .progressViewStyle(.dots)
       .tint(Palette.control)
       // `.primary`, `.secondary` and `.tertiary` resolve to the kit's three text levels.
       .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)

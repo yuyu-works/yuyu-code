@@ -287,6 +287,7 @@ private struct AttentionItem: Identifiable {
   enum Kind {
     case mcpSignIn(MarketServer)
     case mcpError(MarketServer, String)
+    case mcpKeysHeld(MarketServer)
     case mcpToolsChanged(MarketServer)
     case pluginSetup(InstalledYuyuPlugin)
     case pluginHeld(InstalledYuyuPlugin, String?)
@@ -374,7 +375,7 @@ private struct InstalledNeedsAttentionSection: View {
 
   @ViewBuilder private func destination(for item: AttentionItem) -> some View {
     switch item.kind {
-    case .mcpSignIn(let server), .mcpError(let server, _), .mcpToolsChanged(let server):
+    case .mcpSignIn(let server), .mcpError(let server, _), .mcpKeysHeld(let server), .mcpToolsChanged(let server):
       McpServerPage(model: model, serverId: server.id)
     case .pluginSetup(let plugin), .pluginHeld(let plugin, _), .pluginError(let plugin):
       PluginDestination(model: model, plugin: plugin)
@@ -393,6 +394,19 @@ private struct InstalledNeedsAttentionSection: View {
       MarketPillButton(title: item.actionTitle) {
         Task { try? await McpLibrary.of(host).check(server.id) }
       }
+    case .mcpKeysHeld(let server):
+      NavigationLink {
+        McpServerPage(model: model, serverId: server.id)
+      } label: {
+        Text(item.actionTitle)
+          .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
+          .foregroundStyle(Palette.control)
+          .padding(.horizontal, 14)
+          .frame(minHeight: 30)
+          .background(Palette.subtle, in: Capsule())
+      }
+      .navigationLinkIndicatorVisibility(.hidden)
+      .buttonStyle(.plain)
     case .mcpToolsChanged(let server):
       MarketPillButton(title: item.actionTitle) {
         sheet = .toolReview(serverId: server.id, title: server.title)
@@ -445,6 +459,17 @@ private struct InstalledNeedsAttentionSection: View {
             isError: false,
             actionTitle: "Sign in",
             kind: .mcpSignIn(server)))
+      } else if check == .keysHeld {
+        items.append(
+          AttentionItem(
+            id: "mcp-keys:\(server.id)",
+            art: model.art(.kept(server)),
+            title: server.title,
+            warning: McpWords.keysHeld,
+            detail: McpWords.keysHeldNote(host),
+            isError: false,
+            actionTitle: "Review",
+            kind: .mcpKeysHeld(server)))
       } else if case .error(let reason, _, _, _, _)? = check {
         items.append(
           AttentionItem(
@@ -792,6 +817,8 @@ private struct InstalledMcpRowView: View {
         .foregroundStyle(Palette.ink3)
     } else if case .needsSignIn? = check {
       inlineWarning("Sign-in expired", isError: false)
+    } else if check == .keysHeld {
+      inlineWarning(Text(verbatim: McpWords.keysHeld), isError: false)
     } else if case .error? = check {
       inlineWarning("Couldn't connect", isError: true)
     } else if toolChangesCount > 0 {
@@ -890,10 +917,14 @@ private struct InstalledWorkflowRowView: View {
 }
 
 private func inlineWarning(_ text: LocalizedStringKey, isError: Bool) -> some View {
+  inlineWarning(Text(text), isError: isError)
+}
+
+private func inlineWarning(_ text: Text, isError: Bool) -> some View {
   HStack(spacing: 4) {
     Image(icon: isError ? .alertCircle : .alert)
       .font(Typography.icon(12, .semibold))
-    Text(text)
+    text
       .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
   }
   .foregroundStyle(isError ? Palette.danger : Palette.att)

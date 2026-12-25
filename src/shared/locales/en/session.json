@@ -2044,7 +2044,7 @@
   },
   "routine": {
     "link": "Open the routine {{name}}",
-    "sent": "Sent by {{name}} · Run now",
+    "sent": "Sent by {{name}} · By hand",
     "due": "Sent by {{name}} · due {{when}}",
     "catchUp": "Sent by {{name}} · Catch-up for {{when}}"
   },

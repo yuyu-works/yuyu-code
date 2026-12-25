@@ -369,6 +369,38 @@ public struct RemoteDesktopHostStatus: Codable, Hashable, Sendable {
   }
 }
 
+/// What a host names in `capabilities` as it opens a viewer. Older hosts leave the list out, and one
+/// that is damaged names nothing.
+public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
+  /// Takes `clicks` on a `mouseButton` event.
+  public static let clicks = "input.clicks"
+
+  public var names: Set<String>
+
+  public init(names: Set<String> = []) {
+    self.names = names
+  }
+
+  public init(_ json: JSONValue?) {
+    if case .array(let items)? = json {
+      names = Set(items.compactMap(\.stringValue))
+    } else {
+      names = []
+    }
+  }
+
+  public init(from decoder: any Decoder) throws {
+    self.init(try? decoder.singleValueContainer().decode(JSONValue.self))
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(names.sorted())
+  }
+
+  public var countsClicks: Bool { names.contains(Self.clicks) }
+}
+
 /// Result returned by `remoteDesktop.open`.
 public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
   public var viewerId: String
@@ -380,9 +412,11 @@ public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
   public var width: Int
   public var height: Int
   public var activeController: RemoteDesktopControllerInfo?
+  public var capabilities: RemoteDesktopCapabilities
 
   enum CodingKeys: String, CodingKey {
     case viewerId, mode, displays, activeDisplayIndex, codec, hardwareEncoder, width, height, activeController
+    case capabilities
   }
 
   public init(
@@ -394,7 +428,8 @@ public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
     hardwareEncoder: Bool,
     width: Int,
     height: Int,
-    activeController: RemoteDesktopControllerInfo? = nil
+    activeController: RemoteDesktopControllerInfo? = nil,
+    capabilities: RemoteDesktopCapabilities = RemoteDesktopCapabilities()
   ) {
     self.viewerId = viewerId
     self.mode = mode
@@ -405,6 +440,7 @@ public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
     self.width = width
     self.height = height
     self.activeController = activeController
+    self.capabilities = capabilities
   }
 
   public init(from decoder: any Decoder) throws {
@@ -418,6 +454,9 @@ public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
     width = try container.decodeIfPresent(Int.self, forKey: .width) ?? 0
     height = try container.decodeIfPresent(Int.self, forKey: .height) ?? 0
     activeController = try container.decodeIfPresent(RemoteDesktopControllerInfo.self, forKey: .activeController)
+    capabilities =
+      try container.decodeIfPresent(RemoteDesktopCapabilities.self, forKey: .capabilities)
+      ?? RemoteDesktopCapabilities()
   }
 }
 
@@ -535,13 +574,15 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
   case mouseMove(x: Double, y: Double)
   /// Relative logical-point delta for mobile trackpad mode.
   case mouseMoveRel(dx: Double, dy: Double)
-  /// Mouse button transition at an optional normalized position with optional modifiers.
+  /// Mouse button transition at an optional normalized position with optional modifiers. `clicks` is
+  /// which click in a row this is, 1 to 9, and only for a host with `input.clicks`.
   case mouseButton(
     button: MouseButton,
     action: MouseAction,
     x: Double? = nil,
     y: Double? = nil,
-    modifiers: [RemoteDesktopModifier] = []
+    modifiers: [RemoteDesktopModifier] = [],
+    clicks: Int? = nil
   )
   /// Scroll wheel delta in logical pixels at an optional normalized position.
   case wheel(deltaX: Double, deltaY: Double, x: Double? = nil, y: Double? = nil)
@@ -564,7 +605,7 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
         "dx": .double(Self.finite(dx)),
         "dy": .double(Self.finite(dy)),
       ]
-    case .mouseButton(let button, let action, let x, let y, let modifiers):
+    case .mouseButton(let button, let action, let x, let y, let modifiers, let clicks):
       var object: JSONObject = [
         "kind": "mouseButton",
         "button": .string(button.rawValue),
@@ -577,6 +618,7 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
       if !modifiers.isEmpty {
         object["modifiers"] = .array(modifiers.map { .string($0.rawValue) })
       }
+      if let clicks { object["clicks"] = .int(clicks) }
       return .object(object)
     case .wheel(let deltaX, let deltaY, let x, let y):
       var object: JSONObject = [
@@ -1260,9 +1302,9 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
         cursor.shape = remote.shape
         cursor.visible = remote.visible
         if distToLocal <= Self.convergenceTolerance {
-          // Host confirmed reaching our target coordinate: end settling immediately without jitter.
+          // The pointer may only have passed here on its way out and back, with later echoes of that way
+          // still to come. A click that does not wait must not go to one of those, so keep settling.
           pendingRemoteReconciliation = nil
-          lastLocalInputTime = nil
           return .suppressed
         }
         // Hold divergent position until the RTT settling window elapses in case a newer echo arrives.

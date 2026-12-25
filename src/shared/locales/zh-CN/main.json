@@ -379,7 +379,8 @@
     "newer": "这些密钥是更新版本的 Kettu 保存的",
     "undecryptable": "这个系统现在没法解密这些密钥",
     "cannotEncrypt": "这个系统没法加密密钥，所以不会保存任何密钥",
-    "noServer": "这个服务器已经不在了"
+    "noServer": "这个服务器已经不在了",
+    "serverChanged": "这个服务器的地址、请求头或命令刚才又变了，请重新核对后再确认"
   },
   "settings": {
     "tooManyServers": "Kettu 最多保存 {{max}} 个服务器",

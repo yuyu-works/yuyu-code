@@ -12,8 +12,8 @@
   /// notifications allowed or off with each computer's choices, and a drafted report. A Debug build
   /// launched with `-KettuGallery you` opens You signed in and `you-signedout` signed out;
   /// `-KettuGalleryPage` opens a page under it by its frame's name, as account, relay or report. The pages of a
-  /// company server are in `CompanyGallery.swift`. Nothing here asks the account service. None of it is in a
-  /// Release build.
+  /// company server are in `CompanyGallery.swift`, and those of its teams in `TeamGallery.swift`. Nothing here asks
+  /// the account service. None of it is in a Release build.
   enum YouGallery {
     static var name: String? {
       let name = UserDefaults.standard.string(forKey: "KettuGallery")
@@ -84,7 +84,7 @@
           ids[2]: state(2, turnEnded: false),
         ].compactMapValues { $0 })
       app.star.galleryShown = signedIn
-      if let page, stageCompany(app, page: page) { return }
+      if let page, stageTeams(app, page: page) || stageCompany(app, page: page) { return }
       app.open(.settings)
       switch page {
       case "account": app.open(.you(.account))

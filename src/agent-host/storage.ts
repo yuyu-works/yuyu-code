@@ -787,6 +787,12 @@ export interface SessionRecord {
   stepAllowedPaths?: string[]
   /** The files before a paired computer's step began here, which its changes are found against. */
   stepPathBase?: PathBase[]
+  /**
+   * With a `turnOrigin` of `outside`, the highest level work sent out in that turn may get, kept as
+   * long. Null when all that made it `outside` says that nobody else was behind it; absent when
+   * that is not known, which counts as `read`.
+   */
+  turnCeiling?: BotGrantLevel | null
   /** Who set off the session's last turn, which the turns that carry it on keep. */
   turnOrigin?: TurnOrigin
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
@@ -2356,6 +2362,10 @@ export function parseSessionsFile(
         ? { stepAllowedPaths: parseStepAllowedPaths(item.stepAllowedPaths)! }
         : {}),
       ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
+      ...(item.turnOrigin === 'outside' &&
+      (item.turnCeiling === null || isBotGrantLevel(item.turnCeiling))
+        ? { turnCeiling: item.turnCeiling }
+        : {}),
       ...(isTurnOrigin(item.turnOrigin) ? { turnOrigin: item.turnOrigin } : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
         ? { routineAllowSubsessions: item.routineAllowSubsessions }

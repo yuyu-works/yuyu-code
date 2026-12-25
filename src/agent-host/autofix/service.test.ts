@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AutoFixContext, AutoFixWatch } from '@shared/autofix'
 import type { PullRequest } from '@shared/git'
-import type { Exec, ExecResult } from '../git/exec'
+import { gitSubcommand, type Exec, type ExecOptions, type ExecResult } from '../git/exec'
 import type { GitServiceApi } from '../git/api'
 import {
   assertSafePushTarget,
   buildNonForcePushArgs,
   classifyPermanentHaltReason,
+  prepareAutoFixWorkspace,
   type AutoFixWorktrees,
 } from './git-ops'
 import { buildTriggerDigest, synthesizeAutoFixPrompt } from './prompt'
@@ -98,9 +99,10 @@ function createFakeExec(
 
   const exec: Exec = async (_cmd, args, opts) => {
     commands.push(args)
+    const subcommand = gitSubcommand(args)
     const cwd = opts?.cwd ?? '/repo'
     const key = args.slice(0, 3).join(' ')
-    if (args[0] === 'fetch' || args[0] === 'merge') return okExec('')
+    if (subcommand === 'fetch' || subcommand === 'merge') return okExec('')
     if (args[0] === 'rev-parse') {
       if (args.includes('HEAD') && committedPaths.has(cwd)) {
         return okExec(options.headAfterCommit ?? `new-pushed-sha-${seq}`)
@@ -122,7 +124,7 @@ function createFakeExec(
       committedPaths.add(cwd)
       return okExec(`[branch ${options.headAfterCommit ?? `new-pushed-sha-${seq}`}] fix`)
     }
-    if (args[0] === 'push') {
+    if (subcommand === 'push') {
       if (options.pushError) {
         return {
           code: 1,
@@ -197,6 +199,42 @@ function makeWorktrees() {
 }
 
 describe('AutoFix prompt & push safety guards', () => {
+  it('fetches AutoFix PR branches with progress and an idle timeout', async () => {
+    const calls: Array<{ args: readonly string[]; options: ExecOptions }> = []
+    const exec: Exec = async (_file, args, options) => {
+      calls.push({ args: [...args], options })
+      if (args[0] === 'rev-parse') return okExec('head-sha-1')
+      if (args[0] === 'branch') return okExec('fix/42-flaky')
+      return okExec('')
+    }
+
+    await prepareAutoFixWorkspace({
+      exec,
+      worktrees: null,
+      projectPath: '/repo',
+      prNumber: 42,
+      headBranch: 'fix/42-flaky',
+      baseBranch: 'main',
+      hasActiveSiblingWrites: false,
+    })
+
+    const fetch = calls.find(({ args }) => gitSubcommand(args) === 'fetch')
+    expect(fetch?.args).toEqual([
+      '-c',
+      'fetch.unpackLimit=1',
+      'fetch',
+      '--progress',
+      'origin',
+      '--',
+      '+refs/heads/fix/42-flaky:refs/remotes/origin/fix/42-flaky',
+    ])
+    expect(fetch?.options).toMatchObject({
+      timeoutMs: 60_000,
+      idleTimeoutMs: 60_000,
+      queueTimeoutMs: 600_000,
+    })
+  })
+
   it('forbids pushing to protected base branches and never emits --force flags', () => {
     expect(() => assertSafePushTarget('main', 'develop')).toThrow()
     expect(() => assertSafePushTarget('master', 'develop')).toThrow()
@@ -207,7 +245,7 @@ describe('AutoFix prompt & push safety guards', () => {
     expect(() => assertSafePushTarget('feat..main', 'main')).toThrow()
 
     const args = buildNonForcePushArgs('feat/3063', 'main')
-    expect(args).toEqual(['push', 'origin', '--', 'HEAD:refs/heads/feat/3063'])
+    expect(args).toEqual(['push', '--progress', 'origin', '--', 'HEAD:refs/heads/feat/3063'])
     expect(args).not.toContain('--force')
     expect(args).not.toContain('-f')
     expect(args).not.toContain('--force-with-lease')
@@ -358,7 +396,7 @@ describe('AutoFixService orchestration', () => {
     expect(finalWatch.worktreeIsolated).toBe(true)
     expect(finalWatch.pushedSha).toBe('new-pushed-sha')
     const pushCmd = commands.find((args) => args[0] === 'push')
-    expect(pushCmd).toEqual(['push', 'origin', '--', 'HEAD:refs/heads/fix/42-flaky'])
+    expect(pushCmd).toEqual(['push', '--progress', 'origin', '--', 'HEAD:refs/heads/fix/42-flaky'])
   })
 
   it('deduplicates repeated polls on the same head commit and failure digest', async () => {

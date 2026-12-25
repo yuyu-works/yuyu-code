@@ -34,8 +34,9 @@ struct OverviewPage: View {
     let safeWaitingIds = waitingItems.filter { $0.isBatchEligible(asks) }.map(\.id)
     let selectedSafeItems = waitingItems.filter { selectedIds.contains($0.id) && $0.isBatchEligible(asks) }
     let showBatchBar = tab == .open && selecting && !selectedSafeItems.isEmpty
-    let isOpenEmpty = waitingItems.isEmpty && openMessages.isEmpty
-    let isDoneEmpty = doneSections.isEmpty
+    let teamRequestsCount = app.teams.waiting.count
+    let isOpenEmpty = waitingItems.isEmpty && openMessages.isEmpty && teamRequestsCount == 0
+    let isDoneEmpty = doneSections.isEmpty && app.teams.handled.isEmpty
 
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0) {
@@ -48,6 +49,9 @@ struct OverviewPage: View {
 
         switch tab {
         case .open:
+          TeamInboxGroup()
+            .opacity(selecting ? 0.45 : 1)
+            .disabled(selecting)
           if !isOpenEmpty {
             openContent(
               waitingItems: waitingItems,
@@ -58,6 +62,7 @@ struct OverviewPage: View {
             )
           }
         case .done:
+          TeamInboxGroup(isDone: true)
           if !isDoneEmpty {
             doneContent(sections: doneSections)
           }
@@ -115,7 +120,7 @@ struct OverviewPage: View {
             .font(Typography.scaled(16, .semibold, relativeTo: .headline))
             .foregroundStyle(Palette.ink)
             .lineLimit(1)
-          navSubtitle(waitingCount: waitingItems.count, messagesCount: openMessages.count)
+          navSubtitle(waitingCount: waitingItems.count + teamRequestsCount, messagesCount: openMessages.count)
             .font(Typography.scaled(12.5, relativeTo: .caption))
             .foregroundStyle(Palette.ink3)
             .monospacedDigit()
@@ -185,7 +190,7 @@ struct OverviewPage: View {
           selecting = true
           selectedIds.formUnion(safeWaitingIds)
         }
-        if HomeGallery.startInDone {
+        if HomeGallery.startInDone || YouGallery.startsInDone {
           tab = .done
         }
         if HomeGallery.startInRunningSheet {

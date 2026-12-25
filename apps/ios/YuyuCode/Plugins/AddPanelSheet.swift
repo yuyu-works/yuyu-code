@@ -113,6 +113,7 @@ struct AddPanelSheet: View {
       }
       .task { await plugins.follow() }
     }
+    .progressViewStyle(.dots)
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
   }

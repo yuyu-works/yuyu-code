@@ -452,7 +452,8 @@ private struct KeysSheet: View {
         ForEach(server.spec.inputs, id: \.name) { input in
           MarketField(
             input: input, value: Binding(get: { values[input.name] ?? "" }, set: { values[input.name] = $0 }),
-            kept: (model.keys[server.id] ?? []).contains(input.name)
+            kept: model.savedInputs(server.id).contains(input.name),
+            held: (model.heldKeys[server.id] ?? []).contains(input.name)
           )
           .padding(.vertical, 8)
         }

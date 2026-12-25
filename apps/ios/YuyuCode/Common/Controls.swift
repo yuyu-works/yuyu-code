@@ -32,6 +32,7 @@ struct YuyuButtonStyle: ButtonStyle {
       .lineLimit(1)
       .labelStyle(ButtonLabelStyle(gap: size == .small ? 5 : 6))
       .foregroundStyle(ink)
+      .loadingInk(ink)
       .padding(.horizontal, padding)
       .frame(maxWidth: fill ? .infinity : nil, minHeight: height)
       .background { ground(shape, pressed: configuration.isPressed) }
@@ -318,13 +319,13 @@ struct SendFace: View {
         switch face {
         case .stop:
           AskingIcon { RoundedRectangle(cornerRadius: 3, style: .continuous).frame(width: 11, height: 11) }
-            .tint(Palette.onFill)
         case .queue: Image(icon: .queue).font(Typography.icon(16, .semibold))
         case .send, .idle: AskingIcon { Image(icon: .send).font(Typography.icon(17, .semibold)) }
         case .sending: ProgressView().controlSize(.small)
         }
       }
       .foregroundStyle(ink)
+      .loadingInk(face == .idle || face == .sending ? nil : ink)
       .id(face == .stop)
       .transition(reduceMotion ? .opacity : .scale(scale: 0.8).combined(with: .opacity))
     }

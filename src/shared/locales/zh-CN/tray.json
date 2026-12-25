@@ -85,13 +85,13 @@
   },
   "routineSignal": {
     "waiting_other": "定时任务，{{count}} 个等你处理",
-    "failed": "定时任务，有一次运行失败",
+    "failed": "定时任务，有一次没跑成",
     "unread": "定时任务，有新结果"
   },
   "routines": {
     "waiting_other": "{{count}} 待审批",
     "running": "运行中",
-    "failed_other": "{{count}} 失败",
+    "failed_other": "{{count}} 次没跑成",
     "active_other": "{{count}} 启用",
     "next": "下次 {{time}}",
     "noneScheduled": "暂无排程"

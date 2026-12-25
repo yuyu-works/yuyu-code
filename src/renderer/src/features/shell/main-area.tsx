@@ -42,8 +42,9 @@ import { useSessionFolder } from '@renderer/lib/session-folder'
 
 const OverviewPage = lazy(() => import('@renderer/features/overview/overview-page'))
 const UsagePage = lazy(() => import('@renderer/features/usage/usage-page'))
-const RoutinesPage = lazy(() => import('@renderer/features/routines/routines-page'))
+const RoutinesPage = lazy(() => import('@renderer/features/routines/rows-page'))
 const RoutinePage = lazy(() => import('@renderer/features/routines/routine-page'))
+const RoutineDetail = lazy(() => import('@renderer/features/routines/routine-detail'))
 const BotWorkbench = lazy(() => import('@renderer/features/bots/bot-workbench'))
 const NewBotPage = lazy(() => import('@renderer/features/bots/new-bot-page'))
 const ArtifactsPage = lazy(() => import('@renderer/features/artifacts/artifacts-page'))
@@ -318,15 +319,20 @@ function MainAreaContent() {
     )
   }
   if (main.kind === 'routine') {
+    if (main.routineId !== null) {
+      return (
+        <PageSheet>
+          <Suspense fallback={null}>
+            <RoutineDetail key={main.routineId} routineId={main.routineId} />
+          </Suspense>
+        </PageSheet>
+      )
+    }
     return (
       <PageSheet>
         <Suspense fallback={null}>
           <RoutinePage
-            key={
-              main.routineId ??
-              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}:${main.projectPath ?? ''}`
-            }
-            routineId={main.routineId}
+            key={`new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}:${main.projectPath ?? ''}`}
             example={main.example ?? null}
             duplicate={main.duplicate ?? null}
             botId={main.botId ?? null}

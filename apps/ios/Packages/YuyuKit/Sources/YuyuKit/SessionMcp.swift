@@ -13,10 +13,12 @@ public enum McpRunState: Hashable, Sendable, Decodable {
   /// The agent runs it itself, so Kettu neither starts it nor sees it.
   case byAgent
   case error(reason: String)
+  /// Its saved keys were given for another address or command: the computer asks before it uses them.
+  case keysHeld
   /// A state a newer host reports.
   case other
 
-  enum CodingKeys: String, CodingKey { case state, instances, reason }
+  enum CodingKeys: String, CodingKey { case state, instances, reason, held }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -26,6 +28,7 @@ public enum McpRunState: Hashable, Sendable, Decodable {
     case "starting": self = .starting
     case "needs-sign-in": self = .needsSignIn
     case "by-agent": self = .byAgent
+    case "error" where try c.decodeIfPresent(Bool.self, forKey: .held) == true: self = .keysHeld
     case "error": self = .error(reason: try c.decodeIfPresent(String.self, forKey: .reason) ?? "")
     default: self = .other
     }

@@ -1578,6 +1578,8 @@ class DeviceConnection {
       this.server.startedDataLane(this, lane)
       return
     }
+    // Files go over data lanes, which cut and pace their own; direct lines are fast.
+    if (this.viaRelay) this.channel!.cutSmall()
     if (hello.resume && version >= RESUME_VERSION && !joining) {
       if (hello.standby === 'join') {
         const kept = this.server.findSession(hello.resume.token, device.id)

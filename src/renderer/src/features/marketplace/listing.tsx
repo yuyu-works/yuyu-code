@@ -509,11 +509,13 @@ export function Runs({
   const oauth = oauthFlow(spec)
   const keys = useMarketplaceStore((s) => (serverId ? (s.keys?.[serverId] ?? null) : null))
   const keysKnown = useMarketplaceStore((s) => s.keys !== null)
+  const held = useMarketplaceStore((s) => (serverId ? s.heldKeys[serverId] : undefined))
   const values = spec.type === 'http' ? spec.headers : spec.env
   const state = (name: string, required: boolean) => {
     if (!serverId) return t('listing.input.asked')
     if (!keysKnown) return null
     if (keys?.includes(name)) return t('listing.input.set')
+    if (held?.names.includes(name)) return t('listing.input.held')
     return required ? t('listing.input.notSetRequired') : t('listing.input.notSet')
   }
   return (

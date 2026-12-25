@@ -329,6 +329,7 @@ import type {
   MarketCatalog,
   MarketConnection,
   MarketConnections,
+  HeldMarketKeys,
   MarketKeyState,
   MarketSearch,
   MarketSkill,
@@ -1272,8 +1273,10 @@ export interface AgentStatus {
   // runs); null for an agent whose folder cannot be chosen. `created`: Kettu made it.
   configDir: { runs: string; active: string | null; created: boolean } | null
   // Whether a start gets Kettu's MCP server, and whether the running process got it (null
-  // while none runs).
-  kettuServer: { runs: boolean; active: boolean | null }
+  // while none runs). `bridged`: it takes no MCP over HTTP and gets the server through the stdio
+  // bridge, session by session, so `active` is false as soon as `runs` is; absent otherwise and
+  // on older hosts, which leave such an agent without it.
+  kettuServer: { runs: boolean; active: boolean | null; bridged?: true }
   // Whether a session of the agent gets the skills turned on for it; absent on older hosts.
   skills?: boolean
   // Whether the agent can follow a terminal the user runs a reply's block in: it has Kettu's
@@ -2582,8 +2585,12 @@ export interface HostContract {
   'market.catalog': { params: { refresh?: boolean; cached?: boolean }; result: MarketCatalog }
   // The registry's servers whose name has `query` in it, for the Marketplace's search.
   'market.search': { params: { query: string }; result: MarketSearch }
-  // Which inputs of the servers Kettu keeps have a value; never the values.
+  // Which inputs of the servers Kettu keeps have a value it sends them; never the values.
   'market.keys': { params: void; result: MarketKeyState }
+  // The servers whose saved keys wait to be confirmed, by id; never the keys. Only the window of
+  // this computer reads the other inputs of a command. Both answers change with
+  // `market.keysChanged`.
+  'market.heldKeys': { params: void; result: Record<string, HeldMarketKeys> }
   'market.discoverMcp': { params: void; result: McpDiscovery }
   'market.dismissMcpNotice': { params: { id: string }; result: void }
   'market.importMcp': { params: { choices: McpImportChoice[] }; result: string[] }
@@ -4206,9 +4213,12 @@ export interface HostContract {
     params: { sessionId: string; cascade?: boolean; routineAccessRevoked?: boolean }
     result: RemoteToolStopResult
   }
-  /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */
+  /**
+   * Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards.
+   * `ifUnused` refuses with `conflict` while someone may still go on with the session here.
+   */
   'sessions.toolArchive': {
-    params: { sessionId: string; subSessions?: boolean }
+    params: { sessionId: string; subSessions?: boolean; ifUnused?: boolean }
     result: void
   }
   /** Internal tool/Bot rename RPC for remote work sessions without bypassing user read-only guards. */
@@ -4245,6 +4255,8 @@ export interface HostContract {
       note?: string
       answers?: QuestionAnswer[]
       values?: FormValues
+      /** The Bot's chat when a turn of it that someone else set off answers. */
+      from?: FromSession
     }
     result: { permissionResult: NonNullable<ToolEntry['permissionResult']> }
   }
@@ -5326,7 +5338,10 @@ export interface HostContract {
     params: { providerId: string; apiKey: string }
     result: ProviderEntry
   }
-  /** Uses the saved key with `endpoints`, which have to be the provider's current ones. */
+  /**
+   * Uses the saved key with `endpoints`, which have to be the provider's current ones. The host
+   * takes it from its own window alone; other clients enter the key again.
+   */
   'providers.confirmKey': {
     params: { providerId: string; endpoints: ProviderEndpoints }
     result: ProviderEntry
@@ -5550,6 +5565,7 @@ export const HOST_METHODS = [
   'market.catalog',
   'market.search',
   'market.keys',
+  'market.heldKeys',
   'market.discoverMcp',
   'market.dismissMcpNotice',
   'market.importMcp',

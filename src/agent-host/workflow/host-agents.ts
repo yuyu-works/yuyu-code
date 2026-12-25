@@ -24,6 +24,7 @@ import {
   providerModelsCleared,
   type ModelProvider,
 } from '@shared/providers'
+import { reachesOwnServer } from '@shared/own-server'
 import { findSpeedOption, modelHasNoSpeeds, speedValueForOption } from '@shared/speed-option'
 import type { CustomModelTier, StepPick } from '@shared/workflow'
 import {
@@ -270,7 +271,7 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
             }
           : null,
         apiKey,
-        kettu: status.kettuServer?.runs !== false && status.capabilities?.mcpHttp !== false,
+        kettu: reachesOwnServer(status),
         models,
         defaultModel,
         efforts: officialDisabled ? null : choicesOf(genericLevelOption(options)),

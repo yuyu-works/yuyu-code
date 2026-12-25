@@ -47,10 +47,12 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
 import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketplaceStateHolder
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
+import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.BotScreens
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.MobileDeviceClient
 import com.anzhiyu.yuyucode.kit.client.MobileDeviceListWatcher
+import com.anzhiyu.yuyucode.kit.client.PictureCache
 import com.anzhiyu.yuyucode.kit.client.RemoteDesktopClient
 import com.anzhiyu.yuyucode.kit.client.SessionListDelta
 import com.anzhiyu.yuyucode.kit.client.SessionWatchCoordinator
@@ -209,6 +211,7 @@ import com.anzhiyu.yuyucode.kit.model.BotWebhookSecretResult
 import com.anzhiyu.yuyucode.kit.model.BotWorkspaceEntry
 import com.anzhiyu.yuyucode.kit.model.BotWorkspaceFileContent
 import com.anzhiyu.yuyucode.kit.model.BotWorkspaceList
+import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.SshAccessLease
 import com.anzhiyu.yuyucode.kit.model.CachedThread
@@ -909,6 +912,8 @@ class HostModel(
     private val deviceIdOverride: String? = null,
     /** Optional global toast sink used in tests when [app] is null. */
     private val onToast: ((String) -> Unit)? = null,
+    /** The pictures this device keeps of this computer. */
+    pictures: PictureCache = PictureCache(),
 ) {
     companion object {
         internal const val FOREGROUND_REFRESH_STALE_MS = 5 * 60_000L
@@ -937,7 +942,11 @@ class HostModel(
     val remote: RemoteChannel? = channel as? RemoteChannel
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val asking = AskingChannel(channel, scope)
-    val client = HostClient(asking, maySharePublicly = { app?.currentInstancePolicy()?.allowPublicSharing != false })
+    val client = HostClient(
+        asking,
+        maySharePublicly = { app?.currentInstancePolicy()?.allowPublicSharing != false },
+        pictures = pictures,
+    )
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
@@ -1850,6 +1859,8 @@ class HostModel(
                     botAvatarCache.clear()
                     BotAvatarRegistry.evictHost(id)
                     deviceCache?.remove(id)
+                    client.pictures.clearAll()
+                    sessionBlobCache.clear()
                     clearPendingDeleteDrafts()
                     stopSavingDrafts()
                     drafts?.remove(id)
@@ -2051,7 +2062,8 @@ class HostModel(
                     if (shownSessionIds.remove(parsed.sessionId)) {
                         syncShownSessions()
                     }
-                    saveDraft(parsed.sessionId, SessionDraft())
+                    discardSessionDrafts(setOf(parsed.sessionId))
+                    forgetDeletedSessionPictures(setOf(parsed.sessionId))
                     app?.notifications?.cancelForSession(id, parsed.sessionId)
                 }
                 sessionModels.values.toList().forEach { model ->
@@ -2515,12 +2527,14 @@ class HostModel(
         if (ListDomain.TASKS in domainsToApply) {
             fetched.tasks?.onSuccess {
                 hasLiveTasks = true
+                val summariesBefore = hostCache.summaries
                 hostCache.loadTasks(it)
                 if (endRevisions[ListDomain.TASKS.ordinal] != startRevisions[ListDomain.TASKS.ordinal]) {
                     for (event in recordedEvents[ListDomain.TASKS].orEmpty()) {
                         hostCache.apply(event)
                     }
                 }
+                forgetDeletedSessionPictures(hostCache.deletedSessions(summariesBefore))
                 tasksApplied = true
                 anyCoreApplied = true
                 anyDataApplied = true
@@ -2642,6 +2656,7 @@ class HostModel(
     ) {
         val keepPrepared = stayedOnlineSinceSync && isOnline
         val preparedBefore = hostCache.prepared?.id
+        val summariesBefore = hostCache.summaries
         when (result) {
             is SessionsFetchResult.Delta -> {
                 val delta = result.delta
@@ -2659,10 +2674,10 @@ class HostModel(
                 if (!delta.full && delta.removed.isNotEmpty()) {
                     var shownChanged = false
                     sessionOutputsCache.removeAll(delta.removed)
+                    discardSessionDrafts(removedSet)
                     for (removedId in delta.removed) {
                         removeSessionModel(removedId)
                         if (shownSessionIds.remove(removedId)) shownChanged = true
-                        saveDraft(removedId, SessionDraft())
                         app?.notifications?.cancelForSession(id, removedId)
                     }
                     if (shownChanged) syncShownSessions()
@@ -2705,6 +2720,8 @@ class HostModel(
                 sessionsRevision = null
             }
         }
+        val deletedSessionIds = hostCache.deletedSessions(summariesBefore)
+        forgetDeletedSessionPictures(deletedSessionIds)
         synchronized(listRevisionLock) {
             sessionSummaryChangeSeq += 1L
             sessionsBaselineChangeSeq = sessionSummaryChangeSeq
@@ -3170,6 +3187,30 @@ class HostModel(
         if (savesDrafts) drafts?.save(id, sessionId, draft)
     }
 
+    /** Removes the pictures a deleted session's saved draft no longer owns. */
+    private fun discardSessionDrafts(sessionIds: Set<String>) {
+        for (sessionId in sessionIds) {
+            val draft = drafts?.read(id, sessionId)
+            if (draft != null) {
+                val attachmentIds = buildSet {
+                    draft.attachments.forEach { add(it.id) }
+                    draft.unsent.forEach { message ->
+                        message.content.forEach { part ->
+                            val ref = (part as? UserContent.Ref)?.ref as? ContentRef.AttachmentRef
+                            ref?.attachment?.id?.let(::add)
+                        }
+                    }
+                }
+                attachmentIds.forEach { client.pictures.removed(it) }
+            }
+            saveDraft(sessionId, SessionDraft())
+        }
+    }
+
+    private fun forgetDeletedSessionPictures(sessionIds: Set<String>) {
+        client.pictures.forget(sessionIds)
+    }
+
     /** Keeps a session still on screen from saving drafts again once they are removed with the computer. */
     fun stopSavingDrafts() {
         savesDrafts = false
@@ -3431,10 +3472,9 @@ class HostModel(
         hostCache.deleteSettled(sessionId, at = token, deleted = deleted)
         val pendingDraftIds = consumePendingDeleteDrafts(sessionId, token)
         if (deleted && pendingDraftIds != null) {
-            for (sid in pendingDraftIds) {
-                removeSessionModel(sid)
-                saveDraft(sid, SessionDraft())
-            }
+            for (sid in pendingDraftIds) removeSessionModel(sid)
+            discardSessionDrafts(pendingDraftIds)
+            forgetDeletedSessionPictures(pendingDraftIds)
         }
         publishCache()
         persistLists()
@@ -4032,7 +4072,7 @@ class HostModel(
         }
     }
 
-    /** Returns the versioned cache key (`file@updatedAt`) for a Bot's custom photo avatar. */
+    /** Returns the versioned cache key (`file@updatedAt`) for the picture of a Bot's uploaded or pack avatar. */
     internal fun botAvatarVersionKey(botId: String, file: String): String {
         val cleanFile = file.trim()
         if (cleanFile.isEmpty()) return ""
@@ -4041,9 +4081,16 @@ class HostModel(
     }
 
     private fun botAvatarSnapshotKey(bot: BotView): String? {
-        val img = bot.avatar as? BotAvatar.Image ?: return null
-        val file = img.file.trim().takeIf { it.isNotEmpty() } ?: return null
+        val file = bot.avatar.imageFile ?: return null
         return botAvatarVersionKey(file, bot.updatedAt)
+    }
+
+    /** Whether both avatars show the same picture, so nothing has to be read again. */
+    private fun isSamePicture(previous: BotAvatar?, next: BotAvatar): Boolean = when (next) {
+        is BotAvatar.Image -> previous is BotAvatar.Image && previous.file == next.file
+        // The computer copies every pack avatar to the same file name, so the avatar itself has to match.
+        is BotAvatar.Pack -> previous == next
+        is BotAvatar.Preset, is BotAvatar.Monogram, is BotAvatar.Unknown -> false
     }
 
     private fun evictCachedBotAvatar(botId: String) {
@@ -4091,7 +4138,7 @@ class HostModel(
         }
     }
 
-    /** Reads a Bot's custom avatar from the host, distinguishing missing vs unreachable errors. */
+    /** Reads the picture of a Bot's avatar from the host, distinguishing missing vs unreachable errors. */
     internal suspend fun readBotAvatarResult(botId: String): BotAvatarFetchResult {
         if (!isOnline) return BotAvatarFetchResult.Unreachable
         val dataUrl = try {
@@ -4106,7 +4153,7 @@ class HostModel(
         return BotAvatarFetchResult.Bytes(bytes)
     }
 
-    /** Loads and caches a Bot's custom uploaded avatar data URL from the host. */
+    /** Loads and caches the data URL of a Bot's uploaded or pack avatar from the host. */
     suspend fun loadBotAvatarDataUrl(botId: String, cacheKey: String): String? {
         val fullKey = "$botId:$cacheKey"
         botAvatarCache[fullKey]?.let { return it }
@@ -4147,10 +4194,8 @@ class HostModel(
             if (changes.avatar != null && changes.avatar !is BotAvatar.Image) {
                 evictCachedBotAvatar(botId)
             } else if (updatedKey != null) {
-                val prevImage = previousBot?.avatar as? BotAvatar.Image
-                val nextImage = updated.avatar as? BotAvatar.Image
-                val sameImageFile = prevImage != null && nextImage != null && prevImage.file == nextImage.file
-                if (changes.avatar is BotAvatar.Image || (changes.avatar == null && sameImageFile)) {
+                val samePicture = isSamePicture(previousBot?.avatar, updated.avatar)
+                if (changes.avatar is BotAvatar.Image || (changes.avatar == null && samePicture)) {
                     locallySyncedBotAvatarVersions[botId] = updatedKey
                     BotAvatarRegistry.retagVersion(id, botId, updatedKey)
                 }

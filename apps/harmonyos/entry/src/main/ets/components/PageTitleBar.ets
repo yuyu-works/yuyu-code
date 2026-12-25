@@ -33,6 +33,8 @@ export struct PageTitleBar {
   @Prop showDivider: boolean = false;
   /** Optional top safe-area inset when mounted outside an already top-padded root container. */
   @Prop topInset: number = 0;
+  /** What is behind it, or '' for the ground of the app. */
+  @Prop ground: string = '';
   onBack: () => void = () => {};
 
   private resolvedBackSymbol(): Resource {
@@ -114,7 +116,7 @@ export struct PageTitleBar {
       }
       .width('100%')
       .padding({ top: Math.max(0, this.topInset) })
-      .backgroundColor(this.palette.app)
+      .backgroundColor(this.ground.length > 0 ? this.ground : this.palette.app)
       .border({ width: { bottom: this.showDivider ? 0.5 : 0 }, color: this.palette.line });
     }
   }

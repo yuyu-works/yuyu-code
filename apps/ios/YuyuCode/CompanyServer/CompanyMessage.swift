@@ -10,16 +10,20 @@ import os
 /// A wide button whose words wrap instead of being cut, as at the largest text sizes.
 struct WideButton: View {
   let title: String
+  var icon: ImageResource?
   var kind = YuyuButtonStyle.Kind.secondary
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
-      Text(verbatim: title)
-        .lineLimit(nil)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 8)
+      HStack(spacing: 6) {
+        if let icon { Image(icon: icon).accessibilityHidden(true) }
+        Text(verbatim: title)
+          .lineLimit(nil)
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.vertical, 8)
+      }
     }
     .buttonStyle(YuyuButtonStyle(kind: kind, size: .large, fill: true))
   }
@@ -202,25 +206,41 @@ private struct RemoveServerAlert: ViewModifier {
   @Binding var isPresented: Bool
   let removed: () -> Void
   @Environment(AppModel.self) private var app
+  @State private var isRemoving = false
 
   func body(content: Content) -> some View {
-    content.alert(
-      server.map { yuyuText("Remove \($0.name)?") } ?? "", isPresented: $isPresented, presenting: server
-    ) { server in
-      Button("Cancel", role: .cancel) {}
-      Button(yuyuText("Remove"), role: .destructive) {
-        do {
-          try app.removeCompanyServer(id: server.id)
-          removed()
-        } catch {
-          Logger.server.error("Could not remove a server: \(error.localizedDescription)")
-          app.toast = Toast(message: yuyuText("Couldn’t remove it. Try again."), action: String(localized: "OK")) {}
+    content
+      .disabled(isRemoving)
+      .overlay {
+        if isRemoving {
+          DotMatrix(phase: .chase, size: 18, tint: Palette.ink3).accessibilityLabel(Text("Loading"))
+            .padding(22)
+            .raised(.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
       }
-    } message: { _ in
-      Text(
-        "This device forgets its certificate and your sign-in there. Nothing on the server is deleted. To use it again, you’ll add, check and sign in again.",
-        tableName: "Yuyu")
+      .alert(
+        server.map { yuyuText("Remove \($0.name)?") } ?? "", isPresented: $isPresented, presenting: server
+      ) { server in
+        Button("Cancel", role: .cancel) {}
+        Button(yuyuText("Remove"), role: .destructive) { Task { await remove(server) } }
+      } message: { _ in
+        Text(
+          "This phone forgets its certificate, your sign-in and its team keys. To use it again, you’ll add it, sign in and get approved again.",
+          tableName: "Yuyu")
+      }
+  }
+
+  private func remove(_ server: ServerInstance) async {
+    isRemoving = true
+    defer { isRemoving = false }
+    // Its teams would keep a phone on their lists that nobody uses.
+    await app.teams.leave(server)
+    do {
+      try app.removeCompanyServer(id: server.id)
+      removed()
+    } catch {
+      Logger.server.error("Could not remove a server: \(error.localizedDescription)")
+      app.toast = Toast(message: yuyuText("Couldn’t remove it. Try again."), action: String(localized: "OK")) {}
     }
   }
 }
@@ -234,7 +254,7 @@ struct CompanyHome: View {
 
   var body: some View {
     let trouble = app.companyTrouble
-    let answered = app.companyWatch.answered
+    let answered = app.companyWatch.answered && app.teams.isSettled
     ZStack(alignment: .top) {
       if let trouble {
         // A new trouble takes the place of the last one, with no word of it left over.
@@ -252,7 +272,7 @@ struct CompanyHome: View {
   private var words: CompanyWords {
     CompanyWords(
       icon: .users, tone: .blue, title: yuyuText("No teams here yet"),
-      text: yuyuText("You can’t join teams in the mobile app yet. Open invites on a computer for now."),
+      text: yuyuText("When someone sends you an invite link, open it to join."),
       note: app.canUseOwnComputers
         ? yuyuText("Your own computers keep running. Switch back to see them.") : nil)
   }
@@ -260,11 +280,14 @@ struct CompanyHome: View {
   private var noTeams: some View {
     VStack(spacing: 0) {
       if let ends = app.companySignInEnds { CompanySignInEnds(ends: ends) }
-      CompanyMessage(words: words) {
-        if app.canUseOwnComputers {
-          WideButton(title: CompanyAction.personal.title, kind: .primary) { app.useOwnComputers() }
-        }
-      }
+      CompanyMessage(words: words) { ways }
+    }
+  }
+
+  @ViewBuilder private var ways: some View {
+    WideButton(title: yuyuText("Join with invite link…"), kind: .primary) { app.openInvite() }
+    if app.canUseOwnComputers {
+      WideButton(title: CompanyAction.personal.title) { app.useOwnComputers() }
     }
   }
 
@@ -273,13 +296,11 @@ struct CompanyHome: View {
     let name = app.activeInstance.name
     let slow = app.companyWatch.slow
     return VStack(spacing: 0) {
-      CompanyMessage(words: words) {
-        if app.canUseOwnComputers { WideButton(title: CompanyAction.personal.title) {} }
-      }
-      .redacted(reason: .placeholder)
-      .disabled(true)
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(Text("Connecting to \(name)…", tableName: "Yuyu"))
+      CompanyMessage(words: words) { ways }
+        .redacted(reason: .placeholder)
+        .disabled(true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Connecting to \(name)…", tableName: "Yuyu"))
       Text(verbatim: yuyuText("Still connecting to \(name)…"))
         .font(Typography.facts)
         .foregroundStyle(Palette.ink3)

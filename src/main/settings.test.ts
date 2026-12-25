@@ -1384,6 +1384,84 @@ describe("a plugin's items in a patch", () => {
   })
 })
 
+describe('what the keys in a server were given for', () => {
+  const header = { name: 'Authorization', value: 'fixture-one' }
+  const server = (url: string, over: Record<string, unknown> = {}) => ({
+    id: 'manual:0b6e4f2c-6b7a-4f5e-9d2a-3c1b2a4d5e6f',
+    name: 'notes',
+    title: 'Notes',
+    source: 'manual',
+    version: null,
+    spec: { type: 'http', transport: 'streamable-http', url, headers: [header] },
+    agents: 'all',
+    on: true,
+    ...over,
+  })
+  const put = (store: SettingsStore, entry: unknown, options?: { synced: true }) =>
+    store.update({ marketplace: { mcpEdit: { put: [entry] } } }, options)
+  const targets = (store: SettingsStore) => store.get().marketplace.mcp[0]?.keyTargets
+
+  it('is written with the change of the address, and read back', async () => {
+    const store = await SettingsStore.load(dir)
+    put(store, server('https://one.example/mcp'))
+    expect(targets(store)).toBeUndefined()
+    put(store, server('https://two.example/mcp'))
+    expect(targets(store)).toEqual({ Authorization: ['https://one.example'] })
+    put(store, server('https://two.example/v2', { on: false }))
+    await store.flush()
+    const again = await SettingsStore.load(dir)
+    expect(targets(again)).toEqual({ Authorization: ['https://one.example'] })
+    again.update({ marketplace: { mcp: [server('https://one.example/mcp')] } })
+    expect(targets(again)).toBeUndefined()
+  })
+
+  it('is no word of the client that sends the edit', async () => {
+    const store = await SettingsStore.load(dir)
+    put(store, server('https://one.example/mcp'))
+    const keyTargets = { Authorization: ['https://two.example'] }
+    put(store, server('https://two.example/mcp', { keyTargets }))
+    expect(targets(store)).toEqual({ Authorization: ['https://one.example'] })
+    put(store, server('https://two.example/mcp', { keyTargets }), { synced: true })
+    expect(targets(store)).toEqual(keyTargets)
+  })
+
+  it('comes back with a server that was removed', async () => {
+    const store = await SettingsStore.load(dir)
+    put(store, server('https://one.example/mcp'))
+    put(store, server('https://two.example/mcp'))
+    const [removed] = store.get().marketplace.mcp
+    store.update({ marketplace: { mcpEdit: { remove: [removed!.id] } } })
+    put(store, removed)
+    expect(targets(store)).toEqual({ Authorization: ['https://one.example'] })
+  })
+
+  it('takes in the present address once confirmed as it was shown', async () => {
+    const store = await SettingsStore.load(dir)
+    const { id } = server('')
+    put(store, server('https://one.example/mcp'))
+    put(store, server('https://two.example/mcp'))
+    expect(() => store.confirmMcpKeys(id, 'https://three.example')).toThrow()
+    expect(targets(store)).toEqual({ Authorization: ['https://one.example'] })
+    store.confirmMcpKeys(id, 'https://two.example')
+    expect(targets(store)).toEqual({
+      Authorization: ['https://one.example', 'https://two.example'],
+    })
+  })
+
+  it('is unknown when the file has it damaged', async () => {
+    const store = await SettingsStore.load(dir)
+    for (const [damaged, read] of [
+      ['https://two.example', { Authorization: [] }],
+      [{ Authorization: 'https://two.example' }, { Authorization: [] }],
+      [{ Authorization: [1, 'https://one.example'] }, { Authorization: ['https://one.example'] }],
+    ] as const) {
+      const entry = server('https://two.example/mcp', { keyTargets: damaged })
+      put(store, entry, { synced: true })
+      expect(targets(store)).toEqual(read)
+    }
+  })
+})
+
 describe("a server's tools and projects in a patch", () => {
   const server = {
     id: 'manual:0b6e4f2c-6b7a-4f5e-9d2a-3c1b2a4d5e6f',

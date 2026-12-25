@@ -436,7 +436,8 @@ struct McpServerPage: View {
           sheet = .keys(server)
         } label: {
           LabeledContent {
-            let stored = (model.keys[server.id] ?? []).count
+            let saved = model.savedInputs(server.id)
+            let stored = server.spec.inputs.count { saved.contains($0.name) }
             Text(stored > 0 ? "\(stored) saved" : "Set up")
               .foregroundStyle(Palette.ink3)
           } label: {
@@ -628,6 +629,8 @@ private struct McpInstalledHero: View {
     switch check {
     case .needsSignIn?:
       return (String(localized: "Sign in expired"), .fox, .alert)
+    case .keysHeld?:
+      return (McpWords.keysHeld, .fox, .alert)
     case .error?:
       return (String(localized: "Error"), .bad, .alertCircle)
     case .checking?:
@@ -704,6 +707,12 @@ private struct McpInstalledHero: View {
             .foregroundStyle(Palette.ink3)
             .lineLimit(1)
         }
+      }
+
+      if server.on, check == .keysHeld {
+        Text(verbatim: McpWords.keysHeldNote(host))
+          .font(Typography.scaled(13.5, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink2)
       }
 
       if let fix = fixCTA {

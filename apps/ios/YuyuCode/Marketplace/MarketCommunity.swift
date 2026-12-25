@@ -1585,7 +1585,7 @@ struct BundleSheet: View {
   @Environment(\.dismiss) private var dismiss
 
   private var host: HostModel { model.host }
-  private var keys: [String] { kept.map { model.keys[$0.id] ?? [] } ?? [] }
+  private var keys: [String] { kept.map { model.savedInputs($0.id) } ?? [] }
   /// A text field's row (`.field`): 44 high, 12 in.
   fileprivate static let field = EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12)
 
