@@ -112,6 +112,7 @@ import {
   type BoundProvider,
 } from '@renderer/features/agents/provider-menu-rows'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
+import { useSuggestedModelLabel } from '@renderer/features/agents/suggested-model'
 import { railKeyDown, usePickerFocus } from '@renderer/features/agents/picker-keys'
 import { ThemedModelButton } from '@renderer/features/agents/themed-model-button'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
@@ -1771,12 +1772,15 @@ export const AgentModelPicker = memo(function AgentModelPicker({
 
   // Roles list (when viewing the top Roles slot in New session or Session).
   const startableAgents = useMemo(() => agents.filter(canStart), [agents])
+  const modelLabel = useSuggestedModelLabel(hostId)
   const roleRows = useMemo<PickerModel[]>(() => {
     if (!isRolesView || !roles || roles.length === 0) return []
     const rows: PickerModel[] = roles.map((role) => {
       const { agent, model, effort } = role.suggests
       const found = suggestedAgent(startableAgents, agent)
-      const suggests = [found ? nameOf(found) : agent, model, effort].filter(Boolean)
+      const suggests = [found ? nameOf(found) : agent, modelLabel(agent, model), effort].filter(
+        Boolean,
+      )
       const subtitle =
         suggests.length > 0 ? suggests.join(' · ') : tSession('newSession.role.anyAgent')
       const originTag =
@@ -1807,7 +1811,18 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       })
     }
     return rows
-  }, [isRolesView, roles, startableAgents, nameOf, tSession, t, shownRole, onClearRole, surface])
+  }, [
+    isRolesView,
+    roles,
+    startableAgents,
+    nameOf,
+    modelLabel,
+    tSession,
+    t,
+    shownRole,
+    onClearRole,
+    surface,
+  ])
 
   // Effort, selects, switches, actions for the viewed card.
   const shownEffortValue = (() => {

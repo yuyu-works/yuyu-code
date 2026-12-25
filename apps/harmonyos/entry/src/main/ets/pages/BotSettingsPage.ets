@@ -32,6 +32,7 @@ import {
   effectiveBotGrants,
   isBotDefaultChat,
   isBotMcpToolGrant,
+  isDefaultChoice,
   mcpToolGrantsOf,
   MEMORY_DRAFT_BODY_CHARS,
   MEMORY_DRAFT_DESCRIPTION_CHARS,
@@ -512,7 +513,8 @@ export struct BotSettingsPage {
     const modelOpt = opt?.config.find((c): boolean => c.category === 'model');
     const defaultModel = typeof modelOpt?.value === 'string' ? modelOpt.value : undefined;
     const activeModel = bot.model !== undefined && bot.model.length > 0 ? bot.model : defaultModel;
-    return this.store.selectableEffortOption(this.hostId, bot.agentId, activeModel)?.choices ?? [];
+    const choices = this.store.selectableEffortOption(this.hostId, bot.agentId, activeModel)?.choices ?? [];
+    return choices.filter((c: ConfigChoice): boolean => !isDefaultChoice(c));
   }
 
   private currentModelLabel(bot: BotView): string {
@@ -901,7 +903,7 @@ export struct BotSettingsPage {
   @Builder
   private EffortMenu(bot: BotView) {
     Menu() {
-      MenuItem({ content: ((bot.effort?.length ?? 0) === 0 ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
+      MenuItem({ content: ((bot.effort ?? '').length === 0 || bot.effort === 'default' ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
         .onClick((): void => { void this.patchBot({ clearEffort: true }); });
       ForEach(this.effortChoices(bot), (choice: ConfigChoice) => {
         MenuItem({ content: (bot.effort === choice.value ? '✓ ' : '') + choice.name })

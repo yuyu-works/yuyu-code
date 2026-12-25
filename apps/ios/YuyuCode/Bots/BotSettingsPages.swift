@@ -435,13 +435,16 @@ struct BotAgentPage: View {
               }
           }
         }
-        if let stops = effort?.effortStops, !stops.isEmpty {
+        // The row above the levels already stands for the agent's own Default.
+        if let stops = effort?.effortStops.filter({ !$0.isDefault }), !stops.isEmpty {
           BotChoiceRow(
             title: Text("Reasoning effort"), icon: .think,
             value: BotDisplay.effortDisplayName(for: bot, on: host) ?? String(localized: "Model default")
           ) {
             [
-              .row(String(localized: "Model default"), on: bot.effort == nil, disabled: !online) {
+              .row(
+                String(localized: "Model default"), on: bot.effort == nil || bot.effort == "default", disabled: !online
+              ) {
                 guard bot.effort != nil else { return }
                 save(BotChanges(clearEffort: true))
               }

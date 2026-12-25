@@ -6,6 +6,7 @@
 // - RoutineTimeLimitRow (time limit presets)
 
 import {
+  isDefaultChoice,
   providerEffortOptionId,
   showingConfigOptions,
 } from '@yuyu/kit';
@@ -168,6 +169,19 @@ export struct RoutineWhereRows {
       this.agentId,
       optionValue(this.options, cfg.id),
     );
+  }
+
+  /** What is listed below the row that stands for the agent's own Default. */
+  private choicesBelowDefault(cfg: SessionConfig): ConfigChoice[] {
+    return cfg.category === 'model'
+      ? this.modelChoicesFor(cfg)
+      : cfg.choices.filter((ch: ConfigChoice): boolean => !isDefaultChoice(ch));
+  }
+
+  /** The value picked for the option, empty for the agent's own Default however it was kept. */
+  private pickedValue(cfg: SessionConfig): string {
+    const value = optionValue(this.options, cfg.id);
+    return cfg.category !== 'model' && value.toLowerCase() === 'default' ? '' : value;
   }
 
   private modelConfig(): SessionConfig | undefined {
@@ -481,10 +495,10 @@ export struct RoutineWhereRows {
       Row({ space: 10 }) {
         Text(routineCopy(this.lang).fieldDefault)
           .fontSize(13.5)
-          .fontWeight(optionValue(this.options, cfg.id).length === 0 ? 600 : 400)
-          .fontColor(optionValue(this.options, cfg.id).length === 0 ? this.palette.control : this.palette.ink)
+          .fontWeight(this.pickedValue(cfg).length === 0 ? 600 : 400)
+          .fontColor(this.pickedValue(cfg).length === 0 ? this.palette.control : this.palette.ink)
           .layoutWeight(1);
-        if (optionValue(this.options, cfg.id).length === 0) {
+        if (this.pickedValue(cfg).length === 0) {
           YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
         }
       }
@@ -521,15 +535,15 @@ export struct RoutineWhereRows {
       });
 
       ForEach(
-        cfg.category === 'model' ? this.modelChoicesFor(cfg) : cfg.choices,
+        this.choicesBelowDefault(cfg),
         (ch: ConfigChoice) => {
           Row({ space: 10 }) {
             Text(ch.name)
               .fontSize(13.5)
-              .fontWeight(optionValue(this.options, cfg.id) === ch.value ? 600 : 400)
-              .fontColor(optionValue(this.options, cfg.id) === ch.value ? this.palette.control : this.palette.ink)
+              .fontWeight(this.pickedValue(cfg) === ch.value ? 600 : 400)
+              .fontColor(this.pickedValue(cfg) === ch.value ? this.palette.control : this.palette.ink)
               .layoutWeight(1);
-            if (optionValue(this.options, cfg.id) === ch.value) {
+            if (this.pickedValue(cfg) === ch.value) {
               YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
             }
           }

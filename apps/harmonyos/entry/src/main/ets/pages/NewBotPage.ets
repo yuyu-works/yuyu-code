@@ -12,6 +12,7 @@ import {
   botGrantDisplayLabel,
   botGrantId,
   defaultBotAvatar,
+  isDefaultChoice,
   mergeBotGrants,
   sanitizeBotHandleInput,
   shouldSetCreatedBotAsPersonal,
@@ -193,7 +194,8 @@ export struct NewBotPage {
     const modelOpt = opt?.config.find((c): boolean => c.category === 'model');
     const defaultModel = typeof modelOpt?.value === 'string' ? modelOpt.value : undefined;
     const activeModel = this.model.length > 0 ? this.model : defaultModel;
-    return this.store.selectableEffortOption(this.hostId, this.agentId, activeModel)?.choices ?? [];
+    const choices = this.store.selectableEffortOption(this.hostId, this.agentId, activeModel)?.choices ?? [];
+    return choices.filter((c: ConfigChoice): boolean => !isDefaultChoice(c));
   }
 
   private currentModelLabel(): string {

@@ -341,8 +341,10 @@ struct NewBotPage: View {
             String(localized: "Reasoning effort"), icon: .think, value: effortName,
             steps.map { step in
               .row(step.name, on: step.value == effortValue) {
-                guard step.value != effort else { return }
-                effort = step.value
+                // Default is no level of its own, so the Bot keeps none.
+                let picked = step.isDefault ? nil : step.value
+                guard picked != effort else { return }
+                effort = picked
               }
             }))
       }

@@ -1389,7 +1389,9 @@ private fun BotModelSettingsCard(
     val effortOption = remember(hostState.agentOptions, hostState.providers, bot.agentId, effectiveModelId) {
         hostState.selectableEffortOption(bot.agentId, effectiveModelId)
     }
+    // The menu's first row already stands for the agent's own Default.
     val effortChoices = effortOption?.choices.orEmpty()
+        .filterNot { it.value.equals("default", ignoreCase = true) }
 
     BotFormSectionCard(
         title = YuyuStrings.t("Model"),
@@ -1518,7 +1520,7 @@ private fun BotModelSettingsCard(
                 ) {
                     DropdownMenuItem(
                         text = { Text(YuyuStrings.t("Model default"), style = YuyuType.facts, color = colors.ink) },
-                        trailingIcon = if (bot.effort.isNullOrBlank()) {
+                        trailingIcon = if (bot.effort.isNullOrBlank() || bot.effort == "default") {
                             { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                         } else null,
                         onClick = {
