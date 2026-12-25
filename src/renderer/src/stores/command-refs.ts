@@ -51,10 +51,6 @@ function touchAndTrim(hostId: string | null, key: string): void {
   })
 }
 
-export function commandRefKey(hostId: string | null, hash: string): string {
-  return keyOf(hostId, hash)
-}
-
 export function useCommandRef(hostId: string | null, hash: string | undefined): CommandRefEntry {
   return useCommandRefsStore((state) =>
     hash !== undefined ? (state.byKey[keyOf(hostId, hash)] ?? EMPTY) : EMPTY,
