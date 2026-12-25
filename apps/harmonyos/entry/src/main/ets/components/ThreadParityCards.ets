@@ -10,12 +10,17 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   elapsed,
+  formatEffortChoiceLabel,
+  formatModelChoiceLabel,
+  formatProviderChoicesInText,
   formatToolShortName,
   wordedText,
 } from '@yuyu/kit';
 import type {
   FromYuyuEvent,
+  HostModelProvider,
   HostSummary,
+  ModelChoiceOptionEntry,
   RemoteDelegationEntry,
   SessionSummary,
   SessionViewer,
@@ -24,6 +29,7 @@ import type {
   StepCheckPickItem,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import { formatRoutineDateTime } from '../theme/RoutineStrings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -788,6 +794,9 @@ export struct StepCheckCard {
   @Prop toolTitle: string = '';
   @Prop checkData: StepCheckData;
   @Prop durationLabel: string = '';
+  @Prop agentOptions: ModelChoiceOptionEntry[] = [];
+  @Prop providers: HostModelProvider[] = [];
+  @Prop hostAgents: LiveAgent[] = [];
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -810,9 +819,39 @@ export struct StepCheckCard {
     return steps.length > 0 ? `${s.stepCheckPickTitle} · ${steps.join(', ')}` : s.stepCheckPickTitle;
   }
 
+  private pickHeading(item: StepCheckPickItem): string {
+    let agentLabel = item.agentId;
+    for (let i = 0; i < this.hostAgents.length; i++) {
+      if (this.hostAgents[i].id === item.agentId && this.hostAgents[i].name.length > 0) {
+        agentLabel = this.hostAgents[i].name;
+        break;
+      }
+    }
+    const modelLabel = formatModelChoiceLabel(
+      item.agentId,
+      item.model,
+      this.agentOptions,
+      this.providers,
+    );
+    const effortLabel = formatEffortChoiceLabel(
+      item.agentId,
+      item.model,
+      item.effort,
+      this.agentOptions,
+      this.providers,
+    );
+    const parts: string[] = [agentLabel];
+    if (modelLabel !== null) parts.push(modelLabel);
+    if (effortLabel !== null) parts.push(effortLabel);
+    parts.push(item.step);
+    return parts.join(' · ');
+  }
+
   private lineLabel(line: StepCheckLine): string {
     const detail = wordedText(line.detailMessage, line.detail ?? '', this.lang);
-    if (!line.ok && detail.length > 0) return detail;
+    if (!line.ok && detail.length > 0) {
+      return formatProviderChoicesInText(detail, this.providers);
+    }
     const zh = this.lang === 'zh-CN';
     switch (line.check) {
       case 'outcome':
@@ -924,7 +963,7 @@ export struct StepCheckCard {
           if (this.checkData.picks.length > 0) {
             ForEach(this.checkData.picks, (item: StepCheckPickItem, idx: number) => {
               Column({ space: 4 }) {
-                Text(`${item.agentId}${item.model !== undefined ? ` · ${item.model}` : ''}${item.effort !== undefined ? ` · ${item.effort}` : ''} · ${item.step}`)
+                Text(this.pickHeading(item))
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.threadInk);

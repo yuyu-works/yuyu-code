@@ -19,6 +19,7 @@ import {
   composerControls,
   extractComposerLinkChips,
   filterSlashCommands,
+  formatModelChoiceLabel,
   isBooleanOption,
   mentionQueryAt,
   previewSuggestionText,
@@ -36,6 +37,7 @@ import type {
   ComposerLinkChip,
   ConfigChoice,
   ContentRefItem,
+  HostModelProvider,
   HostSummary,
   MentionQuery,
   PromptSuggestionVisibilityInput,
@@ -210,6 +212,7 @@ export struct ComposerBar {
   @Prop activeProvider: SessionProviderView | null = null;
   @Prop activeProviderName: string = '';
   @Prop activeProviderModelName: string = '';
+  @Prop providers: HostModelProvider[] = [];
   @Prop officialDisabled: boolean = false;
   @Prop hasUsableProvider: boolean = false;
   @Prop reduceMotion: boolean = false;
@@ -786,7 +789,9 @@ export struct ComposerBar {
     const option = this.modelOption();
     if (option === undefined) return this.session.agentName;
     const choice = option.choices.find((item: ConfigChoice): boolean => item.value === option.value);
-    return choice?.name ?? this.session.model;
+    if (choice !== undefined && choice.name.length > 0) return choice.name;
+    const fallbackRaw = typeof option.value === 'string' && option.value.length > 0 ? option.value : this.session.model;
+    return formatModelChoiceLabel(this.session.agentId, fallbackRaw, [], this.providers) ?? fallbackRaw;
   }
 
   private speedBadge(): string | null {

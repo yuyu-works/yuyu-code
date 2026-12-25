@@ -522,11 +522,9 @@ export struct BotChatPage {
 
   private firstModelLabel(bot: BotView): string {
     const activeModel = this.pickedModel.length > 0 ? this.pickedModel : (bot.model ?? '');
-    const cfg = this.modelConfig();
-    if (activeModel.length > 0 && cfg !== undefined) {
-      const choice = cfg.choices.find((c: ConfigChoice): boolean => c.value === activeModel);
-      if (choice !== undefined) return choice.name;
-      return activeModel;
+    if (activeModel.length > 0) {
+      const formatted = this.store.formatModelChoiceLabel(this.hostId, this.effectiveAgentId(), activeModel);
+      if (formatted !== null) return formatted;
     }
     return this.store.agentNameForHost(this.hostId, this.effectiveAgentId());
   }

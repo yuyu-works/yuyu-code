@@ -68,7 +68,15 @@ export struct TaskTimeline {
     const parts: string[] = [];
     if (r.by !== undefined) {
       parts.push(this.store.agentDisplayName(this.hostId, r.by.agentId));
-      if (r.by.model !== null && r.by.model.length > 0) parts.push(r.by.model);
+      const modelLabel = this.store.formatModelChoiceLabel(this.hostId, r.by.agentId, r.by.model);
+      if (modelLabel !== null) parts.push(modelLabel);
+      const effortLabel = this.store.formatEffortChoiceLabel(
+        this.hostId,
+        r.by.agentId,
+        r.by.model,
+        r.by.effort,
+      );
+      if (effortLabel !== null) parts.push(effortLabel);
     }
     if (r.startedAt !== undefined && r.endedAt !== undefined && r.endedAt > r.startedAt) {
       parts.push(formatCompactDuration(r.endedAt - r.startedAt, this.lang));

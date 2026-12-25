@@ -205,7 +205,12 @@ export struct TaskStepsCard {
     const pick = this.effectivePick(step);
     if (pick === undefined) return workflowCopy(this.lang).taskStepsAuto;
     const name = this.store.agentDisplayName(this.hostId, pick.agentId);
-    return pick.model !== null && pick.model.length > 0 ? `${name} · ${pick.model}` : name;
+    const modelLabel = this.store.formatModelChoiceLabel(this.hostId, pick.agentId, pick.model);
+    const effortLabel = this.store.formatEffortChoiceLabel(this.hostId, pick.agentId, pick.model, pick.effort);
+    const parts: string[] = [name];
+    if (modelLabel !== null) parts.push(modelLabel);
+    if (effortLabel !== null) parts.push(effortLabel);
+    return parts.join(' · ');
   }
 
   build() {

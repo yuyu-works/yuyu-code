@@ -265,8 +265,15 @@ export struct TaskFlowchart {
     }
     if (facts.pick !== undefined) {
       const name = this.store.agentDisplayName(this.hostId, facts.pick.agentId);
-      if (!narrow && facts.pick.model !== null && facts.pick.model.length > 0) {
-        return `${name} · ${facts.pick.model}`;
+      if (!narrow) {
+        const modelLabel = this.store.formatModelChoiceLabel(
+          this.hostId,
+          facts.pick.agentId,
+          facts.pick.model,
+        );
+        if (modelLabel !== null) {
+          return `${name} · ${modelLabel}`;
+        }
       }
       return name;
     }

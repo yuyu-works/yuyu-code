@@ -198,14 +198,12 @@ export struct NewBotPage {
 
   private currentModelLabel(): string {
     if (this.model.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.modelChoices().find((c: ConfigChoice): boolean => c.value === this.model);
-    return hit !== undefined ? hit.name : this.model;
+    return this.store.formatModelChoiceLabel(this.hostId, this.agentId, this.model) ?? this.model;
   }
 
   private currentEffortLabel(): string {
     if (this.effort.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.effortChoices().find((c: ConfigChoice): boolean => c.value === this.effort);
-    return hit !== undefined ? hit.name : this.effort;
+    return this.store.formatEffortChoiceLabel(this.hostId, this.agentId, this.model, this.effort) ?? this.effort;
   }
 
   private canCreate(): boolean {

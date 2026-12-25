@@ -517,14 +517,12 @@ export struct BotSettingsPage {
 
   private currentModelLabel(bot: BotView): string {
     if (bot.model === undefined || bot.model.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.modelChoices(bot).find((c: ConfigChoice): boolean => c.value === bot.model);
-    return hit !== undefined ? hit.name : bot.model;
+    return this.store.formatModelChoiceLabel(this.hostId, bot.agentId, bot.model) ?? bot.model;
   }
 
   private currentEffortLabel(bot: BotView): string {
     if (bot.effort === undefined || bot.effort.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.effortChoices(bot).find((c: ConfigChoice): boolean => c.value === bot.effort);
-    return hit !== undefined ? hit.name : bot.effort;
+    return this.store.formatEffortChoiceLabel(this.hostId, bot.agentId, bot.model, bot.effort) ?? bot.effort;
   }
 
   private grants(bot: BotView): BotGrant[] {

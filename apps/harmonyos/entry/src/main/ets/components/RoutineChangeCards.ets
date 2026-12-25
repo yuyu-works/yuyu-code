@@ -192,8 +192,10 @@ function formatAgentWithModel(
   store: AppStore,
 ): string {
   const parts: string[] = [store.agentDisplayName(hostId, agentId)];
-  if (model !== undefined && model.length > 0) parts.push(model);
-  if (effort !== undefined && effort.length > 0) parts.push(effort);
+  const modelLabel = store.formatModelChoiceLabel(hostId, agentId, model);
+  if (modelLabel !== null) parts.push(modelLabel);
+  const effortLabel = store.formatEffortChoiceLabel(hostId, agentId, model, effort);
+  if (effortLabel !== null) parts.push(effortLabel);
   return parts.join(' · ');
 }
 

@@ -172,9 +172,9 @@ export struct BotQuickDispatchSheet {
     return modelOpt?.choices ?? [];
   }
 
-  private resolvedModelName(agentId: string, model: string): string {
-    const found = this.modelChoices(agentId).find((c: ConfigChoice): boolean => c.value === model);
-    return found !== undefined ? found.name : model;
+  private resolvedModelName(agentId: string, model: string, targetHostId?: string): string {
+    const hostId = targetHostId ?? this.resolvedModelHostId();
+    return this.store.formatModelChoiceLabel(hostId, agentId, model) ?? model;
   }
 
   private agentSelectionLabel(): string {
@@ -183,7 +183,7 @@ export struct BotQuickDispatchSheet {
     if (this.customAgentId.length === 0) {
       const agentName = this.store.agentNameForHost(this.hostId, lb.agentId);
       if (lb.model !== undefined && lb.model.length > 0) {
-        const ml = this.resolvedModelName(lb.agentId, lb.model);
+        const ml = this.resolvedModelName(lb.agentId, lb.model, this.hostId);
         return this.lang === 'zh-CN' ? `Bot 默认 (${ml})` : `Bot default (${ml})`;
       }
       return this.lang === 'zh-CN' ? `Bot 默认 (${agentName})` : `Bot default (${agentName})`;

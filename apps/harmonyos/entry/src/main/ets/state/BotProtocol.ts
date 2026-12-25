@@ -2,6 +2,7 @@
 // Mirrors YuyuKit/BotTypes.swift and YuyuKit/HostClient+Bots.swift.
 
 import type {
+  ModelChoiceOptionEntry,
   BotAuthorizedFolder,
   BotAuthorizedHost,
   BotAuthorizedProject,
@@ -208,11 +209,7 @@ import { parsePluginSettingEntry } from './MarketplaceProtocol';
 
 type WireObj = Record<string, unknown>;
 
-export interface AgentStartOptions {
-  agentId: string;
-  config: SessionConfig[];
-  levels?: Record<string, SessionConfig>;
-  noLevels?: string[];
+export interface AgentStartOptions extends ModelChoiceOptionEntry {
   remembered?: Record<string, string | boolean>;
   startMode?: string;
 }

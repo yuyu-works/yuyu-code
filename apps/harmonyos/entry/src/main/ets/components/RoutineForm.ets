@@ -127,6 +127,14 @@ export struct RoutineWhereRows {
 
   private choiceLabel(cfg: SessionConfig, rawVal: string): string {
     if (rawVal.length === 0) return routineCopy(this.lang).fieldDefault;
+    if (cfg.category === 'model') {
+      return this.store.formatModelChoiceLabel(this.hostId, this.agentId, rawVal) ?? rawVal;
+    }
+    if (cfg.category === 'thought_level') {
+      const modelCfg = this.modelConfig();
+      const modelVal = modelCfg !== undefined ? optionValue(this.options, modelCfg.id) : '';
+      return this.store.formatEffortChoiceLabel(this.hostId, this.agentId, modelVal, rawVal) ?? rawVal;
+    }
     const found = cfg.choices.find((ch: ConfigChoice): boolean => ch.value === rawVal);
     return found !== undefined ? found.name : rawVal;
   }

@@ -55,6 +55,9 @@ import {
   CodexDeviceSignInTransport,
   CodexSignInTransportError,
   defaultProviderViewFor,
+  formatEffortChoiceLabel,
+  formatModelChoiceLabel,
+  formatProviderChoicesInText,
   HostModelProvider,
   isOfficialDisabledFor,
   offersCodexDeviceSignIn,
@@ -7982,6 +7985,44 @@ export class AppStore {
 
   providersForHost(hostId: string): HostModelProvider[] {
     return this.hostProvidersByHost[hostId] ?? [];
+  }
+
+  formatModelChoiceLabel(
+    hostId: string,
+    agentId: string,
+    rawValue: string | null | undefined,
+    includeProvider: boolean = true,
+  ): string | null {
+    return formatModelChoiceLabel(
+      agentId,
+      rawValue,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
+      includeProvider,
+    );
+  }
+
+  formatEffortChoiceLabel(
+    hostId: string,
+    agentId: string,
+    modelRawValue: string | null | undefined,
+    effortRawValue: string | null | undefined,
+  ): string | null {
+    return formatEffortChoiceLabel(
+      agentId,
+      modelRawValue,
+      effortRawValue,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
+    );
+  }
+
+  formatProviderChoicesInText(
+    hostId: string,
+    text: string,
+    includeProvider: boolean = true,
+  ): string {
+    return formatProviderChoicesInText(text, this.providersForHost(hostId), includeProvider);
   }
 
   providerForHost(hostId: string, providerId: string): HostModelProvider | undefined {

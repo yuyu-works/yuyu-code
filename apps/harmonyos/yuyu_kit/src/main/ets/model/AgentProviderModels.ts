@@ -1,7 +1,8 @@
 // Pure ArkTS-strict agent-provider routing, default selection, and officialDisabled
 // filtering helpers aligned with Kettu's shared agent-providers contract.
 
-import type { ConfigChoice } from './DomainModels';
+import { effortOptionForModel, isBooleanOption } from './ConfigOptions';
+import type { ConfigChoice, SessionConfig } from './DomainModels';
 import type {
   AgentProviderBindingConfig,
   AgentProvidersConfig,
@@ -549,4 +550,243 @@ export function resolveSessionProviderModelLabel(
     }
   }
   return view.model;
+}
+
+
+export interface ModelChoiceOptionEntry {
+  agentId: string;
+  config: SessionConfig[];
+  levels?: Record<string, SessionConfig>;
+  noLevels?: string[];
+}
+
+export interface ModelAndEffortLabels {
+  model: string | null;
+  effort: string | null;
+}
+
+const KNOWN_EFFORT_LEVELS: string[] = [
+  'none',
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+];
+
+function isChoiceTokenDelimiter(ch: string): boolean {
+  return (
+    ch === ' ' ||
+    ch === '\t' ||
+    ch === '\n' ||
+    ch === '\r' ||
+    ch === '"' ||
+    ch === "'" ||
+    ch === ',' ||
+    ch === ')' ||
+    ch === ';'
+  );
+}
+
+function isTrailingSentencePunctuation(ch: string): boolean {
+  return ch === '.' || ch === ',' || ch === ';' || ch === ':' || ch === '!' || ch === '?';
+}
+
+function findOptionEntry(
+  agentOptions: ModelChoiceOptionEntry[],
+  agentId: string,
+): ModelChoiceOptionEntry | undefined {
+  for (let i = 0; i < agentOptions.length; i++) {
+    if (agentOptions[i].agentId === agentId) return agentOptions[i];
+  }
+  return undefined;
+}
+
+function findModelChoiceName(
+  entry: ModelChoiceOptionEntry | undefined,
+  rawValue: string,
+): string | null {
+  if (entry === undefined) return null;
+  for (let i = 0; i < entry.config.length; i++) {
+    const opt = entry.config[i];
+    if (opt.category !== 'model' || isBooleanOption(opt)) continue;
+    for (let j = 0; j < opt.choices.length; j++) {
+      if (opt.choices[j].value === rawValue) {
+        const trimmedName = opt.choices[j].name.trim();
+        if (trimmedName.length > 0 && !trimmedName.startsWith(PROVIDER_CHOICE_PREFIX)) {
+          return trimmedName;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Formats a stored model value (official id, encoded `kettu-provider:<id>/<model>`, or unknown id)
+ * for display. Checks the agent's model catalog first, then decodes provider choices and falls back
+ * to the raw model id when the provider is no longer present.
+ */
+export function formatModelChoiceLabel(
+  agentId: string,
+  rawValue: string | null | undefined,
+  agentOptions: ModelChoiceOptionEntry[],
+  providers: HostModelProvider[],
+  includeProvider: boolean = true,
+): string | null {
+  const trimmed = rawValue !== undefined && rawValue !== null ? rawValue.trim() : '';
+  if (trimmed.length === 0) return null;
+
+  const listed = findModelChoiceName(findOptionEntry(agentOptions, agentId), trimmed);
+  if (listed !== null) return listed;
+
+  const decoded = decodeProviderModelChoice(trimmed);
+  if (decoded !== null) {
+    let provider: HostModelProvider | undefined = undefined;
+    for (let i = 0; i < providers.length; i++) {
+      if (providers[i].id === decoded.providerId) {
+        provider = providers[i];
+        break;
+      }
+    }
+    let modelName: string | undefined = undefined;
+    if (provider !== undefined) {
+      for (let j = 0; j < provider.models.length; j++) {
+        if (provider.models[j].id === decoded.modelId) {
+          modelName = provider.models[j].name;
+          break;
+        }
+      }
+    }
+    const display = providerModelDisplayName(decoded.modelId, modelName);
+    const provName = provider !== undefined ? provider.name.trim() : '';
+    if (includeProvider && provName.length > 0) {
+      return `${provName} · ${display}`;
+    }
+    return display;
+  }
+
+  return trimmed;
+}
+
+/**
+ * Formats a stored reasoning-effort value for display using the agent's cached level choices or
+ * provider effort naming rules.
+ */
+export function formatEffortChoiceLabel(
+  agentId: string,
+  modelRawValue: string | null | undefined,
+  effortRawValue: string | null | undefined,
+  agentOptions: ModelChoiceOptionEntry[],
+  providers: HostModelProvider[],
+): string | null {
+  const trimmedEffort = effortRawValue !== undefined && effortRawValue !== null ? effortRawValue.trim() : '';
+  if (trimmedEffort.length === 0) return null;
+
+  const rawModel = modelRawValue !== undefined && modelRawValue !== null ? modelRawValue.trim() : '';
+  const modelKey = rawModel.length > 0 ? rawModel : undefined;
+
+  const entry = findOptionEntry(agentOptions, agentId);
+  if (entry !== undefined) {
+    const effortOpt = effortOptionForModel(entry.config, entry.levels, entry.noLevels, modelKey);
+    if (effortOpt !== undefined) {
+      for (let i = 0; i < effortOpt.choices.length; i++) {
+        if (effortOpt.choices[i].value === trimmedEffort) {
+          const name = effortOpt.choices[i].name.trim();
+          if (name.length > 0) return name;
+        }
+      }
+    }
+  }
+
+  if (modelKey !== undefined) {
+    const decoded = decodeProviderModelChoice(modelKey);
+    if (decoded !== null) {
+      let reasoningDisabled = false;
+      for (let i = 0; i < providers.length; i++) {
+        if (providers[i].id === decoded.providerId) {
+          for (let j = 0; j < providers[i].models.length; j++) {
+            if (providers[i].models[j].id === decoded.modelId) {
+              if (providers[i].models[j].reasoning === false) {
+                reasoningDisabled = true;
+              }
+              break;
+            }
+          }
+          break;
+        }
+      }
+      const lower = trimmedEffort.toLowerCase();
+      if (!reasoningDisabled && KNOWN_EFFORT_LEVELS.includes(lower)) {
+        const harness = harnessIdOf(agentId);
+        if (harness === 'pi') {
+          return `Thinking: ${lower}`;
+        }
+        return `${lower.charAt(0).toUpperCase()}${lower.slice(1)}`;
+      }
+    }
+  }
+
+  return trimmedEffort;
+}
+
+/** Formats both model and reasoning-effort labels together. */
+export function formatModelAndEffortLabels(
+  agentId: string,
+  modelRawValue: string | null | undefined,
+  effortRawValue: string | null | undefined,
+  agentOptions: ModelChoiceOptionEntry[],
+  providers: HostModelProvider[],
+  includeProvider: boolean = true,
+): ModelAndEffortLabels {
+  return {
+    model: formatModelChoiceLabel(agentId, modelRawValue, agentOptions, providers, includeProvider),
+    effort: formatEffortChoiceLabel(agentId, modelRawValue, effortRawValue, agentOptions, providers),
+  };
+}
+
+/**
+ * Replaces embedded `kettu-provider:<id>/<model>` tokens in user-facing diagnostic text with
+ * readable model names while preserving surrounding punctuation.
+ */
+export function formatProviderChoicesInText(
+  text: string,
+  providers: HostModelProvider[],
+  includeProvider: boolean = true,
+): string {
+  if (!text.includes(PROVIDER_CHOICE_PREFIX)) return text;
+  let out = '';
+  let cursor = 0;
+  while (cursor < text.length) {
+    const start = text.indexOf(PROVIDER_CHOICE_PREFIX, cursor);
+    if (start < 0) {
+      out += text.slice(cursor);
+      break;
+    }
+    out += text.slice(cursor, start);
+    let end = start + PROVIDER_CHOICE_PREFIX.length;
+    while (end < text.length && !isChoiceTokenDelimiter(text.charAt(end))) {
+      end++;
+    }
+    let coreEnd = end;
+    while (
+      coreEnd > start + PROVIDER_CHOICE_PREFIX.length &&
+      isTrailingSentencePunctuation(text.charAt(coreEnd - 1))
+    ) {
+      coreEnd--;
+    }
+    const core = text.slice(start, coreEnd);
+    const trailing = text.slice(coreEnd, end);
+    if (decodeProviderModelChoice(core) !== null) {
+      const label = formatModelChoiceLabel('', core, [], providers, includeProvider);
+      out += `${label ?? core}${trailing}`;
+    } else {
+      out += text.slice(start, end);
+    }
+    cursor = end;
+  }
+  return out;
 }
