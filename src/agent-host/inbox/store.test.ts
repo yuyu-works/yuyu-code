@@ -6,19 +6,30 @@ import { ALREADY_ANSWERED } from '@shared/agent-host'
 import {
   AGENT_INBOX_DEFAULT_LATER_MS,
   AGENT_INBOX_LIMITS,
+  type AgentInboxItem,
   type AgentInboxListStatus,
 } from '@shared/agent-inbox'
 import { HostError } from '../errors'
 import {
   agentInboxFile,
-  AgentInboxStore,
+  AgentInboxStore as BaseAgentInboxStore,
   isAutoFailureSupersededByLastTurn,
   LEGACY_AUTO_REPORT_ARCHIVE_OUTCOME,
   reconcileOpenAgentInbox,
   type AgentInboxChangedEvent,
+  type AgentInboxFile,
+  type AgentInboxStoreOptions,
 } from './store'
 
 const dirs: string[] = []
+const stores: BaseAgentInboxStore[] = []
+
+class AgentInboxStore extends BaseAgentInboxStore {
+  constructor(options: AgentInboxStoreOptions) {
+    super(options)
+    stores.push(this)
+  }
+}
 
 async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-agent-inbox-store-'))
@@ -26,8 +37,53 @@ async function makeTempDir(): Promise<string> {
   return dir
 }
 
+function memoryInboxFile(items: AgentInboxItem[] = []): AgentInboxStoreOptions['file'] {
+  let stored: AgentInboxFile = { version: 1, items, legacyAutoReportsArchivedAt: 1 }
+  return {
+    load: () => Promise.resolve(stored),
+    save: (data) => {
+      stored = data
+    },
+    flush: () => Promise.resolve(),
+  }
+}
+
+function makeHandOffItem(
+  id: string,
+  title: string,
+  createdAt: number,
+  doneAt?: number,
+): AgentInboxItem {
+  return {
+    id,
+    sessionId: 's1',
+    kind: 'hand_off',
+    renderKind: 'question',
+    title,
+    taskTitle: 'T',
+    createdAt,
+    updatedAt: doneAt ?? createdAt,
+    unread: doneAt === undefined,
+    status: doneAt === undefined ? 'open' : 'done',
+    ...(doneAt !== undefined
+      ? {
+          done: {
+            answer: 'archive',
+            at: doneAt,
+            label: 'Archived',
+            outcome: 'Archived',
+          },
+        }
+      : {}),
+  }
+}
+
 afterEach(async () => {
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  try {
+    for (const store of stores.splice(0)) await store.flush()
+  } finally {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  }
 })
 
 /** Every page of a list from `cursor` on, as the ids of its items. */
@@ -265,11 +321,16 @@ describe('AgentInboxStore', () => {
   })
 
   it('reads a list in pages that neither skip nor repeat what stays put (#1005)', async () => {
-    const dir = await makeTempDir()
     let now = 10_000
     let seq = 0
+    const items = Array.from({ length: 1_000 }, (_, index) => {
+      // Three at a time in one millisecond, so a page ends between equals too.
+      if (seq % 3 === 0) now += 10
+      const id = `ibx-item${String(++seq).padStart(8, '0')}`
+      return makeHandOffItem(id, `Open ${index + 1}`, now)
+    })
     const store = new AgentInboxStore({
-      file: agentInboxFile(dir, () => {}),
+      file: memoryInboxFile(items),
       now: () => now,
       random: () => `item${String(++seq).padStart(8, '0')}`,
     })
@@ -279,7 +340,7 @@ describe('AgentInboxStore', () => {
       if (seq % 3 === 0) now += 10
       return store.add({ sessionId: 's1', kind: 'hand_off', title, taskTitle: 'T' }).id
     }
-    const ids = Array.from({ length: 1_000 }, (_, index) => post(`Open ${index + 1}`))
+    const ids = items.map((item) => item.id)
 
     const pages = readPages(store)
     expect(pages.map((page) => page.length)).toEqual(Array(10).fill(AGENT_INBOX_LIMITS.pageItems))
@@ -313,21 +374,24 @@ describe('AgentInboxStore', () => {
   })
 
   it('answers a client that reads no pages with no more than it kept before (#1005)', async () => {
-    const dir = await makeTempDir()
     let now = 10_000
+    let seq = 0
+    const nextId = () => `ibx-item${String(++seq).padStart(8, '0')}`
+    const doneItems = Array.from({ length: 30 }, (_, index) => {
+      const createdAt = (now += 10)
+      const doneAt = (now += 10)
+      return makeHandOffItem(nextId(), `Done ${index + 1}`, createdAt, doneAt)
+    })
+    const openItems = Array.from({ length: 1_000 }, (_, index) =>
+      makeHandOffItem(nextId(), `Open ${index + 1}`, (now += 10)),
+    )
     const store = new AgentInboxStore({
-      file: agentInboxFile(dir, () => {}),
+      file: memoryInboxFile([...doneItems, ...openItems]),
       now: () => (now += 10),
     })
     await store.load()
-    const post = (title: string) =>
-      store.add({ sessionId: 's1', kind: 'hand_off', title, taskTitle: 'T' }).id
-    const doneIds = Array.from({ length: 30 }, (_, index) => {
-      const id = post(`Done ${index + 1}`)
-      store.archive(id)
-      return id
-    })
-    const openIds = Array.from({ length: 1_000 }, (_, index) => post(`Open ${index + 1}`))
+    const doneIds = doneItems.map((item) => item.id)
+    const openIds = openItems.map((item) => item.id)
 
     // The newest open ones, and room for the done ones behind them.
     const newest = openIds.slice(-AGENT_INBOX_LIMITS.unpagedOpenItems).toReversed()

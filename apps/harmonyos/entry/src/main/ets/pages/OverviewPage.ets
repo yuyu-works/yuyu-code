@@ -659,12 +659,16 @@ export struct OverviewPage {
         .fontSize(scaledFont(13.5, this.textStep()))
         .fontWeight(this.activeTab === tab ? FontWeight.Medium : FontWeight.Regular)
         .fontColor(this.activeTab === tab ? this.palette.ink : this.palette.ink3)
-        .maxLines(1);
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(1);
       if (tab === 'review' && this.waitingCount() > 0) {
         Text(this.waitingCount() > 99 ? '99+' : `${this.waitingCount()}`)
           .fontSize(scaledFont(11, this.textStep()))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.hasBlocking() ? '#FFFFFF' : this.palette.ink2)
+          .maxLines(1)
+          .flexShrink(0)
           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
           .borderRadius(999)
           .backgroundColor(this.hasBlocking() ? this.palette.attDot : this.palette.subtle);
@@ -672,6 +676,7 @@ export struct OverviewPage {
     }
     .layoutWeight(1)
     .height(32)
+    .padding({ left: 6, right: 6 })
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
     .borderRadius(9)
