@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createExec, type Exec } from './exec'
-import { commitFiles, discardFiles, resolveChangeTargets } from './operations'
+import { commitFiles, discardFiles, pull, push, resolveChangeTargets } from './operations'
 import { parsePorcelainFiles } from './parse'
 import { createGitService } from './service'
 
@@ -30,6 +30,80 @@ const ENV = {
   GIT_CONFIG_NOSYSTEM: '1',
   LC_ALL: 'C',
 }
+
+describe('network sync progress timeouts', () => {
+  it('uses progress output and inactivity timeouts for pull and push', async () => {
+    const calls: Array<{ args: readonly string[]; options: Parameters<Exec>[2] }> = []
+    const exec: Exec = async (_file, args, options) => {
+      calls.push({ args: [...args], options })
+      return { code: 0, stdout: '', stderr: '', failure: null, message: '' }
+    }
+
+    await pull(exec, '/repo')
+    await push(exec, '/repo', 'main', {
+      remote: 'origin',
+      branch: 'main',
+      setUpstream: false,
+    })
+
+    expect(calls.map(({ args }) => args)).toEqual([
+      ['-c', 'fetch.unpackLimit=1', 'pull', '--progress', '--ff-only', '--no-rebase'],
+      ['push', '--porcelain', '--progress', '--', 'origin', 'refs/heads/main:refs/heads/main'],
+    ])
+    expect(calls.map(({ options }) => options)).toEqual([
+      expect.objectContaining({
+        timeoutMs: 60_000,
+        idleTimeoutMs: 60_000,
+        queueTimeoutMs: 600_000,
+      }),
+      expect.objectContaining({
+        timeoutMs: 60_000,
+        idleTimeoutMs: 60_000,
+        queueTimeoutMs: 600_000,
+      }),
+    ])
+  })
+
+  it('names pull rather than the Git config argument in its idle timeout error', async () => {
+    const exec: Exec = async () => ({
+      code: null,
+      stdout: '',
+      stderr: '',
+      failure: 'timeout',
+      message: 'timed out',
+    })
+    await expect(pull(exec, '/repo')).rejects.toThrow(
+      'git pull timed out after 60 s without output',
+    )
+  })
+
+  it('removes progress rows from successful and failed sync output but keeps remote messages', async () => {
+    const stderr =
+      'Receiving objects: 100% (8/8), done.\r\nremote: Total 12 (delta 3), reused 4\nremote: rejected by policy\nremote: https://github.com/acme/repo/pull/42'
+    const successful: Exec = async () => ({
+      code: 0,
+      stdout: '',
+      stderr,
+      failure: null,
+      message: '',
+    })
+    const log = await pull(successful, '/repo')
+    expect(log).toContain('remote: rejected by policy')
+    expect(log).toContain('https://github.com/acme/repo/pull/42')
+    expect(log).not.toContain('Receiving objects')
+    expect(log).not.toContain('Total 12')
+
+    const rejected: Exec = async () => ({
+      code: 1,
+      stdout: '',
+      stderr,
+      failure: null,
+      message: 'rejected',
+    })
+    await expect(pull(rejected, '/repo')).rejects.toThrow(/remote: rejected by policy/)
+    await expect(pull(rejected, '/repo')).rejects.not.toThrow(/Receiving objects|Total 12/)
+  })
+})
 
 function gitSync(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, env: ENV, encoding: 'utf8' }).trim()

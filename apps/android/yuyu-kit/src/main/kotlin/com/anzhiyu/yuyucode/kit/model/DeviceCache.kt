@@ -240,6 +240,15 @@ class HostCache {
         loaded = true
     }
 
+    /**
+     * The sessions of [before], the summaries held until the host sent its lists again, that it
+     * deleted meanwhile. It lists no Routine's sessions, nor maybe those of a kind newer than this
+     * app, so that one of these is missing says nothing.
+     */
+    fun deletedSessions(before: Map<String, SessionSummary>): Set<String> = before.values
+        .filter { it.id !in _summaries && it.origin != SessionOrigin.ROUTINE && it.origin != SessionOrigin.UNKNOWN }
+        .mapTo(hashSetOf()) { it.id }
+
     /** Updates the No project group's sort orders from the host. */
     fun loadNoProject(noProject: NoProject?) {
         this.noProject = noProject

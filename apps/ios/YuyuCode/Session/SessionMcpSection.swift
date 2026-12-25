@@ -256,6 +256,7 @@ private struct SessionMcpRow: View {
     case .needsSignIn: (String(localized: "Needs sign-in"), Palette.warning, Palette.limitWarn)
     case .byAgent: (String(localized: "Run by the agent"), Palette.ink3, Palette.faint)
     case .error(let reason): (reason, Palette.danger, Palette.limitBad)
+    case .keysHeld: (McpWords.keysHeld, Palette.warning, Palette.limitWarn)
     case .other: nil
     }
   }
@@ -265,6 +266,9 @@ private struct SessionMcpRow: View {
     var parts: [String] = []
     if server.state == .needsSignIn && !signsInHere && !server.project {
       parts.append(String(localized: "Sign in on \(computer)"))
+    }
+    if server.state == .keysHeld {
+      parts.append(String(localized: "Confirm them on \(computer)", table: "Yuyu"))
     }
     if let tools = server.tools { parts.append(String(localized: "\(tools) tools")) }
     if let tokens = server.tokens {

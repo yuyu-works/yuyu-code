@@ -1069,6 +1069,7 @@ internal fun ServerKeysSheet(
     host: HostModel,
     server: MarketServer,
     setKeys: Set<String>,
+    heldKeys: Set<String>,
     onDismiss: () -> Unit,
     onSaved: (Map<String, List<String>>) -> Unit,
 ) {
@@ -1092,8 +1093,13 @@ internal fun ServerKeysSheet(
         ) {
             Text(text = YuyuStrings.tf("%@ keys", server.title.ifBlank { server.name }), style = YuyuType.navTitle, color = colors.ink)
             server.spec.inputs.forEach { inp ->
+                val state = when (inp.name) {
+                    in heldKeys -> " (${YuyuStrings.t("not confirmed")})"
+                    in setKeys -> " (${YuyuStrings.t("set")})"
+                    else -> ""
+                }
                 Text(
-                    text = inp.name + if (inp.name in setKeys) " (${YuyuStrings.t("set")})" else "",
+                    text = inp.name + state,
                     style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink,
                 )

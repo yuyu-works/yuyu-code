@@ -302,6 +302,8 @@ export interface TestHostOptions {
   revealPath?: HostOptions['revealPath']
   projectDir?: string
   resolveEnv?: HostOptions['resolveEnv']
+  /** The program that stands in for the MCP bridge; without it the host has none. */
+  mcpBridgePath?: string
   /** Log readers for Usage on this computer, read by both the manager and the worker. */
   usageReaders?: readonly LogReader[]
   cacheTtl?: CacheTtlReader
@@ -467,6 +469,11 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
           started?.pluginSecretResult(callId, null)
         })
       }
+      // Main keeps a provider's key and says so.
+      if (message.type === 'host:provider-key') {
+        const { callId } = message
+        queueMicrotask(() => started?.providerKeyResult(callId, null))
+      }
       // The settings a plugin install reads are the defaults; also supports registering isolated config dirs.
       if (message.type === 'host:settings-call') {
         const { callId, call } = message
@@ -557,6 +564,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
         warning: null,
       })),
     sessionRouterPath: SESSION_ROUTER,
+    ...(options.mcpBridgePath ? { mcpBridgePath: options.mcpBridgePath } : {}),
     // No Node.js is found, so only the fake agent is available.
     probeNode: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
     detect: async (def, ctx) => {

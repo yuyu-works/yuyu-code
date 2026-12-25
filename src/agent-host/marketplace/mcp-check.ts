@@ -14,7 +14,7 @@ import type { NodeRuntime } from '@shared/host-control'
 import { findCommand, isExecutableFile, type Env } from '../find-command'
 import { allowsLocalMcpFetch, assertMcpUrl, createPublicFetch } from './mcp-fetch'
 
-import { resolveMcpReference } from './servers'
+import { heldCheck, resolveMcpReference, serverMasker, type ServerKeys } from './servers'
 
 interface CheckOptions {
   env: Env
@@ -38,15 +38,17 @@ function resultError(
 
 export async function checkMcp(
   server: MarketServer,
-  keys: ReadonlyMap<string, string>,
+  keys: ServerKeys,
   options: CheckOptions,
 ): Promise<McpCheck> {
   const { spec } = server
+  const held = heldCheck(server, keys)
+  if (held) return held
   const values: Record<string, string> = Object.create(null)
   const sensitive = new Set<string>()
   for (const item of spec.type === 'stdio' ? spec.env : spec.headers) {
     if ('input' in item) {
-      const value = keys.get(item.name)
+      const value = keys.get(item.name)?.value
       if (value === undefined) {
         if (item.required) return resultError('missing-variable', item.name)
         continue
@@ -207,7 +209,8 @@ export async function checkMcp(
     if (stdio) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT')
         return resultError('command-not-found')
-      let line = stderr.trimEnd().split(/\r?\n/).at(-1) ?? ''
+      const mask = serverMasker(server, new Map([[server.id, keys]]), undefined, options)
+      let line = mask(stderr).trimEnd().split(/\r?\n/).at(-1) ?? ''
       for (const secret of [...sensitive].sort((a, b) => b.length - a.length)) {
         if (secret) line = line.split(secret).join(REDACTED)
       }

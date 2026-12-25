@@ -165,6 +165,7 @@ export type MarketplaceAttentionKind =
   | 'found_elsewhere'
   | 'script_disabled'
   | 'needs_setup'
+  | 'keys_held'
   | 'update_needs_approval'
   | 'needs_approval';
 
@@ -211,6 +212,7 @@ export interface MarketplaceAttentionCounts {
   pluginUpdate: number;
   pluginError: number;
   mcpAuth: number;
+  mcpKeys: number;
   mcpToolsChanged: number;
   mcpError: number;
   mcpFound: number;
@@ -1303,6 +1305,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
     pluginUpdate: 0,
     pluginError: 0,
     mcpAuth: 0,
+    mcpKeys: 0,
     mcpToolsChanged: 0,
     mcpError: 0,
     mcpFound: 0,
@@ -1423,7 +1426,13 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       let updateVersion: string | null = null;
 
       if (enabled) {
-        if (connState === 'needs-reconnect' || checkState === 'needs-sign-in') {
+        if (checkState === 'error' && check !== null && check['held'] === true) {
+          status = 'needs_setup';
+          needsAttention = true;
+          attentionReason = 'Keys not confirmed';
+          attentionKind = 'keys_held';
+          attention.mcpKeys++;
+        } else if (connState === 'needs-reconnect' || checkState === 'needs-sign-in') {
           status = 'needs_sign_in';
           statusDetail = conn !== null ? asOptionalString(conn['reason']) : null;
           needsAttention = true;
@@ -1470,7 +1479,8 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       const srvAgents: 'all' | string[] = srv['agents'] === 'all'
         ? 'all'
         : (Array.isArray(srv['agents']) ? asStringArray(srv['agents']) : 'all');
-      const isProblem = status === 'needs_sign_in' || status === 'error' || status === 'needs_review';
+      const isProblem = status === 'needs_sign_in' || status === 'error' || status === 'needs_review' ||
+        status === 'needs_setup';
       items.push({
         id: itemId,
         kind: 'mcp',
@@ -2013,6 +2023,11 @@ export function formatAttentionBannerText(summary: MarketplaceInstalledSummary, 
     parts.push(zh
       ? `${c.mcpAuth} 个 MCP 需重新连接`
       : (c.mcpAuth === 1 ? '1 MCP needs sign-in' : `${c.mcpAuth} MCP need sign-in`));
+  }
+  if (c.mcpKeys > 0) {
+    parts.push(zh
+      ? `${c.mcpKeys} 个 MCP 的密钥待确认`
+      : (c.mcpKeys === 1 ? '1 MCP needs its keys confirmed' : `${c.mcpKeys} MCP need their keys confirmed`));
   }
   if (c.mcpToolsChanged > 0) {
     parts.push(zh ? `${c.mcpToolsChanged} 个 MCP 工具已变化` : `${c.mcpToolsChanged} MCP tools changed`);

@@ -723,6 +723,11 @@ export interface SessionOptions {
   /** An imported Claude transcript has no usable original working directory. */
   searchAllProjects?: true
   mcpServers?: readonly McpServer[]
+  /**
+   * Whether Kettu gave the session up as it opened, for one handed the bridge to Kettu's own server.
+   * The bridge's token ended then, so that it failed says nothing of what the agent takes.
+   */
+  givenUp?(): boolean
   /** Folders whose subfolders are skills Kettu adds, for an agent that takes extra skill roots. */
   skillRoots?: readonly string[]
   /** Plugin folders Kettu adds, for an agent that loads local plugins. */
@@ -925,6 +930,12 @@ export interface AgentConnection {
   readonly systemPromptAppend?: boolean
   /** Whether the agent starts a turn of its own to report once its background work ends. */
   readonly reportsBack?: boolean
+  /**
+   * Whether a subagent of the session's earlier prompts may still run without the host having heard
+   * of it, which holds until the agent's process exits. Absent where the host hears of every one
+   * that outlives its turn.
+   */
+  mayRunUntoldSubagents?(sessionId: string): boolean
   /**
    * Explicitly reports whether this live connection supports native `/compact` (false overrides
    * version-based assumptions when a runtime rejects the underlying RPC method).
@@ -1171,6 +1182,16 @@ export interface AgentConnection {
    * agent is told at start. False or missing where the agent asks for them as for any tool.
    */
   readonly allowsKettuTools?: boolean
+  /**
+   * Whether the agent refused a session for the stdio bridge to Kettu's own server, which then
+   * opened without it, as the later sessions of its process do.
+   */
+  readonly refusesOwnBridge?: boolean
+  /**
+   * The agent's own sessions its process has open, for an agent that keeps each until it exits,
+   * whatever Kettu does with it: one opened again goes on with the MCP servers it was opened with.
+   */
+  readonly keptOpen?: { has(sessionId: string): boolean }
   /**
    * yuyu: Whether it is sure to leave MCP tools out of a request to `model` until the model asks for
    * them. Missing where its harness does the same for every model, as `defersMcpTools` says.

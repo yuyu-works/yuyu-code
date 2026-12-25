@@ -71,6 +71,7 @@ export function Choice<T extends string>({
   options,
   head,
   warning,
+  also,
   foot,
   onChange,
 }: {
@@ -81,23 +82,33 @@ export function Choice<T extends string>({
   head?: string
   /** What to know about the option chosen now. */
   warning?: string | null
+  /** What else changes with another option, such as a setting of its own line. */
+  also?: string | null
   /** What to know about all of them, under the options. */
   foot?: string | null
   onChange: (value: T) => void
 }) {
+  const headId = useId()
   const noteId = useId()
   const picked = options.find((option) => option.value === value)
   const wide = options.some((option) => option.note !== undefined)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        render={<button type="button" className="k-set__line" aria-describedby={noteId} />}
+        render={
+          <button
+            type="button"
+            className="k-set__line"
+            aria-describedby={head ? `${headId} ${noteId}` : noteId}
+          />
+        }
       >
         <Face title={title} danger={picked?.danger ?? false}>
           {picked?.label ?? value}
         </Face>
       </DropdownMenuTrigger>
-      <Note id={noteId}>{paragraph([head ?? null, warning ?? null, foot ?? null])}</Note>
+      {head && <Note id={headId}>{head}</Note>}
+      <Note id={noteId}>{paragraph([warning ?? null, also ?? null, foot ?? null])}</Note>
       <DropdownMenuContent align="end" className={wide ? 'w-80' : 'min-w-44'}>
         <DropdownMenuRadioGroup
           value={value}
@@ -123,7 +134,9 @@ export function Choice<T extends string>({
                 >
                   {option.label}
                   {option.hint && (
-                    <span className="ml-1.5 font-normal text-tertiary">{option.hint}</span>
+                    <span className="ml-1.5 inline-block font-normal text-tertiary">
+                      {option.hint}
+                    </span>
                   )}
                 </span>
                 {option.note && (
@@ -140,7 +153,7 @@ export function Choice<T extends string>({
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
-        {(warning || foot) && (
+        {(warning || also || foot) && (
           <div className="k-set__foot" aria-hidden>
             {warning && (
               <p data-warning="">
@@ -148,6 +161,7 @@ export function Choice<T extends string>({
                 {warning}
               </p>
             )}
+            {also && <p>{also}</p>}
             {foot && <p>{foot}</p>}
           </div>
         )}
@@ -224,7 +238,15 @@ export function MenuLine({
       {children(
         <TooltipTrigger
           delay={TIP_DELAY}
-          render={<button type="button" className="k-set__line" aria-describedby={noteId} />}
+          render={
+            <button
+              type="button"
+              className="k-set__line"
+              // The menu makes it a combobox, which its words give a value but no name.
+              aria-label={title}
+              aria-describedby={noteId}
+            />
+          }
         >
           <Face title={title}>{value}</Face>
         </TooltipTrigger>,

@@ -216,6 +216,13 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return this.held.reportsBack
   }
 
+  /** Any of its processes may, also one the session has left. */
+  mayRunUntoldSubagents(sessionId: string): boolean {
+    return [this.held, this.open, ...this.own].some(
+      (connection) => connection?.mayRunUntoldSubagents?.(sessionId) === true,
+    )
+  }
+
   get rewindsOpen(): boolean | undefined {
     return this.held.rewindsOpen
   }
@@ -240,6 +247,10 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
 
   get allowsKettuTools(): boolean | undefined {
     return this.held.allowsKettuTools
+  }
+
+  get refusesOwnBridge(): boolean {
+    return [this.held, this.open].some((connection) => connection?.refusesOwnBridge === true)
   }
 
   close(): void {

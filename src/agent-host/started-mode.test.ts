@@ -11,7 +11,9 @@ import {
   modeLabel,
   modeRank,
   modeWords,
+  narrowedMode,
   normalizeModeAlias,
+  ownRank,
   resolveStartedScope,
   safeUnrankedModeFrom,
   startableModes,
@@ -449,6 +451,31 @@ describe('the mode of a started session', () => {
     expect(safeUnrankedModeFrom(['act', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['build', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['yolo', 'act'])).toBeNull()
+  })
+})
+
+describe("the mode of a session that becomes the user's own", () => {
+  it('comes down to that of a session they start, and never goes up', () => {
+    expect(ownRank('codex', undefined)).toBe(3)
+    expect(ownRank('claude-code', null)).toBe(1)
+    expect(ownRank('claude-code', 'auto')).toBe(3)
+    expect(ownRank('claude-code', 'bypassPermissions')).toBe(FULL_ACCESS_RANK)
+    expect(ownRank('claude-code', 'of a later version')).toBe(1)
+
+    expect(narrowedMode('codex', 'agent-full-access', 3)).toBe('agent')
+    expect(narrowedMode('claude-code', 'bypassPermissions', 1)).toBe('default')
+    expect(narrowedMode('claude-code', 'bypassPermissions', 4)).toBe('bypassPermissions')
+    expect(narrowedMode('codex', 'read-only', 3)).toBe('read-only')
+    expect(narrowedMode('claude-code', 'plan', 1)).toBe('plan')
+  })
+
+  it('asks in place of full access where the modes have no ranks', () => {
+    const choices = ['yolo', 'build', 'ask'].map((value) => ({ value, name: value }))
+    expect(ownRank('opencode', 'build')).toBe(3)
+    expect(ownRank('opencode', 'yolo')).toBe(FULL_ACCESS_RANK)
+    expect(narrowedMode('opencode', 'yolo', 3, choices)).toBe('ask')
+    expect(narrowedMode('opencode', 'yolo', 4, choices)).toBe('yolo')
+    expect(narrowedMode('opencode', 'build', 3, choices)).toBe('build')
   })
 })
 

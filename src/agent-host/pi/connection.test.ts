@@ -1164,6 +1164,112 @@ describe('stopping and steering', () => {
   })
 })
 
+describe('what pi goes on with once its answer is out', () => {
+  const said = (role: string, words: string) => ({
+    role,
+    content: [{ type: 'text', text: words }],
+  })
+  const notice = { ...said('custom', 'The task is done'), customType: 'subagent-notify' }
+  const call = { type: 'toolCall', id: 'call-1', name: 'bash', arguments: {} }
+  const message = (one: object) => [
+    { type: 'message_start', message: one },
+    { type: 'message_end', message: one },
+  ]
+  /** A reply, whose text is the answer when it calls no tool. */
+  const reply = (...content: object[]) => [
+    { type: 'message_start', message: { role: 'assistant', stopReason: 'pending', content: [] } },
+    {
+      type: 'message_end',
+      message: {
+        ...said('assistant', 'Done'),
+        ...(content.length > 0 ? { content } : {}),
+        stopReason: content.length > 0 ? 'toolUse' : 'stop',
+      },
+    },
+  ]
+  const tool = { type: 'tool_execution_start', toolCallId: 'call-1', toolName: 'bash', args: {} }
+
+  /** A session whose run is at work on a prompt of the user. */
+  async function working() {
+    const { connection, spawned, cwd } = await connect({ version: '1.10.0' })
+    const { sessionId } = await connection.newSession(cwd)
+    const seen = watch()
+    connection.register(sessionId, seen.target)
+    const pi = spawned[0]!
+    pi.runs.push([{ type: 'agent_start' }, ...message(said('user', 'Thanks'))])
+    const turn = connection.prompt(sessionId, text('Thanks'))
+    turn.catch(() => {})
+    await tick()
+    const queued = () => ({ type: 'queue_update', steering: [...pi.queue], followUp: [] })
+    /** What pi sends as it takes the first message of its queue. */
+    const takesSteer = () => {
+      const words = pi.queue.shift()!
+      return [queued(), ...message(said('user', words))]
+    }
+    return {
+      turn,
+      queued,
+      takesSteer,
+      steer: (words: string) => connection.steer(sessionId, text(words)),
+      /** What Kettu was told of after pi sent `events`. */
+      after: async (...events: object[]) => {
+        pi.send(...events)
+        await tick()
+        return seen.effects.flatMap((effect) => (effect.kind === 'agentTurn' ? [effect.phase] : []))
+      },
+    }
+  }
+
+  it('tells of it as of a turn of its own, but not of what it takes up as it works', async () => {
+    const { after, turn } = await working()
+    expect(await after(...reply(call), tool, ...message(notice), ...reply())).toEqual([])
+    expect(await after(...message(notice))).toEqual([])
+    expect(await after(...reply(call))).toEqual(['joined'])
+    await after({ type: 'agent_settled', aborted: false })
+    await turn
+    expect(await after({ type: 'agent_start' })).toEqual(['joined', 'started'])
+    expect(await after(...reply(), ...message(notice), ...reply())).toEqual(['joined', 'started'])
+  })
+
+  it('tells of it too when it takes another run', async () => {
+    const { after } = await working()
+    await after(...reply(call), tool)
+    const again = [{ type: 'agent_end' }, { type: 'agent_start' }]
+    expect(await after(...again, ...message(notice), ...reply())).toEqual(['joined'])
+  })
+
+  it('takes what a message of the user sets off for theirs, but not that of an extension', async () => {
+    const { after, steer, takesSteer } = await working()
+    await steer('And this')
+    expect(await after(...reply(), ...message(notice), ...takesSteer(), ...reply())).toEqual([])
+    expect(await after(...message(said('user', 'Go on')), ...reply())).toEqual(['joined'])
+  })
+
+  it('tells a message of theirs from what it takes up while that waits', async () => {
+    const { after, steer, queued, takesSteer } = await working()
+    await steer('And this')
+    const other = [queued(), ...message(said('user', 'Go on'))]
+    expect(await after(...reply(), ...other, ...reply())).toEqual(['joined'])
+    expect(await after(...takesSteer(), ...reply())).toEqual(['joined'])
+  })
+
+  it('takes another try at the answer for a part of it, but not what follows its end', async () => {
+    const failed = message({ role: 'assistant', stopReason: 'error', errorMessage: 'Overloaded' })
+    const ends = (willRetry: boolean) => ({ type: 'agent_end', willRetry })
+    const goesOn = [{ type: 'agent_start' }, ...message(notice), ...reply()]
+    const { after } = await working()
+    expect(await after(...failed, ends(true), ...goesOn)).toEqual([])
+    const full = await working()
+    const room = [{ type: 'compaction_start' }, { type: 'compaction_end', willRetry: true }]
+    expect(await full.after(...failed, ends(false), ...room, ...goesOn)).toEqual([])
+    // An extension may ask for more of it, without a message.
+    expect(await full.after(ends(false), { type: 'agent_start' }, ...reply())).toEqual([])
+    const over = await working()
+    const compacted = { type: 'compaction_end', willRetry: false }
+    expect(await over.after(...failed, ends(false), compacted, ...goesOn)).toEqual(['joined'])
+  })
+})
+
 describe('options', () => {
   it('sets the model by its provider and id, and reads what pi settled on', async () => {
     const { connection, spawned, cwd } = await connect()

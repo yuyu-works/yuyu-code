@@ -13,11 +13,13 @@ struct RemoteDesktopView: View {
   @AppStorage("remoteDesktop.touchMode") private var touchMode = RemoteDesktopTouchMode.platformDefault
   @AppStorage("remoteDesktop.pointerSpeed") private var pointerSpeed = 1.0
   @AppStorage("remoteDesktop.mouseButtons") private var showsMouseKeys = true
+  @AppStorage("remoteDesktop.latency") private var showsLatency = true
   @State private var stream: RemoteDesktopStream
   @State private var viewport = RemoteDesktopViewport()
   /// Until the window tells, both sides stay clear of a camera cutout.
   @State private var cutoutOnRight = true
   @State private var panelOpen = false
+  @State private var showsDiagnostics = false
   @State private var typing = false
   @State private var keyboardTop: CGFloat?
   @State private var dictating = false
@@ -100,7 +102,8 @@ struct RemoteDesktopView: View {
       size: CGSize(
         width: proxy.size.width + safe.leading + safe.trailing, height: proxy.size.height + safe.top + safe.bottom),
       safe: .init(top: safe.top, left: safe.leading, bottom: safe.bottom, right: safe.trailing),
-      video: stream.pictureSize ?? CGSize(width: 1920, height: 1080), cutoutOnRight: cutoutOnRight)
+      video: stream.pictureSize ?? CGSize(width: 1920, height: 1080), cutoutOnRight: cutoutOnRight,
+      showsLatency: showsLatency)
   }
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
@@ -134,6 +137,16 @@ struct RemoteDesktopView: View {
 
       if panelOpen { panelCloser }
 
+      if showsLatency, !showsRouteCard {
+        RemoteDesktopLatencyLabel(
+          stream: stream, layout: layout, picture: pictureUnderLatency(layout), onTap: toggleDiagnostics
+        )
+        .disabled(dictating)
+        .offset(x: layout.latency.minX, y: layout.latency.minY)
+        // Sideways it is on the toolbar's ground.
+        .zIndex(sideways ? 1 : 0)
+      }
+
       if !typing, !dictating {
         RemoteDesktopToolbar(
           layout: layout, overPicture: layout.toolbarCoversPicture(in: viewport), canControl: stream.canControl,
@@ -146,8 +159,9 @@ struct RemoteDesktopView: View {
         if panelOpen {
           RemoteDesktopPanel(
             host: host, layout: layout, stream: stream, touchMode: $touchMode, pointerSpeed: $pointerSpeed,
-            showsMouseKeys: $showsMouseKeys, onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil,
-            onRotate: rotate, onVoice: dictate, onDisconnect: disconnectAndClose, onClose: closePanel
+            showsMouseKeys: $showsMouseKeys, showsLatency: $showsLatency, showsDiagnostics: $showsDiagnostics,
+            onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil, onRotate: rotate, onVoice: dictate,
+            onDisconnect: disconnectAndClose, onClose: closePanel
           )
           .transition(reduceMotion ? .opacity : .move(edge: layout.form == .upright ? .bottom : .trailing))
         }
@@ -163,6 +177,18 @@ struct RemoteDesktopView: View {
     .animation(motion, value: stream.canControl)
   }
 
+  /// Where a finger around the delay is the computer's, from where the delay stands: nowhere while it is
+  /// in the toolbar.
+  private func pictureUnderLatency(_ layout: RemoteDesktopLayout) -> CGRect? {
+    var picture = layout.picture(in: viewport)
+    if layout.form == .sideways {
+      guard typing || dictating else { return nil }
+      // The keyboard lifts it to the top of the screen.
+      picture = picture.union(CGRect(x: picture.minX, y: 0, width: picture.width, height: 0))
+    }
+    return picture.offsetBy(dx: -layout.latency.minX, dy: -layout.latency.minY)
+  }
+
   /// The computer's picture closes the panel over it, by a tap or a slide, and hears nothing of it.
   private var panelCloser: some View {
     Color.clear
@@ -176,6 +202,7 @@ struct RemoteDesktopView: View {
 
   private func tap(_ item: RemoteDesktopToolbar.Item) {
     guard item == .controls || stream.canControl else { return explain() }
+    if item == .controls, !panelOpen { showsDiagnostics = false }
     withAnimation(motion) {
       panelOpen = item == .controls && !panelOpen
       typing = item == .keyboard
@@ -184,6 +211,15 @@ struct RemoteDesktopView: View {
     case .allWindows: stream.sendMacro(.allWindows)
     case .desktop: stream.sendMacro(.desktop)
     case .keyboard, .controls: break
+    }
+  }
+
+  /// Opens the panel at how the stream does. A second tap closes it, as one on the picture does.
+  private func toggleDiagnostics() {
+    withAnimation(motion) {
+      typing = false
+      panelOpen = !(panelOpen && showsDiagnostics)
+      showsDiagnostics = true
     }
   }
 
@@ -231,6 +267,12 @@ struct RemoteDesktopView: View {
   private func notices(_ layout: RemoteDesktopLayout) -> some View {
     let room = layout.free
     let width = panelOpen && layout.form != .upright ? layout.panel.minX - room.minX : room.width
+    let widest = min(480, width - 24)
+    let column = CGRect(x: room.minX + (width - widest) / 2, y: room.minY, width: widest, height: room.height)
+    let latency = CGRect(
+      origin: layout.latency.origin, size: CGSize(width: Font.desktopSpace(164), height: RemoteDesktopLayout.touch))
+    // Under the delay unless it stands beside them.
+    let top = showsLatency && latency.intersects(column) ? latency.maxY : room.minY
     return VStack(spacing: 6) {
       if let hint {
         Text(verbatim: hint.text)
@@ -275,7 +317,7 @@ struct RemoteDesktopView: View {
     .padding(.horizontal, 12)
     .padding(.top, 8)
     .frame(width: max(0, width), alignment: .top)
-    .offset(x: room.minX, y: room.minY)
+    .offset(x: room.minX, y: top)
     .animation(motion, value: stream.agentOperator?.sessionId)
     .animation(motion, value: stream.notice?.id)
     .animation(motion, value: rotationRefused)

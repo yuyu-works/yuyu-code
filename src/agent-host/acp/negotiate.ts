@@ -412,6 +412,10 @@ export class DualAcpConnection implements AgentConnection {
     return this.delegate?.reportsBack === true
   }
 
+  mayRunUntoldSubagents(sessionId: string): boolean {
+    return this.delegate?.mayRunUntoldSubagents?.(sessionId) === true
+  }
+
   get hiddenSessions(): boolean {
     return this.delegate?.hiddenSessions === true
   }
@@ -422,6 +426,14 @@ export class DualAcpConnection implements AgentConnection {
 
   get allowsKettuTools(): boolean | undefined {
     return this.delegate?.allowsKettuTools
+  }
+
+  get refusesOwnBridge(): boolean | undefined {
+    return this.delegate?.refusesOwnBridge
+  }
+
+  get keptOpen(): AgentConnection['keptOpen'] {
+    return this.delegate?.keptOpen
   }
 
   get offersFullAccess(): (() => boolean) | undefined {

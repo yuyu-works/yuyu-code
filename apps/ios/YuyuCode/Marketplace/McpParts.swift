@@ -15,7 +15,7 @@ struct McpStateLabel: View {
   private var tone: Color? {
     switch check {
     case .connected?: Palette.success
-    case .needsSignIn?: Palette.warning
+    case .needsSignIn?, .keysHeld?: Palette.warning
     case .error?: Palette.danger
     default: nil
     }

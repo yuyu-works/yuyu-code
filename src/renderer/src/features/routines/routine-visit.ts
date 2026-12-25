@@ -1,5 +1,5 @@
 // What comes with visiting a routine's own page, as with New routine's: the ways out of it to the
-// Routines list, and the place each routine was scrolled to.
+// Routines list, which routine that was, and the place each one was scrolled to.
 
 import { useEffect, useLayoutEffect, useRef, type RefObject, type UIEvent } from 'react'
 import { backTo } from '@renderer/app/history'
@@ -10,6 +10,22 @@ import {
   useViewStore,
   type RoutinesSectionView,
 } from '@renderer/stores/view'
+
+let visited: string | null = null
+
+/** Remembers the routine whose page shows, for the list it goes back to. */
+export function useVisit(routineId: string): void {
+  useEffect(() => {
+    visited = routineId
+  }, [routineId])
+}
+
+/** The routine whose page was open before the list, said once. */
+export function takeVisit(): string | null {
+  const routineId = visited
+  visited = null
+  return routineId
+}
 
 /** The page's Back: to the Routines list. */
 export function leaveRoutine(): void {

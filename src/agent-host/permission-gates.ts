@@ -1,7 +1,8 @@
 // The one rule for Kettu's own confirmation cards, by the session's access tier. Every gate asks
 // `gateFor` instead of inventing its own rule:
 // - Full access passes what `PASSES_IN_FULL_ACCESS` says it may; each action still leaves its
-//   record line. Only the owner's own turns have that tier (`SessionManager.accessTier`).
+//   record line. Only the owner's own turns have that tier (`SessionManager.accessTier`), and some
+//   actions need more than that (`SessionManager.actsForUser`).
 // - Whatever cannot be taken back, goes out under the user's name or lets code run that the user
 //   has not seen waits for their answer in every mode, Full access included.
 // - Ask keeps each gate's own rule, which may itself apply an ordinary change directly with Undo.
@@ -63,11 +64,13 @@ export type GateDecision = 'allow' | 'ask' | 'default'
 
 /**
  * Whether Full access passes an action without a card; one it does not pass asks in every mode.
+ * `for_user` passes only what the user themselves asks for in the running turn: work that runs
+ * later goes by what a Bot or a Routine is told here.
  * A record rather than a list, so that a new action cannot pass before someone decides it here.
  * Some gates still ask inside an action that passes: settings that weaken a security boundary,
  * deleting a Routine and deleting a Bot.
  */
-const PASSES_IN_FULL_ACCESS: Record<GateAction, boolean> = {
+const PASSES_IN_FULL_ACCESS: Record<GateAction, boolean | 'for_user'> = {
   'settings.change': true,
   'extension.install': true,
   'mcp.add': true,
@@ -78,8 +81,8 @@ const PASSES_IN_FULL_ACCESS: Record<GateAction, boolean> = {
   'marketplace.delete': false,
   'repo.config': false,
   'workflow.approve': false,
-  'routine.change': true,
-  'bot.change': true,
+  'routine.change': 'for_user',
+  'bot.change': 'for_user',
   'project.register': true,
   'memory.global': true,
   'browser.upload': true,
@@ -91,13 +94,26 @@ const PASSES_IN_FULL_ACCESS: Record<GateAction, boolean> = {
   'ssh.exec.risky': false,
 }
 
-/** What a Kettu gate does with `action` for a session in `tier`. */
-export function gateFor(tier: AccessTier, action: GateAction): GateDecision {
-  if (!PASSES_IN_FULL_ACCESS[action]) return 'ask'
-  return tier === 'full' ? 'allow' : 'default'
+/**
+ * What a Kettu gate does with `action` for a session in `tier`; `forUser` as
+ * `SessionManager.actsForUser` tells it.
+ */
+export function gateFor(tier: AccessTier, action: GateAction, forUser = false): GateDecision {
+  const passes = PASSES_IN_FULL_ACCESS[action]
+  if (!passes) return 'ask'
+  return tier === 'full' && (passes === true || forUser) ? 'allow' : 'default'
 }
 
 /** Whether `gateFor` lets `action` through without a card for a session in `tier`. */
 export function gatePasses(tier: AccessTier, action: GateAction): boolean {
   return gateFor(tier, action) === 'allow'
+}
+
+/**
+ * `check` as a tool call comes in and again whenever its result is asked for: whoever called may
+ * be gone, and the user's own turn running, by the time the call makes its change.
+ */
+export function heldSinceCall(check: () => boolean): () => boolean {
+  const atCall = check()
+  return () => atCall && check()
 }

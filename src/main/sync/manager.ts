@@ -39,6 +39,7 @@ import {
 import type { ProviderEndpoints } from '@shared/providers'
 import type { RoutineSource } from '@shared/routines'
 import { isGivenFor, keyOriginsOf } from '@shared/yuyu/key-origins'
+import { joinedKeyTargets, withoutDigests, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
 import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import {
   isSameProviderChoice,
@@ -195,7 +196,13 @@ const HOST_SCOPES: Partial<
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
 export interface SyncApplyBatch {
   settings: Record<string, unknown>
-  upserts: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string; value: unknown }>
+  upserts: Array<{
+    domain: Exclude<ConfigSyncDomain, 'settings'>
+    itemId: string
+    value: unknown
+    /** The user of this computer has just approved it, as the approval describes it. */
+    approved?: true
+  }>
   expectedPluginSecrets?: MarketKeyValues
   pluginChoiceCurrent?: PluginVersionCheck
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
@@ -611,6 +618,7 @@ interface SyncedCollectionItemPayload extends SentItem {
   keyOrigins?: string[]
   editedModels?: string[]
   presetOrigins?: string[]
+  keyTargets?: KeyTargets
 }
 
 interface StagedExecutableEntry {
@@ -628,8 +636,15 @@ interface PersistedSettingsGroupState {
   remoteItemId?: string
   /** True while local field changes have not yet been confirmed by a successful remote PUT. */
   pendingUpload?: boolean
+  unanswered?: Unanswered
   fields: ScalarFieldMap
 }
+
+/**
+ * The checksums of what left as a new item without an answer. The cloud may have any of them, so
+ * none counts as never synced before a pull has shown what is there.
+ */
+type Unanswered = string[]
 
 interface PersistedItemState extends BesideItem {
   /** Before editing client preferences, so a retry can still tell which fields both sides changed. */
@@ -656,6 +671,7 @@ interface PersistedItemState extends BesideItem {
   preservedLocalChecksum?: string
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
+  unanswered?: Unanswered
   /** Deleted because its project goes by another key now, where the content already is. */
   moved?: boolean
   /** True while an unresolved conflict holds this item from automatic reconcile, upload, or tombstone. */
@@ -699,8 +715,9 @@ interface PersistedSyncState {
   quotaBytes: number | null
   settingsGroups: Record<string, PersistedSettingsGroupState>
   /**
-   * The agents whose start mode the cloud last had. One that a newer value leaves out was cleared
-   * there, while one that is not listed was never synced. Missing when nothing tells the two apart.
+   * The agents whose start mode the cloud last had, or may have from an upload without an answer.
+   * One that a newer value leaves out was cleared there, while one that is not listed was never
+   * synced. Missing when nothing tells the two apart.
    */
   syncedModes?: string[]
   items: Record<string, PersistedItemState>
@@ -722,6 +739,8 @@ interface PersistedSyncState {
   coverage?: string[]
   /** This key has opened or written something in this vault. */
   keyConfirmed?: boolean
+  /** Uploads are noted before they leave. Earlier versions left no note of those without an answer. */
+  notesUploads?: true
 }
 
 interface RemoteIssue extends SyncIssue {
@@ -778,6 +797,8 @@ interface LocalRead {
   /** Client preferences as last synced, which stand in for those unset or held here. */
   knownPrefs: Readonly<Record<string, unknown>>
   originals: LocalOriginals
+  /** What the values of each MCP server here were given for, by their item. */
+  keyTargets: ReadonlyMap<string, KeyTargets>
   /** yuyu: What this computer's providers do not export, by their item. */
   providers: ReadonlyMap<string, LocalProvider>
   gaps: SyncGaps
@@ -823,8 +844,13 @@ interface UploadLimits {
 interface UploadItem {
   domain: ConfigSyncDomain
   itemId: string
-  entry: Pick<PersistedItemState, 'etag' | 'revision' | 'remoteItemId' | 'pendingUpload'>
+  entry: Pick<
+    PersistedItemState,
+    'etag' | 'revision' | 'remoteItemId' | 'pendingUpload' | 'unanswered'
+  >
   payload: () => SyncedSettingsGroupPayload | SyncedCollectionItemPayload
+  /** Notes that it leaves, see `noteSending`. */
+  sending?: () => (() => void) | null
   isSame: (remote: unknown) => boolean
   landed: () => void
 }
@@ -969,6 +995,19 @@ function isNeverSynced(entry: PersistedItemState | undefined): boolean {
   return isNew && !gated && !pendingApply && !conflictHold
 }
 
+/**
+ * What an upload of `entry` without an answer left in the cloud, as the record there shows: that
+ * upload itself, or the version another computer changed. Null when it does not show one.
+ */
+function arrivedBase(
+  entry: PersistedItemState | undefined,
+  { checksum, baseChecksum }: CollectionItemRecord,
+): string | null {
+  const isOwn = (sum: string | null): boolean =>
+    sum !== null && entry?.unanswered?.includes(sum) === true
+  return isOwn(checksum) ? checksum : isOwn(baseChecksum) ? baseChecksum : null
+}
+
 /** An item as this version sends it, without the addresses of a key, so those are no change. */
 function asSentHere(domain: ConfigSyncDomain, value: unknown): unknown {
   return domain === 'secrets' ? withoutLaterFields(value) : value
@@ -980,6 +1019,7 @@ const NOTHING_BESIDE = {
   keyOrigins: undefined,
   editedModels: undefined,
   presetOrigins: undefined,
+  keyTargets: undefined,
 } satisfies Partial<PersistedItemState>
 
 function clearPendingApply(entry: PersistedItemState): void {
@@ -1042,6 +1082,11 @@ function modesIn(fields: ScalarFieldMap | undefined): string[] {
   return record && !record.deleted && isFields(record.value) ? Object.keys(record.value) : []
 }
 
+/** Whether the cloud cannot have had anything of a settings group from here. */
+function isUnsyncedGroup(group: PersistedSettingsGroupState): boolean {
+  return group.etag === null && group.revision === 0 && !group.unanswered
+}
+
 /**
  * The fields here for a merge with the cloud's. A value of a group that never synced outranks the
  * mark of a cleared setting, so a clear takes nothing along that the cloud did not have.
@@ -1052,7 +1097,7 @@ function withUnsyncedKept(
   lamport: number,
 ): ScalarFieldMap {
   const fields = { ...group?.fields }
-  if (!group || group.etag !== null || group.revision > 0) return fields
+  if (!group || !isUnsyncedGroup(group)) return fields
   for (const [key, theirs] of Object.entries(remote)) {
     const own = fields[key]
     if (!isClearedSetting(key, theirs.value)) continue
@@ -1078,6 +1123,7 @@ function emptyPersistedState(): PersistedSyncState {
     stagedExecutables: {},
     issues: [],
     remoteIssues: [],
+    notesUploads: true,
   }
 }
 
@@ -1271,6 +1317,13 @@ export class ConfigSyncManager {
         this.state = {
           ...emptyPersistedState(),
           ...parsed,
+        }
+        if (!parsed.notesUploads) {
+          // Any that still waits may have left before, which nothing here tells.
+          const { items, settingsGroups } = this.state
+          for (const entry of [...Object.values(items), ...Object.values(settingsGroups)]) {
+            if (entry.pendingUpload) this.noteSending(this.state, entry)
+          }
         }
         for (const entry of Object.values(this.state.items)) {
           const { record } = entry
@@ -1953,7 +2006,8 @@ export class ConfigSyncManager {
         if (!conflict) {
           pulls.push(id)
         } else if (conflict.pendingChoice) {
-          const resolve = this.conflictResolution(conflict.id, conflict.pendingChoice.strategy)
+          const { strategy } = conflict.pendingChoice
+          const resolve = this.conflictResolution(conflict.id, strategy, undefined, undefined, true)
           settled.push(...(await this.gate.approve([id])))
           await resolve()
         }
@@ -1970,6 +2024,7 @@ export class ConfigSyncManager {
           domain: staged.domain,
           itemId: staged.itemId,
           value: structuredClone(staged.value),
+          approved: true,
         })
       }
 
@@ -2158,6 +2213,7 @@ export class ConfigSyncManager {
     customValue?: unknown,
     pluginChoiceCurrent:
       PluginChoiceCheck | null | undefined = this.options.adapter.capturePluginVersions?.(),
+    isApproved = false,
   ): () => Promise<SyncConflictCopy> {
     return async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
@@ -2388,11 +2444,12 @@ export class ConfigSyncManager {
             const prev = this.state.items[key]
             const chosenChecksum = computeSyncChecksum(chosenValue)
             // yuyu: this provider was kept over the cloud's. The computer that sent that one does so
-            // once more after its update, with the fields added since: no reason to ask again.
+            // once more after its update, with the fields added since: no reason to ask again. Nor is
+            // it that the values of an MCP server may go to its new address there.
+            const isSentAgain =
+              (pair && !isKeyOfProvider) || conflict.itemId.startsWith('mcp-values:')
             const declined =
-              pair && !isKeyOfProvider && conflict.remoteValue !== null
-                ? conflict.remoteChecksum
-                : null
+              isSentAgain && conflict.remoteValue !== null ? conflict.remoteChecksum : null
             // A remote choice may still include fields that only exist here.
             const baseChecksum =
               pluginBase ??
@@ -2404,10 +2461,12 @@ export class ConfigSyncManager {
                 domain: conflict.domain,
                 itemId: conflict.itemId,
                 value: structuredClone(chosenValue),
+                ...(isApproved ? { approved: true } : {}),
               })
             }
             nextItemState = {
               ...(choice === 'remote' ? conflict.beside : {}),
+              ...(choice === 'local' ? { keyTargets: local?.keyTargets.get(conflict.itemId) } : {}),
               ...(isKeyOfProvider && choice === 'local'
                 ? {
                     keyOrigins: keyOriginsOf(local!.providers.get(pair.provider.itemId)?.endpoints),
@@ -2636,6 +2695,7 @@ export class ConfigSyncManager {
       group.etag = null
       group.revision = 0
       group.remoteItemId = undefined
+      delete group.unanswered
       if (Object.keys(group.fields).length > 0) group.pendingUpload = true
       else delete group.pendingUpload
     }
@@ -2654,6 +2714,7 @@ export class ConfigSyncManager {
       item.etag = null
       item.revision = 0
       delete item.remoteItemId
+      delete item.unanswered
       item.record.baseChecksum = null
       if (held || item.gated || item.pendingApply) delete item.pendingUpload
       else item.pendingUpload = true
@@ -3064,6 +3125,12 @@ export class ConfigSyncManager {
       unset,
       knownPrefs,
       originals: localOriginals(raw),
+      keyTargets: new Map(
+        Object.entries(raw.secretsVault?.mcpTargets ?? {}).map(([id, targets]) => [
+          `mcp-values:${id}`,
+          withoutDigests(targets),
+        ]),
+      ),
       providers: new Map(
         (raw.optional?.modelProviders ?? []).map(
           ({ id, endpoints, models, key, presetOrigins, removedModels, headers }) => [
@@ -3215,6 +3282,9 @@ export class ConfigSyncManager {
         record: provider,
       })
       if (!cloud) continue
+      // It got there from here, before its answer was lost.
+      if (arrivedBase(state.items[itemKey(provider.domain, provider.itemId)], cloud.record))
+        continue
       let theirs: unknown
       try {
         const { value, deviceId } = cloud.record
@@ -3260,7 +3330,7 @@ export class ConfigSyncManager {
   private syncedModes({ state, hasForgotten }: SyncRound): ReadonlySet<string> | null {
     if (state.syncedModes) return new Set(state.syncedModes)
     const group = state.settingsGroups[settingsGroupOf(START_MODES)]
-    const isNew = !group || (group.etag === null && group.revision === 0)
+    const isNew = !group || isUnsyncedGroup(group)
     return isNew && !hasForgotten ? new Set() : null
   }
 
@@ -3273,6 +3343,52 @@ export class ConfigSyncManager {
     // While this version cannot hold the cloud's modes, those here are not the ones it has.
     if (state.held?.[START_MODES] !== undefined) delete state.syncedModes
     else state.syncedModes = modesIn(fields)
+  }
+
+  /**
+   * Notes that the cloud may have `entry` as it is here, since the answer to an upload can get
+   * lost. Returns what takes the note back once an answer tells, or null when there was nothing to
+   * note.
+   */
+  private noteSending(
+    state: PersistedSyncState,
+    entry: PersistedSettingsGroupState | PersistedItemState,
+  ): (() => void) | null {
+    const { unanswered } = entry
+    const { syncedModes } = state
+    if (entry === state.settingsGroups[settingsGroupOf(START_MODES)] && 'fields' in entry) {
+      const known = syncedModes ?? (isUnsyncedGroup(entry) ? [] : null)
+      const added = modesIn(entry.fields).filter((id) => !known?.includes(id))
+      if (known && added.length > 0) state.syncedModes = [...known, ...added]
+    }
+    if (entry.etag === null) {
+      const sum = 'fields' in entry ? computeSyncChecksum(entry.fields) : entry.record.checksum
+      if (sum && !unanswered?.includes(sum)) entry.unanswered = [...(unanswered ?? []), sum]
+    }
+    if (entry.unanswered === unanswered && state.syncedModes === syncedModes) return null
+    return () => {
+      if (unanswered) entry.unanswered = unanswered
+      else delete entry.unanswered
+      if (syncedModes) state.syncedModes = syncedModes
+      else delete state.syncedModes
+    }
+  }
+
+  /**
+   * Puts on disk what may leave in this round before any of it does, as the app can quit without an
+   * answer. In memory each is noted when it leaves.
+   */
+  private async noteUploadsOnDisk(
+    { state, masterKey }: SyncRound,
+    entries: readonly (PersistedSettingsGroupState | PersistedItemState)[],
+  ): Promise<void> {
+    const notes = entries.flatMap((entry) => this.noteSending(state, entry) ?? [])
+    if (notes.length === 0) return
+    try {
+      await this.saveState(masterKey)
+    } finally {
+      for (const takeBack of notes.reverse()) takeBack()
+    }
   }
 
   /**
@@ -3677,6 +3793,8 @@ export class ConfigSyncManager {
 
     const localValue = exportedItem(local.exported, domain, itemId)
     const localChecksum = localValue === undefined ? null : computeSyncChecksum(localValue)
+    const arrived = arrivedBase(existing, remoteRecord)
+    if (existing && arrived) existing.record.baseChecksum = arrived
     // A key that is not in use here gives way to one that is.
     const isKeyHeld = this.isKeyHeld(local, domain, itemId)
     const side = isKeyHeld ? null : this.localSideOf(round, domain, itemId, existing, localValue)
@@ -4710,8 +4828,11 @@ export class ConfigSyncManager {
     return isChanged && entry.etag !== null ? { side: 'here', id, entry } : null
   }
 
-  /** A provider as the agent host takes it, with what stands beside it. */
+  /** A provider or the values of an MCP server as they are written here, with what stands beside. */
   private withBeside(item: SyncUpsert, beside: BesideItem | undefined): SyncUpsert {
+    if (item.domain === 'secrets' && item.itemId.startsWith('mcp-values:')) {
+      return { ...item, value: { ...(item.value as object), targets: beside?.keyTargets } }
+    }
     const { editedModels, presetOrigins } = item.domain === 'optional' ? (beside ?? {}) : {}
     if (!editedModels && !presetOrigins) return item
     return { ...item, value: { ...(item.value as object), editedModels, presetOrigins } }
@@ -5095,7 +5216,7 @@ export class ConfigSyncManager {
         }
         const optionalKey = domain === 'optional' ? optionalDomainKeyOf(itemId) : null
         if (
-          entry.etag === null ||
+          (entry.etag === null && !entry.unanswered) ||
           options.relearn?.has(domain) ||
           (optionalKey && options.relearn?.has(`optional.${optionalKey}`))
         ) {
@@ -5377,6 +5498,7 @@ export class ConfigSyncManager {
     const keyOrigins = pair
       ? keyOriginsOf(local.providers.get(pair.provider.itemId)?.endpoints)
       : undefined
+    const keyTargets = domain === 'secrets' ? local.keyTargets.get(itemId) : undefined
     const existing = state.items[key]
     // What the app filled in is no change of its user's, so it neither uploads nor conflicts.
     let rawChecksum: string | undefined
@@ -5443,6 +5565,7 @@ export class ConfigSyncManager {
         revision: 0,
         pendingUpload: true,
         ...(keyOrigins ? { keyOrigins } : {}),
+        ...(keyTargets ? { keyTargets } : {}),
         record: activeRecord(null),
       }
       return
@@ -5487,6 +5610,8 @@ export class ConfigSyncManager {
       }
       existing.record = activeRecord(existing.record.baseChecksum)
       if (keyOrigins) existing.keyOrigins = keyOrigins
+      delete existing.keyTargets
+      if (keyTargets) existing.keyTargets = keyTargets
       delete existing.moved
       delete existing.encryptedValue
       delete existing.preservedLocalChecksum
@@ -5503,6 +5628,14 @@ export class ConfigSyncManager {
       // The addresses changed here and the key did not: its user gave it for the new ones too.
       existing.keyOrigins = [...existing.keyOrigins!, ...added]
       existing.pendingUpload = true
+    }
+    if (keyTargets) {
+      // As above, what the values of an old record were for is known here only.
+      const joined = joinedKeyTargets((existing.keyTargets ??= keyTargets), keyTargets)
+      if (joined) {
+        existing.keyTargets = joined
+        existing.pendingUpload = true
+      }
     }
     // Rehydrate redacted secret payloads in memory from the local store for push/merge use.
     if (domain === 'secrets' && existing.record.value === null) {
@@ -5747,28 +5880,29 @@ export class ConfigSyncManager {
       if (!entry.etag) delete state.noticeGroups[groupId]
     }
 
+    const groups = Object.entries(state.settingsGroups).filter(
+      ([groupId, group]) =>
+        group.pendingUpload &&
+        this.enabledDomains.has('settings') &&
+        !round.deferredSettings.has(groupId) &&
+        !isConflictNoticeGroup('settings', groupId),
+    )
+    await this.noteUploadsOnDisk(round, [...groups.map(([, group]) => group), ...uploads])
     const limits: UploadLimits = { all: null, added: null }
-    if (this.enabledDomains.has('settings')) {
-      for (const [groupId, group] of Object.entries(state.settingsGroups)) {
-        if (
-          !group.pendingUpload ||
-          round.deferredSettings.has(groupId) ||
-          isConflictNoticeGroup('settings', groupId)
-        )
-          continue
-        this.checkLive()
-        const stopped = await this.upload(round, limits, {
-          domain: 'settings',
-          itemId: groupId,
-          entry: group,
-          payload: () => ({ kind: 'settings_group', groupId, fields: group.fields }),
-          isSame: (remote) =>
-            computeSyncChecksum((remote as SyncedSettingsGroupPayload).fields) ===
-            computeSyncChecksum(group.fields),
-          landed: () => this.noteSyncedModes(state, groupId, group.fields),
-        })
-        if (stopped) return stopped
-      }
+    for (const [groupId, group] of groups) {
+      this.checkLive()
+      const stopped = await this.upload(round, limits, {
+        domain: 'settings',
+        itemId: groupId,
+        entry: group,
+        payload: () => ({ kind: 'settings_group', groupId, fields: group.fields }),
+        sending: () => this.noteSending(state, group),
+        isSame: (remote) =>
+          computeSyncChecksum((remote as SyncedSettingsGroupPayload).fields) ===
+          computeSyncChecksum(group.fields),
+        landed: () => this.noteSyncedModes(state, groupId, group.fields),
+      })
+      if (stopped) return stopped
     }
     // Address-only edits must still travel when key sync is off or the key is held.
     const providersWithKeys = new Set<string>()
@@ -5812,13 +5946,16 @@ export class ConfigSyncManager {
           ...(entry.keyOrigins ? { keyOrigins: entry.keyOrigins } : {}),
           ...(models ? { editedModels: [...models.edited] } : {}),
           ...(presetOrigins ? { presetOrigins } : {}),
+          ...(entry.keyTargets ? { keyTargets: entry.keyTargets } : {}),
         }),
+        sending: () => this.noteSending(state, entry),
         isSame: (remote) =>
           computeSyncChecksum(receivedItem(remote as SyncedCollectionItemPayload)) ===
             entry.record.checksum &&
           (entry.keyOrigins ?? []).every((origin) =>
             besideItem(remote as object).keyOrigins?.includes(origin),
-          ),
+          ) &&
+          !joinedKeyTargets(besideItem(remote as object).keyTargets ?? {}, entry.keyTargets ?? {}),
         landed: () => {
           entry.record.baseChecksum = entry.record.checksum
           delete entry.preferenceBase
@@ -5888,6 +6025,7 @@ export class ConfigSyncManager {
       entry.revision = revision
       delete entry.remoteItemId
       delete entry.pendingUpload
+      delete entry.unanswered
     }
     if (this.isStopped()) return this.disabledSyncResult()
     let result: SyncDeleteResult
@@ -5984,6 +6122,8 @@ export class ConfigSyncManager {
       const trackedRemoteId = entry.remoteItemId ?? itemId
       const ifMatch = entry.etag !== null && trackedRemoteId === wireItemId ? entry.etag : null
       if (this.isStopped()) return this.disabledSyncResult()
+      const takeBack = item.sending?.()
+      let hasUnanswered = false
       let result: SyncPutResult
       try {
         result = await this.backend.put({
@@ -5997,6 +6137,9 @@ export class ConfigSyncManager {
           ...(this.writeKeyId ? { keyId: this.writeKeyId } : {}),
           canWrite: () => !this.isStopped(),
           ...(this.writeAbort ? { signal: this.writeAbort.signal } : {}),
+          onUnanswered: () => {
+            hasUnanswered = true
+          },
         })
       } catch (error) {
         if (error instanceof SyncBackendError && error.code === 'aborted' && this.isStopped()) {
@@ -6004,11 +6147,14 @@ export class ConfigSyncManager {
         }
         throw error
       }
+      // A refusal is about this try, and one before it may have arrived.
+      if (result.ok || !hasUnanswered) takeBack?.()
       if (result.ok) {
         entry.etag = result.etag
         entry.revision = result.revision
         entry.remoteItemId = wireItemId
         delete entry.pendingUpload
+        delete entry.unanswered
         item.landed()
         state.keyConfirmed = true
         if (result.usedBytes !== undefined) state.usedBytes = result.usedBytes
@@ -6099,6 +6245,7 @@ export class ConfigSyncManager {
         entry.revision = latest.revision
         entry.remoteItemId = wireItemId
         delete entry.pendingUpload
+        delete entry.unanswered
         item.landed()
         this.clearRemoteIssue(round.state, domain, wireItemId)
         return false

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { MarketServer } from '@shared/marketplace'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
 import { PortRequestError } from '@shared/port-rpc'
 import { MAX_MESSAGE } from '@shared/remote/channel'
@@ -21,10 +22,14 @@ import enMain from '@shared/locales/en/main.json'
 import zhMain from '@shared/locales/zh-CN/main.json'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import type { RemoteStatus } from '@shared/remote/status'
+import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { setLocale } from './i18n'
 import { createLogger } from './log'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
+
+/** The key store of a host whose test changes other settings. */
+const marketKeys = { editedBy: <T>(_from: string, edit: () => T): T => edit() }
 
 describe('host-admin-cloud', () => {
   const DEVICE_ID = '0123456789abcdef0123456789abcdef'
@@ -80,7 +85,7 @@ describe('host-admin-cloud', () => {
       sharing: null,
       updates: null,
       themes: {} as never,
-      marketKeys: {} as never,
+      marketKeys: marketKeys as never,
       thumbnail: null,
       png: null,
       cloudAlwaysOn: options.cloudAlwaysOn,
@@ -284,7 +289,7 @@ describe('host-admin-computer', () => {
       updates: null,
       computerStatus: options.computerStatus ?? null,
       themes: {} as never,
-      marketKeys: {} as never,
+      marketKeys: marketKeys as never,
       thumbnail: null,
       png: null,
       send: (event, deviceId) => {
@@ -481,9 +486,7 @@ describe('host-admin-remote', () => {
       storage?: AdminStorage | null
       remoteDesktopSupported?: boolean
       sshVault?: SshVault | null
-      marketKeys?: {
-        setAgentEnv: (agentId: string, variable: string, value: string | null) => Promise<void>
-      }
+      marketKeys?: Partial<import('./host-admin').HostAdminDeps['marketKeys']>
       themes?: {
         refresh: (options?: { force?: boolean; rescan?: boolean }) => Promise<unknown>
         hostThemes: () => unknown
@@ -614,7 +617,7 @@ describe('host-admin-remote', () => {
       sharing: (options.sharing ?? null) as never,
       updates: options.updates ?? null,
       themes: (options.themes ?? {}) as never,
-      marketKeys: (options.marketKeys ?? {}) as never,
+      marketKeys: (options.marketKeys ?? marketKeys) as never,
       avatars: options.avatars ?? null,
       storage: options.storage ?? null,
       sshVault: options.sshVault ?? null,
@@ -1893,6 +1896,91 @@ describe('host-admin-remote', () => {
       })
       expect(ok).toEqual({ result: undefined })
       expect(setAgentEnv).toHaveBeenCalledWith('glm', 'API_KEY', 'secret')
+    })
+
+    it('tells the key store which device fills in a key or changes the settings', async () => {
+      const settings = await SettingsStore.load(dir)
+      const set = vi.fn(async () => ({}))
+      const editors: string[] = []
+      const { admin } = createAdmin(
+        settings,
+        {},
+        {
+          marketKeys: {
+            set,
+            editedBy: (from, edit) => {
+              editors.push(from)
+              return edit()
+            },
+          },
+        },
+      )
+      const patch = { serverId: 'manual:notes', values: { NOTES_TOKEN: 'fixture-one' } }
+      expect(await admin.answer(CALLER_ID, 'marketplace.setKeys', { patch })).toEqual({
+        result: {},
+      })
+      expect(set).toHaveBeenCalledWith(patch, CALLER_ID)
+      const name = 'Workshop'
+      await admin.answer(CALLER_ID, 'settings.update', { patch: { remote: { name } } })
+      expect(settings.get().remote.name).toBe(name)
+      expect(editors).toEqual([CALLER_ID])
+    })
+
+    it('tells a device no digest of what a server was, and lets no key go by what it sends back', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin, events } = createAdmin(settings)
+      settings.onChange((next) => admin.settingsChanged(next))
+      const at = (password: string): MarketServer => ({
+        id: 'manual:11111111-3c1e-4d7a-9b52-0d7f6f0a4c11',
+        name: 'notes',
+        title: 'Notes',
+        source: 'manual',
+        version: null,
+        spec: {
+          type: 'stdio',
+          command: 'notes',
+          args: ['--db-password', password, '--notes-key', 'fixture-key-0001'],
+          env: [],
+        },
+        agents: 'all',
+        on: true,
+      })
+      const kept = (): MarketServer => settings.get().marketplace.mcp[0]!
+      const held = (): string[] => heldKeys(kept(), undefined)
+      const ask = async (method: 'settings.get' | 'settings.update', params?: unknown) => {
+        const answer = await admin.answer(CALLER_ID, method, params)
+        return (answer as { result: HostSettingsPart }).result.marketplace.mcp
+      }
+      const edit = (marketplace: object) => ask('settings.update', { patch: { marketplace } })
+
+      settings.update({ marketplace: { mcp: [at('fixture;pass-0001')] } })
+      const [first, second] = ['fixture;pass-0001', 'fixture;pass-0002'].map((password) =>
+        mcpTargetOf(at(password)),
+      ) as [string, string]
+      const untold = first.replace(/(?<=<REDACTED>#)[\da-f]{64}/, '0'.repeat(64))
+      expect(untold).not.toBe(first)
+      settings.update({ marketplace: { mcpEdit: { put: [at('fixture;pass-0002')] } } })
+      const own = kept().keyTargets
+      expect([own, held()]).toEqual([{ '--notes-key': [first] }, ['--notes-key']])
+
+      const [shown] = await ask('settings.get')
+      expect(shown).toEqual({ ...kept(), keyTargets: { '--notes-key': [untold] } })
+      expect(JSON.stringify(events)).toContain(JSON.stringify(shown))
+      expect(JSON.stringify(events)).not.toContain(JSON.stringify(first).slice(1, -1))
+      for (const change of [{ mcp: [{ ...shown!, on: false }] }, { mcpEdit: { put: [shown!] } }]) {
+        await edit(change)
+        expect([kept().keyTargets, held()]).toEqual([own, ['--notes-key']])
+      }
+      await edit({ mcpEdit: { remove: [shown!.id] } })
+      await edit({ mcpEdit: { put: [shown!] } })
+      expect(held()).toEqual(['--notes-key'])
+
+      settings.confirmMcpKeys(shown!.id, second)
+      const [confirmed] = await ask('settings.get')
+      expect(confirmed!.keyTargets).toEqual({ '--notes-key': [untold, second] })
+      await edit({ mcpEdit: { remove: [shown!.id] } })
+      await edit({ mcpEdit: { put: [confirmed!] } })
+      expect(held()).toEqual([])
     })
 
     it('refreshes stale awaiting_confirmation before answering updates.* RPCs from another device (#6830)', async () => {

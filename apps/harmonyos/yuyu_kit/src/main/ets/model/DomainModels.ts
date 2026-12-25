@@ -548,6 +548,8 @@ export type ToolKind = 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute
 export interface ImageBlobRef {
   hash: string;
   mimeType: string;
+  /** The small picture its message carries, shown until the original is here. */
+  thumb?: string;
 }
 
 export interface ToolInputDigest {

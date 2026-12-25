@@ -1,7 +1,8 @@
 // A routine deletes the sessions of its older runs on its own, for good. One that the user may still
-// need stays, however many runs it keeps, and takes none of their places.
+// need stays, however many runs it keeps, and takes none of their places. It stays too, as one of
+// the user's own, once another computer deletes the routine.
 import { execFile } from 'node:child_process'
-import { readFile, writeFile } from 'node:fs/promises'
+import { cp, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
@@ -11,6 +12,8 @@ import type { RoutineDraft } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentTerminal } from '@shared/terminal-agent'
 import { hostSettings } from '../../main/settings-schema'
+import type { AgentConnection } from '../connection'
+import type { SessionRecord } from '../storage'
 import {
   startTestHost,
   type TestHost,
@@ -30,6 +33,13 @@ const SETTINGS: HostSettings = {
   initialSetupDone: true,
   downloadService: false,
   marketplaceCatalog: false,
+}
+
+/** An agent with a mode of full access. */
+const CODEX: TestHostOptions = {
+  settings: { ...SETTINGS, agents: { codex: { enabled: true } } },
+  fakeAs: ['codex'],
+  agentEnv: { FAKE_AGENT_EXTRA_MODES: 'read-only,workspace-write,agent,agent-full-access' },
 }
 
 interface Started {
@@ -98,7 +108,7 @@ function runsOf(
     if (during) {
       await until(window, () => window.summary(now()?.sessionId ?? '')?.status === 'running')
       await during(window.summary(now()!.sessionId!)!)
-      await window.request('routines.cancelRun', { runId })
+      if (now()?.endedAt == null) await window.request('routines.cancelRun', { runId })
     }
     await until(window, () => now()?.endedAt != null)
     expect(now()?.status).toBe(during ? 'cancelled' : 'succeeded')
@@ -274,15 +284,16 @@ it('keeps a session above one whose record did not read', async () => {
   expect(await stay(await start({ userDataPath }))).toEqual([true, false])
 })
 
+async function git(cwd: string, ...args: string[]): Promise<void> {
+  const identity = ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.com']
+  await promisify(execFile)('git', [...identity, ...args], { cwd })
+}
+
 it('keeps the sessions whose worktree holds changes, or may hold some', async () => {
   // Kettu removes a Bot's worktree without changes soon after its run, so the test makes them during
   // it, in a turn that goes on until it is stopped.
   const started = await start({ agentEnv: { FAKE_AGENT_SCENARIO: 'cancel' } })
   const { host, window } = started
-  const git = async (cwd: string, ...args: string[]) => {
-    const identity = ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.com']
-    await promisify(execFile)('git', [...identity, ...args], { cwd })
-  }
   await git(host.project, 'init', '--initial-branch=main')
   await git(host.project, 'commit', '--allow-empty', '-m', 'First')
   const bot = await window.request('bots.create', {
@@ -320,4 +331,727 @@ it('keeps the sessions whose worktree holds changes, or may hold some', async ()
     () => expect(kept()).toEqual(['not committed', 'not merged', 'not readable', ...LATEST]),
     PATIENT,
   )
+})
+
+/** Deletes a routine as a sync does once the user deleted it on another computer. */
+const deleteElsewhere = ({ host }: Started, routineId: string) =>
+  host.host.routines.syncDeleteTemplate(routineId)
+
+const modeOf = (window: TestPort, sessionId: string) =>
+  window.thread(sessionId).session.config.find((option) => option.category === 'mode')?.value
+
+it('keeps them as sessions of the user once another computer deletes the routine', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const options = { ...CODEX, userDataPath }
+  const sessions = new Map<string, string>()
+  const first = await start(options)
+  const routineId = await createRoutine(first.window, {
+    agentId: 'codex',
+    permissionMode: 'full-access',
+  })
+  const { run } = runsOf(first, routineId, sessions)
+  const pinned = await run('pinned')
+  await first.window.request('sessions.pin', { sessionId: pinned, pinned: true })
+  const renamed = await run('begun to write in')
+  await first.window.request('sessions.rename', { sessionId: renamed, title: 'Mine' })
+  await first.window.request('sessions.reportDrafts', { sessionIds: [renamed] })
+  const damaged = await run('not readable')
+  await run('untouched')
+  await first.host.stop()
+
+  const db = new DatabaseSync(path.join(userDataPath, 'state', 'threads.db'))
+  db.prepare(`UPDATE entries SET json = '{' WHERE session_id = ? AND kind = 'user'`).run(damaged)
+  db.close()
+  // The pinned one waits for a limit to reset, and is from before a turn told who set it off.
+  const file = path.join(userDataPath, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(file, 'utf8')) as { sessions: SessionRecord[] }
+  const resetsAt = Date.now() + 24 * 3_600_000
+  const waiting = saved.sessions.find(({ id }) => id === pinned)!
+  waiting.lastTurn = {
+    reason: 'limit',
+    endedAt: Date.now(),
+    limit: { window: 'five_hour', label: '5-hour', account: 'Codex', resetsAt },
+    continuesAt: resetsAt,
+  }
+  delete waiting.turnOrigin
+  await writeFile(file, JSON.stringify(saved))
+
+  const second = await start(options)
+  const again = runsOf(second, routineId, sessions)
+  const written = await again.run('written in')
+  await write(second.window, written, 'And the old ones?')
+  expect(modeOf(second.window, written)).toBe('agent-full-access')
+  await deleteElsewhere(second, routineId)
+  const stay = ['pinned', 'begun to write in', 'not readable', 'written in']
+  expect(again.kept()).toEqual(stay)
+  await second.host.stop()
+
+  const third = await start(options)
+  const { window } = third
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
+  expect(runsOf(third, routineId, sessions).kept()).toEqual(stay)
+  const listed = await third.host
+    .connect({ id: 'phone', name: 'Phone' })
+    .request('sessions.list', {})
+  expect(listed.map(({ id }) => id).sort()).toEqual([pinned, renamed, damaged, written].sort())
+  for (const summary of listed) {
+    expect(summary).toMatchObject({ origin: 'user', routine: null, bot: null, scratch: true })
+    expect(summary.pinnedAt !== null).toBe(summary.id === pinned)
+    expect(summary.title).toBe(summary.id === renamed ? 'Mine' : 'Look at the new issues')
+  }
+  const { hits } = await window.request('sessions.search', { query: 'new issues' })
+  expect(hits.map((hit) => hit.sessionId)).toEqual(
+    expect.arrayContaining([pinned, renamed, written]),
+  )
+  // What the routine set off does not go on without it, nor does the full access it gave.
+  expect(listed.find(({ id }) => id === pinned)?.lastTurn).toMatchObject({ continuesAt: null })
+  expect(third.host.host.sessions.turnOrigin(pinned)).toBe('unattended')
+  expect(third.host.host.sessions.turnOrigin(written)).toBe('owner')
+  for (const sessionId of [pinned, written]) {
+    await write(window, sessionId, 'Go on')
+    expect(modeOf(window, sessionId)).toBe('agent')
+  }
+})
+
+it('stops a run at work for that, and keeps its session once someone wrote in it', async () => {
+  const started = await start({ agentEnv: { FAKE_AGENT_SCENARIO: 'cancel' } })
+  const { host, window } = started
+  /** The session of a run that goes on until its routine is deleted elsewhere, after `during`. */
+  const cutShort = async (during: (sessionId: string) => Promise<unknown>) => {
+    const routineId = await createRoutine(window)
+    await window.request('routines.runNow', { routineId })
+    const working = () =>
+      window.events.flatMap((event) =>
+        event.type === 'session.summary' &&
+        event.summary.routine?.routineId === routineId &&
+        event.summary.status === 'running'
+          ? [event.summary.id]
+          : [],
+      )[0]
+    await until(window, () => working() !== undefined)
+    const sessionId = working()!
+    await window.open(sessionId)
+    await until(window, () => window.entries(sessionId).some(({ kind }) => kind === 'agent'))
+    await window.request('sessions.show', { sessionIds: [] })
+    await during(sessionId)
+    await deleteElsewhere(started, routineId)
+    return sessionId
+  }
+  const untouched = await cutShort(async () => {})
+  expect(host.host.sessions.has(untouched)).toBe(false)
+
+  const ways = [
+    (sessionId: string) =>
+      window.request('sessions.queue', {
+        sessionId,
+        content: [{ type: 'text', text: 'And then?' }],
+      }),
+    async (sessionId: string) => {
+      const id = await leave(started, sessionId, HAND_OFF)
+      await window.request('agentInbox.answer', { id, answer: { text: 'Tagged v1.0' } })
+    },
+  ]
+  for (const way of ways) {
+    const written = await cutShort(way)
+    expect(host.host.sessions.has(written)).toBe(true)
+    await untilStatus(window, written, 'ready')
+    // What they wrote is still there, and waits for them now that the turn before it was stopped.
+    const { session } = await window.open(written)
+    expect(session).toMatchObject({ origin: 'user', queuePaused: true })
+    expect(session.queue).toHaveLength(1)
+  }
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
+})
+
+it('keeps the run of a Bot then without the Bot, whose own folder is no project', async () => {
+  const started = await start({ agentEnv: { FAKE_AGENT_SCENARIO: 'cancel' } })
+  const { host, window } = started
+  await git(host.project, 'init', '--initial-branch=main')
+  await git(host.project, 'commit', '--allow-empty', '-m', 'First')
+  const { id: botId } = await window.request('bots.create', {
+    name: 'Issues',
+    handle: 'issues',
+    agentId: 'fake-agent',
+    grants: [{ kind: 'project', hostId: null, path: host.project, level: 'write' }],
+  })
+  const inProject = await createRoutine(window, {
+    botId,
+    projectPath: host.project,
+    scope: { level: 'edit', web: false },
+  })
+  const { run, kept } = runsOf(started, inProject)
+  const changed = await run('not committed', ({ worktree }) =>
+    writeFile(path.join(worktree!.path, 'notes.md'), 'Notes'),
+  )
+  await run('nothing changed', async () => {})
+  const inOwnFolder = await createRoutine(window, { botId })
+  const pinned = await runsOf(started, inOwnFolder).run('pinned', ({ id }) =>
+    window.request('sessions.pin', { sessionId: id, pinned: true }),
+  )
+  const { worktree } = window.summary(changed)!
+
+  await deleteElsewhere(started, inProject)
+  await deleteElsewhere(started, inOwnFolder)
+  expect(kept()).toEqual(['not committed'])
+  await window.request('bots.delete', { botId, keepSessions: false })
+  const listed = await window.request('sessions.list', {})
+  const of = (sessionId: string) => listed.find(({ id }) => id === sessionId)
+  const own = { origin: 'user', bot: null, routine: null, title: 'Triage' }
+  expect(of(changed)).toMatchObject({ ...own, worktree, projectPath: host.project })
+  expect(await readFile(path.join(worktree!.path, 'notes.md'), 'utf8')).toBe('Notes')
+  expect(of(pinned)).toMatchObject({ ...own, scratch: true, pinnedAt: expect.any(Number) })
+  expect(await readdir(of(pinned)!.projectPath)).toEqual([])
+  const projects = await window.request('projects.list', undefined)
+  expect(projects.map((project) => project.path)).toEqual([host.project])
+})
+
+it('keeps it then also while its delivery is under way', async () => {
+  const started = await start({ agentEnv: { FAKE_AGENT_SCENARIO: 'cancel' } })
+  const { host, window } = started
+  await git(host.project, 'init', '--initial-branch=main')
+  await git(host.project, 'commit', '--allow-empty', '-m', 'First')
+  const { id: botId } = await window.request('bots.create', {
+    name: 'Issues',
+    handle: 'issues',
+    agentId: 'fake-agent',
+    grants: [{ kind: 'project', hostId: null, path: host.project, level: 'write' }],
+  })
+  /** The session of a run that reported its delivery, once its routine is deleted elsewhere. */
+  const delivered = async (ci: 'running' | 'done', when: 'during' | 'after') => {
+    const routineId = await createRoutine(window, {
+      botId,
+      projectPath: host.project,
+      scope: { level: 'edit', web: false },
+    })
+    const sessionId = await runsOf(started, routineId).run('delivered', async (session) => {
+      const folder = session.worktree!.path
+      await writeFile(path.join(folder, 'fix.ts'), 'export {}')
+      await git(folder, 'add', '.')
+      await git(folder, 'commit', '-m', 'Fix')
+      await host.host.bots.reportDelivery(session.id, {
+        summary: 'Fixed it',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 1000,
+        rule: 'Push and wait for CI',
+        steps: [
+          { kind: 'push', state: 'done' },
+          { kind: 'ci', state: ci },
+        ],
+      })
+      if (when === 'during') await deleteElsewhere(started, routineId)
+    })
+    if (when === 'after') await deleteElsewhere(started, routineId)
+    return sessionId
+  }
+  const kept = {
+    'running, during': await delivered('running', 'during'),
+    'running, after': await delivered('running', 'after'),
+    'done, during': await delivered('done', 'during'),
+    'done, after': await delivered('done', 'after'),
+  }
+  const here = () =>
+    Object.entries(kept).flatMap(([name, id]) => (host.host.sessions.has(id) ? [name] : []))
+  expect(here()).toEqual(Object.keys(kept))
+  await window.request('bots.delete', { botId, keepSessions: false })
+  expect(here()).toEqual(Object.keys(kept))
+})
+
+const FULL_ACCESS = {
+  agentId: 'codex',
+  permissionMode: 'full-access',
+  allowSubsessions: true,
+} as const
+
+const send = (window: TestPort, sessionId: string, text: string) =>
+  window.request('sessions.prompt', { sessionId, content: [{ type: 'text', text }] })
+
+/** Waits for the answer in a session that was started with a message. */
+async function untilAnswered(window: TestPort, sessionId: string): Promise<void> {
+  await window.open(sessionId)
+  await until(window, () => window.entries(sessionId).some(({ kind }) => kind === 'turn_end'))
+  await untilStatus(window, sessionId, 'ready')
+}
+
+const LOOK_CLOSER = { prompt: 'Look closer', options: {}, report: false }
+
+/** Has the session's agent start another, in the session's own folder without `projectPath`. */
+async function startFrom({ host, window }: Started, sessionId: string, projectPath?: string) {
+  const options = { ...LOOK_CLOSER, projectPath }
+  const started = await host.host.sessions.startFromTool(sessionId, options)
+  await untilAnswered(window, started)
+  return started
+}
+
+/** Two sessions the agent of a run starts, and two more below the one in another project. */
+async function startBelow(started: Started, runId: string, folder: string) {
+  const { window } = started
+  const besides = await startFrom(started, runId)
+  const elsewhere = await startFrom(started, runId, folder)
+  // An agent passes its access on while it works on what the user asked.
+  await send(window, elsewhere, '/cancel')
+  await untilStatus(window, elsewhere, 'running')
+  const deeper = await startFrom(started, elsewhere)
+  await window.request('sessions.cancel', { sessionId: elsewhere })
+  await untilStatus(window, elsewhere, 'ready')
+  const { id: byHand } = await window.request('sessions.create', {
+    agentId: 'codex',
+    projectPath: folder,
+    parentId: elsewhere,
+    prompt: [{ type: 'text', text: 'Look closer' }],
+  })
+  await untilAnswered(window, byHand)
+  return { besides, elsewhere, deeper, byHand }
+}
+
+it('takes the access back from all sessions below the runs as well, also of a Bot', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  // Sessions of the user start with less than an agent does that nothing is set for.
+  const settings = { ...CODEX.settings!, startModes: { codex: 'read-only' } }
+  const options = { ...CODEX, settings, userDataPath }
+  const first = await start(options)
+  const { host, window } = first
+  const folder = await realpath(await tempFolder('yuyu-kept-runs-other-'))
+  const routineId = await createRoutine(window, FULL_ACCESS)
+  const { run } = runsOf(first, routineId)
+  const pinned = await run('pinned')
+  await window.request('sessions.pin', { sessionId: pinned, pinned: true })
+  const below = await startBelow(first, pinned, folder)
+  const untouched = await run('untouched')
+  // A run that goes leaves behind what it started in other projects.
+  const { besides: gone, ...left } = await startBelow(first, untouched, folder)
+  const { id: botId } = await window.request('bots.create', {
+    name: 'Issues',
+    handle: 'issues',
+    agentId: 'codex',
+    grants: [{ kind: 'project', hostId: null, path: host.project, level: 'full' }],
+  })
+  const botRoutineId = await createRoutine(window, {
+    agentId: 'codex',
+    allowSubsessions: true,
+    botId,
+    projectPath: host.project,
+    scope: { level: 'commands', web: true },
+    botFullAccess: true,
+  })
+  const ofBot = await runsOf(first, botRoutineId).run('pinned')
+  await window.request('sessions.pin', { sessionId: ofBot, pinned: true })
+  const belowBot = await startFrom(first, ofBot)
+
+  const modes = async (window: TestPort, sessionIds: string[]) => {
+    for (const sessionId of sessionIds) await window.open(sessionId)
+    return sessionIds.map((sessionId) => modeOf(window, sessionId))
+  }
+  const stay = [pinned, ...Object.values(below), ...Object.values(left), ofBot, belowBot]
+  const all = [...stay, untouched, gone]
+  expect(await modes(window, all)).toEqual(all.map(() => 'agent-full-access'))
+  // What the user moved out of there, or left when they archived it, is still from there.
+  await window.request('sessions.setTopLevel', { sessionId: below.byHand, topLevel: true })
+  await window.request('sessions.archive', { sessionId: left.elsewhere, subSessions: false })
+  await host.stop()
+
+  const gate = path.join(folder, 'starts-now')
+  const slow = { FAKE_AGENT_SET_CONFIG_MS: '300', FAKE_AGENT_NEW_SESSION_GATE: gate }
+  const second = await start({ ...options, agentEnv: { ...options.agentEnv, ...slow } })
+  // One is with its agent, one on its way there, one only starting, and the others only stored.
+  await write(second.window, below.elsewhere, 'Go on')
+  const sent = send(second.window, below.besides, 'Go on')
+  await untilStatus(second.window, below.besides, 'running')
+  const starting = second.host.host.sessions.startFromTool(pinned, LOOK_CLOSER)
+  const neverStarts = expect(starting).rejects.toThrow('removed before it started')
+  await deleteElsewhere(second, routineId)
+  await deleteElsewhere(second, botRoutineId)
+  await writeFile(gate, '')
+  await neverStarts
+  await sent
+  await untilStatus(second.window, below.besides, 'ready')
+  for (const id of [untouched, gone]) expect(second.host.host.sessions.has(id)).toBe(false)
+  const lower = stay.map(() => 'read-only')
+  expect(await modes(second.window, stay)).toEqual(lower)
+  await second.host.stop()
+
+  const third = await start(options)
+  expect(await modes(third.window, stay)).toEqual(lower)
+  for (const sessionId of stay) {
+    if (sessionId !== left.elsewhere) await write(third.window, sessionId, 'Go on')
+  }
+  expect(await modes(third.window, stay)).toEqual(lower)
+})
+
+it('takes it back from those that wait for a sign-in as well', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const options = { ...CODEX, userDataPath }
+  const first = await start(options)
+  const routineId = await createRoutine(first.window, FULL_ACCESS)
+  const pinned = await runsOf(first, routineId).run('pinned')
+  await first.window.request('sessions.pin', { sessionId: pinned, pinned: true })
+  const folder = await realpath(await tempFolder('yuyu-kept-runs-other-'))
+  const below = await startFrom(first, pinned, folder)
+  await first.host.stop()
+
+  const marker = path.join(folder, 'signed-in')
+  const signedOut = { FAKE_AGENT_AUTH: 'required', FAKE_AGENT_LOGIN_MARKER: marker }
+  const second = await start({ ...options, agentEnv: { ...options.agentEnv, ...signedOut } })
+  const { window } = second
+  await send(window, below, 'Go on')
+  await untilStatus(window, below, 'auth_required')
+  const { id: unsent } = await window.request('sessions.create', {
+    agentId: 'codex',
+    projectPath: folder,
+    parentId: below,
+    options: { mode: 'agent-full-access' },
+    prompt: [{ type: 'text', text: 'Look closer' }],
+  })
+  await untilStatus(window, unsent, 'auth_required')
+  await deleteElsewhere(second, routineId)
+  await writeFile(marker, '')
+  for (const sessionId of [below, unsent]) {
+    await window.request('sessions.retry', { sessionId })
+    await untilAnswered(window, sessionId)
+  }
+  expect([below, unsent].map((sessionId) => modeOf(window, sessionId))).toEqual(['agent', 'agent'])
+})
+
+it('does not give it back once the turn of a Bot there ends', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const options = { ...CODEX, userDataPath }
+  const first = await start(options)
+  /** A run that stays, and a session below it. */
+  const keptRun = async () => {
+    const routineId = await createRoutine(first.window, FULL_ACCESS)
+    const runId = await runsOf(first, routineId).run('pinned')
+    await first.window.request('sessions.pin', { sessionId: runId, pinned: true })
+    return { routineId, runId, below: await startFrom(first, runId) }
+  }
+  const over = await keptRun()
+  const working = await keptRun()
+  const beginning = await keptRun()
+  await first.host.stop()
+
+  const slow = { FAKE_AGENT_SET_CONFIG_MS: '300' }
+  const second = await start({ ...options, agentEnv: { ...options.agentEnv, ...slow } })
+  const { window } = second
+  const { sessions, threads } = second.host.host
+  const from = {
+    sessionId: 'chat',
+    title: 'Issues',
+    report: false,
+    bot: { id: 'issues', name: 'Issues', level: 'read' },
+  } as const
+  /** Begins a turn of a Bot that may only read, which goes on until it is stopped. */
+  const begin = async (sessionId: string) => {
+    await window.open(sessionId)
+    await sessions.sendFromBot(sessionId, '/cancel', from)
+    await untilStatus(window, sessionId, 'running')
+    expect(modeOf(window, sessionId)).toBe('read-only')
+  }
+  const stop = async (sessionId: string) => {
+    await window.request('sessions.cancel', { sessionId })
+    await untilStatus(window, sessionId, 'ready')
+  }
+  const stored = async (sessionId: string) => {
+    const thread = await threads!.head(sessionId)
+    return thread?.session.config.find(({ category }) => category === 'mode')?.value
+  }
+
+  // The mode from before the turn is on its way back when the routine goes.
+  await begin(over.below)
+  await stop(over.below)
+  await deleteElsewhere(second, over.routineId)
+  await begin(working.below)
+  await deleteElsewhere(second, working.routineId)
+  await stop(working.below)
+  // Once the run has the lower mode, that of the session below it is on its way.
+  await write(window, beginning.below, 'Go on')
+  const deleted = deleteElsewhere(second, beginning.routineId)
+  await vi.waitFor(async () => expect(await stored(beginning.runId)).toBe('agent'), PATIENT)
+  await begin(beginning.below)
+  await deleted
+  await stop(beginning.below)
+
+  for (const { below } of [over, working, beginning]) {
+    await vi.waitFor(() => expect(modeOf(window, below)).toBe('agent'), PATIENT)
+    await vi.waitFor(async () => expect(await stored(below)).toBe('agent'), PATIENT)
+  }
+})
+
+/** Deletes it as above, and returns what came of it. */
+const tryDelete = (started: Started, routineId: string) =>
+  deleteElsewhere(started, routineId).then(
+    () => 'deleted',
+    (error: Error) => error.message,
+  )
+
+/** A run that stays with a session below it, both closed, at an agent slow to take a setting. */
+async function closedBelow() {
+  const options = { ...CODEX, userDataPath: await tempFolder('yuyu-kept-runs-') }
+  const first = await start(options)
+  const routineId = await createRoutine(first.window, FULL_ACCESS)
+  const runId = await runsOf(first, routineId).run('pinned')
+  await first.window.request('sessions.pin', { sessionId: runId, pinned: true })
+  const below = await startFrom(first, runId)
+  await first.host.stop()
+
+  const slow = { FAKE_AGENT_SET_CONFIG_MS: '500' }
+  const second = await start({ ...options, agentEnv: { ...options.agentEnv, ...slow } })
+  const { host, window } = second
+  await window.open(below)
+  expect(modeOf(window, below)).toBe('agent-full-access')
+  const internals = host.host.sessions as unknown as {
+    narrowMode(record: SessionRecord): Promise<void>
+    setConfigOptionInternal(
+      sessionId: string,
+      optionId: string,
+      value: string,
+      options: object,
+    ): Promise<void>
+    flushed(live: { id: string }): Promise<void>
+    live: Map<string, { connection: AgentConnection | null }>
+    release(live: object, why: string): void
+    releasing: Map<string, Promise<void>>
+  }
+  /** Has `during` happen while the lower mode of the session below is being stored. */
+  const whileStoring = (during: () => Promise<void>) => {
+    const flushed = internals.flushed.bind(host.host.sessions)
+    let once = false
+    vi.spyOn(internals, 'flushed').mockImplementation(async (live) => {
+      await flushed(live)
+      if (live.id !== below || once) return
+      once = true
+      await during()
+    })
+  }
+  /** Sends the session below a message of a Bot that may only read. */
+  const sendFromBot = (text: string) =>
+    host.host.sessions.sendFromBot(below, text, {
+      sessionId: 'chat',
+      title: 'Issues',
+      report: false,
+      bot: { id: 'issues', name: 'Issues', level: 'read' },
+    })
+  /** Waits until the session below has `mode`, shown and stored. */
+  const untilMode = async (mode: string) => {
+    await vi.waitFor(() => expect(modeOf(window, below)).toBe(mode), PATIENT)
+    await vi.waitFor(async () => {
+      const thread = await host.host.threads!.head(below)
+      expect(thread?.session.config.find(({ category }) => category === 'mode')?.value).toBe(mode)
+    }, PATIENT)
+  }
+  return { second, window, routineId, below, internals, whileStoring, sendFromBot, untilMode }
+}
+
+it.each([
+  ['the agent starts for another change', false],
+  ['the agent takes another change', true],
+])('leaves a lower mode the user picks while %s', async (_when, started) => {
+  const { second, window, routineId, below, internals, untilMode } = await closedBelow()
+  const set = (optionId: string, value: string) =>
+    window.request('sessions.setConfigOption', { sessionId: below, optionId, value })
+  const narrowing = vi.spyOn(internals, 'narrowMode')
+  const effort = set('thought_level', 'high')
+  const deleted = deleteElsewhere(second, routineId)
+  await vi.waitFor(
+    () => expect(narrowing.mock.calls.map(([record]) => record.id)).toContain(below),
+    PATIENT,
+  )
+  // It first looks up the mode the user's own sessions start in.
+  await second.host.host.agents.defaultMode('codex', second.host.project)
+  if (started) {
+    await untilStatus(window, below, 'ready')
+    // By then it waits for that change, which the agent takes its time for.
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  await Promise.all([effort, set('mode', 'read-only'), deleted])
+  await untilMode('read-only')
+  // The agent answers with all it has set, its mode too.
+  await set('thought_level', 'low')
+  await untilMode('read-only')
+})
+
+it('keeps the routine while a turn of a Bot that failed at once gives it back', async () => {
+  const kept = await closedBelow()
+  const { second, window, routineId, below, internals } = kept
+  await write(window, below, 'Go on')
+  const setting = vi.spyOn(internals, 'setConfigOptionInternal')
+  const untilSet = (mode: string) =>
+    vi.waitFor(() => expect(setting).toHaveBeenCalledWith(below, 'mode', mode, expect.anything()), {
+      ...PATIENT,
+      interval: 10,
+    })
+  // The turn is over once the mode from before it is on its way back.
+  kept.whileStoring(() => untilSet('agent-full-access'))
+  const deleted = tryDelete(second, routineId)
+  await untilSet('agent')
+  await kept.sendFromBot('/error')
+  const outcome = await deleted
+  await deleteElsewhere(second, routineId)
+  await kept.untilMode('agent')
+  expect(outcome).toContain('is not stored yet')
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
+})
+
+it('does not give it back once the turn of a Bot ends while that is stored', async () => {
+  const { second, window, routineId, below, whileStoring, sendFromBot, untilMode } =
+    await closedBelow()
+  await sendFromBot('/cancel')
+  await untilStatus(window, below, 'running')
+  expect(modeOf(window, below)).toBe('read-only')
+  whileStoring(async () => {
+    await window.request('sessions.cancel', { sessionId: below })
+    await untilStatus(window, below, 'ready')
+  })
+  const outcome = await tryDelete(second, routineId)
+  await untilMode('agent')
+  expect(outcome).toBe('deleted')
+})
+
+it.each([
+  'while it waits for another change',
+  'while its agent takes the lower mode',
+  'before its stored thread is read',
+] as const)('takes it back from one that comes back after it was let go %s', async (when) => {
+  const { second, window, routineId, below, internals, untilMode } = await closedBelow()
+  const threads = second.host.host.threads!
+  const set = (optionId: string, value: string) =>
+    window.request('sessions.setConfigOption', { sessionId: below, optionId, value })
+  await write(window, below, 'Go on')
+  const connection = internals.live.get(below)!.connection!
+  const resume = connection.resumeSession.bind(connection)
+  const resuming = vi.spyOn(connection, 'resumeSession').mockImplementation(async (...args) => {
+    await new Promise((resolve) => setTimeout(resolve, 1_500))
+    return resume(...args)
+  })
+  const letGo = () => {
+    internals.release(internals.live.get(below)!, 'test')
+    return internals.releasing.get(below)
+  }
+  const ends = () => window.entries(below).filter(({ kind }) => kind === 'turn_end').length
+  const before = ends()
+  const sent: Promise<unknown>[] = []
+  const narrowing = vi.spyOn(internals, 'narrowMode')
+  const narrows = () => narrowing.mock.calls.some(([record]) => record.id === below)
+  const head = threads.head.bind(threads)
+  vi.spyOn(threads, 'head').mockImplementation(async (sessionId) => {
+    const stored = await head(sessionId)
+    if (sessionId === below && narrows() && sent.length === 0) {
+      sent.push(send(window, below, 'Go on'))
+      await vi.waitFor(() => expect(resuming).toHaveBeenCalled(), PATIENT)
+    }
+    return stored
+  })
+
+  if (when === 'before its stored thread is read') await letGo()
+  // Its answer may come once the session is gone.
+  const effort = when === 'while it waits for another change' && set('thought_level', 'high')
+  const setting = vi.spyOn(internals, 'setConfigOptionInternal')
+  const deleted = tryDelete(second, routineId)
+  if (effort) {
+    await vi.waitFor(() => expect(narrows()).toBe(true), PATIENT)
+    await second.host.host.agents.defaultMode('codex', second.host.project)
+    await new Promise((resolve) => setImmediate(resolve))
+    void letGo()
+    sent.push(
+      send(window, below, 'Go on'),
+      effort.catch(() => {}),
+    )
+  } else if (when === 'while its agent takes the lower mode') {
+    const lowers = [below, 'mode', 'agent', expect.anything()] as const
+    await vi.waitFor(() => expect(setting).toHaveBeenCalledWith(...lowers), PATIENT)
+    await letGo()
+  }
+  const outcome = await deleted
+  await Promise.all(sent)
+  await window.open(below)
+  await until(window, () => ends() > before)
+  await untilStatus(window, below, 'ready')
+  expect(resuming).toHaveBeenCalledOnce()
+  // Where that failed, the next try takes it back.
+  await deleteElsewhere(second, routineId)
+  await untilMode('agent')
+  await set('thought_level', 'low')
+  await untilMode('agent')
+  expect(outcome).toMatch(/^deleted$|is not stored yet$/)
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
+})
+
+it('does not give it back once a plan of Grok ends', async () => {
+  const started = await start({
+    settings: { ...SETTINGS, agents: { grok: { enabled: true } } },
+    fakeAs: ['grok'],
+    agentEnv: { FAKE_AGENT_EXTRA_MODES: 'default' },
+  })
+  const { window } = started
+  const routineId = await createRoutine(window, { ...FULL_ACCESS, agentId: 'grok' })
+  const sessionId = await runsOf(started, routineId).run('pinned')
+  await window.request('sessions.pin', { sessionId, pinned: true })
+  await window.open(sessionId)
+  expect(modeOf(window, sessionId)).toBe('bypassPermissions')
+  await window.request('sessions.setConfigOption', { sessionId, optionId: 'mode', value: 'plan' })
+  await until(window, () => modeOf(window, sessionId) === 'plan')
+  await deleteElsewhere(started, routineId)
+  await write(window, sessionId, 'Go on')
+  expect(modeOf(window, sessionId)).toBe('plan')
+  // This one has the agent leave its mode on its own.
+  await write(window, sessionId, '/all-updates')
+  expect(modeOf(window, sessionId)).toBe('default')
+})
+
+it('has the lower access on disk before the routine goes', async () => {
+  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const options = { ...CODEX, userDataPath }
+  const first = await start(options)
+  const routineId = await createRoutine(first.window, FULL_ACCESS)
+  const pinned = await runsOf(first, routineId).run('pinned')
+  await first.window.request('sessions.pin', { sessionId: pinned, pinned: true })
+  const below = await startFrom(first, pinned)
+  await first.host.stop()
+
+  // Threads are stored some time after they change, which this host does not live to see.
+  const second = await start({ ...options, sessionTimings: { checkpointMs: 3_600_000 } })
+  for (const sessionId of [pinned, below]) await write(second.window, sessionId, 'Go on')
+  await deleteElsewhere(second, routineId)
+  const left = await tempFolder('yuyu-kept-runs-crash-')
+  await cp(userDataPath, left, { recursive: true, filter: (file) => !file.endsWith('.tmp') })
+
+  const { window } = await start({ ...options, userDataPath: left })
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
+  for (const sessionId of [pinned, below]) {
+    await window.open(sessionId)
+    expect(modeOf(window, sessionId)).toBe('agent')
+  }
+})
+
+it('keeps the routine while that could not be stored', async () => {
+  const started = await start(CODEX)
+  const { host, window } = started
+  const threads = host.host.threads!
+  const routineId = await createRoutine(window, FULL_ACCESS)
+  const sessionId = await runsOf(started, routineId).run('pinned')
+  await window.request('sessions.pin', { sessionId, pinned: true })
+  const routines = async () => (await window.request('routines.list', undefined)).routines.length
+
+  const failing = vi.spyOn(threads, 'write').mockRejectedValue(new Error('No room'))
+  await expect(deleteElsewhere(started, routineId)).rejects.toThrow('is not stored yet')
+  expect(await routines()).toBe(1)
+  failing.mockRestore()
+  await vi.waitFor(() => deleteElsewhere(started, routineId), PATIENT)
+  expect(await routines()).toBe(0)
+  const stored = await threads.head(sessionId)
+  expect(stored?.session.config.find(({ category }) => category === 'mode')?.value).toBe('agent')
+})
+
+it('leaves a session it made one of the user when the routine is deleted here after all', async () => {
+  const started = await start({})
+  const { host, window } = started
+  const routineId = await createRoutine(window)
+  const { run, kept } = runsOf(started, routineId)
+  const sessionId = await run('pinned')
+  await window.request('sessions.pin', { sessionId, pinned: true })
+  vi.spyOn(host.host.sessions, 'flushIndex').mockResolvedValueOnce(false)
+  await expect(deleteElsewhere(started, routineId)).rejects.toThrow('could not be saved')
+  expect((await window.request('routines.list', undefined)).routines).toHaveLength(1)
+
+  await window.request('sessions.pin', { sessionId, pinned: false })
+  await window.request('routines.delete', { routineId })
+  expect((await window.request('routines.list', undefined)).routines).toEqual([])
+  expect(kept()).toEqual(['pinned'])
 })

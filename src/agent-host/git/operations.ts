@@ -15,7 +15,14 @@ import {
 } from '@shared/git'
 import { t } from '../i18n'
 import { insideRoot } from './details'
-import { expectOk, failureText, type Exec, type ExecResult } from './exec'
+import {
+  expectOk,
+  failureText,
+  gitSubcommand,
+  stripGitProgress,
+  type Exec,
+  type ExecResult,
+} from './exec'
 import { foldGitPath, parsePorcelainFiles } from './parse'
 
 export const SYNC_TIMEOUT_MS = 60_000
@@ -40,14 +47,23 @@ async function run(
   file: 'git' | 'gh',
   args: string[],
   timeoutMs: number,
+  idleTimeout = false,
 ): Promise<string> {
-  const result = await exec(file, args, { cwd, timeoutMs })
-  const log = logOf(result)
+  const result = await exec(file, args, {
+    cwd,
+    timeoutMs,
+    ...(idleTimeout ? { idleTimeoutMs: timeoutMs, queueTimeoutMs: timeoutMs * 10 } : {}),
+  })
+  const cleaned = idleTimeout ? { ...result, stderr: stripGitProgress(result.stderr) } : result
+  const log = logOf(cleaned)
   if (result.failure === 'timeout') {
-    const command = args.find((arg) => !arg.startsWith('-'))
-    throw new Error(`${file} ${command} timed out after ${timeoutMs / 1000} s\n${log}`.trim())
+    const command = file === 'git' ? gitSubcommand(args) : args.find((arg) => !arg.startsWith('-'))
+    const timing = idleTimeout
+      ? `timed out after ${timeoutMs / 1000} s without output`
+      : `timed out after ${timeoutMs / 1000} s`
+    throw new Error(`${file} ${command} ${timing}\n${log}`.trim())
   }
-  if (result.failure !== null || result.code !== 0) throw new Error(log || failureText(result))
+  if (result.failure !== null || result.code !== 0) throw new Error(log || failureText(cleaned))
   return log
 }
 
@@ -64,15 +80,18 @@ export interface PullSource {
 export function pull(exec: Exec, cwd: string, source?: PullSource | null): Promise<string> {
   const args = source
     ? [
+        '-c',
+        'fetch.unpackLimit=1',
         'pull',
+        '--progress',
         '--ff-only',
         '--no-rebase',
         '--',
         checkRemoteName(source.remote),
         `refs/heads/${checkBranchName(source.branch)}`,
       ]
-    : ['pull', '--ff-only', '--no-rebase']
-  return run(exec, cwd, 'git', args, SYNC_TIMEOUT_MS)
+    : ['-c', 'fetch.unpackLimit=1', 'pull', '--progress', '--ff-only', '--no-rebase']
+  return run(exec, cwd, 'git', args, SYNC_TIMEOUT_MS, true)
 }
 
 function checkRemoteName(remote: string): string {
@@ -132,6 +151,7 @@ export async function push(exec: Exec, cwd: string, branch: string, to: PushTo):
     [
       'push',
       '--porcelain',
+      '--progress',
       ...(tags.length > 0 ? ['--atomic'] : []),
       ...(to.setUpstream ? ['--set-upstream'] : []),
       '--',
@@ -140,6 +160,7 @@ export async function push(exec: Exec, cwd: string, branch: string, to: PushTo):
       ...tags.map((tag) => `refs/tags/${tag}`),
     ],
     SYNC_TIMEOUT_MS,
+    true,
   )
 }
 

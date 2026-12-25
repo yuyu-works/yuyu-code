@@ -42,6 +42,15 @@ import { keepSpecSecrets, keepUrlSecrets } from '@shared/left-out-values'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { DEFAULT_SETTINGS, type OwnRelayConfig, type SettingsPatch } from '@shared/settings'
 import { THEME_ID } from '@shared/themes'
+import {
+  carriedKeyTargets,
+  givenKeys,
+  isShownByCommand,
+  mcpTargetOf,
+  targetsOfKeys,
+  withConfirmedKeys,
+  type KeyTargets,
+} from '@shared/yuyu/mcp-key-targets'
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import type { MarketKeys, MarketKeyValues } from '../market-keys'
@@ -136,6 +145,7 @@ export interface DesktopLocalSyncAdapterDeps {
     Partial<
       Pick<
         MarketKeys,
+        | 'approve'
         | 'serversReturned'
         | 'pluginSecretsForSync'
         | 'capturePluginVersions'
@@ -812,6 +822,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           const push = this.deps.marketKeys.contentsForHost()
           if (push.providerKeys) vault.providerKeys = push.providerKeys
           vault.mcpValues = push.values
+          vault.mcpTargets = Object.fromEntries(
+            Object.entries(push.keyTargets ?? {}).map(([id, targets]) => [
+              id,
+              targetsOfKeys(push.values[id] ?? {}, targets),
+            ]),
+          )
           vault.mcpOauth = push.oauth
           vault.agentEnv = push.agentEnv
           vault.pluginSecrets = this.deps.marketKeys.pluginSecretsForSync?.() ?? push.pluginSecrets
@@ -1122,6 +1138,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const marketSecretsPatch: {
       providerKeys: Record<string, string | null>
       mcpValues: Record<string, Record<string, string> | null>
+      mcpTargets: Record<string, KeyTargets>
       mcpOauth: Record<string, string | null>
       agentEnv: Record<string, Record<string, string> | null>
       pluginSecrets: Record<string, Record<string, string> | null>
@@ -1130,12 +1147,14 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     } = {
       providerKeys: {},
       mcpValues: {},
+      mcpTargets: {},
       mcpOauth: {},
       agentEnv: {},
       pluginSecrets: {},
       botWebhookSecrets: {},
       botChannelSecrets: {},
     }
+    const approvedServers: { id: string; from: string; target: string }[] = []
     let hasMarketSecretsChange = false
     const marketSecretUpsertIds: string[] = []
     const marketSecretDeleteIds: string[] = []
@@ -1300,8 +1319,19 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             ...(mcpItem.terminal !== undefined ? { terminal: mcpItem.terminal } : {}),
             ...(missing ? { keyLeftOut: true as const } : {}),
           }
+          const stored = this.deps.marketKeys?.contentsForHost()
+          const given = givenKeys(
+            new Map(Object.entries(stored?.values[mcpItem.id] ?? {})),
+            new Map(Object.entries(stored?.keyTargets?.[mcpItem.id] ?? {})),
+          )
+          const keyTargets = carriedKeyTargets(existing, nextEntry, false, given)
+          if (keyTargets) nextEntry.keyTargets = keyTargets
+          // Its user was just shown the command, so the keys of the one before go on to it.
+          const isConfirmed = upsert.approved && isShownByCommand(nextEntry, existing)
+          const from = existing && mcpTargetOf(existing)
           const withEntry = [...list]
-          if (!upsertMarketEntryById(withEntry, nextEntry, 'mcp', this.deps.log)) {
+          const entry = isConfirmed ? withConfirmedKeys(nextEntry, from) : nextEntry
+          if (!upsertMarketEntryById(withEntry, entry, 'mcp', this.deps.log)) {
             upsertOutcomes.push({
               domain: 'mcp',
               itemId: upsert.itemId,
@@ -1312,6 +1342,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             refuse(upsert)
           } else {
             nextMcpServers = withEntry
+            if (isConfirmed && from !== undefined) {
+              approvedServers.push({ id: entry.id, from, target: mcpTargetOf(entry) })
+            }
           }
         }
         continue
@@ -1501,6 +1534,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           })
         } else if (sec.kind === 'mcp_values') {
           marketSecretsPatch.mcpValues[sec.serverId] = { ...sec.values }
+          if (sec.targets) marketSecretsPatch.mcpTargets[sec.serverId] = sec.targets
           hasMarketSecretsChange = true
         } else if (sec.kind === 'mcp_oauth') {
           marketSecretsPatch.mcpOauth[sec.serverId] = sec.state
@@ -2173,7 +2207,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
 
     if (Object.keys(settingsPatch).length > 0) {
-      this.deps.settings.update(settingsPatch)
+      this.deps.settings.update(settingsPatch, { synced: true })
     }
 
     // Apply synced theme deletions after settings so removing the chosen theme falls back to Kettu.
@@ -2241,6 +2275,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           ...(reason ? { status: 'failed', reason } : { status: 'applied' }),
         })
       }
+    }
+    for (const { id, from, target } of keysClosed ? [] : approvedServers) {
+      // Its user is asked for the keys as usual when this fails.
+      await this.deps.marketKeys?.approve?.(id, from, target).catch((error: unknown) => {
+        this.deps.log?.warn(`Failed to approve the keys of an MCP server: ${syncErrorKind(error)}`)
+      })
     }
     // A conflict is settled only after the vault confirms the complete write or removal.
     for (const [id, itemId] of pluginSecretItems) {

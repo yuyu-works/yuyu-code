@@ -46,6 +46,7 @@ import {
   sanitizeStdioArgs,
   sanitizeUrlSecrets,
 } from '@shared/left-out-values'
+import type { KeyTargets } from '@shared/yuyu/mcp-key-targets'
 import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
@@ -672,7 +673,13 @@ export interface PortableProviderKeyItem {
 
 export type PortableSecretItem =
   | PortableProviderKeyItem
-  | { kind: 'mcp_values'; serverId: string; values: Record<string, string> }
+  | {
+      kind: 'mcp_values'
+      serverId: string
+      values: Record<string, string>
+      /** Only on the way into this computer: it travels beside the item, see `BesideItem`. */
+      targets?: KeyTargets
+    }
   | { kind: 'mcp_oauth'; serverId: string; state: string }
   | { kind: 'agent_env'; agentId: string; env: Record<string, string> }
   | { kind: 'plugin_secret'; pluginId: string; values: Record<string, string> }
@@ -723,6 +730,8 @@ export interface LocalSecretsVaultInput {
   /** The addresses each provider key was entered for, where known. */
   providerKeyAddresses?: Record<string, string[]>
   mcpValues?: Record<string, Record<string, string>>
+  /** What each of those was given for. */
+  mcpTargets?: Record<string, KeyTargets>
   mcpOauth?: Record<string, string>
   agentEnv?: Record<string, Record<string, string>>
   pluginSecrets?: Record<string, Record<string, string>>

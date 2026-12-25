@@ -3,8 +3,8 @@ import Foundation
 import Synchronization
 import os
 
-/// The pictures this device sent to a host or fetched from it, kept on disk so that each comes over
-/// the network at most once, after a restart too.
+/// The pictures this device sent to, copied into, or fetched for a session on a host are kept on
+/// disk so that each comes over the network at most once, after a restart too.
 ///
 /// A picture's file is named by the SHA-256 of its bytes, which is the host's name for it as well,
 /// and what is read is checked against that name, so a damaged file counts as none. The folders of
@@ -27,7 +27,7 @@ public final class PictureCache: Sendable {
   private struct Picture: Codable, Equatable {
     /// The attachments holding it that were not sent yet.
     var unsent: Set<String> = []
-    /// The sessions it was sent or opened in.
+    /// The sessions it was sent, copied to, or fetched for.
     var sessions: Set<String> = []
   }
 
@@ -39,6 +39,12 @@ public final class PictureCache: Sendable {
     var attachments: [String: String] = [:]
   }
 
+  private struct DeletionState {
+    /// A marker lasts only while a host operation that could bring the session back is running.
+    var sessions: Set<String> = []
+    var uses: [String: Int] = [:]
+  }
+
   /// One queue for every host's folder, so that the shared limit is counted by one at a time and a
   /// picture is found as soon as the call that keeps it has returned.
   private static let queue = DispatchQueue(label: "sh.kettu.picture-cache", qos: .userInitiated)
@@ -48,8 +54,11 @@ public final class PictureCache: Sendable {
   public let diskFolder: URL?
   private let diskLimit: Int
   private let now: @Sendable () -> Date
+  private let deletions = Mutex(DeletionState())
   /// How many times everything was deleted.
   private let clearings = Mutex<UInt64>(0)
+
+  var retainedDeletedSessionCount: Int { deletions.withLock { $0.sessions.count } }
 
   public init(
     diskFolder: URL? = nil,
@@ -70,11 +79,17 @@ public final class PictureCache: Sendable {
     }
   }
 
-  /// The picture the host names `hash`, or nil when it is not here. `sessionId` uses it from now on.
+  /// The picture the host names `hash`, or nil when it is not here. Reading it does not add an owner.
   func bytes(_ hash: String, in sessionId: String) async -> Data? {
     await reading { folder in
+      let before = self.index(in: folder)
       guard let data = self.read(hash, in: folder) else { return nil }
-      self.update(folder) { $0.pictures[hash, default: Picture()].sessions.insert(sessionId) }
+      if let before, before.pictures[hash] == nil, !self.isDeleted(sessionId) {
+        self.update(folder) { index in
+          guard index.pictures[hash] == nil, !self.isDeleted(sessionId) else { return }
+          index.pictures[hash, default: Picture()].sessions.insert(sessionId)
+        }
+      }
       return data
     }
   }
@@ -94,9 +109,23 @@ public final class PictureCache: Sendable {
 
   /// Keeps the picture the host answered with for `hash`, unless its bytes say it is another one.
   func keep(_ data: Data, as hash: String, in sessionId: String, since clearing: UInt64) {
-    store(data, expecting: hash, since: clearing) { index, hash in
+    store(data, expecting: hash, since: clearing, sessionId: sessionId) { index, hash in
       index.pictures[hash, default: Picture()].sessions.insert(sessionId)
     }
+  }
+
+  func beginSessionUse(_ sessionId: String) {
+    deletions.withLock { state in
+      state.uses[sessionId, default: 0] += 1
+    }
+  }
+
+  func finishSessionUse(_ sessionId: String) {
+    deletions.withLock { state in
+      let remaining = state.uses[sessionId, default: 1] - 1
+      if remaining <= 0 { state.uses[sessionId] = nil } else { state.uses[sessionId] = remaining }
+    }
+    Self.queue.async { self.pruneDeletedSessions() }
   }
 
   // MARK: Who uses them
@@ -107,7 +136,7 @@ public final class PictureCache: Sendable {
       for id in attachments {
         guard let hash = index.attachments[id] else { continue }
         index.pictures[hash]?.unsent.remove(id)
-        index.pictures[hash]?.sessions.insert(sessionId)
+        if !self.isDeleted(sessionId) { index.pictures[hash]?.sessions.insert(sessionId) }
       }
     }
   }
@@ -128,9 +157,20 @@ public final class PictureCache: Sendable {
     }
   }
 
-  /// Deletes the pictures only these sessions used, once they are deleted for good.
+  /// Removes every attachment whose picture a discarded session draft kept unsent.
+  public func removed(draft: SessionDraft) {
+    let attachments = draft.items.map(\.attachment.id) + draft.held.flatMap { $0.items.map(\.attachment.id) }
+    for id in Set(attachments) { removed(attachment: id) }
+  }
+
+  /// Drops these sessions' picture references. In-flight host calls keep their deletion marker.
   public func forget(sessions: Set<String>) {
     guard !sessions.isEmpty else { return }
+    deletions.withLock { state in
+      for sessionId in sessions {
+        if state.uses[sessionId, default: 0] > 0 { state.sessions.insert(sessionId) }
+      }
+    }
     change { index in
       for hash in index.pictures.keys { index.pictures[hash]?.sessions.subtract(sessions) }
     }
@@ -141,6 +181,7 @@ public final class PictureCache: Sendable {
   /// Deletes every picture of this host without holding up the caller.
   public func clearAll() {
     clearings.withLock { $0 &+= 1 }
+    deletions.withLock { $0.sessions.removeAll() }
     guard let diskFolder else { return }
     Self.queue.async { Self.delete(diskFolder) }
   }
@@ -148,6 +189,7 @@ public final class PictureCache: Sendable {
   /// Deletes every picture of this host and waits until they are gone.
   public func clearAllAndWait() {
     clearings.withLock { $0 &+= 1 }
+    deletions.withLock { $0.sessions.removeAll() }
     guard let diskFolder else { return }
     Self.queue.sync { Self.delete(diskFolder) }
   }
@@ -172,12 +214,12 @@ public final class PictureCache: Sendable {
   }
 
   private func store(
-    _ data: Data, expecting name: String? = nil, since clearing: UInt64,
+    _ data: Data, expecting name: String? = nil, since clearing: UInt64, sessionId: String? = nil,
     _ use: @escaping @Sendable (inout Index, String) -> Void
   ) {
     guard let diskFolder, data.count <= diskLimit else { return }
     Self.queue.async {
-      guard self.clearing == clearing else { return }
+      guard self.clearing == clearing, sessionId.map({ !self.isDeleted($0) }) ?? true else { return }
       let hash = Self.name(of: data)
       guard name == nil || name == hash else { return }
       do {
@@ -240,6 +282,15 @@ public final class PictureCache: Sendable {
     } catch {
       Self.log("save the index", error)
     }
+  }
+
+  private func isDeleted(_ sessionId: String) -> Bool {
+    deletions.withLock { $0.sessions.contains(sessionId) }
+  }
+
+  /// A temporary marker lasts only until the host operation that could bring the session back ends.
+  private func pruneDeletedSessions() {
+    deletions.withLock { state in state.sessions = state.sessions.filter { state.uses[$0, default: 0] > 0 } }
   }
 
   /// Deletes the pictures looked at longest ago, whichever host's, until the rest fit the limit.

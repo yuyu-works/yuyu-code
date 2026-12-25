@@ -607,7 +607,10 @@ async function createDesktopDevice(params: {
       cancel: async () => {},
       delete: async () => {},
       has: () => false,
+      stop: async () => {},
       mustStay: async () => false,
+      keep: async () => {},
+      flush: async () => true,
       summary: () => null,
     },
     agents: {

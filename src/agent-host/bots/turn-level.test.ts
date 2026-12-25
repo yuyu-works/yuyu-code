@@ -203,6 +203,8 @@ function fakeSessions() {
     botRefOf: (id) => records.get(id)?.bot ?? null,
     turnOrigin,
     turnCeiling,
+    // Work goes by nobody else's text in a turn that nobody else was behind.
+    workOrigin: (id) => (turnCeiling(id) === null ? 'unattended' : turnOrigin(id)),
     workLevel: async (id) => levels.get(id) ?? 'full',
     respondWorkPermission: async (to, _requestId, answer, _device, from) => {
       answers.push({ to, answer, from })
@@ -754,7 +756,7 @@ describe('the level of what a turn sends out', () => {
       botId: helper.id,
       sessionId: main,
       text: 'Take this over',
-      turnOrigin: manager.originOf(main),
+      ...turnOf(main),
     })
     const followUp = manager.handoffFollowUp(
       main,
@@ -762,6 +764,7 @@ describe('the level of what a turn sends out', () => {
       'One more thing',
       false,
       manager.originOf(main),
+      manager.ceilingOf(main),
     )
     hears(main, 'commands')
     await followUp
@@ -822,6 +825,45 @@ describe('the level of what a turn sends out', () => {
     expect((await send(main)).level).toBe('write')
   })
 
+  it('counts what work on another computer heard from someone else there as the lowest', async () => {
+    const work = await send(main, THERE)
+    // That computer says no more than that they had a part in it.
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: FAR,
+      sessionId: work.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      received: 'outside',
+    })
+    expect(await finish(work)).toEqual({ to: main, outside: true, ceiling: 'read' })
+    expect((await send(main)).level).toBe('read')
+  })
+
+  it('holds nothing back that the user sends beside something from outside', async () => {
+    const helper = await manager.create({
+      name: 'Helper',
+      handle: 'helper',
+      agentId: 'claude-code',
+    })
+    // They set off this turn, while something that another one started still runs.
+    const beside = { turnOrigin: 'outside' as const, turnCeiling: undefined }
+    await manager.update(bot.id, { limits: { maxDaily: 1 } } as BotChanges)
+    usedPercent = 99
+    for (const place of [HERE, THERE, FOLDER]) {
+      const work = await send(main, { ...place, ...beside, title: 'Once' })
+      expect(work).toMatchObject({ level: 'full', turnOrigin: 'outside' })
+      expect(work.turnCeiling).toBeUndefined()
+      expect(await finish(work)).toEqual({ to: main, outside: true, ceiling: null })
+      const again = await send(main, { ...place, ...beside, title: 'Again', retryOf: work.id })
+      expect(again).toMatchObject({ level: 'full', turnOrigin: 'outside' })
+    }
+    const job = { botId: helper.id, sessionId: main, text: 'Take this over' }
+    const { botSessionId } = await manager.handoff({ ...job, ...beside })
+    const more = manager.handoffFollowUp(main, botSessionId!, 'One more thing', false, 'outside')
+    await expect(more).resolves.toMatchObject({ delivered: expect.any(String) })
+  })
+
   it('hands nothing on to another Bot', async () => {
     const helper = await manager.create({
       name: 'Helper',
@@ -833,16 +875,17 @@ describe('the level of what a turn sends out', () => {
         botId: helper.id,
         sessionId,
         text: 'Take this over',
-        turnOrigin: manager.originOf(sessionId),
+        ...turnOf(sessionId),
       })
     const job = await handOver(main)
     const own = await send(main, FOLDER)
 
     hears(main, 'commands')
     await expect(handOver(main)).rejects.toThrow('cannot be handed to any Bot')
-    await expect(
-      manager.handoffFollowUp(main, job.botSessionId!, 'One more thing', false, 'outside'),
-    ).rejects.toThrow('cannot be handed to any Bot')
+    const writes = ['One more thing', false, 'outside', 'commands'] as const
+    await expect(manager.handoffFollowUp(main, job.botSessionId!, ...writes)).rejects.toThrow(
+      'cannot be handed to any Bot',
+    )
     const work = await send(main, FOLDER)
     // Nor does the work sent out then, whoever writes to it next.
     sessions.turn(work.sessionId!)
@@ -854,6 +897,35 @@ describe('the level of what a turn sends out', () => {
 
     sessions.turn(main)
     await expect(handOver(main)).resolves.toBeDefined()
+  })
+
+  it('holds work from outside to its level when the user gives it away in person', async () => {
+    const helper = await manager.create({
+      name: 'Helper',
+      handle: 'helper',
+      agentId: 'claude-code',
+      chatLevel: 'full',
+    })
+    /** The levels of what takes the place of the work, at the other Bot and back again. */
+    const give = async ({ id }: BotRequest) => {
+      const { handoff } = await manager.reassign({
+        requestId: id,
+        target: { kind: 'bot', botId: helper.id },
+      })
+      const job = (await manager.workOf(helper.id)).find(
+        ({ source }) => source.handoffId === handoff!.id,
+      )
+      const { request } = await manager.reassign({
+        handoffId: handoff!.id,
+        target: { kind: 'self', hostId: null, projectPath: HERE.projectPath },
+      })
+      return [job!.level, request!.level]
+    }
+    const [hook, mine] = [await fromHook('write'), await send(main)]
+    // Nor does the plan limit stop them.
+    usedPercent = 99
+    expect(await give(hook)).toEqual(['write', 'write'])
+    expect(await give(mine)).toEqual(['full', 'full'])
   })
 
   it('counts against the daily limit and the plan limit, which never stop the user', async () => {
@@ -1049,7 +1121,8 @@ describe('the level of what a turn sends out', () => {
       await answer(work)
       const [given] = sessions.answers
       expect(given).toMatchObject({ to: work.sessionId, answer: { optionId: 'allow' } })
-      expect(given!.from).toMatchObject({ sessionId: main, outside: true, ceiling: 'write' })
+      const marks = { outside: true, ceiling: 'write', turnOrigin: 'outside' }
+      expect(given!.from).toMatchObject({ sessionId: main, ...marks })
       // Its report then goes back as one of that turn.
       if (place === HERE) sessions.turn(work.sessionId!, { kettu: true, from: given!.from })
       expect(await finish(work)).toEqual({ to: main, outside: true, ceiling: 'write' })

@@ -6,7 +6,7 @@
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
-import type { GateAction, GateDecision } from '../permission-gates'
+import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
 import type { AgentStatus, Project } from '@shared/agent-host'
 import { isAgentId, START_MODE_CHARS, type AgentId } from '@shared/agents'
 import {
@@ -75,11 +75,11 @@ import {
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, BotTargetAccessEntry, QuestionAnswer } from '@shared/thread'
+import type { TurnOrigin } from '@shared/turn-origin'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import monsterNames from '@shared/yuyu/monster-names.json'
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
-import type { TurnOrigin } from '../turn-origin'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
 import {
   BOT_CHANNEL_SEND_MAX_BODY_CHARS,
@@ -1086,7 +1086,8 @@ export interface BotToolsDeps {
   }): Promise<
     | { kind: 'denied'; reason: string }
     | { kind: 'already_registered'; project: Project }
-    | { kind: 'ask'; card: BotTargetAccessAsk }
+    /** `grants`: the Bot would get access to the folder that it does not have. */
+    | { kind: 'ask'; card: BotTargetAccessAsk; grants: boolean }
   >
   inspectUnregisterProjects?(params: {
     botId: string
@@ -1136,7 +1137,11 @@ export interface BotToolsDeps {
     workSessionId: string
     requestId: string
     answer: BotWorkPermissionAnswer
-    sentBy?: { sessionId: string; origin: TurnOrigin; ceiling: BotGrantLevel | undefined }
+    sentBy?: {
+      sessionId: string
+      origin: TurnOrigin | undefined
+      ceiling: BotGrantLevel | undefined
+    }
   }): Promise<{ message: string; data?: Record<string, unknown> }>
   escalateWorkRequest?(params: {
     botId: string
@@ -1154,13 +1159,17 @@ export interface BotToolsDeps {
     mode?: string
     routingReason?: string
     turnOrigin?: TurnOrigin
+    turnCeiling?: BotGrantLevel
   }): Promise<{
     botSessionId: string | null
     entryId: string
     requestId?: string
     status?: BotRequestStatus
   }>
-  /** Who set off the turn a session is in, which a job it hands over keeps; undefined when unknown. */
+  /**
+   * Who set off the turn a session is in, which counts for a job it hands over and for work it
+   * answers; undefined when unknown. Read it as the call comes in, as for the session tools.
+   */
   turnOrigin?(sessionId: string): TurnOrigin | undefined
   /** The highest level what that turn sends out may get, when someone else set it off. */
   turnCeiling?(sessionId: string): BotGrantLevel | undefined
@@ -1769,6 +1778,21 @@ export class BotTools {
     return this.deps.gate?.(sessionId, action) === 'allow'
   }
 
+  /** Whether the session creates and changes any Bot without a card now. */
+  private changesDirectly(sessionId: string): boolean {
+    return (
+      this.passes(sessionId, 'bot.change') || this.deps.canAutoApplyBotChange?.(sessionId) === true
+    )
+  }
+
+  /** Whether the session gives its Bot access to another place without a card now. */
+  private grantsDirectly(sessionId: string): boolean {
+    return (
+      this.passes(sessionId, 'bot.change') ||
+      this.deps.canAutoApproveTargetAccess?.(sessionId) === true
+    )
+  }
+
   /**
    * The session's turn ended: resets per-turn `open_bot_chat` and `send_bot_channel_message`
    * quotas, keeps any pending target authorization card open for its own wait window, and reports
@@ -1959,8 +1983,8 @@ export class BotTools {
       reason: string
       /** A plain folder that is no registered project, asked for as a folder grant. */
       folder?: { path: string; name: string }
-      /** Who set off the turn that asks, as of when it did; the session's turn now without it. */
-      turnOrigin?: TurnOrigin
+      /** The ceiling of the turn that asks, as of when it did; that of the turn now without it. */
+      turnCeiling?: BotGrantLevel
     },
   ): Promise<
     | { kind: 'granted'; level: BotGrantLevel; once: boolean }
@@ -1978,7 +2002,7 @@ export class BotTools {
         },
         true,
         params.folder,
-        params.turnOrigin,
+        params.turnCeiling,
       )
     } catch (error) {
       return {
@@ -2195,8 +2219,9 @@ export class BotTools {
     o: Record<string, unknown>,
     forDispatch = false,
     folder?: { path: string; name: string },
-    turnOrigin: TurnOrigin | undefined = this.deps.turnOrigin?.(caller.sessionId),
+    turnCeiling: BotGrantLevel | undefined = this.deps.turnCeiling?.(caller.sessionId),
   ): Promise<CallToolResult> {
+    const direct = heldSinceCall(() => this.grantsDirectly(caller.sessionId))
     const botId = this.resolveCallerBotId(caller, o.botId)
     const level = o.level === undefined ? 'read' : parseLevelArg(o.level)
     if (typeof o.reason !== 'string' || !o.reason.trim()) {
@@ -2289,11 +2314,7 @@ export class BotTools {
           }
         : undefined)
 
-    if (
-      turnOrigin !== 'outside' &&
-      (this.passes(caller.sessionId, 'bot.change') ||
-        this.deps.canAutoApproveTargetAccess?.(caller.sessionId))
-    ) {
+    if (!turnCeiling && direct()) {
       const projectMode: BotHostProjectMode =
         cardFolder || card.requestedProjectPath ? 'selected_projects' : 'all_projects'
       const projectPaths = cardFolder
@@ -2405,7 +2426,8 @@ export class BotTools {
     caller: Caller,
     o: Record<string, unknown>,
   ): Promise<CallToolResult> {
-    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
+    const direct = heldSinceCall(() => this.grantsDirectly(caller.sessionId))
     const botId = this.resolveCallerBotId(caller, o.botId)
     if (typeof o.path !== 'string' || !o.path.trim()) {
       throw new Refusal('path must be a non-empty local directory path.')
@@ -2443,16 +2465,16 @@ export class BotTools {
       )
     }
 
-    const { card } = inspected
+    const { card, grants } = inspected
     const cardFolder = {
       path: card.requestedProjectPath ?? targetPath,
       name: card.requestedProjectName ?? targetPath,
     }
     const askedLevel = card.level ?? level ?? 'read'
+    // Access that the Bot does not have yet is a change of the Bot, and goes by the rule for those.
     if (
-      turnOrigin !== 'outside' &&
-      (this.passes(caller.sessionId, 'project.register') ||
-        this.deps.canAutoApproveTargetAccess?.(caller.sessionId))
+      !turnCeiling &&
+      (direct() || (!grants && this.passes(caller.sessionId, 'project.register')))
     ) {
       const applied = await this.deps.applyTargetAccessGrant({
         botId,
@@ -2895,7 +2917,7 @@ export class BotTools {
       workSessionId: o.sessionId.trim(),
       requestId: o.requestId.trim(),
       answer,
-      ...(origin ? { sentBy: { sessionId: caller.sessionId, origin, ceiling } } : {}),
+      ...(origin || ceiling ? { sentBy: { sessionId: caller.sessionId, origin, ceiling } } : {}),
     })
     return okResult(res.message, res.data)
   }
@@ -2950,6 +2972,7 @@ export class BotTools {
       throw new Refusal('Agent handoff to Bots is turned off in Settings.')
     }
     const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
     const target = await this.resolveBot(o.bot, caller)
     const ownBotId = this.deps.botIdOfSession(caller.sessionId)
     if (ownBotId && ownBotId === target.id) {
@@ -2989,6 +3012,7 @@ export class BotTools {
       ...(mode ? { mode } : {}),
       ...(routingReason ? { routingReason } : {}),
       ...(turnOrigin ? { turnOrigin } : {}),
+      ...(turnCeiling ? { turnCeiling } : {}),
     })
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`
@@ -3320,6 +3344,7 @@ export class BotTools {
           'agent-dispatched turns and work sessions cannot call it.',
       )
     }
+    const direct = heldSinceCall(() => this.changesDirectly(caller.sessionId))
     const name = parseNameArg(o.name)
     const handle = o.handle !== undefined ? parseHandleArg(o.handle) : slugifyBotHandle(name)
     if (!isBotHandle(handle)) {
@@ -3386,11 +3411,7 @@ export class BotTools {
       ...(proposer ? { proposer } : {}),
     }
     const mustConfirmCreate = this.deps.mustConfirmCreateBot?.(caller.sessionId) === true
-    if (
-      !mustConfirmCreate &&
-      (this.passes(caller.sessionId, 'bot.change') ||
-        this.deps.canAutoApplyBotChange?.(caller.sessionId))
-    ) {
+    if (!mustConfirmCreate && direct()) {
       const created = await this.deps.create(draft)
       this.deps.recordApplied?.(caller.sessionId, ask, {
         kind: 'done',
@@ -3426,7 +3447,10 @@ export class BotTools {
   }
 
   private async proposeUpdate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
-    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const direct = heldSinceCall(() => this.changesDirectly(caller.sessionId))
+    const directOnSelf = heldSinceCall(
+      () => this.deps.canAutoApplySelfUpdate?.(caller.sessionId) === true,
+    )
     const existing = await this.resolveBot(o.bot, caller)
     const before = toCardFields(existing)
     const changes: BotChanges = {}
@@ -3556,13 +3580,7 @@ export class BotTools {
       ...(proposer ? { proposer } : {}),
     }
     const callerBotId = this.deps.botIdOfSession(caller.sessionId)
-    if (
-      turnOrigin !== 'outside' &&
-      (this.passes(caller.sessionId, 'bot.change') ||
-        this.deps.canAutoApplyBotChange?.(caller.sessionId) ||
-        (this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
-          isNonPrivilegeSelfUpdate(callerBotId, existing, changes)))
-    ) {
+    if (direct() || (directOnSelf() && isNonPrivilegeSelfUpdate(callerBotId, existing, changes))) {
       const updated = await this.deps.update(existing.id, changes)
       this.deps.recordApplied?.(caller.sessionId, ask, {
         kind: 'done',

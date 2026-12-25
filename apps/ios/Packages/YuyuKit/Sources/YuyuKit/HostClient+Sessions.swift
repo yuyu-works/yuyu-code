@@ -381,6 +381,8 @@ extension HostClient {
   public func forkSession(
     _ sessionId: String, entryId: String? = nil, worktree: ForkWorktreeMode? = nil
   ) async throws -> SessionSummary {
+    pictures.beginSessionUse(sessionId)
+    defer { pictures.finishSessionUse(sessionId) }
     var params: JSONObject = ["sessionId": .string(sessionId)]
     if let entryId { params["entryId"] = .string(entryId) }
     if let worktree { params["worktree"] = .string(worktree.rawValue) }

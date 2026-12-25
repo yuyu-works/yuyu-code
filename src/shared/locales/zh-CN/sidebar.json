@@ -62,7 +62,7 @@
       "overviewWaiting_other": "{{count}} 件等你处理",
       "routinesRunning_other": "{{count}} 个在跑",
       "routinesWaiting_other": "{{count}} 个待批准",
-      "routinesFailed": "运行失败",
+      "routinesFailed": "有一次没跑成",
       "routinesUnread": "有新结果",
       "marketplaceAttention_other": "{{count}} 项需要处理",
       "marketplaceUpdates_other": "{{count}} 个更新",

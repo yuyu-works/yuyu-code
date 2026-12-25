@@ -593,15 +593,18 @@ struct MarketPublisherPage: View {
 struct MarketField: View {
   let input: McpInput
   @Binding var value: String
-  /// The computer already holds a value for it.
+  /// The computer already holds a value for it, `held` one it asks about before it uses it.
   var kept = false
+  var held = false
   @FocusState private var focused: Bool
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
       HStack(spacing: 6) {
         Text(verbatim: input.name).font(Typography.mono(12, relativeTo: .caption)).foregroundStyle(.secondary)
-        if kept {
+        if held {
+          Text("Not confirmed", tableName: "Yuyu").font(.caption).foregroundStyle(Palette.warning)
+        } else if kept {
           Text("Kept on the computer").font(.caption).foregroundStyle(.tertiary)
         } else if input.required {
           Text("Required").font(.caption).foregroundStyle(.tertiary)

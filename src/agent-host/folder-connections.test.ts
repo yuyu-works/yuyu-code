@@ -133,6 +133,18 @@ describe('FolderConnections on a model provider', () => {
     expect(held.loaded).toEqual([['child-2', off.sessionId]])
   })
 
+  it('asks each process whether one the session left may still run a subagent', async () => {
+    const { folders, held, own } = setup()
+    expect(folders.mayRunUntoldSubagents('s1')).toBe(false)
+    held.connection.mayRunUntoldSubagents = (id) => id === 's1'
+    await folders.loadSession('s1', '/work', onProvider)
+    expect(own).toHaveLength(1)
+    expect(folders.mayRunUntoldSubagents('s1')).toBe(true)
+    expect(folders.mayRunUntoldSubagents('s2')).toBe(false)
+    own[0]!.fake.connection.mayRunUntoldSubagents = (id) => id === 's2'
+    expect(folders.mayRunUntoldSubagents('s2')).toBe(true)
+  })
+
   it('stops that process once the host lets the session go without closing it', async () => {
     const { folders, held, own } = setup()
     const { sessionId } = await folders.newSession('/work', onProvider)

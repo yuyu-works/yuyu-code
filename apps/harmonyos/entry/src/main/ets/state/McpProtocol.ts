@@ -342,7 +342,7 @@ export function parseMcpCheck(raw: unknown): McpCheck | null {
   const rs = str(o.state);
   const state: McpCheckState =
     rs === 'checking' || rs === 'connected' || rs === 'needs-sign-in' || rs === 'project-only' ? rs : 'error';
-  return {
+  const check: McpCheck = {
     state,
     tools: optNum(o.tools) !== undefined ? Math.round(optNum(o.tools) as number) : undefined,
     startMs: optNum(o.startMs),
@@ -354,6 +354,8 @@ export function parseMcpCheck(raw: unknown): McpCheck | null {
     status: optNum(o.status),
     detail: optStr(o.detail),
   };
+  if (state === 'error' && o.held === true) check.held = true;
+  return check;
 }
 
 export function parseMcpChecksMap(raw: unknown): Record<string, McpCheck> {
@@ -396,6 +398,19 @@ export function parseMcpKeysMap(raw: unknown): Record<string, string[]> {
   const keys = Object.keys(o);
   for (let i = 0; i < keys.length; i++) {
     out[keys[i]] = strArr(o[keys[i]]);
+  }
+  return out;
+}
+
+/** The names of the saved keys that wait to be confirmed on the computer, by server id. */
+export function parseMcpHeldKeysMap(raw: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const o = obj(raw);
+  if (o === undefined) return out;
+  const keys = Object.keys(o);
+  for (let i = 0; i < keys.length; i++) {
+    const names = strArr(obj(o[keys[i]])?.names);
+    if (names.length > 0) out[keys[i]] = names;
   }
   return out;
 }

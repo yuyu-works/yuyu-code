@@ -72,6 +72,8 @@ export interface LinkPolicy {
   toolOff(name: string): boolean
   /** The server is turned off for this link's session. */
   serverOff(): boolean
+  /** The server may not run for now, and the link's client would not connect again once it may. */
+  serverWaits?(): boolean
   /** How a listed tool differs from what the user accepted, while it waits for them; else null. */
   heldTool?(tool: unknown): ToolHold | null
   /** The same for a tool the agent calls by name. */
@@ -83,12 +85,15 @@ export interface LinkPolicy {
 const OPEN_POLICY: LinkPolicy = { toolOff: () => false, serverOff: () => false }
 
 /** What each list answers with while the server is turned off for a session. */
-const EMPTY_LISTS: Record<string, Record<string, unknown>> = {
+export const EMPTY_LISTS: Record<string, Record<string, unknown>> = {
   'tools/list': { tools: [] },
   'prompts/list': { prompts: [] },
   'resources/list': { resources: [] },
   'resources/templates/list': { resourceTemplates: [] },
 }
+
+/** A server that waits is said to offer everything, since its client asks for this only once. */
+const ALL_CAPABILITIES = { tools: {}, prompts: {}, resources: {} }
 
 /** A list result without the tools `off` picks; anything else as it is. */
 export function withoutTools(
@@ -120,6 +125,8 @@ export interface InstanceOptions {
   answers: Answers
   client: { name: string; version: string }
   log(level: 'info' | 'warn' | 'error', message: string): void
+  /** Masks the server's keys in what it printed or answered, before that is a reason. */
+  mask?(text: string): string
   /** The server listed tools: a list's first page, or a later one, for `link`. */
   listed?(tools: readonly unknown[], first: boolean, link: Link): void
   /** It started (null) or failed to start or ended on its own, with the reason. */
@@ -524,10 +531,19 @@ export class Instance {
     }
   }
 
+  private masked(text: string): string {
+    return this.options.mask?.(text) ?? text
+  }
+
+  /** What the process printed last. Its keys are masked first, since a cut one is not known. */
+  private lastWords(upstream: Upstream): string {
+    return lastLine(this.masked(upstream.stderr?.() ?? ''))
+  }
+
   private reason(error: unknown, upstream: Upstream): string {
-    const message = text(error)
+    const message = this.masked(text(error))
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return `Command not found: ${message}`
-    const line = lastLine(upstream.stderr?.() ?? '')
+    const line = this.lastWords(upstream)
     return line ? `${message}: ${line}` : message
   }
 
@@ -994,7 +1010,7 @@ export class Instance {
 
   /** The process ended or the connection closed on its own. */
   private closed(upstream: Upstream): void {
-    const line = lastLine(upstream.stderr?.() ?? '')
+    const line = this.lastWords(upstream)
     this.upstream = null
     this.startedAt = null
     const reason = line ? `The server exited: ${line}` : 'The server exited'
@@ -1064,7 +1080,7 @@ export class Link {
   private closed = false
 
   constructor(
-    readonly instance: Instance,
+    public instance: Instance,
     private readonly down: Transport,
     private readonly onClose: (link: Link) => void,
     readonly policy: LinkPolicy = OPEN_POLICY,
@@ -1086,6 +1102,13 @@ export class Link {
     this.instance.detach(this)
     this.onClose(this)
     void this.down.close().catch(() => undefined)
+  }
+
+  /** Goes on with `instance` instead, for a client that would not connect again. */
+  move(instance: Instance): void {
+    this.instance.detach(this)
+    this.instance = instance
+    instance.attach(this)
   }
 
   /** The requests the link waits on. */
@@ -1347,17 +1370,7 @@ export class Link {
       if (call) call.refused = true
       return this.reply(errorResponse(request.id, INVALID_PARAMS, refusal))
     }
-    if (this.policy.serverOff()) {
-      const empty = EMPTY_LISTS[request.method]
-      if (empty) {
-        return this.reply(
-          resultResponse(
-            request.id,
-            this.shapeResult(request.method, empty, instance.kept(), true),
-          ),
-        )
-      }
-    }
+    if (this.policy.serverOff() && this.listsNothing(request)) return
     if (shared && !sharedMethod(request.method)) {
       return this.reply(
         errorResponse(
@@ -1377,7 +1390,16 @@ export class Link {
         )
       }
     }
+    if (!instance.running && this.policy.serverWaits?.() && this.listsNothing(request)) return
     await instance.forward(this, request)
+  }
+
+  /** Answers a list as a server with nothing on it does; false for any other request. */
+  private listsNothing({ id, method }: Request): boolean {
+    const empty = EMPTY_LISTS[method]
+    if (!empty) return false
+    this.reply(resultResponse(id, this.shapeResult(method, empty, this.instance.kept(), true)))
+    return true
   }
 
   /** Adapts a locally produced or cached result to this link's negotiated protocol era. */
@@ -1426,6 +1448,9 @@ export class Link {
     const { instance } = this
     const kept = instance.options.lazy || instance.running ? instance.kept() : null
     if (kept) return kept
+    if (this.policy.serverWaits?.()) {
+      return { era: 'modern', init: { capabilities: ALL_CAPABILITIES } }
+    }
     try {
       await instance.ensure(this)
     } catch (error) {

@@ -385,6 +385,7 @@ import {
 } from './hidden-sessions'
 import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './yuyu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
+import { OwnBridge } from './own-bridge'
 import { ownTitles } from './own-titles'
 import { applyOpenedProviderModel } from './provider-model'
 import { formatRpcErrorMessage } from './rpc-error'
@@ -1010,6 +1011,7 @@ interface HiddenCollector {
 export class AcpConnection implements AgentConnection {
   private readonly connection: ClientConnection
   private readonly targets = new Map<string, SessionTarget>()
+  private readonly ownBridge = new OwnBridge((level, message) => this.hooks.log(level, message))
   private readonly pending = new Map<string, { at: number; updates: SessionUpdate[] }>()
   private readonly unregistered = new Set<string>()
   /** Sessions Kettu runs a report in, which no thread shows. */
@@ -1022,6 +1024,8 @@ export class AcpConnection implements AgentConnection {
   private removal: Removal | null = null
   /** Hidden sessions an agent keeps once prompted: open to read, never to prompt. */
   private readonly unprompted = new Set<string>()
+  /** Every session that got a prompt from this process, open or not. */
+  private readonly prompted = new Set<string>()
   /** agy 会话各权限模式下自动放行的 MCP 工具集合。 */
   private readonly autoAllowed = new Map<string, AgyAutoAllow>()
   /** The version the agent named in `initialize`. */
@@ -3048,6 +3052,12 @@ export class AcpConnection implements AgentConnection {
     return this.agy
   }
 
+  /** ACP does not let an agent say whether it tells of its subagents. These are known to. */
+  mayRunUntoldSubagents(sessionId: string): boolean {
+    const tells = this.agy || this.omp || this.hooks.agentId === 'fake-agent'
+    return !tells && this.prompted.has(sessionId)
+  }
+
   close(): void {
     this.configQueues.clear()
     this.rejectAllPendingPrompts()
@@ -3153,6 +3163,16 @@ export class AcpConnection implements AgentConnection {
         log: (level, message) => this.hooks.log(level, message),
       },
       run,
+    )
+  }
+
+  /** A request that opens a session with its MCP servers, or without Kettu's own (`OwnBridge`). */
+  private withServers<T>(
+    options: SessionOptions,
+    send: (servers: AcpMcpServer[]) => Promise<T>,
+  ): Promise<T> {
+    return this.ownBridge.open(options, (servers) =>
+      this.withCrowMcpDiagnostic(() => this.call(() => send(mcpServers(servers)))),
     )
   }
 
@@ -3552,7 +3572,7 @@ export class AcpConnection implements AgentConnection {
               }
               target.apply({
                 patches: [],
-                effects: [{ kind: 'waitingBackground', waiting }],
+                effects: [{ kind: 'waitingBackground', waiting, reason }],
               })
               const rootId = this.agyRootOf(sessionId)
               if (this.agySwarm?.snapshotOf(rootId)) {
@@ -3603,7 +3623,7 @@ export class AcpConnection implements AgentConnection {
               ],
             })
           },
-          onWaitingChange: (sessionId, waiting) => {
+          onWaitingChange: (sessionId, waiting, reason) => {
             const target = this.targets.get(sessionId)
             if (!target) return
             const effects: MapperEffect[] = []
@@ -3623,7 +3643,7 @@ export class AcpConnection implements AgentConnection {
                 },
               )
             }
-            effects.push({ kind: 'waitingBackground', waiting })
+            effects.push({ kind: 'waitingBackground', waiting, reason })
             target.apply({ patches: [], effects })
           },
         })
@@ -3764,15 +3784,13 @@ export class AcpConnection implements AgentConnection {
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
       return this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.withCrowMcpDiagnostic(() =>
-          this.call(() =>
-            this.connection.agent.request(methods.agent.session.new, {
-              cwd,
-              ...this.extraDirectories(options),
-              mcpServers: mcpServers(options.mcpServers),
-              ...(sent ? { _meta: sent } : {}),
-            }),
-          ),
+        this.withServers(options, (servers) =>
+          this.connection.agent.request(methods.agent.session.new, {
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: servers,
+            ...(sent ? { _meta: sent } : {}),
+          }),
         ),
       )
     }
@@ -3871,16 +3889,14 @@ export class AcpConnection implements AgentConnection {
     }
     const sendLoad = () =>
       this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.withCrowMcpDiagnostic(() =>
-          this.call(() =>
-            this.connection.agent.request(methods.agent.session.load, {
-              sessionId,
-              cwd,
-              ...this.extraDirectories(options),
-              mcpServers: mcpServers(options.mcpServers),
-              ...(meta ? { _meta: meta } : {}),
-            }),
-          ),
+        this.withServers(options, (servers) =>
+          this.connection.agent.request(methods.agent.session.load, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: servers,
+            ...(meta ? { _meta: meta } : {}),
+          }),
         ),
       )
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
@@ -4011,16 +4027,14 @@ export class AcpConnection implements AgentConnection {
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
       return this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.withCrowMcpDiagnostic(() =>
-          this.call(() =>
-            this.connection.agent.request(methods.agent.session.resume, {
-              sessionId,
-              cwd,
-              ...this.extraDirectories(options),
-              mcpServers: mcpServers(options.mcpServers),
-              ...(sent ? { _meta: sent } : {}),
-            }),
-          ),
+        this.withServers(options, (servers) =>
+          this.connection.agent.request(methods.agent.session.resume, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: servers,
+            ...(sent ? { _meta: sent } : {}),
+          }),
         ),
       )
     }
@@ -4349,16 +4363,14 @@ export class AcpConnection implements AgentConnection {
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
       return this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.withCrowMcpDiagnostic(() =>
-          this.call(() =>
-            this.connection.agent.request(methods.agent.session.fork, {
-              sessionId,
-              cwd,
-              ...this.extraDirectories(options),
-              mcpServers: mcpServers(options.mcpServers),
-              ...(sent ? { _meta: sent } : {}),
-            }),
-          ),
+        this.withServers(options, (servers) =>
+          this.connection.agent.request(methods.agent.session.fork, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: servers,
+            ...(sent ? { _meta: sent } : {}),
+          }),
         ),
       )
     }
@@ -4818,6 +4830,7 @@ export class AcpConnection implements AgentConnection {
       }
     }
     const promptToken = Symbol('prompt')
+    this.prompted.add(sessionId)
     this.prompting.set(sessionId, promptToken)
     this.agySwarm?.onPromptStart(sessionId)
     const agyRetry = this.agy
@@ -4909,7 +4922,7 @@ export class AcpConnection implements AgentConnection {
                 nextRetryAt: observedAt + delay,
                 observedAt,
               })
-              this.agyWait?.onSteered(sessionId)
+              this.agyWait?.onSteered(sessionId, undefined, { retry: true })
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
                 if (agyRetry.cancelled) {
@@ -4958,7 +4971,7 @@ export class AcpConnection implements AgentConnection {
                 nextRetryAt: observedAt + delay,
                 observedAt,
               })
-              this.agyWait?.onSteered(sessionId)
+              this.agyWait?.onSteered(sessionId, undefined, { retry: true })
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
                 if (agyRetry.cancelled) {
@@ -7988,6 +8001,14 @@ export class AcpConnection implements AgentConnection {
   /** agy asks for every MCP tool, and Kettu answers for those it allows; other agents ask the user. */
   get allowsKettuTools(): boolean {
     return this.agy
+  }
+
+  get refusesOwnBridge(): boolean {
+    return this.ownBridge.refused
+  }
+
+  get keptOpen(): AgentConnection['keptOpen'] {
+    return this.doubao ? this.doubaoOpen : undefined
   }
 
   async removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {

@@ -425,6 +425,9 @@ const ERROR_WORDS: Record<Extract<McpCheck, { state: 'error' }>['reason'], strin
   'missing-variable': 'an environment variable it references is not set',
 }
 
+/** Why a server with held keys does not run, as an agent reads it. */
+const HELD_KEYS_WORDS = `its saved keys are not confirmed for the address, headers or command it has now, so nothing of it runs until the user confirms them on the server's page in ${PRODUCT_NAME}'s Marketplace`
+
 /** How a held tool reads to an agent: what it waits for and where. */
 const HELD_WORDS = `held back until the user accepts the change on the server's page in ${PRODUCT_NAME}'s Marketplace`
 
@@ -440,6 +443,7 @@ function checkText(check: McpCheck | null, mask: (text: string) => string): stri
     case 'project-only':
       return "runs only in a project's folder, so it was not started outside one"
     case 'error': {
+      if (check.held) return `not started, ${HELD_KEYS_WORDS}`
       const parts = [
         ERROR_WORDS[check.reason],
         check.step ? `at ${check.step}` : null,
@@ -609,12 +613,17 @@ export class McpTools {
         }`
       : 'every project'
     const state = insight ? insight.state.state : 'unknown'
+    const keysHeld = insight?.state.state === 'error' && insight.state.held === true
     const line =
       `- ${server.name} "${server.title}" (id ${server.id}): ${server.on ? 'on' : 'off'}; ${how}\n` +
       `  for ${this.agentsText(server.agents)}; ${projects}\n` +
       `  ${tools ? `${tools.length} tools${off ? `, ${off} off` : ''}${held ? `, ${held} ${HELD_WORDS}` : ''}` : 'tools not listed yet'}; ` +
       `state ${state}; last check: ${checkText(check, mask)}` +
-      (unset.length ? `\n  keys the user has not filled in: ${unset.join(', ')}` : '')
+      (keysHeld
+        ? `\n  ${HELD_KEYS_WORDS}`
+        : unset.length
+          ? `\n  keys the user has not filled in: ${unset.join(', ')}`
+          : '')
     return {
       line,
       data: {
@@ -630,6 +639,7 @@ export class McpTools {
         toolsHeld: held,
         state,
         check: check ? checkSummary(check) : null,
+        keysHeld,
         keysNotSet: unset,
       },
     }

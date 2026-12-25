@@ -262,6 +262,7 @@ import {
 } from './artifacts/runtime/sample-capability'
 import { buildGenUiStandaloneArtifactHtml, type GenUiState } from '@shared/genui'
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
+import { SERVICE_BRIDGE_NAME } from './service-name'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { DamagedRecords } from './damaged-records'
@@ -406,14 +407,20 @@ import {
 } from './settings/tools'
 import {
   ALL_TRANSPORTS,
+  bridgeEntry,
+  heldCheck,
+  heldKeyState,
+  keysFor,
   keyState,
   GATED_SERVER_BYTES,
   libraryServers,
   serverMasker,
   parseMarketKeys,
+  parseSecretValues,
   serverCommand,
   serverHeaders,
   type MarketKeys,
+  type ServerKeys,
 } from './marketplace/servers'
 import {
   McpDiscoveryService,
@@ -679,6 +686,7 @@ import {
 import { CONNECTORS_URL } from '@shared/yuyu/brand'
 import { canPublish, PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
+import { heldKeys } from '@shared/yuyu/mcp-key-targets'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { letterYear, type LetterYear } from '@shared/yuyu/letter'
 import {
@@ -1159,7 +1167,7 @@ export class AgentHost {
    * by id, with the values their files give; kept in memory only, and read again at each attach.
    */
   private readonly projectServers = new Map<string, MarketServer>()
-  private readonly projectKeys = new Map<string, ReadonlyMap<string, string>>()
+  private readonly projectKeys = new Map<string, ServerKeys>()
   private readonly mcpDiscovery: McpDiscoveryService
   private readonly mcpDrafts = new Map<string, Map<string, ConfiguredMcp>>()
   private readonly mcpCheckStates = new Map<string, McpCheck>()
@@ -2425,6 +2433,7 @@ export class AgentHost {
       canAutoApplySelfUpdate: (sessionId) =>
         this.settings.strictPermissions !== true &&
         this.sessions.isOwnerDirectBotMain(sessionId) &&
+        this.sessions.actsForUser(sessionId) &&
         this.sessions.starterRank(sessionId) === 4,
       recordApplied: (sessionId, ask, outcome) => {
         this.sessions.botChangeApplied(sessionId, ask, outcome)
@@ -2535,8 +2544,11 @@ export class AgentHost {
     this.marketConnections = new MarketConnectionsService({
       log,
       servers: () => this.settings.marketplace.mcp,
-      headers: (server) =>
-        serverHeaders(server, this.marketKeys, { env: this.env.agentEnv(), platform }),
+      headers: (server) => {
+        const env = this.env.agentEnv()
+        const headers = serverHeaders(server, this.marketKeys, { env, platform })
+        return typeof headers === 'string' ? {} : headers
+      },
       keep: (serverId, state) => this.keepSignIn(serverId, state),
       changed: (serverId, connection, loginId, error) =>
         this.connectionChanged(serverId, connection, loginId, error),
@@ -2572,9 +2584,10 @@ export class AgentHost {
         ),
       headers: (server) =>
         serverHeaders(server, this.routedKeys(), { env: this.env.agentEnv(), platform }),
+      mask: (server) => this.keyMask(server),
       signsIn,
-      token: (serverId) => this.marketConnections.token(serverId),
-      refused: (serverId, used) => this.marketConnections.refused(serverId, used),
+      token: (server) => this.marketConnections.token(server),
+      refused: (server, used) => this.marketConnections.refused(server, used),
       answers: this.mcpAnswers,
       tools: this.mcpToolChanges,
       called: ({ serverId, sessionId, outcome, terminal }) => {
@@ -3025,7 +3038,7 @@ export class AgentHost {
       turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
-      createLocalSession: (params) => this.sessions.create(params),
+      createLocalSession: (params) => this.sessions.create({ ...params, source: 'session' }),
       log,
     })
     const helper =
@@ -3131,6 +3144,7 @@ export class AgentHost {
         isStep: (sessionId) =>
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
           this.sessions.isTaskStepSession(sessionId),
+        reportsAsText: (sessionId) => this.sessions.usesStructuredReport(sessionId),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         approvesWorkflows: (sessionId) => this.sessions.gatePasses(sessionId, 'workflow.approve'),
         saveApproved: async (sessionId, text) => {
@@ -3181,9 +3195,10 @@ export class AgentHost {
           this.bots.botIdOfMainSession(caller.sessionId) ??
           this.bots.botIdOfChat(caller.sessionId) ??
           this.sessions.botIdOfSession(caller.sessionId),
-        requiresConfirmation: (caller) =>
-          !this.sessions.isSessionFullAccess(caller.sessionId) &&
-          this.sessions.isExternalBotSession(caller.sessionId),
+        requiresConfirmation: ({ sessionId }) =>
+          this.sessions.actsOnOutsideText(sessionId) ||
+          (!this.sessions.isSessionFullAccess(sessionId) &&
+            this.sessions.isExternalBotSession(sessionId)),
         directGlobal: (caller) => {
           if (caller.external) return false
           const gate = this.sessions.gate(caller.sessionId, 'memory.global')
@@ -3349,6 +3364,10 @@ export class AgentHost {
       libraryServer: (serverId) =>
         this.settings.marketplace.mcp.find((server) => server.id === serverId) ?? null,
       builtinFilter: () => this.settings.mcp.kettu,
+      turnedOff: (sessionId) => {
+        const agentId = this.sessions.sessionAgent(sessionId)
+        return agentId !== null && this.settings.mcp.kettu.off.includes(agentId)
+      },
       disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills,
       cliAgents: {
         permissionCount: (sessionId) => this.sessions.permissionCount(sessionId),
@@ -3404,7 +3423,7 @@ export class AgentHost {
         choices: (sessionId) => this.sessions.toolChoices(sessionId),
         held: (sessionId) => this.sessions.firstHeld(sessionId),
         send: (sessionId, text, from, now, check) =>
-          this.sessions.sendFromTool(sessionId, text, from, now, check),
+          this.sessions.sendFromTool(sessionId, text, from, now, undefined, check),
         messageMode: (sessionId) => this.sessions.messageMode(sessionId),
         switchAgent: (sessionId, params) => this.sessions.switchAgentFromTool(sessionId, params),
         stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
@@ -3460,9 +3479,13 @@ export class AgentHost {
             turnCeiling,
           )
         },
+        botRoutineWorkLevel: (callerId, target) => {
+          const botId = this.sessions.botIdOfSession(callerId)
+          return botId ? this.bots.routineWorkLevel(botId, callerId, target) : null
+        },
         turnOrigin: (sessionId) => this.bots.originOf(sessionId),
         turnCeiling: (sessionId) => this.bots.ceilingOf(sessionId),
-        requestBotGrant: async (callerId, target, level, reason, turnOrigin) => {
+        requestBotGrant: async (callerId, target, level, reason, turnCeiling) => {
           const answer = await this.botTools.requestForDispatch(
             { sessionId: callerId, project: '' },
             {
@@ -3470,7 +3493,7 @@ export class AgentHost {
               projectPath: target.projectPath,
               level,
               reason,
-              ...(turnOrigin ? { turnOrigin } : {}),
+              ...(turnCeiling ? { turnCeiling } : {}),
             },
           )
           if (answer.kind === 'granted') return null
@@ -3481,8 +3504,8 @@ export class AgentHost {
         botSender: (botId) => this.bots.senderOf(botId),
         sendFromBot: (sessionId, text, from, options) =>
           this.sessions.sendFromBot(sessionId, text, from, options),
-        handoffFollowUp: (callerSessionId, targetSessionId, text, now, origin) =>
-          this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now, origin),
+        handoffFollowUp: (callerSessionId, targetSessionId, text, now, origin, ceiling) =>
+          this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now, origin, ceiling),
         rearmBotWork: (targetHostId, sessionId, origin, ceiling) =>
           this.bots.rearmForRework(targetHostId, sessionId, { sentBy: { origin, ceiling } }),
         botReportsWorkTo: (targetHostId, sessionId, callerSessionId) =>
@@ -3531,7 +3554,7 @@ export class AgentHost {
                         params.turnCeiling,
                       ),
                   reason: t('bot.work.startAsk', { title: params.title }),
-                  ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
+                  ...(params.turnCeiling ? { turnCeiling: params.turnCeiling } : {}),
                 },
               ),
           )
@@ -3623,6 +3646,7 @@ export class AgentHost {
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
       adaptersDir,
       sessionRouterPath: options.sessionRouterPath ?? null,
+      ownBridge: () => this.mcpBridge !== null,
       clineHostPath: options.clineHostPath ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
       providerRunsDir: privateRunsFolder(options.userDataPath),
@@ -4015,7 +4039,8 @@ export class AgentHost {
         stopped: (sessionId) => this.fileAccessTools.stopped(sessionId),
       },
       mcp: {
-        servers: (sessionId, record, connection, suggests, plan = true) => {
+        bridged: () => this.mcpBridge !== null,
+        servers: (sessionId, record, connection, suggests, plan = true, route = 'http') => {
           // Third-party custom providers on Claude Code often do not support Anthropic's Tool
           // Search `defer_loading` beta and fall back to eagerly declaring every MCP tool schema
           // on every turn. Use Kettu's compact `core` gateway listing for them so only core tools
@@ -4030,7 +4055,8 @@ export class AgentHost {
                 : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
-          return this.agents.mcpServersByName(record.agentId)
+          const keeper = connection.keptOpen ? connection : null
+          const own = this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
                 connection,
                 record.projectPath,
@@ -4049,7 +4075,19 @@ export class AgentHost {
                 plan,
                 skills,
                 geminiSchema,
+                keeper,
               )
+          if (route === 'http') return own
+          const access = this.artifactService.bridgeAccess(sessionId)
+          return own.length > 0 && access && this.mcpBridge
+            ? [
+                bridgeEntry({ name: SERVICE_NAME }, SERVICE_BRIDGE_NAME, record.agentId, access, {
+                  bridge: this.mcpBridge,
+                  platform,
+                  env: this.env.agentEnv(),
+                }),
+              ]
+            : []
         },
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
         library: async (sessionId, record, connection, transports, taken, project = []) => {
@@ -4119,6 +4157,7 @@ export class AgentHost {
               sessionId,
               record.projectPath,
               this.agents.mcpServersByName(record.agentId) ? connection : null,
+              connection.keptOpen ? connection : null,
             ),
             bridge: this.mcpBridge,
             ...(this.agents.toolGateway(record.agentId)
@@ -4148,14 +4187,22 @@ export class AgentHost {
             handed.map((server) => [
               server.name,
               createHash('sha256')
-                .update(JSON.stringify([server.spec, runOf(server).mode === 'agent']))
+                .update(
+                  JSON.stringify([
+                    server.spec,
+                    runOf(server).mode === 'agent',
+                    // One that waits is handed to no session until its user confirms its keys.
+                    this.hasHeldKeys(server.id),
+                  ]),
+                )
                 .digest('hex')
                 .slice(0, 16),
             ]),
           )
         },
-        detached: (sessionId) => {
-          this.artifactService.revoke(sessionId)
+        detached: (sessionId, stays) => {
+          if (stays) this.artifactService.rest(sessionId)
+          else this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
           this.computer?.forget(sessionId)
           this.computerRouter.forget(sessionId)
@@ -4187,8 +4234,10 @@ export class AgentHost {
         builtinsOff: (sessionId) => this.artifactService.builtinsOff(sessionId),
         memoryDisabled: () => this.artifactService.isMemoryGroupDisabled(),
         memoryTools: (sessionId) => this.artifactService.memoryAccessFor(sessionId),
-        turnEnded: (sessionId) => {
+        turnStopped: (sessionId) => this.artifactService.cancelCalls(sessionId),
+        turnEnded: (sessionId, stopped) => {
           this.emitCliSessionEvent({ hostId: null, sessionId, kind: 'turn_ended' })
+          this.artifactService.cancelCalls(sessionId, !stopped)
           this.artifacts.stopUsing(sessionId)
           this.computer?.turnEnded(sessionId)
           this.computerRouter.turnEnded(sessionId)
@@ -4357,6 +4406,10 @@ export class AgentHost {
       },
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       botWriteRoots: (botId, sessionId) => this.bots?.writeRoots(botId, sessionId) ?? [],
+      botWorkHasFullAccess: (botId, sessionId, requestId) =>
+        this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
+      botWorkReceived: (sessionId, bot, received) =>
+        this.bots?.noteWorkReceived(sessionId, bot, received) ?? Promise.resolve(),
       botHasMcpToolGrant: (botId, server, tool) =>
         this.bots?.hasMcpToolGrant(botId, server, tool) ?? false,
       grantBotMcpTool: (botId, server, tool) =>
@@ -4702,9 +4755,16 @@ export class AgentHost {
           await this.sessions.stopFromTool(sessionId).catch(() => this.sessions.cancel(sessionId))
         },
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
-        delete: (sessionId) => this.sessions.delete(sessionId),
+        stop: (sessionId) => this.sessions.stopRun(sessionId),
+        delete: (sessionId, routineAccessRevoked) =>
+          this.sessions.delete(sessionId, routineAccessRevoked),
         mustStay: (sessionId) => this.sessions.mustStay(sessionId),
-        has: (sessionId) => this.sessions.has(sessionId),
+        keep: async (sessionId, routineName) => {
+          await this.bots.releaseRun(sessionId)
+          await this.sessions.keepRun(sessionId, routineName)
+        },
+        flush: () => this.sessions.flushIndex(),
+        has: (sessionId) => this.sessions.isRun(sessionId),
         mayBeDamaged: (sessionId) => this.mayBeDamaged(sessionId),
         summary: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
@@ -4875,8 +4935,8 @@ export class AgentHost {
         stopSession: async (sessionId) => {
           await this.sessions.stopFromTool(sessionId)
         },
-        deliverReport: (sessionId, text, from) =>
-          this.sessions.deliverBotReport(sessionId, text, from),
+        deliverReport: (sessionId, text, from, source) =>
+          this.sessions.deliverBotReport(sessionId, text, from, source),
         awaitsTurn: (sessionId, text) => this.sessions.awaitsTurn(sessionId, text),
         showReport: (sessionId, text, from) => this.sessions.showBotReport(sessionId, text, from),
         dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
@@ -4999,6 +5059,9 @@ export class AgentHost {
         pendingTargetAsks: (botId) => this.sessions.pendingBotTargetAsks(botId),
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
+        botWorktreeOf: (botId, sessionId) => this.sessions.botWorktreeOf(botId, sessionId),
+        workOrigin: (sessionId) => this.sessions.workOrigin(sessionId),
+        workReceived: (sessionId) => this.sessions.workReceived(sessionId),
         turnOrigin: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.turnOrigin(sessionId) : undefined,
         turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
@@ -5292,7 +5355,7 @@ export class AgentHost {
       sessions: {
         createStep: (params) => this.sessions.createStep(params),
         send: (sessionId, text, due, options) =>
-          this.sessions.sendFromKettu(sessionId, text, due, options),
+          this.sessions.sendFromKettu(sessionId, text, due, { ...options, source: 'workflow' }),
         cancel: async (sessionId) => {
           await this.sessions.cancelContinue(sessionId).catch(() => {})
           await this.sessions.cancel(sessionId)
@@ -6729,6 +6792,8 @@ export class AgentHost {
     }
     this.marketChanged(previous.marketplace.mcp, this.marketKeys)
     if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
+      // A new address or command may hold keys back, or take back those it held.
+      this.hub.broadcast({ type: 'market.keysChanged' })
       void this.marketBundles.sweep()
       for (const waiter of [...this.libraryWaiters])
         if (waiter()) this.libraryWaiters.delete(waiter)
@@ -7867,7 +7932,7 @@ export class AgentHost {
     })
     if (error) throw new HostError('unavailable', error)
     for (const { server, secrets, project } of entries) {
-      void this.checkMcpServer(server, new Map(Object.entries(secrets)), project)
+      void this.checkMcpServer(server, keysFor(server, secrets), project)
     }
     this.hub.broadcast({ type: 'market.discoveryChanged' })
     return entries.map(({ server }) => server.id)
@@ -8277,7 +8342,7 @@ export class AgentHost {
   /** Checks a server, or joins the check already going, and gives what it found. */
   private checkMcpServer(
     server: MarketServer,
-    keys: ReadonlyMap<string, string>,
+    keys: ServerKeys,
     project?: string,
   ): Promise<McpCheck> {
     const going = this.mcpChecking.get(server.id)
@@ -8290,9 +8355,7 @@ export class AgentHost {
     changed({ state: 'checking' })
     const env = this.env.agentEnv()
     const token =
-      server.spec.type === 'http' && server.spec.oauth
-        ? this.marketConnections.token(server.id)
-        : null
+      server.spec.type === 'http' && server.spec.oauth ? this.marketConnections.token(server) : null
     const checked = Promise.all([token, import('./marketplace/mcp-check')])
       .then(([bearer, { checkMcp }]) =>
         checkMcp(server, keys, {
@@ -8311,6 +8374,35 @@ export class AgentHost {
       .finally(() => this.mcpChecking.delete(server.id))
     this.mcpChecking.set(server.id, checked)
     return checked
+  }
+
+  /** What the last check of each server found; held keys are known without one. */
+  private mcpChecks(): Record<string, McpCheck> {
+    const checks = Object.fromEntries(this.mcpCheckStates)
+    for (const server of this.settings.marketplace.mcp) {
+      const held = server.on && heldCheck(server, this.marketKeys.get(server.id))
+      if (held) checks[server.id] = held
+    }
+    return checks
+  }
+
+  /** Whether the keys of a server wait for their user, as it is now. */
+  private hasHeldKeys(serverId: string): boolean {
+    const server = this.settings.marketplace.mcp.find((item) => item.id === serverId)
+    return server !== undefined && heldKeys(server, this.marketKeys.get(serverId)).length > 0
+  }
+
+  /**
+   * Tells every client that a server's keys wait for their user, or how it answers once they do
+   * not any more.
+   */
+  private async recheckKeys(serverId: string): Promise<void> {
+    await this.mcpChecking.get(serverId)
+    const last = this.mcpCheckStates.get(serverId)
+    const wasHeld = last?.state === 'error' && last.held === true
+    const server = this.settings.marketplace.mcp.find((item) => item.id === serverId)
+    if (!server?.on || wasHeld === this.hasHeldKeys(serverId)) return
+    await this.checkMcpServer(server, this.marketKeys.get(serverId) ?? new Map())
   }
 
   /** `market-result`: main's or the daemon's answer to a Marketplace call. */
@@ -8378,6 +8470,7 @@ export class AgentHost {
     providerKeys?: unknown,
     providerKeysPlainText?: unknown,
     providerQueries?: unknown,
+    keyTargets?: unknown,
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
     if (providerKeys !== undefined) {
@@ -8407,7 +8500,7 @@ export class AgentHost {
           )
         : {}
     this.channelSecretsPushed(channelSecrets)
-    const keys = parseMarketKeys(values)
+    const keys = parseMarketKeys(values, keyTargets)
     const signIns = oauth === undefined ? undefined : parseSignIns(oauth)
     if (!keys || signIns === null) {
       this.diagnostics.log('warn', 'host:market-keys was not a map of values; ignored')
@@ -8453,7 +8546,7 @@ export class AgentHost {
     this.marketChanged(this.settings.marketplace.mcp, previous)
     if (signIns) this.signInsPushed(signIns)
     this.hub.broadcast({ type: 'market.keysChanged' })
-    const secrets = parseMarketKeys(pluginSecrets ?? {})
+    const secrets = parseSecretValues(pluginSecrets ?? {})
     if (secrets) {
       const held = Object.fromEntries(
         [...secrets].map(([id, inputs]) => [id, Object.fromEntries(inputs)]),
@@ -8547,7 +8640,7 @@ export class AgentHost {
     }
     this.diagnostics.log(
       'warn',
-      `The MCP bridge is not in this build${file ? ` (${file})` : ''}; agents that speak only stdio get commands to run themselves`,
+      `The MCP bridge is not in this build${file ? ` (${file})` : ''}; agents that speak only stdio get commands to run themselves, and none of ${PRODUCT_NAME}'s own tools`,
     )
   }
 
@@ -8588,7 +8681,7 @@ export class AgentHost {
       on: true,
     }
     this.projectServers.set(id, entry)
-    const keys = new Map(Object.entries(server.secrets))
+    const keys = keysFor(entry, server.secrets)
     this.projectKeys.set(id, keys)
     // The list a first check sees once the user allowed it is what is accepted; later changes
     // are held for the user in the session's context popover.
@@ -8596,16 +8689,27 @@ export class AgentHost {
     return entry
   }
 
-  /** Masks a server's keys and fixed values, the host's own secrets and the home folder. */
-  private mcpMask(serverId: string): (text: string) => string {
-    const server = this.routedServers().find((item) => item.id === serverId)
-    return serverMasker(server, this.routedKeys(), redactLogText, {
+  /** Masks a server's keys and fixed values as they are now, then what `then` does. */
+  private keyMask(
+    server: MarketServer | undefined,
+    then?: (text: string) => string,
+  ): (text: string) => string {
+    return serverMasker(server, this.routedKeys(), then, {
       env: this.env.agentEnv(),
       platform: this.options.platform,
     })
   }
 
+  /** Masks a server's keys and fixed values, the host's own secrets and the home folder. */
+  private mcpMask(serverId: string): (text: string) => string {
+    const server = this.routedServers().find((item) => item.id === serverId)
+    return this.keyMask(server, redactLogText)
+  }
+
   private mcpState(server: MarketServer): McpRunState {
+    if (heldKeys(server, this.routedKeys().get(server.id)).length > 0) {
+      return { state: 'error', reason: t('hostError.mcpKeysHeld'), at: Date.now(), held: true }
+    }
     const signs = server.spec.type === 'http' && server.spec.oauth !== undefined
     if (signs && this.marketConnections.access(server) === null) return { state: 'needs-sign-in' }
     return this.mcpRouter.state(server)
@@ -8748,13 +8852,22 @@ export class AgentHost {
       now
         .filter((server) => {
           const was = before.get(server.id)
-          const runs = (item: MarketServer) => JSON.stringify([item.name, item.spec, item.run])
-          const inputs = (held: MarketKeys) => JSON.stringify([...(held.get(server.id) ?? [])])
-          return !was || runs(was) !== runs(server) || inputs(keys) !== inputs(this.marketKeys)
+          const runs = (item: MarketServer, all: MarketKeys) => {
+            const own = all.get(item.id)
+            const values = [...(own ?? [])].map(([name, { value }]) => [name, value])
+            return JSON.stringify([item.name, item.spec, item.run, values, heldKeys(item, own)])
+          }
+          return !was || runs(was, keys) !== runs(server, this.marketKeys)
         })
         .map((server) => server.id),
     )
     this.mcpRouter.serversChanged(changed)
+    for (const { id } of now) {
+      const was = before.get(id)
+      if (was && heldKeys(was, keys.get(id)).length > 0 !== this.hasHeldKeys(id)) {
+        void this.recheckKeys(id)
+      }
+    }
     // Projects do not change what an agent is handed in general, only which sessions get it.
     const projects = (list: typeof servers, agentId: AgentId): string =>
       JSON.stringify(
@@ -10706,7 +10819,14 @@ export class AgentHost {
       if (!this.agents.status(agentId).followsTerminals) return { terminalId, notified: false }
       const text = replyRunNotice(terminalId, params.command)
       await this.userSends.run(sessionId, () =>
-        this.sessions.queue(sessionId, [{ type: 'text', text }], portId, fromDevice(device)),
+        this.sessions.queue(
+          sessionId,
+          [{ type: 'text', text }],
+          portId,
+          fromDevice(device),
+          undefined,
+          { source: 'answer' },
+        ),
       )
       return { terminalId, notified: true }
     } catch (error) {
@@ -11679,6 +11799,8 @@ export class AgentHost {
         this.marketCatalog.catalog(refresh === true, cached === true),
       'market.search': ({ query }) => this.marketCatalog.search(query),
       'market.keys': () => keyState(this.settings.marketplace.mcp, this.marketKeys),
+      'market.heldKeys': (_, { device }) =>
+        heldKeyState(this.settings.marketplace.mcp, this.marketKeys, device === null),
       'market.discoverMcp': () => this.mcpDiscovery.scan(),
       'market.dismissMcpNotice': ({ id }) => this.mcpDiscovery.dismiss(id),
       'market.importMcp': ({ choices }) => this.installMcp(this.mcpDiscovery.prepare(choices)),
@@ -11710,7 +11832,7 @@ export class AgentHost {
         if (!server) throw new HostError('not_found', 'This MCP server is no longer installed.')
         void this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map())
       },
-      'market.mcpChecks': () => Object.fromEntries(this.mcpCheckStates),
+      'market.mcpChecks': () => this.mcpChecks(),
       'market.connect': ({ serverId, openOnHost }) =>
         this.marketConnections.connect(
           serverId,
@@ -12261,8 +12383,10 @@ export class AgentHost {
           bot || from !== params.from
             ? { ...params, ...(bot ? { bot } : {}), ...(from ? { from } : {}) }
             : params
+        // Another computer's agent or Bot starts one with its own words, not the user's.
+        const source = params.bot || params.from || params.remoteStartedBy ? 'session' : 'user'
         return sessions.create(
-          device ? { ...withHome, device: fromDevice(device) } : withHome,
+          { ...withHome, ...(device ? { device: fromDevice(device) } : {}), source },
           portId,
         )
       },
@@ -12353,7 +12477,7 @@ export class AgentHost {
         this.shareSurfaces(sessionId, content)
         sessions.dropUnreadMark(sessionId)
         return this.userSends.run(sessionId, () =>
-          sessions.prompt(sessionId, content, portId, fromDevice(device), language),
+          sessions.prompt(sessionId, content, portId, fromDevice(device), language, 'user'),
         )
       },
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
@@ -12532,7 +12656,7 @@ export class AgentHost {
         sessions.assertUserWritable(params.sessionId)
         this.shareSurfaces(params.sessionId, params.content)
         return this.userSends.run(params.sessionId, () =>
-          sessions.switchAgent(params, portId, fromDevice(device)),
+          sessions.switchAgent(params, portId, fromDevice(device), 'user'),
         )
       },
       'sessions.delegateAgents': ({ sessionId }) =>
@@ -12735,13 +12859,11 @@ export class AgentHost {
       ) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
-        const queueOptions =
-          language !== undefined || requestId !== undefined
-            ? {
-                ...(language !== undefined ? { language } : {}),
-                ...(requestId !== undefined ? { requestId } : {}),
-              }
-            : undefined
+        const queueOptions = {
+          ...(language !== undefined ? { language } : {}),
+          ...(requestId !== undefined ? { requestId } : {}),
+          source: 'user' as const,
+        }
         sessions.dropUnreadMark(sessionId)
         return this.userSends.run(sessionId, () =>
           sessions.queue(sessionId, content, portId, fromDevice(device), comments, queueOptions),
@@ -12911,6 +13033,8 @@ export class AgentHost {
       'bots.dispatch': (params) =>
         this.bots.dispatch({
           ...params,
+          // A client's own request, whatever it says itself.
+          turnOrigin: 'owner',
           source: params.sourceSessionId
             ? {
                 kind: 'mention',
@@ -14389,8 +14513,11 @@ export class AgentHost {
       'providers.create': (input) => this.providers.create(input),
       'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
       'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
-      'providers.confirmKey': ({ providerId, endpoints }) =>
-        this.providers.confirmKey(providerId, endpoints),
+      'providers.confirmKey': ({ providerId, endpoints }, { device }) => {
+        // Whether a kept key belongs to another address is for someone at this computer to say.
+        if (device) throw new HostError('forbidden', t('hostError.confirmKeyHere'))
+        return this.providers.confirmKey(providerId, endpoints)
+      },
       'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
       'providers.remove': async ({ providerId }) => {
         await this.providers.remove(providerId)

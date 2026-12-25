@@ -15,7 +15,8 @@ const USER_ANSWERS: ReadonlySet<FromYuyuEvent['kind']> = new Set([
   'inbox_answer',
 ])
 
-function isFromUser({ from, kettu }: UserMessage): boolean {
+/** Whether the user wrote a message, or gave the answer it carries. */
+export function isFromUser({ from, kettu }: Pick<UserMessage, 'from' | 'kettu'>): boolean {
   if (from) return from.event !== undefined && USER_ANSWERS.has(from.event.kind)
   return kettu !== true
 }

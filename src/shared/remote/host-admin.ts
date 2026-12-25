@@ -101,6 +101,7 @@ import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS } from './relay'
 import { isRegionId } from './relay-regions'
 import type { RemoteStatus } from './status'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './user-forwards'
+import { withoutOldDigests } from '../yuyu/mcp-key-targets'
 import { sponsoredPresetsShown } from '../yuyu/sponsored-presets' // yuyu: sponsored presets may be off
 
 /**
@@ -394,6 +395,8 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
     ownRelayEnabled: remote.ownRelayEnabled,
     relayChoice: remote.relay ? 'kettu' : remote.ownRelayEnabled ? 'own' : 'off',
   }
+  const marketplace = part.marketplace as SettingsFile['marketplace']
+  marketplace.mcp = marketplace.mcp.map(withoutOldDigests)
   return part as unknown as HostSettingsPart
 }
 

@@ -375,8 +375,8 @@ function readCachedBlockingAndWaiting(
             kind: 'mcp',
             name: server.title,
             meta: '',
-            why: 'failed',
-            category: 'not-installed',
+            why: check.held ? 'setup' : 'failed',
+            category: check.held ? 'setup' : 'not-installed',
             notInstalled: false,
             reason: null,
           })

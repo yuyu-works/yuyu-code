@@ -113,12 +113,12 @@ describe("the words of a host's templates", () => {
       templateText({ key: 'routines.pausedLeft', params: { percent: 8, time, ...params } }, ZH)
     const at = resetTimeText(time, Date.now(), ZH)
     expect(paused({ limit: 'seven_day_opus', label: 'Weekly · Opus' })).toBe(
-      `Opus 每周限额剩余 8% · ${at} 重置`,
+      `Opus 每周额度还剩 8% · ${at} 恢复`,
     )
     expect(paused({ limit: 'p:3_hour', label: 'Relay · 3 hours' })).toBe(
-      `Relay · 3 小时限额剩余 8% · ${at} 重置`,
+      `Relay · 3 小时额度还剩 8% · ${at} 恢复`,
     )
-    expect(paused({ limit: 'melted', label: 'Credits' })).toBe(`Credits限额剩余 8% · ${at} 重置`)
+    expect(paused({ limit: 'melted', label: 'Credits' })).toBe(`Credits额度还剩 8% · ${at} 恢复`)
     expect(paused({ limit: 'five_hour', time: 'soon' })).toBeNull()
   })
 

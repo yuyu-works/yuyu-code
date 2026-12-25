@@ -329,6 +329,7 @@ import type {
   MarketCatalog,
   MarketConnection,
   MarketConnections,
+  HeldMarketKeys,
   MarketKeyState,
   MarketSearch,
   MarketSkill,
@@ -557,6 +558,7 @@ export type {
   TeamToolConfirmationRequest,
   TeamWorktreeInspection,
 } from './team-isolation'
+import type { TurnOrigin } from './turn-origin'
 import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -1272,8 +1274,10 @@ export interface AgentStatus {
   // runs); null for an agent whose folder cannot be chosen. `created`: Kettu made it.
   configDir: { runs: string; active: string | null; created: boolean } | null
   // Whether a start gets Kettu's MCP server, and whether the running process got it (null
-  // while none runs).
-  kettuServer: { runs: boolean; active: boolean | null }
+  // while none runs). `bridged`: it takes no MCP over HTTP and gets the server through the stdio
+  // bridge, session by session, so `active` is false as soon as `runs` is; absent otherwise and
+  // on older hosts, which leave such an agent without it.
+  kettuServer: { runs: boolean; active: boolean | null; bridged?: true }
   // Whether a session of the agent gets the skills turned on for it; absent on older hosts.
   skills?: boolean
   // Whether the agent can follow a terminal the user runs a reply's block in: it has Kettu's
@@ -1875,6 +1879,9 @@ export interface SessionSummary {
   // When the user last sent a Bot's work session for another computer on, by that computer's clock,
   // so the Bot counts its work as running again; absent otherwise and from older hosts
   botResumedAt?: number
+  // The least trusted of all that a Bot's work session for another computer ever received, by which
+  // that computer tells whether the work is the user's own; absent when unknown and otherwise
+  botReceived?: TurnOrigin
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
@@ -2582,8 +2589,12 @@ export interface HostContract {
   'market.catalog': { params: { refresh?: boolean; cached?: boolean }; result: MarketCatalog }
   // The registry's servers whose name has `query` in it, for the Marketplace's search.
   'market.search': { params: { query: string }; result: MarketSearch }
-  // Which inputs of the servers Kettu keeps have a value; never the values.
+  // Which inputs of the servers Kettu keeps have a value it sends them; never the values.
   'market.keys': { params: void; result: MarketKeyState }
+  // The servers whose saved keys wait to be confirmed, by id; never the keys. Only the window of
+  // this computer reads the other inputs of a command. Both answers change with
+  // `market.keysChanged`.
+  'market.heldKeys': { params: void; result: Record<string, HeldMarketKeys> }
   'market.discoverMcp': { params: void; result: McpDiscovery }
   'market.dismissMcpNotice': { params: { id: string }; result: void }
   'market.importMcp': { params: { choices: McpImportChoice[] }; result: string[] }
@@ -3898,10 +3909,16 @@ export interface HostContract {
   // `suggestions`: the workflow suggestions that wait for Start or Do it here, which the count
   // includes, until answered or the session's next turn starts; `workflows.answerSuggestion`
   // answers them, and one a turn passed too. Absent from older hosts.
+  // `fullAccess`: the permission requests of a Bot's work here that its home computer may allow
+  // at once, as the session runs in Full access now; whether the grant still says so is for that
+  // computer to check. Absent when there are none and from older hosts.
+  // `received`: the summary's `botReceived`, read with the requests.
   'sessions.requests': {
     params: { sessionId: string }
     result: {
       entries: ThreadEntry[]
+      fullAccess?: string[]
+      received?: TurnOrigin
       askedAt?: Record<string, number>
       suggestions?: WorkflowSuggestion[]
     }
@@ -5331,7 +5348,10 @@ export interface HostContract {
     params: { providerId: string; apiKey: string }
     result: ProviderEntry
   }
-  /** Uses the saved key with `endpoints`, which have to be the provider's current ones. */
+  /**
+   * Uses the saved key with `endpoints`, which have to be the provider's current ones. The host
+   * takes it from its own window alone; other clients enter the key again.
+   */
   'providers.confirmKey': {
     params: { providerId: string; endpoints: ProviderEndpoints }
     result: ProviderEntry
@@ -5555,6 +5575,7 @@ export const HOST_METHODS = [
   'market.catalog',
   'market.search',
   'market.keys',
+  'market.heldKeys',
   'market.discoverMcp',
   'market.dismissMcpNotice',
   'market.importMcp',

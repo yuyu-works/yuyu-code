@@ -38,6 +38,7 @@ async function computer(t) {
   const admin = new HostAdmin({
     platform: 'darwin',
     settings,
+    marketKeys: { editedBy: (_from, edit) => edit() },
     remote: {
       activity: async (id) => activity.list(id),
       renameDevice: async (id) => mac.devices.has(id),

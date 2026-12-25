@@ -6,6 +6,7 @@
 import type {
   ArtifactSummary, BotChannelView, BotRequest, BotRoutingMode, BotView, NoProject, Project, SessionSummary, SessionThread, TaskSummary, ThreadEntry,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { PictureStore } from './PictureCache';
 
 export interface CacheFileOps {
   read(path: string): string | undefined;
@@ -102,6 +103,8 @@ export function formatBytes(bytes: number): string {
 }
 
 export class DeviceCache {
+  /** The pictures of the same computers, which take a folder of their own. */
+  pictures: PictureStore | undefined;
   private readonly folder: string;
   private readonly files: CacheFileOps;
   private readonly limits: DeviceCacheLimits;
@@ -294,6 +297,7 @@ export class DeviceCache {
     for (const [key, save] of this.pending) {
       if (save.hostId === hostId) this.pending.delete(key);
     }
+    void this.pictures?.of(hostId).clearAll();
     try {
       this.files.remove(this.hostFolder(hostId), true);
     } catch {
