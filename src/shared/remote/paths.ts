@@ -785,11 +785,20 @@ export class PathPings {
       this.held = this.sentAt < this.heldUntil
       this.look(this.sentAt)
     }
-    this.beat()
+    this.write()
   }
 
-  /** Sends one only for the host to hear and to be heard, which times nothing. */
+  /**
+   * Sends one only for the host to hear and to be heard, which times nothing. No other goes while
+   * messages of several frames keep coming, so every `RATE_MS` it is one whose answer counts.
+   */
   beat(): void {
+    const { looked } = this
+    if (this.sentAt === null && looked && Date.now() - looked.at >= RATE_MS) this.ping()
+    else this.write()
+  }
+
+  private write(): void {
     this.unanswered++
     this.send()
   }

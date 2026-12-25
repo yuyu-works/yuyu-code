@@ -281,9 +281,9 @@ function sendLong(server: RemoteServer): void {
   server.adminEvent({ type: 'test', text } as unknown as HostAdminEvent, null)
 }
 
-/** Has the host's agents say `bytesPerSec` from now on, 6 KB at a time that compress no further. */
-function keepSaying(agents: readonly PortChannel[], bytesPerSec: number) {
-  const text = randomBytes(4_500).toString('base64')
+/** Has the host's agents say `bytesPerSec` from now on, `bytes` at a time that compress no further. */
+function keepSaying(agents: readonly PortChannel[], bytesPerSec: number, bytes = 6_000) {
+  const text = randomBytes((bytes * 3) / 4).toString('base64')
   const talk = { said: 0, stop: () => clearInterval(saying) }
   const saying = setInterval(
     () => {
@@ -325,6 +325,14 @@ function serverRoute(
       return deviceEnd
     },
   }
+}
+
+/** Has the clock go by the test, and the host keep to itself how long each message waited. */
+function begin(): void {
+  runClock()
+  const level = logLevel()
+  setLogLevel('error')
+  cleanups.push(() => setLogLevel(level))
 }
 
 /** Long enough for several more looks, were any to come `SECOND_LOOK` after another. */
@@ -1291,14 +1299,6 @@ describe('a session whose host has more to say than its path carries', () => {
   const poor = { ms: 700, bytesPerSec: 10 * KB, loss: 0.17 }
   const MINUTE = 60_000
 
-  /** Has the clock go by the test, and the host keep to itself how long each message waited. */
-  function begin(): void {
-    runClock()
-    const level = logLevel()
-    setLogLevel('error')
-    cleanups.push(() => setLogLevel(level))
-  }
-
   /** A session on the direct path to a host on `relays`, the main one of which is its standby. */
   async function onDirect(
     relays: Record<string, (transport: Transport) => Transport>,
@@ -1574,6 +1574,49 @@ describe('a session between a line that loses packets and a longer steady one', 
     expect(trail.slice(0, 2)).toEqual(['near', 'far'])
     expect(trail.length - 1).toBeLessThanOrEqual(6)
     expect(minutes.filter((on) => on === 'far').length).toBeGreaterThan(160)
+  })
+})
+
+describe('a session whose messages a relay brings in several frames each', () => {
+  const KB = 1024
+  const MINUTE = 60_000
+  const steady = farLine({ ms: 300, bytesPerSec: 286 * KB })
+  const cases = [
+    { which: 'carries too little', here: { ms: 250, bytesPerSec: 30 * KB }, says: 40 * KB },
+    { which: 'loses packets', here: { ms: 230, bytesPerSec: 200 * KB, loss: 0.15 }, says: 10 * KB },
+  ]
+
+  it.each(cases)('leaves one that $which', { timeout: 60_000 }, async ({ here, says }) => {
+    begin()
+    const t = await setup({ regions: true, lines: { [MAIN]: farLine(here), [HK]: steady } })
+    t.client.start()
+    await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+    const trail = trailOf(() => relayOf(t.connection()))
+    keepSaying(t.agents, says, 16_000)
+    await vi.advanceTimersByTimeAsync(5 * MINUTE)
+    expect(trail).toEqual([MAIN, HK])
+  })
+
+  it.each(cases)('has the web client leave one that $which', { timeout: 60_000 }, async (one) => {
+    begin()
+    const t = await setup()
+    const routes = [
+      serverRoute(t.server, 'near', farLine(one.here)),
+      serverRoute(t.server, 'far', steady),
+    ]
+    const link: HostLink = new HostLink({
+      dial: routes[0]!.dial,
+      routes: () => (link.state.kind === 'connected' ? routes : routes.slice(0, 1)),
+      ...t.keys,
+      hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    })
+    cleanups.push(() => link.stop())
+    link.start()
+    await until(() => expect(link.state.kind).toBe('connected'))
+    const trail = trailOf(() => link.currentRoute?.key ?? '')
+    keepSaying(t.agents, one.says, 16_000)
+    await vi.advanceTimersByTimeAsync(5 * MINUTE)
+    expect(trail).toEqual(['near', 'far'])
   })
 })
 

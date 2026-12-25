@@ -1000,9 +1000,9 @@ export class HostLink {
     }
     opened.channel.onMessage((value) => this.receive(session, value))
     opened.channel.onBytes((stream, data) => this.receiveBytes(session, stream, data))
-    opened.channel.onPart(() => {
+    opened.channel.onPart((long) => {
       session.keepalive?.coming()
-      session.pings?.hold()
+      if (long) session.pings?.hold()
     })
     void opened.channel.closed.then(() => this.ended(session))
     if (resumable(session) && this.paceMs !== 0) {

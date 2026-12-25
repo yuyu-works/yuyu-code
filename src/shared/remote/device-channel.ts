@@ -31,8 +31,8 @@ export interface DeviceChannel {
   onMessage(listener: (value: unknown) => void): void
   /** Each part of the host's byte streams, in order with the JSON; dropped without a listener. */
   onBytes(listener: (stream: number, data: Uint8Array) => void): void
-  /** Each frame of a message longer than one. */
-  onPart(listener: () => void): void
+  /** Each frame of a message longer than one; `long` once as much came as a full one carries. */
+  onPart(listener: (long: boolean) => void): void
   /** Settles once the connection has ended and every message that came before it is handled. */
   readonly closed: Promise<void>
   send(value: unknown): Promise<void>
@@ -69,7 +69,7 @@ export async function startDeviceChannel(
   let channel: Channel | null = null
   let listener: ((value: unknown) => void) | null = null
   let bytesListener: ((stream: number, data: Uint8Array) => void) | null = null
-  let partListener: (() => void) | null = null
+  let partListener: ((long: boolean) => void) | null = null
   const waiting: unknown[] = []
   let closedDone = false
   let reading: Promise<void> = Promise.resolve()
@@ -153,7 +153,7 @@ export async function startDeviceChannel(
             else if (listener) listener(decoded.value)
             else waiting.push(decoded.value)
           },
-          part: () => partListener?.(),
+          part: (long) => partListener?.(long),
           end: () => transport.close(),
         })
         if (options.hello !== null) await channel.send({ kind: 'json', value: options.hello })

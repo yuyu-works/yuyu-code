@@ -738,9 +738,9 @@ class HostSession {
       this.pings?.hold()
       this.pass({ kind: 'bytes', stream, data })
     })
-    this.channel.onPart(() => {
+    this.channel.onPart((long) => {
       this.keepalive?.coming()
-      this.pings?.hold()
+      if (long) this.pings?.hold()
     })
     void this.channel.closed.then(() => this.end())
   }

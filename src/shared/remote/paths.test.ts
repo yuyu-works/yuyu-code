@@ -966,7 +966,7 @@ describe('the pings of a session whose host has more to say', () => {
       }
       pass(10_000 - ms)
     }
-    return { times, here, pings, slow, backlog, heldUp, ping }
+    return { times, here, pings, slow, backlog, heldUp, ping, pass }
   }
 
   it('says nothing of the path by one that waited behind it, but that it may be asked', () => {
@@ -1032,6 +1032,29 @@ describe('the pings of a session whose host has more to say', () => {
     if (behind[0] === undefined) ping(230)
     ping(230, behind[0] && 0)
     expect(pings.backlogMs).toBe(0)
+  })
+
+  it.each([
+    ['its host says so', 300, BACKLOG_MS],
+    ['an older host answers late each time', 230 + BEHIND_MS, undefined],
+  ])('is behind though only long messages come, when %s', (_, ms, behind) => {
+    const { times, here, pings, slow, backlog, pass, ping } = talking({})
+    const score = times.score(here)
+    ping(230, behind && 0)
+    // While they do, its keepalive beats and pings no more.
+    for (let beat = 0; beat < 30; beat++) {
+      pings.beat()
+      pings.hold()
+      pass(ms)
+      pings.pong(behind)
+      pass(BEAT_MS - ms)
+    }
+    expect(pings.backlogMs).toBeGreaterThanOrEqual(BACKLOG_MS)
+    expect(backlog).toHaveBeenCalled()
+    expect(times.pace(here.key)).toBeCloseTo(18 * KB)
+    // It says nothing else of the path.
+    expect(times.score(here)).toBe(score)
+    expect(slow).not.toHaveBeenCalled()
   })
 
   it('goes on at an older host though one of its answers was in time', () => {
