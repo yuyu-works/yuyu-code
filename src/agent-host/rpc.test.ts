@@ -695,10 +695,7 @@ describe('prepared command-list capability negotiation', () => {
     expect(modernResult.prepared.commandsHash).toMatch(/^[0-9a-f]{64}$/)
     expect(legacy.answer(1)?.result).toEqual(summary)
 
-    modern.request(2, 'sessions.preparedCommands', {
-      sessionId: summary.id,
-      hash: modernResult.prepared.commandsHash,
-    })
+    modern.request(2, 'sessions.preparedCommands', { sessionId: summary.id })
     await settle()
     expect(modern.answer(2)?.result).toEqual({ commands: changedCommands, hash: changedHash })
 
@@ -706,17 +703,21 @@ describe('prepared command-list capability negotiation', () => {
     await settle()
     expect(modern.answer(3)?.result).toEqual({ preparedId: summary.id, commandsHash: hash })
 
-    h.send([modernId, legacyId], { type: 'session.summary', summary } as never)
+    h.send([modernId, legacyId], { type: 'session.summary', summary, source: 'test' } as never)
     const modernEvent = modern.sent.at(-1) as unknown as {
-      event: { summary: { prepared: { commands?: unknown; commandsHash?: string } } }
+      event: {
+        source: string
+        summary: { prepared: { commands?: unknown; commandsHash?: string } }
+      }
     }
     const legacyEvent = legacy.sent.at(-1) as unknown as { event: { summary: typeof summary } }
     expect(modernEvent.event.summary.prepared.commands).toBeUndefined()
     expect(modernEvent.event.summary.prepared.commandsHash).toBe(hash)
+    expect(modernEvent.event.source).toBe('test')
     expect(legacyEvent.event.summary).toEqual(summary)
   })
 
-  it('keeps an empty Bot command list omitted for legacy devices and hashes it for capable devices', async () => {
+  it('keeps an empty Bot command list identical for capable and legacy devices', async () => {
     const emptyResult = { preparedId: 'prepared-session', commands: [] }
     const h = hubWithResults({ 'bots.prepareChat': emptyResult })
     const modern = new FakePort()
@@ -728,11 +729,33 @@ describe('prepared command-list capability negotiation', () => {
     legacy.request(1, 'bots.prepareChat', {})
     await settle()
 
-    expect(modern.answer(1)?.result).toEqual({
-      preparedId: 'prepared-session',
-      commandsHash: commandListHash([]),
-    })
+    expect(modern.answer(1)?.result).toEqual(emptyResult)
+    expect(JSON.stringify(modern.answer(1)?.result)).toBe(JSON.stringify(emptyResult))
     expect(legacy.answer(1)?.result).toEqual(emptyResult)
+  })
+
+  it('keeps empty prepared-session commands intact for capable devices', async () => {
+    const summary = {
+      id: 'prepared-empty',
+      origin: 'user',
+      prepared: { config: [], commands: [], notices: [], openedAt: 1 },
+    }
+    const h = hubWithResults({ 'sessions.prepare': summary })
+    const modern = new FakePort()
+    const modernId = h.add(modern, {
+      id: 'c'.repeat(32),
+      name: 'Modern',
+      commandRefs: true,
+    })
+
+    modern.request(1, 'sessions.prepare', {})
+    await settle()
+    expect(modern.answer(1)?.result).toEqual(summary)
+
+    h.send([modernId], { type: 'session.summary', summary } as never)
+    expect(
+      (modern.sent.at(-1) as unknown as { event: { summary: typeof summary } }).event.summary,
+    ).toEqual(summary)
   })
 
   it('keeps legacy bytes intact while reducing a large prepare answer and summaries', async () => {
@@ -782,7 +805,6 @@ describe('prepared command-list capability negotiation', () => {
     expect(local.answer(1)).toEqual(oldAnswer)
     expect(JSON.stringify(local.answer(1))).toBe(JSON.stringify(oldAnswer))
     expect(JSON.stringify(legacy.answer(1))).toBe(JSON.stringify(oldAnswer))
-    console.info(`[1255 bytes] prepare old=${oldAnswerBytes}, capable=${modernAnswerBytes}`)
 
     modern.request(2, 'bots.prepareChat', {})
     web.request(2, 'bots.prepareChat', {})
@@ -801,9 +823,6 @@ describe('prepared command-list capability negotiation', () => {
     expect((modernBotAnswer.result as { commands?: unknown }).commands).toBeUndefined()
     expect((modernBotAnswer.result as { commandsHash?: unknown }).commandsHash).toMatch(
       /^[0-9a-f]{64}$/,
-    )
-    console.info(
-      `[1255 bytes] Bot prepare old=${oldBotAnswerBytes}, capable=${modernBotAnswerBytes}`,
     )
 
     const oldSummaryBytes: number[] = []
@@ -834,8 +853,5 @@ describe('prepared command-list capability negotiation', () => {
     expect(webSummaryBytes).toEqual(modernSummaryBytes)
     expect(oldSummaryBytes[0]).toBe(oldSummaryBytes[1])
     expect(oldSummaryBytes[1]).toBe(oldSummaryBytes[2])
-    console.info(
-      `[1255 bytes] summaries old=${oldSummaryBytes.join(',')}, capable=${modernSummaryBytes.join(',')}`,
-    )
   })
 })

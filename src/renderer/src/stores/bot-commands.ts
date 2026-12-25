@@ -204,6 +204,19 @@ export function retryBotPreparedCommands(
   )
 }
 
+/** Refreshes legacy Bot commands on slash input, or retries the prepared hash if present. */
+export function refreshBotCommandsForSlash(
+  hostId: string | null,
+  botId: string,
+  agentId: AgentId,
+  model?: string | null,
+): Promise<void> {
+  return retryBotPreparedCommands(hostId, botId, agentId).then((hasPreparedRef) => {
+    if (hasPreparedRef) return
+    return loadBotCommands(hostId, botId, agentId, model)
+  })
+}
+
 /** Clears cached Bot draft commands for a disconnected or reset remote host. */
 export function forgetHostBotCommands(hostId: string): void {
   const prefix = `${hostId}\0`

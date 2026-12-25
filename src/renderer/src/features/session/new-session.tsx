@@ -215,7 +215,6 @@ import { useAddMenu } from './composer/add-menu'
 import { StartStyles, TrayStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
-import { newSessionCommandNote } from './new-session/command-note'
 import { draftModelMentions } from './composer/model-mentions'
 import { draftSessionMentions, toastRemovedMentions } from './composer/session-mentions'
 import { PromptStashTray } from './composer/prompt-stash-tray'
@@ -1306,18 +1305,20 @@ function DraftComposer({
   )
   const slashCommands = useSlashCommands(hostId, NO_COMMANDS, agentCommands)
   const commands = task ? NO_COMMANDS : slashCommands
-  const commandsNote: SlashNote | null = newSessionCommandNote({
-    hasAgent: Boolean(agentId),
-    signIn,
-    task: Boolean(task),
-    ready,
-    opening,
-    commandsHash,
-    commandsAvailable:
-      inlineCommands !== undefined || commandRef.loaded || fetchedForCurrent !== null,
-    commandsLoading: commandRef.loading,
-    commandsError: commandRef.error,
-  })
+  const commandsAvailable =
+    inlineCommands !== undefined || commandRef.loaded || fetchedForCurrent !== null
+  const commandsLoading =
+    commandsHash !== undefined &&
+    !commandsAvailable &&
+    (commandRef.loading || commandRef.error === null)
+  const commandsNote: SlashNote | null =
+    !agentId || signIn || task
+      ? null
+      : !ready
+        ? 'chooseProject'
+        : opening || commandsLoading
+          ? 'loading'
+          : null
   const stash = usePromptStash({ box, hostId, disabled: submitting })
   const displacedRef = useRef<DisplacedTargetDraft | null>(null)
   const restoreStashedRef = useRef(stash.restoreEntry)

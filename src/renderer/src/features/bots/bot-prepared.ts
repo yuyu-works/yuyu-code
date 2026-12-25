@@ -7,7 +7,6 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { BotChatStart, BotGrantLevel } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
-import { forgetHostCommandRefs } from '@renderer/stores/command-refs'
 import {
   loadBotCommands,
   loadBotPreparedCommands,
@@ -189,7 +188,7 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
       opening: false,
       error: null,
     })
-    if (commands !== undefined) {
+    if (commands && commands.length > 0) {
       receiveBotPreparedCommands(t.hostId, t.botId, t.agentId, commands)
     } else if (commandsHash && preparedId !== null) {
       void loadBotPreparedCommands(t.hostId, t.botId, t.agentId, preparedId, commandsHash)
@@ -294,10 +293,12 @@ export function receiveBotPrepared(summary: SessionSummary, hostId: string | nul
   if (!botId) return
   const commands = summary.prepared?.commands
   const commandsHash = summary.prepared?.commandsHash
-  if (commands !== undefined) {
+  if (commands && commands.length > 0) {
     receiveBotPreparedCommands(hostId, botId, summary.agentId, commands)
   } else if (commandsHash) {
     void loadBotPreparedCommands(hostId, botId, summary.agentId, summary.id, commandsHash)
+  } else {
+    void loadBotCommands(hostId, botId, summary.agentId, summary.model)
   }
   const current = useBotPreparedStore.getState().prepared
   if (!current || current.hostId !== hostId || current.botId !== botId) return
@@ -357,9 +358,8 @@ export function noteBotPreparedActivity(): void {
   }
 }
 
-/** Host restarted or reconnected: forget stale handles and re-warm if a blank Bot chat is visible. */
+/** Host restarted or reconnected: re-warm if a blank Bot chat is visible. */
 export function botPreparedHostRestarted(hostId: string | null = null): void {
-  forgetHostCommandRefs(hostId)
   unsupportedHosts.delete(hostKeyOf(hostId))
   const current = useBotPreparedStore.getState().prepared
   if ((target?.hostId ?? null) !== hostId && (current?.hostId ?? null) !== hostId) return

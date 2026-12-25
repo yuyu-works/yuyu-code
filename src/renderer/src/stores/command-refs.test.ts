@@ -5,13 +5,17 @@ const hostAtMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@renderer/lib/host', () => ({
   hostAt: (...args: unknown[]) => hostAtMock(...args),
+  host: (...args: unknown[]) => hostAtMock(...args),
+  errorCode: () => null,
   errorMessage: (error: Error) => error.message,
 }))
 
 import { commandRefKey, loadCommandRef, useCommandRefsStore } from './command-refs'
+import { botPreparedHostRestarted } from '../features/bots/bot-prepared'
+import { hostRestarted } from '../features/session/new-session/prepared'
 import {
   loadBotPreparedCommands,
-  retryBotPreparedCommands,
+  refreshBotCommandsForSlash,
   useBotCommandsStore,
 } from './bot-commands'
 
@@ -41,6 +45,9 @@ describe('prepared command references', () => {
       commands,
       hash: returnedHash,
     })
+    expect(hostAtMock).toHaveBeenCalledWith(hostId, 'sessions.preparedCommands', {
+      sessionId: 'prepared-1',
+    })
 
     expect(entry(hostId, requestedHash)?.loaded ?? false).toBe(false)
     expect(entry(hostId, returnedHash)).toMatchObject({ commands, loaded: true })
@@ -49,6 +56,33 @@ describe('prepared command references', () => {
       hash: returnedHash,
     })
     expect(hostAtMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a cached command hash across both host reconnect callbacks', async () => {
+    const hostId = 'host-reconnected'
+    const hash = 'f'.repeat(64)
+    const commands = [command('deploy')]
+    hostAtMock.mockResolvedValue({ commands, hash })
+
+    await loadCommandRef(hostId, 'prepared-1', hash)
+    hostRestarted(hostId)
+    botPreparedHostRestarted(hostId)
+    await loadCommandRef(hostId, 'prepared-2', hash)
+
+    expect(hostAtMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes an already loaded legacy Bot command list when slash is typed', async () => {
+    const hostId = 'host-bot-refresh'
+    const botId = 'bot-refresh'
+    const agentId = 'claude-code'
+    const commands = [command('first')]
+    hostAtMock.mockResolvedValue({ commands })
+
+    await refreshBotCommandsForSlash(hostId, botId, agentId, 'model-a')
+    await refreshBotCommandsForSlash(hostId, botId, agentId, 'model-a')
+
+    expect(hostAtMock).toHaveBeenCalledTimes(2)
   })
 
   it('stops showing the loading state on failure and can retry the same hash', async () => {
@@ -76,8 +110,12 @@ describe('prepared command references', () => {
 
   it('bounds the in-memory cache to 32 lists for each host', async () => {
     const hostId = 'host-bounded'
-    hostAtMock.mockImplementation((_hostId: string, _method: string, params: { hash: string }) =>
-      Promise.resolve({ commands: [command(params.hash)], hash: params.hash }),
+    hostAtMock.mockImplementation(
+      (_hostId: string, _method: string, params: { sessionId: string }) => {
+        const index = Number(params.sessionId.slice('prepared-'.length))
+        const hash = index.toString(16).padStart(64, '0')
+        return Promise.resolve({ commands: [command(hash)], hash })
+      },
     )
 
     for (let index = 0; index < 40; index++) {
@@ -119,7 +157,7 @@ describe('prepared Bot commands', () => {
       loading: false,
     })
 
-    await expect(retryBotPreparedCommands(hostId, botId, agentId)).resolves.toBe(true)
+    await expect(refreshBotCommandsForSlash(hostId, botId, agentId)).resolves.toBeUndefined()
     expect(useBotCommandsStore.getState().byKey[`${hostId}\0${botId}\0${agentId}`]).toMatchObject({
       commands,
       loaded: true,

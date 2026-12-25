@@ -27,8 +27,7 @@ import { isReadMethod, logDeviceAnswer, logRequest } from '@shared/log/requests'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
 import type { PortDevice } from '@shared/remote/device'
 import { findPlaces, isBinary } from '@shared/remote/places'
-import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
-import type { SlashCommand } from '@shared/thread'
+import type { DigestedThreadEntry, SlashCommand, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
 import { commandListHash } from './command-refs'
@@ -261,7 +260,7 @@ function adaptPreparedCommands(method: string, result: unknown, useCommandRefs: 
     const summary = result as { prepared?: unknown }
     if (typeof summary.prepared !== 'object' || summary.prepared === null) return result
     const prepared = summary.prepared as { commands?: unknown }
-    if (!Array.isArray(prepared.commands)) return result
+    if (!Array.isArray(prepared.commands) || prepared.commands.length === 0) return result
     const commands = prepared.commands as SlashCommand[]
     const rest = { ...prepared }
     delete rest.commands
@@ -274,7 +273,8 @@ function adaptPreparedCommands(method: string, result: unknown, useCommandRefs: 
     const prepared = result as { preparedId?: unknown; commands?: unknown }
     if (!useCommandRefs) return result
     if (typeof prepared.preparedId !== 'string') return result
-    const commands = Array.isArray(prepared.commands) ? (prepared.commands as SlashCommand[]) : []
+    if (!Array.isArray(prepared.commands) || prepared.commands.length === 0) return result
+    const commands = prepared.commands as SlashCommand[]
     const rest = { ...prepared }
     delete rest.commands
     return { ...rest, commandsHash: commandListHash(commands) }
@@ -286,9 +286,7 @@ function adaptPreparedCommands(method: string, result: unknown, useCommandRefs: 
 function adaptPreparedSummaryEvent(event: HostEvent, useCommandRefs: boolean): HostEvent {
   if (!useCommandRefs || event.type !== 'session.summary' || !event.summary.prepared) return event
   const summary = adaptPreparedCommands('sessions.prepare', event.summary, true)
-  return summary === event.summary
-    ? event
-    : { type: 'session.summary', summary: summary as typeof event.summary }
+  return summary === event.summary ? event : { ...event, summary: summary as typeof event.summary }
 }
 
 function downgradeEventDiffs(event: HostEvent): HostEvent {
@@ -533,7 +531,7 @@ export class PortHub {
     return !device || device.structuredDiff === true
   }
 
-  /** A window's port, or a device that negotiated prepared command references. */
+  /** A device that negotiated prepared command references. Windows receive the full list. */
   private readsCommandRefs(portId: string): boolean {
     return this.devices.get(portId)?.commandRefs === true
   }

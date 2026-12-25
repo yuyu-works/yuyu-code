@@ -583,7 +583,6 @@
     "swarmBoardOpened": "Opened Swarm panel",
     "swarmBoardEmpty": "No Swarm is active in this session yet",
     "loading": "Listing commands…",
-    "reading": "Reading commands…",
     "chooseProject": "Choose a project to list its commands",
     "yours": "Yours",
     "kettu": "Kettu",

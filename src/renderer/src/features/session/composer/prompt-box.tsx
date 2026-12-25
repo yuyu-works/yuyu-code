@@ -286,7 +286,7 @@ type PopoverView =
   'slash' | { kind: 'mention'; view: MentionView } | { kind: 'hash'; view: GitHubRefPickerState }
 
 /** Why there are no commands to list yet: none reported so far, or no project chosen. */
-export type SlashNote = 'loading' | 'reading' | 'chooseProject'
+export type SlashNote = 'loading' | 'chooseProject'
 
 const isBotRow = (item: PopoverItem): item is BotMentionRow => 'kind' in item && item.kind === 'bot'
 const isAssignModelEntryRow = (item: PopoverItem): item is AssignModelEntryRow =>
@@ -2620,10 +2620,10 @@ export const PromptBox = memo(function PromptBox({
                 {hashListing && <GitHubRefFooter picker={hashListing} />}
                 {showing === 'slash' && rows.length === 0 && noteShown && (
                   <p className="shrink-0 px-3 pt-1 pb-1.5 text-small text-tertiary">
-                    {noteShown === 'loading' || noteShown === 'reading' ? (
+                    {noteShown === 'loading' ? (
                       <span className="flex items-center gap-2">
                         <Spinner className="size-3.5" />
-                        {t(noteShown === 'reading' ? 'slash.reading' : 'slash.loading')}
+                        {t('slash.loading')}
                       </span>
                     ) : (
                       t('slash.chooseProject')

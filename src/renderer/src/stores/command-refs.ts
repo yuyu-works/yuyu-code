@@ -107,7 +107,7 @@ export function loadCommandRef(
     },
   }))
   touchAndTrim(hostId, key)
-  const request = hostAt(hostId, 'sessions.preparedCommands', { sessionId, hash })
+  const request = hostAt(hostId, 'sessions.preparedCommands', { sessionId })
     .then((result: HostResult<'sessions.preparedCommands'>) => {
       if (!Array.isArray(result.commands)) throw new Error('Invalid prepared command list')
       if (typeof result.hash !== 'string' || !HASH.test(result.hash)) {

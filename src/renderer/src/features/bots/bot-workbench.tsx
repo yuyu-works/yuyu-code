@@ -158,10 +158,8 @@ import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import {
-  botCommandsKey,
   loadBotCommands,
-  retryBotPreparedCommands,
-  useBotCommandsStore,
+  refreshBotCommandsForSlash,
   useBotCommands,
 } from '@renderer/stores/bot-commands'
 import { loadYuyuCommands, useYuyuCommands } from '@renderer/stores/yuyu-commands'
@@ -2582,7 +2580,7 @@ export function BotEmptyComposer({
     offline || bot.paused || agentNeedsOfficialSignIn
       ? null
       : (botCommands.loading || preparedOpening) && !botCommands.loaded
-        ? 'reading'
+        ? 'loading'
         : null
   const stash = usePromptStash({ box, hostId, disabled })
   const add = useAddMenu({
@@ -2783,17 +2781,11 @@ export function BotEmptyComposer({
             commandsNote={commandsNote}
             onSlashTyped={() => {
               if (!offline) {
-                void retryBotPreparedCommands(hostId, composerTarget.botId, start.agentId).then(
-                  (hasPreparedRef) => {
-                    if (hasPreparedRef) return
-                    const entry =
-                      useBotCommandsStore.getState().byKey[
-                        botCommandsKey(hostId, composerTarget.botId, start.agentId)
-                      ]
-                    if (!entry?.loaded) {
-                      void loadBotCommands(hostId, composerTarget.botId, start.agentId, start.model)
-                    }
-                  },
+                void refreshBotCommandsForSlash(
+                  hostId,
+                  composerTarget.botId,
+                  start.agentId,
+                  start.model,
                 )
               }
             }}

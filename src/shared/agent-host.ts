@@ -4335,9 +4335,9 @@ export interface HostContract {
   'sessions.resumeQueue': { params: { sessionId: string }; result: void }
   // An image or pasted text the thread store keeps for a sent attachment, by its hash.
   'sessions.blob': { params: { sessionId: string; hash: string }; result: AttachmentBytes }
-  /** Reads the current slash commands of a prepared session by its previous content hash. */
+  /** Reads the current slash commands of a prepared session and their content hash. */
   'sessions.preparedCommands': {
-    params: { sessionId: string; hash: string }
+    params: { sessionId: string }
     result: { commands: SlashCommand[]; hash: string }
   }
   'sessions.setConfigOption': {
