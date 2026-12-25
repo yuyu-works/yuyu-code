@@ -1147,6 +1147,12 @@ object YuyuStrings {
             fillChunk44(this)
             fillChunk45(this)
             fillChunk46(this)
+            this["Allowed, but the note wasn't sent"] = "已允许，但说明没送到"
+            this["Changes requested, but the note wasn't sent"] = "已要求修改，但说明没送到"
+            this["Denied, but the note wasn't sent"] = "已拒绝，但说明没送到"
+            this["Note sent"] = "说明已发送"
+            this["Plan approved, but the note wasn't sent"] = "计划已批准，但说明没送到"
+            this["Send note"] = "发送说明"
         }
     }
 

@@ -68,6 +68,7 @@ import { openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { HomeFacts } from './home-agent-message'
+import { answerOverviewPermission, createOverviewNoteSender } from './session-note-delivery'
 import { blockingFactsOf } from './home-helpers'
 import {
   lastAgentMessageBefore,
@@ -179,6 +180,7 @@ export function HomeBlockingEntryBody({
   contextChips,
   replyRef,
   onMarkActed,
+  onNoteDeliveryFailed,
   onLater,
   onEnlarge,
 }: {
@@ -187,6 +189,7 @@ export function HomeBlockingEntryBody({
   contextChips?: ReactNode
   replyRef: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
   onMarkActed: (hint?: 'allowed' | 'denied', note?: string) => void
+  onNoteDeliveryFailed?: (error: unknown, retryNote: (() => Promise<void>) | null) => void
   onLater: () => void
   onEnlarge?: () => void
 }) {
@@ -269,19 +272,6 @@ export function HomeBlockingEntryBody({
   const [planChoiceId, setPlanChoiceId] = useState('')
   const effectivePlanChoice = planChoiceId || planOptions?.defaultId || ''
 
-  const sendOptionalFollowUpNote = async (text: string) => {
-    const trimmed = text.trim()
-    if (!trimmed) return
-    try {
-      await host('sessions.prompt', {
-        sessionId: item.sessionId,
-        content: [{ type: 'text', text: trimmed }],
-      })
-    } catch {
-      // Best-effort follow-up note after permission decision.
-    }
-  }
-
   // ---- Native single-layer Permission view (safe / risky / destructive) ----
   if (isNativePermission && toolLike && permission) {
     const options = permission.options
@@ -332,16 +322,21 @@ export function HomeBlockingEntryBody({
       const note = noteText.trim()
       onMarkActed(hint, note || undefined)
       try {
-        await respondToPermission(
-          item.sessionId,
-          permission.requestId,
-          option.id,
-          option.note && note ? note : undefined,
-        )
-        if (note && !option.note) {
-          await sendOptionalFollowUpNote(note)
+        const result = await answerOverviewPermission({
+          sessionId: item.sessionId,
+          option,
+          note,
+          action: hint,
+          respond: (optionId, responseNote) =>
+            respondToPermission(item.sessionId, permission.requestId, optionId, responseNote),
+        })
+        if (result.noteError !== null && result.retryNote) {
+          const noteError = result.noteError
+          setActionError(t('workbench.stage.noteSendFailed'))
+          onNoteDeliveryFailed?.(noteError, result.retryNote)
+        } else {
+          setNoteText('')
         }
-        setNoteText('')
       } catch (caught) {
         if (answeredBy(caught) === undefined) {
           setActionError(errorMessage(caught))
@@ -527,16 +522,20 @@ export function HomeBlockingEntryBody({
       const note = noteText.trim()
       onMarkActed(hint, note || undefined)
       try {
-        await respondToPermission(
-          item.sessionId,
-          permission.requestId,
-          option.id,
-          hint === 'denied' && note ? note : undefined,
-        )
-        if (hint === 'allowed' && note) {
-          await sendOptionalFollowUpNote(note)
+        const result = await answerOverviewPermission({
+          sessionId: item.sessionId,
+          option,
+          note,
+          action: hint,
+          respond: (optionId, responseNote) =>
+            respondToPermission(item.sessionId, permission.requestId, optionId, responseNote),
+        })
+        if (result.noteError !== null && result.retryNote) {
+          setActionError(t('workbench.stage.noteSendFailed'))
+          onNoteDeliveryFailed?.(result.noteError, result.retryNote)
+        } else {
+          setNoteText('')
         }
-        setNoteText('')
       } catch (caught) {
         if (answeredBy(caught) === undefined) {
           setActionError(errorMessage(caught))
@@ -927,6 +926,7 @@ export function NativeBotDeliveryDetail({
   replyRef,
   onLater,
   onActed,
+  onNoteDeliveryFailed,
 }: {
   request: BotRequest
   header: ReactNode
@@ -934,6 +934,7 @@ export function NativeBotDeliveryDetail({
   replyRef: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
   onLater: () => void
   onActed: (action: BotDeliveryAction, note?: string) => void
+  onNoteDeliveryFailed?: (error: unknown, retryNote: (() => Promise<void>) | null) => void
 }) {
   const { t } = useTranslation('overview')
   const { t: tb } = useTranslation('bots')
@@ -951,14 +952,25 @@ export function NativeBotDeliveryDetail({
     const note = noteText.trim()
     try {
       await deliveryAction(request.id, action)
-      if (note && request.sessionId) {
-        await host('sessions.prompt', {
-          sessionId: request.sessionId,
-          content: [{ type: 'text', text: note }],
-        }).catch(() => {})
+      let noteFailure: {
+        error: unknown
+        retryNote: (() => Promise<void>) | null
+      } | null = null
+      if (note) {
+        if (request.sessionId) {
+          const retryNote = createOverviewNoteSender(request.sessionId, note, 'allowed')
+          try {
+            await retryNote()
+          } catch (error) {
+            noteFailure = { error, retryNote }
+          }
+        } else {
+          noteFailure = { error: new Error(t('workbench.stage.noteNoSession')), retryNote: null }
+        }
       }
-      setNoteText('')
+      if (!noteFailure) setNoteText('')
       onActed(action, note || undefined)
+      if (noteFailure) onNoteDeliveryFailed?.(noteFailure.error, noteFailure.retryNote)
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {
