@@ -48,6 +48,8 @@ import { securityLock } from '../state/SecurityLockStore';
 import { relayRegions } from '../state/RelayRegionStore';
 import { themeStore } from '../state/ThemeStore';
 import { initializeTeams, teamDesk } from '../state/TeamState';
+import { classifyNetworkCost } from '../state/ThreadReadAhead';
+import type { HostNetworkCost } from '../state/ThreadReadAhead';
 import { setSystemFontScale } from '../theme/Typography';
 
 export const PENDING_PAIRING_LINK_KEY = 'kettu_pending_pairing_link';
@@ -72,6 +74,7 @@ export const APP_INACTIVE_PRIVACY_KEY = 'kettu_app_inactive_privacy';
 export const MAIN_WINDOW_KEY = 'kettu_main_window';
 export const HOST_FOREGROUND_KEY = 'kettu_host_foreground';
 export const HOST_NETWORK_KEY = 'kettu_host_network';
+export const HOST_NETWORK_COST_KEY = 'kettu_host_network_cost';
 export const DEMO_LAUNCH_KEY = 'kettu_demo_launch';
 
 export interface DemoLaunchConfig {
@@ -275,17 +278,22 @@ export default class EntryAbility extends UIAbility {
 
   private syncNetwork(): void {
     let status = '';
+    let cost: HostNetworkCost = 'unknown';
     try {
       const net = connection.getDefaultNetSync();
       if (net.netId > 0) {
-        const bearers = connection.getNetCapabilitiesSync(net).bearerTypes;
+        const caps = connection.getNetCapabilitiesSync(net);
+        const bearers = caps.bearerTypes;
         const cellular = bearers.length === 1 && bearers[0] === connection.NetBearType.BEARER_CELLULAR;
         status = `${net.netId}:${cellular ? 'cellular' : bearers.join(',')}`;
+        cost = classifyNetworkCost(true, caps.networkCap, connection.NetCap.NET_CAPABILITY_NOT_METERED);
       }
     } catch {
       status = '';
+      cost = 'unknown';
     }
     const isBack = status.length > 0 && status !== AppStorage.get<string>(HOST_NETWORK_KEY);
+    AppStorage.setOrCreate<string>(HOST_NETWORK_COST_KEY, cost);
     AppStorage.setOrCreate<string>(HOST_NETWORK_KEY, status);
     if (isBack) {
       accountSession.wake();

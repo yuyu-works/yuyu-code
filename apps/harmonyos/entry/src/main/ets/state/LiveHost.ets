@@ -442,9 +442,13 @@ export class LiveHost {
     return this.link?.isOwnRelay === true;
   }
 
-  async send(rawJson: string, upload?: Uint8Array): Promise<void> {
+  async send(
+    rawJson: string,
+    upload?: Uint8Array,
+    onRawResponse?: (bytes: Uint8Array) => void,
+  ): Promise<void> {
     if (this.link === null) throw new Error('offline');
-    await this.link.send(rawJson, upload);
+    await this.link.send(rawJson, upload, onRawResponse);
   }
 
   cancelRequest(id: number): void {

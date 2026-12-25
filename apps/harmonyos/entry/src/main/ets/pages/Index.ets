@@ -64,6 +64,7 @@ import {
   DEMO_LAUNCH_KEY,
   FOLD_STATUS_KEY,
   HOST_FOREGROUND_KEY,
+  HOST_NETWORK_COST_KEY,
   HOST_NETWORK_KEY,
   MAIN_WINDOW_KEY,
   NAV_INDICATOR_INSET_KEY,
@@ -373,6 +374,7 @@ struct Index {
   @StorageProp(FOLD_STATUS_KEY) foldStatus: FoldPostureName = 'unknown';
   @StorageLink(HOST_FOREGROUND_KEY) @Watch('syncHostForeground') hostForeground: boolean = true;
   @StorageLink(HOST_NETWORK_KEY) @Watch('syncHostNetwork') hostNetwork: string = '';
+  @StorageLink(HOST_NETWORK_COST_KEY) @Watch('syncHostNetworkCost') hostNetworkCost: string = 'unknown';
   @StorageLink(PENDING_PAIRING_LINK_KEY) @Watch('consumePairingLink') pendingPairingLink: string = '';
   @StorageLink(PENDING_DEEP_LINK_KEY) @Watch('consumeDeepLink') pendingDeepLink: string = '';
   @StorageLink(PENDING_NOTIFICATION_ACTION_KEY) @Watch('consumeNotificationAction') pendingNotificationAction: string = '';
@@ -1670,7 +1672,12 @@ struct Index {
   }
 
   syncHostNetwork(): void {
+    this.store.setNetworkCost(this.hostNetworkCost);
     this.store.networkChanged(this.hostNetwork.endsWith(':cellular'));
+  }
+
+  syncHostNetworkCost(): void {
+    this.store.setNetworkCost(this.hostNetworkCost);
   }
 
   syncHostAccount(): void {
