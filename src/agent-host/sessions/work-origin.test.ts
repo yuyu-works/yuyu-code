@@ -563,6 +563,35 @@ describe('what a session sends out', () => {
       }
     })
 
+    it("is not the user's own any more with a message that is not theirs after that", async () => {
+      const notice = { kettu: true, source: 'notice', from: from('owner') } as const
+      const report = { kettu: true, source: 'own_report', from: from() } as const
+      for (const [message, turn] of [
+        [notice, 'continued'],
+        [report, 'report'],
+      ] as const) {
+        const h = await start()
+        const tells = async () => {
+          const before = h.got.length
+          const text = [{ type: 'text' as const, text: 'No word of it for ten minutes' }]
+          await h.sessions.queue('own', text, undefined, undefined, undefined, message)
+          expect(h.got).toHaveLength(before + 1)
+          return [h.sessions.workOrigin('own'), h.sessions.turnWorkOrigin('own')]
+        }
+        // Nothing but the user's own work has reached the agent yet.
+        h.waits(true)
+        expect(await tells()).toEqual([turn, turn])
+        h.waits(false, 'activity')
+        h.waits(true)
+        expect(await tells()).toEqual(['unattended', turn])
+        h.waits(true)
+        await h.say('own', 'user', 'And the build?')
+        expect(h.sessions.workOrigin('own')).toBe(turn)
+        h.runs(false)
+        await h.ended('own')
+      }
+    })
+
     it('is what the turn before was as well, which it may go on with', async () => {
       // One of OMP that was stopped leaves its commands running, and no list tells of them.
       const h = await start('omp', { ...from(), outside: true })

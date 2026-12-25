@@ -14315,7 +14315,8 @@ export class SessionManager {
     // What the agent did by itself is over, unless it had something else call tools meanwhile.
     if (!live.workOriginAsked || this.otherCallersRun(live)) return
     setOrigin(live.record, 'workOrigin', live.workOriginAsked.origin)
-    if (live.workOriginAsked.stillOwn) live.record.stillOwn = true
+    // Only the user's own word makes up for that. A report or a notice goes on from it.
+    if (live.workOriginAsked.stillOwn && isOwnOrigin(live.askedBy)) live.record.stillOwn = true
   }
 
   /**
