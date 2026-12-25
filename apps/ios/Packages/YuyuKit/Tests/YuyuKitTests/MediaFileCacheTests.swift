@@ -796,6 +796,32 @@ struct MediaFileCacheTests {
     #expect(reads.withLock { $0 } == 1)
   }
 
+  @Test func aReadGivenUpButStillEndingHoldsNobodyUp() async throws {
+    let cache = MediaResourceCache<StubThumbnail>()
+    let key = MediaCacheKey.blob(hostId: "h1", sessionId: "s1", hash: "given-up")
+    // As a request to the host, which goes on until its answer comes.
+    let latch = Latch()
+    latch.shut()
+    let left = Task {
+      try await cache.loadImmutableBytes(for: key) {
+        await latch.pass()
+        throw CancellationError()
+      }
+    }
+    try await waitFor { latch.held == 1 }
+    left.cancel()
+    await #expect(throws: CancellationError.self) { try await left.value }
+
+    let loaded = Mutex<Data?>(nil)
+    let next = Task {
+      let data = try await cache.loadImmutableBytes(for: key) { Data("new".utf8) }.data
+      loaded.withLock { $0 = data }
+    }
+    try await waitFor { loaded.withLock { $0 } == Data("new".utf8) }
+    next.cancel()
+    latch.open()
+  }
+
   @Test func invalidationMidFlightStartsFreshEpochAndPreventsStaleOverwrite() async throws {
     let clock = FakeClock()
     let cache = MediaResourceCache<StubThumbnail>(
