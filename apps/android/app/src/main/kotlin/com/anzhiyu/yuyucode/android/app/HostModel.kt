@@ -631,18 +631,11 @@ data class HostUiState(
             ?.trim()
             ?.takeIf { it.isNotEmpty() && !it.startsWith(PROVIDER_CHOICE_PREFIX) }
         if (listed != null) return listed
-        val decoded = AgentProviderRouting.decodeProviderModelChoice(trimmed)
-        if (decoded != null) {
-            val (providerId, modelId) = decoded
-            val prov = providers.firstOrNull { it.id == providerId }
-            val display = AgentProviderRouting.displayModelName(
-                modelId,
-                prov?.models?.firstOrNull { it.id == modelId }?.name,
-            )
-            val provName = prov?.name?.trim()?.takeIf { it.isNotEmpty() }
-            return if (includeProvider && provName != null) "$provName · $display" else display
-        }
-        return trimmed
+        return AgentProviderRouting.formatModelChoiceLabel(
+            rawValue = trimmed,
+            providers = providers,
+            includeProvider = includeProvider,
+        )
     }
 
     /** Formats a stored reasoning-effort value for display using agent options or provider metadata. */

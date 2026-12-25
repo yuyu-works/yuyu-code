@@ -39,6 +39,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -775,10 +776,12 @@ private fun RoutineChangeDetailedBody(
             resolveAgentName = { agentId -> resolveAgentLabel(hostState, agentId) },
             isChinese = isChinese,
             resolveModelName = { agentId, model ->
-                hostState?.formatModelChoiceLabel(agentId, model) ?: model
+                hostState?.formatModelChoiceLabel(agentId, model)
+                    ?: AgentProviderRouting.formatModelChoiceLabel(model)
             },
             resolveEffortName = { agentId, model, effort ->
-                hostState?.formatEffortChoiceLabel(agentId, model, effort) ?: effort
+                hostState?.formatEffortChoiceLabel(agentId, model, effort)
+                    ?: AgentProviderRouting.formatEffortChoiceLabel(agentId, model, effort)
             },
         )
     }

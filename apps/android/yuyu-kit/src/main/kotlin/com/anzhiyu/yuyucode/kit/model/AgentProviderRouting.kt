@@ -410,4 +410,55 @@ object AgentProviderRouting {
         val trimmed = modelName?.trim()
         return if (!trimmed.isNullOrEmpty()) trimmed else modelId
     }
+
+    /**
+     * Formats an encoded `kettu-provider:<id>/<model>` choice (or plain model id) without requiring
+     * a live `HostUiState`, e.g. while a computer is offline or still loading.
+     */
+    fun formatModelChoiceLabel(
+        rawValue: String?,
+        providers: List<HostModelProvider> = emptyList(),
+        includeProvider: Boolean = true,
+    ): String? {
+        val trimmed = rawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val decoded = decodeProviderModelChoice(trimmed) ?: return trimmed
+        val (providerId, modelId) = decoded
+        val prov = providers.firstOrNull { it.id == providerId }
+        val display = displayModelName(
+            modelId,
+            prov?.models?.firstOrNull { it.id == modelId }?.name,
+        )
+        val provName = prov?.name?.trim()?.takeIf { it.isNotEmpty() }
+        return if (includeProvider && provName != null) "$provName · $display" else display
+    }
+
+    /** Formats a stored reasoning-effort value without requiring a live `HostUiState`. */
+    fun formatEffortChoiceLabel(
+        agentId: String,
+        modelRawValue: String?,
+        effortRawValue: String?,
+        providers: List<HostModelProvider> = emptyList(),
+    ): String? {
+        val trimmedEffort = effortRawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val decoded = modelRawValue?.trim()?.takeIf { it.isNotEmpty() }?.let(::decodeProviderModelChoice)
+        if (decoded != null) {
+            val (providerId, modelId) = decoded
+            val prov = providers.firstOrNull { it.id == providerId }
+            val opt = buildProviderEffortOption(
+                agentId = agentId,
+                providerView = SessionProviderView(providerId = providerId, model = modelId),
+                providerRecord = prov,
+                knownLevels = null,
+                fallbackOption = null,
+                pickedValue = trimmedEffort,
+            )
+            val resolved = opt?.choices
+                ?.firstOrNull { it.value == trimmedEffort }
+                ?.name
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (resolved != null) return resolved
+        }
+        return trimmedEffort
+    }
 }

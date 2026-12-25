@@ -882,7 +882,7 @@ export struct StepCheckCard {
       case 'review':
         return zh ? '不会自己审查自己的工作' : 'Does not review its own work';
       default:
-        return detail.length > 0 ? detail : line.check;
+        return detail.length > 0 ? formatProviderChoicesInText(detail, this.providers) : line.check;
     }
   }
 

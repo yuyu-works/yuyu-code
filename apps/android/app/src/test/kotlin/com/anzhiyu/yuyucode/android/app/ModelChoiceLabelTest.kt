@@ -210,4 +210,14 @@ class ModelChoiceLabelTest {
             state.formatProviderChoicesInText("Using $dollarToken."),
         )
     }
+
+    @Test
+    fun `static AgentProviderRouting formatters decode choices while hostState is offline`() {
+        val encoded = AgentProviderRouting.encodeProviderModelChoice("prov-deepseek", "deepseek-chat")
+        val offlineModel = AgentProviderRouting.formatModelChoiceLabel(encoded)
+        assertEquals("deepseek-chat", offlineModel)
+        assertFalse(offlineModel!!.contains("kettu-provider:"))
+        assertEquals("High", AgentProviderRouting.formatEffortChoiceLabel("claude-code", encoded, "high"))
+        assertNull(AgentProviderRouting.formatModelChoiceLabel("   "))
+    }
 }

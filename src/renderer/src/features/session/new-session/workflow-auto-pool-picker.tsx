@@ -211,7 +211,7 @@ export function AutoModelPoolPicker({
                     title={
                       isIssue
                         ? issueLabel(status)
-                        : `${agentName(candidate.agentId, hostId)} · ${candidate.model}`
+                        : `${agentName(candidate.agentId, hostId)} · ${modelLabel(candidate.agentId, candidate.model)}`
                     }
                   >
                     <AgentMark agent={candidate.agentId} size={11} hostId={hostId} />
@@ -228,7 +228,7 @@ export function AutoModelPoolPicker({
                       disabled={disabled}
                       aria-label={t('workflow.autoPool.removeCandidate', {
                         agent: agentName(candidate.agentId, hostId),
-                        model: candidate.model,
+                        model: modelLabel(candidate.agentId, candidate.model),
                       })}
                       onClick={() => removeCandidate(candidate.agentId, candidate.model)}
                       className="ml-0.5 inline-flex size-3.5 shrink-0 items-center justify-center rounded-full hover:bg-hover disabled:opacity-50"

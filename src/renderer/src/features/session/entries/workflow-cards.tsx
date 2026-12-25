@@ -249,12 +249,16 @@ function ReportCard({
   forceOpenNonce?: number
 }) {
   const { t } = useTranslation('session')
-  const { task } = useCaller(sessionId)
+  const { hostId, task } = useCaller(sessionId)
   const { nameOf, outcomeOf } = useStepText(task)
+  const { providers } = useHostModelProviders(hostId)
   const outcome = call.outcome ? outcomeOf(call.outcome) : null
   const label = (line: CheckLine<ReportCheck>): string => {
     if (!line.ok && line.detail) {
-      return hostWords(line.detail, line.errorCode, line.errorParams)
+      return formatProviderChoicesInText(
+        hostWords(line.detail, line.errorCode, line.errorParams),
+        providers,
+      )
     }
     if (line.check === 'outcome') {
       return outcome
@@ -276,7 +280,7 @@ function ReportCard({
         lines={call.checks
           ?.filter((line) => !(line.ok && line.check === 'step_open'))
           .map((line) => ({ ok: line.ok, text: label(line) }))}
-        answer={call.answer}
+        answer={formatProviderChoicesInText(call.answer, providers)}
       />
       <NextLine
         next={call.next}
@@ -398,7 +402,7 @@ function PickCard({
           </div>
         )
       })}
-      {!call.checks && <CheckList answer={call.answer} />}
+      {!call.checks && <CheckList answer={formatProviderChoicesInText(call.answer, providers)} />}
       <NextLine
         next={call.next}
         accepted={call.accepted}
