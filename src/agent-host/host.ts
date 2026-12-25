@@ -1781,6 +1781,8 @@ export class AgentHost {
       baseEnv: options.baseEnv,
       terminalShellPath: options.settings.terminalShellPath ?? null,
       onGitBashWarning: (warning) => log('warn', warning),
+      lastPathFile: path.join(options.userDataPath, 'state', 'login-path.json'), // yuyu: ours
+      log,
       // On a fresh Windows install, read registry PATH once so newly installed CLIs are visible.
       ...(!options.settings.initialSetupDone ? { readRegistryOnStart: true } : {}),
       ...(options.resolveEnv ? { resolve: options.resolveEnv } : {}),
@@ -5377,11 +5379,11 @@ export class AgentHost {
           first
             ? this.sessions.createTaskWorktree(projectPath, request, first)
             : this.worktrees.create(projectPath, request),
-        remove: async (projectPath, record, branch) => {
+        remove: async (projectPath, record, branch, options) => {
           const expected = await this.worktrees.inspect(projectPath, record)
           // Nothing the user was not shown is thrown away: a dirty worktree stays.
           if (expected.uncommitted > 0) return
-          await this.worktrees.remove(projectPath, record, { branch, expected })
+          await this.worktrees.remove(projectPath, record, { branch, expected, ...options })
         },
       },
       git: createTaskGit(this.execRunner.exec),
@@ -11351,6 +11353,7 @@ export class AgentHost {
       ['writing updates', () => this.updates.flush()],
       ['writing the registry listing', () => this.registryListing.flush()],
       ['writing the harness manifest', () => this.harnessManifest.flush()],
+      ['writing the PATH of the login shell', () => this.env.flush()], // yuyu: ours
       ['writing the star record', () => this.star.flush()],
       ['writing the letter', () => this.letter.stop()], // yuyu: ours
       ['writing the process record', () => this.trees.flush()],

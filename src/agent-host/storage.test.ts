@@ -2826,6 +2826,22 @@ describe('the host files', () => {
       version: 1,
       agents: { antigravity: { account: null, limits: [], acceptedEmail: 'a@example.com' } },
     })
+    // When the usage read was refused is kept with the limits it says something about.
+    expect(
+      parseAgentsFile({
+        agents: {
+          antigravity: { account: null, limits: [limit], usageRefusedAt: 1_765_000_000_000 },
+          'antigravity~work': { account: null, limits: [limit], usageRefusedAt: 'yesterday' },
+          codex: { account: null, limits: [], usageRefusedAt: 1_765_000_000_000 },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      agents: {
+        antigravity: { account: null, limits: [limit], usageRefusedAt: 1_765_000_000_000 },
+        'antigravity~work': { account: null, limits: [limit] },
+      },
+    })
     // Legacy signInEnds fields from older state files are dropped on read.
     const ends = Date.parse('2026-12-02T13:46:01.033Z')
     expect(

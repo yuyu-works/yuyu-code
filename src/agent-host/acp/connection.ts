@@ -57,6 +57,7 @@ import {
   type CollectedTurn,
   type CollectOptions,
   type ConnectionHooks,
+  type LiveUsage,
   type ForkPoint,
   type ListedSession,
   type McpServer,
@@ -1063,13 +1064,13 @@ export class AcpConnection implements AgentConnection {
   /** Exposed only for Antigravity connections, where full access depends on the router flag. */
   readonly offersFullAccess?: () => boolean
   /** Exposed for Antigravity connections to query refreshed plan limits in-process via ACP `/usage`. */
-  readonly readLiveLimits?: (existingLimits?: readonly PlanLimit[]) => Promise<PlanLimit[] | null>
+  readonly readLiveLimits?: (existingLimits?: readonly PlanLimit[]) => Promise<LiveUsage | null>
   /** Whether `agy acp` supports the non-model `/usage` command (1.5.31+ or advertised in commands). */
   private agyAcpUsageSupported = false
   /** Reusable hidden guest session for in-process `agy acp` `/usage` quota reads. */
   private agyUsageGuest: { sessionId: string; pid: number | null } | null = null
   /** In-flight deduplication promise for `readAgyLiveLimits`. */
-  private agyUsageRead: Promise<PlanLimit[] | null> | null = null
+  private agyUsageRead: Promise<LiveUsage | null> | null = null
   /** Captures agent reply text when the user sends `/usage` in an active agy session. */
   private readonly agyPromptUsageCapture = new Map<string, string[]>()
   /** The session router accepts per-session `--app-data-dir` routing, once `initialize` answered. */
@@ -5906,10 +5907,10 @@ export class AcpConnection implements AgentConnection {
    * slash command on a reusable hidden guest session hosted inside an already-running `agy acp`
    * child process (never spawning a second `agy` process or triggering `antigravity-cli#1884`).
    */
-  private readAgyLiveLimits(existingLimits?: readonly PlanLimit[]): Promise<PlanLimit[] | null> {
+  private readAgyLiveLimits(existingLimits?: readonly PlanLimit[]): Promise<LiveUsage | null> {
     if (!this.agy || this.isClosed || !this.agyAcpUsageSupported) return Promise.resolve(null)
     if (this.agyUsageRead) return this.agyUsageRead
-    const run = (async (): Promise<PlanLimit[] | null> => {
+    const run = (async (): Promise<LiveUsage | null> => {
       const ensureGuest = async (): Promise<string | null> => {
         if (this.agyUsageGuest) {
           const { pid, sessionId } = this.agyUsageGuest
@@ -6054,18 +6055,16 @@ export class AcpConnection implements AgentConnection {
           const now = Date.now()
           const parsed = parseAntigravityAcpUsage(text, now, existingLimits)
           if (!parsed) return null
-          if (parsed.usage.balances.length > 0) {
-            this.hooks.balances?.(parsed.usage.balances)
+          const { limits, balances } = parsed.usage
+          if (
+            !limits.length &&
+            !balances.length &&
+            !parsed.adminManaged &&
+            parsed.hasQuotaSection
+          ) {
+            return null
           }
-          if (parsed.usage.limits.length === 0) {
-            if (parsed.adminManaged) {
-              this.hooks.limitsAdminManaged?.(now)
-              return []
-            }
-            if (parsed.usage.balances.length > 0) return []
-            return parsed.hasQuotaSection ? null : []
-          }
-          return parsed.usage.limits
+          return { limits, balances, adminManaged: parsed.adminManaged }
         } catch (error) {
           this.agyUsageGuest = null
           if (hadCachedGuest && attempt === 0 && !this.isClosed) continue
