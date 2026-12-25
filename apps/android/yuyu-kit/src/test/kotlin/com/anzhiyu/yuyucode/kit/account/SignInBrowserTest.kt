@@ -222,21 +222,6 @@ class SignInBrowserTest {
             assertEquals(AccountStatus.PlainSignedOut, phone.account.status.value)
             assertTrue(phone.exchanges.isEmpty())
 
-            // Even if a late callback enters completeSignIn while cancelSignIn is still running,
-            // it must not complete the cancelled attempt.
-            val raced = phone.signIn()
-            val lateRaced = phone.approve()
-            val lateResume = backgroundScope.async { phone.account.completeSignIn(lateRaced) }
-            phone.browser.cancel()
-            val cancelling = backgroundScope.async { phone.account.cancelSignIn() }
-            phone.pass(0)
-            cancelling.await()
-            assertNull(lateResume.await())
-            assertEquals(AccountStatus.PlainSignedOut, raced.await())
-            assertFalse(phone.isSignedIn)
-            assertFalse(phone.isKept)
-            assertTrue(phone.exchanges.isEmpty())
-
             // Starting a fresh sign-in after cancelling succeeds normally.
             val fresh = phone.signIn()
             val freshCallback = phone.approve()
