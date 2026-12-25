@@ -689,12 +689,12 @@ export struct ModelProvidersPage {
                   Button(hostAdminStrings(this.lang).retry)
                     .height(34)
                     .padding({ left: 14, right: 14 })
-                    .borderRadius(10)
                     .fontSize(scaledFont(13, this.textScaleIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink)
                     .backgroundColor(this.palette.card)
                     .border({ width: 0.5, color: this.palette.line })
+                    .borderRadius(10)
                     .enabled(!this.loading)
                     .onClick((): void => { void this.reloadAll(); })
                 }

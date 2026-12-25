@@ -181,10 +181,11 @@ export struct HostSharingSettingsPage {
                   .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).width('100%');
                 Row() {
                   Button(hostAdminStrings(this.strings.language).retry)
-                    .height(34).padding({ left: 14, right: 14 }).borderRadius(10)
+                    .height(34).padding({ left: 14, right: 14 })
                     .fontSize(scaledFont(13, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink).backgroundColor(this.palette.card)
                     .border({ width: 0.5, color: this.palette.line })
+                    .borderRadius(10)
                     .enabled(!this.loading)
                     .onClick((): void => { void this.load(); });
                 }.width('100%');
