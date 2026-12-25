@@ -29,7 +29,7 @@ afterEach(async () => {
 
 /** Starts the plugins of a folder again as an earlier version kept them, with the package gone. */
 async function restartedWithoutPackage(dir: string, { plugins }: PluginComputer) {
-  const [{ id }] = (await plugins.list()) as [{ id: string }]
+  const { id } = (await plugins.list())[0]!
   await plugins.flush()
   const file = path.join(dir, 'state', 'kettu-plugins.json')
   const saved = JSON.parse(await readFile(file, 'utf8'))
