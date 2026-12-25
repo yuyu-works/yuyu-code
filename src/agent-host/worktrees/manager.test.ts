@@ -655,3 +655,61 @@ describe('WorktreeManager setup time limit (#10196)', () => {
     expect(failure).toEqual({ stage: 'setup', exitCode: 1, message: 'Resolving packages' })
   })
 })
+
+describe('WorktreeManager.prepare Windows mapped drive launch path (#1457)', () => {
+  it('resolves setup cwd, projectPath, and repositories through resolveLaunchPath on Windows', async () => {
+    const seen: Array<{ cwd: string; projectPath: string; repositories?: readonly string[] }> = []
+    let connected = true
+    const manager = new WorktreeManager({
+      git: makeGitStub({
+        runSetup: async (_command, options) => {
+          seen.push({
+            cwd: options.cwd,
+            projectPath: options.projectPath,
+            repositories: options.repositories,
+          })
+          return { exitCode: 0, timedOut: false, tail: '' }
+        },
+      }),
+      platform: 'win32',
+      settings: () => ({
+        ...DEFAULT_WORKTREE_SETTINGS,
+        setup: 'echo ok',
+      }),
+      root: () => null,
+      env: async () => ({}),
+      resolveLaunchPath: async (folder) =>
+        connected ? folder.replace(/^\\\\server\\share/i, 'Z:') : folder,
+      log: () => undefined,
+    })
+
+    const record = makeRecord({
+      path: '\\\\server\\share\\repo-worktrees\\feat-1',
+      repositories: [
+        {
+          repo: '\\\\server\\share\\repo',
+          path: '\\\\server\\share\\repo-worktrees\\feat-1',
+          base: 'main',
+          baseOid: '0123456789abcdef',
+        },
+      ],
+    })
+    await manager.prepare('\\\\server\\share\\repo', record, () => undefined)
+    expect(seen).toEqual([
+      {
+        cwd: 'Z:\\repo-worktrees\\feat-1',
+        projectPath: 'Z:\\repo',
+        repositories: ['Z:\\repo-worktrees\\feat-1'],
+      },
+    ])
+
+    // Disconnected drive falls back cleanly to canonical UNC.
+    connected = false
+    await manager.prepare('\\\\server\\share\\repo', record, () => undefined)
+    expect(seen[1]).toEqual({
+      cwd: '\\\\server\\share\\repo-worktrees\\feat-1',
+      projectPath: '\\\\server\\share\\repo',
+      repositories: ['\\\\server\\share\\repo-worktrees\\feat-1'],
+    })
+  })
+})

@@ -4223,7 +4223,7 @@ export class ClaudeConnection implements AgentConnection {
       (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
     return isOutsideStepAllowedPaths({
       allowedPaths,
-      projectPath: session.cwd,
+      projectPath: session.options.canonicalCwd ?? session.cwd,
       toolKind: view.toolKind,
       locations: view.locations,
       platform,

@@ -7155,7 +7155,11 @@ export class AgentManager {
       runtime.connection.removeHidden(sessionId, (message) =>
         log(`could not remove the session its options were read in: ${message}`),
       )
-    const dir = folder ?? this.deps.reportsDir
+    const dir = folder
+      ? this.deps.resolveLaunchPath
+        ? await this.deps.resolveLaunchPath(folder)
+        : folder
+      : this.deps.reportsDir
     if (!folder) await mkdir(dir, { recursive: true })
 
     const limitsBefore = options?.limitsSnapshot ?? [...slot.limits.values()]

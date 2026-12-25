@@ -258,7 +258,7 @@ function separator(platform: Platform): string {
 
 function stripWindowsPrefix(value: string, platform: Platform): string {
   if (platform !== 'win32') return value
-  if (value.startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`
+  if (/^\\\\\?\\UNC\\/i.test(value)) return `\\\\${value.slice(8)}`
   if (value.startsWith('\\\\?\\')) return value.slice(4)
   return value
 }

@@ -40,6 +40,7 @@ import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { compactedTurns, sideContext } from '../carried-context'
+import type { ResolvedLaunchPath } from '../mapped-paths'
 import type { SessionRecord } from '../storage'
 import {
   SIDE_STEPS,
@@ -128,6 +129,10 @@ export interface SideQuestionsHost {
   lightAgents(): LightAgent[]
   markUnread(sessionId: string, unread: boolean, byUser?: boolean): void
   modelPriceOf(live: Live): ((model: string) => ModelPrice | null) | undefined
+  resolveExistingLaunchCwd?(
+    record: SessionRecord,
+    canonicalCwd: string,
+  ): Promise<ResolvedLaunchPath>
 }
 
 /** Questions asked beside a session: their own runs, queue and answers, which never join its thread. */
@@ -942,11 +947,16 @@ export class SideQuestions {
       await this.host.abortProactiveCompact(live)
     }
     try {
+      const canonicalCwd = workDir(live.record)
+      const launch = this.host.resolveExistingLaunchCwd
+        ? await this.host.resolveExistingLaunchCwd(live.record, canonicalCwd)
+        : { cwd: canonicalCwd, mapping: null }
       const result = await answerForkWithUsage(runtime, {
         // The session's folder: an agent forks a session only where it was made.
         open: (openSignal) =>
-          connection.forkSession(live.record.acpSessionId, workDir(live.record), {
+          connection.forkSession(live.record.acpSessionId, launch.cwd, {
             hidden: options?.hidden ?? 'side',
+            ...(launch.cwd !== canonicalCwd ? { canonicalCwd } : {}),
             ...(live.record.branchLeafId !== undefined
               ? { branchLeafId: live.record.branchLeafId }
               : {}),

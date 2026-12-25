@@ -1348,7 +1348,9 @@ export class AcpConnection implements AgentConnection {
             isRequestedFullAccess(this.agyAccess.get(rootId)) &&
             (isOwnerDirectTarget(target) || target.isOwnerDelegatedFullAccess?.() === true)
           const access = this.agyAccess.get(rootId)
-          const cwd = this.agyOpened.get(rootId)?.cwd ?? null
+          const openedAgy = this.agyOpened.get(rootId)
+          const cwd = openedAgy?.cwd ?? null
+          const workspace = openedAgy?.options.canonicalCwd ?? cwd
           // A root's pending or active mode cannot authorize a different target.
           const requestedFullAccess = isRequestedFullAccess(access)
           const fullAccess = hasLiveAgyFullAccess()
@@ -1367,7 +1369,7 @@ export class AcpConnection implements AgentConnection {
           const rulesWin = askRulesWin(this.version)
           if (!fullAccess && (autoMode || rulesWin)) {
             const asks = mustAsk(asked, await this.agyAskPolicies.read(), {
-              cwd,
+              cwd: workspace,
               platform: evalPlatform,
               mcp: agyMcp,
             })
@@ -1376,6 +1378,7 @@ export class AcpConnection implements AgentConnection {
           }
           const evalContext = {
             cwd,
+            workspace,
             autoMode,
             allowed: this.autoAllowed.get(ctx.params.sessionId),
             sessionGrants: agyAsks.ask ? undefined : agyGrants,
@@ -1403,6 +1406,7 @@ export class AcpConnection implements AgentConnection {
           ) {
             const meta = evaluateAgyPermission(asked, {
               cwd,
+              workspace,
               autoMode: false,
               allowed: this.autoAllowed.get(ctx.params.sessionId),
               mcp: agyMcp,
@@ -7498,7 +7502,7 @@ export class AcpConnection implements AgentConnection {
         nativeMode: true,
         supportsPlan,
         enforced: options.enforcePermissions === true,
-        cwd,
+        cwd: options.canonicalCwd ?? cwd,
         grants,
         lastPlanMarkdown: null,
         config,
@@ -7527,7 +7531,7 @@ export class AcpConnection implements AgentConnection {
       nativeMode: false,
       supportsPlan,
       enforced: options.enforcePermissions === true,
-      cwd,
+      cwd: options.canonicalCwd ?? cwd,
       grants,
       lastPlanMarkdown: null,
       config: shown,

@@ -3434,6 +3434,7 @@ export class PiConnection implements AgentConnection {
       const permission = await buildPiPermission(payload, session.cwd, {
         homeDir: this.homeDir(),
         platform: this.platform,
+        canonicalCwd: session.options.canonicalCwd,
       })
       const answer = await target.beforeTool(
         this.buildPiPermissionRequest(target, request.id, payload, permission, permission.options),
@@ -3516,6 +3517,7 @@ export class PiConnection implements AgentConnection {
       const permission = await buildPiPermission(payload, session.cwd, {
         homeDir,
         platform: this.platform,
+        canonicalCwd: session.options.canonicalCwd,
       })
       if (abort.signal.aborted || session.proc !== proc || proc.stopping) {
         withdrawn = true
@@ -3978,7 +3980,7 @@ export class PiConnection implements AgentConnection {
       ownerDirect && (!enforced || session.options.enforcedSessionGrants === true)
     return {
       mode: !ownerDirect && mode === 'full-access' ? 'default' : mode,
-      cwd: session.cwd,
+      cwd: session.options.canonicalCwd ?? session.cwd,
       enforced,
       outerScope,
       allowSessionGrants,

@@ -91,6 +91,7 @@ interface SessionState {
   /** ZCode 后端持久化的真实 sessionId，供后续回合通过 `--resume` 续聊。 */
   remoteSessionId: string | null
   cwd: string
+  canonicalCwd?: string
   mode: ZCodeMode
   activeTurn: AbortController | null
   activeMapper: ZCodeTurnMapper | null
@@ -437,7 +438,7 @@ export class ZCodeConnection implements AgentConnection {
           ...(session.stepAllowedPaths.length > 0
             ? {
                 stepAllowedPaths: session.stepAllowedPaths,
-                cwd: session.cwd,
+                cwd: session.canonicalCwd ?? session.cwd,
                 platform: this.platform,
               }
             : {}),
@@ -694,6 +695,7 @@ export class ZCodeConnection implements AgentConnection {
       id,
       remoteSessionId: null,
       cwd,
+      ...(options?.canonicalCwd ? { canonicalCwd: options.canonicalCwd } : {}),
       mode,
       activeTurn: null,
       activeMapper: null,
@@ -754,6 +756,7 @@ export class ZCodeConnection implements AgentConnection {
       id: sessionId,
       remoteSessionId: resolvedRemoteId,
       cwd,
+      ...(options?.canonicalCwd ? { canonicalCwd: options.canonicalCwd } : {}),
       mode,
       activeTurn: null,
       activeMapper: null,
@@ -771,6 +774,7 @@ export class ZCodeConnection implements AgentConnection {
       permissionHook: null,
     }
     session.cwd = cwd
+    session.canonicalCwd = options?.canonicalCwd
     if (options?.mcpServers !== undefined) session.mcpServers = [...options.mcpServers]
     if (options?.projectServers !== undefined) session.projectServers = [...options.projectServers]
     if (options?.skillRoots !== undefined) session.skillRoots = [...options.skillRoots]

@@ -3407,3 +3407,81 @@ describe('terminal attach dimensions and pending flush', () => {
     await manager.dispose()
   })
 })
+
+describe('Windows mapped network drive terminal launch cwd (#1457)', () => {
+  it('keeps canonical UNC matching while spawning PTY on a live-verified mapped drive and falling back on retarget', async () => {
+    const cwds: string[] = []
+    const ptys: FakePty[] = []
+    let driveTarget: string | Error = '\\\\server\\share'
+
+    const projects = new ProjectRegistry(
+      'win32',
+      async (value) => {
+        if (/^z:\\/i.test(value)) {
+          if (driveTarget instanceof Error) throw driveTarget
+          const rest = value.slice(3)
+          return rest ? `${driveTarget}\\${rest}` : driveTarget
+        }
+        return value
+      },
+      () => 'C:\\Users\\me',
+    )
+    projects.set(
+      ['\\\\server\\share\\repo'],
+      [
+        {
+          driveRoot: 'Z:\\',
+          shareRoot: '\\\\server\\share',
+          anchorDrivePath: 'Z:\\repo',
+          anchorUncPath: '\\\\server\\share\\repo',
+        },
+      ],
+    )
+
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.0.0',
+      env: { COMSPEC: 'C:\\Windows\\System32\\cmd.exe' },
+      projects,
+      findOnPath: async () => null,
+      loadPty: async () => (_file, _args, options) => {
+        cwds.push(options.cwd)
+        const pty = new FakePty()
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+    })
+
+    // 1. Connected mapped drive spawns PTY in Z:\repo while projectPath remains canonical UNC.
+    const created = await manager.create('win:1', {
+      projectPath: '\\\\server\\share\\repo',
+      cols: 80,
+      rows: 24,
+    })
+    expect(created.projectPath).toBe('\\\\server\\share\\repo')
+    expect(cwds).toEqual(['Z:\\repo'])
+
+    // 2. Retargeted drive falls back to canonical UNC on restart (never spawns in the other share).
+    driveTarget = '\\\\other-server\\other-share'
+    ptys[0]!.emitExit(0)
+    await manager.restart(created.id)
+    expect(cwds).toEqual(['Z:\\repo', '\\\\server\\share\\repo'])
+
+    // 3. Disconnected drive also falls back to canonical UNC on fresh create.
+    driveTarget = Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    await manager.create('win:1', {
+      projectPath: '\\\\server\\share\\repo',
+      cols: 80,
+      rows: 24,
+    })
+    expect(cwds).toEqual(['Z:\\repo', '\\\\server\\share\\repo', '\\\\server\\share\\repo'])
+
+    await manager.dispose()
+  })
+})

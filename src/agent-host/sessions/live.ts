@@ -15,6 +15,7 @@ import type { ControlOutcome } from '@shared/control'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import type { PortDevice } from '@shared/remote/device'
 import type { BotGrantLevel } from '@shared/bots'
+import type { MappedDriveRoot } from '@shared/mapped-drive'
 import type { PermissionScope } from '@shared/routines'
 import type {
   AgentId,
@@ -849,6 +850,10 @@ export interface Live {
   unreadSuggestTurnId: string | null
   /** Latest Codex model confirmed by a completed turn or resumed thread on this live session. */
   codexLastCompletedModel: string | null
+  /** Verified Windows mapped drive root currently bound to this live session, if any. */
+  activeMappedDrive?: MappedDriveRoot | null
+  /** True once this live session has checked or emitted the plain-UNC CLAUDE.md info notice. */
+  uncClaudeMdNoticed?: boolean
 }
 
 export interface YuyuQueuedMeta {

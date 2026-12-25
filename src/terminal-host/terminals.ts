@@ -209,6 +209,8 @@ function hasUserKeystroke(data: string): boolean {
 
 interface Terminal {
   info: TerminalInfo
+  /** Canonical directory kept for restart re-verification when a Windows mapped drive changes. */
+  canonicalCwd: string
   cwd: string
   shell: ShellSpec
   cols: number
@@ -468,13 +470,16 @@ export class TerminalManager {
       if (!project) {
         throw new TerminalError('restricted', t('terminal.unknownProject'))
       }
-      const cwd =
+      const canonicalCwd =
         params.folder === undefined
           ? project.cwd
           : await this.options.projects.folderIn(project, params.folder)
-      if (cwd === null) {
+      if (canonicalCwd === null) {
         throw new TerminalError('restricted', t('terminal.outsideProject'))
       }
+      const cwd = naming.home
+        ? canonicalCwd
+        : await this.options.projects.resolveLaunchCwd(canonicalCwd)
       const shell = await this.resolveShellSpec()
       const authCommand =
         owner === null && Boolean(params.command?.run && this.authCommands.has(params.command.text))
@@ -500,6 +505,7 @@ export class TerminalManager {
           localUrl: null,
           ...(naming.home ? { signIn: true as const } : {}),
         },
+        canonicalCwd,
         cwd,
         shell,
         cols: params.cols,
@@ -1551,6 +1557,10 @@ export class TerminalManager {
       const previousExitCode = terminal.info.exitCode
       this.stopWindowsBusyWatch(terminal)
       this.stopPty(terminal)
+      if (!terminal.info.signIn) {
+        terminal.cwd = await this.options.projects.resolveLaunchCwd(terminal.canonicalCwd)
+        this.ensureOpen(terminal)
+      }
       let pty: PtyProcess
       try {
         pty = this.spawnPtyProcess(terminal, spawnPty, shell, false)

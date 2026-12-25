@@ -271,3 +271,89 @@ describe('one project for one folder', () => {
     })
   })
 })
+
+describe('Windows mapped network drive metadata (#1457)', () => {
+  it('keeps canonical UNC path, records mappedPath, deduplicates, and backfills existing projects', async () => {
+    const saved: ProjectsFile[] = []
+    let current: ProjectsFile = {
+      version: 1,
+      projects: [
+        {
+          path: '\\\\server\\share\\legacy-repo',
+          name: 'legacy-repo',
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+      ],
+    }
+    const file = {
+      load: async () => current,
+      save: (next: ProjectsFile) => {
+        current = next
+        saved.push(structuredClone(next))
+      },
+      flush: async () => {},
+    } as unknown as JsonFile<ProjectsFile>
+
+    const projects = new Projects({
+      file,
+      platform: 'win32',
+      now: () => 10,
+      isDirectory: async () => true,
+      realpath: async (value) => {
+        if (/^z:[\\/]/i.test(value)) {
+          return value
+            .replace(/^z:[\\/]?/i, '\\\\server\\share\\')
+            .replace(/\//g, '\\')
+            .replace(/\\+$/, '')
+        }
+        if (/^s:[\\/]/i.test(value)) {
+          return value
+            .replace(/^s:[\\/]?/i, 'C:\\real\\')
+            .replace(/\//g, '\\')
+            .replace(/\\+$/, '')
+        }
+        return value.replace(/\//g, '\\').replace(/\\+$/, '')
+      },
+    })
+    await projects.load()
+
+    // Legacy project without mappedPath loads intact.
+    expect(projects.find('\\\\server\\share\\legacy-repo')?.mappedPath).toBeUndefined()
+
+    // Re-opening existing UNC project via its mapped drive backfills mappedPath without creating a duplicate.
+    const backfilled = await projects.add('z:/legacy-repo/')
+    expect(backfilled.path).toBe('\\\\server\\share\\legacy-repo')
+    expect(projects.find('\\\\server\\share\\legacy-repo')?.mappedPath).toBe('Z:\\legacy-repo')
+    expect(projects.known()).toHaveLength(1)
+
+    // Adding a new project via mapped drive stores canonical UNC as `path` and records `mappedPath`.
+    const added = await projects.add('Z:\\repo')
+    expect(added.path).toBe('\\\\server\\share\\repo')
+    expect(projects.find('\\\\server\\share\\repo')?.mappedPath).toBe('Z:\\repo')
+
+    // Opening the same project via raw UNC resolves to the exact same project and preserves mappedPath.
+    const same = await projects.add('\\\\SERVER\\SHARE\\repo')
+    expect(same.path).toBe('\\\\server\\share\\repo')
+    expect(projects.find('\\\\server\\share\\repo')?.mappedPath).toBe('Z:\\repo')
+    expect(projects.known()).toHaveLength(2)
+
+    // Local drive and `subst` drive never record mappedPath.
+    await projects.add('C:\\local-repo')
+    await projects.add('S:\\subst-repo')
+    expect(projects.find('C:\\local-repo')?.mappedPath).toBeUndefined()
+    expect(projects.find('C:\\real\\subst-repo')?.mappedPath).toBeUndefined()
+
+    expect(projects.mappedDriveRoots('\\\\server\\share\\repo')).toEqual([
+      {
+        driveRoot: 'Z:\\',
+        shareRoot: '\\\\server\\share',
+        anchorDrivePath: 'Z:\\repo',
+        anchorUncPath: '\\\\server\\share\\repo',
+      },
+    ])
+    expect(
+      saved.at(-1)?.projects.find((item) => item.path === '\\\\server\\share\\repo')?.mappedPath,
+    ).toBe('Z:\\repo')
+  })
+})
