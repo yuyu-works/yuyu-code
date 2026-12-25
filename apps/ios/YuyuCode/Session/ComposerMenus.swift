@@ -140,7 +140,7 @@ enum ModeMenu {
       disabled: disabled
     ) {
       switch option.modePickAction(for: choice.value, isFullAccess: full) {
-      case .dismissPending:
+      case .dismiss:
         return
       case .pickSelected, .pick:
         pick(choice.value)

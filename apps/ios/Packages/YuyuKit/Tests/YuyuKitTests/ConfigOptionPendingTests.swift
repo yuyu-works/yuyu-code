@@ -225,7 +225,7 @@ private func modeOptionJSON(value: String = "default", pending: JSONValue? = nil
       )
     ).decode()
     // Tapping the pending Full access row only dismisses without sending or prompting biometrics.
-    #expect(waitingFull.modePickAction(for: "dangerously-skip-permissions", isFullAccess: true) == .dismissPending)
+    #expect(waitingFull.modePickAction(for: "dangerously-skip-permissions", isFullAccess: true) == .dismiss)
     // Re-tapping the currently active mode cancels the pending switch without biometric confirmation.
     #expect(waitingFull.modePickAction(for: "default", isFullAccess: false) == .pickSelected)
     // Tapping another plain mode picks it directly.
@@ -236,6 +236,13 @@ private func modeOptionJSON(value: String = "default", pending: JSONValue? = nil
     #expect(idle.modePickAction(for: "default", isFullAccess: false) == .pickSelected)
     #expect(idle.modePickAction(for: "auto", isFullAccess: false) == .pick)
 
+    // With no switch to cancel, re-tapping the active Full access sends nothing.
+    let settledFull: ConfigOption = try JSONValue.object(
+      modeOptionJSON(value: "dangerously-skip-permissions")
+    ).decode()
+    #expect(settledFull.modePickAction(for: "dangerously-skip-permissions", isFullAccess: true) == .dismiss)
+    #expect(settledFull.modePickAction(for: "default", isFullAccess: false) == .pick)
+
     let leavingFull: ConfigOption = try JSONValue.object(
       modeOptionJSON(
         value: "dangerously-skip-permissions",
@@ -243,7 +250,7 @@ private func modeOptionJSON(value: String = "default", pending: JSONValue? = nil
       )
     ).decode()
     #expect(leavingFull.modePickAction(for: "dangerously-skip-permissions", isFullAccess: true) == .pickSelected)
-    #expect(leavingFull.modePickAction(for: "default", isFullAccess: false) == .dismissPending)
+    #expect(leavingFull.modePickAction(for: "default", isFullAccess: false) == .dismiss)
     #expect(leavingFull.modePickAction(for: "auto", isFullAccess: false) == .pick)
 
     let restartingFull: ConfigOption = try JSONValue.object(
@@ -252,7 +259,7 @@ private func modeOptionJSON(value: String = "default", pending: JSONValue? = nil
         pending: .object(["value": "dangerously-skip-permissions", "wait": "restarting"])
       )
     ).decode()
-    #expect(restartingFull.modePickAction(for: "dangerously-skip-permissions", isFullAccess: true) == .dismissPending)
+    #expect(restartingFull.modePickAction(for: "dangerously-skip-permissions", isFullAccess: true) == .dismiss)
   }
 
   @Test func applyingOptimisticPickKeepsMatchingPendingAndClearsStalePending() throws {

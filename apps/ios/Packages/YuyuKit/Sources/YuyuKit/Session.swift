@@ -837,10 +837,11 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
   /// What tapping a permission mode choice in the mode menu should do.
   public enum ModePickAction: Hashable, Sendable {
     /// Re-tapping the currently active mode: pass through to `pick` without biometric confirmation
-    /// (cancels a pending switch away from it, or closes the menu).
+    /// (cancels a pending switch away from it, or keeps an ordinary mode as the user's own choice).
     case pickSelected
-    /// Tapping the choice already queued as `pending`: only close the menu; send nothing and skip biometrics.
-    case dismissPending
+    /// Only close the menu; send nothing and skip biometrics: the choice is already queued as
+    /// `pending`, or it is the active Full access and there is no switch away from it to cancel.
+    case dismiss
     /// Tapping an unselected Full access choice: confirm via App Lock before calling `pick`.
     case confirmFullAccess
     /// Tapping any other unselected choice: call `pick` directly.
@@ -849,8 +850,8 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
 
   /// Resolves what tapping `choiceValue` in the permission mode menu should do.
   public func modePickAction(for choiceValue: String, isFullAccess: Bool) -> ModePickAction {
-    if matchesPending(.string(choiceValue)) { return .dismissPending }
-    if stringValue == choiceValue { return .pickSelected }
+    if matchesPending(.string(choiceValue)) { return .dismiss }
+    if stringValue == choiceValue { return isFullAccess && pending == nil ? .dismiss : .pickSelected }
     return isFullAccess ? .confirmFullAccess : .pick
   }
 
