@@ -8,6 +8,7 @@ import type { AgentManager } from '../agents'
 import type { AgentSessionHooks } from '../agent-manager/deps'
 import type { AgentConnection } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import { HostError } from '../errors'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
@@ -44,9 +45,12 @@ afterEach(async () => {
 })
 
 /** A manager over the test's own sessions file, so a second one simulates a restart. */
-function host() {
+function host(options?: {
+  loadSessionImpl?: (sessionId: string) => Promise<{ config: ConfigOption[] }>
+}) {
   let settle: { resolve(): void; reject(error: unknown): void } | null = null
   let started = 0
+  let loadImpl = options?.loadSessionImpl ?? (async () => ({ config: CONFIG }))
   const connection: Partial<AgentConnection> = {
     isClosed: false,
     closed: new Promise<void>(() => {}),
@@ -54,7 +58,16 @@ function host() {
     register: () => {},
     unregister: () => {},
     newSession: async () => ({ sessionId: `acp-${++started}`, config: CONFIG }),
-    loadSession: async () => ({ config: CONFIG }),
+    loadSession: async (sessionId: string) => loadImpl(sessionId),
+    switchBranch: async (_sessionId: string, _cwd: string, branchId: string) => ({
+      setup: { config: CONFIG },
+      branches: {
+        activeLeafId: branchId,
+        branchCount: 1,
+        hasBranches: false,
+        nodes: [],
+      },
+    }),
     prompt: () =>
       new Promise((resolve, reject) => {
         settle = {
@@ -69,22 +82,23 @@ function host() {
   const init = {
     capabilities: {
       loadSession: true,
+      branches: true,
       prompt: { image: false, audio: false, embeddedContext: false },
     },
   }
   const agents = {
     hooks: null as AgentSessionHooks | null,
     has: () => true,
-    name: () => 'Google Antigravity',
+    name: (agentId: AgentId) => (agentId === 'codex' ? 'Codex' : 'Google Antigravity'),
     assertEnabled: () => {},
     runningConfig: () => null,
     sessionsChanged: () => {},
     restoreConfig: (_agentId: AgentId, config: unknown[]) => config,
-    status: () => ({ ...init, limits: [] }),
+    status: () => ({ ...init, state: 'ready', limits: [] }),
     whileOpening: (_agentId: AgentId, start: Promise<unknown>) => start,
     runtime: () => null,
-    ensureReady: async () => ({
-      agentId: 'antigravity' as AgentId,
+    ensureReady: async (agentId: AgentId) => ({
+      agentId,
       connection: connection as AgentConnection,
       init,
       kettu: false,
@@ -139,7 +153,11 @@ function host() {
     await vi.waitFor(() => expect(sessions.summary(sessionId).status).not.toBe('running'))
   }
 
-  return { sessions, file, turn }
+  function setLoadSession(fn: (sessionId: string) => Promise<{ config: ConfigOption[] }>): void {
+    loadImpl = fn
+  }
+
+  return { sessions, file, turn, setLoadSession }
 }
 
 async function shownSession() {
@@ -250,5 +268,131 @@ describe('unseen session failure mark across release and restart', () => {
     await reloaded.sessions.load()
     expect(reloaded.sessions.summary(id).attention).toBe('none')
     expect(showsFailure(reloaded.sessions.summary(id))).toBe(false)
+  })
+
+  it.each([
+    { label: 'retry reconnects from live failed state', releaseFirst: false, action: 'retry' },
+    { label: 'retry reconnects after release', releaseFirst: true, action: 'retry' },
+    { label: 'startOver resets a moved failed session', releaseFirst: false, action: 'startOver' },
+    {
+      label: 'switchAgentFromTool switches agent without prompt (live)',
+      releaseFirst: false,
+      action: 'switchAgent',
+    },
+    {
+      label: 'switchAgentFromTool switches agent without prompt (released)',
+      releaseFirst: true,
+      action: 'switchAgent',
+    },
+    {
+      label: 'setProviderNow switches provider without prompt (live)',
+      releaseFirst: false,
+      action: 'setProvider',
+    },
+    {
+      label: 'setProviderNow switches provider without prompt (released)',
+      releaseFirst: true,
+      action: 'setProvider',
+    },
+    {
+      label: 'switchBranch switches branch without running a turn (live)',
+      releaseFirst: false,
+      action: 'switchBranch',
+    },
+    {
+      label: 'switchBranch switches branch without running a turn (released)',
+      releaseFirst: true,
+      action: 'switchBranch',
+    },
+    {
+      label: 'reconnect transitions to auth_required after release',
+      releaseFirst: true,
+      action: 'authRequired',
+    },
+  ] as const)('clears unseenError when $label', async ({ releaseFirst, action }) => {
+    const { sessions, file, turn, id, look, setLoadSession } = await shownSession()
+    sessions.show([], WINDOW)
+
+    if (action === 'retry' || action === 'startOver') {
+      await sessions.close(id)
+      if (action === 'startOver') {
+        await file.flushWritten()
+        const index = path.join(dir, 'state', 'sessions.json')
+        const saved = JSON.parse(await readFile(index, 'utf8')) as SessionsFile
+        const record = saved.sessions.find((session) => session.id === id)
+        if (!record) throw new Error('expected session record to exist')
+        record.folderMoved = true
+        await writeFile(index, JSON.stringify(saved))
+        sessions.shutdown()
+        const moved = host({
+          loadSessionImpl: async () => {
+            throw new Error('Folder moved and could not resume')
+          },
+        })
+        await moved.sessions.load()
+        await moved.sessions.open(id)
+        expect(moved.sessions.summary(id).status).toBe('failed')
+        expect(moved.sessions.summary(id).attention).toBe('error')
+
+        await moved.sessions.startOver(id)
+        expect(moved.sessions.summary(id).status).toBe('closed')
+        expect(moved.sessions.summary(id).attention).not.toBe('error')
+        expect(showsFailure(moved.sessions.summary(id))).toBe(false)
+        return
+      }
+      setLoadSession(async () => {
+        throw new Error('Temporary load failure')
+      })
+      await sessions.open(id)
+      expect(look().status).toBe('failed')
+      expect(look().attention).toBe('error')
+      if (releaseFirst) {
+        await sessions.close(id)
+        expect(look().status).toBe('closed')
+        expect(look().attention).toBe('error')
+      }
+      setLoadSession(async () => ({ config: CONFIG }))
+      await sessions.retry(id)
+      expect(look().status).toBe('ready')
+      expect(look().attention).not.toBe('error')
+      expect(showsFailure(look())).toBe(false)
+      return
+    }
+
+    await turn(id, new Error('The model refused the request'))
+    expect(look().attention).toBe('error')
+    if (releaseFirst) {
+      await sessions.close(id)
+      expect(look().status).toBe('closed')
+      expect(look().attention).toBe('error')
+    }
+
+    if (action === 'switchAgent') {
+      await sessions.switchAgentFromTool(id, { agentId: 'codex' })
+      expect(look().agentId).toBe('codex')
+      expect(look().attention).not.toBe('error')
+      expect(showsFailure(look())).toBe(false)
+    } else if (action === 'setProvider') {
+      await sessions.setProviderNow(
+        id,
+        { providerId: 'custom-p', model: 'custom-model', protocol: 'openai' },
+        true,
+      )
+      expect(look().attention).not.toBe('error')
+      expect(showsFailure(look())).toBe(false)
+    } else if (action === 'switchBranch') {
+      await sessions.switchBranch(id, 'leaf-2')
+      expect(look().status).toBe('ready')
+      expect(look().attention).not.toBe('error')
+      expect(showsFailure(look())).toBe(false)
+    } else if (action === 'authRequired') {
+      setLoadSession(async () => {
+        throw new HostError('auth_required', 'Please sign in again')
+      })
+      await sessions.open(id)
+      expect(look().status).toBe('auth_required')
+      expect(look().attention).not.toBe('error')
+      expect(showsFailure(look())).toBe(false)
+    }
   })
 })

@@ -10934,10 +10934,17 @@ export class SessionManager {
       live.turn.resumeQueueAfterCancel = false
     }
     const prevStatus = live.thread.session.status
+    const prevError = live.thread.session.error
     if (changes.error) {
       if (live.replaying) live.errorSeen = this.inFront(live.id)
       else this.noteError(live, changes.updatedAt)
-    } else if (!live.replaying && changes.error === null && changes.status === 'running') {
+    } else if (
+      !live.replaying &&
+      (changes.status === 'auth_required' ||
+        (changes.error === null &&
+          (prevStatus === 'failed' || prevError !== null || changes.status === 'running')))
+    ) {
+      live.errorSeen = true
       this.clearUnseenError(live.id, live.record)
     }
     // 轮次执行期间若出现报错或进入等待审批，立即取消本轮结束保持已读的预约。
@@ -22757,6 +22764,10 @@ export class SessionManager {
       const reopened = this.live.get(sessionId)
       if (reopened) {
         live = reopened
+        if (canSend(live.thread.session.status)) {
+          live.errorSeen = true
+          if (this.clearUnseenError(live.id, live.record)) this.touch(live.id)
+        }
         // open() already attempted runOpening(); only continue to resend a retryable turn.
         if (
           !canSend(live.thread.session.status) ||
@@ -22779,6 +22790,10 @@ export class SessionManager {
     }
     if (live.opening) {
       await live.opening
+      if (canSend(live.thread.session.status)) {
+        live.errorSeen = true
+        if (this.clearUnseenError(live.id, live.record)) this.touch(live.id)
+      }
       return true
     }
     if (this.hasActiveTransition(live) || this.isTeardownPending(sessionId)) {
@@ -27842,6 +27857,8 @@ export class SessionManager {
       live.contextOverflowCompactTried = false
       live.contextOverflowNoticeShown = false
       live.agyAutoCompact = createAgyAutoCompactState()
+      live.errorSeen = true
+      this.clearUnseenError(live.id, live.record, false)
     }
     this.update(live, {
       provider: live.record.provider ? { ...live.record.provider } : null,
@@ -28786,6 +28803,8 @@ export class SessionManager {
         status: 'closed',
         error: null,
       })
+      live.errorSeen = true
+      this.clearUnseenError(live.id, live.record, false)
       this.save(live)
       this.touch(live.id)
       if (record.origin === 'task') {
@@ -37986,6 +38005,8 @@ export class SessionManager {
       live.record.branchLeafId = branches.activeLeafId
       live.historyGeneration++
       delete live.record.lastTurn
+      live.errorSeen = true
+      this.clearUnseenError(live.id, live.record, false)
       delete live.record.memorySentTo
       delete live.record.memorySentAt
       live.lastCacheSample = null
@@ -41343,6 +41364,8 @@ export class SessionManager {
               }
             }
             live.failure = null
+            live.errorSeen = true
+            this.clearUnseenError(live.id, live.record, false)
             this.update(live, {
               provider: null,
               acpSessionId: live.record.acpSessionId,
@@ -41394,6 +41417,8 @@ export class SessionManager {
           if (!missingProvider) throw attachError
           live.record.explicitOfficial = true
           live.failure = null
+          live.errorSeen = true
+          this.clearUnseenError(live.id, live.record, false)
           this.update(live, { status: 'closed', error: null })
           this.save(live)
           connection = await this.attachClosed(live, targetMode)
@@ -46238,6 +46263,10 @@ export class SessionManager {
             remember: false,
           })
           switched = true
+        }
+        if (switched) {
+          live.errorSeen = true
+          if (this.clearUnseenError(live.id, live.record)) this.touch(live.id)
         }
       }
       if (params.text !== undefined) {
