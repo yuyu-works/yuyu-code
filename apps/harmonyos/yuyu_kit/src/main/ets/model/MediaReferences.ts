@@ -30,6 +30,10 @@ export interface MediaItem {
   blobHash?: string;
   mimeType?: string;
   dataUrl?: string;
+  /** Shown until the original is here. */
+  thumb?: string;
+  /** The unsent attachment holding it, whose original this device may have kept. */
+  attachmentId?: string;
   carriedKey?: string;
   width?: number;
   height?: number;

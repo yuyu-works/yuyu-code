@@ -424,6 +424,25 @@ final class FakeRelays: Sendable {
   /// answer to the handshake, the welcome, then each pong.
   let paces = Mutex<[String: (usual: Duration, heldUp: [Duration])]>([:])
 
+  /// What the path clock shows, once `usePathClock()` was called.
+  private let pathClock = Mutex<ContinuousClock.Instant?>(nil)
+
+  /// Has what the host sends arrive at once, and a clock of its own go on by as long as each message
+  /// takes, so round trips timed by it are as `paces` says however busy the machine is.
+  func usePathClock() -> @Sendable () -> ContinuousClock.Instant {
+    let start = ContinuousClock.now
+    pathClock.withLock { $0 = start }
+    return { [self] in pathClock.withLock { $0 ?? start } }
+  }
+
+  /// Whether the path clock is used, which has then gone on by `trip`.
+  fileprivate func passes(_ trip: Duration) -> Bool {
+    pathClock.withLock { clock in
+      clock = clock.map { $0 + trip }
+      return clock != nil
+    }
+  }
+
   func pace(_ origin: String) -> Duration {
     let paced = paces.withLock { paces -> Duration? in
       guard let pace = paces[origin] else { return nil }
@@ -546,13 +565,16 @@ final class FakeRelaySocket: RelaySocket {
     deliver(.text(#"{"type":"joined"}"#))
     // A message takes as long as the path is when it goes, however many are on their way; none
     // overtakes another.
-    let (sent, line) = AsyncStream.makeStream(of: (data: Data, due: ContinuousClock.Instant).self)
+    let (sent, line) = AsyncStream.makeStream(of: (data: Data, trip: Duration, due: ContinuousClock.Instant).self)
     Task {
-      while let data = try? await peer.receive() { line.yield((data, .now + relays.pace(origin))) }
+      while let data = try? await peer.receive() {
+        let trip = relays.pace(origin)
+        line.yield((data, trip, .now + trip))
+      }
       line.finish()
     }
-    for await (data, due) in sent {
-      if due > .now { try? await Task.sleep(until: due) }
+    for await (data, trip, due) in sent {
+      if !relays.passes(trip), due > .now { try? await Task.sleep(until: due) }
       deliver(.data(data))
     }
     end(1000)
@@ -1619,23 +1641,27 @@ private struct MoveSetup: Sendable {
   }
 
   @Test func comparesForTwoSlowPingsInARowNotForOne() async throws {
-    // A ping is slow from 400 ms on, which leaves a busy machine 200 ms to be late by.
-    pace(regionRelay, .milliseconds(200))
-    pace(mainRelay, .milliseconds(600))
+    // So long that no limit the channel sets by a round trip runs out in real time. A ping is slow
+    // from two minutes on.
+    pace(regionRelay, .seconds(60))
+    pace(mainRelay, .seconds(3600))
     var timing = timing
-    // A ping goes every second.
+    timing.now = setup.relays.usePathClock()
+    // An idle connection pings this often, as each ping's answer is looked for only then.
     timing.quiet = .milliseconds(100)
-    timing.answer = .seconds(1)
+    timing.answer = .seconds(3)
     let (channel, recorder) = try await connect(timing)
     // The answer to the ping that the connection begins with comes before this.
     #expect(try await channel.request("echo", 0) == 0)
 
-    pace(regionRelay, .milliseconds(200), heldUp: [.milliseconds(700)])
-    try await waitFor(within: .seconds(8)) { waiting == 0 }
-    try await Task.sleep(for: .milliseconds(1200))
+    let pings = await setup.base.host.pings
+    pace(regionRelay, .seconds(60), heldUp: [.seconds(600)])
+    // The slow one and the one that checks it, whose answer comes before that to the request.
+    try await waitFor(within: .seconds(8)) { await setup.base.host.pings >= pings + 2 }
+    #expect(try await channel.request("echo", 1) == 1)
     #expect(tries == 0)
 
-    pace(regionRelay, .milliseconds(200), heldUp: [.milliseconds(700), .milliseconds(700)])
+    pace(regionRelay, .seconds(60), heldUp: [.seconds(600), .seconds(600)])
     try await waitFor(within: .seconds(8)) { waiting == 0 }
     try await waitFor(within: .seconds(8)) { tries == 1 }
     #expect(recorder.reaches == [Self.here])
@@ -1897,14 +1923,15 @@ extension RemoteChannel {
   }
 
   @Test func staysOnceTheDesktopClosedWhereNoOtherRelayIsFaster() async throws {
-    let (channel, recorder) = try await connect(beside: 250)
+    // One as long as `here` would win on a machine busy enough to hold up both times taken of that.
+    let (channel, recorder) = try await connect(beside: 500)
     let (desktop, _) = try await channel.openDesktop()
     let tried = tries
     await channel.comparePaths()
     await channel.releaseRD(desktop)
     // Once, and again as a relay never timed before may only have been held up.
-    try await waitFor { tries == tried + 2 }
-    try await Task.sleep(for: .milliseconds(500))
+    try await waitFor(within: .seconds(8)) { tries == tried + 2 }
+    try await Task.sleep(for: .seconds(1))
     #expect(tries == tried + 2)
     #expect(recorder.reaches == [Self.here])
     await channel.stop()

@@ -2,9 +2,12 @@
 // EntryAbility with the app cache directory. Mirrors what Kettu for iOS keeps in Application
 // Support; HarmonyOS cacheDir is the closest equivalent the system may reclaim under pressure.
 
+import { util } from '@kit.ArkTS';
 import { fileIo } from '@kit.CoreFileKit';
 import { DeviceCache } from './DeviceCache';
 import type { CacheFileOps } from './DeviceCache';
+import { PICTURE_CACHE_BYTES, PictureStore, removePictures } from './PictureCache';
+import type { PictureFile, PictureFiles } from './PictureCache';
 
 function join(folder: string, name: string): string {
   return folder.endsWith('/') ? folder + name : folder + '/' + name;
@@ -93,6 +96,76 @@ class HarmonyCacheFiles implements CacheFileOps {
   }
 }
 
+/** The disk under the picture cache. Each call does its work off the UI thread. */
+class HarmonyPictureFiles implements PictureFiles {
+  private readonly base64: util.Base64Helper = new util.Base64Helper();
+
+  async read(path: string): Promise<Uint8Array | undefined> {
+    if (!(await fileIo.access(path))) return undefined;
+    const file = await fileIo.open(path, fileIo.OpenMode.READ_ONLY);
+    try {
+      const buffer = new ArrayBuffer((await fileIo.stat(file.fd)).size);
+      const length = await fileIo.read(file.fd, buffer);
+      if (length !== buffer.byteLength) throw new Error('Incomplete read');
+      return new Uint8Array(buffer);
+    } finally {
+      await fileIo.close(file);
+    }
+  }
+
+  // Under one name first, so that a write cut short leaves no more than one stray file.
+  async write(path: string, bytes: Uint8Array): Promise<void> {
+    const folder = path.substring(0, path.lastIndexOf('/'));
+    if (!(await fileIo.access(folder))) await fileIo.mkdir(folder, true);
+    const writing = join(folder, 'writing.tmp');
+    const file = await fileIo.open(writing,
+      fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+    try {
+      const whole = bytes.byteLength === bytes.buffer.byteLength;
+      const buffer = (whole ? bytes.buffer : bytes.slice().buffer) as ArrayBuffer;
+      if (await fileIo.write(file.fd, buffer) !== bytes.byteLength) throw new Error('Incomplete write');
+    } finally {
+      await fileIo.close(file);
+    }
+    await fileIo.rename(writing, path);
+  }
+
+  async remove(path: string): Promise<void> {
+    if (!(await fileIo.access(path))) return;
+    if (!(await fileIo.stat(path)).isDirectory()) {
+      await fileIo.unlink(path);
+      return;
+    }
+    for (const name of await fileIo.listFile(path)) await this.remove(join(path, name));
+    await fileIo.rmdir(path);
+  }
+
+  async list(folder: string): Promise<PictureFile[]> {
+    if (!(await fileIo.access(folder))) return [];
+    const files: PictureFile[] = [];
+    for (const name of await fileIo.listFile(folder)) {
+      const stat = await fileIo.stat(join(folder, name));
+      // The system tells the time in seconds and takes it in milliseconds.
+      files.push({ name, size: stat.size, seenAt: stat.mtime * 1000 });
+    }
+    return files;
+  }
+
+  async touch(path: string, seenAt: number): Promise<void> {
+    fileIo.utimes(path, seenAt);
+  }
+
+  encodeBase64(bytes: Uint8Array): Promise<string> {
+    return this.base64.encodeToString(bytes);
+  }
+
+  decodeBase64(text: string): Promise<Uint8Array> {
+    return this.base64.decode(text);
+  }
+}
+
+const PICTURES: string = 'pictures';
+const pictureFiles: PictureFiles = new HarmonyPictureFiles();
 let cache: DeviceCache | undefined;
 let baseCacheRoot: string = '';
 let activeCacheScope: string = 'official';
@@ -115,10 +188,24 @@ function scopedCacheRoot(): string {
   return join(join(baseCacheRoot, 'instances'), activeCacheScope);
 }
 
+function openCache(): DeviceCache {
+  const opened = new DeviceCache(join(scopedCacheRoot(), 'host-cache'), new HarmonyCacheFiles());
+  opened.pictures = new PictureStore(join(scopedCacheRoot(), PICTURES), pictureFiles, PICTURE_CACHE_BYTES, pictureRoots);
+  return opened;
+}
+
+/** Where every server's pictures are, as they share one limit. */
+async function pictureRoots(): Promise<string[]> {
+  const roots: string[] = [join(baseCacheRoot, PICTURES)];
+  const instances = join(baseCacheRoot, 'instances');
+  for (const scope of await pictureFiles.list(instances)) roots.push(join(join(instances, scope.name), PICTURES));
+  return roots;
+}
+
 export function initializeDeviceCache(cacheDir: string, scopeKey: string = 'official'): void {
   baseCacheRoot = cacheDir;
   activeCacheScope = normalizeCacheScope(scopeKey);
-  cache = new DeviceCache(join(scopedCacheRoot(), 'host-cache'), new HarmonyCacheFiles());
+  cache = openCache();
 }
 
 /** Switches the active cache root to a different server instance without touching other instances' files. */
@@ -130,7 +217,7 @@ export function setDeviceCacheScope(scopeKey: string): void {
   cache?.flush();
   activeCacheScope = nextScope;
   if (baseCacheRoot.length > 0) {
-    cache = new DeviceCache(join(scopedCacheRoot(), 'host-cache'), new HarmonyCacheFiles());
+    cache = openCache();
   }
 }
 
@@ -144,6 +231,7 @@ export function purgeInstanceCache(scopeKey: string): void {
     return;
   }
   removeFolder(join(join(baseCacheRoot, 'instances'), normalized));
+  void removePictures(join(join(join(baseCacheRoot, 'instances'), normalized), PICTURES), pictureFiles);
 }
 
 export function deviceCache(): DeviceCache | undefined {

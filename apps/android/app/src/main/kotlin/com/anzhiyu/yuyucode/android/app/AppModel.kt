@@ -54,6 +54,7 @@ import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.share.promoteToPersistentShareCopy
 import com.anzhiyu.yuyucode.android.share.readPrepared
 import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
+import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.addAttachment
 import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.UserContent
@@ -1363,7 +1364,7 @@ class AppModel(val context: Context) {
                     setCellularOnly(lastCellularOnly)
                     start()
                 }
-                hostModels[known.id] = HostModel(known, ch, deviceCache, this, drafts = drafts)
+                hostModels[known.id] = HostModel(known, ch, deviceCache, this, drafts = drafts, pictures = activeScope.pictures.of(known.id))
             }
         }
 
@@ -3276,7 +3277,7 @@ class AppModel(val context: Context) {
                 request.abort = null
                 request.deviceName?.takeIf { it != _state.value.chosenDeviceName }?.let(::setChosenDeviceName)
                 previous?.stop()
-                hostModels[id] = HostModel(paired, ch, deviceCache, this, drafts = drafts)
+                hostModels[id] = HostModel(paired, ch, deviceCache, this, drafts = drafts, pictures = activeScope.pictures.of(id))
                 paired
             } ?: throw PairingException.WrongAccount()
             rebuildVisibleHosts()
@@ -3461,6 +3462,8 @@ class AppModel(val context: Context) {
         }
         knownHostStore.remove(hostId)
         deviceCache.remove(hostId)
+        activeScope.pictures.remove(hostId)
+        sessionBlobCache.clear()
         drafts.remove(hostId)
         BotAvatarRegistry.evictHost(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
@@ -4195,6 +4198,8 @@ class AppModel(val context: Context) {
                     File(context.cacheDir, "image_cache").deleteRecursively()
                 }
                 layout.faviconsDir.deleteRecursively()
+                activeScope.pictures.clearAllAndWait()
+                sessionBlobCache.clear()
                 File(layout.cacheRoot, BotAvatarRegistry.CACHE_DIR).deleteRecursively()
                 BotAvatarRegistry.clear()
                 scope.launch { SiteIconRegistry.clear() }
@@ -4213,6 +4218,7 @@ class AppModel(val context: Context) {
             }
             return sharedImg +
                 directoryBytes(layout.faviconsDir) +
+                directoryBytes(layout.picturesDir) +
                 directoryBytes(File(layout.cacheRoot, BotAvatarRegistry.CACHE_DIR))
         }
         val target = when (kind) {
