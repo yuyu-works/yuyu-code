@@ -6876,6 +6876,7 @@ export class TaskEngine implements TaskSessionHooks {
     const worktrees = this.deps.worktrees
     if (!worktrees) return
     const own = task.lanes.find((l) => l.id === MAIN)?.worktree
+    const ownBase = own?.branch ? `refs/heads/${own.branch}` : null
     const candidates: {
       lane: LaneRecord
       worktree: WorktreeRecord
@@ -6894,7 +6895,20 @@ export class TaskEngine implements TaskSessionHooks {
         // Cut from a commit, the branch would never count as merged: its work is in the task's own
         // branch, so git looks for it there before the branch is deleted.
         worktree:
-          merged && own ? { ...lane.worktree, base: `refs/heads/${own.branch}` } : lane.worktree,
+          merged && ownBase
+            ? {
+                ...lane.worktree,
+                base: ownBase,
+                ...(lane.worktree.repositories
+                  ? {
+                      repositories: lane.worktree.repositories.map((entry) => ({
+                        ...entry,
+                        base: ownBase,
+                      })),
+                    }
+                  : {}),
+              }
+            : lane.worktree,
         branch: merged ? 'delete' : 'keep',
         key,
       })
