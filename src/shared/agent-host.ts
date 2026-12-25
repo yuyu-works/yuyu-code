@@ -979,9 +979,15 @@ export interface InstalledCli {
 export type InstalledCliProblem =
   | { kind: 'unsupported'; reason?: 'windows-shim' } // cannot run without a shell, or Windows .cmd/.bat shim for a native-exe CLI
   // its version could not be read; `inconclusive` when it did not answer in time or its file was
-  // busy, which does not say that it cannot run
-  | { kind: 'failed'; reason: string; inconclusive?: true }
+  // busy, which does not say that it cannot run; `wrongProgram` when it answered `--version` as
+  // another program rather than this harness's CLI
+  | { kind: 'failed'; reason: string; inconclusive?: true; wrongProgram?: true }
   | { kind: 'too-old'; minimum: string }
+
+/** Whether a detected CLI entry was rejected as another program sharing the command name. */
+export function isWrongCliProgram(cli: Pick<InstalledCli, 'problem'> | null | undefined): boolean {
+  return cli?.problem?.kind === 'failed' && cli.problem.wrongProgram === true
+}
 
 /**
  * Why detection found that a harness cannot run. `needs-node` carries the harness's own minimum
