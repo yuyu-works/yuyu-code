@@ -1,15 +1,19 @@
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { GitStatus } from '@shared/git'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { RemoveWorktreeDialog } from '@renderer/features/worktrees/remove-worktree-dialog'
+import { Toaster } from '@renderer/components/ui/toast'
 import {
   askRemoveWorktree,
   closeRemoval,
+  toastRemoval,
   type Inspected,
 } from '@renderer/features/worktrees/remove-worktree-model'
+import { onHost } from '@renderer/lib/host-paths'
+import { syncHostPlatforms } from '@renderer/stores/host-platforms'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useGitStore } from '@renderer/stores/git'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -151,5 +155,74 @@ describe.each([
     expect(root.textContent).not.toContain(text.loose)
     expect(root.textContent).toContain(text.after)
     expect(page.queryByRole('button', { name: text.remove })).not.toBeNull()
+  })
+
+  it('keeps branch unpushed count separate when the host also reports unsaved detached commits', async () => {
+    const { root, page } = await ask(
+      inspected({
+        unpushed: 1,
+        unsavedHead: true,
+        unsaved: { branch: null, count: 2, commits: [{ oid: HEAD, subject: 'wip' }] },
+        loose: { count: 2, head: HEAD },
+      }),
+    )
+    expect(root.textContent).toContain(text.loose)
+    expect(root.textContent).toContain(text.unpushed)
+    expect(root.textContent).not.toContain('wip')
+    expect(page.queryByRole('button', { name: text.remove })).toBeNull()
+    expect(page.queryByRole('button', { name: text.branch })).not.toBeNull()
+  })
+})
+
+describe('toastRemoval recover command quoting', () => {
+  const originalClipboard = navigator.clipboard
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    syncHostPlatforms({})
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: originalClipboard,
+    })
+  })
+
+  async function copiedCommand(repo: string, ref: string): Promise<string> {
+    await applyLanguage('en')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    render(<Toaster />)
+    act(() => {
+      toastRemoval({
+        text: 'Removed worktree',
+        saved: [{ repo, ref, count: 1, until: Date.now() + 86_400_000 }],
+      })
+    })
+    await settle()
+    const button = document.querySelector<HTMLButtonElement>('button')
+    if (!button) throw new Error('Expected copy recover button in toast')
+    act(() => button.click())
+    await settle()
+    expect(writeText).toHaveBeenCalledTimes(1)
+    return String(writeText.mock.calls[0]![0])
+  }
+
+  it('single-quotes shell metacharacters in repo path and ref on POSIX hosts', async () => {
+    const command = await copiedCommand("/tmp/$(id)/a'b", 'abc123; echo pwn')
+    expect(command).toBe("git -C '/tmp/$(id)/a'\\''b' branch recovered 'abc123; echo pwn'")
+    expect(command).not.toContain('"')
+  })
+
+  it('uses PowerShell single-quote escaping on Windows hosts', async () => {
+    const winHost = '0'.repeat(32)
+    syncHostPlatforms({ [winHost]: 'win32' })
+    const command = await copiedCommand(
+      onHost(winHost, "C:\\Users\\$(id)\\O'Neil"),
+      'abc123; whoami',
+    )
+    expect(command).toBe("git -C 'C:\\Users\\$(id)\\O''Neil' branch recovered 'abc123; whoami'")
+    expect(command).not.toContain('"')
   })
 })

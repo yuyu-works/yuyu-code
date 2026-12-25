@@ -9,7 +9,7 @@ import SwiftUI
 struct AddedServerSheet: View {
   let model: MarketplaceModel
   let added: AddedServer
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
   @Environment(\.openURL) private var openURL
 
   private var host: HostModel { model.host }
@@ -67,7 +67,7 @@ struct AddedServerSheet: View {
     }
     .onChange(of: model.connecting) { _, now in
       // Connected: the sheet closes and the page's toast says who can use it.
-      if now == nil, added.flow == "device", model.toast != nil { dismiss() }
+      if now == nil, added.flow == "device", model.toast != nil { putAway() }
     }
   }
 
@@ -83,7 +83,7 @@ struct AddedServerSheet: View {
 
   private var done: some View {
     Button {
-      dismiss()
+      putAway()
     } label: {
       Text("Done")
     }
@@ -214,7 +214,7 @@ private struct UnifiedFolderAddPage: View {
         Form {
           Section {
             HStack(spacing: 12) {
-              MarketTile(art: .tinted(MarketTileArt.plugin, .violet), size: .discover)
+              MarketTile(art: .glyph(MarketTileArt.plugin), size: .discover)
               VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: (path as NSString).lastPathComponent)
                   .font(Typography.scaled(16, .semibold, relativeTo: .callout))
@@ -245,7 +245,7 @@ private struct UnifiedFolderAddPage: View {
         Form {
           Section {
             HStack(spacing: 12) {
-              MarketTile(art: .tinted(.package, .blue), size: .discover)
+              MarketTile(art: .glyph(.package), size: .discover)
               VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: (filePath as NSString).lastPathComponent)
                   .font(Typography.scaled(16, .semibold, relativeTo: .callout))
@@ -348,7 +348,7 @@ struct MarketGitHubAddSheet: View {
   @State private var url = ""
   @State private var busy = false
   @State private var failure: String?
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
 
   private var trimmed: String { url.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -413,7 +413,7 @@ struct MarketGitHubAddSheet: View {
       let last = URL(string: link)?.lastPathComponent
       let title = (last?.isEmpty == false ? last : nil) ?? link
       follow(.pluginInstall(.github(url: link), title: title))
-      dismiss()
+      putAway()
     case .workflow:
       busy = true
       Task {
@@ -422,7 +422,7 @@ struct MarketGitHubAddSheet: View {
           let entry = try await model.host.client.addWorkflow(url: link)
           WorkflowLibrary.of(model.host).keep(entry)
           model.show(String(localized: "Added \(entry.shownName). Approve it in Installed to start tasks."))
-          dismiss()
+          putAway()
         } catch {
           failure = error.localizedDescription
         }
@@ -432,7 +432,7 @@ struct MarketGitHubAddSheet: View {
       Task {
         defer { busy = false }
         let ok = await model.installSkill(.github(url: link), agents: .all, key: "gh-skill:\(link)")
-        if ok { dismiss() } else { failure = model.toast?.text }
+        if ok { putAway() } else { failure = model.toast?.text }
       }
     }
   }

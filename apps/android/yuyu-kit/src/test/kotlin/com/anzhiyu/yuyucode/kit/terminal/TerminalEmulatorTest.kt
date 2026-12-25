@@ -347,14 +347,15 @@ class TerminalEmulatorTest {
         assertNotNull(gen1)
         assertNull(coord.tryBeginAttach(), "attach 进行中不得重复发起第二次 attach")
 
-        // 2. attach 响应尚未返回时，实时流已经到达 -> 必须暂存进 earlyChunks，不丢不乱序
-        assertFalse(coord.enqueueData("\r\nLive-After-Attach"))
+        // 2. 请求尚未返回时到达的输出先暂存：应答之前的已在回放中，之后的接在回放后面
+        assertFalse(coord.enqueueData("Replay-Line1", order = 1L))
+        assertFalse(coord.enqueueData("\r\nLive-After-Attach", order = 2L))
 
-        // 3. 模拟旧代次响应被淘汰，以及正常完成 attach：先重放 replay（不计 ack），再按序接上 earlyChunks
+        // 3. 模拟旧代次响应被淘汰，以及正常完成 attach：先重放 replay（不计 ack），再按序接上应答之后的输出
         val staleResult = coord.completeAttach(gen1!! - 1, "STALE")
         assertFalse(staleResult.applied)
 
-        val attachResult = coord.completeAttach(gen1, "\u001B[1;1HReplay-Line1", nowMs = 1000L)
+        val attachResult = coord.completeAttach(gen1, "\u001B[1;1HReplay-Line1", place = 1L, nowMs = 1000L)
         assertTrue(attachResult.applied)
         assertTrue(attachResult.publishFrame)
         assertEquals(0, attachResult.ackChars)

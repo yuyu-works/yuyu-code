@@ -11,8 +11,11 @@ import type { AgentConnection, PromptBlock } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { canStop, canTarget, SessionTools, type SessionToolsDeps } from '../session-tools'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionTools } from '../session-tools'
+import { canStop, canTarget } from '../session-tools/status'
+import type { SessionToolsDeps } from '../session-tools/types'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import type { WorktreeManager } from '../worktrees/manager'
 
@@ -123,7 +126,14 @@ async function start(options: { records?: SessionRecord[]; topLevel?: boolean } 
     closeSession: async () => {},
   } as unknown as AgentConnection
   const runtime = {
-    init: { capabilities: { steering: true, resumeSession: true, closeSession: true } },
+    init: {
+      capabilities: {
+        steering: true,
+        stepSteering: true,
+        resumeSession: true,
+        closeSession: true,
+      },
+    },
     connection,
   }
   const inspection: WorktreeInspection = {
@@ -205,7 +215,7 @@ async function start(options: { records?: SessionRecord[]; topLevel?: boolean } 
   }
   /** Sends the user's message and waits until its turn runs. */
   const ask = async (id: string, message: string): Promise<SentPrompt> => {
-    await sessions.prompt(id, text(message))
+    await sessions.prompt(id, text(message), undefined, undefined, undefined, 'user')
     await vi.waitFor(() => expect(lastPrompt(id)?.text).toContain(message))
     return lastPrompt(id)!
   }

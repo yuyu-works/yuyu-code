@@ -1,0 +1,260 @@
+name: Issue comment guard
+
+# Automatically hides issue and pull request comments from non-maintainers that tell readers to run
+# an obfuscated remote PowerShell command. The comment body is fetched by ID instead of passed in
+# the environment so long comments cannot hit process environment size limits.
+on:
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  guard:
+    name: Guard comment
+    # Skip maintainers and non-user accounts before starting any API calls.
+    if: >-
+      github.event.comment.user.type == 'User' &&
+      github.event.comment.author_association != 'OWNER' &&
+      github.event.comment.author_association != 'MEMBER' &&
+      github.event.comment.author_association != 'COLLABORATOR'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Pass only the numeric comment ID via env; fetch the untrusted body via API into a temp file.
+      - name: Check and minimize matching comment
+        env:
+          COMMENT_ID: ${{ github.event.comment.id }}
+        run: |
+          if [[ ! "$COMMENT_ID" =~ ^[0-9]+$ ]]; then
+            echo "invalid comment id" >&2
+            exit 1
+          fi
+          if [[ ! "$GH_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "invalid repository" >&2
+            exit 1
+          fi
+
+          tmp="$(mktemp)"
+          err="$(mktemp)"
+          trap 'rm -f "$tmp" "$err"' EXIT
+          if ! gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID" >"$tmp" 2>"$err"; then
+            status="$(grep -oE '(HTTP|status code:) [0-9]{3}' "$err" | grep -oE '[0-9]{3}' | tail -n 1 || true)"
+            if [ "$status" = "404" ]; then
+              echo "comment $COMMENT_ID: skipped (not found)"
+              exit 0
+            fi
+            echo "comment $COMMENT_ID: fetch failed (status ${status:-unknown})" >&2
+            exit 1
+          fi
+
+          python3 - "$tmp" <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import urllib.parse
+
+          FETCH = r'\b(?:irm|iwr|invoke-restmethod|invoke-webrequest)\b'
+          EXEC = r'\b(?:iex|invoke-expression)\b'
+          REMOTE = re.compile(rf'{EXEC}\s*\(+\s*{FETCH}|{FETCH}[^|\n]{{1,300}}\|\s*{EXEC}')
+          DISGUISE = re.compile(r'''\{[0-9]+\}[^;\n]{0,120}\s-f\b|["']\s*\+\s*["']''')
+          PROMPT = re.compile(r'\b(?:paste|run|execute|copy)\b|粘贴|粘貼|运行|運行|執行|执行|复制|複製')
+          WARNING = re.compile(
+              r"(?m)^[ \t]*>|<blockquote|\b(?:scam|malware|phishing|suspicious|warning|beware|"
+              r"never\s+(?:run|paste|execute|copy|try|open)|do not|don['’]t|unsafe|dangerous)\b|"
+              r"诈骗|詐騙|骗子|钓鱼|恶意|可疑|危险|举报|不要|别运行|切勿|勿执行"
+          )
+          ENCODED = re.compile(
+              r'\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]{0,160}\s-(?:enc|encodedcommand)\s+[a-z0-9+/]{20}'
+          )
+
+          TRUSTED_ASSOCIATIONS = frozenset({'OWNER', 'MEMBER', 'COLLABORATOR'})
+          WRITE_PERMISSIONS = frozenset({'admin', 'write'})
+          NO_WRITE_PERMISSIONS = frozenset({'read', 'none'})
+
+          CHECK_MINIMIZED_QUERY = (
+              'query($id: ID!) {'
+              ' node(id: $id) {'
+              ' ... on IssueComment { isMinimized }'
+              ' }'
+              ' }'
+          )
+          MINIMIZE_MUTATION = (
+              'mutation($id: ID!, $classifier: ReportedContentClassifiers!) {'
+              ' minimizeComment(input: {subjectId: $id, classifier: $classifier}) {'
+              ' minimizedComment { isMinimized }'
+              ' }'
+              ' }'
+          )
+
+
+          def command_risk(body):
+              # Match text only without resolving URLs or running anything; install docs also pipe downloads.
+              text = re.sub(r'[\x60\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]', '', body or '').lower()
+              prompt = PROMPT.search(text)
+              review = bool(prompt and ENCODED.search(text))
+              warned = WARNING.search(text)
+              for line in text.splitlines():
+                  for match in REMOTE.finditer(line):
+                      command = re.split(r'[;#|]', line[match.start():match.start() + 400], maxsplit=1)[0]
+                      if DISGUISE.search(command) and '.' in command:
+                          if prompt and not warned:
+                              return 'hide'
+                          review = True
+                      elif prompt and 'http' in command:
+                          review = True
+              return 'review' if review else ''
+
+
+          def http_status(stderr):
+              matches = re.findall(r'\b(?:HTTP|status code:)\s+(\d{3})\b', stderr or '')
+              return int(matches[-1]) if matches else None
+
+
+          def run_gh(*args):
+              return subprocess.run(
+                  ['gh', *args],
+                  capture_output=True,
+                  text=True,
+                  encoding='utf-8',
+                  errors='replace',
+              )
+
+
+          def parse_json_dict(raw):
+              try:
+                  data = json.loads(raw)
+              except json.JSONDecodeError:
+                  return None
+              return data if isinstance(data, dict) else None
+
+
+          def get_dict(obj, key):
+              val = obj.get(key) if isinstance(obj, dict) else None
+              return val if isinstance(val, dict) else None
+
+
+          def fail(comment_id, message):
+              print(f'comment {comment_id}: {message}', file=sys.stderr)
+              return 1
+
+
+          def main():
+              repo = os.environ['GH_REPO']
+              comment_id = os.environ['COMMENT_ID']
+
+              with open(sys.argv[1], encoding='utf-8') as f:
+                  comment = parse_json_dict(f.read())
+              if comment is None:
+                  return fail(comment_id, 'invalid comment payload')
+
+              if comment.get('author_association') in TRUSTED_ASSOCIATIONS:
+                  print(f'comment {comment_id}: skipped (trusted association)')
+                  return 0
+
+              user = get_dict(comment, 'user')
+              if user is None or user.get('type') != 'User':
+                  print(f'comment {comment_id}: skipped (non-user author)')
+                  return 0
+
+              body = comment.get('body')
+              if body is not None and not isinstance(body, str):
+                  return fail(comment_id, 'invalid comment body')
+
+              risk = command_risk(body)
+              if risk != 'hide':
+                  print(f'comment {comment_id}: no action ({risk or "none"})')
+                  return 0
+
+              login = user.get('login')
+              if not isinstance(login, str) or not login:
+                  return fail(comment_id, 'missing author login')
+
+              node_id = comment.get('node_id')
+              if not isinstance(node_id, str) or not node_id:
+                  return fail(comment_id, 'missing node id')
+
+              # Organization members with private membership do not get MEMBER in author_association,
+              # so check repository write access directly before minimizing.
+              encoded_login = urllib.parse.quote(login, safe='')
+              perm_proc = run_gh('api', f'repos/{repo}/collaborators/{encoded_login}/permission')
+              if perm_proc.returncode != 0:
+                  status = http_status(perm_proc.stderr)
+                  if status != 404:
+                      return fail(comment_id, f'permission check failed (status {status or "unknown"})')
+              else:
+                  perm_data = parse_json_dict(perm_proc.stdout)
+                  if perm_data is None:
+                      return fail(comment_id, 'invalid permission payload')
+                  permission = perm_data.get('permission')
+                  if permission in WRITE_PERMISSIONS:
+                      print(f'comment {comment_id}: skipped (write access)')
+                      return 0
+                  if permission not in NO_WRITE_PERMISSIONS:
+                      return fail(comment_id, 'unexpected permission value')
+
+              state_proc = run_gh(
+                  'api',
+                  'graphql',
+                  '-f',
+                  f'query={CHECK_MINIMIZED_QUERY}',
+                  '-f',
+                  f'id={node_id}',
+              )
+              if state_proc.returncode != 0:
+                  status = http_status(state_proc.stderr)
+                  return fail(comment_id, f'state check failed (status {status or "unknown"})')
+              state_data = parse_json_dict(state_proc.stdout)
+              if state_data is None:
+                  return fail(comment_id, 'invalid state payload')
+              if state_data.get('errors'):
+                  return fail(comment_id, 'state check failed (graphql error)')
+              node = get_dict(get_dict(state_data, 'data'), 'node')
+              is_minimized = node.get('isMinimized') if node is not None else None
+              if not isinstance(is_minimized, bool):
+                  return fail(comment_id, 'invalid state payload')
+              if is_minimized:
+                  print(f'comment {comment_id}: skipped (already minimized)')
+                  return 0
+
+              hide_proc = run_gh(
+                  'api',
+                  'graphql',
+                  '-f',
+                  f'query={MINIMIZE_MUTATION}',
+                  '-f',
+                  f'id={node_id}',
+                  '-f',
+                  'classifier=SPAM',
+              )
+              if hide_proc.returncode != 0:
+                  status = http_status(hide_proc.stderr)
+                  return fail(comment_id, f'minimize failed (status {status or "unknown"})')
+              hide_data = parse_json_dict(hide_proc.stdout)
+              if hide_data is None:
+                  return fail(comment_id, 'invalid minimize payload')
+              if hide_data.get('errors'):
+                  return fail(comment_id, 'minimize failed (graphql error)')
+              minimized = get_dict(
+                  get_dict(get_dict(hide_data, 'data'), 'minimizeComment'),
+                  'minimizedComment',
+              )
+              if minimized is None or minimized.get('isMinimized') is not True:
+                  return fail(comment_id, 'minimize failed (not minimized)')
+
+              print(f'comment {comment_id}: minimized')
+              return 0
+
+
+          sys.exit(main())
+          PY

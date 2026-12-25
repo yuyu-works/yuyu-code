@@ -5,7 +5,7 @@ A change made for speed posts the same bench's numbers before and after it, on t
 ## The session benches
 
 ```sh
-tools/bench.sh [simulator id] [all|scroll|stream|memory|idle|code|open|home]
+tools/bench.sh [simulator id] [all|scroll|stream|memory|idle|code|open|home|usage|hand|live|busy]
 ```
 
 builds the Debug app, installs it on the simulator (the booted one by default) and launches it with `-KettuBench`, which opens the panel gallery's computer on a generated thread with no real data (`YuyuCode/Bench/BenchThread.swift`): about 2,250 entries over 100 turns, most of them tool calls, each turn ending on a reply long with code, a table and maths of its own (a formula on lines of its own and six within the text, all naming the turn), the last turn still running. Each turn also has the cards of a sub-agent and of a session its agent started, every other turn a workflow step's report card, and every fourth turn opens on Kettu's report that a started session's turn ended, the one two turns on from it on a message from another session, rather than on the user's message; these rows read the summaries of the gallery's other sessions. Once the thread is drawn, and until both benches end, two of those sessions send their summaries in turn every 500 ms, as the host does while they work, and:
@@ -23,7 +23,28 @@ builds the Debug app, installs it on the simulator (the booted one by default) a
 
 `home` shows Home with 350 made-up sessions on the computer in six projects: 240 conversations, 20 of them at work with a sub-agent each and 4 waiting for a permission, 30 sub-sessions and 60 archived ones. Home lists the projects, one row each, so their rows change as the sessions in them do. It keeps Home still for 10 s while a summary comes every 100 ms, every tenth of a waiting session, and reports the main thread's time and the calls Home made of the computer meanwhile (`homeStill`), then scrolls the list to its end and back at 30 pt a frame, when it is longer than the screen.
 
-Each writes to `Documents/bench/latest.json` in the app's container, which the script prints: the main thread's CPU time, hitches as the time frames came late per second (a frame late by less than half a frame is not counted), the frames longer than 33 and 50 ms, the 95th percentile frame, and the views in rows laid out wider than the list while it scrolled (`wideViews`, empty when none were). On a device, launch a Debug build with `-KettuBench all` from Xcode and read the file from the app's container. `-KettuPanelThread bench` with `-KettuGallery panel` shows the same thread to scroll by hand.
+`usage` opens Usage's statistics on the Usage gallery's three computers and leaves them still for 10 s (`usageStill`), then scrolls them to the end and back three times, while a computer that reads its agents' logs says how far it is every 100 ms and that its usage changed every 2 s.
+
+Each writes to `Documents/bench/latest.json` in the app's container, which the script prints: the main thread's CPU time, hitches as the time frames came late per second (a frame late by less than half a frame is not counted), the frames longer than 33 and 50 ms, the 95th percentile frame, the frames the main thread worked longer for than a 120 Hz and a 60 Hz screen give it (`workOver8ms`, `workOver16ms`) with the longest such work, and the views in rows laid out wider than the list while it scrolled (`wideViews`, empty when none were). Late frames also count what else the computer was doing; the main thread's work does not, so compare that first when the machine is not idle. On a device, launch a Debug build with `-KettuBench all` from Xcode and read the file from the app's container. `-KettuPanelThread bench` with `-KettuGallery panel` shows the same thread to scroll by hand.
+
+`busy` scrolls the same thread 15,000 pt up and back, as `scroll` does, on a computer that also has the `home` bench's sessions, one of which sends its summary every 100 ms: what a conversation costs to scroll while many others work.
+
+`hand` opens the same thread as `scroll` and times it for 20 s while you scroll it with a finger, or a UI test does. The computer sends this thread in pages, as a real one does, and takes 250 ms for each, where the other benches have all of it at hand. A list moved in code is also never dragged nor slowing down, so use this one to say how a change feels, on a phone when you can. It adds how the thread moved (`handMoves`): how far, the time it stood at the top of what was drawn while there was more above, the times it stopped dead with no finger on it, and the times a row jumped. `live` is the same while the running turn is written, as `stream` writes it.
+
+## What keeps the app smooth
+
+- **Marks that repeat run in the render server.** The working dots, the shimmer, a running step's arc, the light over a drawing and a connection's pulse are Core Animation loops on layers (`YuyuCode/Common/LoopLayers.swift`), so they take no main thread time and keep moving while a row is made. A `TimelineView` or a `Canvas` drawn again for each frame takes that time from every scroll. The widgets draw the same marks still (`YuyuWidgets/StillMarks.swift`).
+- **Home's list is made at most every 400 ms**, and not while it scrolls or another page covers it (`YuyuCode/Home/HomeBoard.swift`). What the user changes, such as a filter or a removed row, shows at once.
+- **A conversation draws a window of its rows and keeps it ahead of the finger.** It opens on the last 20 rows. While fewer than five screens are drawn above, `SessionScreen` puts 60 more rows in the list, or asks the computer for a page of 240 entries, without waiting for the scroll to end. Once the user rests at the end again, it goes back to 40 rows, because each change of the thread takes longer the more rows its list holds.
+- **Rows put in above what is on screen go in with `insertingAbove`** (`YuyuCode/Common/InsertingAbove.swift`). Without an animation, SwiftUI's list makes every row on screen again and loses its place; inside one that takes no time, it inserts them, keeps the place to the point and lets the scroll go on.
+- **Each child of a long list's `ForEach` is one row.** A child that is a conditional has no fixed number of rows, so the list makes them all to count them; a stack around it settles that.
+- **What scrolling changes is read only by what it changes.** The jump button, the bar's edge and the earlier page's spinner read `ScrollTracking` themselves, and the composer reads the session, not the thread, so neither a scroll nor a written word draws the whole screen again.
+- **Patches are applied to the thread in place.** A copy of it to compare with, or a property written with the value it has, costs each written word a copy of the thread's tables or another draw. While the user scrolls, patches are applied every 300 ms.
+- **An open thread is never a view modifier's value.** SwiftUI compares those field by field, which for a long thread takes longer than a frame; pass the model, or what is needed of the thread.
+- **A closure in the environment is wrapped in a value that can be compared**, as `ForkFromReply` is, or every view that reads it draws again with the view that sets it.
+- **Formulas and diagrams off screen are not drawn.** A fling asks for all it passes, and they are drawn one at a time, so what has gone by leaves the queue (`YuyuCode/Session/BlockRenderer.swift`).
+- **A table is one view with a text for each cell**, and a text that fits on its lines is laid out once.
+- **Progress is kept apart from figures.** Usage draws its charts again when the figures change, not each time a computer says how far it is.
 
 ## Signposts
 
@@ -46,3 +67,24 @@ Builds from TestFlight and the App Store keep what iOS measures for 30 days (`Yu
 | iPhone Air | | | | | | |
 
 The simulator's numbers are from 2026-11-26, three runs one after another of a Debug build with the bench as it is now, on a 14-inch MacBook Pro (M1 Pro, 8 cores, 16 GB, macOS 27.0.1, Xcode 27.2) that was not idle: the load average (1 min) before and after each run is beside it, and another simulator was booted throughout. Compare only with a run under like conditions. No view in a row was laid out wider than the list. The iPhone Air row waits for one to be at hand.
+
+On 2026-12-22, before and after the conversation kept a window of rows ready above the finger and what else is under [What keeps the app smooth](#what-keeps-the-app-smooth), an iPhone 18 Pro simulator (iOS 27.3, 60 Hz) on an Apple M6 with 12 cores measured this, one run each of a Debug build made with `-O`. A UI test moved the finger for `hand` and `live`: 12 flicks up at 2,600 pt/s.
+
+| Bench | | Main thread | Held at the top | Hitches | Frames over 33 / 50 ms | Work over 8 / 16 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| hand, 20 s | before | 3.0 s | 917 ms | 32.9 ms/s | 18 / 8 | 44 / 18 |
+| | after | 2.6 s | 0 ms | 21.3 ms/s | 14 / 7 | 45 / 12 |
+| live, 20 s | before | 4.8 s | 917 ms | 36.9 ms/s | 27 / 4 | 221 / 30 |
+| | after | 3.6 s | 0 ms | 34.4 ms/s | 18 / 8 | 77 / 19 |
+| scroll | before | 11.6 s | | 62.1 ms/s | 105 / 18 | 359 / 87 |
+| | after | 8.9 s | | 48.9 ms/s | 71 / 6 | 322 / 58 |
+| stream | before | 4.2 s | | 65.5 ms/s | 40 / 10 | 208 / 30 |
+| | after | 3.3 s | | 32.2 ms/s | 21 / 3 | 163 / 31 |
+| home, still for 10 s | before | 3.0 s | | | | |
+| | after | 1.3 s | | | | |
+| home, scrolled | before | 0.5 s | | 101.9 ms/s | 8 / 0 | 16 / 12 |
+| | after | 0.3 s | | 0 ms/s | 0 / 0 | 9 / 0 |
+| usage, still for 10 s | before | 3.0 s | | | | |
+| | after | 0.4 s | | | | |
+| usage, scrolled | before | 2.3 s | | 256.8 ms/s | 58 / 1 | 78 / 58 |
+| | after | 1.5 s | | 98.8 ms/s | 18 / 3 | 57 / 13 |

@@ -21,6 +21,7 @@ import {
   MIN_SSH_LOCAL_FORWARD_PORT,
   findSshServerBySelector,
   normalizeSshForwardRemoteHost,
+  normalizeSshText,
   resolveSshTargets,
   serverSignInMode,
   sshServerDisplayName,
@@ -50,6 +51,12 @@ import type {
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
 import {
+  SshAccessRevokedError,
+  SshBotAccess,
+  type BotSshGrants,
+  type BotSshTurn,
+} from './bot-access'
+import {
   SshClientPool,
   SshExecAbortedError,
   SshHostKeyMismatchError,
@@ -57,12 +64,14 @@ import {
 } from './client-pool'
 import { gateFor, type AccessTier } from '../permission-gates'
 import { evaluateSshExecPolicy, SshLeaseManager, type SshSessionMode } from './policy'
+import { ambiguousSshTargets } from './targets'
 import {
   parseRemoteListeningPortsOutput,
   REMOTE_PORT_PROBE_COMMAND,
   SshPortForwardManager,
   SshPortForwardPolicyError,
 } from './port-forward'
+import { SshSignInError, type SshSignIn } from './sign-in'
 import type { SystemSshTransportOptions } from './system-transport'
 
 export const SSH_LIST_SERVERS = 'ssh_list_servers'
@@ -97,7 +106,7 @@ export const SSH_TOOLS: Tool[] = [
       'Lists remote SSH servers managed by Kettu on this host (display names, aliases, groups, ' +
       'environment tier, purpose notes, fingerprint verification status, and active session ' +
       'leases). Other SSH tools take a server by its name, alias or address (user@host:port). ' +
-      'Never exposes credentials or private keys.',
+      'Never exposes credentials or private keys. Call this first whenever a server is mentioned: the askpass or SSH setup of this computer does not tell whether Kettu can reach it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -121,7 +130,7 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_REQUEST_ACCESS,
     title: 'Request managed SSH access lease',
     description:
-      'Requests a time-limited session access lease for one or more managed SSH servers (by name, ' +
+      'Call ssh_list_servers first. Requests a time-limited session access lease for one or more managed SSH servers (by name, ' +
       'alias, address or "group:<name>"). Unattended sessions cannot request access. Full access ' +
       'grants access directly. A Bot requests one server at a time and direct grants last only for ' +
       'this session. In other modes the user decides in a card. If the call returns status ' +
@@ -164,7 +173,7 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_READ_FILE,
     title: 'Read a file over managed SSH (SFTP)',
     description:
-      'Reads a remote text file or log tail over SFTP from a managed SSH server. Requires an ' +
+      'Call ssh_list_servers first. Reads a remote text file or log tail over SFTP from a managed SSH server. Requires an ' +
       'active session access lease ("read" or "exec") and a verified host fingerprint. Enforces ' +
       'hard caps of 2000 lines and 100 KB and refuses binary files.',
     inputSchema: {
@@ -204,7 +213,7 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_EXEC,
     title: 'Run a non-interactive command over managed SSH',
     description:
-      'Executes a non-interactive shell command on one or more managed SSH servers (by name, ' +
+      'Call ssh_list_servers first, and do not judge from the askpass or SSH setup of this computer whether a server can be reached. Executes a non-interactive shell command on one or more managed SSH servers (by name, ' +
       'alias, address or "group:<name>"). Unattended sessions cannot run commands. Production ' +
       'targets, high-risk commands and batches over 3 servers always require approval, even in ' +
       'Full access. Larger batches default to running on one server first. Full access runs ' +
@@ -416,6 +425,8 @@ export interface SshToolsDeps {
     draft: SshExecAskDraft,
   ): { entryId: string; answer: Promise<SshExecAnswer> } | null
   recordExecDirect(sessionId: string, draft: SshExecAskDraft): string | null
+  /** Lets the user answer a server that asks them while a command of the session connects. */
+  signIn?(sessionId: string): SshSignIn
   updateExec(
     sessionId: string,
     entryId: string,
@@ -434,9 +445,12 @@ export interface SshToolsDeps {
   maxForwardsTotal?: number
   /**
    * For a Bot's session, the Bot's name and the SSH servers it is granted at the level this
-   * session may use them; null for any other session.
+   * session may use them; null for any other session. With `standing`, whatever turn it runs now:
+   * in turns someone else's text set off, or in all.
    */
-  botGrants?(sessionId: string): BotSshGrants | null
+  botGrants?(sessionId: string, standing?: { outside: boolean }): BotSshGrants | null
+  /** Ends a card of a Bot's session that may no longer use its servers. */
+  endAsk?(sessionId: string, entryId: string): void
   /** Shows a Bot's ask for one SSH server, waiting as long as the Bot's other grant cards. */
   askBotAccess?(
     sessionId: string,
@@ -463,18 +477,6 @@ export interface SshToolsDeps {
   systemTransport?: SystemSshTransportOptions
 }
 
-export interface BotSshGrants {
-  botName: string
-  servers: BotSshGrant[]
-  /** Whether the session runs at read-write + commands or wider, so it may run commands. */
-  canExec: boolean
-}
-
-export interface BotSshGrant {
-  serverId: string
-  level: SshAccessLevel
-}
-
 type PendingJobStage = 'awaiting_approval' | 'running' | 'awaiting_rollout'
 
 type NodeTermination =
@@ -484,6 +486,7 @@ type NodeTermination =
   | 'cancelled'
   | 'aborted_after_launch'
   | 'disconnected_after_launch'
+  | 'access_revoked'
   | 'skipped'
 
 interface NodeExecResult {
@@ -691,6 +694,7 @@ function toEntryTargets(
     return {
       id: s.id,
       alias: s.alias,
+      ...(s.name ? { name: s.name } : {}),
       endpoint: formatEndpoint(s),
       tier: s.tier,
       ...(jumpAlias ? { jumpAlias } : {}),
@@ -708,7 +712,11 @@ type BotSshContext = BotSshGrants | null
  * The vault as one session's tools see it: the `servers` it may name, and `routes`, every server,
  * which the route to one of them may pass through as a jump host without being named itself.
  */
-type SessionVault = SshVaultSnapshot & { routes: readonly ManagedSshServer[] }
+type SessionVault = SshVaultSnapshot & {
+  routes: readonly ManagedSshServer[]
+  /** The turn that calls, in a Bot's session. */
+  turn?: BotSshTurn
+}
 
 /** Whether Kettu's shared gate grants SSH access to all of `servers` without a card in `tier`. */
 function directAccess(tier: AccessTier, servers: readonly ManagedSshServer[]): boolean {
@@ -723,6 +731,7 @@ export class SshTools {
   readonly pool: SshClientPool
   readonly leases: SshLeaseManager
   readonly portForwards: SshPortForwardManager
+  readonly botAccess: SshBotAccess
   private readonly pendingJobs = new Map<string, PendingJob>()
   /** Outcomes on their way to a session through `tell`, whose jobs are already gone. */
   private readonly telling = new Map<string, number>()
@@ -770,6 +779,23 @@ export class SshTools {
       },
       (active) => this.deps.onLeasesChanged?.(active),
     )
+    this.botAccess = new SshBotAccess({
+      grants: (sessionId, outside) => this.deps.botGrants?.(sessionId, { outside }) ?? null,
+      disconnect: (sessionId, serverIds, hopIds) => {
+        const forwards = this.portForwards.stopByServers(sessionId, serverIds).length
+        const connections =
+          this.pool.disconnectServers(sessionId, serverIds) +
+          this.pool.disconnectServers(sessionId, hopIds, { throughHops: true })
+        return { connections, forwards }
+      },
+      forwards: (sessionId) => this.portForwards.list(sessionId),
+      stopForward: (forwardId) => void this.portForwards.stop(forwardId),
+      endAsk: (sessionId, entryId) => this.deps.endAsk?.(sessionId, entryId),
+      audit: (record) => this.deps.audit(record),
+      hostName: () => this.deps.hostName(),
+      alias: (id) => this.deps.vault().servers.find((s) => s.id === id)?.alias ?? id,
+    })
+    if (deps.systemTransport) void this.pool.closeLeftControls()
   }
 
   /** Exposed only when managed SSH is enabled and at least one server is configured. */
@@ -822,6 +848,11 @@ export class SshTools {
       job.waiting = 0
       if (job.came !== null) this.tellJob(job)
     }
+  }
+
+  /** The user stopped the turn: unlike its end, that closes what they signed in to as well. */
+  turnStopped(sessionId: string): void {
+    this.pool.disconnectSession(sessionId, { keepHeld: true, closeSignedIn: true })
   }
 
   /** Called when a session stops permanently, archives, or is deleted. */
@@ -956,6 +987,7 @@ export class SshTools {
   cleanupSession(sessionId: string): void {
     this.abortSession(sessionId)
     this.leases.revokeSession(sessionId)
+    this.botAccess.forget(sessionId)
   }
 
   async call(name: string, rawArgs: unknown, caller: Caller): Promise<CallToolResult> {
@@ -973,10 +1005,15 @@ export class SshTools {
     if (bot) {
       // A Bot asks for a server it has no grant for; otherwise it sees only its granted servers,
       // at its grant's level, with no lease card. A jump host on the way to one stays a route.
+      const { sessionId } = caller
+      const turn = { sessionId, outside: this.deps.sessionMode(sessionId).outside === true }
+      snap = { ...snap, turn }
       if (name === SSH_REQUEST_ACCESS) return this.handleBotRequestAccess(args, caller, snap, bot)
       const granted = new Set(bot.servers.map((g) => g.serverId))
       snap = { ...snap, servers: vault.servers.filter((s) => granted.has(s.id)) }
     }
+    const ambiguous = ambiguousSshTargets(snap.servers, args)
+    if (ambiguous) return failed(ambiguous, { status: 'ambiguous' })
     switch (name) {
       case SSH_LIST_SERVERS:
         return this.handleList(args, caller, snap, bot)
@@ -1005,14 +1042,14 @@ export class SshTools {
   ): CallToolResult {
     const groupFilter = typeof args.group === 'string' ? args.group.trim().toLowerCase() : ''
     const tierFilter = args.tier === 'standard' || args.tier === 'production' ? args.tier : null
-    const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
+    const query = typeof args.query === 'string' ? normalizeSshText(args.query).toLowerCase() : ''
 
     const filtered = snap.servers.filter((s) => {
       if (tierFilter && s.tier !== tierFilter) return false
       if (groupFilter && !s.groups.some((g) => g.toLowerCase() === groupFilter)) return false
       if (query) {
-        const hay = `${s.name ?? ''} ${s.alias} ${s.groups.join(' ')} ${s.note}`.toLowerCase()
-        if (!hay.includes(query)) return false
+        const hay = normalizeSshText(`${s.name ?? ''} ${s.alias} ${s.groups.join(' ')} ${s.note}`)
+        if (!hay.toLowerCase().includes(query)) return false
       }
       return true
     })
@@ -1072,7 +1109,8 @@ export class SshTools {
 
     const { matched, missing } = resolveSshTargets(snap.servers, selectors)
     if (missing.length > 0) {
-      return failed(`Unknown managed SSH targets: ${missing.join(', ')}.`)
+      const ambiguous = ambiguousSshTargets(snap.servers, args)
+      return failed(ambiguous ?? `Unknown managed SSH targets: ${missing.join(', ')}.`)
     }
     const server = matched[0]
     if (!server || matched.length > 1) {
@@ -1158,6 +1196,7 @@ export class SshTools {
         const asked = ask(caller.sessionId, {
           serverId: server.id,
           alias: server.alias,
+          ...(server.name ? { name: server.name } : {}),
           endpoint: formatEndpoint(server),
           production: server.tier === 'production',
           current: current ?? 'none',
@@ -1165,7 +1204,9 @@ export class SshTools {
           reason,
         })
         if (!asked) return failed('This session cannot display an SSH authorization card.')
-        const answer = await this.answerOf(asked.answer)
+        const answer = await this.answerOf(
+          this.botAccess.waitFor(snap.turn, asked.entryId, [], asked.answer),
+        )
         if (answer.decision === 'allow_once' || answer.decision === 'allow_permanent') {
           const permanent = answer.decision === 'allow_permanent'
           try {
@@ -1440,16 +1481,19 @@ export class SshTools {
         : undefined
 
     try {
-      const result = await this.pool.readFile({
-        sessionId: caller.sessionId,
-        server,
-        allServers: snap.routes,
-        credentials: snap.credentials,
-        secrets: this.deps.secrets(),
-        remotePath,
-        tailLines,
-        maxBytes,
-      })
+      const result = await this.botAccess.run(snap.turn, server, snap.routes, 'read', () =>
+        this.pool.readFile({
+          sessionId: caller.sessionId,
+          server,
+          allServers: snap.routes,
+          credentials: snap.credentials,
+          secrets: this.deps.secrets(),
+          remotePath,
+          tailLines,
+          maxBytes,
+          signIn: this.deps.signIn?.(caller.sessionId),
+        }),
+      )
 
       this.deps.audit({
         id: randomUUID(),
@@ -1531,6 +1575,7 @@ export class SshTools {
       unattended: sessionInfo.unattended,
       servers: matched,
       command,
+      cwd,
     })
     if (policy.decision === 'deny') {
       return failed(policy.reason ?? 'SSH execution is not allowed in this session mode.')
@@ -1630,7 +1675,9 @@ export class SshTools {
         const asked = this.deps.askExec(caller.sessionId, draft)
         if (!asked) return failed('This session cannot display an SSH execution approval card.')
 
-        const answer = await this.answerOf(asked.answer)
+        const answer = await this.answerOf(
+          this.botAccess.waitFor(snap.turn, asked.entryId, matched, asked.answer),
+        )
         if (answer.decision !== 'run') {
           const kind =
             answer.decision === 'expired'
@@ -1746,7 +1793,10 @@ export class SshTools {
           progress: { completed: 1, total: matched.length },
         })
 
-        const rollout = await this.answerOf(this.deps.askRollout(caller.sessionId, asked.entryId))
+        const continued = this.deps.askRollout(caller.sessionId, asked.entryId)
+        const rollout = await this.answerOf(
+          this.botAccess.waitFor(snap.turn, asked.entryId, remaining, continued),
+        )
         if (rollout.decision !== 'continue') {
           const skippedNodes: SshExecNodeOutcome[] = remaining.map((s) => ({
             serverId: s.id,
@@ -1951,6 +2001,7 @@ export class SshTools {
     const disconnectedNodes = options.allResults.filter(
       (r) => r.termination === 'disconnected_after_launch',
     )
+    const revokedNodes = options.allResults.filter((r) => r.termination === 'access_revoked')
     const anyRemoteStarted = options.allResults.some((r) => r.remoteStarted)
     const anyMaybeStillRunning = options.allResults.some((r) => r.maybeStillRunning)
     const durationMs = Date.now() - options.startedAt
@@ -1958,7 +2009,8 @@ export class SshTools {
     // Keep persisted SshExecOutcome compatible with existing thread renderers: only use
     // 'cancelled' when execution was aborted before any remote command was left running.
     const threadKind: Extract<SshExecOutcome, { nodes: SshExecNodeOutcome[] }>['kind'] =
-      options.aborted &&
+      (options.aborted || revokedNodes.length > 0) &&
+      !revokedNodes.some((r) => r.remoteStarted) &&
       abortedAfterLaunchNodes.length === 0 &&
       disconnectedNodes.length === 0 &&
       timedOutNodes.length === 0
@@ -1983,36 +2035,40 @@ export class SshTools {
     }
 
     const toolStatus =
-      abortedAfterLaunchNodes.length > 0
-        ? 'aborted_after_launch'
-        : disconnectedNodes.length > 0
-          ? 'disconnected_after_launch'
-          : timedOutNodes.length > 0
-            ? 'timed_out'
-            : options.aborted
-              ? 'cancelled'
-              : options.trippedAt && skippedCount > 0
-                ? 'stopped_on_error'
-                : 'done'
+      revokedNodes.length > 0
+        ? 'access_revoked'
+        : abortedAfterLaunchNodes.length > 0
+          ? 'aborted_after_launch'
+          : disconnectedNodes.length > 0
+            ? 'disconnected_after_launch'
+            : timedOutNodes.length > 0
+              ? 'timed_out'
+              : options.aborted
+                ? 'cancelled'
+                : options.trippedAt && skippedCount > 0
+                  ? 'stopped_on_error'
+                  : 'done'
 
     const hostList = (items: readonly NodeExecResult[]): string =>
       items.map((item) => item.node.alias).join(', ')
 
     const summary =
-      toolStatus === 'aborted_after_launch'
-        ? `SSH wait aborted after remote command started on ${hostList(abortedAfterLaunchNodes)}: ${succeeded}/${total} completed. ` +
-          'The remote command may still be running — verify remote process and lock state before retrying.'
-        : toolStatus === 'disconnected_after_launch'
-          ? `SSH channel closed while remote command was running on ${hostList(disconnectedNodes)}: ${succeeded}/${total} completed. ` +
-            'The remote command was already started and may still be running — verify remote process and lock state before retrying.'
-          : toolStatus === 'timed_out'
-            ? `Timed out after ${options.timeoutSec}s on ${hostList(timedOutNodes)}: ${succeeded}/${total} completed. ` +
+      toolStatus === 'access_revoked'
+        ? `${succeeded}/${total} completed. ${revokedNodes.map((r) => r.node.error).join(' ')}`
+        : toolStatus === 'aborted_after_launch'
+          ? `SSH wait aborted after remote command started on ${hostList(abortedAfterLaunchNodes)}: ${succeeded}/${total} completed. ` +
+            'The remote command may still be running — verify remote process and lock state before retrying.'
+          : toolStatus === 'disconnected_after_launch'
+            ? `SSH channel closed while remote command was running on ${hostList(disconnectedNodes)}: ${succeeded}/${total} completed. ` +
               'The remote command was already started and may still be running — verify remote process and lock state before retrying.'
-            : toolStatus === 'stopped_on_error'
-              ? `Stopped at ${options.trippedAt}: ${succeeded} ok, ${failedCount} failed, ${skippedCount} skipped`
-              : toolStatus === 'cancelled'
-                ? `Cancelled before remote execution: ${succeeded}/${total} completed`
-                : `${succeeded}/${total} succeeded (${(durationMs / 1000).toFixed(1)}s)`
+            : toolStatus === 'timed_out'
+              ? `Timed out after ${options.timeoutSec}s on ${hostList(timedOutNodes)}: ${succeeded}/${total} completed. ` +
+                'The remote command was already started and may still be running — verify remote process and lock state before retrying.'
+              : toolStatus === 'stopped_on_error'
+                ? `Stopped at ${options.trippedAt}: ${succeeded} ok, ${failedCount} failed, ${skippedCount} skipped`
+                : toolStatus === 'cancelled'
+                  ? `Cancelled before remote execution: ${succeeded}/${total} completed`
+                  : `${succeeded}/${total} succeeded (${(durationMs / 1000).toFixed(1)}s)`
 
     this.recordExecAudit(
       options.sessionId,
@@ -2022,7 +2078,7 @@ export class SshTools {
       allNodes,
       summary,
       options.approvedByDevice,
-      failedCount === 0 && !options.aborted && !anyMaybeStillRunning,
+      failedCount === 0 && !options.aborted && !anyMaybeStillRunning && revokedNodes.length === 0,
     )
 
     const enrichedResults = options.allResults.map((r) => ({
@@ -2070,18 +2126,22 @@ export class SshTools {
   }): Promise<NodeExecResult> {
     const startedAt = Date.now()
     try {
-      const out = await this.pool.exec({
-        sessionId: options.sessionId,
-        server: options.server,
-        allServers: options.snap.routes,
-        credentials: options.snap.credentials,
-        secrets: this.deps.secrets(),
-        command: options.command,
-        cwd: options.cwd,
-        timeoutSec: options.timeoutSec,
-        signal: options.signal,
-        surviveTurnEnd: options.surviveTurnEnd,
-      })
+      const { server, snap } = options
+      const out = await this.botAccess.run(snap.turn, server, snap.routes, 'exec', () =>
+        this.pool.exec({
+          sessionId: options.sessionId,
+          server,
+          allServers: snap.routes,
+          credentials: snap.credentials,
+          secrets: this.deps.secrets(),
+          command: options.command,
+          cwd: options.cwd,
+          timeoutSec: options.timeoutSec,
+          signal: options.signal,
+          surviveTurnEnd: options.surviveTurnEnd,
+          signIn: this.deps.signIn?.(options.sessionId),
+        }),
+      )
       if (out.timedOut) {
         return {
           node: {
@@ -2142,6 +2202,7 @@ export class SshTools {
       }
     } catch (error) {
       if (error instanceof SshExecAbortedError) {
+        const revoked = error instanceof SshAccessRevokedError ? 'access_revoked' : null
         if (error.remoteStarted) {
           return {
             node: {
@@ -2157,7 +2218,7 @@ export class SshTools {
             },
             remoteStarted: true,
             maybeStillRunning: true,
-            termination: 'aborted_after_launch',
+            termination: revoked ?? 'aborted_after_launch',
           }
         }
         return {
@@ -2171,7 +2232,7 @@ export class SshTools {
           },
           remoteStarted: false,
           maybeStillRunning: false,
-          termination: 'cancelled',
+          termination: revoked ?? 'cancelled',
         }
       }
       this.handleConnectionError(error, options.sessionId, options.agentName)
@@ -2235,6 +2296,12 @@ export class SshTools {
         endpoint: formatEndpoint(error.server),
       })
       return failed(error.message, { status: 'unverified_host', server: error.server.alias })
+    }
+    if (error instanceof SshAccessRevokedError) {
+      return failed(error.message, { status: 'access_revoked', server: error.alias })
+    }
+    if (error instanceof SshSignInError) {
+      return failed(error.message, { status: 'user_sign_in_needed', server: error.alias })
     }
     return failed(error instanceof Error ? error.message : String(error))
   }
@@ -2509,15 +2576,18 @@ export class SshTools {
     }
 
     try {
-      const res = await this.pool.exec({
-        sessionId: caller.sessionId,
-        server,
-        allServers: snap.routes,
-        credentials: snap.credentials,
-        secrets: this.deps.secrets(),
-        command: REMOTE_PORT_PROBE_COMMAND,
-        timeoutSec: 15,
-      })
+      const res = await this.botAccess.run(snap.turn, server, snap.routes, 'read', () =>
+        this.pool.exec({
+          sessionId: caller.sessionId,
+          server,
+          allServers: snap.routes,
+          credentials: snap.credentials,
+          secrets: this.deps.secrets(),
+          command: REMOTE_PORT_PROBE_COMMAND,
+          timeoutSec: 15,
+          signIn: this.deps.signIn?.(caller.sessionId),
+        }),
+      )
       const parsed = parseRemoteListeningPortsOutput(res.stdout)
       if (parsed.unsupported) {
         return failed(
@@ -2653,22 +2723,34 @@ export class SshTools {
     }
 
     try {
-      const { forward, reused } = await this.portForwards.start({
-        sessionId: caller.sessionId,
-        serverId: server.id,
-        serverAlias: server.alias,
-        remoteHost,
-        remotePort,
-        ...(rawLocalPort !== undefined ? { localPort: rawLocalPort } : {}),
-        acquireLease: () =>
-          this.pool.acquireForForward({
-            sessionId: caller.sessionId,
-            server,
-            allServers: snap.routes,
-            credentials: snap.credentials,
-            secrets: this.deps.secrets(),
-          }),
-      })
+      const open = async () => {
+        const started = await this.portForwards.start({
+          sessionId: caller.sessionId,
+          serverId: server.id,
+          serverAlias: server.alias,
+          remoteHost,
+          remotePort,
+          ...(rawLocalPort !== undefined ? { localPort: rawLocalPort } : {}),
+          acquireLease: () =>
+            this.pool.acquireForForward({
+              sessionId: caller.sessionId,
+              server,
+              allServers: snap.routes,
+              credentials: snap.credentials,
+              secrets: this.deps.secrets(),
+              signIn: this.deps.signIn?.(caller.sessionId),
+            }),
+        })
+        if (!started.reused) this.botAccess.keepForward(snap.turn, started.forward)
+        return started
+      }
+      const { forward, reused } = await this.botAccess.run(
+        snap.turn,
+        server,
+        snap.routes,
+        'read',
+        open,
+      )
 
       this.deps.audit({
         id: randomUUID(),

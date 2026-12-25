@@ -35,7 +35,10 @@ import { shortDuration } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { useBotRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { answerDelivery } from '@renderer/features/bots/discard-work'
 import { openSession } from '@renderer/stores/view'
 import { TurnDots } from '../turn-dots'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -45,15 +48,25 @@ import './bot-cards.css'
 export const BotDeliveryEntry = memo(function BotDeliveryEntry({ sessionId, entryId }: EntryProps) {
   const entry = useEntry(sessionId, entryId, 'bot_delivery')
   const animation = useEntryAnimation(sessionId, entryId)
+  const kept = useKeptPage(sessionId)
   if (!entry) return null
-  return <DeliveryCard entry={entry} className={animation} />
+  return <DeliveryCard sessionId={sessionId} entry={entry} kept={kept} className={animation} />
 })
 
-function DeliveryCard({ entry, className }: { entry: Delivery; className?: string }) {
+function DeliveryCard({
+  sessionId,
+  entry,
+  kept,
+  className,
+}: {
+  sessionId: string
+  entry: Delivery
+  kept: boolean
+  className?: string
+}) {
   const { t } = useTranslation('bots')
-  const live = useBotsStore((s) => s.requestsById[entry.requestId]?.delivery)
+  const live = useBotRequest(entry.botId, entry.requestId)?.delivery
   const botName = useBotsStore((s) => s.byId[entry.botId]?.name ?? '')
-  const act = useBotsStore((s) => s.deliveryAction)
   const [busy, setBusy] = useState(false)
   const delivery = live ?? entry.delivery
   const empty = delivery.empty === true
@@ -72,9 +85,9 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
   const projectPath = onHost(entry.targetHostId, entry.projectPath)
 
   const run = (action: BotDeliveryAction): void => {
-    if (busy) return
+    if (pageIsKept(sessionId) || busy) return
     setBusy(true)
-    void act(entry.requestId, action)
+    void answerDelivery({ ...entry, id: entry.requestId }, action)
       .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
       .finally(() => setBusy(false))
   }
@@ -242,19 +255,24 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
             <Button
               variant="destructive-outline"
               size="dialog"
-              disabled={busy}
+              disabled={kept || busy}
               onClick={() => run('discard')}
             >
               <Glyph icon={Delete02Icon} size={14} />
               {t('delivery.discard')}
             </Button>
-            <Button variant="outline" size="dialog" disabled={busy} onClick={() => run('push_pr')}>
+            <Button
+              variant="outline"
+              size="dialog"
+              disabled={kept || busy}
+              onClick={() => run('push_pr')}
+            >
               <Glyph icon={GitPullRequestIcon} size={14} />
               {t('delivery.pushPr')}
             </Button>
             <DeliveryMergeButton
               size="dialog"
-              disabled={busy}
+              disabled={kept || busy}
               onClick={() => run('merge')}
               base={delivery.base}
               icon={<Glyph icon={GitMergeIcon} size={14} />}
@@ -294,7 +312,7 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
               <Button
                 variant="ghost"
                 size="dialog"
-                disabled={busy}
+                disabled={kept || busy}
                 onClick={() => run(delivery.held ? 'continue' : 'hold')}
               >
                 <Glyph icon={delivery.held ? PlayIcon : PauseIcon} size={14} />

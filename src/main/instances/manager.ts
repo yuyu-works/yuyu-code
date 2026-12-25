@@ -45,9 +45,11 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { isYuyuServiceUrl } from '@shared/yuyu-hosts'
 import { listenLoopback, type Loopback } from '../account/loopback'
 import { newPkce, newState } from '../account/service'
+import { UnreadFileError } from '../json-file'
 import { describeError, type Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
 import type { TeamAccount, TeamReceiptKeys, TeamTransportContext } from '../teams/manager'
+import { forgetUnread, noteUnread } from '../unread-files'
 import { newSessionSeed, sessionPublicKey } from './session-proof'
 import {
   errorOf,
@@ -65,10 +67,12 @@ import {
   loadManagedPolicy,
   readInstanceAccountMeta,
   readInstanceRegistry,
+  registryFilePath,
   removeInstanceAccountMeta,
   removeInstanceStorage,
   writeInstanceAccountMeta,
   writeInstanceRegistry,
+  type InstanceRegistryFile,
 } from './storage'
 import {
   createInstanceFetch,
@@ -238,6 +242,7 @@ export class InstanceManager {
   private managedPolicy: ManagedDevicePolicy | null = null
   private managedPolicyError: string | null = null
   private officialDiscovery: InstanceDiscoveryDocument | null = null
+  private registryUnread = false
   private stopped = false
   private readonly store: SessionStore
   private readonly renewal: SessionRenewal
@@ -320,13 +325,53 @@ export class InstanceManager {
       )
     }
 
-    const registry = await readInstanceRegistry(
-      this.options.userDataPath,
-      (msg) => this.options.log.warn(msg),
-      this.options.originOptions,
-    )
+    const regPath = registryFilePath(this.options.userDataPath)
+    let registry: InstanceRegistryFile
+    try {
+      registry = await readInstanceRegistry(
+        this.options.userDataPath,
+        (msg) => this.options.log.warn(msg),
+        this.options.originOptions,
+      )
+      this.registryUnread = false
+    } catch (error) {
+      if (!(error instanceof UnreadFileError)) throw error
+      this.registryUnread = true
+      this.instances = []
+      this.activeInstanceId = OFFICIAL_INSTANCE_ID
+      this.options.log.error(
+        `Could not read ${regPath}: ${describeError(error)}; keeping the file as is and refusing writes until it reads`,
+      )
+      noteUnread(regPath, async () => {
+        if (this.stopped) return true
+        let retried: InstanceRegistryFile
+        try {
+          retried = await readInstanceRegistry(
+            this.options.userDataPath,
+            (msg) => this.options.log.warn(msg),
+            this.options.originOptions,
+          )
+        } catch (retryError) {
+          if (retryError instanceof UnreadFileError) return false
+          throw retryError
+        }
+        if (this.stopped) return true
+        this.registryUnread = false
+        await this.applyLoadedRegistry(retried)
+        this.emit()
+        this.options.onPolicyOrInstanceChanged?.()
+        void this.renewal.wake()
+        return true
+      })
+      return
+    }
+    await this.applyLoadedRegistry(registry)
+  }
+
+  private async applyLoadedRegistry(registry: InstanceRegistryFile): Promise<void> {
     this.instances = registry.instances
     this.activeInstanceId = registry.activeInstanceId
+    this.accounts.clear()
 
     // Ensure managed locked instance is marked locked and check managed certificate lock at startup.
     const managedLockedInstances = new Set<string>()
@@ -428,6 +473,7 @@ export class InstanceManager {
       activeInstance: this.activeInstance(),
       managedPolicy: this.managedPolicy,
       managedPolicyUnreadable: this.managedPolicyError !== null,
+      registryUnreadable: this.registryUnread,
       clientVersion: this.options.clientVersion,
       now: this.now(),
     })
@@ -441,6 +487,7 @@ export class InstanceManager {
       activeInstance: instance,
       managedPolicy: this.managedPolicy,
       managedPolicyUnreadable: this.managedPolicyError !== null,
+      registryUnreadable: this.registryUnread,
       clientVersion: this.options.clientVersion,
       now: this.now(),
     })
@@ -547,6 +594,11 @@ export class InstanceManager {
   }
 
   private async persistRegistry(): Promise<void> {
+    if (this.registryUnread) {
+      throw new Error(
+        'Could not read the saved company server list yet; refusing to overwrite it until the file can be read again.',
+      )
+    }
     await writeInstanceRegistry(this.options.userDataPath, {
       version: 1,
       activeInstanceId: this.activeInstanceId,
@@ -783,6 +835,7 @@ export class InstanceManager {
       probedDiscovery: discovery,
       managedPolicy: this.managedPolicy,
       managedPolicyUnreadable: this.managedPolicyError !== null,
+      registryUnreadable: this.registryUnread,
       clientVersion: this.options.clientVersion,
       now: this.now(),
     })
@@ -855,6 +908,7 @@ export class InstanceManager {
       probedDiscovery: probe.discovery,
       managedPolicy: this.managedPolicy,
       managedPolicyUnreadable: this.managedPolicyError !== null,
+      registryUnreadable: this.registryUnread,
       clientVersion: this.options.clientVersion,
       now: this.now(),
     })
@@ -1044,6 +1098,7 @@ export class InstanceManager {
       activeInstance: target,
       managedPolicy: this.managedPolicy,
       managedPolicyUnreadable: this.managedPolicyError !== null,
+      registryUnreadable: this.registryUnread,
       clientVersion: this.options.clientVersion,
       now: this.now(),
     })
@@ -1399,6 +1454,7 @@ export class InstanceManager {
       activeInstance: instance,
       managedPolicy: this.managedPolicy,
       managedPolicyUnreadable: this.managedPolicyError !== null,
+      registryUnreadable: this.registryUnread,
       clientVersion: this.options.clientVersion,
       now: this.now(),
     })
@@ -2036,6 +2092,7 @@ export class InstanceManager {
       activeInstance: instance,
       managedPolicy: this.managedPolicy,
       managedPolicyUnreadable: this.managedPolicyError !== null,
+      registryUnreadable: this.registryUnread,
       clientVersion: this.options.clientVersion,
       now: this.now(),
     })
@@ -2441,6 +2498,7 @@ export class InstanceManager {
       activeInstance: instance,
       managedPolicy: this.managedPolicy,
       managedPolicyUnreadable: this.managedPolicyError !== null,
+      registryUnreadable: this.registryUnread,
       clientVersion: this.options.clientVersion,
       now: this.now(),
     })
@@ -2474,6 +2532,7 @@ export class InstanceManager {
 
   stop(): void {
     this.stopped = true
+    if (this.registryUnread) forgetUnread(registryFilePath(this.options.userDataPath))
     this.renewal.stop()
     for (const pending of this.pendingSignIns.values()) {
       pending.cancel.abort(new Error('The app is quitting'))

@@ -12,8 +12,11 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/comp
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { askRemoveWorktree } from '@renderer/features/worktrees/remove-worktree-model'
+import { openWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostWords } from '@renderer/lib/host-words'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { StateDetailText, StateRow, TrayButton } from '../tray-state'
 import { TurnDots } from '../turn-dots'
@@ -96,6 +99,7 @@ export function WorktreeState({
 
 function PreparingRow({ sessionId, creating }: { sessionId: string; creating: boolean }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const [open, setOpen] = useState(false)
   const { log, error } = useSetupLog(sessionId, !creating, !creating)
   const last = log ? lastLines(log, 1).trim() : ''
@@ -103,6 +107,7 @@ function PreparingRow({ sessionId, creating }: { sessionId: string; creating: bo
   const [skipError, setSkipError] = useState<string | null>(null)
   // Stops the setup and goes on in the worktree as it is, as Skip does after a failure.
   const skip = () => {
+    if (pageIsKept(sessionId)) return
     setSkipping(true)
     setSkipError(null)
     host('worktrees.skipSetup', { sessionId })
@@ -113,26 +118,36 @@ function PreparingRow({ sessionId, creating }: { sessionId: string; creating: bo
   return (
     <>
       <StateRow
+        kind="worktree-preparing"
         tone="neutral"
         live
         data-state="worktree-preparing"
         mark={<TurnDots phase="working" slower={1.5} className="ks-row__dots" />}
         title={title}
         note={last ? <span className="ks-row__mono">{last}</span> : undefined}
+        said={last}
+        busy
         error={skipError}
         hint={skipError ?? (last ? `${title} · ${last}` : title)}
         actions={
-          !creating && (
-            <>
-              <TrayButton variant="ghost" disabled={skipping} onClick={skip}>
-                {t('worktree.skip')}
-              </TrayButton>
-              <TrayButton variant="quiet" onClick={() => setOpen(true)}>
-                {t('worktree.showOutput')}
-                <Glyph icon={ArrowRight01Icon} size={12} />
-              </TrayButton>
-            </>
-          )
+          creating
+            ? undefined
+            : [
+                {
+                  id: 'skip',
+                  label: t('worktree.skip'),
+                  variant: 'ghost',
+                  disabled: skipping || kept,
+                  onPress: skip,
+                },
+                {
+                  id: 'output',
+                  label: t('worktree.showOutput'),
+                  variant: 'quiet',
+                  onPress: () => setOpen(true),
+                  trail: <Glyph icon={ArrowRight01Icon} size={12} />,
+                },
+              ]
         }
       />
       <OutputDialog open={open} onOpenChange={setOpen} log={log} error={error} />
@@ -159,7 +174,11 @@ function SetupFailedRow({
 }) {
   const { t } = useTranslation('session')
   const { t: sidebar } = useTranslation('sidebar')
+  const kept = useKeptPage(sessionId)
   const summary = useSessionsStore((s) => s.byId[sessionId])
+  const project = useProjectsStore((s) =>
+    failure?.timedOut && summary ? findProjectForSession(s.projects, summary) : undefined,
+  )
   const [busy, setBusy] = useState<'retry' | 'skip' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
@@ -167,10 +186,15 @@ function SetupFailedRow({
   const detail = failure?.message
     ? lastLines(hostWords(failure.message, failure.reason), FAILURE_LINES)
     : ''
-  const title = t('worktree.failedTitle')
-  const note = failure ? failureText(t, failure) : t('worktree.failedWaits')
+  // As the title, since the actions leave a note too little room for it.
+  const timedOut = failure?.timedOut && failure.minutes !== undefined
+  const title = timedOut
+    ? t('worktree.failedTimedOut', { minutes: failure.minutes })
+    : t('worktree.failedTitle')
+  const note = timedOut ? undefined : failure ? failureText(t, failure) : t('worktree.failedWaits')
 
   const run = (action: 'retry' | 'skip') => {
+    if (pageIsKept(sessionId)) return
     setBusy(action)
     setError(null)
     const request =
@@ -183,24 +207,43 @@ function SetupFailedRow({
   return (
     <>
       <StateRow
+        kind="worktree-failed"
         tone="danger"
         data-state="worktree-failed"
         mark={<Glyph icon={AlertCircleIcon} size={15} />}
         title={title}
         note={note}
         error={error}
-        hint={`${title} · ${error ?? note}`}
-        actions={
-          <>
-            <TrayButton variant="ghost" disabled={busy !== null} onClick={() => run('skip')}>
-              {t('worktree.skip')}
-            </TrayButton>
-            <TrayButton variant="ink" disabled={busy !== null} onClick={() => run('retry')}>
-              {busy === 'retry' && <TurnDots phase="working" className="ks-row__dots" />}
-              {t('worktree.retry')}
-            </TrayButton>
-          </>
-        }
+        hint={[title, error ?? note].filter(Boolean).join(' · ')}
+        busy={busy !== null}
+        actions={[
+          ...(project
+            ? [
+                {
+                  id: 'limit',
+                  label: t('worktree.changeLimit'),
+                  variant: 'ghost' as const,
+                  onPress: () => openWorktreeSettings(project),
+                },
+              ]
+            : []),
+          {
+            id: 'skip',
+            label: t('worktree.skip'),
+            variant: 'ghost',
+            disabled: busy !== null || kept,
+            onPress: () => run('skip'),
+          },
+          {
+            id: 'retry',
+            label: t('worktree.retry'),
+            variant: 'ink',
+            main: true,
+            disabled: busy !== null || kept,
+            onPress: () => run('retry'),
+            lead: busy === 'retry' && <TurnDots phase="working" className="ks-row__dots" />,
+          },
+        ]}
         details={
           <>
             {detail && <StateDetailText>{detail}</StateDetailText>}
@@ -212,8 +255,11 @@ function SetupFailedRow({
               {summary && (
                 <TrayButton
                   variant="ghost"
-                  disabled={busy !== null}
-                  onClick={() => void askRemoveWorktree(summary)}
+                  disabled={busy !== null || kept}
+                  onClick={() => {
+                    if (pageIsKept(sessionId)) return
+                    void askRemoveWorktree(summary)
+                  }}
                 >
                   <Glyph icon={FolderRemoveIcon} size={13} />
                   {sidebar('worktree.menu')}
@@ -231,8 +277,10 @@ function SetupFailedRow({
 function MissingRow({ branch, missing }: { branch: string; missing: boolean }) {
   const { t } = useTranslation('session')
   const title = t(missing ? 'worktree.missingTitle' : 'worktree.removedTitle')
+  const said = t('worktree.recreate', { branch }).replace('<branch/>', branch)
   return (
     <StateRow
+      kind="worktree-missing"
       tone="neutral"
       live
       data-state="worktree-missing"
@@ -245,7 +293,8 @@ function MissingRow({ branch, missing }: { branch: string; missing: boolean }) {
           components={{ branch: <span className="ks-row__mono ks-row__branch">{branch}</span> }}
         />
       }
-      hint={`${title} · ${t('worktree.recreate', { branch }).replace('<branch/>', branch)}`}
+      said={said}
+      hint={`${title} · ${said}`}
     />
   )
 }
@@ -256,6 +305,7 @@ function GoneRow() {
   const note = t('worktree.goneRecreate')
   return (
     <StateRow
+      kind="worktree-gone"
       tone="neutral"
       live
       data-state="worktree-gone"

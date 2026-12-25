@@ -12,7 +12,7 @@ struct TeamMain: View {
 
   var body: some View {
     let isCovered = app.teams.flow != nil
-    SectionStack(section: .sessions) {
+    SectionStack(section: .home) {
       TeamHome(team: before.flatMap { $0.id == team.id ? $0 : nil } ?? team).id(team.id)
     }
     .task(id: isCovered) {
@@ -53,10 +53,16 @@ private struct TeamHome: View {
         } else {
           if let trouble { CompanyTroubleBanner(trouble: trouble) } else { signIn }
           if let ends = app.companySignInEnds { CompanySignInEnds(ends: ends) }
-          TabHello(title: Text(verbatim: Greeting.hello(at: .now, name: app.account.account?.profile.name))) {
-            Text(verbatim: line).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+          VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: Self.greeting(at: .now, name: app.account.account?.profile.name))
+              .font(Typography.hello).foregroundStyle(Palette.ink).lineLimit(2)
+            Text(verbatim: line)
+              .font(Typography.scaled(15.5, relativeTo: .callout)).foregroundStyle(Palette.ink2)
+              .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
           }
-          .padding(.top, 6)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 20)
+          .padding(.top, 14)
           .padding(.bottom, 4)
           cards
           if !team.people.isEmpty {
@@ -80,6 +86,19 @@ private struct TeamHome: View {
       app.companyWatch.restart()
       await app.teams.refresh()
     }
+  }
+
+  private static func greeting(at date: Date, name: String? = nil) -> String {
+    let hour = Calendar.current.component(.hour, from: date)
+    let hello =
+      switch hour {
+      case 5..<12: String(localized: "Good morning")
+      case 12..<18: String(localized: "Good afternoon")
+      case 18..<23: String(localized: "Good evening")
+      default: String(localized: "Up late")
+      }
+    guard let name = name?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { return hello }
+    return String(localized: "\(hello), \(name)")
   }
 
   // MARK: - How things stand
@@ -173,7 +192,6 @@ private struct TeamHome: View {
   @ViewBuilder private var waiting: some View {
     if !team.waiting.isEmpty {
       HStack(spacing: 7) {
-        Circle().fill(Palette.attDot).frame(width: 7, height: 7).accessibilityHidden(true)
         Text("Needs your approval", tableName: "Yuyu")
         Text(team.waiting.count, format: .number).fontWeight(.regular).foregroundStyle(Palette.faint)
       }

@@ -122,6 +122,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.SessionProviderNotice
+import com.anzhiyu.yuyucode.android.app.SessionUiState
 import com.anzhiyu.yuyucode.android.app.resolvePendingSwitchOptions
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -203,7 +204,6 @@ import com.anzhiyu.yuyucode.kit.model.SessionUsage
 import com.anzhiyu.yuyucode.kit.model.QueuePresentationState
 import com.anzhiyu.yuyucode.kit.model.ReplyAnnotation
 import com.anzhiyu.yuyucode.kit.model.SlashCommand
-import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.activeSpeed
@@ -212,7 +212,6 @@ import com.anzhiyu.yuyucode.kit.model.lengthMs
 import com.anzhiyu.yuyucode.kit.model.matchLeadingBotHandoff
 import com.anzhiyu.yuyucode.kit.model.mergedWithFileCommands
 import com.anzhiyu.yuyucode.kit.model.model
-import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.resolvePromptCacheSnapshot
 import com.anzhiyu.yuyucode.kit.model.scope
 import com.anzhiyu.yuyucode.kit.model.shownEffortLabel
@@ -451,6 +450,8 @@ fun ComposerTray(
     val rawSwitchTargetId = sessionState.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
     val switchTargetId = rawSwitchTargetId?.takeIf { it != agentId }
     val effectiveAgentId = switchTargetId ?: agentId
+    // A handoff to another account of the same agent starts afresh too, so its options are staged alike.
+    val stagedAgentId = switchTargetId ?: agentId.takeIf { it == rawSwitchTargetId }
     val activeProvider = sessionState.effectiveProvider
     val activeProviderRecord = remember(activeProvider, hostState.providers) {
         activeProvider?.let { ap -> hostState.providers.firstOrNull { it.id == ap.providerId } }
@@ -466,21 +467,28 @@ fun ComposerTray(
     }
     var loadingSwitchOptions by remember(switchTargetId) { mutableStateOf(false) }
     val pendingSwitchConfig = remember(
-        switchTargetId,
+        stagedAgentId,
         sessionState.pendingSwitchOptions,
+        activeProvider,
+        hostState.providers,
         hostState.agentOptions,
     ) {
-        if (switchTargetId != null) {
-            resolvePendingSwitchOptions(
-                targetAgentId = switchTargetId,
-                pendingPicks = sessionState.pendingSwitchOptions,
-                agentOptions = hostState.agentOptions,
+        if (stagedAgentId != null) {
+            hostState.served(
+                options = resolvePendingSwitchOptions(
+                    targetAgentId = stagedAgentId,
+                    pendingPicks = sessionState.pendingSwitchOptions,
+                    agentOptions = hostState.agentOptions,
+                ),
+                provider = activeProvider,
+                agentId = stagedAgentId,
+                picks = sessionState.pendingSwitchOptions,
             )
         } else {
             emptyList()
         }
     }
-    val effectiveOptions = if (switchTargetId != null) pendingSwitchConfig else options
+    val effectiveOptions = pendingSwitchConfig.ifEmpty { if (switchTargetId != null) emptyList() else options }
 
     val sessionModelOption = remember(options) {
         options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
@@ -501,7 +509,6 @@ fun ComposerTray(
         }
     }
 
-    var previewingPaste by remember { mutableStateOf<PastedText?>(null) }
     var previewingImages by remember(sessionState.ref.sessionId) {
         mutableStateOf<ComposerViewerState?>(null)
     }
@@ -747,11 +754,7 @@ fun ComposerTray(
 
     // 合并历史发送记录（本机历史 + 会话已有用户消息）
     val combinedHistory = remember(sessionState.sentHistory, sessionState.entries) {
-        val fromThread = sessionState.entries.asReversed()
-            .filterIsInstance<ThreadEntry.User>()
-            .map { it.entry.content.plainText().trim() }
-            .filter { it.isNotEmpty() }
-        (sessionState.sentHistory + fromThread).distinct().take(40)
+        combineComposerHistory(sessionState.sentHistory, sessionState.entries)
     }
 
     // 当前会话原智能体（上下文、流式插话与 Prompt 缓存归属始终保持原智能体）
@@ -814,7 +817,13 @@ fun ComposerTray(
             if (hasCompact) {
                 scope.launch {
                     runCatching {
-                        host.client.queue(sessionState.ref.sessionId, listOf(UserContent.Text("/compact")))
+                        host.sendOnce.send("compact", sessionState.ref.sessionId, listOf("/compact")) { requestId ->
+                            host.client.queue(
+                                sessionState.ref.sessionId,
+                                listOf(UserContent.Text("/compact")),
+                                requestId = requestId,
+                            )
+                        }
                     }
                     sessionModel.send(runningMode = RunningSendMode.QUEUE)
                 }
@@ -1290,71 +1299,26 @@ fun ComposerTray(
                 },
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+            if (sessionState.pendingSend != null) {
+                UnsureSendNotice(words = host.unsureWords, modifier = Modifier.padding(horizontal = 4.dp))
+            }
 
             // 7.1b Annotations, collapsed long pastes, mentioned files, plugin mentions, browser pages, and GitHub PR/Issue chips
-            val hasSecondaryChips = sessionState.annotations.isNotEmpty() ||
-                sessionState.pendingFiles.isNotEmpty() ||
-                sessionState.pendingPluginMentions.isNotEmpty() ||
-                sessionState.pendingPages.isNotEmpty() ||
-                sessionState.pasted.isNotEmpty() ||
-                draftGitHubChips.isNotEmpty()
+            val hasSecondaryChips = sessionState.hasContextChips || draftGitHubChips.isNotEmpty()
 
             if (hasSecondaryChips) {
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val maxChipWidth = ComposerChipExtractor.clampedChipMaxWidthDp(maxWidth.value).dp
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        sessionState.annotations.forEach { ann ->
-                            AnnotationChip(
-                                annotation = ann,
-                                onRemove = { sessionModel.removeAnnotation(ann.id) },
-                            )
-                        }
-                        sessionState.pasted.forEach { block ->
-                            PastedBlockChip(
-                                block = block,
-                                onPreview = { previewingPaste = block },
-                                onRemove = { sessionModel.removePaste(block.id) },
-                            )
-                        }
-                        sessionState.pendingPages.forEach { page ->
-                            AttachmentChip(
-                                icon = YuyuIcon.Browser,
-                                label = page.name,
-                                onRemove = { sessionModel.removePageRef(page.tabId) },
-                            )
-                        }
-                        sessionState.pendingFiles.forEach { path ->
-                            AttachmentChip(
-                                icon = YuyuIcon.File,
-                                label = path.substringAfterLast('/'),
-                                onRemove = { sessionModel.removeSharedFile(path) },
-                            )
-                        }
-                        sessionState.pendingPluginMentions.forEach { mention ->
-                            AttachmentChip(
-                                icon = YuyuIcon.Puzzle,
-                                label = "@${mention.word}",
-                                onRemove = { sessionModel.removePluginMention(mention) },
-                            )
-                        }
-                        draftGitHubChips.forEach { chip ->
-                            ComposerGitHubLinkChip(
-                                chip = chip,
-                                lookup = gitHubLookups[chip.key],
-                                maxWidth = maxChipWidth,
-                                onOpen = { onOpenLink(chip.rawUrl) },
-                                onRemove = {
-                                    val cleaned = ComposerChipExtractor.removeLinkFromDraft(draft, chip.rawUrl)
-                                    applyProgrammaticDraft(cleaned)
-                                },
-                            )
-                        }
+                ComposerContextChips(sessionState = sessionState, sessionModel = sessionModel) { maxChipWidth ->
+                    draftGitHubChips.forEach { chip ->
+                        ComposerGitHubLinkChip(
+                            chip = chip,
+                            lookup = gitHubLookups[chip.key],
+                            maxWidth = maxChipWidth,
+                            onOpen = { onOpenLink(chip.rawUrl) },
+                            onRemove = {
+                                val cleaned = ComposerChipExtractor.removeLinkFromDraft(draft, chip.rawUrl)
+                                applyProgrammaticDraft(cleaned)
+                            },
+                        )
                     }
                 }
             }
@@ -1673,7 +1637,7 @@ fun ComposerTray(
             hasTurns = if (switchTargetId != null) false else sessionState.hasTurns,
             onPickProvider = { selection -> sessionModel.selectProvider(selection) },
             onSetOption = { optId, value ->
-                if (switchTargetId != null) {
+                if (stagedAgentId != null) {
                     sessionModel.setPendingSwitchOption(optId, value)
                 } else {
                     sessionModel.setConfigOption(optId, value)
@@ -1691,7 +1655,7 @@ fun ComposerTray(
             onSelect = { chosen ->
                 val choice = modeOption.choices.orEmpty().firstOrNull { it.value == chosen }
                 val apply = {
-                    if (switchTargetId != null) {
+                    if (stagedAgentId != null) {
                         sessionModel.setPendingSwitchOption(modeOption.id, ConfigValue.Text(chosen))
                     } else {
                         sessionModel.setConfigOption(modeOption.id, ConfigValue.Text(chosen))
@@ -1800,18 +1764,6 @@ fun ComposerTray(
         )
     }
 
-    val pastedPreview = previewingPaste
-    if (pastedPreview != null) {
-        PastedBlockPreviewDialog(
-            block = pastedPreview,
-            onRemove = {
-                sessionModel.removePaste(pastedPreview.id)
-                previewingPaste = null
-            },
-            onDismiss = { previewingPaste = null },
-        )
-    }
-
     previewingImages?.let { viewer ->
         ImageViewerDialog(
             images = viewer.images,
@@ -1885,6 +1837,8 @@ internal fun UnsentMessagesStrip(
         }
         messages.forEach { item ->
             val failure = item.failure
+            val unsure = item.send?.unsure == true
+            val failureColor = if (unsure) colors.warning else colors.dangerStrong
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1893,7 +1847,7 @@ internal fun UnsentMessagesStrip(
                 YuyuIconView(
                     icon = if (failure == null) YuyuIcon.Clock else YuyuIcon.AlertCircle,
                     size = 14.dp,
-                    tint = if (failure == null) colors.warning else colors.dangerStrong,
+                    tint = if (failure == null) colors.warning else failureColor,
                 )
                 Column(
                     modifier = Modifier
@@ -1919,8 +1873,8 @@ internal fun UnsentMessagesStrip(
                             Text(
                                 text = failure,
                                 style = YuyuType.tag,
-                                color = colors.dangerStrong,
-                                maxLines = 2,
+                                color = failureColor,
+                                maxLines = if (unsure) Int.MAX_VALUE else 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -2673,6 +2627,77 @@ private fun InlineMentionFilesPopup(
 // ============================================================================
 // 卡片内芯片与胶囊组件
 // ============================================================================
+
+/**
+ * What a session's composer holds besides its text and attachments, as one row of chips: notes on
+ * replies, long pastes, pages, files and mentions. The Bot chat's composer shows the same row, so
+ * nothing the draft holds is sent unseen. [trailing] adds the caller's own chips, given their widest.
+ */
+@Composable
+internal fun ComposerContextChips(
+    sessionState: SessionUiState,
+    sessionModel: SessionModel,
+    trailing: @Composable (maxChipWidth: Dp) -> Unit = {},
+) {
+    var previewingPaste by remember(sessionModel) { mutableStateOf<PastedText?>(null) }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val maxChipWidth = ComposerChipExtractor.clampedChipMaxWidthDp(maxWidth.value).dp
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            sessionState.annotations.forEach { ann ->
+                AnnotationChip(
+                    annotation = ann,
+                    onRemove = { sessionModel.removeAnnotation(ann.id) },
+                )
+            }
+            sessionState.pasted.forEach { block ->
+                PastedBlockChip(
+                    block = block,
+                    onPreview = { previewingPaste = block },
+                    onRemove = { sessionModel.removePaste(block.id) },
+                )
+            }
+            sessionState.pendingPages.forEach { page ->
+                AttachmentChip(
+                    icon = YuyuIcon.Browser,
+                    label = page.name,
+                    onRemove = { sessionModel.removePageRef(page.tabId) },
+                )
+            }
+            sessionState.pendingFiles.forEach { path ->
+                AttachmentChip(
+                    icon = YuyuIcon.File,
+                    label = path.substringAfterLast('/'),
+                    onRemove = { sessionModel.removeSharedFile(path) },
+                )
+            }
+            sessionState.pendingPluginMentions.forEach { mention ->
+                AttachmentChip(
+                    icon = YuyuIcon.Puzzle,
+                    label = "@${mention.word}",
+                    onRemove = { sessionModel.removePluginMention(mention) },
+                )
+            }
+            trailing(maxChipWidth)
+        }
+    }
+
+    previewingPaste?.let { block ->
+        PastedBlockPreviewDialog(
+            block = block,
+            onRemove = {
+                sessionModel.removePaste(block.id)
+                previewingPaste = null
+            },
+            onDismiss = { previewingPaste = null },
+        )
+    }
+}
 
 @Composable
 private fun AnnotationChip(

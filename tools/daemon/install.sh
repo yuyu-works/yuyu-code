@@ -362,7 +362,9 @@ if ! use_local_package; then
   fi
 fi
 
-tar -xzf "$archive" -C "$work"
+# -o leaves the owner recorded in the package alone, which root may not set in a container; GNU, BSD
+# and BusyBox tar all take it.
+tar -xzof "$archive" -C "$work"
 if [ "$archive" = "$work/$file" ]; then rm -f "$work/$file"; fi
 package=$work/yuyu-daemon-$os-$arch
 [ -x "$package/bin/yuyu" ] || fail "$file holds no bin/yuyu; nothing was installed"

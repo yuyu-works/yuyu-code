@@ -6,6 +6,7 @@ import { formatShortcut } from '@renderer/lib/platform'
 import { Glyph } from '@renderer/features/shell/glyph'
 import type { SelectOption } from './levels'
 import { MODE_GLYPH, modeLook, nextMode } from './modes'
+import { useOptionNames } from './option-names'
 import { useSelectPick, type Select } from './use-pick'
 
 /** Optional extensions for the permission mode dropdown (e.g. Bot ceiling gating and footer note). */
@@ -40,6 +41,7 @@ export function useModeControl(
   options?: ModeControlOptions,
 ): ModeControlProps {
   const { t } = useTranslation('composer')
+  const names = useOptionNames()
   const scopeKey = options?.scopeKey
   const [value, pick] = useSelectPick(option, onSelect, { scopeKey })
   // Tracks rapid Shift+Tab presses before React commits the updated selection value.
@@ -78,7 +80,7 @@ export function useModeControl(
     const note = pending && choice.value === pending.value && pendingHint ? pendingHint : undefined
     return {
       id: choice.value,
-      label: nameWords(choice),
+      label: names.choice(nameWords(choice)),
       icon: <Glyph icon={MODE_GLYPH[look]} />,
       ...(note ? { note } : {}),
       ...(look === 'full' ? { tone: 'alert' as const } : {}),

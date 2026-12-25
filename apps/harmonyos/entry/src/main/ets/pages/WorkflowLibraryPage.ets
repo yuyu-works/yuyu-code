@@ -23,6 +23,8 @@ import {
 } from '../theme/WorkflowStrings';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 const GROUP_ORDER: WorkflowGroupKind[] = ['official', 'community', 'added', 'yours'];
 
@@ -91,6 +93,11 @@ export struct WorkflowLibraryPage {
     return out;
   }
 
+  /** Read again for the inner list, which would otherwise keep the workflows its heading was drawn with. */
+  private workflowsInGroup(group: string): WorkflowEntry[] {
+    return this.grouped().find((grp: WorkflowGroup): boolean => grp.group === group)?.items ?? [];
+  }
+
   private async doRefresh(): Promise<void> {
     if (this.hostId.length === 0) return;
     this.refreshing = true;
@@ -136,7 +143,7 @@ export struct WorkflowLibraryPage {
         // Header bar
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+            BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
           }
           .width(36)
           .height(36)
@@ -264,7 +271,7 @@ export struct WorkflowLibraryPage {
 
                       Column({ space: 8 }) {
                         ForEach(
-                          grp.items,
+                          this.workflowsInGroup(grp.group),
                           (wf: WorkflowEntry) => {
                             this.WorkflowTile(wf);
                           },
@@ -284,6 +291,7 @@ export struct WorkflowLibraryPage {
             .padding({ left: 16, right: 16, top: 8, bottom: this.bottomInset + 32 })
             .alignItems(HorizontalAlign.Start);
           }
+          .align(Alignment.Top)
           .width('100%')
           .height('100%')
           .scrollBar(BarState.Off)
@@ -391,11 +399,7 @@ export struct WorkflowLibraryPage {
   @Builder
   private AddWorkflowModal() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => { this.showAddModal = false; });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.showAddModal = false; } });
 
       Column({ space: 12 }) {
         Row() {

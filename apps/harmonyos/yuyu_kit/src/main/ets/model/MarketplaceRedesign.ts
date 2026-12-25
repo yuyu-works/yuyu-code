@@ -26,6 +26,7 @@ import type {
   PluginMemoryBackendDecl,
   PluginMemoryCapabilities,
 } from './MemoryModels';
+import type { PluginAllowanceItem } from './HostAdminModels';
 import type { MemoryLayer } from './ThreadRequestModels';
 
 /** Top-level two-space segment ids: Discover and Installed. */
@@ -193,6 +194,10 @@ export interface InspectedPluginPlan {
   hasScript: boolean;
   memoryBackend?: PluginMemoryBackendDecl | null;
   permissions: string[];
+  allows: PluginAllowanceItem[];
+  native: boolean;
+  nativePrograms: string[];
+  nativeSource: string | null;
   replaces: string | null;
   blocked: string | null;
   warnings: string[];
@@ -828,18 +833,40 @@ export function buildBeforeYouInstallFacts(
     const hasScript = pluginPlan !== null && pluginPlan.hasScript;
     if (hasScript) {
       const domains: string[] = [];
+      let hasCustomNetwork = false;
       for (let i = 0; i < perms.length; i++) {
         if (perms[i].startsWith('network:')) {
-          domains.push(perms[i].substring(8));
+          const domain = perms[i].substring(8);
+          if (domain.length > 0) {
+            domains.push(domain);
+          }
+        } else if (perms[i] === 'network.custom') {
+          hasCustomNetwork = true;
         }
+      }
+      let subtitle: string;
+      if (domains.length > 0 && hasCustomNetwork) {
+        subtitle = zh
+          ? `仅可访问 ${domains.join(', ')}，以及你给它填的地址。`
+          : `It can reach ${domains.join(', ')}, and the addresses you enter for it.`;
+      } else if (domains.length > 0) {
+        subtitle = zh
+          ? `仅可访问 ${domains.join(', ')}。`
+          : `It can reach ${domains.join(', ')} and nothing else.`;
+      } else if (hasCustomNetwork) {
+        subtitle = zh
+          ? '仅可访问你给它填的地址。'
+          : 'It can reach only the addresses you enter for it.';
+      } else {
+        subtitle = zh
+          ? '仅能访问声明的权限范围。'
+          : 'Reaches only what its declared permissions allow.';
       }
       facts.push({
         id: 'sandbox',
         icon: 'shield-check',
         title: zh ? `运行在${YUYU_CHINESE_NAME} 沙箱中` : `Runs in ${YUYU_NAME}'s sandbox`,
-        subtitle: domains.length > 0
-          ? (zh ? `仅可访问 ${domains.join(', ')}。` : `It can reach ${domains.join(', ')} and nothing else.`)
-          : (zh ? '仅能访问声明的权限范围。' : 'Reaches only what its declared permissions allow.'),
+        subtitle,
       });
     } else {
       facts.push({
@@ -1234,6 +1261,45 @@ function parseRawMemoryBackendDecl(raw: unknown): PluginMemoryBackendDecl | null
   return decl;
 }
 
+function parsePluginAllowanceItems(raw: unknown): PluginAllowanceItem[] {
+  const list = arrOf(raw);
+  const out: PluginAllowanceItem[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const it = recOf(list[i]);
+    if (it === null) continue;
+    const rawItem = strOf(it['item']);
+    const item: 'skill' | 'command' = rawItem === 'command' ? 'command' : 'skill';
+    const name = strOf(it['name']);
+    const rawKind = strOf(it['kind']);
+    const kind: 'tool' | 'field' | 'runs' | 'unknown' =
+      rawKind === 'tool' || rawKind === 'field' || rawKind === 'runs' || rawKind === 'unknown'
+        ? rawKind
+        : 'unknown';
+    const what = strOf(it['what']);
+    const high = it['high'] === true || kind === 'unknown' || kind === 'runs';
+    out.push({ item, name, kind, what, high });
+  }
+  return out;
+}
+
+function extractProgramLabel(raw: unknown): string {
+  const p = recOf(raw);
+  if (p === null) return '';
+  const run = strOf(p['run']);
+  const path = strOf(p['path']);
+  const url = strOf(p['url']);
+  const at = run.length > 0 ? run : (path.length > 0 ? path : url);
+  if (at.length === 0) return '';
+  const parts = at.split('/');
+  const tail = parts.length > 0 ? parts[parts.length - 1] : at;
+  if (run.length > 0 || path.length > 0) return tail;
+  try {
+    return decodeURIComponent(tail);
+  } catch {
+    return tail;
+  }
+}
+
 /** Decodes `plugins.inspect` response (`PluginPlan`). */
 export function parseInspectedPluginPlan(raw: Object | null | undefined): InspectedPluginPlan | null {
   const rec = recOf(raw);
@@ -1278,6 +1344,26 @@ export function parseInspectedPluginPlan(raw: Object | null | undefined): Inspec
     if (label.length > 0) tools.push(label);
   }
 
+  const allows = parsePluginAllowanceItems(c['allows']);
+  const programsRec = recOf(c['programs']);
+  const plannedProgramRec = recOf(rec['program']);
+  const nativePrograms: string[] = [];
+  if (plannedProgramRec !== null) {
+    const ownLabel = extractProgramLabel(plannedProgramRec['own']);
+    if (ownLabel.length > 0) nativePrograms.push(ownLabel);
+  }
+  if (nativePrograms.length === 0 && programsRec !== null) {
+    const rawProgs = arrOf(programsRec['programs']);
+    for (let i = 0; i < rawProgs.length; i++) {
+      const label = extractProgramLabel(rawProgs[i]);
+      if (label.length > 0 && nativePrograms.indexOf(label) < 0) {
+        nativePrograms.push(label);
+      }
+    }
+  }
+  const nativeSource = programsRec !== null ? optStrOf(programsRec['source']) : null;
+  const hasNative = c['native'] === true || programsRec !== null || plannedProgramRec !== null || nativePrograms.length > 0;
+
   return {
     token,
     name: strOf(c['name']),
@@ -1302,6 +1388,10 @@ export function parseInspectedPluginPlan(raw: Object | null | undefined): Inspec
     hasScript: recOf(c['script']) !== null,
     memoryBackend: parseRawMemoryBackendDecl(c['memoryBackend']),
     permissions: strListOf(c['permissions']),
+    allows,
+    native: hasNative,
+    nativePrograms,
+    nativeSource,
     replaces: optStrOf(rec['replaces']),
     blocked: optStrOf(rec['blocked']),
     warnings: strListOf(c['warnings']),

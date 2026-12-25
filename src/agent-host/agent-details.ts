@@ -658,6 +658,7 @@ export function configLocations(
     }
     case 'doubao':
     case 'openclaw':
+    case 'plugin':
     case 'fake-agent':
       return []
   }

@@ -17,7 +17,7 @@ import {
   type PlatformTool,
   type PluginPlatform,
 } from '@shared/plugin-platform'
-import { entryNameProblem, isReservedEntryIcon } from '@shared/plugin-pages'
+import { isReservedEntryIcon } from '@shared/plugin-pages'
 import { isPluginViewIcon, PLUGIN_VIEW_LIMITS } from '@shared/plugin-views'
 import {
   appRelease,
@@ -38,6 +38,7 @@ import {
   UNPRINTABLE_LINE,
   UNPRINTABLE_TEXT,
   badField,
+  checkEntryName,
   isRecord,
   refusal,
   shortTexts,
@@ -48,6 +49,7 @@ const WHERE = `extensions["${YUYU_PLUGIN_NAMESPACE}"]`
 const CAPABILITY = /^yuyu\.[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*@[1-9][0-9]*$/
 const ID = /^[a-z][a-z0-9-]*$/
 const SECRET_FIELDS = new Set(['key', 'type', 'title', 'required', 'sync', 'access'])
+const PLATFORM_TOOL_LIMITS = { tools: 16, arguments: 16 } as const
 
 export const YUYU_FIELDS = new Set([
   'app',
@@ -164,7 +166,7 @@ function icon(value: unknown, at: string) {
 /** A page's or sidebar entry's name, in every language, must not pass for the app's own. */
 function entryTitle(value: unknown, at: string): PluginTexts {
   const localized = title(value, at)
-  if (Object.values(localized).some(entryNameProblem)) throw badField(`${at}.title`)
+  for (const label of Object.values(localized)) checkEntryName(label, `${at}.title`)
   return localized
 }
 
@@ -388,7 +390,7 @@ function tool(value: unknown, at: string): PlatformTool {
   )
     throw badField(`${at}.intent`)
   if (page !== undefined && typeof page !== 'string') throw badField(`${at}.page`)
-  if (!isRecord(raw.input) || Object.keys(raw.input).length > PLUGIN_TOOL_LIMITS.arguments)
+  if (!isRecord(raw.input) || Object.keys(raw.input).length > PLATFORM_TOOL_LIMITS.arguments)
     throw badField(`${at}.input`)
   const input: PlatformTool['input'] = {}
   for (const [key, argument] of Object.entries(raw.input)) {
@@ -480,7 +482,7 @@ export function parsePlatform(raw: Record<string, unknown>): PluginPlatform {
     if (item.secretKey && !available.delete(item.secretKey))
       throw badField(`${WHERE}.profiles.secretKey`)
   }
-  const tools = list(raw.tools, PLUGIN_TOOL_LIMITS.tools, `${WHERE}.tools`, tool)
+  const tools = list(raw.tools, PLATFORM_TOOL_LIMITS.tools, `${WHERE}.tools`, tool)
   unique(
     tools.map((item) => item.name),
     `${WHERE}.tools`,
@@ -521,7 +523,7 @@ export function checkPlatformEntry(entry: PluginPlatform, kettu: YuyuEntry | nul
     throw badField(`${WHERE}.settings`)
   if (entry.tools.length && !permissions.includes('tools')) throw badField('sh.kettu.permissions')
   const tools = [...(kettu?.tools ?? []), ...entry.tools]
-  if (tools.length > PLUGIN_TOOL_LIMITS.tools) throw badField(`${WHERE}.tools`)
+  if (tools.length > PLATFORM_TOOL_LIMITS.tools) throw badField(`${WHERE}.tools`)
   unique(
     tools.map((item) => item.name),
     `${WHERE}.tools`,

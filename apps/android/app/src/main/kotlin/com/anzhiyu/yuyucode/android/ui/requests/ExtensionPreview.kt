@@ -37,7 +37,9 @@ internal fun ExtensionChangeEntry.previewRows(): List<Pair<String, String>> = bu
     if (item.kind == "skill") {
         val agents = (item.agents as? MarketAgents.Some)?.ids?.joinToString() ?: YuyuStrings.t("All agents")
         add(YuyuStrings.t("Agents") to agents)
-        if (item.allowedTools.isNotEmpty()) add(YuyuStrings.t("Allowed tools") to item.allowedTools.joinToString())
+    }
+    if (item.allowedTools.isNotEmpty()) {
+        add(YuyuStrings.t("Allowed without asking") to item.allowedTools.joinToString())
     }
     item.runtimeTier?.let { tier ->
         val runtime = when (tier) {

@@ -210,7 +210,8 @@ import Testing
     #expect(desktop.name == "slide.pptx")
     #expect(desktop.crumbs == ["sub"])
 
-    let volume = FileAccessPathClassifier.describeFileAccessPath("/Volumes/BackupDrive/Archives/2026.zip", homeDir: home)
+    let volume = FileAccessPathClassifier.describeFileAccessPath(
+      "/Volumes/BackupDrive/Archives/2026.zip", homeDir: home)
     #expect(volume.category == .volumes)
     #expect(volume.name == "2026.zip")
     #expect(volume.crumbs == ["BackupDrive", "Archives"])

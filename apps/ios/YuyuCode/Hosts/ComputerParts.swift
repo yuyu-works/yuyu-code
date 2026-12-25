@@ -53,54 +53,6 @@ extension PageHero where Trail == EmptyView {
   }
 }
 
-/// Three figures in one card (`.figs`), the numbers on one baseline, each opening what it counts.
-struct FigureStrip: View {
-  struct Figure {
-    let value: Int
-    let label: Text
-    var attention = false
-    var mark: AnyView?
-    var action: (() -> Void)?
-  }
-
-  let figures: [Figure]
-
-  var body: some View {
-    HStack(spacing: 0) {
-      ForEach(Array(figures.enumerated()), id: \.offset) { index, figure in
-        if index > 0 { Rectangle().fill(Palette.line).frame(width: 0.5).padding(.vertical, 13) }
-        Button {
-          figure.action?()
-        } label: {
-          VStack(alignment: .leading, spacing: 1) {
-            Text(figure.value, format: .number)
-              .font(Typography.scaled(26, .semibold, relativeTo: .title))
-              .monospacedDigit()
-              .foregroundStyle(figure.attention && figure.value > 0 ? Palette.att : Palette.ink)
-            HStack(spacing: 5) {
-              if let mark = figure.mark { mark }
-              figure.label
-            }
-            .font(Typography.scaled(12.5, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 14)
-          .padding(.top, 12)
-          .padding(.bottom, 11)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(figure.action == nil)
-        .accessibilityElement(children: .combine)
-      }
-    }
-    .hairlineCard()
-    .formBareRow()
-  }
-}
-
 /// A section's title with its count and a link at its end: "Agents  5 ... Manage ›", with what
 /// `before` shows left of the link.
 struct LinkHeader<Before: View>: View {
@@ -239,7 +191,7 @@ struct AgentListRow: View {
       if let window = host.planLimits(of: agent).tightest(now: context.date.timeIntervalSince1970 * 1000) {
         UsageColumns(window: window)
       } else if let balance = agent.balances?.first ?? agent.balance {
-        Text(balance.amount, format: .currency(code: balance.currency))
+        Text(verbatim: balance.formattedAmount())
           .font(Typography.scaled(13, .medium, relativeTo: .footnote))
           .foregroundStyle(Palette.ink2)
       }

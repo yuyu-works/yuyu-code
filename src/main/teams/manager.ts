@@ -188,6 +188,7 @@ import {
   readTeamSecrets,
   readTeamState,
   teamDirPath,
+  TeamFileUnreadableError,
   wipeTeamSecretsAndCache,
   writeTeamRepoBindings,
   writeTeamSecrets,
@@ -2611,7 +2612,20 @@ export class TeamManager {
     if (!isLocked(localState, null, checking)) {
       const { userDataPath } = this.options
       const { storageKey, accountId } = ctx
-      const bindings = await readTeamRepoBindings(userDataPath, storageKey, accountId, teamId)
+      const bindings = await readTeamRepoBindings(
+        userDataPath,
+        storageKey,
+        accountId,
+        teamId,
+      ).catch((error: unknown) => {
+        if (error instanceof TeamFileUnreadableError) {
+          this.options.log.warn(
+            `Could not read local repo bindings for team ${teamId}: ${error.message}`,
+          )
+          return {} as Record<string, LocalRepoBindingRecord>
+        }
+        throw error
+      })
       const rows = projectRows ?? projects.map((p) => ({ id: p.projectId, code: p.code }))
       projects = []
       for (const row of rows) {

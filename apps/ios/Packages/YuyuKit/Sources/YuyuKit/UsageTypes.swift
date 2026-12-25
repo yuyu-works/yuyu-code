@@ -546,6 +546,16 @@ public struct ContextList: Codable, Hashable, Sendable {
       self.detail = detail
       self.tokens = tokens
     }
+
+    /// Display title and optional detail for a context breakdown list row: built-in Yuyu Code tools
+    /// show their localized brand title and omit the redundant `kettu` server detail.
+    public func displayRow(listName: String) -> (name: String, detail: String?) {
+      let titled = YuyuBrand.toolTitle(name)
+      let isBuiltin = titled != name
+      let showsDetail = listName.caseInsensitiveCompare("skills") != .orderedSame && !isBuiltin
+      let shownDetail = showsDetail ? detail?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+      return (titled, shownDetail?.isEmpty == false ? detail : nil)
+    }
   }
 
   public var name: String
@@ -998,7 +1008,9 @@ extension [PlanLimit] {
   }
 
   private static func normalizeVersion(_ text: String) -> String {
-    text.replacing(#/(\d+)\.0(?=$|[^0-9])/#) { match in
+    // Most names have no such version, and the pattern costs far more than a look for one.
+    guard text.contains(".0") else { return text }
+    return text.replacing(#/(\d+)\.0(?=$|[^0-9])/#) { match in
       String(match.1)
     }
   }
@@ -1147,6 +1159,112 @@ public struct BalanceTotal: Hashable, Sendable {
   public var currency: String
   /// Every wallet, each in its own currency, for what is read out beside the amount.
   public var wallets: [ProviderBalance]
+}
+
+extension ProviderBalance {
+  private static let englishLabels: [String: String] = [
+    "Paid overage on": "Paid overage on · charges so far",
+  ]
+
+  private static let chineseLabels: [String: String] = [
+    "Balance": "余额",
+    "Prepaid balance": "预付余额",
+    "Extra usage": "额外用量",
+    "Add-on credits": "加购积分",
+    "Org resource pack": "组织资源包",
+    "Dedicated credits": "专属积分",
+    "Workspace AI Credits": "Workspace AI 积分",
+    "Recharge balance": "充值余额",
+    "Bonus balance": "赠送余额",
+    "Bonus credits": "赠送积分",
+    "Paid overage on": "已开启超额付费 · 目前费用",
+  ]
+
+  private static let isoCurrencyCodes: Set<String> = Set(Locale.Currency.isoCurrencies.map(\.identifier))
+
+  private static func isChinese(_ locale: Locale) -> Bool {
+    locale.language.languageCode?.identifier == "zh"
+      || locale.identifier.lowercased().hasPrefix("zh")
+  }
+
+  /// Translates a host-sent English balance name into `locale`, matching desktop's `BALANCE_LABELS`;
+  /// unknown product names stay as sent.
+  public static func localizedLabel(_ label: String, locale: Locale = ShownLanguage.locale) -> String {
+    if isChinese(locale) {
+      return chineseLabels[label] ?? label
+    }
+    return englishLabels[label] ?? label
+  }
+
+  /// This balance's localized display name.
+  public func localizedLabel(locale: Locale = ShownLanguage.locale) -> String {
+    Self.localizedLabel(label, locale: locale)
+  }
+
+  /// Translates known non-currency balance units (`credits`, `requests`) to match desktop's
+  /// `plan-limit-card.tsx`; other units keep their original casing.
+  public static func localizedUnit(_ unit: String, locale: Locale = ShownLanguage.locale) -> String {
+    let trimmed = unit.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let chinese = isChinese(locale)
+    switch trimmed.lowercased() {
+    case "credits": return chinese ? "积分" : "credits"
+    case "requests": return chinese ? "高级请求" : "premium requests"
+    default: return trimmed
+    }
+  }
+
+  /// Formats a plan balance matching desktop's `planBalance`: ISO currency codes as localized
+  /// money, other units as localized numbers (up to 2 fraction digits, whole numbers without
+  /// decimals) followed by the localized unit without uppercasing unknown units.
+  public static func formattedAmount(
+    _ amount: Double,
+    currency: String,
+    locale: Locale = ShownLanguage.locale
+  ) -> String {
+    let safe = GeometrySafety.finite(amount)
+    let normalized = safe == 0 ? 0 : safe
+    let trimmed = currency.trimmingCharacters(in: .whitespacesAndNewlines)
+    let upper = trimmed.uppercased()
+    if upper.count == 3, isoCurrencyCodes.contains(upper) {
+      return normalized.formatted(
+        .currency(code: upper)
+          .precision(.fractionLength(2))
+          .locale(locale))
+    }
+    let number = normalized.formatted(
+      .number
+        .precision(.fractionLength(0...2))
+        .locale(locale))
+    let unit = localizedUnit(trimmed, locale: locale)
+    return unit.isEmpty ? number : "\(number) \(unit)"
+  }
+
+  /// This balance's formatted amount in `locale`.
+  public func formattedAmount(locale: Locale = ShownLanguage.locale) -> String {
+    Self.formattedAmount(amount, currency: currency, locale: locale)
+  }
+
+  /// Localized calendar expiry note matching the desktop (`Expires <date>` / `Expired <date>`,
+  /// `<date> 到期` / `已于 <date> 过期`), using the app's language and the device's time zone.
+  public func expiryNote(
+    now: Double = Date.now.timeIntervalSince1970 * 1000,
+    locale: Locale = ShownLanguage.locale,
+    timeZone: TimeZone = .current
+  ) -> String? {
+    guard let expiresAt, expiresAt.isFinite, expiresAt > 0 else { return nil }
+    let formatter = DateFormatter()
+    formatter.locale = locale
+    formatter.timeZone = timeZone
+    formatter.dateStyle = .medium
+    formatter.timeStyle = .none
+    let dateText = formatter.string(from: Date(timeIntervalSince1970: expiresAt / 1000))
+    let chinese = Self.isChinese(locale)
+    if expiresAt <= now {
+      return chinese ? "已于 \(dateText) 过期" : "Expired \(dateText)"
+    }
+    return chinese ? "\(dateText) 到期" : "Expires \(dateText)"
+  }
 }
 
 extension [ProviderBalance] {

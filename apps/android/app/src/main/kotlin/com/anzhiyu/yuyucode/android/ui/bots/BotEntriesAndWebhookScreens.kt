@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -83,6 +84,7 @@ import com.anzhiyu.yuyucode.kit.model.BotWebhookAnswerStatus
 import com.anzhiyu.yuyucode.kit.model.BotWebhookAuthMode
 import com.anzhiyu.yuyucode.kit.model.BotWebhookInput
 import com.anzhiyu.yuyucode.kit.model.BotWebhookSecretResult
+import com.anzhiyu.yuyucode.kit.model.PluginSetting
 import com.anzhiyu.yuyucode.kit.model.PluginText
 import com.anzhiyu.yuyucode.kit.model.cleanBotWebhookAuthHeader
 import com.anzhiyu.yuyucode.kit.model.isValidBotWebhookAuthHeaderInput
@@ -91,6 +93,13 @@ import java.util.Locale
 // ============================================================================
 // 1. BotChannelEntryScreen (1:1 & shared channel credentials, /pair, owners, groups, safety)
 // ============================================================================
+
+internal fun channelSelectableGrantLevels(currentLevel: BotGrantLevel): List<BotGrantLevel> =
+    if (currentLevel == BotGrantLevel.FULL) {
+        BotGrantLevel.upTo(BotGrantLevel.FULL)
+    } else {
+        BotGrantLevel.upTo(BotGrantLevel.COMMANDS)
+    }
 
 @Composable
 fun BotChannelEntryScreen(
@@ -176,8 +185,8 @@ fun BotChannelEntryScreen(
         val conn = channel.connection(bot.id)
         val binding = bot.binding(channel.channelKey)
         val effectiveCode = pairingCode ?: conn?.pairingCode ?: channel.pairingCode
-        val maxLevels = remember { BotGrantLevel.upTo(BotGrantLevel.FULL) }
         val currentLevel = binding?.maxLevel ?: BotGrantLevel.READ
+        val maxLevels = remember(currentLevel) { channelSelectableGrantLevels(currentLevel) }
 
         fun updateBinding(patch: BotChannelBindingPatch) {
             if (!isOnline) return
@@ -593,7 +602,9 @@ fun BotChannelEntryScreen(
                             options = maxLevels.map { it to BotV2Labels.grantLevelLabel(it) },
                             selected = currentLevel,
                             onSelect = { lvl ->
-                                if (isOnline) updateBinding(BotChannelBindingPatch(maxLevel = lvl))
+                                if (isOnline && lvl != BotGrantLevel.FULL) {
+                                    updateBinding(BotChannelBindingPatch(maxLevel = lvl))
+                                }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -665,10 +676,9 @@ private fun BotChannelConnectSheet(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val fields = channel.connection?.fields.orEmpty()
-    val existingValues = channel.connection(bot.id)?.fields.orEmpty()
     val values = remember(channel.channelKey, bot.id) {
         mutableStateMapOf<String, String>().apply {
-            fields.forEach { f -> put(f.key, existingValues[f.key].orEmpty()) }
+            channel.connection?.let { putAll(it.startingValues(channel.connection(bot.id))) }
         }
     }
     var saving by remember { mutableStateOf(false) }
@@ -714,23 +724,32 @@ private fun BotChannelConnectSheet(
                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.card)
-                            .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    ) {
-                        BasicTextField(
+                    if (field.isSelect) {
+                        ConnectionChoiceField(
+                            field = field,
                             value = values[field.key].orEmpty(),
-                            onValueChange = { values[field.key] = it },
-                            singleLine = true,
-                            visualTransformation = if (field.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
-                            textStyle = YuyuType.code.copy(fontSize = 13.sp, color = colors.ink),
-                            cursorBrush = SolidColor(colors.control),
-                            modifier = Modifier.fillMaxWidth(),
+                            locale = locale,
+                            onPick = { values[field.key] = it },
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.card)
+                                .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            BasicTextField(
+                                value = values[field.key].orEmpty(),
+                                onValueChange = { values[field.key] = it },
+                                singleLine = true,
+                                visualTransformation = if (field.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                                textStyle = YuyuType.code.copy(fontSize = 13.sp, color = colors.ink),
+                                cursorBrush = SolidColor(colors.control),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                     if (!desc.isNullOrBlank()) {
                         Text(text = desc, style = YuyuType.tag, color = colors.ink3)
@@ -764,6 +783,60 @@ private fun BotChannelConnectSheet(
                     }
                 },
             )
+        }
+    }
+}
+
+/** A field whose plugin lists its values, such as the region a service runs in. */
+@Composable
+private fun ConnectionChoiceField(
+    field: PluginSetting,
+    value: String,
+    locale: String,
+    onPick: (String) -> Unit,
+) {
+    val colors = Palette.colors
+    val options = field.options.orEmpty()
+    val chosen = options.firstOrNull { it.value == value }
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.card)
+                .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
+                .clickable(role = Role.DropdownList) { open = true }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = chosen?.shownTitle(locale) ?: YuyuStrings.t("Choose"),
+                style = YuyuType.body.copy(fontSize = 13.sp),
+                color = if (chosen == null) colors.ink3 else colors.ink,
+                modifier = Modifier.weight(1f),
+            )
+            YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = colors.raised,
+        ) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(text = option.shownTitle(locale), style = YuyuType.body, color = colors.ink) },
+                    trailingIcon = if (option.value == value) {
+                        { YuyuIconView(icon = YuyuIcon.Check, size = 16.dp, tint = colors.control) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        open = false
+                        onPick(option.value)
+                    },
+                )
+            }
         }
     }
 }
@@ -996,9 +1069,9 @@ fun BotWebhookDetailScreen(
                         )
                         Text(text = YuyuStrings.t("Maximum permission level"), style = YuyuType.tag, color = colors.ink3)
                         YuyuSegmentedControl(
-                            options = BotGrantLevel.upTo(BotGrantLevel.FULL).map { it to BotV2Labels.grantLevelLabel(it) },
+                            options = channelSelectableGrantLevels(maxLevel).map { it to BotV2Labels.grantLevelLabel(it) },
                             selected = maxLevel,
-                            onSelect = { maxLevel = it },
+                            onSelect = { lvl -> if (lvl != BotGrantLevel.FULL) maxLevel = lvl },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (dirty && isOnline) {
@@ -1343,9 +1416,9 @@ fun BotNewWebhookSheet(
             )
             Text(text = YuyuStrings.t("Maximum permission level"), style = YuyuType.tag, color = colors.ink3)
             YuyuSegmentedControl(
-                options = BotGrantLevel.upTo(BotGrantLevel.FULL).map { it to BotV2Labels.grantLevelLabel(it) },
+                options = channelSelectableGrantLevels(maxLevel).map { it to BotV2Labels.grantLevelLabel(it) },
                 selected = maxLevel,
-                onSelect = { maxLevel = it },
+                onSelect = { lvl -> if (lvl != BotGrantLevel.FULL) maxLevel = lvl },
                 modifier = Modifier.fillMaxWidth(),
             )
 

@@ -19,6 +19,19 @@ export interface CheckRow {
   mono?: boolean
 }
 
+/** Whether a publish card may state that installing the package runs nothing. */
+export function publishRunsNothing(
+  ask: Pick<MarketPublishAsk, 'runs' | 'adds' | 'plugin'>,
+): boolean {
+  return (
+    ask.runs.length === 0 &&
+    !ask.plugin?.script &&
+    ask.plugin?.native !== true &&
+    !ask.plugin?.permissions.includes('native') &&
+    !ask.adds.some((group) => group.label === 'native')
+  )
+}
+
 /** A problem as one line: the file it is in, then what is wrong. */
 export function problemLine(problem: MarketProblem): string {
   return `${problem.path ? `${problem.path}: ` : ''}${problem.text ?? problem.message}`
@@ -56,7 +69,14 @@ export function checkRows(
   row('paths', t('publishFlow.review.check.paths'), [t('publishFlow.review.check.pathsOk')])
 
   const script = ask.plugin?.script ? [ask.plugin.script.entry] : []
-  const runs = [...ask.runs, ...script]
+  const nativeGroup = ask.adds.find((group) => group.label === 'native')
+  const nativeRuns =
+    ask.runs.length === 0 && !ask.plugin?.script && !publishRunsNothing(ask)
+      ? nativeGroup?.items.length
+        ? nativeGroup.items
+        : ['native']
+      : []
+  const runs = [...ask.runs, ...script, ...nativeRuns]
   rows.push(
     runs.length === 0
       ? { id: 'runs', state: 'ok', title: t('publishFlow.review.check.runsNothing'), lines: [] }

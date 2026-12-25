@@ -7,9 +7,10 @@ import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
 import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
-import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { ROUTINE_KEEP_ALL_RUNS_FEATURE } from '@shared/remote/protocol'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { resolveRoutineBot } from '@shared/routine-bot'
+import { hostSendsRoutineResults, type RoutineDelivery } from '@shared/routine-delivery'
 import type { RoutineSaveOutcome } from '@shared/routine-editing-draft'
 import {
   applyNewRoutineProjectChange,
@@ -35,10 +36,12 @@ import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isEditable } from '@renderer/features/artifacts/keys'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { ProjectMenu } from '@renderer/features/session/new-session/project-menu'
+import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import {
   readHostDefaultAgent,
@@ -87,6 +90,7 @@ import {
   useWindowHostAway,
   windowHost,
 } from '@renderer/stores/window-host'
+import { DeliveryField } from './delivery-field'
 import { routineExample, type RoutineExampleId } from './examples'
 import { Head, Notice, Row, Select, SettingsStyles } from './kit'
 import {
@@ -267,10 +271,18 @@ function NewRoutineForm({
     setValues(initialValues(resolvedDefaultAgent, hostId))
   }
   const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(initial.form.timeLimit)
-  const [chosenKept, setKept] = useState<KeptRuns>(initial.form.kept)
+  const [kept, setKept] = useState<KeptRuns>(initial.form.kept)
   const keepsAll = useHostWelcomes(hostId, ROUTINE_KEEP_ALL_RUNS_FEATURE)
-  // The copy of a routine that keeps all may go to a host that takes only a number.
-  const kept = keepsAll ? chosenKept : keptRunFields(chosenKept).keptRunSessions
+  const effectiveKept: KeptRuns = !keepsAll && kept === 'all' ? 200 : kept
+  const keptOptions = {
+    value: `${effectiveKept}` as `${KeptRuns}`,
+    options: keptRunsOptions(keepsAll),
+    description: !keepsAll
+      ? t('routine.keptRunsOlderHost')
+      : effectiveKept === 'all'
+        ? t('routine.keptRunsAllDescription')
+        : t('routine.keptRunsDescription'),
+  }
   const [scope, setScope] = useState<PermissionScope>(initial.form.scope)
   const [botFullAccess, setBotFullAccess] = useState(initial.form.botFullAccess === true)
   const [readRoots, setReadRoots] = useState<string[]>(initial.form.readRoots)
@@ -279,6 +291,7 @@ function NewRoutineForm({
   )
   const [allowSubsessions, setAllowSubsessions] = useState(initial.form.allowSubsessions)
   const [botId, setBotId] = useState<string | null>(initial.form.botId)
+  const [deliverTo, setDeliverTo] = useState<RoutineDelivery | null>(initial.form.deliverTo ?? null)
   const [schedule, setSchedule] = useState<Schedule>(initial.form.schedule)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
   const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
@@ -304,13 +317,14 @@ function NewRoutineForm({
       userPickedAgent,
       values,
       timeLimit,
-      kept: chosenKept,
+      kept,
       scope,
       botFullAccess,
       readRoots,
       permissionMode,
       allowSubsessions,
       botId,
+      deliverTo,
       schedule,
     })
   }, [
@@ -327,13 +341,14 @@ function NewRoutineForm({
     userPickedAgent,
     values,
     timeLimit,
-    chosenKept,
+    kept,
     scope,
     botFullAccess,
     readRoots,
     permissionMode,
     allowSubsessions,
     botId,
+    deliverTo,
     schedule,
   ])
 
@@ -425,10 +440,17 @@ function NewRoutineForm({
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
           ...(botId ? { botId } : {}),
           timeLimitMinutes: timeLimit,
-          ...keptRunFields(kept),
+          ...keptRunFields(effectiveKept),
         },
         targetHostId,
       )
+      if (botId && deliverTo) {
+        // The Routine is made by now: its page opens either way, without the chat it could not take.
+        await useRoutinesStore
+          .getState()
+          .setDelivery(routine.id, deliverTo)
+          .catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
+      }
       discardingRef.current = true
       clearNewRoutineDraft(draftKey)
       openRoutine(routine.id, { replace: true })
@@ -551,6 +573,7 @@ function NewRoutineForm({
                 setReadRoots(next.readRoots)
                 setBotId(next.botId)
                 setBotFullAccess(false)
+                setDeliverTo(null)
               }
             }}
             onProjectError={setError}
@@ -576,10 +599,12 @@ function NewRoutineForm({
               markDirty()
               setTimeLimit(nextTimeLimit)
             }}
-            kept={kept}
-            onKept={(nextKept) => {
-              markDirty()
-              setKept(nextKept)
+            kept={{
+              ...keptOptions,
+              choose: (value) => {
+                markDirty()
+                setKept(keptRunsChosen(value))
+              },
             }}
             scope={scope}
             botFullAccess={botFullAccess}
@@ -610,6 +635,12 @@ function NewRoutineForm({
               markDirty()
               setBotId(nextBotId)
               if (nextBotId !== botId) setBotFullAccess(false)
+              setDeliverTo(null)
+            }}
+            deliverTo={deliverTo}
+            onDeliverTo={(to) => {
+              markDirty()
+              setDeliverTo(to)
             }}
             schedule={schedule}
             savedSchedule={null}
@@ -718,7 +749,7 @@ function RoutineFields({
   timeLimit,
   onTimeLimit,
   kept,
-  onKept,
+  holdText = null,
   scope,
   botFullAccess,
   onScope,
@@ -731,6 +762,8 @@ function RoutineFields({
   onAllowSubsessions,
   botId,
   onBotId,
+  deliverTo,
+  onDeliverTo,
   schedule,
   savedSchedule,
   scheduleValidatedAt,
@@ -763,8 +796,16 @@ function RoutineFields({
   onValues: (optionId: string, value: string | boolean) => void
   timeLimit: TimeLimitMinutes
   onTimeLimit: (timeLimit: TimeLimitMinutes) => void
-  kept: KeptRuns
-  onKept: (kept: KeptRuns) => void
+  kept: {
+    value: `${KeptRuns}`
+    options: { value: `${KeptRuns}`; label: string }[]
+    description: string
+    choose: (value: `${KeptRuns}`) => void
+    disabled?: boolean
+    review?: ReactNode
+  }
+  /** Why its runs go no further than the turn that asked for it. */
+  holdText?: string | null
   scope: PermissionScope
   botFullAccess: boolean
   onScope: (scope: PermissionScope, botFullAccess?: boolean) => void
@@ -777,6 +818,8 @@ function RoutineFields({
   onAllowSubsessions: (allow: boolean) => void
   botId: string | null
   onBotId: (botId: string | null) => void
+  deliverTo: RoutineDelivery | null
+  onDeliverTo: (to: RoutineDelivery | null) => void
   schedule: Schedule
   savedSchedule: Schedule | null
   scheduleValidatedAt?: number
@@ -794,6 +837,7 @@ function RoutineFields({
     useHostPlatformsStore((s) => hostPlatformById(s, hostId)) ??
     (hostId === null ? platform : 'linux')
   const hostOffline = useHostAway(hostId) !== null
+  const delivers = hostSendsRoutineResults(useProjectHostVersion(hostId))
   const botsById = useBotsStore((s) => s.byId)
   const botHomes = useBotsStore((s) => s.homes)
   const botsLoaded = useBotsStore((s) => (hostId ?? '') in s.loadedHosts)
@@ -854,9 +898,6 @@ function RoutineFields({
     value: String(minutes) as `${TimeLimitMinutes}`,
     label: minutesLabel(minutes),
   }))
-  const keptOptions = keptRunsOptions(
-    useHostWelcomes(hostId, ROUTINE_KEEP_ALL_RUNS_FEATURE) || kept === 'all',
-  )
 
   return (
     <div className="k-routine__form">
@@ -907,6 +948,9 @@ function RoutineFields({
             />
           </Row>
         )}
+        {botId !== null && delivers && (
+          <DeliveryField hostId={hostId} botId={botId} value={deliverTo} onChange={onDeliverTo} />
+        )}
       </div>
       <Head title={t('routine.schedule')} note={t('routine.scheduleHint')} />
       <ScheduleField
@@ -919,6 +963,14 @@ function RoutineFields({
         {...(onScheduleProblem ? { onProblem: onScheduleProblem } : {})}
       />
       <Head title={t('routine.permissions')} note={t('routine.permissionsHint')} />
+      {holdText && (
+        <div className="ui-sg-card k-perm-extra">
+          <div className="k-perm-notice" role="note">
+            <Icon icon={Alert02Icon} size={15} />
+            <span>{holdText}</span>
+          </div>
+        </div>
+      )}
       <PermissionField
         scope={scope}
         botFullAccess={botFullAccess}
@@ -945,17 +997,14 @@ function RoutineFields({
             onChange={(value) => onTimeLimit(Number(value) as TimeLimitMinutes)}
           />
         </Row>
-        <Row
-          title={t('routine.keptRuns')}
-          note={t(
-            kept === 'all' ? 'routine.keptRunsAllDescription' : 'routine.keptRunsDescription',
-          )}
-        >
+        <Row title={t('routine.keptRuns')} note={kept.description}>
+          {kept.review}
           <Select
             label={t('routine.keptRuns')}
-            value={`${kept}`}
-            options={keptOptions}
-            onChange={(value) => onKept(keptRunsChosen(value))}
+            value={kept.value}
+            options={kept.options}
+            disabled={kept.disabled}
+            onChange={kept.choose}
           />
         </Row>
       </div>

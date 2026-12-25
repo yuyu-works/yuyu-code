@@ -10,10 +10,11 @@ import { Switch } from '@renderer/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { fadeExit } from '@renderer/lib/motion'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useLevelName } from './level-name'
 import { type SelectOption } from './levels'
 import { modelLists, resolveProviderModelName, shownChoice, splitChoiceName } from './model-list'
-import { useOptionNames } from './option-names'
 import { isSelect } from './options'
+import { Notice } from './notice'
 
 function shownOption(option: SelectOption | undefined): string | null {
   if (!option) return null
@@ -62,6 +63,8 @@ export function SwitchStrip({
   pending,
   provider = null,
   providers = [],
+  leftProvider = null,
+  leftUsable = false,
   effortOption,
   currentRoleTitle,
   onSummarize,
@@ -76,6 +79,9 @@ export function SwitchStrip({
   provider?: SessionProviderView | null
   /** Host model providers used to resolve the staged provider and model display names. */
   providers?: readonly ModelProvider[]
+  /** The session's provider the agent does not go on with, and whether it could. */
+  leftProvider?: string | null
+  leftUsable?: boolean
   /** Resolved effort option for the staged agent/provider (null when unsupported). */
   effortOption?: SelectOption | null
   /** Active role title on the session before this switch, if any. */
@@ -85,7 +91,7 @@ export function SwitchStrip({
   onUndo?: () => void
 }) {
   const { t } = useTranslation('composer')
-  const names = useOptionNames()
+  const levelName = useLevelName()
   const agentChanged = pending.agentId !== currentAgentId
   const roleChanged = pending.role !== undefined
   const model = provider ? shownProviderModel(provider, providers, config) : shown(config, 'model')
@@ -93,12 +99,9 @@ export function SwitchStrip({
     effortOption === undefined
       ? config.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
       : effortOption
-  const effort = levelOption
-    ? names.level({
-        value: levelOption.pending?.value ?? String(levelOption.value),
-        name: shownOption(levelOption) ?? '',
-      })
-    : null
+  const effort =
+    levelOption &&
+    levelName(levelOption.pending?.value ?? String(levelOption.value), shownOption(levelOption))
   const mode = shown(config, 'mode')
   const settings = [model, effort, mode].filter(Boolean).join(' · ')
   const exitedRole = pending.prevRoleTitle ?? currentRoleTitle ?? ''
@@ -115,6 +118,13 @@ export function SwitchStrip({
         ? t('switchAgent.stripKeepRole', { agent: agentName, role: currentRoleTitle })
         : t('switchAgent.strip', { agent: agentName })
 
+  const left = leftProvider
+    ? t(leftUsable ? 'switchAgent.leavesProvider' : 'switchAgent.cannotUseProvider', {
+        agent: agentName,
+        provider: leftProvider,
+      })
+    : null
+
   const icon =
     roleChanged && !agentChanged ? (
       <Glyph icon={UserStar01Icon} className="size-4 shrink-0 text-accent-foreground" />
@@ -122,44 +132,65 @@ export function SwitchStrip({
       <Glyph icon={ArrowDataTransferHorizontalIcon} className="size-4 shrink-0 text-tertiary" />
     )
 
+  const summarize = (
+    <Tooltip>
+      <TooltipTrigger
+        render={<label className="flex items-center gap-1.5 text-xs text-secondary" />}
+      >
+        <Switch size="sm" checked={pending.summarize} onCheckedChange={onSummarize} />
+        {t('switchAgent.summarize')}
+      </TooltipTrigger>
+      <TooltipContent>{t('switchAgent.summarizeHint', { agent: agentName })}</TooltipContent>
+    </Tooltip>
+  )
+
   return (
-    <motion.div
-      exit={fadeExit}
-      className="kettu-switch flex w-full animate-in flex-wrap items-center gap-x-2.5 gap-y-1.5 fade-in animation-duration-(--duration-fast)"
+    <Notice
+      kind="switch-agent"
+      place="box"
+      icon={roleChanged && !agentChanged ? UserStar01Icon : ArrowDataTransferHorizontalIcon}
+      title={headline}
+      note={[
+        ...(roleChanged ? [t('switchAgent.carryoverNote'), t('switchAgent.cacheRebuildNote')] : []),
+        settings,
+        left,
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+      buttons={onUndo ? [{ id: 'undo', label: t('switchAgent.undo'), onPress: onUndo }] : undefined}
+      control={summarize}
     >
-      {icon}
-      <div className="min-w-0 flex-[1_1_14rem] text-primary">
-        <p>{headline}</p>
-        {(roleChanged || settings) && (
-          <p className="text-xs text-tertiary">
-            {roleChanged && (
-              <>
-                <span>{t('switchAgent.carryoverNote')}</span>
-                <span aria-hidden="true"> · </span>
-                <span className="text-warning">{t('switchAgent.cacheRebuildNote')}</span>
-                {settings && <span aria-hidden="true"> · </span>}
-              </>
-            )}
-            {settings}
-          </p>
-        )}
-      </div>
-      <div className="ml-auto flex shrink-0 items-center gap-2.5">
-        <Tooltip>
-          <TooltipTrigger
-            render={<label className="flex items-center gap-1.5 text-xs text-secondary" />}
-          >
-            <Switch size="sm" checked={pending.summarize} onCheckedChange={onSummarize} />
-            {t('switchAgent.summarize')}
-          </TooltipTrigger>
-          <TooltipContent>{t('switchAgent.summarizeHint', { agent: agentName })}</TooltipContent>
-        </Tooltip>
-        {onUndo && (
-          <Button size="xs" variant="outline" onClick={onUndo}>
-            {t('switchAgent.undo')}
-          </Button>
-        )}
-      </div>
-    </motion.div>
+      <motion.div
+        exit={fadeExit}
+        className="kettu-switch flex w-full animate-in flex-wrap items-center gap-x-2.5 gap-y-1.5 fade-in animation-duration-(--duration-fast)"
+      >
+        {icon}
+        <div className="min-w-0 flex-[1_1_14rem] text-primary">
+          <p>{headline}</p>
+          {(roleChanged || settings) && (
+            <p className="text-xs text-tertiary">
+              {roleChanged && (
+                <>
+                  <span>{t('switchAgent.carryoverNote')}</span>
+                  <span aria-hidden="true"> · </span>
+                  <span className="text-warning">{t('switchAgent.cacheRebuildNote')}</span>
+                  {settings && <span aria-hidden="true"> · </span>}
+                </>
+              )}
+              {settings}
+            </p>
+          )}
+          {left && <p className="text-xs text-warning">{left}</p>}
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-2.5">
+          {summarize}
+          {onUndo && (
+            <Button size="xs" variant="outline" onClick={onUndo}>
+              {t('switchAgent.undo')}
+            </Button>
+          )}
+        </div>
+      </motion.div>
+    </Notice>
   )
 }

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { access, constants, rm, stat } from 'node:fs/promises'
+import { access, constants, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { app, autoUpdater as squirrel, BrowserWindow, dialog, shell } from 'electron'
 import type { AppUpdater, CancellationToken, ProgressInfo, UpdateFileInfo } from 'electron-updater'
@@ -7,6 +7,7 @@ import { parse as parseYaml } from 'yaml'
 import { buildUpdateDisabled as disabledEn } from '@shared/locales/en/updates.json'
 import { buildUpdateDisabled as disabledZh } from '@shared/locales/zh-CN/updates.json'
 import type { Platform } from '@shared/platform'
+import { localDay } from '@shared/remote/relay-report'
 import type { SettingsFile } from '@shared/settings'
 import {
   GITHUB_RELEASES_LIST_API_URL,
@@ -14,8 +15,9 @@ import {
   MAX_RELEASE_NOTES_RANGE_COUNT,
   isAdjacentPatchUpgrade,
   isPrereleaseVersion,
+  isUpdateSkipped,
   normalizeReleaseVersion,
-  parseReleaseVersion,
+  skipTarget,
   releaseApiUrl,
   releaseUrl,
   updateConfirmationChoices,
@@ -35,7 +37,8 @@ import {
   type UpdatePhase,
   type UpdateStatus,
 } from '@shared/updates'
-import type { AppStateStore } from './app-state'
+import type { AppStateStore, StableCheck } from './app-state'
+import { relaunchArguments, startRelaunch } from './appimage'
 import { loadAutoUpdater } from './auto-updater'
 import { appUpdatesDisabled } from './yuyu/update-policy'
 import { broadcast } from './events'
@@ -54,9 +57,26 @@ import {
   toReleaseNotes,
   type CachedReleaseNotesEntry,
 } from './release-notes-cache'
+import {
+  GitHubRateLimit,
+  RELEASE_NOTES_LIST_MAX_BYTES,
+  RELEASE_NOTES_LIST_PER_PAGE,
+  buildReleaseNotesRange,
+  listReleasesInRange,
+  readFromMirrors,
+  unreadPatchVersions,
+  type GitHubReleasesPage,
+} from './release-notes-range'
 import type { SettingsSection } from './settings-schema'
 import { readBody } from './read-body'
 import { cleanupStaleUpdateCache, updaterCacheDir } from './update-cache'
+import {
+  ChannelChecks,
+  removeOwnPackage,
+  settles,
+  type ChannelCheck,
+  type OwnPackage,
+} from './update-channel'
 import {
   clearUpdateHandoff,
   isSafeWindowsExecutableName,
@@ -71,6 +91,7 @@ import {
   type CancellationErrorConstructor,
 } from './update-http'
 import { DESKTOP_RESUME_DIR_NAME } from './update-range-resume'
+import { downloadAlongSources } from './update-retry'
 import {
   BUILT_IN_SOURCES,
   GITHUB_SOURCE,
@@ -170,7 +191,10 @@ function githubUnreachable(error: unknown): boolean {
 }
 
 const FIRST_CHECK_MS = 30_000
-const CHECK_INTERVAL_MS = 60 * 60 * 1000
+// Early access looks this often, as it brings a version as soon as it is out.
+const CHECK_INTERVAL_MS = 10 * 60 * 1000
+// Stable looks once a day; what failed that day, it tries again on every sixth of those.
+const STABLE_TRY_EVERY = 6
 // A restart waiting for sessions looks this often, and goes once two looks in a row find none, so a
 // turn that ends and wakes another session at once is not cut off between the two.
 const WAIT_POLL_MS = 3_000
@@ -203,24 +227,16 @@ const RELEASE_NOTES_RANGE_TIMEOUT_MS = 8_000
 /** 镜像补齐中间 patch 版本的单次探测超时上限。 */
 const RELEASE_NOTES_MIRROR_PROBE_TIMEOUT_MS = 5_000
 const RELEASE_NOTES_SIGNATURE_MAX_BYTES = 4096
-/** GitHub Releases 分页列表响应上限（2 MiB），容纳 30 条双语发布说明。 */
-const RELEASE_NOTES_LIST_MAX_BYTES = 2 * 1024 * 1024
-const RELEASE_NOTES_LIST_PER_PAGE = 30
-const RELEASE_NOTES_LIST_MAX_PAGES = 2
 const RELEASE_NOTES_RANGE_MAX_LIMIT = 30
-/** GitHub 列表不可达时，允许通过签名镜像并发补齐的最大中间 patch 数量。 */
-const MAX_MIRROR_PATCH_PROBE = 5
 /** Conditional GitHub API revalidation window for cached API responses carrying an ETag. */
 const RELEASE_NOTES_REVALIDATE_MS = 24 * 60 * 60 * 1000
 /** GitHub Releases 第 1 页内存缓存有效期（10 分钟），连续开关弹窗无需重复拉取。 */
 const RELEASE_NOTES_LIST_TTL_MS = 10 * 60 * 1000
 const RELEASE_NOTES_UTF8 = new TextDecoder('utf-8', { fatal: false })
 
-interface CachedGitHubReleasesPage {
+interface CachedGitHubReleasesPage extends GitHubReleasesPage {
   fetchedAt: number
   etag: string | null
-  items: ReleaseNotes[]
-  hasMore: boolean
 }
 
 interface CachedReleaseNotesRangeEntry {
@@ -296,13 +312,19 @@ interface NsisUpdaterInternals {
     file?: string | null
     packageFile?: string | null
     downloadedFileInfo?: { isAdminRightsRequired?: boolean } | null
-    clear?: () => Promise<void>
   } | null
+}
+
+/** The step of electron-updater's AppImageUpdater that starts the new AppImage. */
+interface AppImageUpdaterInternals {
+  spawnLog?: (command: string, args?: string[], env?: NodeJS.ProcessEnv) => Promise<boolean>
 }
 
 /** Subset of electron-updater's AppUpdater internals cleared only if a cancelled download hangs. */
 interface AppUpdaterInternals {
   downloadPromise?: Promise<unknown> | null
+  /** The release the last check found, which a download takes. */
+  updateInfoAndProvider?: unknown
   closeServerIfExists?: () => void
 }
 
@@ -375,7 +397,7 @@ export class DownloadProgressTracker {
 }
 
 type DownloadAttemptResult =
-  { ok: true } | { ok: false; error: unknown; stalled: boolean; left: boolean; downloaded: boolean }
+  { ok: true } | { ok: false; error: unknown; stalled: boolean; downloaded: boolean }
 
 type BaseUpdateStatus = Pick<
   UpdateStatus,
@@ -489,7 +511,7 @@ export class Updater {
   private lastFiles: readonly UpdateFileInfo[] = []
   /** The sources of the last check that found an update; a download moves along them. */
   private run: SourceRun | null = null
-  /** Stops the download attempt on a source other than GitHub, while one runs. */
+  /** Leaves every source but GitHub, while a download runs or waits to go on. */
   private leaveSource: (() => void) | null = null
   /** The provider's way to download one file, once electron-updater has loaded. */
   private downloadFile: DownloadFile | null = null
@@ -548,6 +570,8 @@ export class Updater {
    * the update it prepared before, as electron-updater only knows that one was prepared.
    */
   private squirrelPreparing: Promise<void> | null = null
+  /** macOS: the version Squirrel.Mac was handed, which it installs on any quit from then on. */
+  private squirrelVersion: string | null = null
   /** Active or most recently settled request id for remote/local update tracking. */
   private activeRequestId: string | null = null
   /** Initiator of the current or most recent update operation. */
@@ -578,15 +602,22 @@ export class Updater {
   private readonly releaseNotesRangeCache = new Map<string, CachedReleaseNotesRangeEntry>()
   /** GitHub Releases 第 1 页列表缓存（带 ETag 条件请求）。 */
   private githubReleasesPage1Cache: CachedGitHubReleasesPage | null = null
+  private readonly githubRateLimit = new GitHubRateLimit(() => this.now())
   /** Last observed machine-local release channel for detecting channel switches. */
   private lastChannel: UpdateChannel
   /** Release channel from which the current available/downloading/ready update originated. */
   private stagedChannel: UpdateChannel | null = null
   /** Monotonic generation incremented on every release channel switch to drop stale events. */
   private channelGeneration = 0
-  /** Channel generation and channel captured by the active `runCheck`, when one is running. */
-  private activeCheckGeneration: number | null = null
-  private activeCheckChannel: UpdateChannel | null = null
+  /** The check `runCheck` works on, which may still wait for the one before it. */
+  private activeCheck: ChannelCheck | null = null
+  private readonly channelChecks = new ChannelChecks(log)
+  /** What electron-updater kept of the check whose update is offered. */
+  private foundRelease: unknown = null
+  /** The release a download was started for, until its package is discarded. */
+  private ownPackage: OwnPackage | null = null
+  /** Ends once the packages of earlier channels are deleted. */
+  private discarding: Promise<void> = Promise.resolve()
   /** Channel generation and id captured by the active `startDownload`, when one is running. */
   private activeDownloadGeneration: number | null = null
   private activeDownloadId = 0
@@ -594,7 +625,10 @@ export class Updater {
 
   constructor(private readonly deps: UpdaterDeps) {
     const current = app.getVersion()
-    const { lastRunVersion, dismissedUpdate, updateAfterMove } = deps.appState.get()
+    const { lastRunVersion, dismissedUpdate, skippedUpdate, updateAfterMove } = deps.appState.get()
+    if (skippedUpdate && !skipTarget(skippedUpdate, current)) {
+      deps.appState.update({ skippedUpdate: null })
+    }
     this.platform = deps.platform ?? process.platform
     this.arch = deps.arch ?? process.arch
     this.now = deps.now ?? (() => Date.now())
@@ -624,11 +658,12 @@ export class Updater {
           message: locale() === 'zh-CN' ? disabledZh : disabledEn,
         }
       : null
+    this.lastCheckedAt = this.stableUpToDateToday()?.at ?? null
     this.status = this.compose({
       state: this.buildBlock ??
         offReason(app.isPackaged, this.platform, process.env) ?? {
           kind: 'idle',
-          checkedAt: null,
+          checkedAt: this.lastCheckedAt,
         },
       mode: this.mode,
       readOnly: false,
@@ -660,7 +695,10 @@ export class Updater {
     return this.lastAvailable
   }
 
-  /** Schedules the first check 30 s from now and then one every hour. */
+  /**
+   * Schedules the first check 30 s from now, then one every 10 min on Early access or one a day on
+   * Stable. A launch looks again on Stable while the update found that day is not installed.
+   */
   start(): void {
     if (this.started || this.status.state.kind === 'off') return
     this.started = true
@@ -677,8 +715,15 @@ export class Updater {
       )
     if (this.afterMove) void this.continueAfterMove()
     setTimeout(() => {
-      void this.automaticCheck()
-      setInterval(() => void this.automaticCheck(), CHECK_INTERVAL_MS).unref()
+      if (!this.stableUpToDateToday()) void this.automaticCheck()
+      let looks = 0
+      setInterval(() => {
+        looks++
+        const due =
+          this.updateChannel() === 'beta' ||
+          (looks % STABLE_TRY_EVERY === 0 && (!this.stableCheckToday() || this.downloadFailed()))
+        if (due) void this.automaticCheck()
+      }, CHECK_INTERVAL_MS).unref()
     }, FIRST_CHECK_MS).unref()
   }
 
@@ -939,6 +984,7 @@ export class Updater {
           ? this.lastAvailable
           : null
     if (!version) throw new Error(t('updater.nothingToDownload'))
+    this.endSkip(version)
     const requestId = randomUUID()
     this.activeRequestId = requestId
     this.activeInitiator = initiator
@@ -1078,6 +1124,7 @@ export class Updater {
     if (this.acceptedPhase || this.confirmation || this.hostConfirmation || this.restartingPhase) {
       return this.status
     }
+    this.endSkip(this.status.state.version)
     this.stopWaiting(false)
     const requestId = randomUUID()
     this.activeRequestId = requestId
@@ -1445,6 +1492,7 @@ export class Updater {
       return
     }
     if (this.waitingForIdle) return
+    this.endSkip(this.status.state.version)
     log.info('The restart to update waits for the running work to finish')
     this.clearConfirmationWatch()
     this.waitingForIdle = true
@@ -1651,6 +1699,53 @@ export class Updater {
     this.publish({ ...this.status, dismissed: target })
   }
 
+  /**
+   * Skips a version on this computer, or with null stops skipping. A skipped one is still found and
+   * shown in Settings, but nothing reminds of it, downloads it or installs it by itself, one that
+   * is downloaded already included; only a package Squirrel.Mac was handed cannot be taken back.
+   */
+  skip(rawVersion: string | null): UpdateStatus {
+    const version = rawVersion === null ? null : skipTarget(rawVersion, app.getVersion())
+    if (rawVersion !== null && !version) throw new Error(t('updater.invalidVersion'))
+    const previous = this.skippedVersion()
+    if (version === previous) return this.status
+    if (version) this.stopWaiting(false)
+    this.deps.appState.update({ skippedUpdate: version })
+    // Without the skip its reminder is back, even if it was dismissed before.
+    const dismissed =
+      previous && this.status.dismissed === previous && !version ? null : this.status.dismissed
+    if (dismissed !== this.status.dismissed) this.deps.appState.update({ dismissedUpdate: null })
+    this.publish({ ...this.status, dismissed })
+    this.applyUpdateChoice(this.deps.settings())
+    return this.status
+  }
+
+  private skippedVersion(): string | null {
+    return this.deps.appState.get().skippedUpdate ?? null
+  }
+
+  private isSkipped(version: string): boolean {
+    return isUpdateSkipped({ skipped: this.skippedVersion() }, version)
+  }
+
+  /** Update or Restart on a skipped version ends the skip, as the user chose it after all. */
+  private endSkip(version: string): void {
+    if (this.isSkipped(version)) this.deps.appState.update({ skippedUpdate: null })
+  }
+
+  /** What the automatic updates choice and a skip mean for the update found or downloaded. */
+  private applyUpdateChoice(settings: SettingsFile): void {
+    if (!this.updater) return
+    void this.updater.then((updater) => {
+      this.applyInstallOnQuit(updater, settings)
+      const { state } = this.status
+      if (state.kind === 'available' && this.autoDownload(settings, state.version)) {
+        this.manual = false
+        void this.startDownload(state.version, 'auto').catch(() => undefined)
+      }
+    })
+  }
+
   /** Flushes any pending persistent updater metadata (such as cached release notes) to disk. */
   async flush(): Promise<void> {
     await this.releaseNotesCache.flush()
@@ -1784,52 +1879,37 @@ export class Updater {
     limit: number,
     revalidate: boolean,
   ): Promise<ReleaseNotesRange> {
-    let listError: unknown = null
-    try {
-      const fetched = await this.fetchGitHubReleaseRange(fromVersion, toVersion, limit, revalidate)
-      const byVersion = new Map<string, ReleaseNotes>()
-      for (const item of fetched.releases) {
-        byVersion.set(item.version, item)
+    const listed = await listReleasesInRange(fromVersion, toVersion, limit, (page) =>
+      this.fetchGitHubReleasesListPage(page, revalidate),
+    )
+    const byVersion = listed.releases
+    const targetListed = byVersion.has(toVersion)
+    const nothingListed = byVersion.size === 0
+    // 批量写入持久化缓存，便于后续离线查看或打开单版详情时瞬间命中。
+    for (const item of byVersion.values()) {
+      const existing = this.releaseNotesCache.getSync(item.version)
+      if (!existing || existing.body !== item.body || !existing.publishedAt) {
+        void this.releaseNotesCache.set({
+          ...item,
+          etag: existing?.body === item.body ? (existing.etag ?? null) : null,
+          source: 'github',
+        })
       }
-      let missingTargetInList = false
-      // 若列表前页尚未包含目标版本（例如缓存延迟或刚发布），补拉单版目标说明兜底。
-      if (!byVersion.has(toVersion)) {
-        missingTargetInList = true
-        const target = await this.releaseNotes(
-          toVersion,
-          revalidate ? { revalidate: true } : undefined,
-        ).catch(() => null)
-        if (target) byVersion.set(target.version, target)
-      }
-      if (byVersion.size > 0) {
-        const sorted = [...byVersion.values()].sort((a, b) => compareVersions(b.version, a.version))
-        const truncated = fetched.truncated || sorted.length > limit
-        const partial = missingTargetInList && fetched.releases.length === 0 && fetched.hasMore
-        const releases = sorted.slice(0, limit)
-        return {
-          fromVersion,
-          toVersion,
-          releases,
-          ...(partial ? { partial: true } : {}),
-          ...(truncated ? { truncated: true } : {}),
-        }
-      }
-    } catch (error) {
-      listError = error
+    }
+
+    if (listed.error) {
       log.warn(
-        `Could not load release range ${fromVersion} -> ${toVersion} from GitHub list; falling back to cache/mirror: ${errorMessage(error)}`,
+        `Could not load release range ${fromVersion} -> ${toVersion} from GitHub list; filling ${byVersion.size} listed release(s) from cache/mirror: ${errorMessage(listed.error)}`,
       )
+      const cachedEntries = await this.releaseNotesCache.listInRange(fromVersion, toVersion)
+      for (const entry of cachedEntries) {
+        if (!byVersion.has(entry.version)) byVersion.set(entry.version, toReleaseNotes(entry))
+      }
     }
 
-    // 离线、限流或网络异常回退路径：合并本地持久化缓存 + 目标版本高可用链路 + 同 minor 有限镜像补齐。
-    const byVersion = new Map<string, ReleaseNotes>()
-    const cachedEntries = await this.releaseNotesCache.listInRange(fromVersion, toVersion)
-    for (const entry of cachedEntries) {
-      byVersion.set(entry.version, toReleaseNotes(entry))
-    }
-
+    // 若列表尚未包含目标版本（例如缓存延迟或刚发布），补拉单版目标说明兜底。
     let targetError: unknown = null
-    if (!byVersion.has(toVersion) || revalidate) {
+    if (!byVersion.has(toVersion) || (revalidate && !targetListed)) {
       try {
         const target = await this.releaseNotes(
           toVersion,
@@ -1841,145 +1921,67 @@ export class Updater {
       }
     }
 
-    // 在允许自动镜像源时，针对同 major.minor 的有限 patch 跨度并发补齐缺失中间版本。
-    const fromParsed = parseReleaseVersion(fromVersion)
-    const toParsed = parseReleaseVersion(toVersion)
-    const sameStableMinor =
-      fromParsed !== null &&
-      toParsed !== null &&
-      fromParsed.pre.length === 0 &&
-      toParsed.pre.length === 0 &&
-      fromParsed.major === toParsed.major &&
-      fromParsed.minor === toParsed.minor &&
-      toParsed.patch > fromParsed.patch
-
-    if (this.sourceChoice() === 'auto' && sameStableMinor) {
-      const missingPatches: string[] = []
-      for (
-        let patch = toParsed.patch - 1;
-        patch > fromParsed.patch && missingPatches.length < MAX_MIRROR_PATCH_PROBE;
-        patch--
-      ) {
-        const candidate = `${toParsed.major}.${toParsed.minor}.${patch}`
-        if (!byVersion.has(candidate)) missingPatches.push(candidate)
-      }
-      if (missingPatches.length > 0) {
-        const probed = await Promise.all(
-          missingPatches.map((ver) =>
+    let missing: string[] | null = byVersion.has(toVersion) ? [] : [toVersion]
+    if (listed.truncated && nothingListed) missing = null
+    if (listed.error || listed.tooLong.size > 0) {
+      // After a failed page any version of the range may be missing, else only those too long.
+      const unread = (): string[] | null =>
+        listed.error
+          ? unreadPatchVersions(fromVersion, toVersion, listed.oldestSeen, listed.tooLong, (v) =>
+              byVersion.has(v),
+            )
+          : [...listed.tooLong]
+              .filter((version) => !byVersion.has(version))
+              .sort((a, b) => compareVersions(b, a))
+      const wanted = unread() ?? [...listed.tooLong].filter((v) => !byVersion.has(v))
+      if (this.sourceChoice() === 'auto') {
+        const filled = await readFromMirrors(
+          wanted.filter((version) => version !== toVersion),
+          (version) =>
             this.fetchMirrorManifestReleaseNotes(
-              ver,
+              version,
               revalidate,
               RELEASE_NOTES_MIRROR_PROBE_TIMEOUT_MS,
-            ).catch(() => null),
-          ),
+            ),
+          (next, found) =>
+            [...byVersion.keys(), ...found.map((item) => item.version)].filter(
+              (version) => compareVersions(version, next) > 0,
+            ).length >= limit,
         )
-        for (const item of probed) {
-          if (item) byVersion.set(item.version, item)
-        }
+        for (const item of filled) byVersion.set(item.version, item)
       }
+      const left = unread()
+      missing = left && missing ? [...new Set([...missing, ...left])] : null
     }
 
     if (byVersion.size === 0) {
       throw (
         targetError ??
-        listError ??
+        listed.error ??
         new Error(t('updater.releaseNotesNotFound', { version: toVersion }))
       )
     }
-
-    const sorted = [...byVersion.values()].sort((a, b) => compareVersions(b.version, a.version))
-    const totalExpectedPatches =
-      sameStableMinor && fromParsed && toParsed ? toParsed.patch - fromParsed.patch : null
-    const truncated =
-      sorted.length > limit || (totalExpectedPatches !== null && totalExpectedPatches > limit)
-    const releases = sorted.slice(0, limit)
-    const completeByPatchCount =
-      totalExpectedPatches !== null &&
-      toParsed !== null &&
-      totalExpectedPatches <= limit &&
-      releases.length === totalExpectedPatches &&
-      releases.every(
-        (item, index) =>
-          item.version === `${toParsed.major}.${toParsed.minor}.${toParsed.patch - index}`,
-      )
-
-    return {
+    return buildReleaseNotesRange(
       fromVersion,
       toVersion,
-      releases,
-      ...(!completeByPatchCount ? { partial: true } : {}),
-      ...(truncated ? { truncated: true } : {}),
-    }
+      limit,
+      byVersion,
+      missing,
+      listed.truncated,
+    )
   }
 
-  private async fetchGitHubReleaseRange(
-    fromVersion: string,
-    toVersion: string,
-    limit: number,
-    revalidate: boolean,
-  ): Promise<{ releases: ReleaseNotes[]; truncated: boolean; hasMore: boolean }> {
-    const includePrerelease = isPrereleaseVersion(toVersion)
-    const collected = new Map<string, ReleaseNotes>()
-    let reachedFrom = false
-    let truncated = false
-    let lastPageHasMore = false
-
-    const collectPage = (items: readonly ReleaseNotes[]): void => {
-      for (const item of items) {
-        if (!includePrerelease && isPrereleaseVersion(item.version)) continue
-        const cmpTo = compareVersions(item.version, toVersion)
-        if (Number.isNaN(cmpTo) || cmpTo > 0) continue
-        const cmpFrom = compareVersions(item.version, fromVersion)
-        if (Number.isNaN(cmpFrom)) continue
-        if (cmpFrom <= 0) {
-          reachedFrom = true
-          continue
-        }
-        if (!collected.has(item.version)) {
-          collected.set(item.version, item)
-        }
-      }
-    }
-
-    for (let page = 1; page <= RELEASE_NOTES_LIST_MAX_PAGES; page++) {
-      const pageResult = await this.fetchGitHubReleasesListPage(page, revalidate)
-      lastPageHasMore = pageResult.hasMore
-      collectPage(pageResult.items)
-
-      // 批量写入持久化缓存，便于后续离线查看或打开单版详情时瞬间命中。
-      for (const item of collected.values()) {
-        const existing = this.releaseNotesCache.getSync(item.version)
-        if (!existing || existing.body !== item.body || !existing.publishedAt) {
-          void this.releaseNotesCache.set({
-            ...item,
-            etag: existing?.body === item.body ? (existing.etag ?? null) : null,
-            source: 'github',
-          })
-        }
-      }
-
-      if (collected.size > limit) {
-        truncated = true
-        break
-      }
-      if (reachedFrom || !pageResult.hasMore) break
-    }
-
-    const sorted = [...collected.values()].sort((a, b) => compareVersions(b.version, a.version))
-    if (sorted.length > limit || (!reachedFrom && lastPageHasMore && sorted.length > 0)) {
-      truncated = true
-    }
-    return {
-      releases: sorted.slice(0, limit),
-      truncated,
-      hasMore: !reachedFrom && lastPageHasMore,
-    }
+  /** Fails without a request while GitHub's rate limit lasts. */
+  private assertGitHubNotRateLimited(): void {
+    const status = this.githubRateLimit.active()
+    if (status === null) return
+    throw new GitHubReleaseNotesError(t('updater.releaseNotesRateLimited', { status }), status)
   }
 
   private async fetchGitHubReleasesListPage(
     page: number,
     revalidate: boolean,
-  ): Promise<{ items: ReleaseNotes[]; hasMore: boolean }> {
+  ): Promise<GitHubReleasesPage> {
     const cachedPage1 = page === 1 ? this.githubReleasesPage1Cache : null
     if (
       page === 1 &&
@@ -1987,9 +1989,10 @@ export class Updater {
       !revalidate &&
       this.now() - cachedPage1.fetchedAt < RELEASE_NOTES_LIST_TTL_MS
     ) {
-      return { items: cachedPage1.items, hasMore: cachedPage1.hasMore }
+      return cachedPage1
     }
 
+    this.assertGitHubNotRateLimited()
     const url = `${GITHUB_RELEASES_LIST_API_URL}?per_page=${RELEASE_NOTES_LIST_PER_PAGE}&page=${page}`
     const fetcher = this.deps.fetchReleaseNotes ?? ((target, init) => fetch(target, init))
     const headers: Record<string, string> = {
@@ -2031,12 +2034,13 @@ export class Updater {
         etag: nextEtag,
         fetchedAt: this.now(),
       }
-      return { items: cachedPage1.items, hasMore: cachedPage1.hasMore }
+      return cachedPage1
     }
 
     if (!response.ok) {
       void response.body?.cancel()
       if (response.status === 403 || response.status === 429) {
+        this.githubRateLimit.note(response)
         throw new GitHubReleaseNotesError(
           t('updater.releaseNotesRateLimited', { status: response.status }),
           response.status,
@@ -2079,16 +2083,22 @@ export class Updater {
     }
 
     const items: ReleaseNotes[] = []
+    const versions: string[] = []
+    const tooLong: string[] = []
     for (const rawItem of payload) {
       if (typeof rawItem !== 'object' || rawItem === null || Array.isArray(rawItem)) continue
       const record = rawItem as Record<string, unknown>
       if (record.draft === true) continue
       const version = normalizeReleaseVersion(record.tag_name)
       if (!version) continue
+      versions.push(version)
       // GitHub `prerelease` 标记为 true 但 tag 不含 `-` 时也视为预发布跳过。
       if (record.prerelease === true && !isPrereleaseVersion(version)) continue
       const rawBody = typeof record.body === 'string' ? record.body.trim() : ''
-      if (Buffer.byteLength(rawBody, 'utf8') > RELEASE_NOTES_MAX_BYTES) continue
+      if (Buffer.byteLength(rawBody, 'utf8') > RELEASE_NOTES_MAX_BYTES) {
+        tooLong.push(version)
+        continue
+      }
       items.push({
         version,
         publishedAt: normalizePublishedAt(record.published_at),
@@ -2097,16 +2107,20 @@ export class Updater {
       })
     }
 
-    const hasMore = payload.length >= RELEASE_NOTES_LIST_PER_PAGE
+    const hasMore =
+      payload.length >= RELEASE_NOTES_LIST_PER_PAGE ||
+      /\brel="next"/.test(response.headers.get('link') ?? '')
     if (page === 1) {
       this.githubReleasesPage1Cache = {
         fetchedAt: this.now(),
         etag: normalizeEtag(response.headers.get('etag')),
         items,
+        versions,
+        tooLong,
         hasMore,
       }
     }
-    return { items, hasMore }
+    return { items, versions, tooLong, hasMore }
   }
 
   private shouldRevalidateReleaseNotes(entry: CachedReleaseNotesEntry): boolean {
@@ -2326,6 +2340,7 @@ export class Updater {
     cached: CachedReleaseNotesEntry | undefined,
     noCache = false,
   ): Promise<ReleaseNotes> {
+    this.assertGitHubNotRateLimited()
     const url = releaseApiUrl(version)
     const fetcher = this.deps.fetchReleaseNotes ?? ((target, init) => fetch(target, init))
     const headers: Record<string, string> = {
@@ -2380,6 +2395,7 @@ export class Updater {
         )
       }
       if (response.status === 403 || response.status === 429) {
+        this.githubRateLimit.note(response)
         throw new GitHubReleaseNotesError(
           t('updater.releaseNotesRateLimited', { status: response.status }),
           response.status,
@@ -2499,7 +2515,8 @@ export class Updater {
     }
     try {
       // Silent, and start the new version afterwards.
-      updater.quitAndInstall(true, true)
+      if (this.platform === 'linux') await this.installOnLinux(updater)
+      else updater.quitAndInstall(true, true)
     } catch (error) {
       if (wroteWindowsHandoff) {
         await clearUpdateHandoff(this.userDataDir())
@@ -2516,6 +2533,31 @@ export class Updater {
       this.publish()
       await this.deps.clearUpdateResume?.()
       throw error
+    }
+  }
+
+  /**
+   * electron-updater starts a new AppImage from this process, which hands it this version's open
+   * files and pipes and so keeps this version's mount for good. A script that drops them and waits
+   * for this version to go starts it instead; electron-updater still does if the script cannot run.
+   */
+  private async installOnLinux(updater: AppUpdater): Promise<void> {
+    const internals = updater as unknown as AppImageUpdaterInternals
+    const spawnLog = internals.spawnLog
+    const args = spawnLog ? await relaunchArguments().catch(() => null) : null
+    if (!spawnLog || !args) {
+      updater.quitAndInstall(true, true)
+      return
+    }
+    internals.spawnLog = async (command, commandArgs = [], env = process.env) => {
+      if (commandArgs.length === 0 && startRelaunch(command, args, env)) return true
+      log.warn('Could not wait for this version to go before starting the new one')
+      return spawnLog.call(updater, command, commandArgs, env)
+    }
+    try {
+      updater.quitAndInstall(true, true)
+    } finally {
+      internals.spawnLog = spawnLog
     }
   }
 
@@ -2568,7 +2610,10 @@ export class Updater {
       }
       const prepared = (): void => finish(`Squirrel.Mac prepared ${version}`)
       // electron-updater reports the error itself.
-      const failed = (): void => finish(`Squirrel.Mac could not prepare ${version}`)
+      const failed = (): void => {
+        if (this.squirrelVersion === version) this.squirrelVersion = null
+        finish(`Squirrel.Mac could not prepare ${version}`)
+      }
       const timer = setTimeout(
         () => finish(`Squirrel.Mac did not prepare ${version} in ${SQUIRREL_PREPARE_MS / 1000} s`),
         SQUIRREL_PREPARE_MS,
@@ -2577,6 +2622,7 @@ export class Updater {
       squirrel.on('error', failed)
     })
     this.squirrelPreparing = preparing
+    this.squirrelVersion = version
   }
 
   /** The system is shutting down, which could kill an installer halfway. */
@@ -2596,83 +2642,59 @@ export class Updater {
   }
 
   settingsChanged(settings: SettingsFile, changed: Set<SettingsSection>): void {
-    let resetBetaToStable = false
-    let betaResetGen = this.channelGeneration
-    let pendingDownload: Promise<void> | null = null
-    let pendingCheck: Promise<void> | null = null
+    let discarded = false
     if (changed.has('updates')) {
-      const nextChannel: UpdateChannel = settings.updates.channel === 'beta' ? 'beta' : 'stable'
-      const prevChannel = this.lastChannel
-      if (nextChannel !== prevChannel) {
-        this.lastChannel = nextChannel
-        this.channelGeneration++
-        if (prevChannel === 'stable' && nextChannel === 'beta') {
-          this.publish()
-          // Opting into beta checks immediately; returning to stable never downgrades.
-          void this.check()
-        } else if (prevChannel === 'beta' && nextChannel === 'stable') {
-          if (this.hasDiscardableBetaState()) {
-            resetBetaToStable = true
-            betaResetGen = this.channelGeneration
-            pendingDownload = this.activeDownloadPromise
-            pendingCheck = this.checking
-            this.resetPendingBetaUpdate()
-          } else {
-            this.publish()
-          }
-        } else {
-          this.publish()
-        }
+      const next: UpdateChannel = settings.updates.channel === 'beta' ? 'beta' : 'stable'
+      const previous = this.lastChannel
+      if (next !== previous) {
+        this.lastChannel = next
+        discarded = this.switchChannel(previous, next)
       }
     }
     if (!this.updater) return
-    void this.updater.then(async (updater) => {
+    void this.updater.then((updater) => {
       if (changed.has('proxy')) void this.applyProxy(updater, settings)
       if (changed.has('updates') || changed.has('cloud')) this.sourceChanged()
-      if (!changed.has('updates')) return
-      if (resetBetaToStable) {
-        updater.autoInstallOnAppQuit = false
-        await Promise.allSettled([
-          pendingDownload ?? Promise.resolve(),
-          pendingCheck ?? Promise.resolve(),
-        ])
-        if (this.channelGeneration !== betaResetGen) return
-        await this.clearStagedPackage(updater)
-        if (this.channelGeneration !== betaResetGen) return
-        this.applyInstallOnQuit(updater, this.deps.settings())
-        if (this.status.state.kind !== 'off') {
-          void this.runCheck(false)
-        }
-        return
-      }
-      this.applyInstallOnQuit(updater, settings)
-      const { state } = this.status
-      if (this.autoDownload(settings) && state.kind === 'available') {
-        this.manual = false
-        void this.startDownload(state.version, 'auto')
-      }
+      if (changed.has('updates') && !discarded) this.applyUpdateChoice(settings)
     })
   }
 
-  /** Whether switching `beta -> stable` has an uninstalled beta update or in-flight beta check to discard. */
-  private hasDiscardableBetaState(): boolean {
+  /**
+   * Voids the check in progress, discards what the previous channel left uninstalled and checks
+   * the new one. Returns whether there was an update to discard.
+   */
+  private switchChannel(previous: UpdateChannel, next: UpdateChannel): boolean {
+    const unfinished = this.checking !== null || this.channelChecks.busy
+    const discard = this.hasDiscardableUpdate(previous)
+    this.channelGeneration++
+    if (discard) {
+      const download = this.activeDownloadPromise
+      const updater = this.loadedUpdater
+      this.resetPendingUpdate()
+      if (updater) this.discardPackage(updater, download)
+    } else {
+      this.publish()
+    }
+    // Opting into beta checks immediately; returning to stable never downgrades.
+    if (next === 'beta') void this.check()
+    else if ((discard || unfinished) && this.status.state.kind !== 'off') void this.runCheck(false)
+    return discard
+  }
+
+  /** Whether a switch away from `previous` leaves an uninstalled update or a check of it behind. */
+  private hasDiscardableUpdate(previous: UpdateChannel): boolean {
     const { kind } = this.status.state
     if (kind === 'off' || kind === 'idle') return false
     if (kind === 'checking') {
-      return this.activeCheckChannel === 'beta' || this.stagedChannel === 'beta'
+      return this.activeCheck?.channel === previous || this.stagedChannel === previous
     }
-    if (this.stagedChannel === 'stable') return false
-    return (
-      kind === 'available' ||
-      kind === 'downloading' ||
-      kind === 'ready' ||
-      kind === 'moving' ||
-      kind === 'error'
-    )
+    if (this.stagedChannel !== null && this.stagedChannel !== previous) return false
+    // A stable update that is ready suits beta too: it stays until beta has a newer one.
+    return previous === 'beta' || (kind !== 'ready' && kind !== 'moving')
   }
 
-  /** Synchronously cancels and clears any pre-install beta state when switching back to stable. */
-  private resetPendingBetaUpdate(): void {
+  /** Synchronously cancels and clears any pre-install state of the channel switched away from. */
+  private resetPendingUpdate(): void {
     const token = this.cancellation
     this.cancellation = null
     this.downloadActive = false
@@ -2699,6 +2721,7 @@ export class Updater {
     this.lastAvailable = null
     this.lastFiles = []
     this.run = null
+    this.foundRelease = null
     this.stagedChannel = null
     this.squirrelPreparing = null
     this.alreadyLaunchedInstaller = false
@@ -2708,8 +2731,15 @@ export class Updater {
     this.dispatch({ type: 'channel-reset', checkedAt: null })
   }
 
-  /** Clears staged installer artifacts, quit-install hooks, and handoff state for a discarded update. */
-  private async clearStagedPackage(updater: AppUpdater): Promise<void> {
+  /**
+   * Deletes the package downloaded for a discarded update once its download ended, and clears the
+   * quit-install hooks and handoff state with it. Checks wait for this.
+   */
+  private discardPackage(
+    updater: AppUpdater,
+    download: Promise<unknown> | null = null,
+    file: string | null = null,
+  ): void {
     updater.autoInstallOnAppQuit = false
     const internals = updater as unknown as NsisUpdaterInternals & AppUpdaterInternals
     try {
@@ -2717,23 +2747,57 @@ export class Updater {
     } catch {
       // Ignore already-closed macOS proxy server.
     }
-    try {
-      await internals.downloadedUpdateHelper?.clear?.()
-    } catch (error) {
-      log.debug(`Could not clear electron-updater staged cache: ${errorMessage(error)}`)
-    }
+    const helper = internals.downloadedUpdateHelper
+    const downloaded = [file, helper?.file, helper?.packageFile].filter((path) => path != null)
+    // The updater makes a new one, as clearing this one would empty its whole folder.
+    if (helper) internals.downloadedUpdateHelper = null
+    const own = this.ownPackage
+    this.ownPackage = null
     const cacheDir =
       this.deps.cacheDir ?? (process.env.VITEST ? null : updaterCacheDir(this.platform))
-    if (cacheDir) {
-      await rm(join(cacheDir, 'pending'), { recursive: true, force: true }).catch(() => undefined)
-    }
-    await clearUpdateHandoff(this.userDataDir()).catch(() => undefined)
-    await this.deps.clearUpdateResume?.().catch(() => undefined)
+    this.discarding = this.discarding
+      .then(async () => {
+        if (download) await settles(download)
+        if (cacheDir) await removeOwnPackage(cacheDir, own, downloaded, log)
+        await clearUpdateHandoff(this.userDataDir()).catch(() => undefined)
+        await this.deps.clearUpdateResume?.()
+      })
+      .catch((error: unknown) => {
+        log.debug(`Could not clear a discarded update: ${errorMessage(error)}`)
+      })
   }
 
   /** Machine-local release channel (`'stable'` or `'beta'`). */
   private updateChannel(): UpdateChannel {
     return this.deps.settings().updates.channel === 'beta' ? 'beta' : 'stable'
+  }
+
+  /**
+   * Today's finished check on Stable, the user's own included; null when there was none. One that
+   * found only the skipped version does not count, as it reminded of nothing.
+   */
+  private stableCheckToday(): StableCheck | null {
+    if (this.updateChannel() !== 'stable') return null
+    const check = this.deps.appState.get().stableCheck
+    if (!check || this.isSkipped(check.latest)) return null
+    return localDay(check.at) === localDay(this.now()) ? check : null
+  }
+
+  /** Today's check on Stable, unless it found an update that is not installed yet. */
+  private stableUpToDateToday(): StableCheck | null {
+    const check = this.stableCheckToday()
+    return check && compareVersions(check.latest, app.getVersion()) <= 0 ? check : null
+  }
+
+  /** An update that should have downloaded by itself is still only found, as its download failed. */
+  private downloadFailed(): boolean {
+    const { state } = this.status
+    return state.kind === 'available' && this.autoDownload(this.deps.settings(), state.version)
+  }
+
+  private recordCheck(latest: string): void {
+    if ((this.activeCheck?.channel ?? this.updateChannel()) !== 'stable') return
+    this.deps.appState.update({ stableCheck: { at: this.now(), latest } })
   }
 
   /** Machine-local random seed for staged rollout bucketing, never transmitted. */
@@ -2770,7 +2834,9 @@ export class Updater {
     this.leaveSource?.()
   }
 
-  private autoDownload(settings: SettingsFile): boolean {
+  /** Whether a version found downloads by itself, which a skipped one never does. */
+  private autoDownload(settings: SettingsFile, version: string | null): boolean {
+    if (version && this.isSkipped(version)) return false
     const { automatic } = settings.updates
     // Where it is not installed, Squirrel.Mac must not even prepare it, as it installs what it
     // prepared on any quit, and the launch after a move downloads as Update.
@@ -2788,13 +2854,15 @@ export class Updater {
    * outside downloading/ready states it stays off so a discarded package can never install on quit.
    */
   private applyInstallOnQuit(updater: AppUpdater, settings: SettingsFile): void {
-    const { kind } = this.status.state
+    const { state } = this.status
+    const { kind } = state
     updater.autoInstallOnAppQuit =
       this.mode === 'install' &&
       !this.readOnly &&
       !this.shuttingDown &&
       (kind === 'downloading' ||
         (kind === 'ready' &&
+          !this.isSkipped(state.version) &&
           installOnQuit({ choice: settings.updates.automatic, startedBy: this.startedBy })))
   }
 
@@ -2889,7 +2957,7 @@ export class Updater {
             userAgent: updaterUserAgent(current, process.platform, process.arch),
             log,
             choice: () => this.sourceChoice(),
-            channel: () => this.updateChannel(),
+            channel: () => this.channelChecks.running?.channel ?? this.updateChannel(),
             rolloutSeed: () => this.rolloutSeed(),
             manual: () => this.manual,
             readyVersion: () =>
@@ -2904,7 +2972,7 @@ export class Updater {
             cachedList: () => this.deps.appState.get().updateSources,
             saveList: (list) => this.deps.appState.update({ updateSources: list }),
             checked: (run) => {
-              this.run = run
+              if (!this.staleCheck()) this.run = run
             },
             downloadSource: () => this.run?.current ?? null,
             downloader: (download) => {
@@ -2922,27 +2990,19 @@ export class Updater {
         // Releases carry no NSIS blockmap, so the Windows installer always downloads whole.
         autoUpdater.disableDifferentialDownload = this.platform === 'win32'
         autoUpdater.on('checking-for-update', () => {
-          if (
-            this.activeCheckGeneration !== null &&
-            this.activeCheckGeneration !== this.channelGeneration
-          ) {
-            return
-          }
+          if (this.staleCheck()) return
           this.dispatch({ type: 'checking', manual: this.manual })
         })
         autoUpdater.on('update-available', (info) => {
-          if (
-            this.activeCheckGeneration !== null &&
-            this.activeCheckGeneration !== this.channelGeneration
-          ) {
-            return
-          }
+          if (this.staleCheck()) return
+          this.foundRelease = (autoUpdater as unknown as AppUpdaterInternals).updateInfoAndProvider
+          this.recordCheck(info.version)
           this.cacheUpdaterReleaseNotes(info.version, info.releaseNotes, info.releaseDate)
           if (!this.newerThanReady(info.version)) {
             log.info(`${info.version} is downloaded already and waits for a restart`)
             return
           }
-          this.stagedChannel = this.activeCheckChannel ?? this.updateChannel()
+          this.stagedChannel = this.activeCheck?.channel ?? this.updateChannel()
           this.lastAvailable = info.version
           this.lastFiles = info.files
           // An automatic download, which the check starts as it ends, is the updater's own.
@@ -2951,24 +3011,19 @@ export class Updater {
           this.applyInstallOnQuit(autoUpdater, this.deps.settings())
         })
         autoUpdater.on('update-not-available', (info) => {
-          if (
-            this.activeCheckGeneration !== null &&
-            this.activeCheckGeneration !== this.channelGeneration
-          ) {
-            return
-          }
+          if (this.staleCheck()) return
           if (info?.version) {
             this.cacheUpdaterReleaseNotes(info.version, info.releaseNotes, info.releaseDate)
           }
           const clearReady =
             this.status.state.kind === 'ready' &&
-            this.stagedChannel !== null &&
-            this.stagedChannel !== this.updateChannel()
+            this.stagedChannel === 'beta' &&
+            this.updateChannel() === 'stable'
           if (clearReady) {
             this.stagedChannel = null
-            autoUpdater.autoInstallOnAppQuit = false
-            void this.clearStagedPackage(autoUpdater)
+            this.discardPackage(autoUpdater)
           }
+          this.recordCheck(app.getVersion())
           this.lastAvailable = null
           this.lastCheckedAt = Date.now()
           this.dispatch({ type: 'not-available', at: this.lastCheckedAt, clearReady })
@@ -2998,8 +3053,7 @@ export class Updater {
             log.info(
               `Discarded completed update ${info.version} because release channel changed mid-download`,
             )
-            autoUpdater.autoInstallOnAppQuit = false
-            void this.clearStagedPackage(autoUpdater)
+            this.discardPackage(autoUpdater, null, info.downloadedFile)
             return
           }
           if (this.downloadActive) {
@@ -3065,12 +3119,7 @@ export class Updater {
         })
         autoUpdater.on('error', (error) => {
           if (this.downloadActive) return
-          if (
-            this.activeCheckGeneration !== null &&
-            this.activeCheckGeneration !== this.channelGeneration
-          ) {
-            return
-          }
+          if (this.staleCheck()) return
           if (isCancellationError(error, this.CancellationError)) {
             log.debug(`Ignored updater cancellation error: ${errorMessage(error)}`)
             return
@@ -3134,28 +3183,43 @@ export class Updater {
     await this.runCheck(false)
   }
 
+  /** Whether the current check, or the one an event comes from, is of a channel switched away from. */
+  private staleCheck(): boolean {
+    const check = this.channelChecks.running ?? this.activeCheck
+    return check !== null && check.generation !== this.channelGeneration
+  }
+
   private runCheck(manual: boolean): Promise<void> {
-    if (this.checking && this.activeCheckGeneration === this.channelGeneration) {
+    if (this.checking && this.activeCheck?.generation === this.channelGeneration) {
       // A manual check during an automatic one takes over its error reporting.
       if (manual) this.manual = true
       return this.checking
     }
     this.manual = manual
     const checkGen = this.channelGeneration
-    this.activeCheckGeneration = checkGen
-    this.activeCheckChannel = this.updateChannel()
+    const check: ChannelCheck = { channel: this.updateChannel(), generation: checkGen }
+    this.activeCheck = check
     const errorsBefore = this.errorEvents
     let loaded = false
     const checkPromise = this.load()
-      .then((updater) => {
+      .then(async (updater) => {
         loaded = true
+        await this.discarding
         if (checkGen !== this.channelGeneration) return null
-        return updater.checkForUpdates()
+        if (this.channelChecks.busy) {
+          this.dispatch({ type: 'checking', manual: this.manual })
+          await this.channelChecks.previousEnded(updater)
+        }
+        if (checkGen !== this.channelGeneration) return null
+        return this.channelChecks.run(updater, check)
       })
       .then(
         (result) => {
           if (checkGen !== this.channelGeneration) return
-          if (!result?.isUpdateAvailable || !this.autoDownload(this.deps.settings())) {
+          if (
+            !result?.isUpdateAvailable ||
+            !this.autoDownload(this.deps.settings(), result.updateInfo.version)
+          ) {
             // Recover if update-available moved into downloading before autoDownload was turned off.
             if (this.status.state.kind === 'downloading' && !this.downloadActive) {
               this.publish({
@@ -3197,8 +3261,7 @@ export class Updater {
       .finally(() => {
         if (this.checking === checkPromise) {
           this.checking = null
-          this.activeCheckGeneration = null
-          this.activeCheckChannel = null
+          this.activeCheck = null
         }
       })
     this.checking = checkPromise
@@ -3213,6 +3276,7 @@ export class Updater {
     const downloadGen = this.channelGeneration
     const downloadId = ++this.activeDownloadId
     this.activeDownloadGeneration = downloadGen
+    this.ownPackage = { version, files: this.lastFiles }
     if (this.stagedChannel === null) {
       this.stagedChannel = this.updateChannel()
     }
@@ -3247,7 +3311,7 @@ export class Updater {
           this.cancellation = token
         }
         this.applyInstallOnQuit(updater, this.deps.settings())
-        if (this.mode === 'link') await this.downloadDiskImage(token)
+        if (this.mode === 'link') await this.downloadDiskImage(updater, token)
         else await this.downloadFromSources(updater, token)
         completedSuccessfully = true
       } catch (error) {
@@ -3287,35 +3351,30 @@ export class Updater {
    * Link mode's Update: downloads the release's disk image from the sources, checks it against the
    * checksum of the signed update file and opens it, so the user drags the app into Applications.
    */
-  private async downloadDiskImage(cancellation: CancellationToken | null): Promise<void> {
+  private async downloadDiskImage(
+    updater: AppUpdater,
+    cancellation: CancellationToken | null,
+  ): Promise<void> {
     const { run, downloadFile, lastAvailable: version } = this
     if (!run || !downloadFile || !version) throw new Error(t('updates.checkFirst'))
     const image = diskImageFor(this.lastFiles, process.arch)
     if (!image) throw new Error(t('updater.noDiskImage'))
-    const abort = new AbortController()
-    const cancel = (): void => abort.abort()
-    cancellation?.once('cancel', cancel)
-    let file: string
-    try {
-      file = await downloadDiskImage({
-        run: run.again(),
+    const file = await this.withSignals(cancellation, async (signals) => {
+      const path = await downloadDiskImage({
+        ...signals,
+        run,
         version,
         image,
         folder: join(app.getPath('userData'), 'updates'),
         download: downloadFile,
-        signal: abort.signal,
-        githubOnly: () => this.sourceChoice() === 'github',
-        setLeave: (leave) => {
-          this.leaveSource = leave
-        },
+        ask: (url, signal) => this.askForFile(updater, url, signal),
         progress: (percent) => this.dispatch({ type: 'progress', percent }),
         log,
       })
-    } finally {
-      cancellation?.off('cancel', cancel)
-    }
-    // Cancel pressed while the file was being checked.
-    if (abort.signal.aborted) throw new Error('Download cancelled')
+      // Cancel pressed while the file was being checked.
+      if (signals.signal.aborted) throw new Error('Download cancelled')
+      return path
+    })
     const failure = await shell.openPath(file)
     if (failure) {
       log.warn(`Could not open ${file}: ${failure}`)
@@ -3334,6 +3393,43 @@ export class Updater {
     return DEFAULT_DOWNLOAD_STALL_MS
   }
 
+  /** Runs a download with the signals it follows: the user's cancel, and GitHub only being chosen. */
+  private async withSignals<T>(
+    cancellation: CancellationToken | null,
+    download: (signals: { signal: AbortSignal; githubOnly: AbortSignal }) => Promise<T>,
+  ): Promise<T> {
+    const cancelled = new AbortController()
+    const githubOnly = new AbortController()
+    const cancel = (): void => cancelled.abort()
+    const leave = (): void => githubOnly.abort()
+    // The token tells of a cancel only once, which may have been while electron-updater loaded.
+    if (cancellation?.cancelled) cancel()
+    else cancellation?.once('cancel', cancel)
+    if (this.sourceChoice() === 'github') leave()
+    this.leaveSource = leave
+    try {
+      return await download({ signal: cancelled.signal, githubOnly: githubOnly.signal })
+    } finally {
+      cancellation?.off('cancel', cancel)
+      if (this.leaveSource === leave) this.leaveSource = null
+    }
+  }
+
+  /** Asks for the first bytes of a release's file, over the connection its download takes. */
+  private async askForFile(updater: AppUpdater, url: string, signal: AbortSignal): Promise<void> {
+    const response = await updater.netSession.fetch(url, {
+      headers: {
+        'User-Agent': updaterUserAgent(app.getVersion(), process.platform, process.arch),
+        Accept: '*/*',
+        Range: 'bytes=0-1',
+      },
+      signal,
+    })
+    void response.body?.cancel().catch(() => {})
+    // A network's sign-in page answers every address with a page of its own.
+    if (response.status !== 206) throw new Error(`status ${response.status}`)
+  }
+
   /**
    * Runs one electron-updater download attempt under a monotonic-progress stall watchdog and a
    * bounded cancellation-settle guard so a silent network switch cannot leave the updater stuck.
@@ -3343,7 +3439,8 @@ export class Updater {
     cancellation: CancellationToken | null,
     stallMs: number,
     options?: {
-      onRegisterLeave?: (leave: () => void) => void
+      signal: AbortSignal
+      onProgress(progress: ProgressInfo): void
     },
   ): Promise<DownloadAttemptResult> {
     const attemptId = ++this.nextAttemptId
@@ -3352,7 +3449,6 @@ export class Updater {
     const Token = this.Token
     const attempt = Token ? new Token(cancellation ?? undefined) : null
     let stalled = false
-    let left = false
     let downloaded = false
     let finalizing = false
     let settled = false
@@ -3440,6 +3536,7 @@ export class Updater {
         this.activeAttemptCancelled
       )
         return
+      options?.onProgress(progress)
       const { advanced, completed } = tracker.record(progress)
       if (completed) {
         if (!finalizing) {
@@ -3473,12 +3570,10 @@ export class Updater {
       }
     }
 
-    if (options?.onRegisterLeave) {
-      options.onRegisterLeave(() => {
-        left = true
-        cancelAttempt(() => new Error('Download switched source'))
-      })
-    }
+    options?.signal.addEventListener('abort', () => {
+      if (settled || downloaded) return
+      cancelAttempt(() => new Error('Download switched source'))
+    })
 
     updater.on('download-progress', onProgress)
     updater.on('update-downloaded', onDownloaded)
@@ -3504,6 +3599,10 @@ export class Updater {
           return
         }
         let download: Promise<string[]>
+        // A check left behind on a switch of channels may have ended since and put its own here.
+        if (this.foundRelease) {
+          ;(updater as unknown as AppUpdaterInternals).updateInfoAndProvider = this.foundRelease
+        }
         try {
           download = updater.downloadUpdate(attempt ?? undefined)
         } catch (error) {
@@ -3520,13 +3619,14 @@ export class Updater {
           (error: unknown) => finishReject(error),
         )
       })
+      // electron-updater goes through with checking a whole package, but its event was ignored.
+      if (attempt?.cancelled && !downloaded) throw new Error('Download cancelled')
       return { ok: true }
     } catch (error) {
-      return { ok: false, error, stalled, left, downloaded }
+      return { ok: false, error, stalled, downloaded }
     } finally {
       settled = true
       forceReject = null
-      this.leaveSource = null
       if (this.activeAttemptId === attemptId) {
         this.activeAttemptId = null
       }
@@ -3546,15 +3646,15 @@ export class Updater {
   }
 
   /**
-   * Downloads the update the check found from the source that served the check, and then from
-   * each source after it: one that fails, or makes no progress for the list's stall time, hands
-   * the same version on to the next.
+   * Downloads the update the check found, from the source that served the check on, moving between
+   * the sources as `downloadAlongSources` does.
    */
   private async downloadFromSources(
     updater: AppUpdater,
     cancellation: CancellationToken | null,
   ): Promise<void> {
-    if (!this.run) {
+    const { run, lastAvailable: version, lastFiles: files } = this
+    if (!run) {
       const stallMs = this.defaultStallMs()
       const result = await this.runDownloadAttempt(updater, cancellation, stallMs)
       if (result.ok) return
@@ -3571,49 +3671,29 @@ export class Updater {
       }
       throw result.error
     }
-    let run = this.run.again()
-    for (;;) {
-      // GitHub only, chosen since the check, sends nothing more to any other source.
-      if (this.sourceChoice() === 'github' && !run.githubOnly) {
-        run = SourceRun.githubOnly(run.stallMs)
-      }
-      // The provider resolves the files on this run's source.
-      this.run = run
-      const { current: source, stallMs } = run
-      log.info(`Downloading the update from ${source.id} (${source.url})`)
-      const result = await this.runDownloadAttempt(updater, cancellation, stallMs, {
-        onRegisterLeave:
-          source === GITHUB_SOURCE
-            ? undefined
-            : (leave) => {
-                this.leaveSource = leave
-              },
-      })
-      if (result.ok) return
-      // Squirrel.Mac's and the Windows publisher's checks fail the same on the same bytes.
-      if (
-        cancellation?.cancelled ||
-        result.downloaded ||
-        errorCode(result.error) === INVALID_PUBLISHER
-      ) {
-        throw result.error
-      }
-      if (result.left) {
-        log.info(`Moving the download from ${source.id} to GitHub, now the only source`)
-        continue
-      }
-      const reason = result.stalled
-        ? `no progress for ${stallMs / 1000} s`
-        : errorMessage(result.error)
-      const next = run.next()
-      if (!next) {
-        log.warn(`Could not download from ${source.id}: ${reason}; no source is left`)
-        throw result.stalled
-          ? new Error(t('updater.stalled', { seconds: stallMs / 1000 }))
-          : result.error
-      }
-      log.warn(`Could not download from ${source.id}: ${reason}; moving on to ${next.id}`)
-    }
+    await this.withSignals(cancellation, (signals) =>
+      downloadAlongSources<void>({
+        ...signals,
+        run,
+        attempt: async (current, options) => {
+          const { current: source, stallMs } = current
+          // The provider resolves the files on this run's source.
+          this.run = current
+          log.info(`Downloading the update from ${source.id} (${source.url})`)
+          const result = await this.runDownloadAttempt(updater, cancellation, stallMs, options)
+          if (result.ok) return { ok: true, value: undefined }
+          // Squirrel.Mac's and the Windows publisher's checks fail the same on the same bytes.
+          const final = result.downloaded || errorCode(result.error) === INVALID_PUBLISHER
+          return { ...result, final }
+        },
+        ask: async (source, signal) => {
+          const file = files.find(({ url }) => url.includes(this.arch)) ?? files[0]
+          if (!file || !version) throw new Error('the check named no file')
+          await this.askForFile(updater, releaseFileUrl(source, version, file.url), signal)
+        },
+        log,
+      }),
+    )
   }
 
   /** Whether a version found is newer than the update waiting for a restart, if one is. */
@@ -3630,7 +3710,10 @@ export class Updater {
   private dispatch(event: UpdaterEvent): void {
     const state = nextState(this.status.state, event, {
       mode: this.mode,
-      autoDownload: this.autoDownload(this.deps.settings()),
+      autoDownload: this.autoDownload(
+        this.deps.settings(),
+        event.type === 'available' ? event.version : null,
+      ),
       lastCheckedAt: this.lastCheckedAt,
       lastAvailable: this.lastAvailable,
     })
@@ -3751,6 +3834,12 @@ export class Updater {
       current: base.current,
       updatedFrom: base.updatedFrom,
       dismissed: base.dismissed,
+      skipped: this.skippedVersion(),
+      ...(state.kind === 'ready' &&
+      state.version === this.squirrelVersion &&
+      this.isSkipped(state.version)
+        ? { skippedInstallsOnQuit: true }
+        : {}),
       restartWhenIdle: base.restartWhenIdle,
       phase,
       requestId: this.confirmation?.requestId ?? this.activeRequestId,

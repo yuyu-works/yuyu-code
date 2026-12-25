@@ -98,6 +98,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -169,6 +170,7 @@ import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.StuckReason
 import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.TaskEnd
+import com.anzhiyu.yuyucode.kit.model.TaskKeptWorktree
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskView
@@ -238,6 +240,8 @@ fun TaskScreen(
         )
     }
     var dockExpandedOnChart by remember(taskRef) { mutableStateOf(false) }
+    // The step and round the dock shows, shared by Timeline and Flowchart (see taskNeedKey).
+    var dockNeedKey by rememberSaveable(taskRef.hostId, taskRef.taskId) { mutableStateOf<String?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf("") }
@@ -254,9 +258,9 @@ fun TaskScreen(
 
     suspend fun reload(silent: Boolean = false) {
         if (!silent && taskView == null) loading = true
-        runCatching {
+        runCatchingActive {
             val view = host.client.task(taskRef.taskId)
-            val list = runCatching { host.client.taskSessions(taskRef.taskId) }.getOrDefault(emptyList())
+            val list = runCatchingActive { host.client.taskSessions(taskRef.taskId) }.getOrDefault(emptyList())
             taskView = view
             sessions = list
             loadError = null
@@ -311,14 +315,12 @@ fun TaskScreen(
         }
     }
 
-    fun runTaskAction(
+    suspend fun applyTaskAction(
         successToast: String? = null,
         afterSuccess: (() -> Unit)? = null,
         block: suspend () -> TaskView?,
     ) {
-        if (busy) return
-        busy = true
-        scope.launch {
+        try {
             runCatching {
                 val updated = block()
                 if (updated != null) taskView = updated
@@ -334,7 +336,64 @@ fun TaskScreen(
             }.onFailure { err ->
                 actionError = err.message ?: YuyuStrings.t("Something went wrong")
             }
+        } finally {
             busy = false
+        }
+    }
+
+    fun runTaskAction(
+        successToast: String? = null,
+        afterSuccess: (() -> Unit)? = null,
+        block: suspend () -> TaskView?,
+    ) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            applyTaskAction(successToast = successToast, afterSuccess = afterSuccess, block = block)
+        }
+    }
+
+    fun submitReviewRound(
+        taskId: String,
+        roundId: String,
+        approve: Boolean,
+        note: String,
+        onVerified: (() -> Unit)? = null,
+    ) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            if (approve && !host.answers.verifyAllow(allows = true)) {
+                busy = false
+                return@launch
+            }
+            onVerified?.invoke()
+            applyTaskAction(
+                successToast = if (approve) YuyuStrings.t("Approved") else YuyuStrings.t("Sent back"),
+            ) {
+                host.client.reviewRound(taskId, roundId, approve, note.trim().ifEmpty { null })
+            }
+        }
+    }
+
+    fun submitAnswerStep(
+        taskId: String,
+        roundId: String,
+        outcome: String,
+        note: String,
+        onVerified: (() -> Unit)? = null,
+    ) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            if (!host.answers.verifyAllow(allows = true)) {
+                busy = false
+                return@launch
+            }
+            onVerified?.invoke()
+            applyTaskAction(successToast = YuyuStrings.t("Submitted")) {
+                host.client.answerStep(taskId, roundId, outcome, note.trim().ifEmpty { null })
+            }
         }
     }
 
@@ -465,6 +524,8 @@ fun TaskScreen(
                         },
                         localeKey = localeKey,
                         busy = busy,
+                        dockNeedKey = dockNeedKey,
+                        onDockNeedKeyChange = { dockNeedKey = it },
                         stepNotes = stepNotes,
                         noteDraft = noteDraft,
                         onNoteDraftChange = { noteDraft = it },
@@ -503,16 +564,24 @@ fun TaskScreen(
                             }
                         },
                         onReviewRound = { roundId, approve, note ->
-                            runTaskAction(
-                                successToast = if (approve) YuyuStrings.t("Approved") else YuyuStrings.t("Sent back"),
-                            ) {
-                                host.client.reviewRound(currentView.id, roundId, approve, note.trim().ifEmpty { null })
-                            }
+                            submitReviewRound(currentView.id, roundId, approve, note)
                         },
                         onAnswerStep = { roundId, outcome, note ->
-                            runTaskAction(successToast = YuyuStrings.t("Submitted")) {
-                                host.client.answerStep(currentView.id, roundId, outcome, note.trim().ifEmpty { null })
-                            }
+                            submitAnswerStep(currentView.id, roundId, outcome, note)
+                        },
+                        onRemoveWorktree = { kept ->
+                            app.worktreeQuestions.askAboutTask(
+                                host = host,
+                                task = currentView,
+                                kept = kept,
+                                updated = { updated ->
+                                    taskView = updated
+                                    if (!removed && !taskDeleted) {
+                                        app.taskScreenState.saveSnapshot(taskRef, updated, sessions)
+                                    }
+                                },
+                                done = { said -> said?.let { app.showToast(it) } },
+                            )
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -537,6 +606,8 @@ fun TaskScreen(
                         agents = hostUi.agents,
                         localeKey = localeKey,
                         busy = busy,
+                        dockNeedKey = dockNeedKey,
+                        onDockNeedKeyChange = { dockNeedKey = it },
                         selectedStepId = selectedFlowStepId,
                         dockExpanded = dockExpandedOnChart && chartNeeds.isNotEmpty(),
                         onSetDockExpanded = { dockExpandedOnChart = it },
@@ -549,21 +620,19 @@ fun TaskScreen(
                         },
                         onPickStep = { pickingStepId = it },
                         onReviewRound = { roundId, approve, note ->
-                            runTaskAction(
-                                successToast = if (approve) YuyuStrings.t("Approved") else YuyuStrings.t("Sent back"),
-                            ) {
-                                host.client.reviewRound(currentView.id, roundId, approve, note.trim().ifEmpty { null })
-                            }
+                            submitReviewRound(currentView.id, roundId, approve, note)
                         },
                         onAnswerStep = { roundId, outcome, note ->
-                            runTaskAction(successToast = YuyuStrings.t("Submitted")) {
-                                host.client.answerStep(currentView.id, roundId, outcome, note.trim().ifEmpty { null })
-                            }
+                            submitAnswerStep(currentView.id, roundId, outcome, note)
                         },
                         onRetryStep = { stepId, note ->
                             runTaskAction(successToast = YuyuStrings.t("Retrying step")) {
                                 host.client.retryStep(currentView.id, stepId, note.trim().ifEmpty { null })
                             }
+                        },
+                        onShowKept = {
+                            savedViewModeRaw = TaskViewMode.Timeline.rawValue
+                            app.taskScreenState.setViewMode(taskRef, TaskViewMode.Timeline)
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -609,17 +678,13 @@ fun TaskScreen(
                     }
                 },
                 onReview = { roundId, approve, note ->
-                    selectedFlowStepId = null
-                    runTaskAction(
-                        successToast = if (approve) YuyuStrings.t("Approved") else YuyuStrings.t("Sent back"),
-                    ) {
-                        host.client.reviewRound(currentView.id, roundId, approve, note.trim().ifEmpty { null })
+                    submitReviewRound(currentView.id, roundId, approve, note) {
+                        selectedFlowStepId = null
                     }
                 },
                 onAnswer = { roundId, outcome, note ->
-                    selectedFlowStepId = null
-                    runTaskAction(successToast = YuyuStrings.t("Submitted")) {
-                        host.client.answerStep(currentView.id, roundId, outcome, note.trim().ifEmpty { null })
+                    submitAnswerStep(currentView.id, roundId, outcome, note) {
+                        selectedFlowStepId = null
                     }
                 },
             )
@@ -875,14 +940,14 @@ fun TaskDocumentScreen(
     suspend fun loadDocument() {
         loading = true
         errorText = null
-        runCatching {
+        runCatchingActive {
             val view = host.client.task(taskRef.taskId)
             taskView = view
             val round = view.rounds.firstOrNull { it.id == roundId }
             val doc = round?.document
             if (doc != null) {
                 markdown = loadVersionMarkdown(doc.artifactId, doc.version)
-                comments = runCatching { host.client.artifactComments(doc.artifactId) }.getOrDefault(emptyList())
+                comments = runCatchingActive { host.client.artifactComments(doc.artifactId) }.getOrDefault(emptyList())
             } else {
                 errorText = YuyuStrings.t("No document")
             }
@@ -1222,6 +1287,10 @@ fun TaskDocumentScreen(
                                 onClick = {
                                     submitting = true
                                     scope.launch {
+                                        if (!host.answers.verifyAllow(allows = true)) {
+                                            submitting = false
+                                            return@launch
+                                        }
                                         runCatching {
                                             host.client.reviewRound(
                                                 taskId = taskRef.taskId,
@@ -1522,6 +1591,8 @@ private fun TaskTimelineContent(
     onScrollPositionChanged: (index: Int, offset: Int) -> Unit,
     localeKey: String,
     busy: Boolean,
+    dockNeedKey: String?,
+    onDockNeedKeyChange: (String) -> Unit,
     stepNotes: MutableMap<String, String>,
     noteDraft: String,
     onNoteDraftChange: (String) -> Unit,
@@ -1535,6 +1606,7 @@ private fun TaskTimelineContent(
     onRetryStep: (stepId: String, note: String) -> Unit,
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
+    onRemoveWorktree: (TaskKeptWorktree) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -1712,6 +1784,14 @@ private fun TaskTimelineContent(
                 }
             }
 
+            // Worktrees of parallel branches the ended task left on disk
+            val kept = view.keptWorktrees.orEmpty()
+            if (kept.isNotEmpty()) {
+                item(key = TaskTimelineKeys.KEPT_WORKTREES) {
+                    TaskKeptWorktrees(kept = kept, connected = host.isOnline, onRemove = onRemoveWorktree)
+                }
+            }
+
             // Deliverables card (when present)
             val deliverables = view.deliverables.orEmpty()
             if (deliverables.isNotEmpty()) {
@@ -1790,6 +1870,7 @@ private fun TaskTimelineContent(
                         view = view,
                         step = step,
                         stepName = view.workflow.stepName(step.id, localeKey),
+                        localeKey = localeKey,
                         state = state,
                         pin = stepPin,
                         rounds = stepRounds,
@@ -1861,6 +1942,8 @@ private fun TaskTimelineContent(
                         agents = agents,
                         localeKey = localeKey,
                         busy = busy,
+                        shownKey = dockNeedKey,
+                        onShownKeyChange = onDockNeedKeyChange,
                         onFold = null,
                         onOpenDocument = onOpenDocument,
                         onOpenSession = onOpenSession,
@@ -1947,6 +2030,7 @@ private fun TaskStepCard(
     view: TaskView,
     step: WorkflowStep,
     stepName: String,
+    localeKey: String,
     state: StepState,
     pin: StepPick?,
     rounds: List<RoundView>,
@@ -2069,7 +2153,7 @@ private fun TaskStepCard(
                             )
                             if (!round.outcome.isNullOrBlank()) {
                                 YuyuTag(
-                                    text = round.outcome!!,
+                                    text = view.workflow.outcomeName(round.stepId, round.outcome!!, localeKey),
                                     color = colors.success,
                                     background = colors.successTint,
                                 )
@@ -2166,6 +2250,9 @@ private fun TaskStepCard(
                 TaskNeedActionBox(
                     need = need,
                     step = step,
+                    rounds = rounds,
+                    workflow = view.workflow,
+                    localeKey = localeKey,
                     busy = busy,
                     noteValue = noteValue,
                     onNoteChange = onNoteChange,
@@ -2247,6 +2334,9 @@ private fun TaskStepCard(
 private fun TaskNeedActionBox(
     need: TaskNeed,
     step: WorkflowStep,
+    rounds: List<RoundView>,
+    workflow: Workflow,
+    localeKey: String,
     busy: Boolean,
     noteValue: String,
     onNoteChange: (String) -> Unit,
@@ -2323,16 +2413,18 @@ private fun TaskNeedActionBox(
                             .fillMaxWidth()
                             .heightIn(min = 44.dp),
                     )
-                    YuyuButton(
-                        text = YuyuStrings.t("Document"),
-                        icon = YuyuIcon.Doc,
-                        style = YuyuButtonStyle.Ghost,
-                        maxLines = Int.MAX_VALUE,
-                        onClick = { onOpenDocument(need.roundId) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp),
-                    )
+                    if (taskReviewHasDocument(need, rounds)) {
+                        YuyuButton(
+                            text = YuyuStrings.t("Document"),
+                            icon = YuyuIcon.Doc,
+                            style = YuyuButtonStyle.Ghost,
+                            maxLines = Int.MAX_VALUE,
+                            onClick = { onOpenDocument(need.roundId) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp),
+                        )
+                    }
                 }
             }
             is TaskNeed.Person -> {
@@ -2373,7 +2465,7 @@ private fun TaskNeedActionBox(
                 ) {
                     choices.forEachIndexed { idx, outcome ->
                         YuyuButton(
-                            text = outcome.name,
+                            text = workflow.outcomeName(step.id, outcome.name, localeKey),
                             style = if (idx == 0) YuyuButtonStyle.Primary else YuyuButtonStyle.Subtle,
                             maxLines = Int.MAX_VALUE,
                             enabled = !busy,
@@ -2538,7 +2630,25 @@ private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, v
 // Flowchart 可拖动平移与双指缩放 Canvas 流程图（1:1 复刻 TaskFlowLayout.swift）
 // ============================================================================
 
-private data class FlowLayoutNode(
+internal const val FLOW_BACK_LABEL_WIDTH: Float = 140f
+internal const val FLOW_BACK_LABEL_HEIGHT: Float = 18f
+internal const val FLOW_BACK_LABEL_SPACING: Float = 4f
+internal const val FLOW_BACK_LABEL_BASELINE_OFFSET: Float = 4f
+
+internal data class FlowLabelRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    val width: Float get() = right - left
+    val height: Float get() = bottom - top
+
+    fun intersects(other: FlowLabelRect): Boolean =
+        left < other.right && right > other.left && top < other.bottom && bottom > other.top
+}
+
+internal data class FlowLayoutNode(
     val stepId: String,
     val title: String,
     val state: StepState,
@@ -2549,25 +2659,47 @@ private data class FlowLayoutNode(
     val width: Float,
     val height: Float,
     val row: Int,
-)
+) {
+    fun rect(): FlowLabelRect = FlowLabelRect(x, y, x + width, y + height)
+}
 
-private data class FlowLayoutEnd(
+internal data class FlowLayoutEnd(
     val end: TaskEnd,
     val cx: Float,
     val cy: Float,
     val radius: Float,
 )
 
-private data class FlowLayoutEdge(
+internal data class FlowLayoutEdge(
     val points: List<Offset>,
     val label: String,
     val labelPos: Offset,
     val back: Boolean,
     val taken: Int,
     val join: Boolean = false,
-)
+    val labelCompact: Boolean = false,
+    val compactLabel: String = label,
+) {
+    fun labelRect(): FlowLabelRect {
+        if (!back) {
+            return FlowLabelRect(
+                left = labelPos.x - FLOW_BACK_LABEL_WIDTH / 2f,
+                top = labelPos.y - FLOW_BACK_LABEL_HEIGHT / 2f,
+                right = labelPos.x + FLOW_BACK_LABEL_WIDTH / 2f,
+                bottom = labelPos.y + FLOW_BACK_LABEL_HEIGHT / 2f,
+            )
+        }
+        val centerY = labelPos.y - FLOW_BACK_LABEL_BASELINE_OFFSET
+        return FlowLabelRect(
+            left = labelPos.x,
+            top = centerY - FLOW_BACK_LABEL_HEIGHT / 2f,
+            right = labelPos.x + FLOW_BACK_LABEL_WIDTH,
+            bottom = centerY + FLOW_BACK_LABEL_HEIGHT / 2f,
+        )
+    }
+}
 
-private data class FlowGraphLayout(
+internal data class FlowGraphLayout(
     val width: Float,
     val height: Float,
     val nodes: List<FlowLayoutNode>,
@@ -2575,13 +2707,155 @@ private data class FlowGraphLayout(
     val edges: List<FlowLayoutEdge>,
 )
 
+private data class BackLabelSpan(
+    val edgeIndex: Int,
+    val minY: Float,
+    val maxY: Float,
+    val idealY: Float,
+    val xMin: Float,
+    val xMax: Float,
+)
+
+private data class YInterval(
+    val lo: Float,
+    var hi: Float,
+)
+
+private fun findNonOverlappingCenter(
+    minY: Float,
+    maxY: Float,
+    idealY: Float,
+    height: Float,
+    xMin: Float,
+    xMax: Float,
+    placed: List<FlowLabelRect>,
+    spacing: Float,
+): Float? {
+    val halfH = height / 2f
+    val lo = minY + halfH
+    val hi = maxY - halfH
+
+    val forbidden = ArrayList<YInterval>()
+    for (r in placed) {
+        if (xMin < r.right && xMax > r.left) {
+            forbidden.add(YInterval(r.top - spacing - halfH, r.bottom + spacing + halfH))
+        }
+    }
+    forbidden.sortBy { it.lo }
+
+    val merged = ArrayList<YInterval>()
+    for (iv in forbidden) {
+        if (merged.isNotEmpty() && iv.lo < merged.last().hi) {
+            if (iv.hi > merged.last().hi) merged.last().hi = iv.hi
+        } else {
+            merged.add(iv)
+        }
+    }
+
+    if (lo > hi) {
+        for (iv in merged) {
+            if (iv.lo < idealY && idealY < iv.hi) return null
+        }
+        return idealY
+    }
+
+    val clamped = idealY.coerceIn(lo, hi)
+    for (iv in merged) {
+        if (iv.lo < clamped && clamped < iv.hi) {
+            if (iv.hi <= hi) return iv.hi
+            if (iv.lo >= lo) return iv.lo
+            return null
+        }
+    }
+    return clamped
+}
+
+private fun overlapAmountY(
+    centerY: Float,
+    height: Float,
+    xMin: Float,
+    xMax: Float,
+    placed: List<FlowLabelRect>,
+): Float {
+    val top = centerY - height / 2f
+    val bottom = centerY + height / 2f
+    var total = 0f
+    for (r in placed) {
+        if (xMin < r.right && xMax > r.left) {
+            val ov = min(bottom, r.bottom) - max(top, r.top)
+            if (ov > 0f) total += ov
+        }
+    }
+    return total
+}
+
+private fun separateBackLabels(edges: MutableList<FlowLayoutEdge>) {
+    val spans = ArrayList<BackLabelSpan>()
+    for (i in edges.indices) {
+        val e = edges[i]
+        if (!e.back || e.label.isBlank() || e.points.size < 2) continue
+        val minY = e.points.minOf { it.y }
+        val maxY = e.points.maxOf { it.y }
+        spans.add(
+            BackLabelSpan(
+                edgeIndex = i,
+                minY = minY,
+                maxY = maxY,
+                idealY = (minY + maxY) / 2f,
+                xMin = e.labelPos.x,
+                xMax = e.labelPos.x + FLOW_BACK_LABEL_WIDTH,
+            ),
+        )
+    }
+    if (spans.size <= 1) return
+
+    spans.sortWith(compareBy<BackLabelSpan> { it.maxY - it.minY }.thenBy { it.edgeIndex })
+    val placed = ArrayList<FlowLabelRect>()
+    for (sp in spans) {
+        val edge = edges[sp.edgeIndex]
+        val chosen = findNonOverlappingCenter(
+            minY = sp.minY,
+            maxY = sp.maxY,
+            idealY = sp.idealY,
+            height = FLOW_BACK_LABEL_HEIGHT,
+            xMin = sp.xMin,
+            xMax = sp.xMax,
+            placed = placed,
+            spacing = FLOW_BACK_LABEL_SPACING,
+        )
+        val updated = if (chosen != null) {
+            edge.copy(
+                labelPos = Offset(edge.labelPos.x, chosen + FLOW_BACK_LABEL_BASELINE_OFFSET),
+                labelCompact = false,
+            )
+        } else {
+            val halfH = FLOW_BACK_LABEL_HEIGHT / 2f
+            val lo = sp.minY + halfH
+            val hi = sp.maxY - halfH
+            val bestY = if (lo <= hi) {
+                val candidates = listOf(sp.idealY.coerceIn(lo, hi), lo, hi)
+                candidates.minBy { overlapAmountY(it, FLOW_BACK_LABEL_HEIGHT, sp.xMin, sp.xMax, placed) }
+            } else {
+                sp.idealY
+            }
+            edge.copy(
+                label = edge.compactLabel,
+                labelPos = Offset(edge.labelPos.x, bestY + FLOW_BACK_LABEL_BASELINE_OFFSET),
+                labelCompact = true,
+            )
+        }
+        edges[sp.edgeIndex] = updated
+        placed.add(updated.labelRect())
+    }
+}
+
 /**
  * Computes Canvas coordinates for workflow steps using the same topological row layout as iOS
  * `TaskFlowLayout.swift`: single steps use `232dp`, parallel steps sit side-by-side at `180dp`,
  * straight rows use a tight `22dp` gap while branching/merging rows open a `44dp` bus gap,
  * multi-incoming targets display a join dot, and send-back loops run in dedicated right-side lanes.
  */
-private fun computeFlowGraphLayout(view: TaskView, localeKey: String): FlowGraphLayout {
+internal fun computeFlowGraphLayout(view: TaskView, localeKey: String): FlowGraphLayout {
     val workflow = view.workflow
     val stepSummaries = view.summary.steps.associateBy { it.id }
     val arrowMap = view.arrows.associateBy { "${it.from}\u0000${it.outcome}" }
@@ -2715,7 +2989,7 @@ private fun computeFlowGraphLayout(view: TaskView, localeKey: String): FlowGraph
                     rawEdges.add(
                         targetKey to FlowLayoutEdge(
                             points = pts,
-                            label = if (forwardOutcomes.size > 1) outcome.name else "",
+                            label = if (forwardOutcomes.size > 1) workflow.outcomeName(step.id, outcome.name, localeKey) else "",
                             labelPos = Offset((exitX + endNode.cx) / 2f, busY - 6f),
                             back = false,
                             taken = taken,
@@ -2752,7 +3026,7 @@ private fun computeFlowGraphLayout(view: TaskView, localeKey: String): FlowGraph
                     rawEdges.add(
                         targetId to FlowLayoutEdge(
                             points = pts,
-                            label = if (forwardOutcomes.size > 1) outcome.name else "",
+                            label = if (forwardOutcomes.size > 1) workflow.outcomeName(step.id, outcome.name, localeKey) else "",
                             labelPos = Offset(tx, ty - 10f),
                             back = false,
                             taken = taken,
@@ -2778,26 +3052,32 @@ private fun computeFlowGraphLayout(view: TaskView, localeKey: String): FlowGraph
                     endPt,
                 )
                 val limitText = outcome.limit ?: workflow.sendBackLimit
-                val label = if (taken > 0) "${outcome.name} ($taken/$limitText)" else outcome.name
+                val shownOutcome = workflow.outcomeName(step.id, outcome.name, localeKey)
+                val label = if (taken > 0) "$shownOutcome ($taken/$limitText)" else shownOutcome
+                val centerY = (startPt.y + endPt.y) / 2f
                 rawEdges.add(
                     null to FlowLayoutEdge(
                         points = pts,
                         label = label,
-                        labelPos = Offset(laneX + 6f, (startPt.y + endPt.y) / 2f),
+                        labelPos = Offset(laneX + 6f, centerY + FLOW_BACK_LABEL_BASELINE_OFFSET),
                         back = true,
                         taken = taken,
+                        compactLabel = shownOutcome,
                     ),
                 )
             }
         }
     }
 
-    val edges = rawEdges.map { (targetKey, edge) ->
+    val edges = rawEdges.mapTo(ArrayList(rawEdges.size)) { (targetKey, edge) ->
         val isJoin = targetKey != null && !edge.back && (incomingCount[targetKey] ?: 0) > 1
         edge.copy(join = isJoin)
     }
+    separateBackLabels(edges)
 
-    val totalW = rightBaseX + padX + if (backLaneIdx > 0) laneStart + backLaneIdx * laneGap + 92f else 0f
+    val maxBackLabelRight = edges.filter { it.back }.maxOfOrNull { it.labelRect().right } ?: rightBaseX
+    val baseW = rightBaseX + padX + if (backLaneIdx > 0) laneStart + backLaneIdx * laneGap + 92f else 0f
+    val totalW = max(baseW, maxBackLabelRight + padX)
     val totalH = if (ends.isNotEmpty()) endY + endRadius + 36f else rowTops[rowCount] + 24f
     return FlowGraphLayout(width = totalW, height = totalH, nodes = nodes, ends = ends, edges = edges)
 }
@@ -2836,6 +3116,8 @@ private fun TaskFlowchartContent(
     agents: List<AgentStatus>,
     localeKey: String,
     busy: Boolean,
+    dockNeedKey: String?,
+    onDockNeedKeyChange: (String) -> Unit,
     selectedStepId: String?,
     dockExpanded: Boolean,
     onSetDockExpanded: (Boolean) -> Unit,
@@ -2846,6 +3128,7 @@ private fun TaskFlowchartContent(
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
     onRetryStep: (stepId: String, note: String) -> Unit,
+    onShowKept: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -3022,7 +3305,15 @@ private fun TaskFlowchartContent(
                     val lp = toScreen(edge.labelPos)
                     drawIntoCanvas { canvas ->
                         labelPaint.color = strokeColor.toArgb()
-                        canvas.nativeCanvas.drawText(edge.label, lp.x, lp.y, labelPaint)
+                        val maxLabelW = FLOW_BACK_LABEL_WIDTH * s
+                        val shownLabel = if (edge.back && labelPaint.measureText(edge.label) > maxLabelW) {
+                            val avail = (maxLabelW - labelPaint.measureText("…")).coerceAtLeast(1f)
+                            val count = labelPaint.breakText(edge.label, true, avail, null).coerceAtLeast(1)
+                            edge.label.take(count) + "…"
+                        } else {
+                            edge.label
+                        }
+                        canvas.nativeCanvas.drawText(shownLabel, lp.x, lp.y, labelPaint)
                     }
                 }
             }
@@ -3204,7 +3495,16 @@ private fun TaskFlowchartContent(
                 if (firstNeed != null) {
                     TaskWaitPill(
                         title = taskNeedTitle(firstNeed, view, agents, localeKey),
-                        onOpen = { onSetDockExpanded(true) },
+                        onOpen = {
+                            onDockNeedKeyChange(taskNeedKey(firstNeed))
+                            onSetDockExpanded(true)
+                        },
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                } else if (!view.keptWorktrees.isNullOrEmpty()) {
+                    TaskKeptPill(
+                        count = view.keptWorktrees!!.size,
+                        onOpen = onShowKept,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
@@ -3227,6 +3527,8 @@ private fun TaskFlowchartContent(
                     agents = agents,
                     localeKey = localeKey,
                     busy = busy,
+                    shownKey = dockNeedKey,
+                    onShownKeyChange = onDockNeedKeyChange,
                     onFold = { onSetDockExpanded(false) },
                     onOpenDocument = onOpenDocument,
                     onOpenSession = onOpenSession,
@@ -3315,6 +3617,9 @@ private fun FlowNodeDetailSheet(
             TaskNeedActionBox(
                 need = need,
                 step = step,
+                rounds = rounds,
+                workflow = view.workflow,
+                localeKey = localeKey,
                 busy = busy,
                 noteValue = noteValue,
                 onNoteChange = onNoteChange,
@@ -3346,7 +3651,7 @@ private fun FlowNodeDetailSheet(
                             color = colors.ink,
                         )
                         val meta = listOfNotNull(
-                            r.outcome,
+                            r.outcome?.let { view.workflow.outcomeName(r.stepId, it, localeKey) },
                             formatRoundDuration(r.startedAt, r.endedAt).takeIf { it.isNotEmpty() },
                         ).joinToString(" · ")
                         if (meta.isNotEmpty()) {

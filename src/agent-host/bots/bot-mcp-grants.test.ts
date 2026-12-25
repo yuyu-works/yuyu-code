@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
@@ -20,11 +20,13 @@ import type { PermissionRequest, PromptBlock, SessionTarget } from '../connectio
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SESSION_TIMINGS, SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import { SESSION_TIMINGS, type SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { QuietBotManager } from '../testing/bot-manager'
 import { tempFolder } from '../testing/temp'
-import type { BotManager, BotManagerDeps, BotSessionBridge } from './manager'
+import type { BotManager } from './manager'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
   BotTools,
   REGISTER_PROJECT,
@@ -738,8 +740,11 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       path: newRepoDir,
       reason: 'Check SessionManager enforcement',
     })
-    expect(cardCheck.kind).toBe('ask')
+    expect(cardCheck).toMatchObject({ kind: 'ask', grants: false })
     if (cardCheck.kind !== 'ask') throw new Error('expected ask')
+    // The Bot that may not use the whole computer gets access to it that way.
+    const limited = { botId: limitedBot.id, path: newRepoDir, reason: 'Fix it' }
+    expect(await manager.inspectRegisterProject(limited)).toMatchObject({ grants: true })
     const askedOnSession = sessions.botTargetAccessAsked(regSessionId, cardCheck.card, 60_000)
     expect(askedOnSession).not.toBeNull()
     expect(sessions.pendingBotTargetAsks(fullBot.id)).toEqual([
@@ -1843,6 +1848,45 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       unregisteredProjects: true,
     })
 
+    // A hand-off's card is a yes for once or a no: it grants no place, whatever the answer names.
+    const handoff = { botId: 'bot-2', name: 'Ops', handle: 'ops', text: 'Restart staging' }
+    const handoffAsked = sessions.botTargetAccessAsked(
+      unregSessionId,
+      { ...batchInspect.card, unregisterProjectOnly: undefined, handoff },
+      60_000,
+    )!
+    expect(() =>
+      sessions.answerBotTargetAccess(
+        unregSessionId,
+        handoffAsked.entryId,
+        'allow_permanent',
+        'all_projects',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ['handoff'],
+      ),
+    ).toThrow(/once/i)
+    sessions.answerBotTargetAccess(
+      unregSessionId,
+      handoffAsked.entryId,
+      'allow_once',
+      'all_projects',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      ['handoff'],
+    )
+    await expect(handoffAsked.answer).resolves.toEqual({
+      decision: 'allow_once',
+      projectMode: 'selected_projects',
+      projectPaths: [],
+    })
+
     // 5. End-to-end BotTools flow: even with canAutoApproveTargetAccess=true, ALWAYS asks!
     let pendingAnswer: ((answer: BotTargetAccessAnswer) => void) | null = null
     const asks: BotTargetAccessAsk[] = []
@@ -2072,8 +2116,8 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     })
 
     // 1. Sidebar removal succeeds, then saveBotConfig fails -> project is gone, grant remains.
-    const botConfigTmp = path.join(tmpDir, 'user-data', 'bots', botA.id, 'bot.json.tmp')
-    await mkdir(botConfigTmp, { recursive: true })
+    const readOnly = path.join(tmpDir, 'user-data', 'bots', botA.id)
+    await chmod(readOnly, 0o555)
     try {
       const failedCall = tools.call({ sessionId: 's-retry', project: tmpDir }, UNREGISTER_PROJECT, {
         path: repoA,
@@ -2089,7 +2133,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       const failedRes = await failedCall
       expect(failedRes.isError).toBe(true)
     } finally {
-      await rm(botConfigTmp, { recursive: true, force: true })
+      await chmod(readOnly, 0o755)
     }
     expect(projectList.some((p) => p.path === repoA)).toBe(false)
     expect(
@@ -2610,6 +2654,47 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       optionId: 'reject-once',
     })
     await expect(abovePromise).resolves.toEqual({ optionId: 'reject-once' })
+    // A request the user's own agent rules want asked is not the grant's to answer.
+    const ruledPromise = workTarget2.requestPermission(
+      {
+        ...makeMcpPermissionRequest({
+          id: 'tool:9548-ruled',
+          server: 'localdb',
+          tool: 'query_tables',
+        }),
+        mustAsk: true,
+      },
+      new AbortController().signal,
+    )
+    const ruledEntry = await findToolEntry(reloaded.sessions, workId2, 'tool:9548-ruled')
+    expect(ruledEntry.permission).toMatchObject({ mustAsk: true })
+    expect(ruledEntry.permission!.options.map((option) => option.kind)).not.toContain(
+      'allow_always',
+    )
+    await reloaded.manager.onWorkPermissionRequested({
+      workSessionId: workId2,
+      botId: bot.id,
+      requestId: ruledEntry.permission!.requestId,
+      toolEntryId: ruledEntry.id,
+      toolTitle: ruledEntry.title,
+      toolKind: ruledEntry.toolKind,
+      agentId: 'claude-code',
+      hostId: null,
+      hostName: 'This computer',
+      projectPath: projectDir,
+      locations: [],
+      permission: ruledEntry.permission!,
+      mcpTool: { server: 'localdb', tool: 'query_tables' },
+      reason: 'above_grant',
+      requiresUser: true,
+    })
+    expect(
+      (await findToolEntry(reloaded.sessions, workId2, 'tool:9548-ruled')).permission,
+    ).not.toBeNull()
+    await reloaded.sessions.respond(workId2, ruledEntry.permission!.requestId, {
+      optionId: 'reject-once',
+    })
+    await expect(ruledPromise).resolves.toEqual({ optionId: 'reject-once' })
 
     // 5. Revoke via bots.update (exact Bot Settings revocation path) -> removes from BotView and
     //    bot.json AND immediately forces re-prompt in BOTH the already-open session and new sessions.

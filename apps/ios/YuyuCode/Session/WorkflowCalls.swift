@@ -43,7 +43,7 @@ enum WorkflowCall {
   /// The call's arguments, as the host kept them as JSON text.
   static func input(_ tool: ToolEntry) -> JSONObject {
     guard let raw = tool.rawInput?.data(using: .utf8),
-      let value = try? JSONDecoder().decode(JSONValue.self, from: raw)
+      let value = try? JSONValue(parsing: raw)
     else { return [:] }
     return value.objectValue ?? [:]
   }

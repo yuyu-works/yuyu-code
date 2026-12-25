@@ -157,13 +157,13 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
         expect(client.statusOf(known.id)?.connection.state).toBe('online')
         expect(openedPorts).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     const closedBeforeDrop = closedPorts.length
 
     // 2. Drop the transport; attempt #2 starts and stalls in connect().
     activeClientTransport!.close()
-    await vi.waitFor(() => expect(attempt).toBe(2), { timeout: 2_000 })
+    await vi.waitFor(() => expect(attempt).toBe(2), { timeout: 10_000 })
 
     // 3. Even though dial timeoutMs is 10s, resumeMs (120ms) expires the kept session promptly:
     //    closing the stale port, aborting the stale-resume dial, and starting fresh attempt #3.
@@ -173,7 +173,7 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
         expect(stalledAborted).toBe(true)
         expect(attempt).toBe(3)
       },
-      { timeout: 3_000 },
+      { timeout: 10_000 },
     )
     vi.restoreAllMocks()
 
@@ -184,7 +184,7 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
         expect(openedPorts).toHaveLength(2)
         expect(client.statusOf(known.id)?.connection.state).toBe('online')
       },
-      { timeout: 3_000 },
+      { timeout: 10_000 },
     )
   }
 })

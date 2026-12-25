@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.ContextPie
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.turnsText
 import com.anzhiyu.yuyucode.android.ui.live.TurnDots
 import com.anzhiyu.yuyucode.android.ui.plugins.AddPanelSheetContent
 import com.anzhiyu.yuyucode.android.ui.plugins.OpenedPluginPanels
@@ -121,9 +122,8 @@ enum class WorkbenchSessionAction {
 
 /** Optional live summary counts rendered beneath each Workbench tile (auto-computed when omitted). */
 data class WorkbenchLiveSummary(
-    val changedFilesCount: Int = 0,
-    val insertions: Int = 0,
-    val deletions: Int = 0,
+    /** Null while it is not known. */
+    val changedFilesCount: Int? = null,
     val terminalRunningLabel: String? = null,
     val browserTabCount: Int = 0,
     val browserAgentUsing: Boolean = false,
@@ -253,8 +253,13 @@ fun SessionWorkbenchContent(
         openedPanelIds.mapNotNull { byId[it] }
     }
 
+    val folder = sessionRef?.let { host.sessionSummary(it.sessionId)?.folder }
+        ?: sessionUi?.sessionView?.projectPath
+    val changedFiles = folder?.takeIf { summary == null && it.isNotBlank() }
+        ?.let { rememberChangedFilesCount(host = host, projectPath = it) }
+
     // Derive live summary from host & session models when caller omits explicit WorkbenchLiveSummary
-    val effectiveSummary = remember(summary, hostUi, sessionUi, sessionRef) {
+    val effectiveSummary = remember(summary, hostUi, sessionUi, sessionRef, changedFiles) {
         if (summary != null) {
             summary
         } else {
@@ -273,6 +278,7 @@ fun SessionWorkbenchContent(
             }
             val turns = sessionUi?.thread?.entries?.count { it is com.anzhiyu.yuyucode.kit.model.ThreadEntry.User } ?: 0
             WorkbenchLiveSummary(
+                changedFilesCount = changedFiles,
                 browserTabCount = browserTabs.size,
                 browserAgentUsing = browserTabs.any { it.control?.rawValue == "agent" },
                 computerActiveApp = computer?.app,
@@ -296,11 +302,7 @@ fun SessionWorkbenchContent(
                 val activity = swarmCtx.activity
                 val working = activity.workingCount
                 val needsYou = activity.needsYouCount
-                val needsText = if (needsYou == 1) {
-                    YuyuStrings.tf("%d needs you (swarm)", needsYou)
-                } else {
-                    YuyuStrings.tf("%d need you (swarm)", needsYou)
-                }
+                val needsText = YuyuStrings.tf("%d need you (swarm)", needsYou)
                 val subtitle = when {
                     working > 0 && needsYou > 0 ->
                         "${YuyuStrings.tf("%d working", working)} · $needsText"
@@ -326,11 +328,9 @@ fun SessionWorkbenchContent(
                     panel = WorkbenchPanel.Files,
                     icon = YuyuIcon.Folder,
                     label = YuyuStrings.t("Files"),
-                    subtitle = if (effectiveSummary.changedFilesCount > 0) {
-                        YuyuStrings.tf("%lld changed", effectiveSummary.changedFilesCount)
-                    } else {
-                        YuyuStrings.t("Browse")
-                    },
+                    subtitle = effectiveSummary.changedFilesCount?.takeIf { it > 0 }
+                        ?.let { YuyuStrings.tf("%lld changed", it) }
+                        ?: YuyuStrings.t("Browse"),
                     dimmed = !hasProject,
                 ),
             )
@@ -339,13 +339,7 @@ fun SessionWorkbenchContent(
                     panel = WorkbenchPanel.Changes,
                     icon = YuyuIcon.GitCompare,
                     label = YuyuStrings.t("Changes"),
-                    subtitle = if (effectiveSummary.insertions > 0 || effectiveSummary.deletions > 0) {
-                        "+${effectiveSummary.insertions} −${effectiveSummary.deletions}"
-                    } else if (effectiveSummary.changedFilesCount > 0) {
-                        YuyuStrings.tf("%lld files", effectiveSummary.changedFilesCount)
-                    } else {
-                        YuyuStrings.t("Clean (git)")
-                    },
+                    subtitle = changesTileText(effectiveSummary.changedFilesCount),
                     dimmed = !hasProject,
                 ),
             )
@@ -424,7 +418,7 @@ fun SessionWorkbenchContent(
                         subtitle = if (effectiveSummary.subSessionCount > 0) {
                             YuyuStrings.tf("%lld active", effectiveSummary.subSessionCount)
                         } else {
-                            YuyuStrings.t("None")
+                            YuyuStrings.t("None (value)")
                         },
                         dimmed = effectiveSummary.subSessionCount == 0,
                     ),
@@ -449,7 +443,7 @@ fun SessionWorkbenchContent(
                         subtitle = if (effectiveSummary.artifactCount > 0) {
                             effectiveSummary.artifactCount.toString()
                         } else {
-                            YuyuStrings.t("None")
+                            YuyuStrings.t("None (value)")
                         },
                         dimmed = effectiveSummary.artifactCount == 0,
                     ),
@@ -561,7 +555,7 @@ fun SessionWorkbenchContent(
                     icon = YuyuIcon.Outline,
                     label = YuyuStrings.t("Outline"),
                     value = if (effectiveSummary.turnCount > 0) {
-                        YuyuStrings.tf("%lld turns", effectiveSummary.turnCount)
+                        turnsText(effectiveSummary.turnCount)
                     } else {
                         null
                     },

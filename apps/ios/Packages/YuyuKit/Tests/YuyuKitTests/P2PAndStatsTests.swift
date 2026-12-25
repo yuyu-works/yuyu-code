@@ -279,10 +279,12 @@ import Testing
       }
     )
 
+    let log = Mutex<[String]>([])
     let offer = PeerOffer(
       system: clientSystem,
       label: .data,
       timeout: .seconds(10),
+      log: { line in log.withLock { $0.append(line.text) } },
       send: { msg in
         hostAnswers.signal(msg)
       }
@@ -305,6 +307,13 @@ import Testing
     }
 
     let (clientTransport, hostTransport) = try await (clientDcTask, hostDcTask)
+
+    // The log hears how the two got through, and nothing of where they are.
+    let lines = log.withLock { $0 }
+    let connected =
+      /P2P connected in \d+ ms from (local|seen) to (local|seen) over IPv[46] \(answer after \d+ ms\); here: local IPv.*, network unknown; there: local IPv.*/
+    #expect(lines.count == 1 && lines[0].wholeMatch(of: connected) != nil, "\(lines)")
+    #expect(lines.allSatisfy { $0.firstMatch(of: /\d\.\d|:[0-9a-f]*:/) == nil }, "\(lines)")
 
     // 2. Run Noise_IK (`hello.role = "data"`) + StreamMux responder on the host side
     let hostControlReceived = ControlLog()
@@ -458,7 +467,7 @@ import Testing
 
     for await inbound in rdSession.events {
       switch inbound {
-      case .control(.sessionReady(_, let mode, let displays, _, _, let hw, let w, let h, _, _, _)):
+      case .control(.sessionReady(_, let mode, let displays, _, _, let hw, let w, let h, _, _, _, _)):
         sawReady = true
         #expect(mode == .control)
         #expect(displays.count == 1)

@@ -1,4 +1,4 @@
-import type { QuestionAnswer, QuestionPrompt, QuestionResult } from './DomainModels';
+import type { QuestionAnswer, QuestionEnd, QuestionPrompt, QuestionResult } from './DomainModels';
 
 export function selectQuestionChoice(answer: QuestionAnswer, choice: number, multiSelect: boolean): QuestionAnswer {
   const choices = answer.choices.includes(choice) ? answer.choices.filter((value: number): boolean => value !== choice) :
@@ -60,4 +60,15 @@ export function questionSummaryCounts(results: QuestionResult[]): QuestionSummar
     if (results[i].answered) answered++;
   }
   return { answered, total: results.length };
+}
+
+/** Why a question ended without an answer; a reason this app does not know reads as none. */
+export function parseQuestionEnd(value: unknown): QuestionEnd | undefined {
+  return value === 'cancelled' || value === 'interrupted' || value === 'replaced' ? value : undefined;
+}
+
+/** The first line with something on it, which stands for a question once it is over. */
+export function questionFirstLine(question: string): string {
+  return question.split('\n').map((line: string): string => line.trim())
+    .find((line: string): boolean => line.length > 0) ?? '';
 }

@@ -53,6 +53,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
+import com.anzhiyu.yuyucode.android.ui.common.BackgroundTasksMark
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -83,6 +84,7 @@ import com.anzhiyu.yuyucode.kit.model.UserEntry
 import com.anzhiyu.yuyucode.kit.model.describeFileAccessPath
 import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.plainText
+import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import java.text.DateFormat
 import java.util.Calendar
@@ -407,14 +409,15 @@ internal fun RemoteDelegationRow(
             targetSession?.status == SessionStatus.FAILED ||
             targetSession?.status == SessionStatus.AUTH_REQUIRED
         val stopped = reportedOutcome == "stopped"
-        val running = reportedOutcome == null && !failed && (
+        val background = targetSession?.takeIf { reportedOutcome == null && !failed && it.waitsForTasks }
+        val running = reportedOutcome == null && !failed && background == null && (
             targetSession?.status == SessionStatus.RUNNING ||
                 targetSession?.status == SessionStatus.AWAITING_PERMISSION ||
                 targetSession?.status == SessionStatus.STARTING ||
                 (targetSession == null && !hostOffline)
             )
         val done = reportedOutcome == "completed" || (
-            reportedOutcome == null && !failed && !running && (
+            reportedOutcome == null && !failed && !running && background == null && (
                 targetSession?.status == SessionStatus.READY ||
                     targetSession?.status == SessionStatus.CLOSED
                 )
@@ -497,6 +500,7 @@ internal fun RemoteDelegationRow(
                 stopped -> Text(text = YuyuStrings.t("Stopped"), style = YuyuType.tag, color = colors.ink3)
                 hostOffline && !done -> Text(text = YuyuStrings.t("Offline"), style = YuyuType.tag, color = colors.ink3)
                 running -> DotMatrix(size = 11.dp, color = colors.info, animated = true)
+                background != null -> BackgroundTasksMark(session = background, size = 11.dp)
                 done -> Text(text = YuyuStrings.t("Done"), style = YuyuType.tag, color = colors.ink3)
             }
             if (canOpen) {

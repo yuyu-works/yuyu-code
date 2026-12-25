@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Custom trait bumped whenever the active iOS color theme changes so UIKit and SwiftUI resolve
 /// every dynamic `Palette` color again without restarting the app.
@@ -179,7 +180,9 @@ enum Palette {
   }
 
   nonisolated static func radii(dark: Bool = false, protected: Bool = false) -> PaletteThemeOverrides.Radii {
-    protected ? .builtIn : PaletteThemeOverrides.shared.radii(dark: dark)
+    YuyuProtectedThemePolicy.allowsThemeRadii(protected: protected)
+      ? PaletteThemeOverrides.shared.radii(dark: dark)
+      : .builtIn
   }
 
   // MARK: Grounds
@@ -392,9 +395,6 @@ enum Palette {
   static let ringTrack = Color(light: 0x000000, 0.09, dark: 0xFFFFFF, 0.12)
   /// The charts' one blue.
   static let chart = Color(token: "limit-ok", light: 0x2A78D6, dark: 0x3987E5)
-  /// `--tod-bar`, `--tod-peak`: the time-of-day chart's bars and its busiest hour.
-  static let todBar = Color(light: 0xF8AD88, dark: 0x8F4320)
-  static let todPeak = attDot
   /// `--heat-0` to `--heat-4`: the activity grid, from no use to the most.
   static let activity: [Color] = [
     Color(token: "heat-0", light: 0x141A22, 0.06, dark: 0x2A2A2D, 1), Color(light: 0xFBD9C8, dark: 0x5A2F1D),
@@ -473,9 +473,10 @@ nonisolated extension Color {
       uiColor: UIColor { @Sendable traits in
         _ = traits[YuyuThemeGenerationTrait.self]
         let isDark = traits.userInterfaceStyle == .dark
-        if !traits[YuyuProtectedSurfaceTrait.self],
-          let override = PaletteThemeOverrides.shared.override(for: tokens, dark: isDark)
-        {
+        if let override = YuyuProtectedThemePolicy.effectiveColorOverride(
+          PaletteThemeOverrides.shared.override(for: tokens, dark: isDark),
+          protected: traits[YuyuProtectedSurfaceTrait.self]
+        ) {
           return override.uiColor
         }
         return isDark
@@ -500,9 +501,10 @@ nonisolated extension Color {
       uiColor: UIColor { @Sendable traits in
         _ = traits[YuyuThemeGenerationTrait.self]
         let isDark = traits.userInterfaceStyle == .dark
-        if !traits[YuyuProtectedSurfaceTrait.self],
-          let override = PaletteThemeOverrides.shared.override(for: tokens, dark: isDark)
-        {
+        if let override = YuyuProtectedThemePolicy.effectiveColorOverride(
+          PaletteThemeOverrides.shared.override(for: tokens, dark: isDark),
+          protected: traits[YuyuProtectedSurfaceTrait.self]
+        ) {
           return override.withAlpha(isDark ? darkAlpha : lightAlpha)
         }
         return isDark

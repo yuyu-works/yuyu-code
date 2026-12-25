@@ -52,6 +52,8 @@ import {
   parseDiscoveryEvent,
   parseReverseGrant,
   type DiscoveredHosts,
+  discoveryNow,
+  type DiscoveryApprover,
   type DiscoveryRequestEvent,
   type PairGroup,
   type ReverseGrant,
@@ -111,6 +113,7 @@ import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
 import { locale as currentLocale, t } from './i18n'
 import { createLogger } from './log'
+import { onPageGone } from './page-cleanup'
 import type { StoredDevices } from './remote-devices'
 import type { RemoteIdentity } from './remote-identity'
 import { UtilityHost } from './utility-host'
@@ -248,7 +251,7 @@ export interface RemoteHostDeps {
   /** A port to the agent host for a device's session, or null while it is not running. */
   openPort(device: PortDevice): MessagePortMain | null
   computerLive?: {
-    unavailable(): ComputerLiveReason | null
+    unavailable(): ComputerLiveReason | null | Promise<ComputerLiveReason | null>
     connect(binding: ComputerLiveBinding): MessagePortMain | null
   }
   /**
@@ -411,8 +414,12 @@ export class RemoteHost {
   private deviceFailed = false
   private platform = ''
   private launchRead: Promise<void> | null = null
+  private hostsRead = false
   private known = false
+  private hostsReadFailed = false
   private hostList: HostStatus[] | null = null
+  /** The hosts the user disconnected, told to the process when it starts again. */
+  private disconnectedHosts: string[] = []
   private relayNodesState: ClientRelayNodes | undefined = undefined
   /**
    * True after a fresh process starts while a retained relay snapshot exists, until that process
@@ -509,7 +516,7 @@ export class RemoteHost {
 
   /** The discovery request the owner is asked about now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null {
-    return this.discoveryRequest
+    return discoveryNow(this.discoveryRequest)
   }
 
   pendingTwoWay(): TwoWayPrompt | null {
@@ -584,7 +591,7 @@ export class RemoteHost {
    */
   get hosts(): HostStatus[] | null {
     if (this.hostList) return this.hostList.filter((host) => !folded(host))
-    return this.host || this.known ? null : []
+    return this.host || this.known || !this.hostsRead || this.hostsReadFailed ? null : []
   }
 
   /** Every known host, folded ones included, as the remote host last reported them. */
@@ -678,6 +685,14 @@ export class RemoteHost {
         return removed
       },
     )
+  }
+
+  /**
+   * Ends a device's connections without unpairing it; false while the host serves none. Only this
+   * app's own window asks for it: `HostAdmin` refuses it to every device.
+   */
+  disconnectDevice(id: string): boolean {
+    return this.toServer({ type: 'remote-host:disconnect-device', id })
   }
 
   /** Passes the direct connections' settings on when they changed; each start reads them anew. */
@@ -1079,7 +1094,7 @@ export class RemoteHost {
     discoveryId: number,
     add: boolean,
     name: string,
-    by: string | null = null,
+    by: DiscoveryApprover | null = null,
   ): Promise<boolean> {
     if (this.discoveryRequest?.requestId !== discoveryId || !this.serving) return false
     const answer = await this.request((requestId) => ({
@@ -1380,12 +1395,13 @@ export class RemoteHost {
     const window = BrowserWindow.fromWebContents(webContents)
     if (!window) return
     const windowId = window.id
-    this.eventWindows.set(windowId, webContents)
-    webContents.once('destroyed', () => {
-      if (this.eventWindows.get(windowId) === webContents) {
-        this.eventWindows.delete(windowId)
-      }
-    })
+    // A reloaded page connects again in the same window.
+    if (this.eventWindows.get(windowId) !== webContents) {
+      this.eventWindows.set(windowId, webContents)
+      onPageGone(webContents, () => {
+        if (this.eventWindows.get(windowId) === webContents) this.eventWindows.delete(windowId)
+      })
+    }
     if (this.host?.state === 'ready') {
       this.handOffWindowEvents(this.host, windowId, webContents)
     }
@@ -1709,6 +1725,12 @@ export class RemoteHost {
     return this.host?.post({ type: 'remote-host:remove-host', id }) ?? false
   }
 
+  /** Disconnects from a host until the user reconnects it; false when it is not known. */
+  disconnectHost(id: string): boolean {
+    if (!this.hostList?.some((entry) => entry.id === id)) return false
+    return this.host?.post({ type: 'remote-host:disconnect-host', id }) ?? false
+  }
+
   /** A device's activity, newest first; none when it cannot be read. */
   async activity(id: string): Promise<DeviceActivity[]> {
     if (!this.serving) return this.stored?.activity(id) ?? []
@@ -1803,19 +1825,27 @@ export class RemoteHost {
   /** Runs the process while anything needs it, serving devices while the setting is on. */
   private async apply(): Promise<void> {
     if (this.quitting) return
+    const firstRead = this.launchRead === null
     this.launchRead ??= this.deps
       .hostsKnown()
       .then((known) => {
         this.known ||= known
+        this.hostsRead = true
+        this.hostsReadFailed = false
       })
-      .catch(() => {})
+      .catch(() => {
+        this.hostsRead = true
+        this.hostsReadFailed = true
+      })
     await this.launchRead
     // A key that would not decrypt is remote access's failure, which ends with the setting.
     if (!this.enabled) this.failed = false
     // The remote host reads the device files as it starts serving, after what main wrote.
     if (this.enabled) await this.releaseDevices()
-    if (!this.enabled && !this.known && !this.pairingHosts) await this.end('remote_off')
-    else if (!this.host) await this.begin()
+    if (!this.enabled && !this.known && !this.pairingHosts) {
+      await this.end('remote_off')
+      if (firstRead && !this.hostsReadFailed) this.deps.hostsChanged?.()
+    } else if (!this.host) await this.begin()
     else if (this.enabled && !this.serving) await this.startServing()
     else if (!this.enabled && this.serving) await this.stopServing()
     else this.deps.changed?.()
@@ -1991,6 +2021,7 @@ export class RemoteHost {
       daemonEpoch: this.daemonEpoch,
       twoWay: true,
       directWindowEvents: true,
+      ...(this.disconnectedHosts.length > 0 ? { disconnectedHosts: this.disconnectedHosts } : {}),
       ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),
       ...(this.device
         ? { device: { privateKey: this.device.privateKey, platform: this.platform } }
@@ -2469,23 +2500,35 @@ export class RemoteHost {
           break
         }
         const live = this.deps.computerLive
-        const reason =
-          this.enabled && this.serving && !this.quitting && live
-            ? live.unavailable()
-            : 'remote_disabled'
-        if (reason) {
-          const { port1, port2 } = new MessageChannelMain()
-          if (host.post(answer, [port2])) {
-            port1.postMessage({
-              type: 'status',
-              state: { state: 'unavailable', reason, rev: 1, retryable: false },
-            } satisfies FromComputerLive)
-          } else port2.close()
-          port1.close()
+        const finish = (reason: ComputerLiveReason | null): void => {
+          if (this.host !== host) return
+          const effective =
+            reason ??
+            (this.enabled && this.serving && !this.quitting && live ? null : 'remote_disabled')
+          if (effective) {
+            const { port1, port2 } = new MessageChannelMain()
+            if (host.post(answer, [port2])) {
+              port1.postMessage({
+                type: 'status',
+                state: { state: 'unavailable', reason: effective, rev: 1, retryable: false },
+              } satisfies FromComputerLive)
+            } else port2.close()
+            port1.close()
+            return
+          }
+          const port = live?.connect(binding)
+          if (!host.post(answer, port ? [port] : [])) port?.close()
+        }
+        if (!(this.enabled && this.serving && !this.quitting && live)) {
+          finish('remote_disabled')
           break
         }
-        const port = live?.connect(binding)
-        if (!host.post(answer, port ? [port] : [])) port?.close()
+        const checked = live.unavailable()
+        if (typeof checked === 'object' && checked !== null && 'then' in checked) {
+          void checked.then(finish, () => finish('locked'))
+        } else {
+          finish(checked)
+        }
         break
       }
       case 'remote-host:open-terminal-port': {
@@ -2586,9 +2629,14 @@ export class RemoteHost {
           if (parsedNodes) this.applyRelayNodes(parsedNodes)
         }
         this.hostList = hosts as HostStatus[]
+        this.disconnectedHosts = this.hostList
+          .filter((host) => host.connection.state === 'offline' && host.connection.disconnected)
+          .map((host) => host.id)
         const known = this.hostList.length > 0
         const forgotten = this.known && !known
         this.known = known
+        this.hostsRead = true
+        this.hostsReadFailed = false
         this.deps.hostsChanged?.()
         if (forgotten) this.scheduleReconcile()
         break

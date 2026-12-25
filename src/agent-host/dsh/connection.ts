@@ -176,6 +176,10 @@ interface Turn {
   model: string | null
   /** Started by dsh itself between Kettu's turns, such as when a subagent's result came back. */
   own: boolean
+  /** Its latest step called no tool, so its answer is out. */
+  answered?: boolean
+  /** The answer was out before the step that runs. */
+  goesOn?: boolean
   /** Whether visible assistant content, media, or tool/subagent activity occurred in this turn. */
   hasOutput: boolean
   /** Whether the model emitted reasoning blocks during this turn. */
@@ -1206,6 +1210,16 @@ export class DshConnection implements AgentConnection {
       return { config: this.options(existing) }
     }
     const session = this.open(sessionId, cwd, options, true)
+    if (options.folderMoved) {
+      // It resumes with its first message, where a session it does not have would start as new.
+      try {
+        await this.ready(session)
+      } catch (error) {
+        await this.closeSession(sessionId)
+        throw error
+      }
+      session.options = { ...options, folderMoved: false }
+    }
     await this.loadSkillsAndAnnounce(session, true)
     return { config: this.options(session) }
   }
@@ -2165,7 +2179,11 @@ export class DshConnection implements AgentConnection {
           break
         } catch (error) {
           // Never prompted before Kettu closed it, so dsh has nothing to resume.
-          if (error instanceof RpcError && NOT_FOUND.test(error.message)) {
+          if (
+            error instanceof RpcError &&
+            NOT_FOUND.test(error.message) &&
+            !session.options.folderMoved
+          ) {
             session.persisted = false
             break
           }
@@ -2555,12 +2573,23 @@ export class DshConnection implements AgentConnection {
         this.settleTurnEnd(session, proc, turn, reason, event.data)
         break
       }
+      case 'step/start':
+        if (session.turn?.proc === proc) {
+          session.turn.goesOn = session.turn.answered
+          session.turn.answered = true
+        }
+        break
       case 'user/message': {
         const skills = catalogSkillsFromEvent(event)
         if (skills) {
           session.catalogSkills = skills
           this.announceCommands(session)
         }
+        const { turn } = session
+        const source = (event.data as Partial<EventData['user/message']> | undefined)?.source?.kind
+        // Dsh ends no turn while a message waits, and goes on with it by itself.
+        if (turn?.proc !== proc || turn.own || !turn.goesOn || keepsToPrompt(turn, source)) break
+        this.deliver(session.id, agentTurn('joined'))
         break
       }
       case 'compaction/start':
@@ -2596,7 +2625,10 @@ export class DshConnection implements AgentConnection {
       case 'todo/write':
       case 'job/registered':
       case 'job/settled':
-        if (session.turn?.proc === proc) session.turn.hasOutput = true
+        if (session.turn?.proc === proc) {
+          session.turn.hasOutput = true
+          if (event.type === 'tool/call') session.turn.answered = false
+        }
         break
       case 'llm/retry': {
         const data = event.data as Partial<EventData['llm/retry']> | undefined
@@ -3037,13 +3069,27 @@ const QUIET = new Set([
   'compaction/summary',
 ])
 
+/**
+ * Whether a message of this source leaves a step at what the user asked for: rounds of their
+ * `/goal`, a hook of theirs that does not let dsh stop, and what dsh adds on the project.
+ */
+function keepsToPrompt(turn: Turn, source: string | undefined): boolean {
+  if (source === 'goal') return turn.command === 'goal'
+  return (
+    source === 'user' ||
+    source === 'runtime-context' ||
+    source === 'skill-catalog' ||
+    source?.startsWith('hooks-') === true
+  )
+}
+
 function agentTurn(
-  phase: 'started' | 'ended' | 'failed',
+  phase: 'started' | 'joined' | 'ended' | 'failed',
   result?: PromptResult,
   error?: unknown,
 ): MapperOutput {
-  if (phase === 'started')
-    return { patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] }
+  if (phase === 'started' || phase === 'joined')
+    return { patches: [], effects: [{ kind: 'agentTurn', phase }] }
   if (phase === 'ended')
     return { patches: [], effects: [{ kind: 'agentTurn', phase: 'ended', result: result! }] }
   return { patches: [], effects: [{ kind: 'agentTurn', phase: 'failed', error }] }

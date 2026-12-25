@@ -65,16 +65,26 @@ import {
   createMarketplaceStore,
   marketConnectionChanged,
   marketKeysChanged,
+  skillProgressed,
   marketPluginsChanged,
+  registerMarketplaceStoreForHostResolver,
   useMarketplaceStore,
   type MarketplaceStoreHook,
 } from './marketplace'
 import { marketPublishedChanged } from './market-published'
 import { createMcpStore, useMcpStore, type McpStoreHook } from './mcp'
 import { useRemoteStore, type RemoteStore } from './remote'
+import { startingAgent } from '@shared/agent-availability'
 import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
-import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
+import {
+  hostSshOf,
+  receiveSshForwards,
+  receiveSshLeases,
+  receiveSshVault,
+  refreshSshVault,
+  useSshVaultStore,
+} from './ssh-vault'
 import { providersHostOpened, receiveProvidersChanged } from './providers'
 import { notifyProjectConfigConsentsChanged } from './project-config-events'
 import {
@@ -99,11 +109,15 @@ export interface ScopeApi {
     | 'chooseMcpbFile'
     | 'chooseExtensionFile'
     | 'choosePublishZip'
+    | 'choosePath'
     | 'chooseAgentBinary'
+    | 'useFoundBinary'
     | 'chooseShell'
     | 'openProject'
     | 'chooseFolder'
     | 'chooseScratchRoot'
+    | 'chooseMigrationFolder'
+    | 'chooseMigrationPackage'
   >
   /** Shows a file of the host in this computer's file manager, or copies a path it cannot show. */
   showItem(path: string): Promise<void>
@@ -132,6 +146,8 @@ export type ReadStore<S> = (<T>(selector: (state: S) => T) => T) & { getState():
 export interface HostScope {
   /** Another host the sections show, or null for this computer's own. */
   hostId: string | null
+  /** The Bot whose settings the Marketplace's installs run in: they are for it alone. */
+  forBot?: { id: string; name: string }
   request: HostRequest
   api: ScopeApi
   useSettingsStore: UseBoundStore<StoreApi<SettingsStore>>
@@ -324,6 +340,12 @@ export function scopeOfHost(hostId: string | null): HostScope {
   return hostId === null ? LOCAL_SCOPE : hostScope(hostId)
 }
 
+registerMarketplaceStoreForHostResolver((hostId, create) =>
+  create
+    ? scopeOfHost(hostId).useMarketplaceStore
+    : (cachedHostScopeOf(hostId)?.useMarketplaceStore ?? null),
+)
+
 const EMPTY_THEMES: readonly InstalledTheme[] = []
 
 /** Reads cached installed themes for `hostId` without triggering remote loads during render. */
@@ -514,18 +536,20 @@ export function cachedHostSettingsStateOf(hostId: string | null): {
   return { settings: state.settings, loaded: state.loaded }
 }
 
-/** Reactive read of a target host's configured `defaultAgent` and whether it is disabled. */
+/** Reactive read of the agent a target host's settings start new sessions with, and whether it is off. */
 export function useHostDefaultAgent(hostId: string | null): {
   defaultAgent: AgentId | null
+  chosen: boolean
   loaded: boolean
   disabled: boolean
 } {
   const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
   return scope.useSettingsStore(
     useShallow((s) => {
-      const defaultAgent = s.settings.general.defaultAgent
+      const defaultAgent = startingAgent(s.settings.general)
       return {
         defaultAgent,
+        chosen: s.settings.general.defaultAgent !== null,
         loaded: s.loaded,
         disabled: defaultAgent !== null && s.settings.disabledAgents.includes(defaultAgent),
       }
@@ -572,6 +596,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
       if (other.scope.useMarketplaceStore.getState().terminal)
         void other.scope.useMarketplaceStore.getState().loadTerminal()
       break
+    case 'market.skillProgress':
+      skillProgressed(event, other.scope.useMarketplaceStore)
+      break
     case 'market.skillTerminalChanged':
       if (other.scope.useMarketplaceStore.getState().skillTerminal)
         void other.scope.useMarketplaceStore.getState().loadSkillTerminal()
@@ -617,6 +644,10 @@ export function hostScopeOpened(hostId: string): void {
     other.scope.useMarketplaceStore.getState().resetCommunity()
     marketPublishedChanged(hostId, true)
     void load(other)
+    const ssh = hostSshOf(useSshVaultStore.getState(), hostId)
+    if (ssh.error !== null && !ssh.loading) {
+      void refreshSshVault(other.scope)
+    }
   }
   providersHostOpened(hostId)
 }
@@ -931,9 +962,12 @@ function createScope(hostId: string): OtherScope {
       return failed
     },
     removeDevice: (id) => admin('remote.removeDevice', { id }),
+    disconnectDevice: (id) => admin('remote.disconnectDevice', { id }),
     activity: (id) => admin('remote.activity', { id }),
     reset: () => done(admin('remote.reset')),
     retryDirect: () => done(admin('remote.retryDirect')),
+    // Where another computer listens is only shown here, never changed.
+    listenChoices: () => Promise.resolve([]),
     retryRelay: () => done(admin('remote.retryRelay')),
     measureRelays: () => done(admin('remote.measureRelays')),
     useOwnRelay: (input) => admin('remote.useOwnRelay', input),
@@ -1009,6 +1043,8 @@ function createScope(hostId: string): OtherScope {
     openLink: (id) => admin('sharing.openLink', { id }),
     visitors: (id) => admin('sharing.visitors', { id }),
     unpublish: (id) => admin('sharing.unpublish', { id }),
+    openPage: (ref) => admin('sharing.openPage', { ref }),
+    stopPage: (ref) => admin('sharing.stopPage', { ref }),
     setAuto: (enabled) => admin('sharing.setAuto', { enabled }),
     onChanged: (listener) => listen('sharing.changed', (event) => listener(event.status)),
   }
@@ -1038,15 +1074,20 @@ function createScope(hostId: string): OtherScope {
         chooseMcpbFile: () => Promise.resolve(null),
         chooseExtensionFile: () => Promise.resolve(null),
         choosePublishZip: () => Promise.resolve(null),
+        choosePath: (kind, current = null) => askPath(kind, current),
         openProject: () => askPath('project', null),
         chooseFolder: () => askPath('folder', null),
         chooseScratchRoot: (defaultPath = null) => askPath('scratchRoot', defaultPath ?? null),
+        chooseMigrationFolder: (defaultPath = null) => askPath('folder', defaultPath ?? null),
+        chooseMigrationPackage: (mode) => askPath(mode === 'file' ? 'file' : 'folder', null),
         chooseAgentBinary: (harnessId: HarnessId) =>
           askPath(
             'agentProgram',
             settings.getState().settings.agents[harnessId]?.binaryPath ?? null,
             async (path) => takePart(await admin('settings.setAgentBinary', { harnessId, path })),
           ),
+        useFoundBinary: async (harnessId, path) =>
+          takePart(await admin('settings.setAgentBinary', { harnessId, path })),
         chooseShell: () =>
           askPath('shell', settings.getState().settings.terminal.shellPath ?? null, async (path) =>
             takePart(await admin('settings.setShellPath', { path })),

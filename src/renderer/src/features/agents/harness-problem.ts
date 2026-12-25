@@ -49,7 +49,7 @@ export function reasonLabel(reason: HarnessReason): string {
         ? i18n.t('agents:problem.tooOldAt', { version: reason.minimum })
         : i18n.t('agents:problem.tooOld')
     case 'cannot-run':
-      return i18n.t('agents:problem.cannotRun')
+      return i18n.t(reason.missing ? 'agents:problem.fileGone' : 'agents:problem.cannotRun')
     case 'no-version':
       return i18n.t('agents:problem.noVersion')
   }
@@ -94,10 +94,27 @@ export function harnessProblem(status: AgentStatus): HarnessProblem | null {
   if (!reason) return null
   const label = reasonLabel(reason)
   const text =
-    reason.kind === 'cannot-run' && reason.why
-      ? i18n.t('agents:problem.cannotRunWhy', { why: reason.why })
-      : label
+    reason.kind !== 'cannot-run'
+      ? label
+      : reason.missing
+        ? i18n.t('agents:problem.fileGoneAt', { path: reason.missing.path })
+        : reason.why
+          ? i18n.t('agents:problem.cannotRunWhy', { why: reason.why })
+          : label
   return { reason, label, text, fix: fixOf(status, reason) }
+}
+
+export type MissingProgram = NonNullable<Extract<HarnessReason, { kind: 'cannot-run' }>['missing']>
+
+/** The program picked in Settings when it is no longer there, with the one on PATH, or null. */
+export function missingProgram(status: AgentStatus | undefined): MissingProgram | null {
+  const reason = status ? harnessReason(status) : null
+  return (reason?.kind === 'cannot-run' && reason.missing) || null
+}
+
+/** The program on PATH that may run in place of the picked one that is gone, or null. */
+export function foundBinary(status: AgentStatus): string | null {
+  return missingProgram(status)?.found ?? null
 }
 
 /**

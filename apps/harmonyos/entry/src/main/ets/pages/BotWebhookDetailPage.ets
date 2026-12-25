@@ -3,7 +3,8 @@
 // in BotEntriesAndWebhookPages.swift.
 
 import {
-  BOT_GRANT_LEVELS,
+  BOT_EXTERNAL_GRANT_LEVELS,
+  botExternalGrantLevels,
   BOT_WEBHOOK_AUTH_MODES,
   cleanBotWebhookAuthHeader,
   isValidBotWebhookAuthHeaderInput,
@@ -36,6 +37,8 @@ import { copyPlainText } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 // MARK: One-Time Signing Secret Sheet
 
@@ -53,11 +56,7 @@ export struct BotWebhookSecretSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 12 }) {
         Column()
@@ -204,7 +203,7 @@ export struct BotNewWebhookSheet {
       const input: BotWebhookInput = {
         name: this.name.trim(),
         instruction: this.instruction.trim(),
-        maxLevel: this.maxLevel,
+        maxLevel: this.maxLevel === 'full' ? 'commands' : this.maxLevel,
         authMode: this.authMode,
         hasAuthHeader: this.authMode === 'token' && cleanedHeader !== undefined,
         authHeader: cleanedHeader ?? null,
@@ -224,11 +223,7 @@ export struct BotNewWebhookSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => { if (!this.saving) this.onDismiss(); });
+      Scrim({ tint: '#55000000', onBack: (): void => { if (!this.saving) this.onDismiss(); } });
 
       Column({ space: 12 }) {
         Column()
@@ -284,7 +279,7 @@ export struct BotNewWebhookSheet {
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3);
               Row({ space: 6 }) {
-                ForEach(BOT_GRANT_LEVELS, (lvl: BotGrantLevel) => {
+                ForEach(BOT_EXTERNAL_GRANT_LEVELS, (lvl: BotGrantLevel) => {
                   Text(grantLevelShort(lvl, this.lang))
                     .layoutWeight(1)
                     .textAlign(TextAlign.Center)
@@ -551,7 +546,7 @@ export struct BotWebhookDetailPage {
       const input: BotWebhookInput = {
         name: this.nameDraft.trim(),
         instruction: this.instructionDraft.trim(),
-        maxLevel: this.maxLevelDraft,
+        maxLevel: this.maxLevelDraft === 'full' ? undefined : this.maxLevelDraft,
         authMode: this.authModeDraft,
         hasAuthHeader: true,
         authHeader: cleanedHeader ?? null,
@@ -619,7 +614,7 @@ export struct BotWebhookDetailPage {
         // Top bar
         Row({ space: 10 }) {
           Button() {
-            YuyuIcon({ icon: 'back', iconSize: 19, tint: this.palette.ink });
+            BackArrow({ iconSize: 19, tint: this.palette.ink, onBack: (): void => this.onBack() });
           }
           .type(ButtonType.Circle)
           .width(38)
@@ -750,7 +745,7 @@ export struct BotWebhookDetailPage {
                   .width('100%');
 
                 Row({ space: 6 }) {
-                  ForEach(BOT_GRANT_LEVELS, (lvl: BotGrantLevel) => {
+                  ForEach(botExternalGrantLevels(this.maxLevelDraft), (lvl: BotGrantLevel) => {
                     Text(grantLevelShort(lvl, this.lang()))
                       .layoutWeight(1)
                       .textAlign(TextAlign.Center)
@@ -760,7 +755,7 @@ export struct BotWebhookDetailPage {
                       .padding({ top: 7, bottom: 7 })
                       .backgroundColor(this.maxLevelDraft === lvl ? this.palette.primaryBg : this.palette.subtle)
                       .borderRadius(9)
-                      .onClick((): void => { this.maxLevelDraft = lvl; });
+                      .onClick((): void => { if (lvl !== 'full') { this.maxLevelDraft = lvl; } });
                   }, (lvl: BotGrantLevel): string => `wl-${lvl}`);
                 }
                 .width('100%');

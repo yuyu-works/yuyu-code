@@ -509,7 +509,7 @@ test('H-12 & H-14: string tables have translated ZH copy, key parity, and aligne
   const enOwn = yuyuUiCopy('en');
   const zhOwn = yuyuUiCopy('zh-CN');
   assert.deepEqual(Object.keys(enOwn).sort(), Object.keys(zhOwn).sort());
-  assert.equal(Object.keys(enOwn).length, 61);
+  assert.equal(Object.keys(enOwn).length, 64);
   for (const key of Object.keys(enOwn)) {
     const enVal = enOwn[key];
     const zhVal = zhOwn[key];
@@ -739,5 +739,35 @@ test('S-12: rpcFailureWords maps known RPC codes and keeps custom server message
   assert.equal(
     rpcFailureWords(new HostCallError('validation', 'Branch already exists'), 'zh-CN', '保存失败'),
     'Branch already exists',
+  );
+});
+
+
+test('S-05b: scoped allow_always labels keep raw scope and reveal hidden characters while generic labels localize', () => {
+  assert.equal(
+    resolvePermissionOptionLabel('always', 'allow_always', 'Always allow *', 'zh-CN'),
+    'Always allow *',
+  );
+  assert.equal(
+    resolvePermissionOptionLabel('allow_server', 'allow_always', 'Allow entire server', 'zh-CN'),
+    'Allow entire server',
+  );
+  assert.equal(
+    resolvePermissionOptionLabel('always', 'allow_always', 'Always allow *', 'en'),
+    'Always allow *',
+  );
+  // Generic wording without hidden characters still localizes cleanly.
+  assert.equal(resolvePermissionOptionLabel('always', 'allow_always', 'Always allow', 'zh-CN'), '始终允许');
+  assert.equal(resolvePermissionOptionLabel('always', 'allow_always', 'Allow always', 'zh-CN'), '始终允许');
+  assert.equal(resolvePermissionOptionLabel('always', 'allow_always', 'Always allow', 'en'), 'Always allow');
+  assert.equal(resolvePermissionOptionLabel('always', 'allow_always', '', 'zh-CN'), '始终允许');
+  // Hidden characters are surfaced even on otherwise generic or scoped text.
+  assert.equal(
+    resolvePermissionOptionLabel('always', 'allow_always', 'Always allow\u202e*', 'zh-CN'),
+    'Always allow[U+202E]*',
+  );
+  assert.equal(
+    resolvePermissionOptionLabel('always', 'allow_always', 'Always allow\u200b', 'zh-CN'),
+    'Always allow[U+200B]',
   );
 });

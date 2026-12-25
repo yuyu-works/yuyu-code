@@ -8,6 +8,7 @@ import {
   type ThreadEntry,
   type SessionView,
 } from './thread'
+import { cutText } from './whole-text'
 
 /** How much of a message's text the outline reads: enough for its summary. */
 export const OUTLINE_TEXT = 500
@@ -18,7 +19,7 @@ export function outlineText(content: readonly UserContent[]): string {
   const cleaned = stripLegacyBotContextFromContent(content) ?? content
   const rawText = cleaned.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
   const text = splitSessionMentionsPrompt(rawText)?.text ?? rawText
-  if (text) return text.slice(0, OUTLINE_TEXT)
+  if (text) return cutText(text, OUTLINE_TEXT)
   return cleaned
     .flatMap((part) => {
       if (part.type !== 'ref') return []
@@ -36,7 +37,10 @@ export function firstLine(text: string): string {
 }
 
 /** The first host-authored Bot prompt has its own title, even when its sender is another chat. */
-export function outlineMessage(entry: ThreadEntry, opening?: Pick<SessionView, 'bot' | 'origin'>) {
+export function outlineMessage(
+  entry: ThreadEntry,
+  opening?: Pick<SessionView, 'bot' | 'origin'> & Partial<Pick<SessionView, 'title'>>,
+) {
   if (entry.kind !== 'user' || entry.approval || entry.kettu) return null
   const prompt = opening && botOpeningPrompt(entry, opening)
   if (prompt) {

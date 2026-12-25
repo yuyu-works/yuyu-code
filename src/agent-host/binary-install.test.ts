@@ -16,6 +16,7 @@ import {
   decodePnpmNativeShimTarget,
   globalInstallOf,
   installMethodOf,
+  otherManagerOf,
   installPlans,
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
@@ -186,6 +187,41 @@ describe('CLAUDE_CODE install metadata, routeFolder and updatePlan on Windows', 
         npmPrefix: null,
       }),
     ).toBe('C:\\Users\\alice\\.local\\bin')
+  })
+
+  it('updates an npm install on Windows once it brings claude.exe (#10734)', async () => {
+    const npmPrefix = 'C:\\Users\\alice\\AppData\\Roaming\\npm'
+    const program = `${npmPrefix}\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe`
+    const ctx = { ...planContext({ platform: 'win32' }), program, npmPrefix }
+
+    const plan = await updatePlan(CLAUDE_CODE.installs!, 'npm', ctx)
+    expect(plan?.command).toBe(
+      `npm install -g --prefix ${npmPrefix} '--allow-scripts=@anthropic-ai/claude-code' '@anthropic-ai/claude-code@latest'`,
+    )
+    expect(plan?.run?.program).toBe(ctx.npm)
+    expect(plan?.run?.args.slice(0, 6)).toEqual([
+      'install',
+      '-g',
+      '--prefix',
+      npmPrefix,
+      '--allow-scripts=@anthropic-ai/claude-code',
+      '@anthropic-ai/claude-code@latest',
+    ])
+    // #687 + #775: native claude.exe installs from pnpm/bun/yarn update with install scripts enabled,
+    // while legacy .cmd shims still return null.
+    expect((await updatePlan(CLAUDE_CODE.installs!, 'pnpm', ctx))?.command).toBe(
+      "pnpm add -g '--allow-build=@anthropic-ai/claude-code' '@anthropic-ai/claude-code@latest'",
+    )
+    expect((await updatePlan(CLAUDE_CODE.installs!, 'bun', ctx))?.command).toBe(
+      "bun add -g '@anthropic-ai/claude-code@latest'",
+    )
+    expect((await updatePlan(CLAUDE_CODE.installs!, 'yarn', ctx))?.command).toBe(
+      "yarn global add '@anthropic-ai/claude-code@latest'",
+    )
+    const shimCtx = { ...ctx, program: `${npmPrefix}\\claude.cmd` }
+    for (const manager of ['pnpm', 'bun', 'yarn'] as const) {
+      expect(await updatePlan(CLAUDE_CODE.installs!, manager, shimCtx)).toBeNull()
+    }
   })
 
   it('still detects legacy npm installs while suppressing npm updates on Windows', async () => {
@@ -1446,14 +1482,14 @@ describe('what package managers leave on Windows (#775)', () => {
     const link = 'store/v11/links/@openai/codex/0.178.0/abbc191d/node_modules/@openai/codex/bin'
     expect(
       globalInstallOf(`/home/alice/.local/share/pnpm/${link}/codex.js`, '@openai/codex', 'linux'),
-    ).toBeNull()
+    ).toEqual({ manager: 'pnpm', dir: null })
     expect(
       globalInstallOf(
         `C:\\Users\\alice\\AppData\\Local\\pnpm\\${link.replaceAll('/', '\\')}\\codex.js`,
         '@openai/codex',
         'win32',
       ),
-    ).toBeNull()
+    ).toEqual({ manager: 'pnpm', dir: null })
   })
 
   it('updates the native Claude Code that a package manager put there', async () => {
@@ -1474,7 +1510,7 @@ describe('installing a program that does not run again (#776)', () => {
       'pnpm',
       `pnpm remove -g --global-dir /g ${PKG}; pnpm add -g --global-dir /g --allow-build=${PKG} ${PKG}@latest`,
     ],
-    ['bun', `bun remove -g ${PKG}; bun add -g --trust ${PKG}@latest`],
+    ['bun', `BUN_INSTALL=/g bun remove -g ${PKG}; BUN_INSTALL=/g bun add -g --trust ${PKG}@latest`],
     [
       'yarn',
       `yarn global remove --global-folder /g ${PKG}; yarn global add --global-folder /g ${PKG}@latest`,
@@ -1492,9 +1528,17 @@ describe('installing a program that does not run again (#776)', () => {
     expect(plan?.command).toBe(command)
     expect(plan?.run).not.toBeNull()
     const [first, second] = command.split('; ')
+    const env = method === 'bun' ? { BUN_INSTALL: '/g' } : undefined
+    const firstArgs = first!
+      .replace(/^BUN_INSTALL=\/g /, '')
+      .split(' ')
+      .slice(1)
     expect(plan?.first).toEqual(
-      second ? { program: `/usr/bin/${method}`, args: first!.split(' ').slice(1) } : undefined,
+      second
+        ? { program: `/usr/bin/${method}`, args: firstArgs, ...(env ? { env } : {}) }
+        : undefined,
     )
+    if (env) expect(plan?.run?.env).toEqual(env)
   })
 
   it('does not count on WinGet to upgrade to the version that is there', async () => {
@@ -1587,5 +1631,49 @@ describe('install scripts that package managers skip unless named (#687)', () =>
       '--allow-build=better-sqlite3',
       '@minimax-ai/code@latest',
     ])
+  })
+})
+
+describe("installs no package manager of Kettu's updates (#6633)", () => {
+  it('names the manager of a program it has no command for', () => {
+    const cases: [string, 'darwin' | 'linux' | 'win32', string | null][] = [
+      ['/Users/alice/.volta/bin/codex', 'darwin', 'Volta'],
+      ['C:\\Users\\alice\\AppData\\Local\\Volta\\bin\\codex.exe', 'win32', 'Volta'],
+      ['/home/alice/.local/share/mise/shims/codex', 'linux', 'mise'],
+      ['/home/alice/.asdf/shims/codex', 'linux', 'asdf'],
+      ['/nix/store/abc-codex/bin/codex', 'linux', 'Nix'],
+      ['C:\\Users\\alice\\scoop\\shims\\codex.exe', 'win32', 'Scoop'],
+      [
+        '/opt/homebrew/Cellar/other/1.0/libexec/lib/node_modules/@openai/codex/x',
+        'darwin',
+        'Homebrew',
+      ],
+      // npm's own prefixes under a version manager's Node.js stay npm's.
+      [
+        '/home/alice/.local/share/mise/installs/node/24/lib/node_modules/@openai/codex/x',
+        'linux',
+        null,
+      ],
+      ['/Users/alice/.nvm/versions/node/v24/lib/node_modules/@openai/codex/x', 'darwin', null],
+      ['/opt/homebrew/lib/node_modules/@openai/codex/x', 'darwin', null],
+      ['/opt/homebrew/bin/codex', 'darwin', null],
+    ]
+    for (const [file, platform, name] of cases) {
+      expect(otherManagerOf(CODEX.installs!, file, platform), file).toBe(name)
+    }
+  })
+
+  it('takes no npm prefix from a nested tree on Windows', () => {
+    const nested =
+      'C:\\work\\app\\node_modules\\.pnpm\\@openai+codex@1.0.0\\node_modules\\@openai\\codex\\bin\\codex.js'
+    expect(globalInstallOf(nested, '@openai/codex', 'win32')).toEqual({ manager: 'npm', dir: null })
+    const roaming = 'C:\\Users\\alice\\AppData\\Roaming\\npm'
+    expect(
+      globalInstallOf(
+        `${roaming}\\node_modules\\@openai\\codex\\bin\\codex.js`,
+        '@openai/codex',
+        'win32',
+      ),
+    ).toEqual({ manager: 'npm', dir: roaming })
   })
 })

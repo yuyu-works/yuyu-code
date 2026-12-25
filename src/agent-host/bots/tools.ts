@@ -6,7 +6,8 @@
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
-import type { GateAction, GateDecision } from '../permission-gates'
+import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
+import { resolveBotGrantDisplayNames, sameBotGrantPermissions } from './grants'
 import type { AgentStatus, Project } from '@shared/agent-host'
 import { isAgentId, START_MODE_CHARS, type AgentId } from '@shared/agents'
 import {
@@ -63,6 +64,14 @@ import {
   type BotView,
   type BotWorkPermissionAnswer,
 } from '@shared/bots'
+import type { BotToolLibrary } from '@shared/bot-tools'
+import { isNonPrivilegeSelfUpdate } from './self-update'
+import {
+  BOT_TOOL_LIST_SCHEMA,
+  toolCardFields,
+  toolListChanges,
+  toolListLines,
+} from './tool-list-args'
 import {
   authorizedHostsFromGrants,
   effectiveBotRequestLevel,
@@ -72,14 +81,18 @@ import {
   normalizeBotGrants,
   scopeOfLevel,
 } from '@shared/bot-grants'
+import type { BotReplyFile } from '@shared/bot-reply-files'
+import { roleSummary } from '@shared/bot-role-summary'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
-import type { BotChangeEntry, BotTargetAccessEntry, QuestionAnswer } from '@shared/thread'
+import type { BotChangeEntry, QuestionAnswer } from '@shared/thread'
+import type { TurnOrigin } from '@shared/turn-origin'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import monsterNames from '@shared/yuyu/monster-names.json'
 import type { Caller } from '../artifacts/tools'
-import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
-import type { TurnOrigin } from '../turn-origin'
+import { MAX_REPLY_LIMIT } from '../session-tools/limits'
+import { sliceReply } from '../session-tools/reply'
+import { sendFields } from './channels/send-block'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
 import {
   BOT_CHANNEL_SEND_MAX_BODY_CHARS,
@@ -88,6 +101,16 @@ import {
 } from './channels/manager'
 import type { ChannelPairedTarget, ChannelSendResult } from './channels/types'
 import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './delivery'
+import type { BotTargetAccessCardDraft } from './manager-deps'
+import {
+  ATTACH_REPLY_FILES,
+  ATTACH_REPLY_FILES_TOOL,
+  attachedText,
+  FILE_PATHS_SCHEMA,
+  parseFilePaths,
+  sentFilesText,
+} from './reply-file-tools'
+import type { AttachedFiles } from './reply-files'
 
 export const LIST_BOTS = 'list_bots'
 export const GET_BOT = 'get_bot'
@@ -125,6 +148,7 @@ export const BOT_TOOL_NAMES = [
   OPEN_BOT_CHAT,
   LIST_BOT_CHANNEL_TARGETS,
   SEND_BOT_CHANNEL_MESSAGE,
+  ATTACH_REPLY_FILES,
   CREATE_BOT,
   UPDATE_BOT,
   DELETE_BOT,
@@ -178,6 +202,7 @@ const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
   OPEN_BOT_CHAT,
   LIST_BOT_CHANNEL_TARGETS,
   SEND_BOT_CHANNEL_MESSAGE,
+  ATTACH_REPLY_FILES,
   ANSWER_WORK_REQUEST,
   ESCALATE_WORK_REQUEST,
   REQUEST_BOT_TARGET_ACCESS,
@@ -197,7 +222,11 @@ const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
   REGISTER_PROJECT,
   UNREGISTER_PROJECT,
   REPORT_DELIVERY,
+  ATTACH_REPLY_FILES,
 ])
+
+/** What a Routine's session gets in a turn that is the user's own. */
+const ROUTINE_OWNER_BOT_TOOLS: ReadonlySet<string> = new Set([LIST_BOTS, HANDOFF_TO_BOT])
 
 /** A request's place in its task, when it redoes earlier work or was redone, or waits for other work. */
 function attemptMeta(request: BotRequest): string[] {
@@ -219,8 +248,12 @@ export function botToolsForRole(params: {
   isSubsession?: boolean
   hasWorktree?: boolean
   personalAgentV1?: boolean
+  /** Whether the session's reply goes back to a channel. */
+  answersChannel?: boolean
+  /** Whether a Routine's session runs a turn that is the user's own. */
+  routineOwnerTurn?: boolean
 }): Tool[] {
-  const { origin, isDerived, isSubsession, hasWorktree } = params
+  const { origin, isDerived, isSubsession, hasWorktree, answersChannel, routineOwnerTurn } = params
   const personalAgentV1 = params.personalAgentV1 ?? PERSONAL_AGENT_V1
   const stripPersonalV1Args = (tools: Tool[]): Tool[] =>
     personalAgentV1
@@ -241,16 +274,26 @@ export function botToolsForRole(params: {
     )
   }
   if (origin === 'bot_main') {
-    return stripPersonalV1Args(BOT_TOOLS.filter((tool) => BOT_MAIN_BOT_TOOLS.has(tool.name)))
+    return stripPersonalV1Args(
+      BOT_TOOLS.filter(
+        (tool) =>
+          BOT_MAIN_BOT_TOOLS.has(tool.name) &&
+          (tool.name !== ATTACH_REPLY_FILES || answersChannel === true),
+      ),
+    )
   }
   if (origin === 'bot_work') {
     return stripPersonalV1Args(
       BOT_TOOLS.filter(
         (tool) =>
           BOT_WORK_BOT_TOOLS.has(tool.name) &&
-          (tool.name !== REPORT_DELIVERY || hasWorktree !== false),
+          (tool.name !== REPORT_DELIVERY || hasWorktree !== false) &&
+          (tool.name !== ATTACH_REPLY_FILES || answersChannel === true),
       ),
     )
+  }
+  if (origin === 'routine' && routineOwnerTurn === true && !isDerived && !isSubsession) {
+    return stripPersonalV1Args(BOT_TOOLS.filter((tool) => ROUTINE_OWNER_BOT_TOOLS.has(tool.name)))
   }
   if (origin === 'subagent' || origin === 'routine' || origin === 'task') {
     return []
@@ -264,12 +307,7 @@ export function botToolsForRole(params: {
 /** Whether a session may call a Bot tool, checked again at tools/call. */
 export function isBotToolAllowedForRole(
   name: string,
-  params: {
-    origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | null
-    isDerived: boolean
-    isSubsession?: boolean
-    hasWorktree?: boolean
-  },
+  params: Parameters<typeof botToolsForRole>[0],
 ): boolean {
   if (!NAMES.has(name)) return false
   if (params.origin === null) return true
@@ -297,9 +335,15 @@ const GRANT_SCHEMA = {
       type: ['string', 'null'],
       description: 'Computer host id from list_targets, or null for this computer (not for ssh).',
     },
-    hostName: { type: 'string', description: 'Optional display name of the computer.' },
+    hostName: {
+      type: 'string',
+      description: 'May be omitted; the app fills in the computer display name from hostId.',
+    },
     path: { type: 'string', description: 'Project or folder path (project and folder only).' },
-    name: { type: 'string', description: 'Optional display name.' },
+    name: {
+      type: 'string',
+      description: 'May be omitted; the app fills in the display name automatically.',
+    },
     serverId: { type: 'string', description: 'SSH server id (ssh only).' },
     level: {
       type: 'string',
@@ -707,10 +751,11 @@ export const BOT_TOOLS: Tool[] = [
       'session. The Bot works on each job in a session of its own; send follow-ups for a job ' +
       'with send_message to that session while it works, and hand a new job off again. ' +
       'Work the user started (in person or in their own Routine) may be passed on ' +
-      'again, but never back to a Bot already on its chain; work from outside (group chats, ' +
-      'comments, email, webhooks) is never handed to any Bot. A Bot can turn off taking work ' +
-      'from other Bots, and a private Bot is not found. Requires Settings › Bots › ' +
-      'allowAgentHandoff to be enabled.',
+      'again, but never back to a Bot already on its chain. Work from outside (group chats, ' +
+      'comments, email, webhooks) may be passed on too: when it may only read, the user first ' +
+      'answers a card; if this call returns while the card waits, call it again with the same ' +
+      'arguments to keep waiting. A Bot can turn off taking work from other Bots, and a private ' +
+      'Bot is not found. Requires Settings › Bots › allowAgentHandoff to be enabled.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -866,6 +911,7 @@ export const BOT_TOOLS: Tool[] = [
           maxLength: BOT_CHANNEL_SEND_MAX_META_CHARS,
           description: `Optional short footer or metadata line (up to ${BOT_CHANNEL_SEND_MAX_META_CHARS} characters).`,
         },
+        files: FILE_PATHS_SCHEMA,
         recordInChannelChat: {
           type: 'boolean',
           description:
@@ -877,6 +923,7 @@ export const BOT_TOOLS: Tool[] = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   },
+  ATTACH_REPLY_FILES_TOOL,
   {
     name: CREATE_BOT,
     title: 'Create a Bot',
@@ -910,6 +957,7 @@ export const BOT_TOOLS: Tool[] = [
       properties: {
         bot: { type: 'string', description: 'Bot id or @handle to update.' },
         ...BOT_FIELDS_SCHEMA,
+        ...BOT_TOOL_LIST_SCHEMA,
       },
       required: ['bot'],
       additionalProperties: false,
@@ -1008,27 +1056,7 @@ export type BotAnswer =
   | { decision: 'confirm'; keepSessions?: boolean; createdBotId?: string }
   | { decision: 'decline' | 'expired' | 'ended' }
 
-export type BotTargetAccessAsk = Pick<
-  BotTargetAccessEntry,
-  | 'botId'
-  | 'botName'
-  | 'botHandle'
-  | 'hostId'
-  | 'hostName'
-  | 'platform'
-  | 'online'
-  | 'alreadyAuthorizedHost'
-  | 'requestedProjectPath'
-  | 'requestedProjectName'
-  | 'requestedFolder'
-  | 'registerProjectOnly'
-  | 'unregisterProjectOnly'
-  | 'existingFolderGrantLevel'
-  | 'availableProjects'
-  | 'existingProjects'
-  | 'reason'
-  | 'level'
->
+export type BotTargetAccessAsk = BotTargetAccessCardDraft
 
 export type BotTargetAccessAnswer =
   | {
@@ -1086,7 +1114,8 @@ export interface BotToolsDeps {
   }): Promise<
     | { kind: 'denied'; reason: string }
     | { kind: 'already_registered'; project: Project }
-    | { kind: 'ask'; card: BotTargetAccessAsk }
+    /** `grants`: the Bot would get access to the folder that it does not have. */
+    | { kind: 'ask'; card: BotTargetAccessAsk; grants: boolean }
   >
   inspectUnregisterProjects?(params: {
     botId: string
@@ -1128,15 +1157,20 @@ export interface BotToolsDeps {
   }>
   /** How long a grant card waits: a day for work from outside, otherwise ten minutes. */
   accessWaitMs?(sessionId: string): number
-  workOf(botId: string): Promise<BotRequest[]>
+  workOf(botId: string, requestId?: unknown): Promise<BotRequest[]>
   readWorkReply?(botId: string, requestId: string): Promise<string | null>
   /** `sentBy` is the session that answers and the turn it is in, when that is known. */
   answerWorkRequest?(params: {
     botId: string
+    callerSessionId?: string
     workSessionId: string
     requestId: string
     answer: BotWorkPermissionAnswer
-    sentBy?: { sessionId: string; origin: TurnOrigin; ceiling: BotGrantLevel | undefined }
+    sentBy?: {
+      sessionId: string
+      origin: TurnOrigin | undefined
+      ceiling: BotGrantLevel | undefined
+    }
   }): Promise<{ message: string; data?: Record<string, unknown> }>
   escalateWorkRequest?(params: {
     botId: string
@@ -1154,19 +1188,36 @@ export interface BotToolsDeps {
     mode?: string
     routingReason?: string
     turnOrigin?: TurnOrigin
+    turnCeiling?: BotGrantLevel
+    allowedByOwner?: true
   }): Promise<{
     botSessionId: string | null
     entryId: string
     requestId?: string
     status?: BotRequestStatus
   }>
-  /** Who set off the turn a session is in, which a job it hands over keeps; undefined when unknown. */
+  /**
+   * Who set off the turn a session is in, which counts for a job it hands over and for work it
+   * answers; undefined when unknown. Read it as the call comes in, as for the session tools.
+   */
   turnOrigin?(sessionId: string): TurnOrigin | undefined
   /** The highest level what that turn sends out may get, when someone else set it off. */
   turnCeiling?(sessionId: string): BotGrantLevel | undefined
+  /** The card the owner answers before a hand-off starts; null when it needs none. */
+  handoffAsk?(params: {
+    botId: string
+    sessionId: string
+    text: string
+    contextSummary?: string
+    title?: string
+    mode?: string
+    routingReason?: string
+    turnOrigin?: TurnOrigin
+    turnCeiling?: BotGrantLevel
+  }): Promise<BotTargetAccessAsk | null>
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
-  countSessions(botId: string): number
+  countSessions(botId: string): number | Promise<number>
   allowAgentHandoff(): boolean
   /**
    * Whether `sessionId` is currently running a turn started by the user's own message in a
@@ -1214,10 +1265,19 @@ export interface BotToolsDeps {
     title?: string
     body: string
     meta?: string
+    files?: readonly string[]
     recordInChannelChat?: boolean
   }): Promise<
-    ChannelSendResult & { recordedInChannelChat: boolean; channelChatSessionId: string | null }
+    ChannelSendResult & {
+      recordedInChannelChat: boolean
+      channelChatSessionId: string | null
+      files?: BotReplyFile[]
+    }
   >
+  /** Whether a session's reply goes back to a channel, so files may be attached to it. */
+  answersChannel?(sessionId: string): boolean
+  /** Attaches files to the reply of a session's running turn, or takes them back with no paths. */
+  attachReplyFiles?(sessionId: string, paths: readonly string[]): Promise<AttachedFiles>
   /**
    * Enriches proposed grants with display names, marks grants the proposing Bot does not itself
    * hold, and captures provenance (`createdBy`) for the create card and created Bot.
@@ -1226,6 +1286,14 @@ export interface BotToolsDeps {
     sessionId: string,
     grants: readonly BotGrant[],
   ): Promise<{ grants: BotGrant[]; proposer: BotProposerInfo }>
+  /**
+   * Resolves canonical display names for proposed grants across create, update, and direct-apply
+   * paths, ignoring agent-supplied `hostName` and `name`.
+   */
+  resolveGrantNames?(
+    grants: readonly BotGrant[],
+    existingGrants?: readonly BotGrant[],
+  ): Promise<BotGrant[]>
   botIdOfSession(sessionId: string): string | null
   sessionAgent(sessionId: string): AgentId | null
   agents(): readonly AgentStatus[]
@@ -1252,6 +1320,10 @@ export interface BotToolsDeps {
    * allowed to apply non-privilege self-updates directly without a blocking confirmation card.
    */
   canAutoApplySelfUpdate?(sessionId: string): boolean
+  /** The skills and MCP servers installed on this computer. */
+  library?(): BotToolLibrary
+  /** Whether the turn that runs was set off by someone else's text. */
+  fromOutside?(sessionId: string): boolean
   /** Records an inline receipt entry for a Bot change applied directly without a card. */
   recordApplied?(sessionId: string, ask: BotAsk, outcome: BotChangeOutcome): void
   /**
@@ -1394,61 +1466,8 @@ function toCardFields(view: BotView): BotCardFields {
     limits: view.limits,
     roleMarkdown: view.roleMarkdown,
     showWorkInProjects: botShowsWorkInProjects(view),
+    ...toolCardFields(view),
   }
-}
-
-/** Whether a single limit field was kept the same or strictly tightened (never loosened). */
-function isTightenedLimit(before: number | null, after: number | null): boolean {
-  if (before === after) return true
-  if (after === null) return false
-  if (before === null) return true
-  return after <= before
-}
-
-/** Whether all limit fields in `after` are strictly tightened or unchanged relative to `before`. */
-function isStrictlyTightenedLimits(before: BotLimits, after: BotLimits): boolean {
-  return (
-    isTightenedLimit(before.maxConcurrent, after.maxConcurrent) &&
-    isTightenedLimit(before.maxDaily, after.maxDaily) &&
-    isTightenedLimit(before.timeLimitMinutes, after.timeLimitMinutes) &&
-    isTightenedLimit(before.maxUnattendedRounds, after.maxUnattendedRounds) &&
-    isTightenedLimit(before.inactivityLimitMinutes ?? null, after.inactivityLimitMinutes ?? null)
-  )
-}
-
-const NON_PRIVILEGE_SELF_UPDATE_FIELDS: ReadonlySet<string> = new Set([
-  'name',
-  'handle',
-  'description',
-  'avatar',
-  'roleMarkdown',
-  'model',
-  'effort',
-  'limits',
-  'showWorkInProjects',
-])
-
-/**
- * Whether a `update_bot` change set is a non-privilege self-update eligible for direct apply
- * by an owner-direct Full-access `bot_main` session.
- */
-function isNonPrivilegeSelfUpdate(
-  callerBotId: string | null,
-  existing: BotView,
-  changes: BotChanges,
-): boolean {
-  if (!callerBotId || existing.id !== callerBotId) return false
-  if (changes.grants !== undefined || changes.agentId !== undefined) return false
-  const keys = Object.keys(changes).filter((k) => k !== 'expectedRoleHash')
-  if (keys.length === 0) return false
-  for (const key of keys) {
-    if (!NON_PRIVILEGE_SELF_UPDATE_FIELDS.has(key)) return false
-  }
-  if (changes.limits !== undefined) {
-    const nextLimits = normalizeBotLimits({ ...existing.limits, ...changes.limits })
-    if (!isStrictlyTightenedLimits(existing.limits, nextLimits)) return false
-  }
-  return true
 }
 
 const TOOL_ALLOWED_KEYS: ReadonlyMap<string, readonly string[]> = new Map(
@@ -1769,6 +1788,21 @@ export class BotTools {
     return this.deps.gate?.(sessionId, action) === 'allow'
   }
 
+  /** Whether the session creates and changes any Bot without a card now. */
+  private changesDirectly(sessionId: string): boolean {
+    return (
+      this.passes(sessionId, 'bot.change') || this.deps.canAutoApplyBotChange?.(sessionId) === true
+    )
+  }
+
+  /** Whether the session gives its Bot access to another place without a card now. */
+  private grantsDirectly(sessionId: string): boolean {
+    return (
+      this.passes(sessionId, 'bot.change') ||
+      this.deps.canAutoApproveTargetAccess?.(sessionId) === true
+    )
+  }
+
   /**
    * The session's turn ended: resets per-turn `open_bot_chat` and `send_bot_channel_message`
    * quotas, keeps any pending target authorization card open for its own wait window, and reports
@@ -1818,6 +1852,8 @@ export class BotTools {
           return await this.listBotChannelTargets(caller, o)
         case SEND_BOT_CHANNEL_MESSAGE:
           return await this.sendBotChannelMessage(caller, o)
+        case ATTACH_REPLY_FILES:
+          return await this.attachReplyFiles(caller, o)
         case CREATE_BOT:
           return await this.proposeCreate(caller, o)
         case UPDATE_BOT:
@@ -1915,6 +1951,7 @@ export class BotTools {
       grants,
       limits,
       showWorkInProjects,
+      ...toolCardFields(found),
       status: found.status,
       activeCount: found.activeCount,
       needsYouCount: found.needsYouCount,
@@ -1936,6 +1973,7 @@ export class BotTools {
       `Status: ${found.status} (active=${found.activeCount}, needsYou=${found.needsYouCount}, pendingHost=${found.pendingHostCount}, today=${found.todayCount})`,
       `Limits: maxConcurrent=${limits.maxConcurrent ?? 'unlimited'}, maxDaily=${limits.maxDaily ?? 'unlimited'}, timeLimitMinutes=${limits.timeLimitMinutes ?? 'unlimited'}${limits.inactivityLimitMinutes !== undefined ? `, inactivityLimitMinutes=${limits.inactivityLimitMinutes}` : ''}`,
       `ShowWorkInProjects: ${showWorkInProjects ? 'true' : 'false'}`,
+      ...toolListLines(found),
       `Grants (${grants.length}):`,
       ...(grants.length > 0 ? grants.map((g) => `- ${formatGrantForInspect(g)}`) : ['- (none)']),
     ]
@@ -1959,8 +1997,8 @@ export class BotTools {
       reason: string
       /** A plain folder that is no registered project, asked for as a folder grant. */
       folder?: { path: string; name: string }
-      /** Who set off the turn that asks, as of when it did; the session's turn now without it. */
-      turnOrigin?: TurnOrigin
+      /** The ceiling of the turn that asks, as of when it did; that of the turn now without it. */
+      turnCeiling?: BotGrantLevel
     },
   ): Promise<
     | { kind: 'granted'; level: BotGrantLevel; once: boolean }
@@ -1978,7 +2016,7 @@ export class BotTools {
         },
         true,
         params.folder,
-        params.turnOrigin,
+        params.turnCeiling,
       )
     } catch (error) {
       return {
@@ -2195,8 +2233,9 @@ export class BotTools {
     o: Record<string, unknown>,
     forDispatch = false,
     folder?: { path: string; name: string },
-    turnOrigin: TurnOrigin | undefined = this.deps.turnOrigin?.(caller.sessionId),
+    turnCeiling: BotGrantLevel | undefined = this.deps.turnCeiling?.(caller.sessionId),
   ): Promise<CallToolResult> {
+    const direct = heldSinceCall(() => this.grantsDirectly(caller.sessionId))
     const botId = this.resolveCallerBotId(caller, o.botId)
     const level = o.level === undefined ? 'read' : parseLevelArg(o.level)
     if (typeof o.reason !== 'string' || !o.reason.trim()) {
@@ -2289,11 +2328,7 @@ export class BotTools {
           }
         : undefined)
 
-    if (
-      turnOrigin !== 'outside' &&
-      (this.passes(caller.sessionId, 'bot.change') ||
-        this.deps.canAutoApproveTargetAccess?.(caller.sessionId))
-    ) {
+    if (!turnCeiling && direct()) {
       const projectMode: BotHostProjectMode =
         cardFolder || card.requestedProjectPath ? 'selected_projects' : 'all_projects'
       const projectPaths = cardFolder
@@ -2405,7 +2440,8 @@ export class BotTools {
     caller: Caller,
     o: Record<string, unknown>,
   ): Promise<CallToolResult> {
-    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
+    const direct = heldSinceCall(() => this.grantsDirectly(caller.sessionId))
     const botId = this.resolveCallerBotId(caller, o.botId)
     if (typeof o.path !== 'string' || !o.path.trim()) {
       throw new Refusal('path must be a non-empty local directory path.')
@@ -2443,16 +2479,16 @@ export class BotTools {
       )
     }
 
-    const { card } = inspected
+    const { card, grants } = inspected
     const cardFolder = {
       path: card.requestedProjectPath ?? targetPath,
       name: card.requestedProjectName ?? targetPath,
     }
     const askedLevel = card.level ?? level ?? 'read'
+    // Access that the Bot does not have yet is a change of the Bot, and goes by the rule for those.
     if (
-      turnOrigin !== 'outside' &&
-      (this.passes(caller.sessionId, 'project.register') ||
-        this.deps.canAutoApproveTargetAccess?.(caller.sessionId))
+      !turnCeiling &&
+      (direct() || (!grants && this.passes(caller.sessionId, 'project.register')))
     ) {
       const applied = await this.deps.applyTargetAccessGrant({
         botId,
@@ -2734,7 +2770,7 @@ export class BotTools {
       throw new Refusal('requestId is required when using reply_offset or reply_limit.')
     }
 
-    const items = await this.deps.workOf(botId)
+    const items = await this.deps.workOf(botId, o.requestId)
     if (hasRequestId) {
       if (typeof o.requestId !== 'string' || !o.requestId.trim()) {
         throw new Refusal('requestId must be a non-empty string.')
@@ -2892,10 +2928,11 @@ export class BotTools {
     }
     const res = await this.deps.answerWorkRequest({
       botId,
+      callerSessionId: caller.sessionId,
       workSessionId: o.sessionId.trim(),
       requestId: o.requestId.trim(),
       answer,
-      ...(origin ? { sentBy: { sessionId: caller.sessionId, origin, ceiling } } : {}),
+      ...(origin || ceiling ? { sentBy: { sessionId: caller.sessionId, origin, ceiling } } : {}),
     })
     return okResult(res.message, res.data)
   }
@@ -2950,6 +2987,7 @@ export class BotTools {
       throw new Refusal('Agent handoff to Bots is turned off in Settings.')
     }
     const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
     const target = await this.resolveBot(o.bot, caller)
     const ownBotId = this.deps.botIdOfSession(caller.sessionId)
     if (ownBotId && ownBotId === target.id) {
@@ -2980,23 +3018,52 @@ export class BotTools {
       }
     }
     const routingReason = cleanBotRoutingReason(o.reason)
-    const res = await this.deps.handoff({
+    const job = {
       botId: target.id,
-      sessionId: caller.sessionId,
+      sessionId:
+        caller.external?.transport === 'plugin' ? caller.external.starterId : caller.sessionId,
       text: o.text.trim(),
       contextSummary: typeof o.contextSummary === 'string' ? o.contextSummary.trim() : undefined,
       ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
       ...(mode ? { mode } : {}),
       ...(routingReason ? { routingReason } : {}),
       ...(turnOrigin ? { turnOrigin } : {}),
+      ...(turnCeiling ? { turnCeiling } : {}),
+    }
+    const key = `handoff:${JSON.stringify(job)}`
+    // The card this call already opened answers it, whatever has changed since.
+    const open = this.targetJobs.get(caller.sessionId)
+    if (open?.key === key && !open.ended) return this.followTargetJob(caller.sessionId, open)
+    const ask = (await this.deps.handoffAsk?.(job)) ?? null
+    if (!ask) return this.startHandoff(caller, target, job)
+    const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
+    return this.runTargetAccessCard(caller, key, ask, waitMs, {
+      onApproved: () => this.startHandoff(caller, target, { ...job, allowedByOwner: true }),
+      onRejected: (decision) =>
+        errResult(
+          decision === 'decline'
+            ? `The user does not want this handed to ${target.name}. Do it here or leave it, and ` +
+                'do not ask again unless they do.'
+            : `The user did not answer whether ${target.name} may take this, so it was not handed on.`,
+        ),
     })
+  }
+
+  private async startHandoff(
+    caller: Caller,
+    target: Pick<BotView, 'name' | 'handle'>,
+    job: Parameters<BotToolsDeps['handoff']>[0],
+  ): Promise<CallToolResult> {
+    const res = await this.deps.handoff(job)
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`
       : 'The job waits in its queue and starts in a session of its own.'
+    const answer = caller.external
+      ? `Read its answer with ${READ_BOT_WORK}.`
+      : 'Its answer comes back here as a report that wakes this session. Send follow-ups for ' +
+        'this job with send_message to that session while it works; a new job is a new hand-off.'
     return okResult(
-      `Handed off to Bot "${target.name}" (@${target.handle}). ${where} Its answer comes back ` +
-        'here as a report that wakes this session. Send follow-ups for this job with ' +
-        'send_message to that session while it works; a new job is a new hand-off.',
+      `Handed off to Bot "${target.name}" (@${target.handle}). ${where} ${answer}`,
       res,
     )
   }
@@ -3139,11 +3206,30 @@ export class BotTools {
         ...(t.peerId ? [`peerId=${t.peerId}`] : []),
         ...(t.sendAs ? [`sendAs=${t.sendAs}`] : []),
         `active=${t.active}`,
-        ...(t.proactiveSend !== null ? [`proactiveSend=${t.proactiveSend}`] : []),
+        ...sendFields(t),
+        ...(t.outboundFiles !== undefined ? [`files=${t.outboundFiles}`] : []),
       ]
       return `- ${t.channelTitle} (${fields.join(', ')})`
     })
     return okResult(lines.join('\n'), { targets })
+  }
+
+  /** Whether a session's reply goes back to a channel, which `attach_reply_files` is listed for. */
+  answersChannel(sessionId: string): boolean {
+    return this.deps.answersChannel?.(sessionId) === true
+  }
+
+  private async attachReplyFiles(
+    caller: Caller,
+    o: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    if (!this.deps.attachReplyFiles) {
+      throw new Refusal('Attaching files to a reply is unavailable in this session.')
+    }
+    const paths = parseFilePaths(o.paths)
+    if (!paths) throw new Refusal('paths must be a list of file paths.')
+    const attached = await this.deps.attachReplyFiles(caller.sessionId, paths)
+    return okResult(attachedText(attached), { ...attached })
   }
 
   private async sendBotChannelMessage(
@@ -3232,6 +3318,8 @@ export class BotTools {
       throw new Refusal('recordInChannelChat must be a boolean.')
     }
     const recordInChannelChat = o.recordInChannelChat !== false
+    const files = o.files === undefined ? [] : parseFilePaths(o.files)
+    if (!files) throw new Refusal('files must be a list of file paths.')
 
     const used = this.channelSendTurnCounts.get(caller.sessionId) ?? 0
     if (used >= MAX_BOT_CHANNEL_SENDS_PER_TURN) {
@@ -3250,10 +3338,7 @@ export class BotTools {
       else this.channelSendTurnCounts.set(caller.sessionId, current - 1)
     }
 
-    let res: ChannelSendResult & {
-      recordedInChannelChat: boolean
-      channelChatSessionId: string | null
-    }
+    let res: Awaited<ReturnType<NonNullable<BotToolsDeps['sendBotChannelMessage']>>>
     try {
       res = await this.deps.sendBotChannelMessage({
         callerSessionId: caller.sessionId,
@@ -3264,6 +3349,7 @@ export class BotTools {
         ...(title !== undefined ? { title } : {}),
         body,
         ...(meta !== undefined ? { meta } : {}),
+        ...(files.length > 0 ? { files } : {}),
         recordInChannelChat,
       })
     } catch (error) {
@@ -3297,6 +3383,7 @@ export class BotTools {
       `Sent proactive message to ${where}.`,
       ...(res.messageId ? [`Platform messageId=${res.messageId}.`] : []),
       ...(res.recordedInChannelChat ? ['Recorded in the channel chat transcript.'] : []),
+      ...sentFilesText(res.files ?? []),
     ]
     return okResult(parts.join(' '), {
       ok: true,
@@ -3308,8 +3395,16 @@ export class BotTools {
       messageId: res.messageId,
       auditId: res.auditId ?? null,
       recordedInChannelChat: res.recordedInChannelChat,
+      ...(res.files ? { files: res.files } : {}),
       ...(res.channelChatSessionId ? { channelChatSessionId: res.channelChatSessionId } : {}),
     })
+  }
+
+  private resolveGrantNamesSync(
+    grants: readonly BotGrant[],
+    existingGrants?: readonly BotGrant[],
+  ): BotGrant[] {
+    return normalizeBotGrants(resolveBotGrantDisplayNames(grants, { targets: [], existingGrants }))
   }
 
   private async proposeCreate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
@@ -3320,6 +3415,7 @@ export class BotTools {
           'agent-dispatched turns and work sessions cannot call it.',
       )
     }
+    const direct = heldSinceCall(() => this.changesDirectly(caller.sessionId))
     const name = parseNameArg(o.name)
     const handle = o.handle !== undefined ? parseHandleArg(o.handle) : slugifyBotHandle(name)
     if (!isBotHandle(handle)) {
@@ -3330,13 +3426,15 @@ export class BotTools {
     const agentId = o.agent !== undefined ? parseAgentArg(o.agent) : fallbackAgent
     if (!agentId) throw new Refusal('No enabled agent is available for this Bot.')
 
-    const description = o.description !== undefined ? parseDescriptionArg(o.description) : ''
     const model = o.model !== undefined ? parseNullableStringArg(o.model, 'model') : null
     const effort = o.effort !== undefined ? parseNullableStringArg(o.effort, 'effort') : null
     const parsedGrants = o.grants !== undefined ? parseGrantsArg(o.grants) : []
     const limits = normalizeBotLimits(parseLimitsOverrideArgs(o))
     const avatar = parseAvatarArg(o, { kind: 'preset', preset: 'fox', palette: 'fox' })
     const roleMarkdown = o.roleMarkdown !== undefined ? parseRoleMarkdownArg(o.roleMarkdown) : ''
+    const description =
+      (o.description !== undefined ? parseDescriptionArg(o.description) : '') ||
+      roleSummary(roleMarkdown)
     let showWorkInProjects: boolean | undefined
     if (o.showWorkInProjects !== undefined) {
       if (typeof o.showWorkInProjects !== 'boolean') {
@@ -3347,7 +3445,11 @@ export class BotTools {
     const enriched = this.deps.createProposer
       ? await this.deps.createProposer(caller.sessionId, parsedGrants)
       : null
-    const grants = enriched ? enriched.grants : parsedGrants
+    const grants = enriched
+      ? enriched.grants
+      : this.deps.resolveGrantNames
+        ? normalizeBotGrants(await this.deps.resolveGrantNames(parsedGrants))
+        : this.resolveGrantNamesSync(parsedGrants)
     const proposer = enriched?.proposer
     const draft: BotDraft = {
       name,
@@ -3386,11 +3488,7 @@ export class BotTools {
       ...(proposer ? { proposer } : {}),
     }
     const mustConfirmCreate = this.deps.mustConfirmCreateBot?.(caller.sessionId) === true
-    if (
-      !mustConfirmCreate &&
-      (this.passes(caller.sessionId, 'bot.change') ||
-        this.deps.canAutoApplyBotChange?.(caller.sessionId))
-    ) {
+    if (!mustConfirmCreate && direct()) {
       const created = await this.deps.create(draft)
       this.deps.recordApplied?.(caller.sessionId, ask, {
         kind: 'done',
@@ -3426,7 +3524,14 @@ export class BotTools {
   }
 
   private async proposeUpdate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
-    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const direct = heldSinceCall(() => this.changesDirectly(caller.sessionId))
+    const directOnSelf = heldSinceCall(
+      () => this.deps.canAutoApplySelfUpdate?.(caller.sessionId) === true,
+    )
+    const fromOutside =
+      this.deps.fromOutside?.(caller.sessionId) === true ||
+      this.deps.turnOrigin?.(caller.sessionId) === 'outside' ||
+      this.deps.turnCeiling?.(caller.sessionId) !== undefined
     const existing = await this.resolveBot(o.bot, caller)
     const before = toCardFields(existing)
     const changes: BotChanges = {}
@@ -3463,8 +3568,11 @@ export class BotTools {
       const parsed = parseGrantsArg(o.grants)
       // Preserve user-approved MCP tool grants when the Bot proposes place/SSH grant changes.
       const existingMcp = existing.grants.filter((g) => g.kind === 'mcp_tool')
-      const grants = normalizeBotGrants([...parsed, ...existingMcp])
-      if (stableJson(grants) !== stableJson(normalizeBotGrants(existing.grants))) {
+      const resolved = this.deps.resolveGrantNames
+        ? normalizeBotGrants(await this.deps.resolveGrantNames(parsed, existing.grants))
+        : this.resolveGrantNamesSync(parsed, existing.grants)
+      const grants = normalizeBotGrants([...resolved, ...existingMcp])
+      if (!sameBotGrantPermissions(existing.grants, grants)) {
         changes.grants = grants
       }
     }
@@ -3505,6 +3613,7 @@ export class BotTools {
         changes.showWorkInProjects = o.showWorkInProjects
       }
     }
+    Object.assign(changes, this.toolChanges(fromOutside, o, existing))
     if (Object.keys(changes).length === 0) {
       throw new Refusal(
         `No effective changes to apply for Bot "${existing.name}" (@${existing.handle}): ` +
@@ -3544,6 +3653,7 @@ export class BotTools {
       ...(changes.showWorkInProjects !== undefined
         ? { showWorkInProjects: changes.showWorkInProjects }
         : {}),
+      ...toolCardFields(existing, changes),
     }
     const action: BotChangeAction = onlyRoleEdit ? 'role_edit' : 'update'
     const proposer = await this.proposerOf(caller)
@@ -3556,13 +3666,7 @@ export class BotTools {
       ...(proposer ? { proposer } : {}),
     }
     const callerBotId = this.deps.botIdOfSession(caller.sessionId)
-    if (
-      turnOrigin !== 'outside' &&
-      (this.passes(caller.sessionId, 'bot.change') ||
-        this.deps.canAutoApplyBotChange?.(caller.sessionId) ||
-        (this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
-          isNonPrivilegeSelfUpdate(callerBotId, existing, changes)))
-    ) {
+    if (direct() || (directOnSelf() && isNonPrivilegeSelfUpdate(callerBotId, existing, changes))) {
       const updated = await this.deps.update(existing.id, changes)
       this.deps.recordApplied?.(caller.sessionId, ask, {
         kind: 'done',
@@ -3589,9 +3693,25 @@ export class BotTools {
     })
   }
 
+  private toolChanges(
+    fromOutside: boolean,
+    o: Record<string, unknown>,
+    existing: BotView,
+  ): Pick<BotChanges, 'toolsEdit' | 'installedTools'> {
+    if (!Object.keys(BOT_TOOL_LIST_SCHEMA).some((key) => o[key] !== undefined)) return {}
+    if (fromOutside) {
+      throw new Refusal("Work that came from outside cannot change a Bot's skills or MCP servers.")
+    }
+    try {
+      return toolListChanges(o, existing, this.deps.library?.() ?? { mcp: [], skills: [] })
+    } catch (error) {
+      throw new Refusal((error as Error).message)
+    }
+  }
+
   private async proposeDelete(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
     const existing = await this.resolveBot(o.bot, caller)
-    const sessions = this.deps.countSessions(existing.id)
+    const sessions = await this.deps.countSessions(existing.id)
     const fields = toCardFields(existing)
     const proposer = await this.proposerOf(caller)
     const ask: BotAsk = {
@@ -3800,7 +3920,7 @@ export class BotTools {
     }
     this.deps.tell(
       sessionId,
-      `What became of the target access request for "${job.name}", which an earlier turn of yours opened: ${job.came}`,
+      `What became of the ${job.key.startsWith('handoff:') ? 'hand-off' : 'target access request'} for "${job.name}", which an earlier turn of yours opened: ${job.came}`,
     )
   }
 

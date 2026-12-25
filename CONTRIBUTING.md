@@ -28,6 +28,8 @@ Development builds also list a **Fake agent**, which needs no account or network
 
 Computer use runs Cua Driver's `cua-driver` program, which is not an npm package: `pnpm fetch:cua-driver` downloads the pinned release for your platform into `resources/cua-driver/` and checks its SHA-256. Without it, Settings › Computer use says the build has no driver. The Fake agent's `/computer` scenario calls the `computer_*` tools, for trying the checks, cards and label without a model: calls separated by `;` run in turn, and `wait <ms>` holds the turn between them, such as `/computer computer_get_window_state {"pid": 123, "window_id": 4} ; wait 20000`. Turn computer use off in Settings to see the setup card.
 
+Remote Desktop captures the screen and sends input with a program of its own, `yuyu-remote-desktop`: `pnpm fetch:remote-desktop` downloads the pinned release into `resources/remote-desktop/` and checks its SHA-256. There is one for macOS and one for Windows on x64; without it, Settings › Remote control says the build cannot share the screen, and other computers can still be viewed. `KETTU_REMOTE_DESKTOP_BIN` runs another build of it. On macOS the program counts as the app that started it, so its permissions are that app's.
+
 | Command                                               | What it does                                         |
 | ----------------------------------------------------- | ---------------------------------------------------- |
 | `pnpm dev`                                            | Start the app in development mode with hot reload    |
@@ -77,7 +79,7 @@ pnpm typecheck
 pnpm test
 ```
 
-Run `pnpm build` after changing configuration, the main process or preload. Finish with `node tools/yuyu/check-leaks.mjs`. Target `dev`, not `main`: `main` only receives releases from `dev`. Include the checks you ran in the pull request.
+Run `pnpm build` after changing configuration, the main process or preload. Finish with `node tools/yuyu/check-leaks.mjs`. Target the original contribution PR at `dev`. If an in-progress release is missing a required fix already merged into `dev`, create an in-repository branch from `main` and run `git cherry-pick -x <commit>` for its original `dev` commit. PR Guard accepts the backport only when the source is in `dev` and came in through a merged PR, the backport is a single-parent commit with an `-x` trailer identifying the source, and its changes exactly match the source. Include the checks you ran in the pull request.
 
 ## UI stack
 

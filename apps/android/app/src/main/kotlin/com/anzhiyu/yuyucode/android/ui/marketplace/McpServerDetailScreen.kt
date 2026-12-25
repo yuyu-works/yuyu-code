@@ -23,7 +23,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -596,8 +597,7 @@ fun McpServerDetailScreen(
                             else YuyuStrings.t("Needs sign-in")
                         ) to "warn"
                         changeCount > 0 -> (
-                            if (changeCount == 1) YuyuStrings.t("1 tool changed")
-                            else YuyuStrings.tf("%lld tools changed", changeCount)
+                            YuyuStrings.tf("%lld tools changed", changeCount)
                         ) to "warn"
                         missingKeys.isNotEmpty() -> YuyuStrings.t("Needs keys") to "warn"
                         shownCheck is McpCheck.Error -> YuyuStrings.t("Could not reach") to "danger"
@@ -671,11 +671,7 @@ fun McpServerDetailScreen(
                         }
                         changeCount > 0 -> {
                             MarketPillButton(
-                                text = if (changeCount == 1) {
-                                    YuyuStrings.t("Review 1 tool change")
-                                } else {
-                                    YuyuStrings.tf("Review %lld tool changes", changeCount)
-                                },
+                                text = YuyuStrings.tf("Review %lld tool changes", changeCount),
                                 variant = MarketPillButtonVariant.Primary,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = { showDiffSheet = true },
@@ -939,11 +935,7 @@ fun McpServerDetailScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     MarketWarningInline(
-                                        text = if (changeCount == 1) {
-                                            YuyuStrings.t("1 tool changed")
-                                        } else {
-                                            YuyuStrings.tf("%lld tools changed", changeCount)
-                                        },
+                                        text = YuyuStrings.tf("%lld tools changed", changeCount),
                                     )
                                     Text(
                                         text = YuyuStrings.t("Agents won't see them until you review"),
@@ -1701,7 +1693,7 @@ private fun McpActivitySheet(
         loading = true
         error = null
         val since = System.currentTimeMillis() - days.toLong() * 86_400_000L
-        runCatching {
+        runCatchingActive {
             calls = host.client.mcpCalls(
                 serverId = serverId,
                 failed = failedOnly,

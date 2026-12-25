@@ -7,6 +7,7 @@
 import type { QuickJSContext, QuickJSHandle, QuickJSRuntime } from 'quickjs-emscripten-core'
 import { redactLogStart, redactLogText, type LogLevel } from '@shared/log/process-log'
 import { CUT_SECRET_CHARS, cutMasked } from '@shared/log/redact'
+import type { PluginAsked } from '@shared/plugin-asked'
 import {
   PLUGIN_ACTION_TIMEOUT_MS,
   PLUGIN_ANSWER_TIMEOUT_MS,
@@ -20,6 +21,8 @@ import {
   PLUGIN_SYNC_MESSAGE_LIMIT_CHARS,
   PluginCallError,
   pluginCallErrorCode,
+  PLUGIN_TOOL_ANSWER_MAX_MS,
+  PLUGIN_TOOL_CALL,
   PluginRequestError,
   type PluginCallFailure,
   type PluginCrashReason,
@@ -28,6 +31,7 @@ import {
   type PluginLogSource,
 } from '@shared/plugin-host'
 import { ENGINE_MAX_MEMORY_BYTES, ENGINE_MIN_MEMORY_BYTES, type Engine } from './engine'
+import { CallOrigins, type Origin } from './origins'
 import { Turns } from './turns'
 
 export interface EnvironmentLimits {
@@ -66,8 +70,16 @@ export interface EnvironmentOptions {
   hostCalls?: { count: number; chars: number }
   /** Shared by every plugin of the process. */
   turns?: Turns
-  /** Answers a host function the script calls; a rejection reaches the script as an error. */
-  callHost(name: string, args: unknown[], invocation?: string): unknown
+  /**
+   * Answers a host function the script calls for the sessions in `asked`; a rejection reaches the
+   * script as an error.
+   */
+  callHost(
+    name: string,
+    args: unknown[],
+    asked: readonly PluginAsked[],
+    invocation?: string,
+  ): unknown
   log(level: LogLevel, text: string, source?: PluginLogSource, context?: string): void
   /** The script passed a limit; the environment is already disposed. */
   onCrash(reason: PluginCrashReason): void
@@ -352,6 +364,7 @@ interface PendingCall {
   resolve(value: unknown): void
   reject(error: PluginRequestError): void
   timer: NodeJS.Timeout
+  origin: Origin | null
   /** 本次请求允许回传的最大 JSON 字符数（常规 1 MiB，`sync.*` 钩子扩展至 3 MiB 以承载 2 MiB 密文 Base64）。 */
   maxChars: number
 }
@@ -440,11 +453,15 @@ export class PluginEnvironment {
   readonly id: string | null
   private readonly calls = new Map<number, PendingCall>()
   private readonly timers = new Map<number, NodeJS.Timeout>()
+  private readonly origins = new CallOrigins()
   private nextCall = 1
   private readonly hostCalls: { count: number; chars: number }
   private readonly turns: Turns
   private waitingChars = 0
   private overCallLimit = false
+  /** The calls of Kettu's own tools the script waits for, and when the last one ended. */
+  private toolCalls = 0
+  private toolsEndedAt = -Infinity
   private deadline = Infinity
   private lateLines = 0
   private interrupted = false
@@ -546,9 +563,17 @@ export class PluginEnvironment {
     return environment
   }
 
-  /** Calls a function the script exported, with the answer it returns or resolves to. */
-  call(name: string, args: unknown[], deadline: PluginDeadline): Promise<unknown> {
-    return this.request('call', name, args, deadline)
+  /**
+   * Calls a function the script exported, with the answer it returns or resolves to. `asked` are
+   * the sessions it is called for.
+   */
+  call(
+    name: string,
+    args: unknown[],
+    deadline: PluginDeadline,
+    asked: readonly PluginAsked[] = [],
+  ): Promise<unknown> {
+    return this.request('call', name, args, deadline, asked)
   }
 
   /**
@@ -562,7 +587,7 @@ export class PluginEnvironment {
     deadline: PluginDeadline = 'before-send',
     invocation?: string,
   ): Promise<PluginHookReply> {
-    const reply = await this.request('hook', name, payload ?? null, deadline, invocation)
+    const reply = await this.request('hook', name, payload ?? null, deadline, [], invocation)
     // The script may have replaced what the engine makes the answer with.
     const { answers, errors } = Object(reply) as Partial<Record<keyof PluginHookReply, unknown>>
     return { answers: Array.isArray(answers) ? answers : [], errors: hookErrors(errors) }
@@ -573,6 +598,7 @@ export class PluginEnvironment {
     name: string,
     value: unknown,
     deadline: PluginDeadline,
+    asked: readonly PluginAsked[] = [],
     invocation?: string,
   ): Promise<unknown> {
     if (this.disposed) return Promise.reject(failure('crashed', 'The plugin has stopped'))
@@ -595,23 +621,47 @@ export class PluginEnvironment {
         : this.limits.answerMs
     return new Promise((resolve, reject) => {
       const id = this.nextCall++
-      const timer = setTimeout(() => {
-        this.calls.delete(id)
+      const startedAt = performance.now()
+      const expire = (): void => {
+        const left = quick ? 0 : this.answerLeft(startedAt, answerMs)
+        if (left > 0) {
+          pending.timer = setTimeout(expire, left)
+          return
+        }
+        this.finish(id)
         this.options.log('warn', `"${name}" did not answer within ${answerMs} ms`, 'host')
         reject(failure('timeout', `The plugin did not answer within ${answerMs} ms`))
-      }, answerMs)
-      this.calls.set(id, { resolve, reject, timer, maxChars })
+      }
+      const pending: PendingCall = {
+        resolve,
+        reject,
+        timer: setTimeout(expire, answerMs),
+        origin: this.origins.begin(asked),
+        maxChars,
+      }
+      this.calls.set(id, pending)
       this.turns.enter(this, () => {
         // It was given up on, or the plugin was stopped, before its turn came.
         if (!this.calls.has(id)) return
         const failed = this.dispatch(
           quick ? this.limits.beforeSendMs : this.limits.callMs,
           [kind, id, name, text],
+          pending.origin,
           invocation,
         )
         if (failed !== null) this.finish(id)?.reject(failure('failed', logLine(failed)))
       })
     })
+  }
+
+  /**
+   * How much longer the script's answer is waited for once its time is up: while it waits for one
+   * of Kettu's own tools, which may take minutes, its time does not run, and starts over after.
+   */
+  private answerLeft(startedAt: number, answerMs: number): number {
+    const now = performance.now()
+    const due = this.toolCalls > 0 ? answerMs : this.toolsEndedAt + answerMs - now
+    return Math.min(due, startedAt + PLUGIN_TOOL_ANSWER_MAX_MS - now)
   }
 
   /** Delivers an event to the listeners the script registered for it. */
@@ -679,23 +729,26 @@ export class PluginEnvironment {
     })
   }
 
-  private dispatch(limitMs: number, args: (string | number)[], invocation?: string): string | null {
+  /** Enters the script with `args`, for the call `origin` stands for. */
+  private dispatch(
+    limitMs: number,
+    args: (string | number)[],
+    origin: Origin | null = null,
+    invocation?: string,
+  ): string | null {
     const { vm, entry } = this
     if (!vm || !entry) return 'The plugin has stopped'
-    return this.enter(
-      limitMs,
-      () => {
-        const handles = args.map((arg) =>
-          typeof arg === 'string' ? vm.newString(arg) : vm.newNumber(arg),
-        )
-        try {
-          return vm.callFunction(entry, vm.undefined, ...handles)
-        } finally {
-          for (const handle of handles) handle.dispose()
-        }
-      },
-      invocation,
-    )
+    const run = (): ReturnType<QuickJSContext['callFunction']> => {
+      const handles = args.map((arg) =>
+        typeof arg === 'string' ? vm.newString(arg) : vm.newNumber(arg),
+      )
+      try {
+        return vm.callFunction(entry, vm.undefined, ...handles)
+      } finally {
+        for (const handle of handles) handle.dispose()
+      }
+    }
+    return this.origins.within(origin, () => this.enter(limitMs, run, invocation))
   }
 
   /**
@@ -719,12 +772,18 @@ export class PluginEnvironment {
       const result = run()
       if (result.error) failed = this.thrown(vm, result.error)
       else result.value.dispose()
-      if (failed === null) {
-        let jobs = runtime.executePendingJobs(JOBS_AT_A_TIME)
-        while (!jobs.error && runtime.hasPendingJob() && !this.overdue()) {
-          jobs = runtime.executePendingJobs(JOBS_AT_A_TIME)
-        }
-        if (jobs.error) failed = this.thrown(vm, jobs.error)
+      // Also after an error: a job left behind would run in the next entry, for another call.
+      let firstBatch = true
+      while (
+        !this.interrupted &&
+        !this.outOfMemory &&
+        !this.overCallLimit &&
+        runtime.hasPendingJob() &&
+        (firstBatch || !this.overdue())
+      ) {
+        firstBatch = false
+        const jobs = runtime.executePendingJobs(JOBS_AT_A_TIME)
+        if (jobs.error) failed ??= this.thrown(vm, jobs.error)
       }
     } catch (error) {
       // The engine could not even take the arguments, which happens when its memory is full.
@@ -797,6 +856,7 @@ export class PluginEnvironment {
     const call = this.calls.get(id)
     if (!call) return null
     this.calls.delete(id)
+    this.origins.end(call.origin)
     clearTimeout(call.timer)
     return call
   }
@@ -833,8 +893,12 @@ export class PluginEnvironment {
     }
     const json = args.read()
     const invocation = this.activeInvocation
+    const tool = called === PLUGIN_TOOL_CALL
     this.hostCalls.count++
     this.hostCalls.chars += chars
+    if (tool) this.toolCalls++
+    const asked = this.origins.asked()
+    const origin = this.origins.now()
     const answer = (ok: boolean, text: string): void => {
       const fits = this.waitingChars + text.length <= this.limits.waitingChars
       const passed = fits ? text : refusal(new PluginCallError('busy', 'Too many answers wait'))
@@ -844,10 +908,15 @@ export class PluginEnvironment {
         this.waitingChars -= passed.length
         this.hostCalls.count--
         this.hostCalls.chars -= chars
+        if (tool) {
+          this.toolCalls--
+          this.toolsEndedAt = performance.now()
+        }
         if (this.disposed) return
         const failed = this.dispatch(
           this.limits.callMs,
           ['result', id, ok && fits ? 1 : 0, passed],
+          origin,
           invocation,
         )
         if (failed !== null) {
@@ -858,7 +927,7 @@ export class PluginEnvironment {
     }
     Promise.resolve()
       .then(() =>
-        this.disposed ? null : this.options.callHost(called, argumentsOf(json), invocation),
+        this.disposed ? null : this.options.callHost(called, argumentsOf(json), asked, invocation),
       )
       .then((value) => this.encode(value ?? null, maxChars))
       .then(
@@ -898,13 +967,14 @@ export class PluginEnvironment {
   private startTimer(id: number, ms: number): void {
     if (this.timers.size >= this.limits.pending) throw new Error('Too many timers')
     const delay = Math.min(Math.max(Number.isFinite(ms) ? ms : 0, 1), MAX_TIMER_MS)
+    const origin = this.origins.now()
     this.timers.set(
       id,
       setTimeout(() => {
         this.turns.enter(this, () => {
           // It counts until its turn comes, and the script may clear it until then.
           if (!this.timers.delete(id)) return
-          const failed = this.dispatch(this.limits.callMs, ['timer', id])
+          const failed = this.dispatch(this.limits.callMs, ['timer', id], origin)
           if (failed !== null) {
             const context = logContext(failed)
             this.options.log('error', logLine(context), 'host', context)

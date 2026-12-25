@@ -41,7 +41,7 @@ struct RemoteDesktopView: View {
 
   var body: some View {
     ZStack {
-      Color.black.ignoresSafeArea()
+      Color(red: 0.043, green: 0.047, blue: 0.055).ignoresSafeArea()
 
       GeometryReader { proxy in
         let layout = layout(in: proxy)
@@ -74,6 +74,9 @@ struct RemoteDesktopView: View {
       // Control Center over the app, or a call, takes the hands off the computer, not its picture.
       if next == .inactive { stream.releaseInput() }
       stream.setSceneActive(next != .background)
+    }
+    .onChange(of: host.app?.networkChanges) { _, _ in
+      stream.networkChanged()
     }
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.pendingNodeName != nil { disconnectAndClose() }
@@ -298,7 +301,7 @@ struct RemoteDesktopView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
       }
 
-      if let sent = stream.notice {
+      if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd {
         notice(Text(verbatim: noticeText(sent)), icon: .alert, tint: Self.warning) { stream.dismissNotice() }
           .transition(.move(edge: .top).combined(with: .opacity))
       }
@@ -449,7 +452,7 @@ struct RemoteDesktopView: View {
         .multilineTextAlignment(.center)
       VStack(alignment: .leading, spacing: 8) {
         Text(
-          "Direct and P2P are unavailable. This sponsored node can forward your end-to-end encrypted video. It sees connection addresses, times and traffic volume, but cannot see your screen.",
+          "When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen.",
           tableName: "Yuyu")
         Text(
           "To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.", tableName: "Yuyu")
@@ -458,7 +461,7 @@ struct RemoteDesktopView: View {
       .foregroundStyle(.white.opacity(0.85))
       .fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 12) {
-        cardButton(Text("Cancel"), action: disconnectAndClose)
+        cardButton(Text("Don’t use")) { stream.declineNode() }
         cardButton(Text("Use node", tableName: "Yuyu"), prominent: true) { stream.resolveNodeApproval(true) }
       }
     }
@@ -598,7 +601,29 @@ struct RemoteDesktopView: View {
       return RemoteDesktopText.string("The display on \(host.displayName) is asleep and could not be woken.")
     case .noActiveDisplay:
       return RemoteDesktopText.string("No active display is available on \(host.displayName).")
-    case .unknown:
+    case .screenSaverViewOnly:
+      return String(
+        localized:
+          "The screen saver on \(host.displayName) is on. This device only watches, so Kettu leaves it on. Turn off Only watch to close it, or wait: the picture appears by itself when it ends."
+      )
+    case .screenSaverProtected:
+      return String(
+        localized:
+          "The screen saver on \(host.displayName) is on and asks for a sign-in there, so Kettu can’t close it. The picture appears by itself once someone signs in."
+      )
+    case .screenSaverActive:
+      return String(
+        localized:
+          "The screen saver on \(host.displayName) is on and Kettu couldn’t close it. The picture appears by itself when it ends."
+      )
+    case .screenLocked:
+      return String(localized: "\(host.displayName) is locked. Unlock it at the computer itself.")
+    case .displayWaiting:
+      return String(localized: "Waiting for this display's picture…")
+    case .unknown where !notice.isOwn:
+      return String(
+        localized: "The computer sent a notice this version of the app doesn't know yet. Update the app to see it.")
+    case .uipiCleared, .screenSaverCleared, .screenUnlocked, .displayReady, .unknown:
       return notice.message.isEmpty ? notice.rawCode : notice.message
     }
   }
@@ -606,15 +631,15 @@ struct RemoteDesktopView: View {
   private func closeReasonText(_ reason: RemoteDesktopCloseReason) -> String {
     switch reason {
     case .hostDisconnected:
-      String(localized: "Disconnected from \(host.displayName).")
+      HostMessage("rd_owner_disconnected").text ?? String(localized: "Disconnected from \(host.displayName).")
     case .kickedByOwner:
-      String(localized: "Session was ended on \(host.displayName).")
+      String(localized: "It was ended on \(host.displayName).")
     case .pluginStopped:
-      String(localized: "Remote desktop stopped on \(host.displayName).")
+      String(localized: "Its screen stopped being shared on \(host.displayName).")
     case .disabled:
-      String(localized: "Remote desktop was turned off on \(host.displayName).")
+      String(localized: "Remote Desktop was turned off on \(host.displayName).")
     case .unknown:
-      String(localized: "Remote desktop session ended.")
+      String(localized: "The connection ended.")
     }
   }
 }

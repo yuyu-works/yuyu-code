@@ -19,12 +19,14 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb, isWindows, platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useOtherHost } from '@renderer/stores/hosts'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSession } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { linuxLine } from '../../settings/computer-section'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { observeOverviewAnswer, useOverviewAnswerObserver } from './answer-observer'
 import { revealWaiting } from './helpers'
 
 /** A switch as the pictures draw it, on or off. */
@@ -158,11 +160,13 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
   agentName: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const entry = useEntry(sessionId, entryId, 'computer_setup')
   const animation = useEntryAnimation(sessionId, entryId)
   const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
   const other = useOtherHost(hostId)
   const served = useWebHostStore((s) => s.host?.name ?? null)
+  const overviewAnswer = useOverviewAnswerObserver()
   const here = !isWeb && hostId === null
   const [asked, setAsked] = useState<ReadonlySet<ComputerSetupStep>>(new Set())
   const [busy, setBusy] = useState<'step' | 'decline' | null>(null)
@@ -223,18 +227,21 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
   const canAct = here || step === 'enable'
 
   const doStep = async () => {
-    if (busy || !canAct) return
+    if (pageIsKept(sessionId) || busy || !canAct) return
     setBusy('step')
     setError(null)
     try {
       if (step === 'enable') {
-        if (!isWeb && hostId !== null) {
-          await window.kettu.hosts.request(hostId, 'settings.update', {
-            patch: { computerUse: { enabled: true } },
-          })
-        } else {
-          await useSettingsStore.getState().update({ computerUse: { enabled: true } })
-        }
+        await observeOverviewAnswer(
+          overviewAnswer,
+          () =>
+            hostId !== null
+              ? window.kettu.hosts.request(hostId, 'settings.update', {
+                  patch: { computerUse: { enabled: true } },
+                })
+              : useSettingsStore.getState().update({ computerUse: { enabled: true } }),
+          { hint: 'allowed' },
+        )
       } else {
         await window.kettu.computer.requestPermission(step)
         setAsked((was) => new Set(was).add(step))
@@ -247,11 +254,15 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
   }
 
   const decline = async () => {
-    if (busy) return
+    if (pageIsKept(sessionId) || busy) return
     setBusy('decline')
     setError(null)
     try {
-      await host('computer.declineSetup', { sessionId, entryId: entry.id })
+      await observeOverviewAnswer(
+        overviewAnswer,
+        () => host('computer.declineSetup', { sessionId, entryId: entry.id }),
+        { hint: 'denied' },
+      )
     } catch (caught) {
       setError(errorMessage(caught))
     } finally {
@@ -309,6 +320,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
             }
             denyLabel={t('computerSetup.notNow')}
             allowAlways={false}
+            actionsDisabled={kept}
             shortcuts
             status="pending"
             onApprove={() => doStep()}

@@ -12,7 +12,7 @@ import YuyuKit
 // - BotWorkRequestCard（工作会话上报到主对话的权限卡）
 // - BotWorkReadOnlyBar（只读工作会话底栏：Stop / Tell <Bot> / Copy as mine）
 
-// MARK: - 1. 轻回执卡（bot_receipt）
+// MARK: - Several jobs handed out
 
 struct BotReceiptCard: View {
   let entry: BotReceiptEntry
@@ -22,93 +22,38 @@ struct BotReceiptCard: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 6) {
-        Image(icon: .taskDaily)
-          .font(Typography.icon(14, .medium))
-          .foregroundStyle(Palette.primaryInk)
-        Text(
-          entry.jobs.count == 1
-            ? String(localized: "Dispatched 1 task")
-            : String(localized: "Dispatched \(entry.jobs.count) tasks")
-        )
-        .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-        .foregroundStyle(Palette.ink2)
-        Spacer()
-      }
-
-      VStack(spacing: 6) {
-        ForEach(entry.jobs) { job in
-          let live = model.host.botRequests.first { $0.id == job.requestId }
-          let status = live?.status ?? job.status
-          let badge = BotV2Labels.requestStatusLabel(status, of: live)
-          let targetHostId = live?.targetHostId ?? job.targetHostId
-          let sessionId = live?.sessionId ?? job.sessionId
-
-          Button {
-            if let sid = sessionId {
-              let targetHost = targetHostId.flatMap { app.host($0) } ?? (targetHostId == nil ? model.host : nil)
-              if let targetHost {
-                app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
-              }
-            } else {
-              app.open(.botPanel(BotPanelRoute(hostId: model.host.id, botId: entry.botId, tab: .tasks)))
-            }
-          } label: {
-            HStack(spacing: 9) {
-              if status == .running {
-                DotMatrix(phase: .chase, size: 12, tint: Palette.online)
-              } else if status == .waitingUser || status == .approvalTimeout {
-                Circle().fill(Palette.attDot).frame(width: 7, height: 7)
-              } else {
-                AgentMark(job.agentId, size: 14)
-              }
-
-              VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: job.title.isEmpty ? job.projectName : job.title)
-                  .font(Typography.scaled(14, .medium, relativeTo: .callout))
-                  .foregroundStyle(Palette.ink)
-                  .lineLimit(1)
-                HStack(spacing: 5) {
-                  Text(verbatim: job.workspace == true ? String(localized: "Bot workspace") : job.projectName)
-                  if !job.targetHostName.isEmpty {
-                    Text(verbatim: "· \(job.targetHostName)")
-                  }
-                  if let branch = job.branch, !branch.isEmpty {
-                    Text(verbatim: "· \(branch)")
-                  }
-                }
-                .font(Typography.scaled(11.5, relativeTo: .caption2))
-                .foregroundStyle(Palette.ink3)
-                .lineLimit(1)
-              }
-
-              Spacer(minLength: 4)
-
-              Text(verbatim: badge.text)
-                .font(Typography.scaled(10.5, .semibold, relativeTo: .caption2))
-                .foregroundStyle(badge.ink)
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 2)
-                .background(badge.tint, in: Capsule())
-
-              if sessionId != nil {
-                Image(icon: .chevronRight).font(Typography.icon(11)).foregroundStyle(.tertiary)
-              }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-          }
-          .buttonStyle(.plain)
+    BotJobsCard(title: Text("Handed out \(entry.jobs.count)")) {
+      ForEach(Array(entry.jobs.enumerated()), id: \.element.requestId) { index, job in
+        if index > 0 { Rectangle().fill(Palette.lineSubtle).frame(height: 1) }
+        Button {
+          open(job)
+        } label: {
+          BotJobRow(
+            host: model.host, requestId: job.requestId, title: job.title.isEmpty ? job.projectName : job.title,
+            agentId: job.agentId, place: place(job), written: job.status)
         }
+        .buttonStyle(.plain)
       }
     }
-    .padding(12)
-    .background(Palette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .overlay {
-      RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5)
+  }
+
+  private func place(_ job: BotReceiptJob) -> String {
+    let folder =
+      job.workspace == true
+      ? String(localized: "\(model.host.bot(entry.botId)?.name ?? String(localized: "Bot"))’s workspace")
+      : job.projectName
+    return [folder, job.targetHostName].filter { !$0.isEmpty }.joined(separator: " · ")
+  }
+
+  private func open(_ job: BotReceiptJob) {
+    let live = model.host.botRequests.first { $0.id == job.requestId }
+    let hostId = live?.targetHostId ?? job.targetHostId
+    if let session = live?.sessionId ?? job.sessionId,
+      let host = hostId.flatMap({ app.host($0) }) ?? (hostId == nil ? model.host : nil)
+    {
+      app.open(SessionRef(hostId: host.id, sessionId: session), regular: splitCanDockColumns)
+    } else {
+      app.open(.botPanel(BotPanelRoute(hostId: model.host.id, botId: entry.botId, tab: .tasks)))
     }
   }
 }
@@ -121,11 +66,15 @@ struct BotDeliveryCard: View {
 
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
-  @State private var busy = false
-  @State private var failure: String?
+  @State private var answer = BotDeliveryAnswer()
 
   private var liveDelivery: BotDelivery {
     model.host.botRequests.first { $0.id == entry.requestId }?.delivery ?? entry.delivery
+  }
+
+  /// The computer it was worked on; nil when this device has not paired it.
+  private var targetHost: HostModel? {
+    entry.targetHostId.flatMap { app.host($0) } ?? (entry.targetHostId == nil ? model.host : nil)
   }
 
   var body: some View {
@@ -147,8 +96,6 @@ struct BotDeliveryCard: View {
         Spacer(minLength: 4)
         if let sid = entry.sessionId {
           Button("Session") {
-            let targetHost =
-              entry.targetHostId.flatMap { app.host($0) } ?? (entry.targetHostId == nil ? model.host : nil)
             if let targetHost {
               app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
             }
@@ -162,18 +109,15 @@ struct BotDeliveryCard: View {
       BotDeliveryDetailBlock(
         delivery: delivery,
         branch: entry.branch,
-        busy: busy,
+        busy: answer.busy,
         disabled: !model.host.state.isConnected,
         onAction: { action in
-          busy = true
-          Task {
-            defer { busy = false }
-            do {
-              _ = try await model.host.botDeliveryAction(requestId: entry.requestId, action: action)
-            } catch {
-              failure = model.host.words(for: error)
-            }
-          }
+          answer.send(
+            action,
+            on: .init(
+              requestId: entry.requestId, sessionId: entry.sessionId, branch: entry.branch,
+              summary: delivery.summary.isEmpty ? entry.title : delivery.summary),
+            host: model.host, target: targetHost)
         }
       )
     }
@@ -183,7 +127,7 @@ struct BotDeliveryCard: View {
       RoundedRectangle(cornerRadius: 16, style: .continuous)
         .strokeBorder(delivery.waitsForUser ? Palette.attRing : Palette.line, lineWidth: 0.7)
     }
-    .failureAlert($failure)
+    .deliveryAnswer(answer, delivery: delivery)
   }
 }
 
@@ -298,42 +242,67 @@ struct BotEventLine: View {
   let entry: BotEventEntry
 
   var body: some View {
-    HStack(spacing: 8) {
-      Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
-      HStack(spacing: 5) {
-        Image(icon: entry.event == .paused ? .pause : .play)
-          .font(Typography.icon(11.5))
-          .foregroundStyle(Palette.ink3)
-        Text(
-          entry.event == .paused
-            ? String(localized: "\(entry.botName) paused")
-            : String(localized: "\(entry.botName) resumed")
-        )
-        .font(Typography.scaled(12, .medium, relativeTo: .caption))
-        .foregroundStyle(Palette.ink3)
-        if entry.at > 0 {
-          Text(verbatim: "· \(BotV2Labels.relativeTime(entry.at))")
-            .font(Typography.scaled(11.5, relativeTo: .caption2))
-            .foregroundStyle(Palette.faint)
-        }
-      }
-      .fixedSize()
-      Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
-    }
-    .padding(.vertical, 4)
+    AnsweredRequestLine(
+      .quiet(entry.event == .paused ? .pause : .play),
+      entry.event == .paused
+        ? String(localized: "\(entry.botName) was paused") : String(localized: "\(entry.botName) was resumed"),
+      subject: entry.at > 0 ? BotV2Labels.relativeTime(entry.at) : nil)
   }
 }
 
 // MARK: - 5. 就地放行项目/文件夹/整台电脑卡片（bot_target_access）
 
+/// What a Bot asks for in its chat: what it is and where, its reason beside a bar, and the answers
+/// when no dock under the thread gives them.
+private struct BotAskCard<Answers: View>: View {
+  let icon: ImageResource
+  let title: Text
+  let place: Text
+  let reason: String
+  var danger = false
+  @ViewBuilder let answers: Answers
+  @Environment(\.answersInDock) private var answersInDock
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(alignment: .top, spacing: 10) {
+        BotRowTile(raised: true) { Image(icon: icon).font(Typography.icon(17)) }
+        VStack(alignment: .leading, spacing: 2) {
+          title.yuyuFont(.scaled(16, .semibold, relativeTo: .callout)).foregroundStyle(Palette.ink)
+          place.yuyuFont(.scaled(14, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      if !reason.isEmpty {
+        Text(BotDisplay.inline(VisibleText.marked(reason)))
+          .yuyuFont(.scaled(14.5, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink2)
+          .lineSpacing(3)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.leading, 12)
+          .overlay(alignment: .leading) { Rectangle().fill(Palette.line).frame(width: 2) }
+      }
+      if !answersInDock {
+        VStack(spacing: 6) { answers }.frame(maxWidth: .infinity)
+      }
+    }
+    .padding(14)
+    .background(Palette.card, in: shape)
+    .overlay { shape.strokeBorder(danger ? Palette.danger.opacity(0.4) : Palette.attRing, lineWidth: 1) }
+    .yuyuProtectedSurface()
+  }
+}
+
 struct BotTargetAccessCard: View {
   let entry: BotTargetAccessEntry
   let model: SessionModel
 
-  @Environment(\.answersInDock) private var answersInDock
   @State private var chosenLevel: BotGrantLevel
   @State private var busy = false
   @State private var failure: String?
+  @State private var foldGate = RequestFoldGate()
 
   init(entry: BotTargetAccessEntry, model: SessionModel) {
     self.entry = entry
@@ -341,147 +310,119 @@ struct BotTargetAccessCard: View {
     _chosenLevel = State(initialValue: entry.requestedLevel)
   }
 
-  private var targetLabel: String {
-    if let name = entry.requestedProjectName, !name.isEmpty { return name }
-    if let path = entry.requestedProjectPath, !path.isEmpty { return SessionLocationInfo.lastPathComponent(path) }
-    return entry.hostName
+  private var title: Text {
+    Text(verbatim: BotTargetAccessCopy.cardTitle(for: entry, level: chosenLevel))
+  }
+
+  private var place: Text {
+    Text(verbatim: BotTargetAccessCopy.placeLine(for: entry))
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 8) {
-        Image(icon: entry.registerProjectOnly ? .folderAdd : (entry.requestedProjectPath == nil ? .computer : .folder))
-          .font(Typography.icon(17))
-          .foregroundStyle(Palette.att)
-        VStack(alignment: .leading, spacing: 2) {
-          if entry.registerProjectOnly {
-            Text("Register \(targetLabel) as project")
-              .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-            Text(verbatim: "\(entry.hostName) · \(String(localized: "Register folder as project"))")
-              .font(Typography.scaled(12, relativeTo: .caption))
-              .foregroundStyle(Palette.ink3)
-          } else {
-            Text("\(entry.botName) asks for \(targetLabel)")
-              .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-            Text(
-              verbatim:
-                "\(entry.hostName) · \(entry.requestedFolder == true ? String(localized: "Folder") : entry.requestedProjectPath == nil ? String(localized: "Whole computer") : String(localized: "Project"))"
-            )
-            .font(Typography.scaled(12, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-          }
+    BotAskCard(
+      icon: entry.handoff != nil
+        ? .bot
+        : entry.registerProjectOnly ? .folderAdd : BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder,
+      title: title, place: place, reason: entry.reason, danger: entry.handoff == nil && chosenLevel == .full
+    ) {
+      if let handoff = entry.handoff {
+        if !handoff.text.isEmpty {
+          AskCode(text: handoff.text, lines: 4, indent: 0, foldId: "bot-handoff-text:\(entry.id)")
         }
-        Spacer()
-        if !entry.registerProjectOnly {
+        HStack(spacing: 8) {
+          Button("Deny", image: .close) { answer(.decline) }.buttonStyle(BotAnswerStyle(role: .decline, large: true))
+          Button("Allow once", image: .check) { answer(.allowOnce) }
+            .buttonStyle(BotAnswerStyle(role: .main, large: true))
+        }
+      } else {
+        // A lower level than the one asked for can be given, never a higher one.
+        let levels = entry.registerProjectOnly ? [] : BotGrantLevel.upTo(entry.requestedLevel)
+        if levels.count > 1 {
+          PopButton {
+            levels.map { level in
+              .row(BotV2Labels.grantLevelTitle(level), on: chosenLevel == level) { chosenLevel = level }
+            }
+          } label: {
+            HStack(spacing: 5) {
+              Text(verbatim: BotV2Labels.grantLevelTitle(chosenLevel))
+              Image(icon: .chevronDown).font(Typography.icon(11))
+            }
+            .yuyuFont(.scaled(14, relativeTo: .footnote))
+            .foregroundStyle(chosenLevel == .full ? Palette.dangerStrong : Palette.ink2)
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+        } else {
           BotGrantLevelPill(level: chosenLevel, compact: true)
         }
-      }
-
-      if !entry.reason.isEmpty {
-        Text(verbatim: entry.reason)
-          .font(Typography.scaled(13.5, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink2)
-      }
-
-      if !answersInDock {
-        if entry.registerProjectOnly {
-          HStack(spacing: 8) {
-            Button("Register folder as project") {
+        HStack(spacing: 8) {
+          Button("Deny", image: .close) { answer(.decline) }.buttonStyle(BotAnswerStyle(role: .decline, large: true))
+          if entry.registerProjectOnly {
+            Button {
               answer(.allowPermanent, registerProject: true)
-            }
-            .buttonStyle(.primary(.regular, fill: true))
-            .disabled(busy || !model.host.state.isConnected)
-
-            Button("Deny") {
-              answer(.decline)
-            }
-            .buttonStyle(.quiet(.regular, fill: true))
-            .disabled(busy || !model.host.state.isConnected)
-          }
-        } else {
-          // Allow downgrading the granted permission level inline (never above the requested level).
-          let allowedLevels = BotGrantLevel.upTo(entry.requestedLevel)
-          if allowedLevels.count > 1 {
-            Menu {
-              ForEach(allowedLevels, id: \.self) { lvl in
-                Button {
-                  chosenLevel = lvl
-                } label: {
-                  if chosenLevel == lvl {
-                    Label(BotV2Labels.grantLevelTitle(lvl), image: .check)
-                  } else {
-                    Text(verbatim: BotV2Labels.grantLevelTitle(lvl))
-                  }
-                }
-              }
             } label: {
-              HStack(spacing: 5) {
-                Text("Grant level:")
-                  .foregroundStyle(Palette.ink3)
-                Text(verbatim: BotV2Labels.grantLevelTitle(chosenLevel))
-                  .fontWeight(.medium)
-                  .foregroundStyle(Palette.ink)
-                Image(icon: .chevronDown).font(Typography.icon(10, .semibold)).foregroundStyle(Palette.ink3)
+              Label {
+                Text("Register (\(BotV2Labels.grantLevelTitle(chosenLevel)))", tableName: "Yuyu")
+              } icon: {
+                Image(icon: .check)
               }
-              .font(Typography.scaled(12.5, relativeTo: .caption))
-              .padding(.horizontal, 10)
-              .padding(.vertical, 6)
-              .background(Palette.subtle, in: Capsule())
             }
-            .menuOrder(.fixed)
+            .buttonStyle(BotAnswerStyle(role: .main, large: true))
+          } else {
+            Button("Allow once", image: .check) { answer(.allowOnce) }
+              .buttonStyle(BotAnswerStyle(role: .main, large: true))
           }
-
-          VStack(spacing: 8) {
-            if entry.canPromoteLocalFolderToProject {
-              Button {
-                answer(.allowPermanent, registerProject: true)
-              } label: {
-                Label("Add as project & allow", image: .folderAdd)
-                  .frame(maxWidth: .infinity)
-              }
-              .buttonStyle(.primary(.regular, fill: true))
-              .disabled(busy || !model.host.state.isConnected)
-            }
-
-            HStack(spacing: 8) {
-              Button("Just this once") {
-                answer(.allowOnce)
-              }
-              .buttonStyle(.secondary(.regular, fill: true))
-              .disabled(busy || !model.host.state.isConnected)
-
-              Button(entry.requestedFolder == true ? "Add folder to grants" : "Add to grants") {
-                answer(.allowPermanent)
-              }
-              .buttonStyle(.secondary(.regular, fill: true))
-              .disabled(busy || !model.host.state.isConnected)
-
-              Button("Deny") {
-                answer(.decline)
-              }
-              .buttonStyle(.quiet(.regular, fill: true))
-              .disabled(busy || !model.host.state.isConnected)
+        }
+        if !entry.registerProjectOnly {
+          Button {
+            answer(.allowPermanent)
+          } label: {
+            Label {
+              Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: entry, level: chosenLevel))
+            } icon: {
+              Image(icon: .checkDouble)
             }
           }
+          .buttonStyle(.ghost(.small))
+        }
+        if entry.canPromoteLocalFolderToProject {
+          Button {
+            answer(.allowPermanent, registerProject: true)
+          } label: {
+            Label {
+              Text("Add as project & always allow (\(BotV2Labels.grantLevelTitle(chosenLevel)))", tableName: "Yuyu")
+                .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+              Image(icon: .folderAdd)
+            }
+          }
+          .buttonStyle(.ghost(.small))
         }
       }
     }
-    .padding(13)
-    .background(Palette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .overlay {
-      RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.attRing, lineWidth: 0.8)
+    .environment(\.requestFoldGate, foldGate)
+    .onChange(of: entry.id) { _, currentId in
+      foldGate.reset(keeping: currentId)
+      chosenLevel = entry.requestedLevel
     }
+    .disabled(busy || !model.host.state.isConnected)
     .failureAlert($failure)
   }
 
   private func answer(_ decision: BotTargetAccessDecision, registerProject: Bool? = nil) {
+    if decision != .decline, foldGate.revealIfFolded() { return }
     busy = true
     let mode: BotHostProjectMode? = entry.requestedProjectPath == nil ? .allProjects : .selectedProjects
     let paths: [String]? = entry.requestedProjectPath.map { [$0] }
     Task {
       defer { busy = false }
+      if decision != .decline {
+        let choosesFullAccess = chosenLevel == .full
+        guard await AppLock.mayAuthorize(allows: true, choosesFullAccess: choosesFullAccess),
+          model.isOpenEntry(entry.id)
+        else { return }
+      }
       do {
         try await model.host.answerBotTargetAccess(
           model.id, entryId: entry.id, decision: decision,
@@ -501,31 +442,27 @@ struct BotTargetAccessLine: View {
   let entry: BotTargetAccessEntry
 
   var body: some View {
-    let target = entry.requestedProjectName ?? entry.hostName
-    let text: String =
-      switch entry.outcome {
-      case .allowed(let permanent, _, _, let lvl, let promotedProject):
-        if promotedProject {
-          String(
-            localized:
-              "Added \(target) as project & authorized (\(BotV2Labels.grantLevelShort(lvl ?? entry.requestedLevel)))")
-        } else if permanent {
-          String(localized: "Added \(target) to grants (\(BotV2Labels.grantLevelShort(lvl ?? entry.requestedLevel)))")
-        } else {
-          String(localized: "Allowed \(target) once (\(BotV2Labels.grantLevelShort(lvl ?? entry.requestedLevel)))")
-        }
-      case .declined: String(localized: "Denied access to \(target)")
-      case .expired: String(localized: "Access request for \(target) expired")
-      case .ended, nil: String(localized: "Access request for \(target) ended")
-      }
-    HStack(spacing: 6) {
-      Image(icon: .shield).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
-      Text(verbatim: text)
-        .font(Typography.scaled(12.5, relativeTo: .caption))
-        .foregroundStyle(Palette.ink3)
-      Spacer()
+    let place =
+      entry.requestedProjectName ?? entry.requestedProjectPath.map(SessionLocationInfo.lastPathComponent)
+      ?? entry.hostName
+    let name = entry.botName.isEmpty ? String(localized: "the Bot") : entry.botName
+    switch entry.outcome {
+    case .allowed(let permanent, _, _, let level, _):
+      let reads = (level ?? entry.requestedLevel) == .read
+      AnsweredRequestLine(
+        .ok,
+        permanent
+          ? (reads
+            ? String(localized: "You always let \(name) read \(place)")
+            : String(localized: "You always let \(name) change \(place)"))
+          : (reads
+            ? String(localized: "You let \(name) read \(place)")
+            : String(localized: "You let \(name) change \(place)")))
+    case .declined: AnsweredRequestLine(.no, String(localized: "You kept \(name) out of \(place)"))
+    case .expired:
+      AnsweredRequestLine(.quiet(.clock), String(localized: "Nobody answered in time"), subject: place)
+    case .ended, nil: AnsweredRequestLine(.quiet(.shield), String(localized: "No longer asked"), subject: place)
     }
-    .padding(.vertical, 3)
   }
 }
 
@@ -535,7 +472,6 @@ struct BotSshAccessCard: View {
   let entry: BotSshAccessEntry
   let model: SessionModel
 
-  @Environment(\.answersInDock) private var answersInDock
   @State private var chosenLevel: BotSshGrantLevel
   @State private var busy = false
   @State private var failure: String?
@@ -547,67 +483,25 @@ struct BotSshAccessCard: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    let server = VisibleText.marked(entry.alias.isEmpty ? entry.endpoint : entry.alias)
+    let endpoint = VisibleText.marked(entry.endpoint)
+    BotAskCard(
+      icon: .server, title: Text("Let it use SSH on \(server)?"),
+      place: entry.production ? Text("\(endpoint) · production") : Text(verbatim: endpoint),
+      reason: entry.reason, danger: entry.production
+    ) {
+      if entry.level == .exec && entry.current == .none {
+        Segmented(selection: $chosenLevel, options: [.read, .exec]) { Text(verbatim: BotV2Labels.sshLevelTitle($0)) }
+      }
       HStack(spacing: 8) {
-        Image(icon: .server)
-          .font(Typography.icon(17))
-          .foregroundStyle(entry.production ? Palette.danger : Palette.att)
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 6) {
-            Text(verbatim: entry.alias.isEmpty ? entry.endpoint : entry.alias)
-              .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-            if entry.production {
-              Text("Production")
-                .font(Typography.scaled(10.5, .bold, relativeTo: .caption2))
-                .foregroundStyle(Palette.danger)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Palette.dangerTint, in: Capsule())
-            }
-          }
-          Text(verbatim: entry.endpoint)
-            .font(Typography.mono(12, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-        }
-        Spacer()
-        BotSshLevelPill(level: chosenLevel)
+        Button("Deny", image: .close) { answer(.decline) }.buttonStyle(BotAnswerStyle(role: .decline, large: true))
+        Button("Allow once", image: .check) { answer(.allowOnce) }
+          .buttonStyle(BotAnswerStyle(role: .main, large: true))
       }
-
-      if !entry.reason.isEmpty {
-        Text(verbatim: entry.reason)
-          .font(Typography.scaled(13.5, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink2)
-      }
-
-      if !answersInDock {
-        if entry.level == .exec && entry.current == .none {
-          Picker("SSH level", selection: $chosenLevel) {
-            Text("Read-only").tag(BotSshGrantLevel.read)
-            Text("Run commands").tag(BotSshGrantLevel.exec)
-          }
-          .pickerStyle(.segmented)
-        }
-
-        HStack(spacing: 8) {
-          Button("Just this once") { answer(.allowOnce) }
-            .buttonStyle(.secondary(.regular, fill: true))
-            .disabled(busy || !model.host.state.isConnected)
-          Button("Add to grants") { answer(.allowPermanent) }
-            .buttonStyle(.secondary(.regular, fill: true))
-            .disabled(busy || !model.host.state.isConnected)
-          Button("Deny") { answer(.decline) }
-            .buttonStyle(.quiet(.regular, fill: true))
-            .disabled(busy || !model.host.state.isConnected)
-        }
-      }
+      Button("Always allow SSH to \(server)", image: .checkDouble) { answer(.allowPermanent) }
+        .buttonStyle(.ghost(.small))
     }
-    .padding(13)
-    .background(Palette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .overlay {
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .strokeBorder(entry.production ? Palette.danger.opacity(0.4) : Palette.attRing, lineWidth: 0.8)
-    }
+    .disabled(busy || !model.host.state.isConnected)
     .failureAlert($failure)
   }
 
@@ -615,6 +509,12 @@ struct BotSshAccessCard: View {
     busy = true
     Task {
       defer { busy = false }
+      if decision != .decline {
+        let choosesFullAccess = chosenLevel == .exec
+        guard await AppLock.mayAuthorize(allows: true, choosesFullAccess: choosesFullAccess),
+          model.isOpenEntry(entry.id)
+        else { return }
+      }
       do {
         try await model.host.client.answerBotSshAccess(
           model.id, entryId: entry.id, decision: decision,
@@ -631,25 +531,20 @@ struct BotSshAccessLine: View {
   let entry: BotSshAccessEntry
 
   var body: some View {
-    let name = entry.alias.isEmpty ? entry.endpoint : entry.alias
-    let text: String =
-      switch entry.outcome {
-      case .allowed(let permanent, let lvl):
+    let server = entry.alias.isEmpty ? entry.endpoint : entry.alias
+    switch entry.outcome {
+    case .allowed(let permanent, let level):
+      AnsweredRequestLine(
+        .ok,
         permanent
-          ? String(localized: "Added SSH \(name) to grants (\(BotV2Labels.sshLevelTitle(lvl)))")
-          : String(localized: "Allowed SSH \(name) once (\(BotV2Labels.sshLevelTitle(lvl)))")
-      case .declined: String(localized: "Denied SSH access to \(name)")
-      case .expired: String(localized: "SSH request for \(name) expired")
-      case .ended, nil: String(localized: "SSH request for \(name) ended")
-      }
-    HStack(spacing: 6) {
-      Image(icon: .server).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
-      Text(verbatim: text)
-        .font(Typography.scaled(12.5, relativeTo: .caption))
-        .foregroundStyle(Palette.ink3)
-      Spacer()
+          ? String(localized: "SSH to \(server) is allowed from now on")
+          : String(localized: "You let it use SSH on \(server) once"),
+        subject: BotV2Labels.sshLevelTitle(level))
+    case .declined: AnsweredRequestLine(.no, String(localized: "You did not allow SSH to \(server)"))
+    case .expired:
+      AnsweredRequestLine(.quiet(.clock), String(localized: "Nobody answered in time"), subject: server)
+    case .ended, nil: AnsweredRequestLine(.quiet(.server), String(localized: "No longer asked"), subject: server)
     }
-    .padding(.vertical, 3)
   }
 }
 
@@ -660,45 +555,46 @@ struct BotChannelReplyCard: View {
   let model: SessionModel
 
   @State private var editing = false
-  @State private var editedBody = ""
   @State private var busy = false
   @State private var failure: String?
+  @State private var foldGate = RequestFoldGate()
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 7) {
         Image(icon: .reply).font(Typography.icon(15)).foregroundStyle(Palette.att)
         Text(
-          entry.chatTitle.map { String(localized: "Reply to \($0)") }
-            ?? String(localized: "Reply to \(entry.channelTitle)")
+          entry.chatTitle.map { String(localized: "Reply to \(VisibleText.marked($0))") }
+            ?? String(localized: "Reply to \(VisibleText.marked(entry.channelTitle))")
         )
-        .font(Typography.scaled(14, .semibold, relativeTo: .callout))
+        .yuyuFont(.scaled(14, .semibold, relativeTo: .callout))
         .foregroundStyle(Palette.ink)
-        .lineLimit(1)
+        .fixedSize(horizontal: false, vertical: true)
         Spacer()
-        BotMiniTag(verbatim: entry.channelTitle)
+        BotMiniTag(verbatim: VisibleText.marked(entry.channelTitle))
       }
 
       if let ask = entry.ask, !ask.text.isEmpty {
-        HStack(spacing: 6) {
-          Rectangle().fill(Palette.line).frame(width: 2)
-          Text(verbatim: (ask.senderLabel.map { "\($0): " } ?? "") + ask.text)
-            .font(Typography.scaled(12.5, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-            .lineLimit(2)
-        }
+        BotChannelReplyAskView(entryId: entry.id, ask: ask)
       }
 
-      Text(verbatim: entry.body)
-        .font(Typography.scaled(14, relativeTo: .callout))
-        .foregroundStyle(Palette.ink)
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      if !entry.body.isEmpty {
+        Text(verbatim: VisibleText.marked(entry.body))
+          .yuyuFont(.scaled(14, relativeTo: .callout))
+          .foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      }
+
+      if !entry.replyFiles.isEmpty {
+        BotChannelReplyFilesView(entryId: entry.id, files: entry.replyFiles)
+      }
 
       if let sendAs = entry.sendAs, !sendAs.isEmpty {
-        Text("Will send as \(sendAs)")
-          .font(Typography.scaled(11.5, relativeTo: .caption2))
+        Text("Will send as \(VisibleText.marked(sendAs))")
+          .yuyuFont(.scaled(11.5, relativeTo: .caption2))
           .foregroundStyle(Palette.ink3)
       }
 
@@ -710,7 +606,7 @@ struct BotChannelReplyCard: View {
         .disabled(busy || !model.host.state.isConnected)
 
         Button("Edit") {
-          editedBody = entry.body
+          if foldGate.revealIfFolded() { return }
           editing = true
         }
         .buttonStyle(.secondary(.regular, fill: true))
@@ -728,38 +624,23 @@ struct BotChannelReplyCard: View {
     .overlay {
       RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.attRing, lineWidth: 0.8)
     }
-    .sheet(isPresented: $editing) {
-      NavigationStack {
-        Form {
-          Section("Reply copy") {
-            TextEditor(text: $editedBody)
-              .frame(minHeight: 160)
-          }
-        }
-        .navigationTitle("Edit before sending")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .cancellationAction) {
-            Button("Cancel") { editing = false }
-          }
-          ToolbarItem(placement: .confirmationAction) {
-            Button("Send") {
-              editing = false
-              submit(send: true, customText: editedBody)
-            }
-            .disabled(editedBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          }
-        }
-      }
-      .presentationDetents([.medium, .large])
+    .environment(\.requestFoldGate, foldGate)
+    .onChange(of: entry.id) { _, currentId in foldGate.reset(keeping: currentId) }
+    .yuyuProtectedSurface()
+    .drawer(isPresented: $editing) {
+      BotReplyEditor(text: entry.body) { submit(send: true, customText: $0) }
     }
     .failureAlert($failure)
   }
 
   private func submit(send: Bool, customText: String?) {
+    if send, foldGate.revealIfFolded() { return }
     busy = true
     Task {
       defer { busy = false }
+      if send {
+        guard await AppLock.mayAllow(), model.isOpenChannelReply(entry.id) else { return }
+      }
       do {
         _ = try await model.host.answerBotChannelReply(
           botId: entry.botId, replyId: entry.replyId, sendToChannel: send, text: customText)
@@ -770,12 +651,229 @@ struct BotChannelReplyCard: View {
   }
 }
 
+/// Expandable quoted incoming message for `BotChannelReplyCard`, wired into `RequestFoldGate` so
+/// long `ask` text clipped past 2 lines must be revealed before sending.
+private struct BotChannelReplyAskView: View {
+  let entryId: String
+  let ask: BotChannelReplyEntry.Ask
+  @Environment(\.requestFoldGate) private var foldGate
+  @State private var expanded = false
+  @State private var shownSample = FoldHeightSample()
+  @State private var wholeSample = FoldHeightSample()
+
+  private var fullText: String {
+    VisibleText.marked((ask.senderLabel.map { "\($0): " } ?? "") + ask.text)
+  }
+
+  private var foldId: String { "channel-reply-ask:\(entryId)" }
+  private var measureKey: String { "\(foldId)|\(fullText)" }
+  private var isLong: Bool { fullText.count > 4000 }
+  private var shownHeight: Double { shownSample.height(for: measureKey) }
+  private var wholeHeight: Double { wholeSample.height(for: measureKey) }
+  private var isCut: Bool { isLong || (shownHeight > 0 && wholeHeight > shownHeight + 1) }
+  private var isWhole: Bool {
+    AskedSubject.isTextWhole(
+      shownHeight: shownHeight, wholeHeight: wholeHeight, isLong: isLong, isExpanded: expanded)
+  }
+
+  var body: some View {
+    let key = measureKey
+    let textView = Text(verbatim: fullText)
+      .yuyuFont(.scaled(12.5, relativeTo: .caption))
+      .foregroundStyle(Palette.ink3)
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(alignment: .top, spacing: 6) {
+        Rectangle().fill(Palette.line).frame(width: 2)
+        textView
+          .lineLimit(expanded ? nil : 2)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .onGeometryChange(
+            for: FoldHeightSample.self,
+            of: { FoldHeightSample(key: key, height: Double($0.size.height)) }
+          ) {
+            if !expanded || shownSample.key != $0.key { shownSample = $0 }
+          }
+          .background(alignment: .top) {
+            if !isLong {
+              textView
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(
+                  for: FoldHeightSample.self,
+                  of: { FoldHeightSample(key: key, height: Double($0.size.height)) }
+                ) { wholeSample = $0 }
+                .hidden()
+                .accessibilityHidden(true)
+            }
+          }
+      }
+      if isCut || expanded {
+        Button {
+          withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() }
+        } label: {
+          Text(expanded ? "Show less" : "Show all")
+            .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
+            .foregroundStyle(Palette.control)
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 8)
+      }
+    }
+    .onChange(of: measureKey) { _, _ in
+      expanded = false
+      foldGate?.report(foldId, whole: false) {
+        withAnimation(.easeOut(duration: 0.2)) { expanded = true }
+      }
+    }
+    .onChange(of: foldId) { old, new in
+      foldGate?.remove(old)
+      expanded = false
+      foldGate?.report(new, whole: false) {
+        withAnimation(.easeOut(duration: 0.2)) { expanded = true }
+      }
+    }
+    .onChange(of: isWhole, initial: true) { _, next in
+      foldGate?.report(foldId, whole: next) {
+        withAnimation(.easeOut(duration: 0.2)) { expanded = true }
+      }
+    }
+    .onDisappear { foldGate?.remove(foldId) }
+  }
+}
+
+/// Files attached to a Bot's channel reply, showing full marked name, byte size, kind, and any
+/// delivery problem; folds past 5 files into `RequestFoldGate`.
+private struct BotChannelReplyFilesView: View {
+  let entryId: String
+  let files: [BotChannelReplyEntry.ReplyFile]
+  @Environment(\.requestFoldGate) private var foldGate
+  @State private var showsAll = false
+
+  private var folds: Bool { files.count > 5 }
+  private var isWhole: Bool { !folds || showsAll }
+  private var foldId: String { "channel-reply-files:\(entryId)" }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text("Attachments (\(files.count))", tableName: "Yuyu")
+        .yuyuFont(.scaled(12, .medium, relativeTo: .caption))
+        .foregroundStyle(Palette.ink3)
+      VStack(alignment: .leading, spacing: 6) {
+        ForEach(Array(files.prefix(isWhole ? files.count : 5).enumerated()), id: \.offset) { index, file in
+          VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+              Text(verbatim: VisibleText.marked(file.name))
+                .yuyuFont(.mono(12.5, relativeTo: .footnote))
+                .foregroundStyle(file.problem == nil ? Palette.ink : Palette.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+              Spacer(minLength: 6)
+              Text(verbatim: Int64(file.size).formatted(.byteCount(style: .file)))
+                .yuyuFont(.scaled(11.5, relativeTo: .caption2))
+                .foregroundStyle(Palette.ink3)
+                .monospacedDigit()
+                .fixedSize()
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+              kindText(file.kind)
+                .yuyuFont(.scaled(11.5, relativeTo: .caption2))
+                .foregroundStyle(Palette.ink3)
+              if let problem = file.problem {
+                Text(verbatim: "·").foregroundStyle(Palette.ink3)
+                problemText(problem)
+                  .yuyuFont(.scaled(11.5, .medium, relativeTo: .caption2))
+                  .foregroundStyle(Palette.danger)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
+          }
+          .padding(.vertical, 4)
+          .overlay(alignment: .top) {
+            if index > 0 { Rectangle().fill(Palette.line).frame(height: 0.5) }
+          }
+        }
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 4)
+      .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      if folds {
+        Button {
+          withAnimation(.snappy(duration: 0.22)) { showsAll.toggle() }
+        } label: {
+          showsAll ? Text("Show less") : Text("Show all \(files.count)")
+        }
+        .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
+        .foregroundStyle(Palette.control)
+        .buttonStyle(.plain)
+      }
+    }
+    .onChange(of: foldId) { old, new in
+      foldGate?.remove(old)
+      showsAll = false
+      foldGate?.report(new, whole: !folds) {
+        withAnimation(.snappy(duration: 0.22)) { showsAll = true }
+      }
+    }
+    .onChange(of: isWhole, initial: true) { _, next in
+      foldGate?.report(foldId, whole: next) {
+        withAnimation(.snappy(duration: 0.22)) { showsAll = true }
+      }
+    }
+    .onDisappear { foldGate?.remove(foldId) }
+  }
+
+  private func kindText(_ kind: BotChannelReplyEntry.ReplyFile.Kind) -> Text {
+    switch kind {
+    case .image: Text("Image", tableName: "Yuyu")
+    case .file: Text("File")
+    }
+  }
+
+  private func problemText(_ problem: BotChannelReplyEntry.ReplyFile.Problem) -> Text {
+    switch problem {
+    case .unsupported: Text("Channel does not support files", tableName: "Yuyu")
+    case .missing: Text("File is missing or unreadable", tableName: "Yuyu")
+    case .changed: Text("File changed since preview", tableName: "Yuyu")
+    case .unknown: Text("Cannot be sent", tableName: "Yuyu")
+    }
+  }
+}
+
+/// A reply changed before it goes to the group.
+private struct BotReplyEditor: View {
+  @State var text: String
+  let send: (String) -> Void
+  @Environment(\.putAway) private var putAway
+
+  var body: some View {
+    VStack(spacing: 0) {
+      DrawerBar(title: Text("Edit reply")) {
+        Button("Send") {
+          send(text)
+          putAway()
+        }
+        .fontWeight(.semibold)
+        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+      TextEditor(text: $text)
+        .yuyuFont(.scaled(16, relativeTo: .body))
+        .scrollContentBackground(.hidden)
+        .padding(10)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+    }
+    .drawerHeight(.half(380, tall: 620))
+    .yuyuProtectedSurface()
+  }
+}
+
 struct BotChannelReplyLine: View {
   let entry: BotChannelReplyEntry
 
   var body: some View {
-    let whereName = entry.chatTitle ?? entry.channelTitle
-    let text: String =
+    let whereName = VisibleText.marked(entry.chatTitle ?? entry.channelTitle)
+    let baseText: String =
       switch entry.state {
       case .sent:
         entry.edited == true
@@ -788,6 +886,13 @@ struct BotChannelReplyLine: View {
       case .waiting:
         String(localized: "Waiting to send reply to \(whereName)")
       }
+    let filesNote: String? = {
+      guard entry.state == .sent, entry.sentFileCount > 0 else { return nil }
+      return entry.sentFileCount == 1
+        ? String(localized: "With 1 file", table: "Yuyu")
+        : String(localized: "With \(entry.sentFileCount) files", table: "Yuyu")
+    }()
+    let text = filesNote.map { "\(baseText) · \($0)" } ?? baseText
     HStack(spacing: 6) {
       Image(icon: entry.state == .failed ? .alert : .reply)
         .font(Typography.icon(13))
@@ -811,6 +916,8 @@ struct BotWorkRequestCard: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @Environment(\.answersInDock) private var answersInDock
   @State private var answered = 0
+  @State private var confirming: RequestAnswer?
+  @State private var foldGate = RequestFoldGate()
 
   private var targetHost: HostModel {
     entry.workHostId.flatMap { app.host($0) } ?? model.host
@@ -824,12 +931,8 @@ struct BotWorkRequestCard: View {
       .joined(separator: " · ")
   }
 
-  /// 展示在代码块中的摘要：优先使用原始命令/参数，缺失时回退到首个目标路径。
-  private var subjectPreview: String? {
-    if let raw = entry.rawInput, !raw.isEmpty { return raw }
-    if let path = entry.locations.first?.path, !path.isEmpty { return path }
-    return nil
-  }
+  /// 请求的内容：命令原文、文件或输入；电脑没有发来时明确说明，不拿标题代替。
+  private var subject: AskedSubject { AskedSubject(entry.syntheticToolEntry) }
 
   private func openWorkSession() {
     app.open(
@@ -862,6 +965,12 @@ struct BotWorkRequestCard: View {
       let questions = details?.questions, !questions.isEmpty
     {
       AskingBotAnswers(entry: entry, questions: questions, host: model.host)
+    } else if case .answered(_, _, let details) = entry.permissionResult, details?.questions?.isEmpty == false {
+      // What was asked and answered stays readable in the record.
+      VStack(alignment: .leading, spacing: 6) {
+        escalatedSourceHeader
+        AnsweredLine(tool: entry.syntheticToolEntry, thisDevice: model.host.deviceName)
+      }
     } else {
       permissionSummaryCard
     }
@@ -892,11 +1001,18 @@ struct BotWorkRequestCard: View {
     .padding(.horizontal, 4)
   }
 
+  private var cardTitle: Text {
+    switch entry.toolKind {
+    case .execute: Text("Run a command")
+    case .read, .edit, .delete, .move, .fetch: PermissionWords.of(entry.syntheticToolEntry, folder: nil).title
+    default: Text(verbatim: entry.toolTitle.isEmpty ? entry.workSessionTitle : entry.shownToolTitle)
+    }
+  }
+
   /// What was asked, after the name of the other Bot that asked once it is settled.
-  private var summaryTitle: String {
-    let title = entry.toolTitle.isEmpty ? entry.workSessionTitle : entry.shownToolTitle
-    guard !entry.waits, let asker = entry.askerName(on: model.host) else { return title }
-    return "\(asker) · \(title)"
+  private var summaryTitle: Text {
+    guard !entry.waits, let asker = entry.askerName(on: model.host) else { return cardTitle }
+    return Text(verbatim: "\(asker) · ") + cardTitle
   }
 
   private var permissionSummaryCard: some View {
@@ -912,76 +1028,115 @@ struct BotWorkRequestCard: View {
         VStack(alignment: .leading, spacing: 1) {
           if entry.waits, let asks = entry.asksYou(on: model.host) {
             asks
-              .font(Typography.scaled(12.5, relativeTo: .caption))
+              .yuyuFont(.scaled(12.5, relativeTo: .caption))
               .foregroundStyle(Palette.ink2)
               .lineLimit(1)
           }
-          Text(verbatim: summaryTitle)
-            .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
+          summaryTitle
+            .yuyuFont(.scaled(14.5, .semibold, relativeTo: .callout))
             .foregroundStyle(Palette.ink)
             .lineLimit(1)
           if entry.askedBy == nil, !sourceSubtitle.isEmpty {
             Text(verbatim: sourceSubtitle)
-              .font(Typography.scaled(12, relativeTo: .caption))
+              .yuyuFont(.scaled(12, relativeTo: .caption))
               .foregroundStyle(Palette.ink3)
               .lineLimit(1)
           }
         }
         Spacer()
         Button("Open", action: openWorkSession)
-          .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
+          .yuyuFont(.scaled(12.5, .semibold, relativeTo: .caption))
           .foregroundStyle(Palette.primaryInk)
           .buttonStyle(.plain)
       }
 
-      if let preview = subjectPreview {
-        RequestScroll {
-          Text(verbatim: preview)
-            .font(Typography.mono(12, relativeTo: .caption))
-            .foregroundStyle(Palette.ink2)
+      if let text = subject.text {
+        AskCode(
+          text: text, lines: 3, size: 12, indent: 0,
+          spotId: entry.waits ? entry.permission?.requestId : nil,
+          foldId: entry.waits ? "bot-work-code:\(entry.id)" : nil
+        )
+          .padding(.horizontal, 9)
+          .padding(.top, 2)
+          .padding(.bottom, 9)
+          .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        if subject.isCut {
+          AskFact(icon: .alertCircle, text: Text(verbatim: subject.cutWarning))
         }
-        .padding(9)
-        .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+      } else if subject.isMissing {
+        AskFact(icon: .alertCircle, text: Text(verbatim: subject.missingWords))
+      }
+
+      if entry.waits, entry.lacksEditChanges {
+        AskFact(
+          icon: .alertCircle,
+          text: Text("The computer didn’t send what would change. Open the session to review.", tableName: "Yuyu")
+        )
       }
 
       if entry.waits { AskedAccessRows(tool: entry.syntheticToolEntry) }
 
-      if let reason = entry.reason, !reason.isEmpty {
-        Text(verbatim: reason)
-          .font(Typography.scaled(13, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink2)
-          .fixedSize(horizontal: false, vertical: true)
+      // An answered request keeps its reason, though not its permission.
+      let fallbackReason = entry.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+      if let reason = subject.reason ?? (fallbackReason?.isEmpty == false ? fallbackReason : nil) {
+        AskFact(icon: .shield, text: Text("Why it asks: \(VisibleText.marked(reason))"))
       }
+      AgentWords(words: subject.agentWords)
 
       if let perm = entry.permission, entry.permissionResult == nil {
         if !answersInDock {
-          let botMcpOption = perm.options.first { $0.id == kettuAllowBotMcpOptionId }
-          let standardOptions = perm.options.filter { $0.id != kettuAllowBotMcpOptionId }
-          VStack(spacing: 8) {
-            if !standardOptions.isEmpty {
-              HStack(spacing: 8) {
-                ForEach(standardOptions.prefix(3)) { option in
-                  Button {
-                    answered += 1
-                    model.answerer.permission(perm.requestId, option)
-                  } label: {
-                    Text(verbatim: PermissionOptionCopy.title(for: option, isEdit: entry.toolKind == .edit))
-                  }
-                  .buttonStyle(.secondary(.regular, fill: true))
-                  .disabled(!model.host.state.isConnected)
+          if entry.lacksEditChanges {
+            let deny = perm.options.first { $0.kind == .rejectOnce } ?? perm.options.first { !$0.kind.allows }
+            HStack(spacing: 8) {
+              if let deny {
+                Button {
+                  answer(perm, deny, subject)
+                } label: {
+                  Text(verbatim: PermissionOptionCopy.title(for: deny, isEdit: true, fallback: String(localized: "Deny")))
                 }
+                .buttonStyle(.secondary(.regular, fill: true))
+                .disabled(!model.host.state.isConnected)
               }
-            }
-            if let botMcpOption {
-              Button {
-                answered += 1
-                model.answerer.permission(perm.requestId, botMcpOption)
-              } label: {
-                Label("Always allow for this Bot", image: .bot)
-                  .frame(maxWidth: .infinity)
+              Button(action: openWorkSession) {
+                Label {
+                  Text("Open work session", tableName: "Yuyu")
+                } icon: {
+                  Image(icon: .external)
+                }
+                .frame(maxWidth: .infinity)
               }
               .buttonStyle(.secondary(.regular, fill: true))
-              .disabled(!model.host.state.isConnected)
+            }
+          } else {
+            let destroys = entry.syntheticToolEntry.effectivePermissionRisk == .destructive
+            let botMcpOption = destroys ? nil : perm.options.first { $0.id == kettuAllowBotMcpOptionId }
+            let standardOptions = perm.options.filter {
+              $0.id != kettuAllowBotMcpOptionId && !(destroys && $0.kind.allows && $0.kind != .allowOnce)
+            }
+            VStack(spacing: 8) {
+              if !standardOptions.isEmpty {
+                HStack(spacing: 8) {
+                  ForEach(standardOptions.prefix(3)) { option in
+                    Button {
+                      answer(perm, option, subject)
+                    } label: {
+                      Text(verbatim: PermissionOptionCopy.title(for: option, isEdit: entry.toolKind == .edit))
+                    }
+                    .buttonStyle(.secondary(.regular, fill: true))
+                    .disabled(!model.host.state.isConnected)
+                  }
+                }
+              }
+              if let botMcpOption {
+                Button {
+                  answer(perm, botMcpOption, subject)
+                } label: {
+                  Label("Always allow for this Bot", image: .bot)
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.secondary(.regular, fill: true))
+                .disabled(!model.host.state.isConnected)
+              }
             }
           }
         }
@@ -1012,7 +1167,26 @@ struct BotWorkRequestCard: View {
       RoundedRectangle(cornerRadius: 16, style: .continuous)
         .strokeBorder(entry.waits ? Palette.attRing : Palette.line, lineWidth: 0.7)
     }
+    .environment(\.requestFoldGate, foldGate)
+    .onChange(of: entry.id) { _, currentId in
+      foldGate.reset(keeping: currentId)
+      confirming = nil
+    }
+    .yuyuProtectedSurface()
     .sensoryFeedback(.success, trigger: answered)
+    .confirmsMissing($confirming)
+  }
+
+  private func answer(_ permission: PendingPermission, _ option: PendingPermission.Option, _ subject: AskedSubject) {
+    if option.kind.allows, entry.lacksEditChanges { return }
+    if option.kind.allows, foldGate.revealIfFolded() { return }
+    let send = {
+      answered += 1
+      model.answerer.permission(permission.requestId, option)
+    }
+    guard subject.isIncomplete, option.kind.allows else { return send() }
+    confirming = RequestAnswer(
+      id: option.id, title: Text(verbatim: option.name), icon: .check, role: .main, missing: subject, action: send)
   }
 }
 
@@ -1059,7 +1233,9 @@ struct BotWorkApprovalContext {
         fallbackHost: fallbackHost,
         fallbackSessionId: fallbackSessionId,
         failed: { [weak model] in model?.fail($0) },
-        onRestricted: { [weak model] in model?.botWorkDirectRestricted = true }
+        onRestricted: { [weak model] in model?.botWorkDirectRestricted = true },
+        isOpenRequest: { [weak model] in model?.isOpenRequest(requestId: $0) ?? false },
+        isOpenEntry: { [weak model] in model?.isOpenEntry($0) ?? false }
       )
     } else {
       answerer = model.answerer
@@ -1169,8 +1345,11 @@ struct BotWorkReadOnlyPermissionCard: View {
               .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
           }
-          if !tool.title.isEmpty {
-            Text(verbatim: tool.displayTitle)
+          let asked =
+            tool.permission == nil
+            ? tool.displayTitle : tool.toolKind == .execute ? AskedSubject(tool).line : tool.askedLine(folder: nil)
+          if !asked.isEmpty {
+            Text(verbatim: asked)
               .font(Typography.scaled(12, relativeTo: .caption))
               .foregroundStyle(Palette.ink3)
               .lineLimit(2)

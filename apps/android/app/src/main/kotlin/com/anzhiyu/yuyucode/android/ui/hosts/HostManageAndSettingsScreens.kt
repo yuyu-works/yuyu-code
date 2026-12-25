@@ -66,6 +66,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -92,6 +95,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.agentColorValue
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -163,6 +167,7 @@ import com.anzhiyu.yuyucode.android.ui.artifacts.SHARING_CLOSED_NOTE
 import com.anzhiyu.yuyucode.android.ui.artifacts.TAKEN_DOWN_NOTE
 import com.anzhiyu.yuyucode.android.ui.artifacts.sharingFailureText
 import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
+import com.anzhiyu.yuyucode.android.ui.composer.pickMode
 import com.anzhiyu.yuyucode.kit.client.openSharedLink
 import com.anzhiyu.yuyucode.kit.client.refreshSharing
 import com.anzhiyu.yuyucode.kit.client.refreshAccount
@@ -1057,20 +1062,50 @@ private fun HostHarnessesManagePage(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     target.installMethods.orEmpty().forEach { method ->
+                        val presentation = installMethodPresentation(method)
+                        val textAlpha = if (presentation.isClickable) 1f else 0.45f
                         YuyuCard(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .alpha(if (method.available) 1f else 0.45f)
-                                .clickable(enabled = method.available) {
+                                .semantics(mergeDescendants = true) {
+                                    installMethodSemantics(method)
+                                }
+                                .clickable(enabled = presentation.isClickable, role = Role.Button) {
                                     installMethodTarget = null
                                     runHarnessAction(target.id) {
                                         host.client.installAgent(target.id, method.id)
                                     }
                                 },
                         ) {
-                            Text(text = method.label, style = YuyuType.rowTitle, color = colors.ink)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = method.label,
+                                    style = YuyuType.rowTitle,
+                                    color = colors.ink,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .alpha(textAlpha),
+                                )
+                                presentation.unavailableBadge?.let { badge ->
+                                    YuyuTag(
+                                        text = badge,
+                                        color = colors.ink3,
+                                        background = colors.subtle,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(4.dp))
-                            Text(text = method.command, style = YuyuType.code, color = colors.ink3)
+                            Text(
+                                text = method.command,
+                                style = YuyuType.code,
+                                color = colors.ink3,
+                                modifier = Modifier.alpha(textAlpha),
+                            )
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -2073,16 +2108,20 @@ private fun HostRemoteAccessPage(
         }
     }
 
-    fun updateSettings(patch: HostSettingsPatch) {
+    fun updateSettings(patch: HostSettingsPatch, verifyRelaxing: Boolean = false) {
         if (!RemoteAccessPolicy.isRemoteSettingsPatchAllowedForAndroid(patch)) return
         busy = true
         error = null
         scope.launch {
-            runCatching {
-                settings = host.client.updateHostSettings(patch)
-                status = runCatching { host.client.remoteStatus() }.getOrNull() ?: status
-            }.onFailure { error = it.message ?: YuyuStrings.t("Could not save setting") }
-            busy = false
+            try {
+                if (verifyRelaxing && !app.lock.mayChooseFullAccess()) return@launch
+                runCatching {
+                    settings = host.client.updateHostSettings(patch)
+                    status = runCatching { host.client.remoteStatus() }.getOrNull() ?: status
+                }.onFailure { error = it.message ?: YuyuStrings.t("Could not save setting") }
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -2315,7 +2354,7 @@ private fun HostRemoteAccessPage(
                 }
 
                 // Remote Desktop readiness & one-tap launch card (hidden on headless/unsupported hosts).
-                if (remoteDesktopStatus?.supported == true) {
+                if (remoteDesktopStatus?.isOffered == true) {
                     item(key = "remote_desktop_section") {
                         RemoteDesktopSettingsSection(
                             status = remoteDesktopStatus,
@@ -2936,7 +2975,7 @@ private fun HostRemoteAccessPage(
                                     subtitle = YuyuStrings.tf("Paired devices can tunnel localhost ports on %@.", displayHostName),
                                     checked = tunnelsAllowed,
                                     enabled = !busy,
-                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowUserForwards(on)) },
+                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowUserForwards(on), verifyRelaxing = on) },
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 HostSwitchRow(
@@ -2944,7 +2983,7 @@ private fun HostRemoteAccessPage(
                                     subtitle = YuyuStrings.tf("Also allow forwarding private LAN targets reachable from %@.", displayHostName),
                                     checked = lanAllowed,
                                     enabled = !busy && tunnelsAllowed,
-                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowLanForwards(on)) },
+                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowLanForwards(on), verifyRelaxing = on) },
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 HostSwitchRow(
@@ -2952,7 +2991,7 @@ private fun HostRemoteAccessPage(
                                     subtitle = YuyuStrings.tf("Ask before saving files pushed to %@'s inbox.", displayHostName),
                                     checked = confirmInbox,
                                     enabled = !busy,
-                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().inboxRequireConfirm(on)) },
+                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().inboxRequireConfirm(on), verifyRelaxing = !on) },
                                 )
                             } else {
                                 HostReadOnlyStatusRow(
@@ -3528,25 +3567,14 @@ private fun OwnRelayStatusRow(
                     )
                 }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
+            SelectionContainer {
+                Text(
+                    text = statusLine,
+                    style = YuyuType.facts,
+                    color = if (dotColor == colors.ok) colors.ink3 else dotColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                SelectionContainer {
-                    Text(
-                        text = statusLine,
-                        style = YuyuType.facts,
-                        color = if (dotColor == colors.ok) colors.ink3 else dotColor,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
         if (showRetry) {
@@ -4552,11 +4580,7 @@ private fun HostUpdateBaseStateSection(
             if (runningSessionsCount > 0) {
                 Spacer(Modifier.height(10.dp))
                 HostBanner(
-                    title = if (runningSessionsCount == 1) {
-                        YuyuStrings.t("1 turn is running")
-                    } else {
-                        YuyuStrings.tf("%lld turns are running", runningSessionsCount)
-                    },
+                    title = YuyuStrings.tf("%lld turns are running", runningSessionsCount),
                     text = YuyuStrings.t("It resumes after the restart; the session keeps its place."),
                     icon = YuyuIcon.Alert,
                     tone = "warn",
@@ -4827,7 +4851,7 @@ private fun HostMemoryPage(
     suspend fun reloadOverviewAndScope(target: MemoryScope = currentScope, queryText: String = search) {
         loading = true
         error = null
-        runCatching {
+        runCatchingActive {
             val ov = host.client.memoryOverview()
             overview = ov
             fetchScopeEntries(ov, target, queryText)
@@ -4875,9 +4899,13 @@ private fun HostMemoryPage(
         if (search.isNotEmpty()) delay(280)
         loading = true
         error = null
-        runCatching { fetchScopeEntries(ov, currentScope, search) }
-            .onFailure { error = memoryErrorText(it) }
-        loading = false
+        try {
+            runCatchingActive { fetchScopeEntries(ov, currentScope, search) }
+                .onFailure { error = memoryErrorText(it) }
+        } finally {
+            // Going back to the query already shown starts no new load that would clear this.
+            loading = false
+        }
     }
 
     // Refresh when host broadcasts memory or plugin state updates
@@ -8559,13 +8587,18 @@ fun AgentDetailScreen(
                                 .background(if (picked) colors.primaryBg else Color.Transparent)
                                 .clickable {
                                     showModeSheet = false
-                                    busy = true
-                                    scope.launch {
-                                        runCatching {
-                                            settings = host.client.updateHostSettings(HostSettingsPatch().startMode(a.id, value))
-                                        }.onFailure { error = it.message }
-                                        busy = false
+                                    val save = {
+                                        busy = true
+                                        scope.launch {
+                                            runCatching {
+                                                settings = host.client.updateHostSettings(HostSettingsPatch().startMode(a.id, value))
+                                            }.onFailure { error = it.message }
+                                            busy = false
+                                        }
+                                        Unit
                                     }
+                                    val choice = modeChoices.firstOrNull { it.value == value }
+                                    if (choice == null) save() else scope.pickMode(app.lock, choice, currentMode, save)
                                 }
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,

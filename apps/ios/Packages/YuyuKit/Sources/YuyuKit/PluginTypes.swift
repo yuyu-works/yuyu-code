@@ -454,37 +454,122 @@ public enum PluginText {
     return (fallback, texts)
   }
 
+  private struct LocaleTag: Sendable {
+    let normalized: String
+    let language: String
+    let script: String?
+    let region: String?
+  }
+
+  private static func isAsciiLetters(_ value: String) -> Bool {
+    !value.isEmpty && value.unicodeScalars.allSatisfy { (97...122).contains($0.value) }
+  }
+
+  private static func isAsciiDigits(_ value: String) -> Bool {
+    !value.isEmpty && value.unicodeScalars.allSatisfy { (48...57).contains($0.value) }
+  }
+
+  private static func parseTag(_ raw: String) -> LocaleTag? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-")
+    guard !trimmed.isEmpty else { return nil }
+    let segments = trimmed.split(separator: "-").map { $0.lowercased() }.filter { !$0.isEmpty }
+    guard let language = segments.first, isAsciiLetters(language) else { return nil }
+    var script: String?
+    var region: String?
+    for seg in segments.dropFirst() {
+      if script == nil && seg.count == 4 && isAsciiLetters(seg) {
+        script = seg
+      } else if region == nil && ((seg.count == 2 && isAsciiLetters(seg)) || (seg.count == 3 && isAsciiDigits(seg))) {
+        region = seg
+      }
+    }
+    if script == nil {
+      if language == "zh" {
+        script = (region == "tw" || region == "hk" || region == "mo") ? "hant" : "hans"
+      } else if language == "en" {
+        script = "latn"
+      }
+    }
+    return LocaleTag(normalized: segments.joined(separator: "-"), language: language, script: script, region: region)
+  }
+
+  private static func closest<T>(
+    _ candidates: [(rawKey: String, tag: LocaleTag, value: T)],
+    wanted: LocaleTag
+  ) -> (rawKey: String, tag: LocaleTag, value: T)? {
+    var best: (candidate: (rawKey: String, tag: LocaleTag, value: T), rank: Int)?
+    for candidate in candidates where candidate.tag.language == wanted.language {
+      let scriptPenalty = candidate.tag.script == wanted.script ? 0 : 4
+      let regionPenalty = candidate.tag.region == nil ? 0 : (candidate.tag.region == "us" ? 1 : 2)
+      let rank = scriptPenalty + regionPenalty
+      if let current = best {
+        if rank < current.rank
+          || (rank == current.rank
+            && (candidate.tag.normalized < current.candidate.tag.normalized
+              || (candidate.tag.normalized == current.candidate.tag.normalized
+                && candidate.rawKey < current.candidate.rawKey)))
+        {
+          best = (candidate, rank)
+        }
+      } else {
+        best = (candidate, rank)
+      }
+    }
+    return best?.candidate
+  }
+
+  /// Picks an entry from a language-keyed map in the desktop `pickLocalized` fallback order:
+  /// exact tag (case/underscore-insensitive) -> same language (same script first) -> English -> nil.
+  public static func pickLocale<T>(
+    _ entries: [String: T],
+    locale: String,
+    usable: (T) -> Bool = { _ in true }
+  ) -> T? {
+    guard !entries.isEmpty, let wanted = parseTag(locale) else { return nil }
+    let trimmed = locale.trimmingCharacters(in: .whitespacesAndNewlines)
+    var candidates: [(rawKey: String, tag: LocaleTag, value: T)] = []
+    candidates.reserveCapacity(entries.count)
+    for (rawKey, value) in entries where usable(value) {
+      if let tag = parseTag(rawKey) {
+        candidates.append((rawKey: rawKey, tag: tag, value: value))
+      }
+    }
+    guard !candidates.isEmpty else { return nil }
+
+    var exact: (rawKey: String, tag: LocaleTag, value: T)?
+    for candidate in candidates where candidate.tag.normalized == wanted.normalized {
+      if candidate.rawKey == trimmed { return candidate.value }
+      if let current = exact {
+        if candidate.rawKey < current.rawKey { exact = candidate }
+      } else {
+        exact = candidate
+      }
+    }
+    if let exact { return exact.value }
+
+    if let sameLanguage = closest(candidates, wanted: wanted) {
+      return sameLanguage.value
+    }
+
+    if wanted.language != "en",
+      let english = closest(
+        candidates,
+        wanted: LocaleTag(normalized: "en", language: "en", script: "latn", region: nil))
+    {
+      return english.value
+    }
+    return nil
+  }
+
   public static func pick(_ texts: [String: String], own: String, locale: String) -> String {
     func nonEmpty(_ text: String?) -> String? {
       guard let text else { return nil }
       return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
-    let normalized = locale.replacingOccurrences(of: "_", with: "-")
-    if let exact = nonEmpty(texts[normalized]) ?? nonEmpty(texts[locale]) { return exact }
-    let lower = normalized.lowercased()
-    for (key, value) in texts where key.replacingOccurrences(of: "_", with: "-").lowercased() == lower {
-      if let picked = nonEmpty(value) { return picked }
+    if let matched = pickLocale(texts, locale: locale, usable: { nonEmpty($0) != nil }) {
+      return matched
     }
-    let short = lower.split(separator: "-").first.map(String.init) ?? lower
-    if short == "zh" {
-      if lower.contains("hant") || lower.contains("tw") || lower.contains("hk") || lower.contains("mo") {
-        if let zhHant = nonEmpty(texts["zh-TW"]) ?? nonEmpty(texts["zh-Hant"]) ?? nonEmpty(texts["zh-HK"]) {
-          return zhHant
-        }
-      }
-      if let zhHans = nonEmpty(texts["zh-CN"]) ?? nonEmpty(texts["zh-Hans"]) ?? nonEmpty(texts["zh"]) {
-        return zhHans
-      }
-    }
-    if let base = nonEmpty(texts[short]) { return base }
-    if let byPrefix = texts.sorted(by: { $0.key < $1.key }).first(where: {
-      $0.key.replacingOccurrences(of: "_", with: "-").lowercased().hasPrefix(short + "-")
-        && nonEmpty($0.value) != nil
-    }) {
-      return byPrefix.value
-    }
-    if let en = nonEmpty(texts["en"]) ?? nonEmpty(texts["en-US"]) { return en }
     if let ownValue = nonEmpty(own) { return ownValue }
     if let any = texts.sorted(by: { $0.key < $1.key }).first(where: { nonEmpty($0.value) != nil }) {
       return any.value
@@ -881,14 +966,100 @@ public struct PluginPermission: Hashable, Sendable, Identifiable {
 
   public var id: String { raw }
 
+  /// Matches desktop `NETWORK_DOMAIN` (`src/shared/plugin-permissions.ts`): a host name, or `*.` + host name.
+  private static func isValidNetworkDomain(_ candidate: String) -> Bool {
+    candidate.range(
+      of: #"^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"#,
+      options: .regularExpression
+    ) != nil
+  }
+
+  /// Complete risk table copied from desktop `PERMISSION_TABLE` (`src/shared/plugin-permissions.ts`)
+  /// and `PLATFORM_PERMISSION_RISK` (`src/shared/plugin-platform.ts`). Any permission outside this
+  /// table (other than a valid `network:<domain>`) defaults to `.high`.
+  private static let knownRisks: [String: PluginRisk] = [
+    // Sessions
+    "sessions.summary": .normal,
+    "sessions.content": .high,
+    "sessions.start": .high,
+    "sessions.control": .high,
+    // Around a message and an approval
+    "prompt.attach": .caution,
+    "prompt.rewrite": .high,
+    "requests.check": .caution,
+    "requests.answer": .high,
+    "requests.decide": .high,
+    // The computer
+    "files.read": .high,
+    "files.write": .high,
+    "files.anywhere": .high,
+    "process.run": .high,
+    "native": .high,
+    "terminal": .high,
+    "git.read": .caution,
+    "git.write": .high,
+    "system.notify": .normal,
+    "system.open": .normal,
+    "system.clipboard": .caution,
+    "system.shortcuts": .caution,
+    "background": .caution,
+    // The network (`network:<domain>` is handled separately as `.normal`)
+    "network:*": .high,
+    "network.custom": .high,
+    "network.listen": .high,
+    // Models and agents
+    "models.ask": .caution,
+    "providers.read": .normal,
+    "providers.register": .high,
+    "agents.register": .high,
+    "tools": .normal,
+    "extensions.register": .high,
+    "plugins.call": .caution,
+    // What Yuyu Code holds
+    "workspace.read": .normal,
+    "projects.paths": .caution,
+    "projects.add": .caution,
+    "artifacts": .caution,
+    "memory": .high,
+    "automation": .high,
+    "bots.bridge": .high,
+    "bots.manage": .high,
+    "settings.write": .high,
+    "usage.read": .normal,
+    // What an agent drives
+    "browser.control": .high,
+    "devices.control": .high,
+    "computer.control": .high,
+    "ssh": .high,
+    // Other computers
+    "remote.hosts": .normal,
+    "remote.stream": .high,
+    "remote.forward": .high,
+    "kettu.connector": .high,
+    "desktop.control": .high,
+    // Platform v2 permissions (`PLATFORM_PERMISSION_RISK`)
+    "yuyu.pages": .normal,
+    "yuyu.files.pick": .caution,
+    "yuyu.library": .caution,
+    "yuyu.profiles.use": .high,
+    "yuyu.jobs.submit": .high,
+    "yuyu.media.export": .caution,
+    "yuyu.sessions.attach": .high,
+  ]
+
   public init(_ raw: String) {
     self.raw = raw
     if raw.hasPrefix("network:") {
-      var domain = String(raw.dropFirst("network:".count))
-      subdomains = domain.hasPrefix("*.")
-      if subdomains { domain.removeFirst(2) }
-      self.domain = domain
-      kind = .network
+      let rest = String(raw.dropFirst("network:".count))
+      if Self.isValidNetworkDomain(rest) {
+        subdomains = rest.hasPrefix("*.")
+        domain = subdomains ? String(rest.dropFirst(2)) : rest
+        kind = .network
+      } else {
+        kind = .other
+        domain = nil
+        subdomains = false
+      }
     } else {
       kind = Kind(rawValue: raw) ?? .other
       domain = nil
@@ -897,11 +1068,8 @@ public struct PluginPermission: Hashable, Sendable, Identifiable {
   }
 
   public var risk: PluginRisk {
-    switch kind {
-    case .promptAttach, .requestsCheck: .caution
-    case .sessionsContent, .requestsAnswer, .sessionsStart, .botsBridge, .networkCustom, .kettuConnector: .high
-    default: .normal
-    }
+    if kind == .network { return .normal }
+    return Self.knownRisks[raw] ?? .high
   }
 
   /// The permissions as the consent lists them, the ones that ask for most last.

@@ -33,6 +33,9 @@ const FEEDS = ['latest-mac.yml', 'latest.yml', 'latest-linux.yml', 'latest-linux
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const MAX_BLOCKED = 32
 
+/** Extra mirrors placed after the built-in download service and before GitHub. */
+export const EXTRA_SOURCES = [{ id: 'cn-mirror', url: 'https://yuyu-code-download.anzhiyu.site' }]
+
 /**
  * @typedef {{ version: string | null, fallbackVersion: string | null, rolloutPercent: number,
  *   paused: boolean }} Stable
@@ -224,6 +227,16 @@ export function change(rollout, action, value, percent) {
 // ---- The list ----
 
 /**
+ * Sources written into signed lists: the built-in download service, extra mirrors, and GitHub last.
+ * Kept in this tool rather than BUILT_IN_SOURCES so mirrors can be added or removed by re-signing.
+ * @param {Client} client
+ */
+export function listSources(client) {
+  const builtIn = client.BUILT_IN_SOURCES.sources
+  return [...builtIn.slice(0, -1), ...EXTRA_SOURCES, ...builtIn.slice(-1)]
+}
+
+/**
  * A serial above the last one, and above those of lists that were lost, as it is also the time. The
  * app refuses a lower serial than it has seen but takes the same, so there is a way on from the
  * highest one too.
@@ -318,6 +331,15 @@ async function readLatest(world) {
 
 // ---- What it says ----
 
+/**
+ * @param {{ id: string, url: string }[]} sources
+ * @param {boolean} [builtIn]
+ */
+function describeSources(sources, builtIn = false) {
+  const count = builtIn ? `${sources.length} (built-in)` : `${sources.length}`
+  return `sources  ${count}: ${sources.map(({ id, url }) => `${id} (${url})`).join(', ')}`
+}
+
 /** @param {Rollout | null} rollout @param {string} [latest] */
 function describe(rollout, latest) {
   if (!rollout)
@@ -356,9 +378,10 @@ export function offers(client, rollout) {
 
 /** @param {World} world @param {List | null} before */
 async function show(world, before) {
-  const { say } = world
+  const { client, say } = world
   const rollout = before?.channels ?? null
   say(before ? `List ${before.serial} is live.` : 'No list is live.')
+  say(`  ${describeSources(before ? before.sources : client.BUILT_IN_SOURCES.sources, !before)}`)
   for (const line of describe(rollout)) say(`  ${line}`)
   if (!rollout) return
   const { stable, beta } = rollout
@@ -419,12 +442,15 @@ export async function main(args, world) {
   const last = before?.serial ?? 0
   const old = before?.channels ?? null
   const rollout = change(old, action, value, values.percent)
-  if (before && isDeepStrictEqual(rollout, old)) throw new Error('that changes nothing')
+  const sources = listSources(client)
+  const rolloutChanged = !isDeepStrictEqual(rollout, old)
+  const sourcesChanged = Boolean(before && !isDeepStrictEqual(sources, before.sources))
+  if (before && !rolloutChanged && !sourcesChanged) throw new Error('that changes nothing')
   const latest = rollout ? undefined : endRollout(old, await readLatest(world), value)
   for (const version of new Set(offered(rollout))) {
     if (!offered(old).includes(version)) await checkPublished(world, version)
   }
-  const { sources, connectTimeoutSeconds, stallSeconds } = client.BUILT_IN_SOURCES
+  const { connectTimeoutSeconds, stallSeconds } = client.BUILT_IN_SOURCES
   /** @type {List} */
   const list = {
     serial: nextSerial(last, world.now()),
@@ -437,9 +463,20 @@ export async function main(args, world) {
   }
 
   say(before ? `Now, list ${last}:` : 'Now: no list')
-  if (before) for (const line of describe(old)) say(`  ${line}`)
+  if (before) {
+    say(`  ${describeSources(before.sources)}`)
+    for (const line of describe(old)) say(`  ${line}`)
+  }
   say(`Then, list ${list.serial}:`)
+  say(`  ${describeSources(list.sources)}`)
   for (const line of describe(rollout, latest)) say(`  ${line}`)
+  if (sourcesChanged && before) {
+    const count =
+      before.sources.length === sources.length
+        ? `Sources changed (still ${sources.length})`
+        : `Sources changed from ${before.sources.length} to ${sources.length}`
+    say(`${count}${rolloutChanged ? '.' : '; rollout unchanged.'}`)
+  }
   if (rollout) {
     const { automatic, asked, beta } = offers(client, rollout)
     say('What the app will offer:')

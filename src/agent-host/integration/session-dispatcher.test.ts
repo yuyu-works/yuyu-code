@@ -265,12 +265,13 @@ describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
     expect(await modeOf(stepId)).toBe('ask')
     expect(stepId).not.toBe(prepared.id)
 
-    // The user's own first message still takes the prepared session.
+    // The user's own first message still takes the prepared session, and counts as theirs there.
     const own = await portB.request('sessions.create', {
       ...target,
       prompt: [{ type: 'text', text: 'My own message' }],
     })
     expect(own.id).toBe(prepared.id)
+    expect(hostB.host.sessions.workOrigin(own.id)).toBe('owner')
   })
 
   it('discovers targets, starts remote sessions (including Full access mapping), blocks hop > 1, collaborates on existing remote sessions, and reports back automatically', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { gateFor, gatePasses, type GateAction } from './permission-gates'
+import { gateFor, gatePasses, heldSinceCall, type GateAction } from './permission-gates'
 
 /** What waits for the user's answer in every mode, Full access included. */
 const ALWAYS_ASKS: GateAction[] = [
@@ -18,8 +18,6 @@ const PASSES_IN_FULL_ACCESS: GateAction[] = [
   'extension.install',
   'mcp.add',
   'mcp.switch',
-  'routine.change',
-  'bot.change',
   'project.register',
   'memory.global',
   'browser.upload',
@@ -28,6 +26,9 @@ const PASSES_IN_FULL_ACCESS: GateAction[] = [
   'ssh.access.production',
   'ssh.exec',
 ]
+
+/** What it passes only when the user themselves asks for it in the running turn (#1087). */
+const PASSES_FOR_THE_USER: GateAction[] = ['routine.change', 'bot.change']
 
 describe('gateFor', () => {
   it.each(ALWAYS_ASKS)('stops %s for a card in Full access too', (action) => {
@@ -43,4 +44,25 @@ describe('gateFor', () => {
     expect(gateFor('ask', action)).toBe('default')
     expect(gatePasses('ask', action)).toBe(false)
   })
+
+  it.each(PASSES_FOR_THE_USER)('passes %s in Full access only for the user', (action) => {
+    expect(gateFor('full', action, true)).toBe('allow')
+    expect(gateFor('full', action, false)).toBe('default')
+    expect(gateFor('ask', action, true)).toBe('default')
+    // A caller that does not say has not looked.
+    expect(gatePasses('full', action)).toBe(false)
+  })
+})
+
+it('holds since a call came in only what held then and still does', () => {
+  for (const [atCall, later] of [
+    [true, true],
+    [true, false],
+    [false, true],
+  ]) {
+    let now = atCall!
+    const held = heldSinceCall(() => now)
+    now = later!
+    expect(held()).toBe(atCall && later)
+  }
 })

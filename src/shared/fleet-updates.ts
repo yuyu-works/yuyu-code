@@ -9,6 +9,7 @@ import {
   canAnswerUpdateConfirmation,
   isConfirmationOutcomeSatisfied,
   isPrereleaseVersion,
+  isUpdateSkipped,
   parseReleaseVersion,
   type UpdateBusyTerminalDetail,
   type UpdateChannel,
@@ -193,6 +194,7 @@ export type FleetSkipReason =
   | 'old_daemon'
   | 'foreground'
   | 'container'
+  | 'version_skipped' // the user skipped this version on that computer
 
 /** Whether a skip reason represents a daemon/container requiring manual CLI update guidance. */
 export function isManualDaemonSkipReason(
@@ -803,6 +805,20 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     updatedFrom: completedFromVersion,
   }
 
+  // Still named with its version in Settings, where it can be updated to, but nothing reminds of it.
+  const versionSkipped = (
+    channel: FleetNodeChannel,
+    targetVersion: string | null,
+  ): FleetNodeSnapshot => ({
+    ...base,
+    channel,
+    phase: 'skipped',
+    targetVersion,
+    skipReason: 'version_skipped',
+    canTrigger: false,
+    inPrimaryList: false,
+  })
+
   // 1. Cross-disconnect restart tracking wins over transient offline state while the host reboots,
   //    but converges out of `restarting` once version advances, stalls online, or passes TTL.
   if (!isSelf && restartSession) {
@@ -1148,6 +1164,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         ? rawVer
         : null
     const trails = Boolean(ver && compareFleetVersions(ver, effectiveCurrent) > 0)
+    if (trails && isUpdateSkipped(effectiveStatus, ver)) return versionSkipped('manual-link', ver)
     return {
       ...base,
       channel: 'manual-link',
@@ -1307,6 +1324,9 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
           inPrimaryList: true,
         }
       }
+      if (isUpdateSkipped(effectiveStatus, readyVersion)) {
+        return versionSkipped(channel, readyVersion)
+      }
       return {
         ...base,
         channel,
@@ -1365,6 +1385,9 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
           inPrimaryList: true,
         }
       }
+      if (isUpdateSkipped(effectiveStatus, advertisedVersion)) {
+        return versionSkipped(channel, advertisedVersion)
+      }
       return {
         ...base,
         channel,
@@ -1399,6 +1422,9 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
           ? effectiveSelfVersion
           : null
       if (checkFailed && selfTarget && !effectiveLocalError && !batchSkipped) {
+        if (isUpdateSkipped(effectiveStatus, selfTarget)) {
+          return versionSkipped(channel, selfTarget)
+        }
         return {
           ...base,
           channel,
@@ -1543,6 +1569,7 @@ export function deriveFleetSummary(
   for (const node of nodes) {
     if (
       node.targetVersion &&
+      node.skipReason !== 'version_skipped' &&
       (!highestTargetVersion || compareFleetVersions(node.targetVersion, highestTargetVersion) > 0)
     ) {
       highestTargetVersion = node.targetVersion

@@ -2,6 +2,7 @@
   "macControl": "Click and type in apps. In that Mac’s System Settings: {{names}}.",
   "routineAccessRevoked": "Full access was revoked. This run has stopped.",
   "routineDispatchCancelled": "Full access was revoked. No work was sent to the other computer.",
+  "botMoveUnread": "Kettu can’t read part of {{name}}’s work record, and moving it would lose that part, so it stays on this computer. If a newer version of Kettu wrote it, update Kettu here, then try again.",
   "providers": {
     "sponsored": {
       "name": "Show sponsored providers",
@@ -407,6 +408,10 @@
   "detect": {
     "failed": "Could not look for {{agent}} on this computer: {{reason}}",
     "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found.",
+    "cliWrongProgram": "{{path}} is another program, not {{agent}}. Choose another path, or install {{agent}}.",
+    "why": {
+      "wrongProgram": "{{path}} is another program, not {{agent}}; choose another path or install {{agent}}"
+    },
     "doubaoInstallNotice": "Requires Node.js 18 or later on macOS (Apple Silicon), Windows (x64), or Linux (x64). Run `doubao login` in your terminal to sign in with your Doubao account.",
     "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models.",
     "hint": {
@@ -872,6 +877,8 @@
       "policyCapabilityBody": "Update Yuyu Code, then try again.",
       "managedUnreadableTitle": "Can’t read your company’s settings for this computer",
       "managedUnreadableBody": "To stay safe, only {{server}} is available and the internet is off. Ask IT to check this computer.",
+      "registryUnreadableTitle": "Can’t read your saved company servers right now",
+      "registryUnreadableBody": "To keep company traffic off the internet, online services are paused until the server list can be read again. Click Retry to try reading it.",
       "serverErrorTitle": "Something went wrong on {{server}}",
       "serverErrorBody": "It’s not on your side. Try again in a bit, and tell IT if it keeps happening.",
       "differentServerTitle": "{{host}} is now a different server",

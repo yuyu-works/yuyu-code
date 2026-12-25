@@ -1,11 +1,13 @@
 // Inline controls for Settings > Agents > Bots.
 
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Add01Icon, PlugSocketIcon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { BOT_CONCURRENT_NUMBER_FIELD } from '@shared/number-field'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import {
   sortWithPersonalFirst,
@@ -21,7 +23,7 @@ import { NumberField } from './number-field'
 import { BlockLine } from './rows'
 import { useApply } from './use-apply'
 
-const PersonalSetupDialog = lazy(() =>
+const PersonalSetupDialog = lazyPart(() =>
   import('@renderer/features/bots/personal-setup-dialog').then((m) => ({
     default: m.PersonalSetupDialog,
   })),
@@ -106,7 +108,7 @@ export function BotManageRow({ text }: { text: ReactNode }) {
         </div>
       )}
       {setupOpen && (
-        <Suspense fallback={null}>
+        <PartBoundary>
           <PersonalSetupDialog
             hostId={hostId}
             open={setupOpen}
@@ -117,7 +119,7 @@ export function BotManageRow({ text }: { text: ReactNode }) {
               }
             }}
           />
-        </Suspense>
+        </PartBoundary>
       )}
     </div>
   )

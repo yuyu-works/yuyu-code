@@ -4,23 +4,20 @@ import SwiftUI
 /// Native read-only SwiftUI spreadsheet viewer for `sheet` (`workbook.json`) artifacts.
 /// Supports multi-sheet tabs, a formula/cell inspector bar, custom column widths & row heights,
 /// merged cells, range + cell styles, number formatting, and bidirectional scrolling.
-struct SheetArtifactView<Accessory: View>: View {
+struct SheetArtifactView: View {
   let workbook: Workbook
   /// Top inset reserved for the viewer's glass navigation bar.
   let top: CGFloat
-  /// The viewer's own button at the end of the formula bar, beside Copy.
-  let accessory: Accessory
+  /// Whether the window lies on its side, for the button that turns it; nil where none is needed.
+  var rotated: Bool?
 
   @State private var activeSheetIndex = 0
   @State private var selectedCell: CellAt?
 
-  init(
-    workbook: Workbook, top: CGFloat, initialPlace: ArtifactLink.Place?,
-    @ViewBuilder accessory: () -> Accessory
-  ) {
+  init(workbook: Workbook, top: CGFloat, initialPlace: ArtifactLink.Place? = nil, rotated: Bool? = nil) {
     self.workbook = workbook
     self.top = top
-    self.accessory = accessory()
+    self.rotated = rotated
     if case .range(let name, let range) = initialPlace,
       let index = workbook.sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
     {
@@ -128,7 +125,20 @@ struct SheetArtifactView<Accessory: View>: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Copy"))
       }
-      accessory
+
+      if let rotated {
+        Button {
+          OrientationLock.toggleOrientation()
+        } label: {
+          Image(icon: .screenRotate)
+            .font(Typography.icon(16))
+            .foregroundStyle(rotated ? Palette.control : Palette.ink2)
+            .frame(width: 28, height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(rotated ? Text("Portrait view") : Text("Landscape view"))
+      }
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 7)
@@ -202,7 +212,9 @@ struct SheetGridData {
       lookup[CellAt(row: cell.row, col: cell.col)] = cell
     }
     cellsByAt = lookup
-    firstPopulatedCell = resolved.first { !$0.value.isEmpty || $0.formula != nil }.map { CellAt(row: $0.row, col: $0.col) }
+    firstPopulatedCell = resolved.first { !$0.value.isEmpty || $0.formula != nil }.map {
+      CellAt(row: $0.row, col: $0.col)
+    }
 
     let range = Workbook.usedRange(of: resolved, merges: sheet.merges)
     let rawRows = (range?.r2 ?? 0) + 1
@@ -498,7 +510,9 @@ struct SheetMiniPreview: View {
                 .foregroundStyle(fill != nil ? Color(hex: 0x1B1E23) : Palette.ink)
                 .lineLimit(1)
                 .padding(.horizontal, 3)
-                .frame(maxWidth: .infinity, minHeight: 13, alignment: cell?.value.isNumeric == true ? .trailing : .leading)
+                .frame(
+                  maxWidth: .infinity, minHeight: 13, alignment: cell?.value.isNumeric == true ? .trailing : .leading
+                )
                 .background(fill ?? Palette.card)
                 .overlay(alignment: .trailing) { Rectangle().fill(Palette.lineSubtle).frame(width: 0.5) }
             }

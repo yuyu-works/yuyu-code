@@ -10,11 +10,7 @@ import { isMemoryProposal, type MemoryWriteEntry } from '@shared/thread'
 import { openBotColumn, openBotMemoryDoc } from '@renderer/stores/bot-panel'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
-import {
-  ToolCallCard,
-  type ToolCallCardProps,
-  type ToolCallLabels,
-} from '@renderer/components/affect/tool-call-card'
+import type { ToolCallCardProps, ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { openMemoryItem } from '@renderer/features/settings/memory-items'
@@ -23,11 +19,13 @@ import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { memoryErrorText, memoryRefusal } from '@renderer/lib/memory-errors'
 import { cn } from '@renderer/lib/utils'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { openBot, useViewStore } from '@renderer/stores/view'
 import { Clamp } from '../clamp'
 import { Markdown } from '../markdown'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { AccessCard, type AccessDecision } from './access-card'
+import { ToolStep } from './themed-step'
 import { MEMORY_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
 
 /**
@@ -108,6 +106,7 @@ export function MemoryStep({
   card: StepCardProps
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const session = useSessionsStore((s) => s.byId[sessionId] ?? null)
   const projectPath = session?.projectPath ?? null
   const [undoing, setUndoing] = useState(false)
@@ -139,6 +138,7 @@ export function MemoryStep({
     : undefined
 
   const undo = async (): Promise<void> => {
+    if (pageIsKept(sessionId)) return
     setUndoing(true)
     try {
       await host('sessions.undoMemory', { sessionId, entryId: entry.id })
@@ -150,8 +150,10 @@ export function MemoryStep({
   }
 
   return (
-    <ToolCallCard
+    <ToolStep
       {...card}
+      kind="memory"
+      target={entry.title}
       labels={{ ...card.labels, cancelled: t('memory.undone') }}
       name={t(`memory.action.${entry.action}`)}
       summary={entry.title}
@@ -161,7 +163,7 @@ export function MemoryStep({
           <Button
             variant="quiet"
             size="xs"
-            disabled={undoing}
+            disabled={kept || undoing}
             onClick={() => void undo()}
             aria-label={t('memory.undoLabel', { title: entry.title })}
           >
@@ -172,7 +174,7 @@ export function MemoryStep({
       }
     >
       {false}
-    </ToolCallCard>
+    </ToolStep>
   )
 }
 
@@ -254,7 +256,7 @@ function MemoryProposal({
                   values={{ agent: name, action: what }}
                   components={{ b: <b dir="auto" /> }}
                 />
-                <span className="ml-1.5 inline-flex h-[18px] items-center rounded bg-(--bg-subtle) px-1.5 align-middle text-[11px] font-normal text-tertiary">
+                <span className="ml-1.5 inline-flex h-[calc(18px*var(--ui-scale))] items-center rounded bg-(--bg-subtle) px-1.5 align-middle text-[calc(11px*var(--ui-scale))] font-normal text-tertiary">
                   {t('memory.globalAlwaysAsks')}
                 </span>
               </>

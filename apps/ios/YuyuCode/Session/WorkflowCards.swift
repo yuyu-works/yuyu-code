@@ -215,7 +215,7 @@ private struct SuggestionPending: View {
       if model.status?.isRunning != true { WaitingLine() }
     }
     .task { await library.follow() }
-    .sheet(item: $picking) { choice in
+    .drawer(item: $picking) { choice in
       if let workflow { pickSheet(choice, workflow: workflow) }
     }
     .accessibilityElement(children: .contain)
@@ -350,6 +350,8 @@ private struct SuggestionPending: View {
     error = nil
     Task {
       defer { busy = false }
+      guard await AppLock.mayAllow(), WorkflowCardAnswers.shared.answer(session: model.id, entry: tool.id) == nil
+      else { return }
       do {
         let view = try await host.client.startTask(start)
         WorkflowCardAnswers.shared.set(.started(taskId: view.id), session: model.id, entry: tool.id)
@@ -366,11 +368,18 @@ private struct SuggestionPending: View {
     Task {
       defer { busy = false }
       do {
-        _ = try await host.client.queue(
-          model.id, content: [.text(String(localized: "No workflow for this one: just do it yourself."))])
+        let text = String(localized: "No workflow for this one: just do it yourself.")
+        let client = host.client
+        _ = try await SendOnce.shared(
+          from: "decline:\(tool.id)", on: host.id, to: model.id, sent: text, client: client,
+          arrived: {
+            self.error = nil
+            WorkflowCardAnswers.shared.set(.declined, session: model.id, entry: tool.id)
+          },
+          send: { try await client.queue(model.id, content: [.text(text)], requestId: $0) })
         WorkflowCardAnswers.shared.set(.declined, session: model.id, entry: tool.id)
       } catch {
-        self.error = error.localizedDescription
+        self.error = host.words(forSend: error)
       }
     }
   }
@@ -487,7 +496,7 @@ struct WorkflowCreatedCard: View {
           if let file = entry.file {
             HStack(spacing: 6) {
               Image(icon: .doc).font(Typography.icon(13)).foregroundStyle(.tertiary)
-              Text(verbatim: WorkflowFiles.shortPath(file)).font(Typography.mono(12.5)).foregroundStyle(.secondary)
+              Text(verbatim: WorkflowFiles.shortPath(file)).yuyuFont(.mono(12.5)).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.head)
               Spacer(minLength: 6)
               Button(entry.approval == .changed ? LocalizedStringKey("View changes") : LocalizedStringKey("View file"))
@@ -513,12 +522,12 @@ struct WorkflowCreatedCard: View {
             approve(entry)
           } label: {
             if approving {
-              ProgressView()
+              ProgressView().tint(Palette.allowInk)
             } else {
               AnswerLabel(title: Text("Approve"), icon: .check)
             }
           }
-          .buttonStyle(RequestButtonStyle(primary: true, fill: true))
+          .buttonStyle(RequestButtonStyle(kind: .allow, fill: true))
           .disabled(approving || !host.state.isConnected)
         }
         .padding(10)
@@ -604,6 +613,8 @@ struct WorkflowCreatedCard: View {
     notice = nil
     Task {
       defer { approving = false }
+      guard await AppLock.mayAllow() else { return }
+      guard let current = library.entry(entry.id), current.awaitsApproval, current.hash == entry.hash else { return }
       do {
         library.keep(try await host.client.approveWorkflow(entry.id, hash: entry.hash))
       } catch let error as HostRequestError where error.code == "conflict" {

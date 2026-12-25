@@ -113,6 +113,29 @@ final class TaskPageModel {
     }
   }
 
+  /// The question about removing a worktree the ended task left on disk.
+  func removal(of kept: TaskKeptWorktree, done: @escaping (String) -> Void) -> WorktreeQuestion {
+    let (host, id) = (host, taskId)
+    return WorktreeQuestion(
+      title: Text("Delete the worktree of \(kept.branch)?"), path: kept.path, branch: nil,
+      base: view?.branch, host: host,
+      removal: WorktreeRemoval {
+        try await host.client.inspectTaskWorktree(taskId: id, lane: kept.lane)
+      } remove: { [weak self] shown in
+        await host.endTerminals(in: kept.path)
+        let result = try await host.client.removeTaskWorktree(taskId: id, lane: kept.lane, inspected: shown)
+        self?.view = result.task
+        let left = result.kept ?? []
+        return WorktreeRemoved(
+          text: left.isEmpty
+            ? String(localized: "Removed the worktree of \(kept.branch)")
+            : String(localized: "Part of the worktree of \(kept.branch) was kept"),
+          kept: TaskWords.holds(left), saved: result.saved ?? [])
+      } createBranch: { path, name in
+        _ = try await host.client.gitSwitchBranch(path, branch: name, create: true)
+      }, done: done)
+  }
+
   /// Who does a step for this task only; nil goes back to Auto.
   func pin(_ stepId: String, _ pick: StepPick?) async -> Bool {
     let id = taskId
@@ -120,11 +143,31 @@ final class TaskPageModel {
   }
 
   func review(_ roundId: String, approve: Bool, note: String?) async -> Bool {
+    if approve {
+      guard await AppLock.mayAllow() else { return false }
+      if let view,
+        !view.needs.contains(where: {
+          if case .review(_, let openRoundId) = $0 { return openRoundId == roundId }
+          return false
+        })
+      {
+        return false
+      }
+    }
     let id = taskId
     return await run { try await $0.reviewRound(taskId: id, roundId: roundId, approve: approve, note: note) }
   }
 
   func answer(_ roundId: String, outcome: String, note: String?) async -> Bool {
+    guard await AppLock.mayAllow() else { return false }
+    if let view,
+      !view.needs.contains(where: {
+        if case .person(_, let openRoundId) = $0 { return openRoundId == roundId }
+        return false
+      })
+    {
+      return false
+    }
     let id = taskId
     return await run { try await $0.answerStep(taskId: id, roundId: roundId, outcome: outcome, note: note) }
   }

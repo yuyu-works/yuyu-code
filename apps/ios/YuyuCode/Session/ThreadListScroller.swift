@@ -23,6 +23,8 @@ final class ThreadListScroller {
   }
 
   private static let maxRetries = 8
+  /// A thread that just opened may be drawn before its list is there.
+  private static let maxLandingRetries = 40
   private static let retryInterval = Duration.milliseconds(16)
   /// 首段跳底动画等待分片（6 × 60ms = 360ms），既覆盖系统动画时长，也能在用户触屏时快速让位。
   private static let animationWaitSteps = 6
@@ -33,13 +35,20 @@ final class ThreadListScroller {
   private static let settleTolerance: Double = 2
   private static let requiredSettledChecks = 2
 
-  private weak var collectionView: UICollectionView?
+  /// Follows the finger that moves the thread, such as for the header over a Bot's chat.
+  let drag = ThreadDrag()
+  private weak var collectionView: UICollectionView? {
+    didSet { drag.follow(collectionView) }
+  }
   private weak var containerProbeView: UIView?
   private var requestGeneration: UInt64 = 0
   private var pendingRequest: Request?
   private var pendingTask: Task<Void, Never>?
+  /// Where the last animated scroll to the end goes, for as long as it can take.
+  private var sent: (to: CGFloat, until: CFTimeInterval)?
 
   isolated deinit {
+    drag.follow(nil)
     pendingTask?.cancel()
     pendingTask = nil
   }
@@ -61,6 +70,23 @@ final class ThreadListScroller {
     if resolveLiveCollectionView() != nil, let request = pendingRequest {
       schedule(generation: request.generation)
     }
+  }
+
+  /// Less than `screens` screens of the thread are left above what is on screen, as the list itself
+  /// stands: SwiftUI's own reading of it stops for a moment after rows are put above. False while the
+  /// list is not in a window, as behind another page.
+  func isNearTop(_ screens: CGFloat) -> Bool {
+    guard let list = resolveLiveCollectionView() else { return false }
+    return list.contentOffset.y + list.adjustedContentInset.top < list.bounds.height * screens
+  }
+
+  /// UIKit is taking the list somewhere this scroller did not send it, as after a tap on the status
+  /// bar. Not so a list that SwiftUI lays out anew, which can stand at its top for a moment, or the
+  /// way to an end that came closer, as when the phone turns.
+  var isTakenElsewhere: Bool {
+    guard let collectionView, collectionView.isScrollAnimating else { return false }
+    guard let sent, CACurrentMediaTime() < sent.until else { return true }
+    return collectionView.contentOffset.y < sent.to - 2
   }
 
   /// Cancels any pending scroll request, such as when the user begins dragging, the screen leaves
@@ -155,7 +181,8 @@ final class ThreadListScroller {
     // 始终先跳出当前 SwiftUI UpdateCycle / 布局回合，再读取 UICollectionView 状态或触发滚动。
     await Task.yield()
 
-    for attempt in 0...Self.maxRetries {
+    let retries = pendingRequest?.settle == true ? Self.maxLandingRetries : Self.maxRetries
+    for attempt in 0...retries {
       guard !Task.isCancelled,
         generation == requestGeneration,
         let request = pendingRequest,
@@ -172,7 +199,7 @@ final class ThreadListScroller {
         return
       }
 
-      let remainingRetries = Self.maxRetries - attempt
+      let remainingRetries = retries - attempt
       guard let collectionView = resolveLiveCollectionView() else {
         if remainingRetries > 0 {
           try? await Task.sleep(for: Self.retryInterval)
@@ -286,6 +313,7 @@ final class ThreadListScroller {
       collectionView.setContentOffset(collectionView.contentOffset, animated: false)
     }
     guard abs(targetY - collectionView.contentOffset.y) > 0.5 else { return }
+    sent = animated ? (targetY, CACurrentMediaTime() + 0.6) : nil
     collectionView.setContentOffset(
       CGPoint(x: collectionView.contentOffset.x, y: targetY),
       animated: animated
@@ -414,6 +442,26 @@ final class ThreadListScroller {
       pendingRequest = nil
       pendingTask = nil
     }
+  }
+}
+
+/// Says how far the finger that moves the thread is from where it went down, as the list's own pan
+/// has it. That is the finger's way alone, whatever else moves the thread.
+final class ThreadDrag: NSObject {
+  var moved: ((_ y: CGFloat, _ began: Bool) -> Void)?
+  private weak var pan: UIPanGestureRecognizer?
+
+  fileprivate func follow(_ list: UICollectionView?) {
+    let next = list?.panGestureRecognizer
+    guard next !== pan else { return }
+    pan?.removeTarget(self, action: #selector(panned))
+    next?.addTarget(self, action: #selector(panned))
+    pan = next
+  }
+
+  @objc private func panned(_ pan: UIPanGestureRecognizer) {
+    guard pan.state == .began || pan.state == .changed else { return }
+    moved?(pan.translation(in: pan.view?.window).y, pan.state == .began)
   }
 }
 

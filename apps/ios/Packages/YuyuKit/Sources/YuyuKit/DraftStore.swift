@@ -70,10 +70,13 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     public var switchTo: Switch?
     /// Where the thread was when it went, which tells later whether it arrived; nil while it never did.
     public var sent: SentMark?
+    /// Its send, so one the app closed on while it was on its way runs once. Messages held before
+    /// sends had ids have none.
+    public var pending: PendingSend?
 
     public init(
       text: String, comments: [Comment] = [], items: [Item] = [], surfaces: [Surface] = [], switchTo: Switch? = nil,
-      sent: SentMark? = nil
+      sent: SentMark? = nil, pending: PendingSend? = nil
     ) {
       self.text = text
       self.comments = comments
@@ -81,6 +84,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
       self.surfaces = surfaces
       self.switchTo = switchTo
       self.sent = sent
+      self.pending = pending
     }
   }
 
@@ -89,21 +93,27 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public var surfaces: [Surface]
   /// Oldest first.
   public var held: [Held]
+  /// The send of this draft that got no answer, kept as long as the draft holds something.
+  public var pending: PendingSend?
 
-  public init(text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = []) {
+  public init(
+    text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = [], pending: PendingSend? = nil
+  ) {
     self.text = text
     self.items = items
     self.surfaces = surfaces
     self.held = held
+    self.pending = pending
   }
 
-  /// Drafts saved before messages were held have none.
+  /// Drafts saved before messages were held, or sends had ids, have none.
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     text = try container.decode(String.self, forKey: .text)
     items = try container.decode([Item].self, forKey: .items)
     surfaces = try container.decode([Surface].self, forKey: .surfaces)
     held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
+    pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
   }
 
   public var isEmpty: Bool { text.isEmpty && items.isEmpty && surfaces.isEmpty && held.isEmpty }
@@ -126,6 +136,9 @@ public final class DraftStore: Sendable {
     var pending: [URL: Pending] = [:]
     var scheduled = false
     var generations: [String: Int] = [:]
+    var cleared = 0
+    /// Once discarded (as when its server is removed), nothing is scheduled or written again.
+    var discarded = false
   }
 
   private struct File: Codable {
@@ -142,6 +155,8 @@ public final class DraftStore: Sendable {
 
   public let folder: URL
   private let delay: TimeInterval
+  private let beforeWrite: (@Sendable (URL) -> Void)?
+  private let schedule: (@Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void)?
   private let queue = DispatchQueue(label: "sh.kettu.draft-store", qos: .utility)
   private let state = Mutex(State())
 
@@ -154,7 +169,23 @@ public final class DraftStore: Sendable {
   public init(folder: URL = DraftStore.defaultFolder, delay: TimeInterval = 1) {
     self.folder = folder
     self.delay = delay
+    self.beforeWrite = nil
+    self.schedule = nil
   }
+
+  init(
+    folder: URL, delay: TimeInterval = 1,
+    beforeWrite: (@Sendable (URL) -> Void)?,
+    schedule: (@Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void)?
+  ) {
+    self.folder = folder
+    self.delay = delay
+    self.beforeWrite = beforeWrite
+    self.schedule = schedule
+  }
+
+  /// Whether `discard()` has permanently retired this store, for tests.
+  var isDiscarded: Bool { state.withLock { $0.discarded } }
 
   /// The session's draft as last saved, nil when it has none.
   public func draft(_ sessionId: String, on hostId: String) -> SessionDraft? {
@@ -171,8 +202,8 @@ public final class DraftStore: Sendable {
     }
   }
 
-  /// Keeps the draft in place of the one saved; an empty one removes it. With `immediate`,
-  /// dispatches the write right away instead of coalescing behind `delay`.
+  /// Keeps the draft in place of the one saved; an empty one removes it right away. With
+  /// `immediate`, dispatches the write right away instead of coalescing behind `delay`.
   public func save(_ draft: SessionDraft, for sessionId: String, on hostId: String, immediate: Bool = false) {
     put(draft.isEmpty ? nil : draft, in: draftFile(sessionId, on: hostId), hostId: hostId, immediate: immediate)
   }
@@ -204,35 +235,50 @@ public final class DraftStore: Sendable {
 
   private func stage(_ draft: SessionDraft?, in file: URL, hostId: String?) {
     state.withLock { state in
+      guard !state.discarded else { return }
       state.pending[file] = Pending(
         hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft)
     }
   }
 
   private func put(_ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false) {
-    let schedule = state.withLock { state -> Bool in
+    // A draft that went must not wait: an app closed before the write would open with it again.
+    let immediate = immediate || draft == nil
+    enum Action { case none, immediate, delayed }
+    let action = state.withLock { state -> Action in
+      guard !state.discarded else { return .none }
       state.pending[file] = Pending(
         hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft)
-      if immediate { return false }
-      guard !state.scheduled else { return false }
+      if immediate { return .immediate }
+      guard !state.scheduled else { return .none }
       state.scheduled = true
-      return true
+      return .delayed
     }
-    if immediate {
-      queue.async { self.write() }
-    } else if schedule {
-      queue.asyncAfter(deadline: .now() + delay) { self.write() }
+    switch action {
+    case .none: break
+    case .immediate: queue.async { self.write() }
+    case .delayed: scheduleWrite(at: .now() + delay) { self.write() }
+    }
+  }
+
+  private func scheduleWrite(at deadline: DispatchTime, _ work: @escaping @Sendable () -> Void) {
+    if let schedule {
+      schedule(deadline) { self.queue.async(execute: work) }
+    } else {
+      queue.asyncAfter(deadline: deadline, execute: work)
     }
   }
 
   /// Writes what is waiting now, as before the app is suspended, and tries again what could not be
   /// written while the phone was locked.
   public func flush() {
+    guard !state.withLock({ $0.discarded }) else { return }
     queue.async { self.write() }
   }
 
   /// Writes what is waiting now and resumes once the write pass has completed on disk.
   public func flushAndWait() async {
+    guard !state.withLock({ $0.discarded }) else { return }
     await withCheckedContinuation { continuation in
       queue.async {
         self.write()
@@ -245,16 +291,20 @@ public final class DraftStore: Sendable {
   /// keeps its text without the host's attachments.
   public func remove(host hostId: String) {
     let newSession = newSessionFile
-    state.withLock { state in
+    let active = state.withLock { state -> Bool in
+      guard !state.discarded else { return false }
       state.generations[hostId, default: 0] += 1
       state.pending = state.pending.filter { $0.key == newSession || $0.value.hostId != hostId }
       if let pending = state.pending[newSession], pending.hostId == hostId {
         state.pending[newSession] = Self.leaving(pending)
       }
+      return true
     }
+    guard active else { return }
     // On the queue, so a write already under way cannot leave a file behind.
     let target = hostFolder(hostId)
     queue.sync {
+      guard !state.withLock({ $0.discarded }) else { return }
       if FileManager.default.fileExists(atPath: target.path) {
         do {
           try FileManager.default.removeItem(at: target)
@@ -263,13 +313,33 @@ public final class DraftStore: Sendable {
         }
       }
       // A save still waiting writes over the file anyway.
-      guard state.withLock({ $0.pending[newSession] == nil }), let saved = readNewSession(), saved.hostId == hostId
+      guard state.withLock({ !$0.discarded && $0.pending[newSession] == nil }),
+        let saved = readNewSession(), saved.hostId == hostId
       else { return }
       do {
         try write(Self.leaving(Pending(hostId: hostId, generation: 0, draft: saved.draft)), to: newSession)
       } catch {
         Logger.drafts.error(
           "Could not take a host's attachments out of New session's draft: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// Stops every scheduled, running, or future write and deletes everything this store kept on disk.
+  public func discard() {
+    state.withLock { state in
+      state.discarded = true
+      state.cleared += 1
+      state.pending = [:]
+      state.scheduled = false
+    }
+    let target = folder
+    queue.sync {
+      guard FileManager.default.fileExists(atPath: target.path) else { return }
+      do {
+        try FileManager.default.removeItem(at: target)
+      } catch {
+        Logger.drafts.error("Could not delete the drafts: \(error.localizedDescription)")
       }
     }
   }
@@ -285,13 +355,23 @@ public final class DraftStore: Sendable {
     queue.sync { write() }
   }
 
+  /// Waits until work already on the draft queue has finished, for tests.
+  func waitForQueue() {
+    queue.sync {}
+  }
+
   private func write() {
-    let work = state.withLock { state in
+    let (work, cleared) = state.withLock { state -> ([URL: Pending], Int) in
       state.scheduled = false
+      guard !state.discarded else {
+        state.pending = [:]
+        return ([:], state.cleared)
+      }
       defer { state.pending = [:] }
-      return state.pending
+      return (state.pending, state.cleared)
     }
     for (file, item) in work {
+      guard state.withLock({ !$0.discarded && $0.cleared == cleared }) else { break }
       do {
         try write(item, to: file)
       } catch {
@@ -299,7 +379,7 @@ public final class DraftStore: Sendable {
         state.withLock { state in
           // Kept for the next write unless a newer save replaced it or the host was removed since;
           // New session's then keeps its text alone.
-          guard state.pending[file] == nil else { return }
+          guard !state.discarded, state.cleared == cleared, state.pending[file] == nil else { return }
           let current = item.hostId.map { state.generations[$0, default: 0] == item.generation } ?? true
           if current {
             state.pending[file] = item
@@ -317,6 +397,7 @@ public final class DraftStore: Sendable {
       if fileManager.fileExists(atPath: file.path) { try fileManager.removeItem(at: file) }
       return
     }
+    beforeWrite?(file)
     let data =
       try file == newSessionFile
       ? JSONEncoder().encode(NewSessionFile(hostId: item.hostId, content: draft))

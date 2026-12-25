@@ -92,7 +92,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.anzhiyu.yuyucode.android.ui.common.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import android.view.WindowManager
@@ -126,6 +126,7 @@ import com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard
 import com.anzhiyu.yuyucode.android.ui.common.yuyuShadow
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.newsession.shouldShowCodexSpeedUnavailableNotice
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.android.ui.session.SessionMcpSection
 import com.anzhiyu.yuyucode.kit.client.autoCompact
 import com.anzhiyu.yuyucode.kit.client.context
@@ -142,6 +143,7 @@ import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ContextBreakdown
 import com.anzhiyu.yuyucode.kit.model.ContextEstimates
 import com.anzhiyu.yuyucode.kit.model.ContextList
+import com.anzhiyu.yuyucode.kit.model.HarnessSearch
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.ModelRating
 import com.anzhiyu.yuyucode.kit.model.ModelRequestsOverview
@@ -166,6 +168,7 @@ import com.anzhiyu.yuyucode.kit.model.dialStops
 import com.anzhiyu.yuyucode.kit.model.isStale
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.modelConfigSelects
+import com.anzhiyu.yuyucode.kit.model.officialModels
 import com.anzhiyu.yuyucode.kit.model.planTier
 import com.anzhiyu.yuyucode.kit.model.switches
 import com.anzhiyu.yuyucode.kit.model.tightest
@@ -392,7 +395,8 @@ fun ModelPickerSheet(
     val modelOption = remember(options) {
         options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     }
-    val rawEffortOption = remember(options) {
+    // Callers resolve the level for the provider in use, so the chip and what is sent agree with it.
+    val effortOption = remember(options) {
         options.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
     }
     val providerCapable = remember(agentId, onPickProvider) {
@@ -413,20 +417,6 @@ fun ModelPickerSheet(
     val activeProviderName = remember(activeProvider, activeProviderRecord) {
         activeProvider?.let { activeProviderRecord?.name ?: it.providerId }
     }
-    val effortOption = remember(activeProvider, activeProviderRecord, agentId, hostState.agentOptions, rawEffortOption) {
-        if (activeProvider == null) {
-            rawEffortOption
-        } else {
-            val knownLevels = hostState.agentOptions.firstOrNull { it.agentId == agentId }?.levels
-            AgentProviderRouting.resolveEffortOption(
-                agentId = agentId,
-                providerView = activeProvider,
-                providerRecord = activeProviderRecord,
-                knownLevels = knownLevels,
-                fallbackOption = rawEffortOption,
-            )
-        }
-    }
     val modelConfigSelects = remember(options) { options.modelConfigSelects() }
     val switchOptions = remember(options) { options.switches() }
     val ultracodeOn = remember(switchOptions) {
@@ -435,7 +425,13 @@ fun ModelPickerSheet(
         }
     }
 
-    val allChoices = modelOption?.choices.orEmpty()
+    val onProvider = activeProvider != null || effectiveBaseProvider != null
+    val allChoices = remember(options, hostState.agentOptions, agentId, onProvider) {
+        options.officialModels(
+            agent = hostState.agentOptions.firstOrNull { it.agentId == agentId },
+            onProvider = onProvider,
+        )
+    }
     val currentModelValue = (modelOption?.value as? ConfigValue.Text)?.value
     val shownModels = remember(allChoices, currentModelValue) {
         val firstFour = allChoices.take(4)
@@ -1805,7 +1801,13 @@ fun ModelPickerSheet(
                         val filteredAgents = remember(availableAgents, searchQuery) {
                             val q = searchQuery.trim()
                             if (q.isEmpty()) availableAgents
-                            else availableAgents.filter { it.name.contains(q, ignoreCase = true) }
+                            else availableAgents.filter {
+                                HarnessSearch.matches(
+                                    harnessId = it.harnessId ?: it.id,
+                                    name = it.name,
+                                    query = q,
+                                )
+                            }
                         }
 
                         Column(
@@ -2684,6 +2686,7 @@ fun SessionInfoSheet(
                 ) {
                     listDetail.items.forEachIndexed { idx, item ->
                         if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                        val row = formatContextListItem(item)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2691,9 +2694,9 @@ fun SessionInfoSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(item.name, style = YuyuType.code, color = colors.ink, maxLines = 2)
-                                if (!item.detail.isNullOrBlank()) {
-                                    Text(item.detail!!, style = YuyuType.facts, color = colors.ink3)
+                                Text(row.name, style = YuyuType.code, color = colors.ink, maxLines = 2)
+                                row.detail?.let { detail ->
+                                    Text(detail, style = YuyuType.facts, color = colors.ink3)
                                 }
                             }
                             Text(item.tokens, style = YuyuType.facts, color = colors.ink2)
@@ -3909,4 +3912,19 @@ private fun SessionPlanLimitWindowRow(
             },
         )
     }
+}
+
+internal data class ContextListItemDisplay(
+    val name: String,
+    val detail: String?,
+)
+
+/** Display text for a context breakdown list row: built-in Yuyu Code tools use brand names and omit `kettu`. */
+internal fun formatContextListItem(item: ContextList.Item): ContextListItemDisplay {
+    val shown = McpCall.displayTitle(item.name)
+    val isBuiltin = shown != item.name
+    return ContextListItemDisplay(
+        name = shown,
+        detail = if (isBuiltin) null else item.detail?.takeIf { it.isNotBlank() },
+    )
 }

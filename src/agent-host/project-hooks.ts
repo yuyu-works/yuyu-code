@@ -54,22 +54,23 @@ export class ProjectHooksAnswers {
   }
 
   /**
-   * Flips digest-bound skipped settings/hooks in `folder` to `use`. Legacy digest-less `skip`
-   * entries are removed rather than promoted to `all`, so the next attach asks with actual content.
+   * Flips digest-bound skipped settings/hooks in `folder` to `use`, only those of `harness` when it
+   * is given. Legacy digest-less `skip` entries are removed rather than promoted to `all`, so the
+   * next attach asks with actual content.
    */
-  allowSkipped(folder: string): boolean {
+  allowSkipped(folder: string, harness?: string): boolean {
     const before = Object.hasOwn(this.folders, folder) ? this.folders[folder] : undefined
     if (!before) return false
     let changed = false
     const nextHarnesses: Record<string, ProjectHooksAnswer> = {}
-    for (const [harness, entry] of Object.entries(before)) {
-      if (entry.decision === 'skip') {
+    for (const [of, entry] of Object.entries(before)) {
+      if (entry.decision === 'skip' && (harness === undefined || of === harness)) {
         changed = true
         if ('digest' in entry) {
-          nextHarnesses[harness] = { decision: 'use', digest: entry.digest }
+          nextHarnesses[of] = { decision: 'use', digest: entry.digest }
         }
       } else {
-        nextHarnesses[harness] = entry
+        nextHarnesses[of] = entry
       }
     }
     if (!changed) return false

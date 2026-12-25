@@ -6,7 +6,7 @@
 import { listingIdOf, type CommunityStanding } from './market-community'
 import { compareVersions } from './market-publish'
 import {
-  displayTitle,
+  skillTitle,
   type MarketConnection,
   type MarketServer,
   type MarketSkill,
@@ -314,7 +314,7 @@ export function deriveMarketplaceUpdateSummary(
       skillsUpdates++
       updates.push({
         key: `skill:${skill.id}`,
-        name: displayTitle(skill.name),
+        name: skillTitle(skill),
         versions: skillVersions(skill, communityVer, check),
       })
     }
@@ -332,7 +332,7 @@ export function deriveMarketplaceUpdateSummary(
       pluginsNeedsSetup++
       needsReview(key, title)
     }
-    if (state === 'error') {
+    if (state === 'error' || state === 'recalled') {
       pluginsError++
       needsReview(key, title)
     }
@@ -356,7 +356,7 @@ export function deriveMarketplaceUpdateSummary(
     if (native.installState === 'not-installed') continue
     const key = `native:${native.id}`
     const title = nativePluginLocaleText(native.manifest, locale).title
-    if (native.runState.state === 'failed') {
+    if (native.runState.state === 'failed' || native.recall?.stopped) {
       nativePluginsError++
       needsReview(key, title)
     }

@@ -4,7 +4,7 @@
 import { Key01Icon } from '@hugeicons/core-free-icons'
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { displayTitle, specInputs, type MarketServer, type MarketSkill } from '@shared/marketplace'
+import { skillTitle, specInputs, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import { groupMcpInputs } from '@shared/marketplace-item'
 import type { InstalledYuyuPlugin } from '@shared/plugins'
 import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
@@ -46,6 +46,7 @@ import {
 } from './actions'
 import { AgentPicker, InputLabel, MoreOptions } from './install'
 import { setPluginToolAgents } from './plugin-actions'
+import { useBotRow } from './bots-here'
 import { RemovesList, type RemovedRow } from './uninstall-parts'
 
 /** New values for a server's inputs: one typed replaces its value, Clear removes it. */
@@ -225,7 +226,7 @@ export function SkillAgentsDialog({
   const scope = useHostScope()
   return (
     <ChooseAgentsDialog
-      name={displayTitle(skill.name)}
+      name={skillTitle(skill)}
       value={skill.agents}
       open={open}
       onOpenChange={onOpenChange}
@@ -375,6 +376,7 @@ export function UninstallDialog({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const botRow = useBotRow('mcp', server)
   const rows: RemovedRow[] = [
     ...(oauth
       ? [
@@ -396,6 +398,7 @@ export function UninstallDialog({
           },
         ]
       : []),
+    ...botRow,
   ]
   return (
     <ConfirmDialog

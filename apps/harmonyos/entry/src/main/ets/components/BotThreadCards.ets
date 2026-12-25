@@ -2,18 +2,33 @@
 // 1:1 port of Kettu for iOS BotThreadCards.swift.
 
 import {
-  botGrantDisplayName,
+  analyzeBotChange,
+  approvalCardCopy,
+  BOT_TOOLS_FOLD_LIMIT,
+  botGrantDisplayLabel,
+  botToolKindLabel,
+  listHasHidden,
+  textShownWhole,
+  visibleInlineText,
+  visibleText,
   containsArtifactLink,
   isBotRequestInterrupted,
   isBotRequestWorking,
   isBotSessionDetachEligible,
   isExternalBotSource,
   parseMarkdown,
+  SIGHT_STEPS,
+  TargetSight,
+  targetSightKey,
   wordedText,
 } from '@yuyu/kit';
 import type {
   BotChangeDecision,
+  BotChangeDiffRow,
   BotChangeEntry,
+  BotChangeGrantLine,
+  BotChangeSummary,
+  BotChangeToolLine,
   BotDispatchEntry,
   BotGrant,
   BotHandoffEntry,
@@ -21,12 +36,14 @@ import type {
   BotRequest,
   BotRequestSourceKind,
   BotRequestStatus,
+  ThreadEntry,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
-import { botV2Strings } from '../theme/BotV2Strings';
+import { requestStrings } from '../theme/RequestStrings';
+import { botV2Strings, grantLevelTone, sshLevelTone } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotAvatarView } from './BotAvatarView';
@@ -36,6 +53,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { MarkdownText } from './MarkdownText';
 import { TurnDots } from './TurnDots';
+import { ExpandableCode } from './PermissionTargetBox';
 import { RequestWaitingFooter } from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
@@ -573,7 +591,7 @@ export struct BotHandoffRow {
           botHostId: this.hostId,
           botId: this.entry.botId,
           botUpdatedAt: this.store.botById(this.hostId, this.entry.botId)!.updatedAt,
-          customImageUrl: this.store.botAvatars[`${this.hostId}/${this.entry.botId}`] ?? '',
+          customImageUrl: this.store.botAvatarUrl(this.hostId, this.entry.botId),
           palette: this.palette,
           isDark: this.isDark,
           quiet: true,
@@ -633,20 +651,70 @@ export struct BotChangeCard {
   @ObjectLink store: AppStore;
   @Prop fullSessionId: string;
   @Prop hostId: string;
-  @Prop entry: BotChangeEntry;
+  @Prop @Watch('syncSight') entry: BotChangeEntry;
   @Prop online: boolean = true;
   @Prop answersInDock: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @State private pendingTick: number = 0;
+  @State @Watch('syncSight') contentOpenedKey: string = '';
+  private sight: TargetSight = new TargetSight();
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
   onEditFirstBot: (hostId: string, prefill: NewBotPrefill) => void = () => {};
 
+  private contentKey(): string {
+    return `${this.entry.id}\n${this.entry.bot.roleMarkdown ?? ''}\n${this.entry.before?.roleMarkdown ?? ''}\n${this.entry.bot.ownTools?.length ?? 0}`;
+  }
+
+  private contentOpen(): boolean {
+    return this.contentOpenedKey === this.contentKey();
+  }
+
+  private changeSummary(): BotChangeSummary {
+    return analyzeBotChange(
+      this.entry,
+      this.lang,
+      (id: string): string => this.store.agentNameForHost(this.hostId, id),
+      (g: BotGrant): string => this.grantLabel(g),
+    );
+  }
+
+  private hasHiddenContent(sum: BotChangeSummary): boolean {
+    const open = this.contentOpen();
+    if (listHasHidden(sum.toolLines.length, BOT_TOOLS_FOLD_LIMIT, open)) return true;
+    if (sum.roleChanged) {
+      if (sum.roleBefore.length > 0 && !textShownWhole(sum.roleBefore, open)) return true;
+      if (sum.roleAfter.length > 0 && !textShownWhole(sum.roleAfter, open)) return true;
+    }
+    return false;
+  }
+
   aboutToDisappear(): void {
     this.pendingActions.dispose();
+    this.sight.forget();
+  }
+
+  private sightKey(): string {
+    const row: ThreadEntry = { id: this.entry.id, kind: 'bot_change', createdAt: 0, botChange: this.entry };
+    return targetSightKey(row);
+  }
+
+  private cardShownWhole(): boolean {
+    const sum = this.changeSummary();
+    return !sum.unlistedDiff && !this.hasHiddenContent(sum);
+  }
+
+  private setContentOpen(open: boolean): void {
+    this.contentOpenedKey = open ? this.contentKey() : '';
+    this.syncSight();
+  }
+
+  syncSight(): void {
+    if (this.entry.outcome !== undefined) this.sight.forget();
+    else this.sight.sync(this.sightKey(), this.cardShownWhole());
   }
 
   private isBusy(): boolean {
@@ -667,12 +735,7 @@ export struct BotChangeCard {
   }
 
   private grantLabel(g: BotGrant): string {
-    if (g.kind === 'ssh' || g.kind === 'mcp_tool') return botGrantDisplayName(g);
-    const hostName = g.hostId !== null ? (this.store.hostById(g.hostId)?.name ?? g.hostName ?? g.hostId)
-      : (this.store.hostById(this.hostId)?.name ?? this.hostId);
-    if (g.kind === 'computer') return hostName;
-    const leaf = botGrantDisplayName(g);
-    return leaf.length > 0 ? `${leaf} · ${hostName}` : hostName;
+    return botGrantDisplayLabel(g, this.store, this.hostId, this.lang, botV2Strings(this.lang).wholeComputer);
   }
 
   private buildPrefill(): NewBotPrefill {
@@ -755,10 +818,21 @@ export struct BotChangeCard {
 
   private async submit(decision: BotChangeDecision): Promise<void> {
     if (!this.online) return;
+    if (decision === 'confirm') {
+      const sum = this.changeSummary();
+      if (sum.unlistedDiff || this.hasHiddenContent(sum)) return;
+    }
     await this.pendingActions.run(
       `bc:${decision}`,
       async (): Promise<void> => {
-        await this.store.answerBotChange(this.fullSessionId, this.entry.id, decision, this.entry.bot.keepSessions);
+        await this.store.answerBotChange(
+          this.fullSessionId,
+          this.entry.id,
+          decision,
+          this.entry.bot.keepSessions,
+          undefined,
+          decision === 'confirm' ? ['tools'] : undefined,
+        );
       },
       {
         groupKey: 'bot_change',
@@ -831,6 +905,7 @@ export struct BotChangeCard {
               if (this.entry.proposer.avatar !== undefined) {
                 BotAvatarView({
                   avatar: this.entry.proposer.avatar,
+                  customImageUrl: this.store.botAvatarUrl(this.hostId, this.entry.proposer.botId ?? ''),
                   avatarSize: 18,
                   fallbackName: this.entry.proposer.botName,
                   botHostId: this.entry.proposer.botId !== undefined ? this.hostId : '',
@@ -855,61 +930,53 @@ export struct BotChangeCard {
             .padding({ bottom: 4 });
           }
 
-          Row({ space: 10 }) {
-            Text(botStrings(this.lang).agentLabel)
-              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .width(64);
-            Text(this.store.agentNameForHost(this.hostId, this.entry.bot.agentId))
-              .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontColor(this.palette.ink)
-              .layoutWeight(1);
-          }
-          if (this.entry.bot.description.length > 0) {
-            Row({ space: 10 }) {
-              Text(botStrings(this.lang).aboutLabel)
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          ForEach(this.changeSummary().rows, (row: BotChangeDiffRow) => {
+            Column({ space: 2 }) {
+              Text(row.label)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
-                .width(64);
-              Text(this.entry.bot.description)
-                .fontSize(scaledFont(13, this.store.textSizeIndex))
-                .fontColor(this.palette.ink2)
-                .maxLines(3)
-                .layoutWeight(1);
+                .width('100%');
+              if (row.before.length > 0) {
+                Text(`${approvalCardCopy(this.lang).botChangeBefore}: ${visibleText(row.before)}`)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .width('100%');
+                Text(`${approvalCardCopy(this.lang).botChangeNow}: ${visibleText(row.after)}`)
+                  .fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink)
+                  .width('100%');
+              } else {
+                Text(visibleText(row.after))
+                  .fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .width('100%');
+              }
             }
-            .alignItems(VerticalAlign.Top);
-          }
-          Row({ space: 10 }) {
-            Text(botStrings(this.lang).limitsLabel)
-              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .width(64);
-            Text(this.limitsSummaryText())
-              .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontColor(this.palette.ink2)
-              .layoutWeight(1);
-          }
-          if (this.entry.bot.grants !== undefined && this.entry.bot.grants.length > 0) {
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }, (row: BotChangeDiffRow): string => `bcr-${row.key}-${row.before}-${row.after}`);
+
+          if (this.changeSummary().grantLines.length > 0) {
             Column({ space: 5 }) {
               Text(botV2Strings(this.lang).resources)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3);
-              ForEach(this.entry.bot.grants, (g: BotGrant, idx: number) => {
+              ForEach(this.changeSummary().grantLines, (gl: BotChangeGrantLine) => {
                 Row({ space: 6 }) {
                   YuyuIcon({
-                    icon: g.kind === 'mcp_tool'
+                    icon: gl.grant.kind === 'mcp_tool'
                       ? 'mcp'
-                      : (g.kind === 'ssh' ? 'terminal' : (g.kind === 'computer' ? 'computer' : 'folder')),
+                      : (gl.grant.kind === 'ssh' ? 'terminal' : (gl.grant.kind === 'computer' ? 'computer' : 'folder')),
                     iconSize: 12,
-                    tint: this.isWiderGrant(idx) ? this.palette.warning : this.palette.ink3,
+                    tint: gl.grantIndex >= 0 && this.isWiderGrant(gl.grantIndex) ? this.palette.warning : this.palette.ink3,
                   });
-                  Text(this.grantLabel(g))
+                  Text(visibleInlineText((gl.kind === 'added' ? '+ ' : (gl.kind === 'removed' ? '- ' : '')) + gl.label))
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .fontColor(gl.kind === 'removed' ? this.palette.dangerStrong : this.palette.ink)
+                    .wordBreak(WordBreak.BREAK_ALL)
                     .layoutWeight(1);
-                  if (this.isWiderGrant(idx)) {
+                  if (gl.grantIndex >= 0 && this.isWiderGrant(gl.grantIndex)) {
                     Text(botV2Strings(this.lang).widerThanProposer)
                       .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
@@ -918,7 +985,23 @@ export struct BotChangeCard {
                       .backgroundColor(this.palette.warningTint)
                       .borderRadius(999);
                   }
-                  if (g.kind === 'mcp_tool') {
+                  if (gl.kind === 'changed') {
+                    Text(`${gl.beforeLevel} → ${gl.afterLevel}`)
+                      .fontSize(scaledFont(11, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(gl.grant.kind === 'mcp_tool'
+                        ? this.palette.control
+                        : (gl.grant.kind === 'ssh'
+                          ? sshLevelTone(gl.grant.level, this.palette).ink
+                          : grantLevelTone(gl.grant.level, this.palette).ink))
+                      .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                      .backgroundColor(gl.grant.kind === 'mcp_tool'
+                        ? this.palette.controlTint
+                        : (gl.grant.kind === 'ssh'
+                          ? sshLevelTone(gl.grant.level, this.palette).tint
+                          : grantLevelTone(gl.grant.level, this.palette).tint))
+                      .borderRadius(999);
+                  } else if (gl.grant.kind === 'mcp_tool') {
                     Text(botV2Strings(this.lang).alwaysAllowedBadge)
                       .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
@@ -926,16 +1009,16 @@ export struct BotChangeCard {
                       .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                       .backgroundColor(this.palette.controlTint)
                       .borderRadius(999);
-                  } else if (g.kind === 'ssh') {
+                  } else if (gl.grant.kind === 'ssh') {
                     BotSshLevelPill({
-                      level: g.level,
+                      level: gl.grant.level,
                       palette: this.palette,
                       lang: this.lang,
                       textSizeIndex: this.store.textSizeIndex,
                     });
                   } else {
                     BotGrantLevelPill({
-                      level: g.level,
+                      level: gl.grant.level,
                       palette: this.palette,
                       lang: this.lang,
                       textSizeIndex: this.store.textSizeIndex,
@@ -943,12 +1026,101 @@ export struct BotChangeCard {
                   }
                 }
                 .width('100%')
-                .alignItems(VerticalAlign.Center);
-              }, (_g: BotGrant, idx: number): string => `bg-${idx}`);
+                .alignItems(VerticalAlign.Top);
+              }, (gl: BotChangeGrantLine): string => gl.key);
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
             .padding({ top: 4 });
+          }
+
+          if (this.changeSummary().toolLines.length > 0) {
+            Column({ space: 4 }) {
+              Text(approvalCardCopy(this.lang).botChangeToolsLabel)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+              ForEach(
+                this.changeSummary().toolLines.slice(0, this.contentOpen() ? this.changeSummary().toolLines.length : BOT_TOOLS_FOLD_LIMIT),
+                (tl: BotChangeToolLine) => {
+                  Column({ space: 1 }) {
+                    Text(`${tl.kind === 'added' ? '+ ' : (tl.kind === 'removed' ? '- ' : '')}${botToolKindLabel(tl.toolKind, this.lang)} · ${visibleText(tl.title)}`)
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontColor(tl.kind === 'removed' ? this.palette.dangerStrong : this.palette.ink)
+                      .width('100%');
+                    if (tl.note.length > 0) {
+                      Text(tl.note)
+                        .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                        .fontColor(this.palette.dangerStrong)
+                        .width('100%');
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                },
+                (tl: BotChangeToolLine): string => tl.key,
+              );
+              if (this.changeSummary().toolLines.length > BOT_TOOLS_FOLD_LIMIT) {
+                Text(this.contentOpen() ? requestStrings(this.lang).hideDetails : requestStrings(this.lang).targetOpen)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.control)
+                  .padding({ top: 2, bottom: 2 })
+                  .onClick((): void => { this.setContentOpen(!this.contentOpen()); });
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding({ top: 4 });
+          }
+
+          if (this.changeSummary().roleChanged) {
+            Column({ space: 4 }) {
+              if (this.changeSummary().roleBefore.length > 0) {
+                Text(`${approvalCardCopy(this.lang).botChangeRoleLabel} (${approvalCardCopy(this.lang).botChangeBefore})`)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+                ExpandableCode({
+                  content: this.changeSummary().roleBefore,
+                  open: this.contentOpen(),
+                  palette: this.palette,
+                  lang: this.lang,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onOpenChange: (open: boolean): void => { this.setContentOpen(open); },
+                });
+              }
+              Text(this.entry.before !== undefined
+                ? `${approvalCardCopy(this.lang).botChangeRoleLabel} (${approvalCardCopy(this.lang).botChangeNow})`
+                : approvalCardCopy(this.lang).botChangeRoleLabel)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+              if (this.changeSummary().roleAfter.length > 0) {
+                ExpandableCode({
+                  content: this.changeSummary().roleAfter,
+                  open: this.contentOpen(),
+                  palette: this.palette,
+                  lang: this.lang,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onOpenChange: (open: boolean): void => { this.setContentOpen(open); },
+                });
+              } else {
+                Text(approvalCardCopy(this.lang).botChangeNone)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .width('100%');
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding({ top: 4 });
+          }
+
+          if (this.changeSummary().unlistedDiff) {
+            Text(approvalCardCopy(this.lang).botChangeUnlistedWarning)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.dangerStrong)
+              .width('100%')
+              .padding({ top: 4 });
           }
           if (this.entry.action === 'delete' && (this.entry.sessions ?? 0) > 0) {
             Row({ space: 10 }) {
@@ -993,27 +1165,40 @@ export struct BotChangeCard {
                 .enabled(this.online && !this.isBusy())
                 .onClick((): void => { void this.submit('decline'); });
 
-              Button({ type: ButtonType.Normal }) {
-                Row({ space: 5 }) {
-                  if (this.isSpinning('confirm')) {
-                    TurnDots({
-                      phase: 'chase',
-                      color: this.entry.action === 'delete' ? this.palette.dangerStrong : this.palette.primaryInk,
-                      dotGridSize: 12,
-                      reduceMotion: this.store.reduceMotion,
-                    });
-                  }
-                  Text(this.confirmTitle())
+              if (!this.changeSummary().unlistedDiff) {
+                if (this.hasHiddenContent(this.changeSummary())) {
+                  Button(requestStrings(this.lang).targetOpen)
+                    .layoutWeight(1)
+                    .height(38)
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
-                    .fontColor(this.entry.action === 'delete' ? this.palette.dangerStrong : this.palette.primaryInk);
+                    .fontColor(this.palette.primaryInk)
+                    .backgroundColor(this.palette.primaryBg)
+                    .borderRadius(10)
+                    .onClick((): void => { this.setContentOpen(true); });
+                } else {
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 5 }) {
+                      if (this.isSpinning('confirm')) {
+                        TurnDots({
+                          phase: 'chase',
+                          color: this.entry.action === 'delete' ? this.palette.dangerStrong : this.palette.primaryInk,
+                          dotGridSize: 12,
+                          reduceMotion: this.store.reduceMotion,
+                        });
+                      }
+                      Text(this.confirmTitle())
+                        .fontSize(scaledFont(14, this.store.textSizeIndex))
+                        .fontColor(this.entry.action === 'delete' ? this.palette.dangerStrong : this.palette.primaryInk);
+                    }
+                  }
+                    .layoutWeight(1)
+                    .height(38)
+                    .backgroundColor(this.entry.action === 'delete' ? this.palette.dangerTint : this.palette.primaryBg)
+                    .borderRadius(10)
+                    .enabled(this.online && !this.isBusy())
+                    .onClick((): void => { void this.submit('confirm'); });
                 }
               }
-                .layoutWeight(1)
-                .height(38)
-                .backgroundColor(this.entry.action === 'delete' ? this.palette.dangerTint : this.palette.primaryBg)
-                .borderRadius(10)
-                .enabled(this.online && !this.isBusy())
-                .onClick((): void => { void this.submit('confirm'); });
             }
             .width('100%');
 
@@ -1060,7 +1245,13 @@ export struct BotChangeCard {
       .width('100%')
       .backgroundColor(this.palette.card)
       .borderRadius(16)
-      .border({ width: 1, color: this.palette.attRing });
+      .border({ width: 1, color: this.palette.attRing })
+      .onAreaChange((_old: Area, next: Area): void => {
+        this.sight.setCardHeight(Number(next.height));
+      })
+      .onVisibleAreaChange(SIGHT_STEPS, (_visible: boolean, part: number): void => {
+        this.sight.report(this.sightKey(), part, this.cardShownWhole());
+      });
     }
   }
 }

@@ -68,6 +68,7 @@ import { HostIcon } from './HostIcon';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
+import { Scrim } from './Scrim';
 
 function formatClockTime(epochMs: number): string {
   const dt = new Date(epochMs);
@@ -163,11 +164,7 @@ export struct SessionOutlineSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: this.palette.scrim, onBack: (): void => this.onDismiss() });
 
       Column({ space: 12 }) {
         Column()
@@ -371,11 +368,7 @@ export struct SessionBranchesSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: this.palette.scrim, onBack: (): void => this.onDismiss() });
 
       Column({ space: 12 }) {
         Column()
@@ -612,11 +605,7 @@ export struct SessionExportSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: this.palette.scrim, onBack: (): void => this.onDismiss() });
 
       Column({ space: 14 }) {
         Column()
@@ -871,8 +860,12 @@ export struct SessionDelegateSheet {
     try {
       if (this.selectedHostId === this.originHostId && this.sameHostAgents.length > 0) {
         const rawId = rawSessionIdOf(this.originFullSessionId, this.originHostId);
-        const params = encodeDelegateSessionParams(rawId, this.selectedAgentId, prompt, undefined, title || undefined, this.lang);
-        const res = await this.store.requestHost(this.originHostId, 'sessions.delegate', params as Object);
+        const res = await this.store.sendOnce(this.originHostId, 'delegate', rawId, [this.selectedAgentId, title, prompt],
+          (requestId: string): Promise<Object | null> => {
+            const params = encodeDelegateSessionParams(rawId, this.selectedAgentId, prompt, undefined, title || undefined,
+              this.lang, requestId);
+            return this.store.requestHost(this.originHostId, 'sessions.delegate', params as Object);
+          });
         const newRawId = extractSessionIdFromResult(res);
         if (newRawId.length > 0) {
           showAppToast(sessionStrings(this.lang).delegateStartedToast.replace('{host}', targetHostName), '', undefined, 'check', 2.2);
@@ -927,7 +920,7 @@ export struct SessionDelegateSheet {
       this.onDismiss();
       this.onDelegated(newFullId);
     } catch (error) {
-      this.errorText = (error as Error).message;
+      this.errorText = this.store.sendFailureWords(this.selectedHostId, error as Error, this.lang);
     } finally {
       this.submitting = false;
     }
@@ -935,11 +928,7 @@ export struct SessionDelegateSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: this.palette.scrim, onBack: (): void => this.onDismiss() });
 
       Column({ space: 12 }) {
         Column()
@@ -1224,11 +1213,7 @@ export struct ForkChoiceSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => { if (!this.busy) this.onDismiss(); });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { if (!this.busy) this.onDismiss(); } });
 
       Column({ space: 12 }) {
         Column()

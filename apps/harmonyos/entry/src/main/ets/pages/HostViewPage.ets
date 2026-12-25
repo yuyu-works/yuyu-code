@@ -107,6 +107,7 @@ export struct HostViewPage {
   @State renameSaving: boolean = false;
   @State renameError: string = '';
   @State showFolderBrowser: boolean = false;
+  @State showIconPicker: boolean = false;
   @State iconPickerProject: Project | null = null;
   @State confirmRemoveHost: boolean = false;
   @State projectQuery: string = '';
@@ -481,8 +482,8 @@ export struct HostViewPage {
         palette: this.palette,
         lang: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
-        onDismiss: (): void => { this.iconPickerProject = null; },
-        onSaved: (): void => { this.iconPickerProject = null; },
+        onDismiss: (): void => { this.showIconPicker = false; },
+        onSaved: (): void => { this.showIconPicker = false; },
       });
     }
   }
@@ -497,10 +498,6 @@ export struct HostViewPage {
         isDark: this.isDark,
         textScaleIndex: this.store.textSizeIndex,
         onBack: (): void => { this.activeSubPage = ''; },
-        onOpenAgent: (agentId: string): void => {
-          this.activeSubPage = '';
-          this.onOpenAgent(agentId);
-        },
       });
     } else if (this.activeSubPage === 'ssh') {
       SshServersPage({
@@ -675,16 +672,13 @@ export struct HostViewPage {
                       .fontSize(scaledFont(14, this.store.textSizeIndex))
                       .fontWeight(600)
                       .fontColor(this.palette.ink);
-                    Row({ space: 4 }) {
-                      Column().width(6).height(6).borderRadius(3).backgroundColor(this.palette.online);
-                      Text(providersThemesStrings(this.strings.language).liveBadge)
-                        .fontSize(scaledFont(11, this.store.textSizeIndex))
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.success);
-                    }
-                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                    .borderRadius(999)
-                    .backgroundColor(this.palette.successTint);
+                    Text(providersThemesStrings(this.strings.language).liveBadge)
+                      .fontSize(scaledFont(11, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.success)
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .borderRadius(999)
+                      .backgroundColor(this.palette.successTint);
                   }
                   if (this.loadState() !== undefined) {
                     HostLoadLine({
@@ -852,7 +846,7 @@ export struct HostViewPage {
                         .width(34).height(34).borderRadius(9)
                         .backgroundColor(this.palette.subtle)
                         .onClick((): void => {
-                          if (this.online()) this.iconPickerProject = project;
+                          if (this.online()) { this.iconPickerProject = project; this.showIconPicker = true; }
                         });
 
                         Column({ space: 2 }) {
@@ -888,7 +882,7 @@ export struct HostViewPage {
                       .padding({ left: 14, right: 14, top: 10, bottom: 10 })
                       .width('100%')
                       .onClick((): void => {
-                        if (this.online()) this.iconPickerProject = project;
+                        if (this.online()) { this.iconPickerProject = project; this.showIconPicker = true; }
                       });
                     }
                   }, (project: Project): string => `${project.path}:${project.name}:${project.icon?.kind ?? ''}:${project.icon?.value ?? ''}`);
@@ -987,20 +981,18 @@ export struct HostViewPage {
                 // Active failover / primary status row
                 if (this.activeRouteInfo() !== null && this.host()?.connection !== 'offline') {
                   Row({ space: 8 }) {
-                    Column()
-                      .width(8)
-                      .height(8)
-                      .borderRadius(4)
-                      .backgroundColor(this.activeRouteInfo()!.isFailover ? this.palette.warning : this.palette.online);
                     Text(this.activeRouteInfo()!.isFailover
                       ? relayComboStrings(this.strings.language).routeFailoverBadge
                         .replace('%d', String(this.activeRouteInfo()!.activeRank ?? 2))
                       : (this.host()?.connection === 'direct'
                         ? relayComboStrings(this.strings.language).routeBadgeDirect
                         : relayComboStrings(this.strings.language).routePrimaryOnline))
-                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.activeRouteInfo()!.isFailover ? this.palette.warning : this.palette.success);
+                      .fontColor(this.activeRouteInfo()!.isFailover ? this.palette.warning : this.palette.success)
+                      .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+                      .backgroundColor(this.activeRouteInfo()!.isFailover ? this.palette.warningTint : this.palette.successTint)
+                      .borderRadius(999);
                     Blank();
                     if (this.host()?.latencyMs !== null && this.host()?.latencyMs !== undefined) {
                       Text(`${this.host()!.latencyMs} ms`)
@@ -1149,6 +1141,7 @@ export struct HostViewPage {
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
         .width('100%');
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
 
@@ -1165,11 +1158,14 @@ export struct HostViewPage {
         showClose: false,
         backgroundColor: this.palette.desk,
       });
-      Column().width(0).height(0).bindSheet(this.iconPickerProject !== null, this.IconPickerModal, {
+      Column().width(0).height(0).bindSheet($$this.showIconPicker, this.IconPickerModal, {
         height: SheetSize.LARGE,
         dragBar: true,
         backgroundColor: this.palette.desk,
-        onDisappear: (): void => { this.iconPickerProject = null; },
+        onDisappear: (): void => {
+          this.showIconPicker = false;
+          this.iconPickerProject = null;
+        },
       });
     }
     .width('100%')

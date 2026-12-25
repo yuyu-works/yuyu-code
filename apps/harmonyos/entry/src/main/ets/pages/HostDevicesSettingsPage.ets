@@ -6,11 +6,16 @@ import type { HostWireEvent } from '../state/LiveSessions';
 import { parseMobileDeviceWireEvent } from '../state/MobileDeviceProtocol';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { deviceProblemLines } from '../state/MobileDeviceProblems';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { terminalDevicesCopy } from '../theme/TerminalDevicesStrings';
+import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle } from '../yuyu/YuyuServerCopy';
+import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow } from '../components/BackStep';
 
 let hostDevicesSettingsWatchSeq: number = 0;
 
@@ -22,10 +27,12 @@ export struct HostDevicesSettingsPage {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @State private loading: boolean = true;
+  @State private loadFailure: HostLoadFailure | null = null;
   @State private allowedIds: string[] = [];
   @State private devices: MobileDeviceInfo[] = [];
   @State private env: MobileDeviceEnvironment | null = null;
   @State private busyId: string = '';
+  private loadSeq: number = 0;
   private deviceListWatchToken: string = '';
   private watchedHostId: string = '';
   private isOnScreen: boolean = false;
@@ -61,6 +68,10 @@ export struct HostDevicesSettingsPage {
 
   onHostChanged(): void {
     if (!this.isOnScreen) return;
+    this.allowedIds = [];
+    this.devices = [];
+    this.env = null;
+    this.loadFailure = null;
     this.syncDeviceListWatch();
     void this.reload();
   }
@@ -104,18 +115,31 @@ export struct HostDevicesSettingsPage {
   }
 
   async reload(): Promise<void> {
+    const seq = ++this.loadSeq;
+    const targetHostId = this.hostId;
     this.loading = true;
+    this.loadFailure = null;
+    const devicesPromise = this.store.listMobileDevicesFull(targetHostId)
+      .catch((): MobileDeviceInfo[] | undefined => undefined);
+    const envPromise = this.store.fetchDevicesEnvironment(targetHostId)
+      .catch((): MobileDeviceEnvironment | undefined => undefined);
     try {
-      const results = await Promise.all([
-        this.store.listAllowedDevices(this.hostId).catch((): string[] => []),
-        this.store.listMobileDevicesFull(this.hostId).catch((): MobileDeviceInfo[] => []),
-        this.store.fetchDevicesEnvironment(this.hostId).catch((): MobileDeviceEnvironment | null => null),
-      ]);
-      this.allowedIds = results[0];
-      this.devices = results[1];
-      this.env = results[2];
+      const allowed = await this.store.listAllowedDevices(targetHostId);
+      const devices = await devicesPromise;
+      const env = await envPromise;
+      if (seq === this.loadSeq && this.hostId === targetHostId) {
+        this.allowedIds = allowed;
+        if (devices !== undefined) this.devices = devices;
+        if (env !== undefined) this.env = env;
+      }
+    } catch (err) {
+      if (seq === this.loadSeq && this.hostId === targetHostId) {
+        this.loadFailure = classifyHostLoadFailure(err);
+      }
     } finally {
-      this.loading = false;
+      if (seq === this.loadSeq && this.hostId === targetHostId) {
+        this.loading = false;
+      }
     }
   }
 
@@ -140,7 +164,7 @@ export struct HostDevicesSettingsPage {
   build() {
     Column({ space: 0 }) {
       Row({ space: 10 }) {
-        Row() { YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink }); }
+        Row() { BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() }); }
           .width(36).height(36).borderRadius(18).backgroundColor(this.palette.subtle)
           .justifyContent(FlexAlign.Center).onClick((): void => this.onBack());
         Text(this.copy().allowedDevices)
@@ -149,20 +173,59 @@ export struct HostDevicesSettingsPage {
 
       Divider().color(this.palette.lineSubtle);
 
-      if (this.loading) {
+      if (this.loading && this.allowedIds.length === 0) {
         Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 }); }
           .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
       } else {
         Scroll() {
           Column({ space: 10 }) {
+            if (this.loadFailure !== null) {
+              if (this.loadFailure.kind === 'older') {
+                Row({ space: 10 }) {
+                  YuyuIcon({ icon: 'info', iconSize: 18, tint: this.palette.ink3 });
+                  Text(hostAdminStrings(this.language).olderHostNotice)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
+                }
+                .width('100%').padding(14).borderRadius(14).backgroundColor(this.palette.subtle)
+                .border({ width: 0.5, color: this.palette.line });
+              } else {
+                Column({ space: 8 }) {
+                  Row({ space: 8 }) {
+                    YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.dangerStrong });
+                    Text(hostSettingsLoadFailedTitle('allowedDevices', this.language))
+                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
+                      .fontColor(this.palette.dangerStrong).layoutWeight(1);
+                  }.width('100%');
+                  Text(hostLoadFailureReason(this.loadFailure, this.language, undefined, this.store.hostById(this.hostId)?.name))
+                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).width('100%');
+                  Row() {
+                    Button(hostAdminStrings(this.language).retry)
+                      .height(34).padding({ left: 14, right: 14 })
+                      .fontSize(scaledFont(13, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink).backgroundColor(this.palette.card)
+                      .border({ width: 0.5, color: this.palette.line })
+                      .borderRadius(10)
+                      .enabled(!this.loading)
+                      .onClick((): void => { void this.reload(); });
+                  }.width('100%');
+                }
+                .alignItems(HorizontalAlign.Start).width('100%').padding(14).borderRadius(14)
+                .backgroundColor(this.palette.dangerTint)
+                .border({ width: 0.5, color: this.palette.dangerBorder });
+              }
+            }
             if (this.env !== null && this.env.problems.length > 0) {
               Column({ space: 4 }) {
                 Text(this.copy().beforeUsingDevice).fontSize(12.5).fontWeight(600).fontColor(this.palette.warning);
-                Text(this.env.problems.join(' · ')).fontSize(12).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink2);
+                ForEach(deviceProblemLines(this.env.problems, this.language), (line: string) => {
+                  Text(line).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).width('100%');
+                }, (line: string): string => line);
               }.width('100%').padding(12).borderRadius(12).backgroundColor(this.palette.warningTint).alignItems(HorizontalAlign.Start);
             }
             if (this.allowedIds.length === 0) {
-              Text(this.copy().noAllowedDevices).fontSize(14).fontColor(this.palette.ink3).padding(24).width('100%').textAlign(TextAlign.Center);
+              if (this.loadFailure === null) {
+                Text(this.copy().noAllowedDevices).fontSize(14).fontColor(this.palette.ink3).padding(24).width('100%').textAlign(TextAlign.Center);
+              }
             } else {
               ForEach(this.allowedIds, (id: string) => {
                 Row({ space: 10 }) {
@@ -182,7 +245,7 @@ export struct HostDevicesSettingsPage {
               }, (id: string): string => id);
             }
           }.padding({ left: 16, right: 16, top: 16, bottom: 16 + this.bottomInset });
-        }.layoutWeight(1).width('100%');
+        }.align(Alignment.Top).layoutWeight(1).width('100%');
       }
     }
     .width('100%').height('100%').backgroundColor(this.palette.app);

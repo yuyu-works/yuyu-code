@@ -306,7 +306,7 @@ internal fun OverviewPanoramaView(
                 }
                 val liveTile: @Composable (Modifier) -> Unit = { m ->
                     PulseLiveCard(
-                        liveJobs = liveJobs,
+                        liveJobs = remember(liveJobs) { runningLiveJobs(liveJobs) },
                         onClick = { scope.launch { listState.animateScrollToItem(1) } },
                         modifier = m,
                     )
@@ -775,7 +775,7 @@ private fun PulseLiveCard(
                 color = colors.ink,
             )
             Text(
-                text = YuyuStrings.t("jobs (overview)"),
+                text = YuyuStrings.t(if (liveJobs.size == 1) "job (overview)" else "jobs (overview)"),
                 style = YuyuType.tag,
                 color = colors.ink3,
                 modifier = Modifier.padding(bottom = 2.dp),
@@ -1176,7 +1176,7 @@ private fun PanoramaLiveJobRow(
     val dotColor = when (job.state) {
         OverviewLiveJobState.NeedsYou -> colors.attDot
         OverviewLiveJobState.Running -> colors.ok
-        OverviewLiveJobState.Paused -> colors.faint
+        OverviewLiveJobState.Background, OverviewLiveJobState.Paused -> colors.faint
     }
     val elapsed = if (job.startedAtMs > 0L) formatElapsedSince(job.startedAtMs.toDouble()) else ""
 
@@ -1521,10 +1521,10 @@ private fun PanoramaBotsSection(
                         (it.endedAt ?: it.updatedAt) >= dayStartMs.toDouble()
                 }
                 val needsYou = state.waitingBotWorkCount(bot.id) > 0
-                val (statusLabel, statusDot) = when {
-                    needsYou -> YuyuStrings.t("Needs you") to colors.attDot
-                    activeJobs > 0 -> YuyuStrings.t("Busy") to colors.ok
-                    else -> YuyuStrings.t("Idle") to colors.faint
+                val statusLabel = when {
+                    needsYou -> YuyuStrings.t("Needs you")
+                    activeJobs > 0 -> YuyuStrings.t("Busy")
+                    else -> YuyuStrings.t("Idle")
                 }
                 Row(
                     modifier = Modifier
@@ -1561,22 +1561,11 @@ private fun PanoramaBotsSection(
                             maxLines = 1,
                         )
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(statusDot),
-                        )
-                        Text(
-                            text = statusLabel,
-                            style = YuyuType.tag,
-                            color = colors.ink2,
-                        )
-                    }
+                    Text(
+                        text = statusLabel,
+                        style = YuyuType.tag,
+                        color = colors.ink2,
+                    )
                 }
             }
         }

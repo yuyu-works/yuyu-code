@@ -13,7 +13,6 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { formatActivityWorkflowSummary, summarizeActivityWorkflow } from '@shared/activity-workflow'
 import type { SessionSummary } from '@shared/agent-host'
-import { botChatOfSession } from '@shared/bots'
 import { completedKey } from '@shared/completed-selection'
 import type { TaskSummary } from '@shared/workflow'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
@@ -24,6 +23,7 @@ import { setTaskArchived, updateTask } from '@renderer/features/tasks/actions'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
 import { errorMessage } from '@renderer/lib/host'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
+import { useBotChatOfSession } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
   endCompletedSelection,
@@ -275,8 +275,8 @@ export function ActivityView() {
   }
 
   const handleOpenCompletedSession = useCallback(
-    (item: ActivitySession, opened: SessionSummary) => {
-      const ids = unreadIdsForOpen(item, opened, activeIdsRef.current)
+    (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => {
+      const ids = unreadIdsForOpen(item, opened, rolledUp, activeIdsRef.current)
       if (ids.length === 0) return
       void markSessionsRead(ids)
     },
@@ -445,7 +445,7 @@ const ActivitySection = memo(function ActivitySection({
   pickable?: ReadonlySet<string>
   selecting?: boolean
   action?: ReactNode
-  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => void
   onOpenTask?: (item: ActivityTask, opened: TaskSummary) => void
 }) {
   const pickKeyOf = (item: ActivityItem): CompletedPickKey => {
@@ -575,7 +575,7 @@ const ActivitySessionItem = memo(function ActivitySessionItem({
   item: ActivitySession
   pickKey: CompletedPickKey
   showHost: boolean
-  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => void
 }) {
   if (item.botRole === 'main' && item.botId) {
     return (
@@ -610,7 +610,7 @@ const BotMainActivityItem = memo(function BotMainActivityItem({
   botId: string
   pickKey: CompletedPickKey
   showHost: boolean
-  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => void
 }) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
@@ -621,13 +621,14 @@ const BotMainActivityItem = memo(function BotMainActivityItem({
   const onOpen = useMemo(
     () =>
       onOpenSession
-        ? (opened: SessionSummary) => onOpenSession(itemRef.current, opened)
+        ? (opened: SessionSummary, rolledUp = false) =>
+            onOpenSession(itemRef.current, opened, rolledUp)
         : undefined,
     [onOpenSession],
   )
   const bot = useBotsStore((s) => s.byId[botId])
   const channels = useBotChannels(botId)
-  const chat = bot ? botChatOfSession(bot, item.node.summary.id) : null
+  const chat = useBotChatOfSession(bot, item.node.summary.id)
   const channelView = chat?.channel
     ? channels.find((ch) => ch.channelKey === chat.channel!.channelKey)
     : undefined
@@ -676,7 +677,7 @@ const StandardOrBotWorkActivityItem = memo(function StandardOrBotWorkActivityIte
   item: ActivitySession
   pickKey: CompletedPickKey
   showHost: boolean
-  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => void
 }) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
@@ -687,7 +688,8 @@ const StandardOrBotWorkActivityItem = memo(function StandardOrBotWorkActivityIte
   const onOpen = useMemo(
     () =>
       onOpenSession
-        ? (opened: SessionSummary) => onOpenSession(itemRef.current, opened)
+        ? (opened: SessionSummary, rolledUp = false) =>
+            onOpenSession(itemRef.current, opened, rolledUp)
         : undefined,
     [onOpenSession],
   )
@@ -806,7 +808,7 @@ function InterruptedRowActions({ summary }: { summary: SessionSummary }) {
         </button>
       </div>
       {error && (
-        <p role="alert" className="text-[11px] leading-4 text-danger">
+        <p role="alert" className="text-[calc(11px*var(--ui-scale))] leading-4 text-danger">
           {error}
         </p>
       )}

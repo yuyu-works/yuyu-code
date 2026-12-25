@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.android.ui.hosts
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,8 +9,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -202,13 +199,6 @@ private fun MultiRelayChainRow(
 ) {
     val colors = Palette.colors
     val rowTitle = multiRelayEntryTitle(entry)
-    val dotColor = when {
-        entry.locked || !entry.enabled -> colors.faint
-        entry.isConnected -> colors.ok
-        entry.isConnecting -> colors.warning
-        entry.isFailed -> colors.dangerStrong
-        else -> colors.warning
-    }
 
     val statusText = when {
         entry.locked -> YuyuStrings.t("Available on Pro · dedicated low-latency nodes with Remote Desktop support")
@@ -296,24 +286,13 @@ private fun MultiRelayChainRow(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-                Text(
-                    text = statusText,
-                    style = YuyuType.facts,
-                    color = if (entry.isFailed && entry.enabled) colors.dangerStrong else colors.ink3,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = statusText,
+                style = YuyuType.facts,
+                color = if (entry.isFailed && entry.enabled) colors.dangerStrong else colors.ink3,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
         if (entry.locked) {

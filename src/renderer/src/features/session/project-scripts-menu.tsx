@@ -8,11 +8,10 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { toast } from '@renderer/components/ui/toast'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
-import { errorMessage } from '@renderer/lib/host'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import type { SessionWorkspaceModel } from './session-header-hooks'
-import { runProjectScriptInTerminal, SCRIPT_ICON_GLYPH } from './project-scripts'
+import { runProjectScriptInTerminal, SCRIPT_ICON_GLYPH, scriptFailed } from './project-scripts'
 
 /**
  * The project's scripts in the session's More menu, each run in a terminal of the session, then
@@ -28,10 +27,11 @@ export function ProjectScriptsMenu({
   onManage: () => void
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(summary.id)
   const scripts = model.canRunScripts ? model.scripts : []
   return (
     <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
+      <DropdownMenuSubTrigger disabled={kept}>
         <MenuGlyph icon={PlayIcon} />
         {t('workspace.scripts.title')}
       </DropdownMenuSubTrigger>
@@ -39,12 +39,15 @@ export function ProjectScriptsMenu({
         {scripts.map((script) => (
           <DropdownMenuItem
             key={script.id}
+            disabled={kept}
             title={script.command}
-            onClick={() =>
-              void runProjectScriptInTerminal(model, summary.projectPath, script).catch(
-                (failure: unknown) => toast(errorMessage(failure)),
-              )
-            }
+            onClick={() => {
+              if (!pageIsKept(summary.id)) {
+                void runProjectScriptInTerminal(model, summary.projectPath, script).catch(
+                  (failure: unknown) => scriptFailed(script, failure),
+                )
+              }
+            }}
           >
             <MenuGlyph icon={script.icon ? SCRIPT_ICON_GLYPH[script.icon] : PlayIcon} />
             <span className="min-w-0 flex-1 truncate">{script.name}</span>

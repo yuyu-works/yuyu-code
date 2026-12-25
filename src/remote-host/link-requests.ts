@@ -12,6 +12,7 @@ import { bytesOf, findPlaces, isBinary, type Place } from '@shared/remote/places
 import { MAX_UPLOAD_BYTES } from '@shared/remote/streams'
 import { portError } from '@shared/hosts-text'
 import type { PortError } from '@shared/port-rpc'
+import { BEFORE_FIRST_CONNECTION, HeldInput, terminalInput } from '@shared/terminal-input'
 
 /** Bytes the transport may hold before an upload waits for them to leave. */
 const HIGH_WATER = 256 * 1024
@@ -36,10 +37,14 @@ interface Outgoing {
   /** Main's id, which the answer goes back under. */
   id: number
   message: Record<string, unknown>
+  /** When main sent it. */
+  at: number
   /** The id it went on the wire under; null until it went. */
   wire: number | null
   /** Counts its posts, so an upload for one that was posted again stops. */
   attempt: number
+  /** Nobody waits for the answer any more: its streams are given up once it names them. */
+  cancelled?: true
 }
 
 interface Upload {
@@ -91,7 +96,13 @@ export class LinkRequests {
   private readonly downloads = new Map<number, Download>()
   /** Uploads under way, for the host to give one up. */
   private readonly uploads = new Map<number, Outgoing>()
+  /** The typing in terminals that waits for a session. */
+  private readonly held = new HeldInput<Outgoing>((outgoing) => {
+    this.reject(outgoing, { code: 'unavailable', message: 'The host was not connected' })
+  })
   private wire: RequestWire | null = null
+  /** Whether there was a session before. */
+  private attached = false
   private nextWire = 1
   private lastWaiting = false
   /** The link's own requests, under negative ids main never uses, by id. */
@@ -160,10 +171,44 @@ export class LinkRequests {
   /** A request from main, which goes now if a session is up, or on the next. */
   request(message: Record<string, unknown>): void {
     const id = message.id as number
-    const outgoing: Outgoing = { id, message, wire: null, attempt: 0 }
+    const at = this.attached ? Date.now() : BEFORE_FIRST_CONNECTION
+    const outgoing: Outgoing = { id, message, at, wire: null, attempt: 0 }
     this.outgoing.set(id, outgoing)
     this.syncWaiting()
     if (this.wire) this.post(this.wire, outgoing)
+    else this.hold(outgoing)
+  }
+
+  /** Typing in a terminal waits only for a moment; anything else until there is a session. */
+  private hold(outgoing: Outgoing): void {
+    const input = terminalInput(outgoing.message.method, outgoing.message.params)
+    if (input) this.held.hold(outgoing, input, outgoing.at)
+  }
+
+  /**
+   * Gives up a request main no longer waits for: one not sent yet never goes, and the host stops
+   * sending an answer that comes as a stream. An answer in one message cannot be stopped.
+   */
+  cancel(id: number): void {
+    const outgoing = this.outgoing.get(id)
+    if (outgoing) {
+      this.outgoing.delete(id)
+      outgoing.attempt++
+      outgoing.cancelled = true
+    }
+    const awaited = [...this.downloads.values()].find(
+      (download) => download.awaited.message.id === id,
+    )?.awaited
+    if (awaited) this.giveUp(awaited.streams)
+    this.syncWaiting()
+  }
+
+  /** Has the host stop sending these streams. */
+  private giveUp(streams: readonly number[]): void {
+    for (const stream of streams) {
+      this.downloads.delete(stream)
+      this.wire?.send({ type: 'stream.cancel', stream })
+    }
   }
 
   /**
@@ -173,7 +218,16 @@ export class LinkRequests {
   attach(wire: RequestWire, read: number): void {
     this.once?.finish({ error: 'closed' })
     this.wire = wire
+    this.attached = true
     this.syncWaiting()
+    for (const [id, outgoing] of this.byWire) {
+      if (outgoing.cancelled && id > read) this.byWire.delete(id)
+    }
+    // What went and was not read is as old as what never went.
+    for (const outgoing of [...this.outgoing.values()]) {
+      if (outgoing.wire !== null && outgoing.wire > read) this.hold(outgoing)
+    }
+    this.held.release()
     for (const outgoing of this.outgoing.values()) {
       if (outgoing.wire !== null && outgoing.wire <= read) continue
       this.post(wire, outgoing)
@@ -196,6 +250,7 @@ export class LinkRequests {
       own({ type: 'error', id, error: internal('The host is gone') })
     }
     this.outgoing.clear()
+    this.held.clear()
     this.byWire.clear()
     this.downloads.clear()
     this.uploads.clear()
@@ -320,6 +375,11 @@ export class LinkRequests {
     this.outgoing.delete(outgoing.id)
     const message = { ...value, id: outgoing.id }
     const places = value.type === 'response' ? findPlaces(message, 'result', isStreamRef) : []
+    if (outgoing.cancelled) {
+      return this.giveUp(
+        places.map(({ holder, key }) => (holder[key] as { $stream: number }).$stream),
+      )
+    }
     if (places.length === 0) {
       this.syncWaiting()
       return this.toMain(message)
@@ -341,6 +401,7 @@ export class LinkRequests {
     this.byWire.delete(outgoing.wire!)
     this.outgoing.delete(outgoing.id)
     const { stream, size, encoding } = value
+    if (outgoing.cancelled) return this.giveUp(typeof stream === 'number' ? [stream] : [])
     const validEncoding = encoding === undefined || encoding === 'deflate'
     if (
       typeof stream !== 'number' ||

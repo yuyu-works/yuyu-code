@@ -24,7 +24,12 @@ import {
   reconcileFloatingBoardSidePanelMapTransition,
   reconcileFloatingBoardSidePanelTransition,
 } from '@shared/floating-board-auto-hide'
-import { reconcileActiveWorkspaceFilter, type HostWorkspace } from '@shared/host-workspaces'
+import {
+  isWorkspaceFilter,
+  reconcileActiveWorkspaceFilter,
+  type HostWorkspace,
+} from '@shared/host-workspaces'
+import type { MarketplacePluginFilter } from '@shared/marketplace-sync'
 import {
   matchesSubmittedNewSessionDraft,
   resetNewSessionDraftOnDefaultAgentChange,
@@ -39,6 +44,7 @@ import {
   reconcileProjectSortPreference,
   type ProjectSortMode,
 } from '@shared/project-sort'
+import { defaultAgentChoice, startingAgent } from '@shared/agent-availability'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import {
   readActivityViewCollapsed,
@@ -108,11 +114,13 @@ import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desk
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
 import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
-import { isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
+import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeRaw } from '@renderer/lib/storage'
+import { dropFormDrafts, newBotDraftKey } from '@renderer/stores/form-drafts'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
+import { setMarketplacePluginFilter } from '@renderer/stores/marketplace'
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { guardNavigation, guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
@@ -121,7 +129,7 @@ import {
   settingsPlace,
   type SettingsPart,
   type SettingsSection,
-} from '@shared/settings-catalog'
+} from '@shared/settings-places'
 import type { UnsavedGuardScope } from '@shared/unsaved-guard'
 
 /** Pre-filled New Bot draft opened from "Edit first" on a create_bot proposal card. */
@@ -134,6 +142,7 @@ export interface BotPrefillDraft {
   effort: string | null
   grants: BotGrant[]
   limits: BotLimits
+  description?: string
   roleMarkdown: string
   createdBy?: BotCreatedBy
   /** Originating proposal card so Create on New Bot settles it and resumes the proposing turn. */
@@ -207,6 +216,8 @@ type PageView =
       prefill?: BotPrefillDraft
       /** The host a new Bot is made on, null being this computer. */
       hostId?: string | null
+      /** The name of the sidebar group the new Bot goes into. */
+      groupName?: string
     }
   // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view.
   | { kind: 'artifacts'; deleted?: true }
@@ -238,9 +249,21 @@ type PageView =
       hostId: string | null
       pluginId: string
       pageId: string
+      viewId?: undefined
       params?: PluginViewParams
       returnTo?: PluginPageReturn
       restore?: { scrollTop: number; focusId?: string }
+    }
+  // A view of a plugin on a page of its own; `hostId` is the computer the plugin is on.
+  | {
+      kind: 'plugin-page'
+      hostId: string | null
+      pluginId: string
+      viewId: string
+      pageId?: undefined
+      params?: PluginViewParams
+      returnTo?: undefined
+      restore?: undefined
     }
   // Full-page company server setup & TLS certificate verification.
   | { kind: 'team-server-add'; initialUrl?: string; returnToInvite?: string }
@@ -654,6 +677,8 @@ interface ViewStore {
    * device, separate from per-host `botOrder`.
    */
   globalBotOrder: string[]
+  /** Where the user put the merged list's Bot groups, by the keys of their computers' groups. */
+  globalBotGroupOrder: string[]
   /** 用户在侧边栏中手动展开子对话列表的 Bot ID 集合。 */
   expandedBots: Record<string, boolean>
   /** Parent sessions the user collapsed or expanded; others follow activity. */
@@ -736,6 +761,7 @@ interface Persisted {
   hostOrder?: string[]
   botOrder?: Record<string, string[]>
   globalBotOrder?: string[]
+  globalBotGroupOrder?: string[]
   expandedBots?: Record<string, boolean>
   expandedParents: Record<string, boolean>
   familyFinishedExpanded?: Record<string, boolean>
@@ -816,6 +842,9 @@ export const useViewStore = create<ViewStore>()(() => ({
   botOrder: savedBotOrder(saved.botOrder),
   globalBotOrder: Array.isArray(saved.globalBotOrder)
     ? saved.globalBotOrder.filter((id): id is string => typeof id === 'string')
+    : [],
+  globalBotGroupOrder: Array.isArray(saved.globalBotGroupOrder)
+    ? saved.globalBotGroupOrder.filter((id): id is string => typeof id === 'string')
     : [],
   expandedBots: savedBooleanMap(saved.expandedBots),
   expandedParents: saved.expandedParents ?? {},
@@ -1232,6 +1261,7 @@ function serializePersistedView(state: ViewStore): string {
     hostOrder: state.hostOrder,
     botOrder: state.botOrder,
     globalBotOrder: state.globalBotOrder,
+    globalBotGroupOrder: state.globalBotGroupOrder,
     expandedBots: state.expandedBots,
     // Limit persisted expanded parents so 500+ parent sessions do not bloat localStorage.
     expandedParents: remembered(state.expandedParents),
@@ -1295,6 +1325,7 @@ useViewStore.subscribe((state, previous) => {
     state.hostOrder === previous.hostOrder &&
     state.botOrder === previous.botOrder &&
     state.globalBotOrder === previous.globalBotOrder &&
+    state.globalBotGroupOrder === previous.globalBotGroupOrder &&
     state.expandedBots === previous.expandedBots &&
     state.expandedParents === previous.expandedParents &&
     state.familyFinishedExpanded === previous.familyFinishedExpanded &&
@@ -1439,12 +1470,14 @@ useSettingsStore.subscribe((state, previous) => {
       return floatingBoardAutoHidden === s.floatingBoardAutoHidden ? s : { floatingBoardAutoHidden }
     })
   }
+  const starting = startingAgent(state.settings.general)
   if (
     previous.loaded &&
-    (state.settings.general.defaultAgent !== previous.settings.general.defaultAgent ||
-      (state.settings.general.defaultAgent !== null &&
-        state.settings.disabledAgents.includes(state.settings.general.defaultAgent) !==
-          previous.settings.disabledAgents.includes(state.settings.general.defaultAgent)))
+    // A session started elsewhere changes the last used agent, which leaves an open draft alone.
+    (defaultAgentChoice(state.settings.general) !== defaultAgentChoice(previous.settings.general) ||
+      (starting !== null &&
+        state.settings.disabledAgents.includes(starting) !==
+          previous.settings.disabledAgents.includes(starting)))
   ) {
     resetNewSessionDefaultAgent(null)
   }
@@ -2050,7 +2083,7 @@ export function registerOpenAgainListener(listener: OpenAgainListener): void {
   openAgainListener = listener
 }
 
-function guardViewChange(
+export function guardViewChange(
   proceed: () => void,
   options?: { leavesSettings?: boolean; leavesMain?: boolean },
 ): boolean {
@@ -2233,7 +2266,7 @@ export function paneAgent(layout: Layout, paneId: string): AgentId | null {
 }
 
 /** Applies a resolved default agent to a New session pane without marking it as an explicit user pick. */
-export function applyDefaultPaneAgent(paneId: string, agentId: AgentId): void {
+export function applyDefaultPaneAgent(paneId: string, agentId: AgentId | null): void {
   const view = findPane(useViewStore.getState().layout, paneId)?.view
   if (view?.kind !== 'new') return
   const next: Extract<PaneView, { kind: 'new' }> = { ...view, agentId }
@@ -3145,11 +3178,13 @@ export function openBotEditor(
     example,
     prefill,
     hostId = null,
+    groupName,
   }: {
     replace?: boolean
     example?: BotExampleId
     prefill?: BotPrefillDraft
     hostId?: string | null
+    groupName?: string
   } = {},
 ): void {
   if (botId !== null) {
@@ -3157,6 +3192,9 @@ export function openBotEditor(
     return
   }
   guardViewChange(() => {
+    // What an entry brings goes before what was left on the page it opened last time.
+    if (!replace && (example || prefill))
+      dropFormDrafts(newBotDraftKey(hostId, { example, prefill }))
     const open = () =>
       useViewStore.setState((s) => ({
         main: {
@@ -3165,6 +3203,7 @@ export function openBotEditor(
           ...(example ? { example } : {}),
           ...(prefill ? { prefill } : {}),
           ...(botId === null && hostId !== null ? { hostId } : {}),
+          ...(groupName ? { groupName } : {}),
         },
         settings: { ...s.settings, open: false },
       }))
@@ -3189,6 +3228,8 @@ export function openMarketplace(options?: {
   from?: SessionView
   /** 返回目录页时是否恢复离开前的滚动位置。 */
   restoreScroll?: boolean
+  /** 仅云同步后端插件入口传 `'sync'`；其他带明确目标的入口复位为 `'all'`。 */
+  pluginFilter?: MarketplacePluginFilter
 }): void {
   const before = useViewStore.getState()
   guardViewChange(
@@ -3199,14 +3240,32 @@ export function openMarketplace(options?: {
           options.tab !== undefined ||
           options.subtab !== undefined ||
           options.hostId !== undefined ||
-          options.from !== undefined)
+          options.from !== undefined ||
+          options.pluginFilter !== undefined)
 
       let scrollRestoreView: MarketplaceView | null = null
+      const pluginFilterUpdates: {
+        hostId: string | null | undefined
+        filter: MarketplacePluginFilter
+        clearQuery?: boolean
+      }[] = []
+      const activeHostFilter = useViewStore.getState().hostFilter
+      const fallbackHostId =
+        activeHostFilter &&
+        activeHostFilter !== THIS_COMPUTER &&
+        activeHostFilter !== ONLINE_HOSTS &&
+        !isWorkspaceFilter(activeHostFilter)
+          ? activeHostFilter
+          : null
 
       useViewStore.setState((s) => {
         if (!hasExplicitTarget) {
           // 当前已经在市场页且未被设置浮层遮挡时，再次点击市场入口回到市场首页。
           if (s.main.kind === 'marketplace' && !s.settings.open) {
+            pluginFilterUpdates.push(
+              { hostId: s.main.hostId, filter: 'all' },
+              { hostId: undefined, filter: 'all' },
+            )
             const alreadyHome =
               !s.main.item &&
               (!s.main.tab || s.main.tab === 'all') &&
@@ -3235,7 +3294,7 @@ export function openMarketplace(options?: {
           }
         }
 
-        const { hostId, from, restoreScroll } = options
+        const { hostId, from, restoreScroll, pluginFilter } = options
         // 在 Installed 某个页签下点进详情页时，自动继承当前页签，便于返回原分类。
         const inheritedSubtab =
           options.subtab === undefined &&
@@ -3255,12 +3314,29 @@ export function openMarketplace(options?: {
         const keptHost =
           hostId !== undefined
             ? hostId
-            : item && s.main.kind === 'marketplace'
+            : (item || restoreScroll) && s.main.kind === 'marketplace'
               ? s.main.hostId
               : undefined
         const next: MarketplaceView = {
           ...marketplaceView(item, route.tab, keptHost, route.subtab),
           ...(item && from ? { from } : {}),
+        }
+        if (pluginFilter !== undefined) {
+          pluginFilterUpdates.push({
+            hostId: next.hostId,
+            filter: pluginFilter,
+            clearQuery: pluginFilter === 'sync',
+          })
+        } else {
+          const openingItemInPlace =
+            Boolean(item) &&
+            hostId === undefined &&
+            !from &&
+            s.main.kind === 'marketplace' &&
+            !s.settings.open
+          if (!restoreScroll && !openingItemInPlace) {
+            pluginFilterUpdates.push({ hostId: next.hostId, filter: 'all' })
+          }
         }
         if (restoreScroll) scrollRestoreView = next
         return {
@@ -3270,6 +3346,13 @@ export function openMarketplace(options?: {
           ...(route.subtab ? { marketplaceInstalledTab: route.subtab } : {}),
         }
       })
+
+      for (const update of pluginFilterUpdates) {
+        setMarketplacePluginFilter(update.hostId, update.filter, {
+          clearQuery: update.clearQuery,
+          fallbackHostId,
+        })
+      }
 
       // 在历史订阅执行完后登记恢复标记，让目录页与详情页能够恢复离开前的滚动位置并跳过入场动画。
       if (scrollRestoreView) {
@@ -3343,6 +3426,18 @@ export function unpinMarketplaceHost(): void {
         ...(nextMain !== s.main ? { main: nextMain } : {}),
         ...(nextLast !== s.lastMarketplaceView ? { lastMarketplaceView: nextLast } : {}),
       }
+    }),
+  )
+}
+
+/** Shows `next` in place of the listing `item`, as no step of the history; nothing once it was left. */
+export function replaceMarketplaceItem(item: string, next: string): void {
+  inPlace(() =>
+    useViewStore.setState((s) => {
+      const swap = <V extends { item?: string }>(view: V): V => ({ ...view, item: next })
+      const main = s.main.kind === 'marketplace' && s.main.item === item ? swap(s.main) : s.main
+      const last = s.lastMarketplaceView
+      return { main, lastMarketplaceView: last?.item === item ? swap(last) : last }
     }),
   )
 }
@@ -4335,9 +4430,23 @@ export function setSidebarView(sidebarView: SidebarView): void {
 
 /** Toggles the sidebar body between the Activity view and the project list. */
 export function toggleSidebarActivity(): void {
+  // Out of sight, the sidebar opens on Activity whatever it showed before.
+  if (!sidebarInView(useViewStore.getState(), isNarrowWindow())) {
+    setSidebarView('activity')
+    setSidebarPanelOpen(true)
+    return
+  }
   useViewStore.setState((s) => ({
     sidebarView: s.sidebarView === 'activity' ? 'projects' : 'activity',
   }))
+}
+
+/** Whether the sidebar's list is on screen: shown for good, floating, or as a narrow window's drawer. */
+export function sidebarInView(
+  s: Pick<ViewStore, 'sidebarCollapsed' | 'sidebarDrawer' | 'sidebarPeek'>,
+  narrow: boolean,
+): boolean {
+  return narrow ? s.sidebarDrawer : !s.sidebarCollapsed || s.sidebarPeek !== null
 }
 
 /** The panes with `panel` set to `pane`, or closed when null; the last changed comes last. */
@@ -5819,6 +5928,9 @@ export function viewKey(view: HistoryView): string {
     case 'remote-desktop':
       return `remote-desktop:${view.hostId ?? 'self'}`
     case 'plugin-page':
+      if (view.viewId !== undefined) {
+        return `plugin-page:${view.hostId ?? ''}/${view.pluginId}/${view.viewId}`
+      }
       return `plugin-page:${view.hostId ?? ''}:${view.pluginId}:${view.pageId}:${JSON.stringify(view.params ?? {})}`
     case 'team-server-add':
       return `team-server-add:${view.initialUrl ?? ''}`
@@ -5897,6 +6009,7 @@ function stepBetween(before: ViewStore, after: ViewStore, at: number): Step | nu
     page.pluginId === next.pluginId &&
     page.hostId === next.hostId &&
     next.returnTo?.kind === 'page' &&
+    page.pageId !== undefined &&
     page.pageId === next.returnTo.pageId &&
     JSON.stringify(page.params ?? {}) === JSON.stringify(next.returnTo.params ?? {})
   ) {

@@ -81,6 +81,7 @@ import { openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { revealMessage } from '@renderer/stores/reveal'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openBot } from '@renderer/stores/view'
 import { PersonalDeliverablesList } from './personal-deliverables-card'
@@ -119,16 +120,19 @@ function requestTone(
 
 interface Act {
   busy: boolean
+  disabled: boolean
   run: (action: () => Promise<unknown>) => void
 }
 
 /** Runs one action of a receipt at a time and says what the host refused. */
-function useAct(): Act {
+function useAct(sessionId?: string): Act {
+  const kept = useKeptPage(sessionId ?? '')
   const [busy, setBusy] = useState(false)
   return {
     busy,
+    disabled: busy || kept,
     run: (action) => {
-      if (busy) return
+      if (busy || (sessionId && pageIsKept(sessionId))) return
       setBusy(true)
       void action()
         .catch((error: unknown) =>
@@ -301,7 +305,7 @@ function Receipt({
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       variant="destructive"
-                      disabled={act.busy}
+                      disabled={act.disabled}
                       onClick={() => act.run(() => cancelRequest(request.id))}
                     >
                       <Glyph icon={Cancel01Icon} size={14} />
@@ -360,7 +364,7 @@ function CutOffFoot({ request, act }: { request: BotRequest; act: Act }) {
         type="button"
         variant="outline"
         size="dialog"
-        disabled={act.busy}
+        disabled={act.disabled}
         onClick={() => act.run(() => retryPending(request.id))}
       >
         {t('bots:tasks.resumeShort')}
@@ -369,7 +373,7 @@ function CutOffFoot({ request, act }: { request: BotRequest; act: Act }) {
         type="button"
         variant="ghost"
         size="dialog"
-        disabled={act.busy}
+        disabled={act.disabled}
         onClick={() => act.run(() => cancelRequest(request.id))}
       >
         {t('yuyu:personalAgent.ticket.cancelJob')}
@@ -412,7 +416,7 @@ function WaitingFoot({ job, request, act }: { job: Job; request: BotRequest; act
         type="button"
         variant="outline"
         size="dialog"
-        disabled={act.busy || !canMove}
+        disabled={act.disabled || !canMove}
         onClick={() => act.run(() => moveRequest(request.id, null))}
       >
         <Glyph icon={ComputerIcon} size={13} />
@@ -422,7 +426,7 @@ function WaitingFoot({ job, request, act }: { job: Job; request: BotRequest; act
         type="button"
         variant="ghost"
         size="dialog"
-        disabled={act.busy}
+        disabled={act.disabled}
         onClick={() => act.run(() => cancelRequest(request.id))}
       >
         {t('personalAgent.ticket.cancelJob')}
@@ -442,12 +446,12 @@ export function PersonalWorkTicket({
   job: BotReceiptJob
 }) {
   const { t } = useTranslation('yuyu')
-  const { job: live, request } = useLiveJob(stored)
+  const { job: live, request } = useLiveJob(botId, stored)
   const bot = useBotsStore((s) => s.byId[botId])
   const home = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const retryPending = useBotsStore((s) => s.retryPending)
   const hostName = useResolvedHostLabel(live.targetHostId, live.targetHostName, home)
-  const act = useAct()
+  const act = useAct(sessionId)
 
   const reassignedTo = request?.reassignedTo ?? readReassignedTo(stored)
   const reassignedFrom = request?.reassignedFrom ?? readReassignedFrom(stored)
@@ -485,7 +489,7 @@ export function PersonalWorkTicket({
             : normalizeReassignProjectPath(live.projectPath),
           isOriginalActive: OPEN.has(tone),
         }
-  const reassign = useReassign(context)
+  const reassign = useReassign(context, sessionId)
   const stuck = request && (tone === 'failed' || tone === 'expired') ? tone : null
   const deliverables = useMemo(
     () =>
@@ -526,7 +530,7 @@ export function PersonalWorkTicket({
             type="button"
             variant="outline"
             size="dialog"
-            disabled={act.busy}
+            disabled={act.disabled}
             onClick={() => act.run(() => retryPending(live.requestId))}
           >
             {t('personalAgent.ticket.retryJob')}
@@ -571,7 +575,7 @@ export function PersonalHandoffTicket({
   const originBot = useBotsStore((s) => s.byId[originBotId])
   const targetBot = useBotsStore((s) => s.byId[entry.botId])
   const home = useBotsStore((s) => s.homes[originBotId] ?? null) ?? botHost(originBotId)
-  const act = useAct()
+  const act = useAct(sessionId)
 
   // Resolve the live BotHandoffView via 1-to-1 tail-aligned pairing against the thread's handoff
   // entries so reassign + undo or recurring same-title runs never cross-bind to another ticket.
@@ -682,7 +686,7 @@ export function PersonalHandoffTicket({
             : normalizeReassignProjectPath(target.projectPath),
           isOriginalActive: OPEN.has(tone),
         }
-  const reassign = useReassign(context)
+  const reassign = useReassign(context, sessionId)
 
   const failure =
     tone === 'failed'

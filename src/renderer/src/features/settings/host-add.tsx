@@ -10,11 +10,12 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { useCloudOff } from '@renderer/lib/cloud'
 import { isWindows } from '@renderer/lib/platform'
 import { WslListBody } from './host-add-wsl'
 import { useWslAdding } from './wsl-adding'
 import type { HostPairingState, HostStatus, SshAddress } from '@shared/remote/hosts'
-import { pairInput } from '@shared/yuyu/pair-link'
+import { addHostCopyKeys, pairInput } from '@shared/yuyu/pair-link'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { openSettingsItem } from '@renderer/stores/view'
 import { Segmented, SetButton } from './controls'
@@ -128,14 +129,14 @@ function AddHostFlow({
   const { take, abandon } = wsl
   useEffect(() => {
     if (!open || !isWindows) return
+    const buffered = early.current
     const off = window.kettu.hosts.onPairing(({ pairId, pairing }) => {
-      if (!take(pairId, pairing))
-        early.current.set(pairId, [...(early.current.get(pairId) ?? []), pairing])
+      if (!take(pairId, pairing)) buffered.set(pairId, [...(buffered.get(pairId) ?? []), pairing])
     })
     return () => {
       off()
       abandon()
-      early.current.clear()
+      buffered.clear()
     }
   }, [open, take, abandon])
   const { step } = link
@@ -261,6 +262,8 @@ export function AddHostBody({
   targetName?: string
 }) {
   const { t } = useTranslation(['settings', 'common', 'yuyu'])
+  const cloudOff = useCloudOff()
+  const copy = addHostCopyKeys(cloudOff)
   const errorId = useId()
   if (step.kind === 'added') {
     return <Added host={step.host} updated={step.updated} title={title} onDone={onDone} />
@@ -282,7 +285,7 @@ export function AddHostBody({
           {hint ?? (
             <Trans
               t={t}
-              i18nKey="hosts.add.hint"
+              i18nKey={copy.hint}
               components={{
                 code: <code className="k-code" />,
               }}
@@ -292,10 +295,10 @@ export function AddHostBody({
         <input
           value={draft}
           autoFocus
-          aria-label={t('hosts.add.label')}
+          aria-label={t(copy.label)}
           aria-invalid={problem === 'invalid' || undefined}
           aria-describedby={problem ? errorId : undefined}
-          placeholder={t('hosts.add.placeholder')}
+          placeholder={t(copy.placeholder)}
           spellCheck={false}
           autoComplete="off"
           className={DIALOG_MONO_FIELD}
@@ -313,7 +316,9 @@ export function AddHostBody({
               ? t('hosts.keyFailed')
               : problem === 'lookup_failed'
                 ? t('yuyu:pair.failed.lookup')
-                : t(`hosts.add.${problem}`, targetName ? { name: targetName } : undefined)}
+                : problem === 'invalid'
+                  ? t(copy.invalid)
+                  : t(`hosts.add.${problem}`, targetName ? { name: targetName } : undefined)}
           </p>
         )}
       </SettingsDialogBody>
@@ -324,7 +329,7 @@ export function AddHostBody({
         <SetButton
           size="md"
           variant="primary"
-          disabled={pairInput(draft) === null}
+          disabled={pairInput(draft, { allowShortCode: !cloudOff }) === null}
           onClick={() => onSubmit(draft)}
         >
           {submitLabel ?? t('hosts.add.add')}

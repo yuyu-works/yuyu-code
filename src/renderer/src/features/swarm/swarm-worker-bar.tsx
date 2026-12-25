@@ -37,6 +37,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { toggleSidePane, useViewStore } from '@renderer/stores/view'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { SwarmMemberAvatar } from './swarm-avatar'
 import { resolveSwarmModelLabel, type ResolvedSwarmModelLabel } from './swarm-model'
 import { useSwarmContext } from './use-swarm'
@@ -131,18 +132,21 @@ export function SwarmWorkerModelControl({
   swarmMember,
   hostId,
   model,
+  disabled = false,
 }: {
   session: SessionView
   swarmMember: SwarmMemberInfo
   hostId: string | null
   model: ResolvedSwarmModelLabel | null
+  disabled?: boolean
 }) {
+  const levelName = useLevelName()
   const { t } = useTranslation('session')
   const ctx = useSwarmContext(session.id)
   const agentDot = useAgentDot(session.agentId, hostId)
   const rawModel = swarmMember.model ?? session.subagent?.model ?? null
   const displayName = model?.name ?? rawModel ?? t('swarm.workerBar.defaultModel')
-  const displayDetail = model?.detail ?? null
+  const displayDetail = model?.detail ? levelName(model.detail) : null
   const fullLabel = displayDetail ? `${displayName} · ${displayDetail}` : displayName
 
   return (
@@ -152,6 +156,7 @@ export function SwarmWorkerModelControl({
           render={
             <button
               type="button"
+              disabled={disabled}
               className="ui-ccc__model ksw-model-trigger"
               aria-label={t('swarm.workerBar.modelMenuLabel', {
                 name: swarmMember.name,
@@ -179,12 +184,13 @@ export function SwarmWorkerModelControl({
         <DropdownMenuContent side="top" align="end" sideOffset={8} className="w-72">
           <DropdownMenuGroup>
             <DropdownMenuLabel className="truncate">{fullLabel}</DropdownMenuLabel>
-            <p className="px-2 pb-1.5 text-[11.5px] leading-4 text-tertiary">
+            <p className="px-2 pb-1.5 text-[calc(11.5px*var(--ui-scale))] leading-4 text-tertiary">
               {t('swarm.workerBar.modelManagedHint', { name: swarmMember.name })}
             </p>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuItem
+            disabled={disabled}
             onClick={() =>
               ctx.prefillCoordinatorAction('switch-model', {
                 name: swarmMember.name,
@@ -214,6 +220,7 @@ export function SwarmWorkerKilledBar({
   session: SessionView | undefined
   swarmMember: SwarmMemberInfo
 }) {
+  const levelName = useLevelName()
   const { t } = useTranslation('session')
   const { coordinator, goCoordinator } = useGoCoordinator(
     summary.id,
@@ -225,7 +232,7 @@ export function SwarmWorkerKilledBar({
   const resolved = resolveSwarmModelLabel(parentConfig, ownModel)
   const modelLabel = resolved
     ? resolved.detail
-      ? `${resolved.name} · ${resolved.detail}`
+      ? `${resolved.name} · ${levelName(resolved.detail)}`
       : resolved.name
     : null
   const usage = session?.usage && session.usage.size > 0 ? session.usage : null

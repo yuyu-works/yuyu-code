@@ -9,6 +9,7 @@ import type { AppStore } from '../state/AppStore';
 import { openAccountDevices } from '../state/AccountState';
 import { canScanQr, scanPairingQrDetailed } from '../state/PairingScanner';
 import type { ThemePalette } from '../theme/Palette';
+import { damagedPairingsStrings } from '../theme/DamagedPairingsStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -140,6 +141,8 @@ export struct PairingSheet {
         return this.strings.pfUpdateHost;
       case 'other_account':
         return this.strings.pfOtherAccount;
+      case 'storage':
+        return damagedPairingsStrings(this.strings.language).notStored;
       default:
         return this.strings.pfUnknown;
     }

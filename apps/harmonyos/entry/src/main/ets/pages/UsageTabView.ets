@@ -561,9 +561,9 @@ export struct UsageTabView {
     }
     if (this.store.usage!.status?.scanning && this.store.usage!.status!.scanning!.bytes > 0) {
       Column({ space: 8 }) {
-        Text(this.t("Reading agents’ logs", '正在读取智能体日志') + ' · ' + this.store.usage!.status!.scanning!.doneFiles + ' / ' +
-          this.store.usage!.status!.scanning!.files).fontSize(this.font(13)).fontColor(this.palette.ink);
-        Progress({ value: this.store.usage!.status!.scanning!.doneBytes, total: this.store.usage!.status!.scanning!.bytes })
+        Text(this.t("Reading agents’ logs", '正在读取智能体日志') + ' · ' + (this.store.usage!.status?.scanning?.doneFiles ?? 0) + ' / ' +
+          (this.store.usage!.status?.scanning?.files ?? 0)).fontSize(this.font(13)).fontColor(this.palette.ink);
+        Progress({ value: this.store.usage!.status?.scanning?.doneBytes ?? 0, total: this.store.usage!.status?.scanning?.bytes ?? 0 })
           .width('100%').color(this.palette.control);
       }.alignItems(HorizontalAlign.Start).padding(14).width('100%').backgroundColor(this.palette.card)
         .borderRadius(16).margin({ top: 12 })
@@ -600,7 +600,7 @@ export struct UsageTabView {
             this.Dashboard();
           }
           if (this.selection.metric === 'cost' && this.store.usage!.page!.summary.pricesAsOf) {
-            Text(this.t('Costs are estimates at API prices of ', '费用按以下日期的 API 价格估算：') + this.store.usage!.page!.summary.pricesAsOf +
+            Text(this.t('Costs are estimates at API prices of ', '费用按以下日期的 API 价格估算：') + (this.store.usage!.page?.summary.pricesAsOf ?? '') +
               this.t('. Subscription charges may differ.', '。订阅的实际费用可能不同。'))
               .fontSize(this.font(12.5)).fontColor(this.palette.ink3).padding({ top: 12, left: 4, right: 4 });
           }

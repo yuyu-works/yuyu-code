@@ -501,6 +501,13 @@ fun WelcomeScreen(
                             deviceLimitHit = false
                             scope.launch { signedIn(app.signInWithBrowser(activity)) }
                         },
+                        onCancelSignIn = {
+                            signInError = null
+                            cancelWelcomeSignIn(
+                                cancelPendingOAuth = app::cancelPendingOAuth,
+                                cancelAccountSignIn = { scope.launch { app.account.cancelSignIn() } },
+                            )
+                        },
                         onManageDevices = {
                             openExternalUrl(activity, app.account.page("/account/devices/"), inAppTab = true)
                         },
@@ -1813,6 +1820,7 @@ private fun WelcomeStepSignIn(
     deviceLimitHit: Boolean,
     signInError: String?,
     onSignIn: () -> Unit,
+    onCancelSignIn: () -> Unit,
     onManageDevices: () -> Unit,
     onUseLocalInstead: () -> Unit,
 ) {
@@ -1887,6 +1895,7 @@ private fun WelcomeStepSignIn(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val actions = welcomeSignInActions(signingIn = signingIn, deviceLimitHit = deviceLimitHit)
             if (deviceLimitHit) {
                 YuyuButton(
                     text = YuyuStrings.t("Manage devices on kettu.sh"),
@@ -1894,13 +1903,26 @@ private fun WelcomeStepSignIn(
                     onClick = onManageDevices,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                YuyuButton(
-                    text = YuyuStrings.t("Try again"),
-                    style = YuyuButtonStyle.Subtle,
-                    enabled = !signingIn,
-                    onClick = onSignIn,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    YuyuButton(
+                        text = actions.primaryLabel,
+                        style = YuyuButtonStyle.Subtle,
+                        enabled = actions.canSignIn,
+                        onClick = onSignIn,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (actions.showCancel) {
+                        YuyuButton(
+                            text = actions.cancelLabel,
+                            style = YuyuButtonStyle.Subtle,
+                            onClick = onCancelSignIn,
+                        )
+                    }
+                }
                 YuyuButton(
                     text = YuyuStrings.t("Use Local instead"),
                     style = YuyuButtonStyle.Ghost,
@@ -1908,13 +1930,26 @@ private fun WelcomeStepSignIn(
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
-                YuyuButton(
-                    text = if (signingIn) YuyuStrings.t("Signing in…") else YuyuStrings.t("Continue with kettu.sh"),
-                    icon = YuyuIcon.External,
-                    enabled = !signingIn,
-                    onClick = onSignIn,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    YuyuButton(
+                        text = actions.primaryLabel,
+                        icon = if (actions.showCancel) null else YuyuIcon.External,
+                        enabled = actions.canSignIn,
+                        onClick = onSignIn,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (actions.showCancel) {
+                        YuyuButton(
+                            text = actions.cancelLabel,
+                            style = YuyuButtonStyle.Subtle,
+                            onClick = onCancelSignIn,
+                        )
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2100,28 +2135,18 @@ private fun WelcomeStepComputers(
                                     } else {
                                         YuyuStrings.t("Kettu app")
                                     }
-                                    Row(
-                                        verticalAlignment = if (state == AccountComputer.State.RemoteOff) Alignment.Top else Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        ConnectionStatusDot(
-                                            state = if (online) HostLinkVisual.Online else HostLinkVisual.Offline,
-                                            size = 6.dp,
-                                            modifier = if (state == AccountComputer.State.RemoteOff) Modifier.padding(top = 6.dp) else Modifier,
-                                        )
-                                        Text(
-                                            text = when (state) {
-                                                is AccountComputer.State.Connect, is AccountComputer.State.Added ->
-                                                    "${YuyuStrings.t("Online")} · $kindText"
-                                                AccountComputer.State.RemoteOff -> remoteOffNote()
-                                                is AccountComputer.State.Offline -> offlineStatus(state)
-                                            },
-                                            style = YuyuType.facts,
-                                            color = colors.ink3,
-                                            maxLines = if (state == AccountComputer.State.RemoteOff) 4 else 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                                    Text(
+                                        text = when (state) {
+                                            is AccountComputer.State.Connect, is AccountComputer.State.Added ->
+                                                "${YuyuStrings.t("Online")} · $kindText"
+                                            AccountComputer.State.RemoteOff -> remoteOffNote()
+                                            is AccountComputer.State.Offline -> offlineStatus(state)
+                                        },
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
+                                        maxLines = if (state == AccountComputer.State.RemoteOff) 4 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                                 if (state is AccountComputer.State.Added) {
                                     YuyuTag(
