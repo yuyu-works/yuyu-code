@@ -165,6 +165,8 @@ public final class MuxStream: Sendable {
   public var isLocalEnded: Bool { state.withLock { $0.localEnded } }
   public var isRemoteEnded: Bool { state.withLock { $0.remoteEnded } }
   public var isClosed: Bool { state.withLock { $0.closed } }
+  /// What it closed with, if anything.
+  var closeError: HostRequestError? { state.withLock { $0.closeError } }
 
   /// Writes `data` in chunks bounded by frame limit and per-stream `sendCredit`.
   /// Waits for `lane.credit` when `sendCredit == 0` without blocking sibling streams.
