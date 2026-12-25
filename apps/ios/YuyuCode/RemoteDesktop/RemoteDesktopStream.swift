@@ -79,6 +79,8 @@ final class RemoteDesktopStream {
   private(set) var rdNodeName: String?
   private(set) var pendingNodeName: String?
   @ObservationIgnored private var nodeApproval: CheckedContinuation<Bool, Never>?
+  /// The user would rather not go through a node, which holds until they have the desktop opened anew.
+  @ObservationIgnored private var isNodeDeclined = false
   @ObservationIgnored private var requiresManualRetry = false
   private(set) var viewerId: String?
   private(set) var mode: RemoteDesktopMode = .view
@@ -317,6 +319,7 @@ final class RemoteDesktopStream {
   func start() {
     guard !started else { return }
     started = true
+    isNodeDeclined = false
     #if DEBUG
       if RemoteDesktopGallery.isOn {
         startGallery()
@@ -395,6 +398,7 @@ final class RemoteDesktopStream {
   func reconnect(bypassBackoff: Bool = true) {
     reconnection.stop()
     requiresManualRetry = false
+    isNodeDeclined = false
     guard started else {
       start()
       return
@@ -949,6 +953,18 @@ final class RemoteDesktopStream {
     }
   }
 
+  /// Whether the user agreed to `node` before.
+  private func isNodeApproved(_ node: RDNode) -> Bool {
+    guard let account = host.app?.account, let id = account.signedInId.value else { return false }
+    return isSponsoredNodeApproved(node, account: account, id: id)
+  }
+
+  /// The other ways go on without the node.
+  func declineNode() {
+    isNodeDeclined = true
+    resolveNodeApproval(false)
+  }
+
   func resolveNodeApproval(_ accepted: Bool) {
     let continuation = nodeApproval
     nodeApproval = nil
@@ -1001,12 +1017,13 @@ final class RemoteDesktopStream {
         localCursor: localCursorEnabled,
         bypassP2pBackoff: bypassBackoff
       )
-      let session = RemoteDesktopBinarySession.open(via: remote, params: params, after: lastRoute) {
-        [weak self] node in
+      let approveNode: @concurrent @Sendable (RDNode) async -> Bool = { [weak self] node in
         await self?.approveNode(node, generation: gen) ?? false
       }
+      let session = RemoteDesktopBinarySession.open(
+        via: remote, params: params, after: lastRoute, approveNode: isNodeDeclined ? nil : approveNode,
+        isNodeApproved: { [weak self] in await self?.isNodeApproved($0) ?? false })
       binarySession = session
-      ownViewerIds.insert(session.viewerId)
 
       binaryTask = Task { [weak self] in
         for await inbound in session.events {
@@ -1102,6 +1119,7 @@ final class RemoteDesktopStream {
       if readyWidth > 0, readyHeight > 0 {
         pictureSize = CGSize(width: readyWidth, height: readyHeight)
       }
+      ownViewerIds.formUnion(binarySession?.viewerIds ?? [readyViewerId])
       // Its last viewer had control, which this one goes on with.
       if let readyMode, claim.granted(readyMode, controller: controller, own: ownViewerIds) {
         binarySession?.send(.sessionTakeOver)
@@ -1971,14 +1989,25 @@ func approveSponsoredNode(_ node: RDNode, account: AccountModel, id: String, ask
   guard !Task.isCancelled, account.signedInId.value == id, account.relayOn, !account.officialNodesOnly else {
     return false
   }
-  let key = "remoteDesktopSponsorApproval.v1"
+  if isSponsoredNodeApproved(node, account: account, id: id) { return true }
   let owner = account.pairingAccount
-  let binding = "\(account.services.account.absoluteString)\0\(id)\0\(node.id)\0\(node.generation)\0\(node.pin)"
-  let scope = Data(SHA256.hash(data: Data(binding.utf8)))
-  if UserDefaults.standard.data(forKey: key) == scope { return true }
   guard await ask(), !Task.isCancelled, owner.isCurrent, account.signedInId.value == id,
     account.relayOn, !account.officialNodesOnly
   else { return false }
-  UserDefaults.standard.set(scope, forKey: key)
+  UserDefaults.standard.set(sponsorApproval(node, account: account, id: id), forKey: sponsorApprovalKey)
   return true
+}
+
+/// Whether that consent is there already and still holds.
+func isSponsoredNodeApproved(_ node: RDNode, account: AccountModel, id: String) -> Bool {
+  account.signedInId.value == id && account.relayOn && !account.officialNodesOnly
+    && UserDefaults.standard.data(forKey: sponsorApprovalKey) == sponsorApproval(node, account: account, id: id)
+}
+
+private let sponsorApprovalKey = "remoteDesktopSponsorApproval.v1"
+
+/// What the last consent is kept as.
+private func sponsorApproval(_ node: RDNode, account: AccountModel, id: String) -> Data {
+  let binding = "\(account.services.account.absoluteString)\0\(id)\0\(node.id)\0\(node.generation)\0\(node.pin)"
+  return Data(SHA256.hash(data: Data(binding.utf8)))
 }

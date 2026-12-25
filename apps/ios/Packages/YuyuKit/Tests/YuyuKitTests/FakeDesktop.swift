@@ -16,7 +16,11 @@ final class FakeDesktop: Sendable {
     var controls: [MuxStream] = []
     var pictures: [MuxStream] = []
     var endsAt: Point?
-    var heard: [JSONValue] = []
+    /// Whether that goes for the next viewer alone.
+    var endsOne = false
+    /// Whether the next viewer gets no answer at all.
+    var ignoresOne = false
+    var heard: [(viewer: JSONValue, message: JSONValue)] = []
   }
 
   private let key: NoiseKeyPair
@@ -26,19 +30,24 @@ final class FakeDesktop: Sendable {
 
   /// What each viewer opened `rd/control` with, in order.
   var openings: [JSONObject] { state.withLock { $0.openings } }
-  /// What the viewers said on `rd/control`, in order.
-  var heard: [JSONValue] { state.withLock { $0.heard } }
-  /// Whether a viewer's connection is open now.
-  var isWatched: Bool { state.withLock { $0.lanes.contains { !$0.isClosed } } }
+  /// What the viewers said on `rd/control`, in order, or one of them.
+  var heard: [JSONValue] { state.withLock { $0.heard.map(\.message) } }
+  func heard(from viewerId: String) -> [JSONValue] {
+    state.withLock { $0.heard.filter { $0.viewer == .string(viewerId) }.map(\.message) }
+  }
+  /// How many viewers' connections are open now.
+  var viewers: Int { state.withLock { $0.lanes.count { !$0.isClosed } } }
+  var isWatched: Bool { viewers > 0 }
 
   /// The viewer's end of a new connection.
   func connect() -> any Transport {
     let (viewer, computer) = MemoryTransport.pair()
-    let endsAt = state.withLock {
-      $0.lanes.append(computer)
-      return $0.endsAt
+    let isIgnored = state.withLock { state in
+      state.lanes.append(computer)
+      defer { state.ignoresOne = false }
+      return state.ignoresOne
     }
-    if endsAt == .connected { computer.close() } else { Task { await serve(computer) } }
+    if ends(at: .connected) { computer.close() } else if !isIgnored { Task { await serve(computer) } }
     return viewer
   }
 
@@ -62,13 +71,26 @@ final class FakeDesktop: Sendable {
     }
   }
 
-  /// Ends the viewers from now on once they get this far.
-  func endViewers(at point: Point) { state.withLock { $0.endsAt = point } }
+  /// Ends the viewers from now on once they get this far, or the next one alone.
+  func endViewers(at point: Point, justOne: Bool = false) {
+    state.withLock { ($0.endsAt, $0.endsOne) = (point, justOne) }
+  }
+
+  /// Does not even answer the next viewer.
+  func silenceNext() { state.withLock { $0.ignoresOne = true } }
 
   /// Hears and says nothing more on the connections there are, which still look open.
   func silence() {
     state.withLock { state in
       for lane in state.lanes { state.silent.insert(ObjectIdentifier(lane)) }
+    }
+  }
+
+  private func ends(at point: Point) -> Bool {
+    state.withLock { state in
+      guard state.endsAt == point else { return false }
+      if state.endsOne { state.endsAt = nil }
+      return true
     }
   }
 
@@ -111,7 +133,7 @@ final class FakeDesktop: Sendable {
       return request.reject()
     }
     let isPicture = name == RemoteDesktopBinaryConstants.videoChannel
-    if isPicture, state.withLock({ $0.endsAt == .controlled }) { return endAll() }
+    if isPicture, ends(at: .controlled) { return endAll() }
     let stream = request.accept()
     if isPicture {
       state.withLock { $0.pictures.append(stream) }
@@ -133,7 +155,7 @@ final class FakeDesktop: Sendable {
         guard case .data(let chunk) = event else { continue }
         stream.consume(chunk.count)
         let messages = try decoder.push(chunk)
-        state.withLock { $0.heard += messages }
+        state.withLock { $0.heard += messages.map { (viewer, $0) } }
       }
     }
   }
@@ -153,6 +175,7 @@ final class FakeNode: Sendable {
   private struct State {
     var refusals: [Int] = []
     var isDown = false
+    var reads = 0
     var sockets: [FakeNodeSocket] = []
   }
 
@@ -164,6 +187,8 @@ final class FakeNode: Sendable {
 
   /// How often a viewer opened a socket to it.
   var dials: Int { state.withLock { $0.sockets.count } }
+  /// How often it was asked for anything at all.
+  var requests: Int { state.withLock { $0.reads + $0.sockets.count } }
   /// Refuses the next viewers with these codes, in order.
   func refuse(_ codes: [Int]) { state.withLock { $0.refusals = codes } }
   func setDown(_ down: Bool) { state.withLock { $0.isDown = down } }
@@ -178,7 +203,11 @@ final class FakeNode: Sendable {
     return RDRelayDial.System(
       now: now,
       get: { [self] _, _, _ in
-        if state.withLock({ $0.isDown }) { throw URLError(.cannotConnectToHost) }
+        let isDown = state.withLock { state in
+          state.reads += 1
+          return state.isDown
+        }
+        if isDown { throw URLError(.cannotConnectToHost) }
         return info
       },
       socket: { [self] _, _ in
@@ -239,11 +268,14 @@ private final class FakeNodeSocket: RelaySocket {
   }
 }
 
-/// Peers in the same process, whose channels lead to the computer as soon as the phone offers one,
-/// unless nothing gets through to it.
+/// Peers in the same process, whose channels lead to the computer.
 final class FakePeers: PeerSystem {
+  /// What becomes of a punch: it is through as soon as the phone offers one, only once
+  /// `letThrough()` was called, or never.
+  enum Fate { case opens, hangs, fails }
+
   private struct State {
-    var isBlocked = false
+    var fate = Fate.opens
     var made: [FakePeer] = []
   }
 
@@ -252,9 +284,14 @@ final class FakePeers: PeerSystem {
 
   init(_ desktop: FakeDesktop) { self.desktop = desktop }
 
-  /// How many got through.
+  /// How many punches there were, but for those that failed at once.
   var count: Int { state.withLock { $0.made.count } }
-  func block() { state.withLock { $0.isBlocked = true } }
+  /// How many of them are open, or may still be.
+  var open: Int { state.withLock { $0.made }.count { !$0.connectionState.isTerminalFailure } }
+  func punches(_ fate: Fate) { state.withLock { $0.fate = fate } }
+  func letThrough() {
+    for peer in state.withLock({ $0.made }) { peer.connect() }
+  }
   /// Ends those there are, as when the network goes.
   func closeAll() {
     for peer in state.withLock({ $0.made }) { peer.fail() }
@@ -264,8 +301,8 @@ final class FakePeers: PeerSystem {
 
   func createPeerConnection(iceServers: [String]) throws -> any PeerConnection {
     try state.withLock { state in
-      if state.isBlocked { throw TransportError.closed }
-      let peer = FakePeer(desktop)
+      if state.fate == .fails { throw TransportError.closed }
+      let peer = FakePeer(desktop, hangs: state.fate == .hangs)
       state.made.append(peer)
       return peer
     }
@@ -276,13 +313,19 @@ private final class FakePeer: PeerConnection {
   private struct State {
     var phase = PeerConnectionState.new
     var channels: [FakePeerChannel] = []
+    var onOffer: (@Sendable (PeerSessionDescription) -> Void)?
     var onChange: (@Sendable (PeerConnectionState) -> Void)?
   }
 
+  private static let offer = PeerSessionDescription(
+    type: .offer,
+    sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n")
+
   private let desktop: FakeDesktop
+  private let hangs: Bool
   private let state = Mutex(State())
 
-  init(_ desktop: FakeDesktop) { self.desktop = desktop }
+  init(_ desktop: FakeDesktop, hangs: Bool) { (self.desktop, self.hangs) = (desktop, hangs) }
 
   var connectionState: PeerConnectionState { state.withLock { $0.phase } }
   var iceConnectionState: PeerIceState { connectionState == .connected ? .connected : .new }
@@ -295,11 +338,11 @@ private final class FakePeer: PeerConnection {
     onConnectionStateChange: (@Sendable (PeerConnectionState) -> Void)?,
     onIceStateChange: (@Sendable (PeerIceState) -> Void)?
   ) {
-    state.withLock { $0.onChange = onConnectionStateChange }
+    state.withLock { ($0.onOffer, $0.onChange) = (onLocalDescription, onConnectionStateChange) }
   }
 
   func createDataChannel(label: String, ordered: Bool) throws -> any PeerDataChannel {
-    let channel = FakePeerChannel(label: label, computer: desktop.connect())
+    let channel = FakePeerChannel(label: label, desktop: desktop)
     let isConnected = state.withLock { state in
       state.channels.append(channel)
       return state.phase == .connected
@@ -309,7 +352,13 @@ private final class FakePeer: PeerConnection {
   }
 
   func setLocalDescription(type: PeerSessionDescription.Kind) throws {
-    let channels = state.withLock { state in
+    state.withLock { $0.onOffer }?(Self.offer)
+    if !hangs { connect() }
+  }
+
+  func connect() {
+    let channels = state.withLock { state -> [FakePeerChannel] in
+      guard state.phase == .new else { return [] }
       state.phase = .connected
       return state.channels
     }
@@ -336,7 +385,8 @@ private final class FakePeer: PeerConnection {
 
 private final class FakePeerChannel: PeerDataChannel {
   private struct State {
-    var isOpen = false
+    /// The computer's end, once it is open.
+    var computer: (any Transport)?
     var isClosed = false
     var onOpen: (@Sendable () -> Void)?
     var onMessage: (@Sendable (Data) -> Void)?
@@ -344,15 +394,15 @@ private final class FakePeerChannel: PeerDataChannel {
   }
 
   let label: String
-  private let computer: any Transport
+  private let desktop: FakeDesktop
   private let state = Mutex(State())
 
-  init(label: String, computer: any Transport) {
+  init(label: String, desktop: FakeDesktop) {
     self.label = label
-    self.computer = computer
+    self.desktop = desktop
   }
 
-  var isOpen: Bool { state.withLock { $0.isOpen && !$0.isClosed } }
+  var isOpen: Bool { state.withLock { $0.computer != nil && !$0.isClosed } }
   var isClosed: Bool { state.withLock { $0.isClosed } }
   var bufferedAmount: Int { 0 }
   func setBufferedAmountLowThreshold(_ bytes: Int) {}
@@ -366,25 +416,26 @@ private final class FakePeerChannel: PeerDataChannel {
 
   /// The computer answers what it is sent alone, so nothing comes before somebody listens.
   func open() {
+    let computer = desktop.connect()
     let onOpen = state.withLock { state in
-      state.isOpen = true
+      state.computer = computer
       return state.onOpen
     }
-    Task { [weak self, computer] in
+    Task { [weak self] in
       while let data = try? await computer.receive() { self?.state.withLock { $0.onMessage }?(data) }
       self?.close()
     }
     onOpen?()
   }
 
-  func send(_ data: Data) throws { try computer.send(data) }
+  func send(_ data: Data) throws { try state.withLock { $0.computer }?.send(data) }
 
   func close() {
-    let onClose = state.withLock { state in
+    let (computer, onClose) = state.withLock { state in
       defer { state.isClosed = true }
-      return state.isClosed ? nil : state.onClose
+      return (state.computer, state.isClosed ? nil : state.onClose)
     }
-    computer.close()
+    computer?.close()
     onClose?()
   }
 }

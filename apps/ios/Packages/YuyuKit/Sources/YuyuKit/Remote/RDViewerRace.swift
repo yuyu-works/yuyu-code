@@ -76,6 +76,12 @@ struct RDViewerRace: Sendable {
   /// How often `way` was started.
   func tries(of way: RDViewerWay) -> Int { attempts[way]?.tries ?? 0 }
 
+  /// Whether a punch had its time and is still not through.
+  func isPunchLate(at now: Duration) -> Bool {
+    guard let punch = attempts[.punch], punch.state == .trying else { return false }
+    return now >= punch.since + Self.punchFirst
+  }
+
   mutating func gotThrough(_ way: RDViewerWay, at now: Duration) { settle(way, .through, at: now) }
 
   /// `broke` says that its line went, before it was through or since, rather than that somebody

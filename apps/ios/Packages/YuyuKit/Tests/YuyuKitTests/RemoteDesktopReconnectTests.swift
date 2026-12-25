@@ -1,53 +1,7 @@
 import Foundation
-import Synchronization
 import Testing
 
 @testable import YuyuKit
-
-/// Time that passes when a test says so.
-private final class HandClock: Sendable {
-  private struct State {
-    var now: Duration = .zero
-    var sleeper: (until: Duration, wake: CheckedContinuation<Void, any Error>)?
-  }
-
-  private let state = Mutex(State())
-
-  var isSlept: Bool { state.withLock { $0.sleeper != nil } }
-  var clock: RemoteDesktopWatchdogClock {
-    RemoteDesktopWatchdogClock(
-      now: { [self] in state.withLock { $0.now } }, sleep: { [self] in try await sleep($0) })
-  }
-
-  private func sleep(_ delay: Duration) async throws {
-    guard delay > .zero else { return }
-    try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { wake in
-        state.withLock { $0.sleeper = ($0.now + delay, wake) }
-        if Task.isCancelled { take { _ in true }?.resume(throwing: CancellationError()) }
-      }
-    } onCancel: {
-      take { _ in true }?.resume(throwing: CancellationError())
-    }
-  }
-
-  /// Goes to when the sleeper wakes, or to `end` when that comes first. Says whether it woke one.
-  func pass(to end: Duration) -> Bool {
-    let due = take { $0 <= end }
-    if due == nil { state.withLock { $0.now = end } }
-    due?.resume()
-    return due != nil
-  }
-
-  private func take(_ isDue: (Duration) -> Bool) -> CheckedContinuation<Void, any Error>? {
-    state.withLock { state in
-      guard let sleeper = state.sleeper, isDue(sleeper.until) else { return nil }
-      state.now = max(state.now, sleeper.until)
-      state.sleeper = nil
-      return sleeper.wake
-    }
-  }
-}
 
 /// What the app gives the rule, and what the rule had it do.
 @MainActor private final class Desk {
@@ -57,7 +11,7 @@ private final class HandClock: Sendable {
   private(set) var gaveUp = 0
   /// Whether a try goes on, which the rule leaves alone.
   private var isTrying = false
-  private let time = HandClock()
+  private let time = DesktopClock()
   private(set) lazy var rule = RemoteDesktopReconnect(
     clock: time.clock, readiness: { [unowned self] in readiness }, isAllowed: { [unowned self] in isAllowed },
     open: { [unowned self] in

@@ -108,6 +108,11 @@ public actor RemoteChannel: HostChannel {
     public let hostFeatures: Set<String>
     public let hasLocalPeers: Bool
     public let isConnected: Bool
+    /// The clock a desktop's ways are tried by.
+    let clock: RemoteDesktopWatchdogClock
+    /// The turn of the network it was made in, and whether the last punch in it came to nothing.
+    let network: Int
+    let punchFailed: Bool
 
     public var supportsDataLane: Bool { hostFeatures.contains(dataLaneFeature) }
     public var supportsP2p: Bool {
@@ -179,6 +184,8 @@ public actor RemoteChannel: HostChannel {
     public var failbackCooldown: Duration = .seconds(60)
     /// The clock the paths' round trips are taken by, which a test may turn itself.
     var now: @Sendable () -> ContinuousClock.Instant = { .now }
+    /// The same for the ways to a desktop.
+    var desktop = RemoteDesktopWatchdogClock.continuous
 
     public init() {}
   }
@@ -554,6 +561,11 @@ public actor RemoteChannel: HostChannel {
   private var leftPeers: [PeerOffer] = []
   /// Exponential backoff after failed P2P punches (15s -> 30s -> 60s -> 120s).
   private var p2pBackoff = P2pBackoff()
+  /// Counts on whenever a punch may do what it did not before: this device changed its network, or
+  /// the app came back.
+  private var network = 0
+  /// In which of them the last punch came to nothing. A desktop does not wait for the next one then.
+  private var punchFailedIn: Int?
 
   /// - Parameters:
   ///   - deviceKey: the device's key, read for each connection, so it is made on first use.
@@ -736,6 +748,7 @@ public actor RemoteChannel: HostChannel {
     awaySince = nil
     failures = 0
     p2pBackoff.reset()
+    network += 1
     if let session, session.version >= keepaliveVersion, ContinuousClock.now - sentAt >= timing.hostSilence {
       // The host gave the connection up while the app was away, whatever the socket says; the
       // session it keeps resumes on the next one.
@@ -759,6 +772,7 @@ public actor RemoteChannel: HostChannel {
   /// turning a VPN on or off. No path is held back any more for what failed on the network before.
   public func networkChanged(cellularOnly: Bool? = nil) async {
     if let cellularOnly { self.cellularOnly = cellularOnly }
+    network += 1
     guard !stopped, !ended else { return }
     leftAt = .now
     times.clearFailures()
@@ -4209,7 +4223,10 @@ public actor RemoteChannel: HostChannel {
       controlConnection: connection,
       hostFeatures: session?.features ?? [],
       hasLocalPeers: peers != nil,
-      isConnected: !stopped && !ended && session != nil
+      isConnected: !stopped && !ended && session != nil,
+      clock: timing.desktop,
+      network: network,
+      punchFailed: punchFailedIn == network
     )
   }
 
@@ -4236,6 +4253,7 @@ public actor RemoteChannel: HostChannel {
           throw CancellationError()
         }
         p2pBackoff.recordSuccess()
+        punchFailedIn = nil
         await relay?.regions?.recordP2pPunch(opened: true)
         return transport
       } catch is CancellationError {
@@ -4257,8 +4275,9 @@ public actor RemoteChannel: HostChannel {
     }
 
     let currentConnection = connection
+    let currentNetwork = network
     let (signalStream, signalContinuation) = AsyncStream.makeStream(of: P2pMessage.self)
-    let forwarder = Task { [weak self] in
+    Task { [weak self] in
       for await message in signalStream {
         await self?.sendP2pMessage(message, onConnection: currentConnection)
       }
@@ -4278,25 +4297,32 @@ public actor RemoteChannel: HostChannel {
       if Task.isCancelled {
         transport.close()
         offer.close()
-        forwarder.cancel()
         throw CancellationError()
       }
       activePeer = offer
       p2pBackoff.recordSuccess()
+      punchFailedIn = nil
       await relay?.regions?.recordP2pPunch(opened: true)
       return transport
-    } catch is CancellationError {
-      offer.close()
-      forwarder.cancel()
-      throw CancellationError()
     } catch {
+      // One that nobody waited for any longer says nothing about the network.
+      if Task.isCancelled { throw CancellationError() }
       let punchError =
         (error as? P2pPunchError)
         ?? P2pPunchError(reason: .iceFailed, message: error.localizedDescription)
-      p2pBackoff.recordFailure(reason: punchError.reason)
+      // Nor does one from before the network changed, or whose signals had no connection any more.
+      if network == currentNetwork, connection == currentConnection {
+        p2pBackoff.recordFailure(reason: punchError.reason)
+        punchFailedIn = currentNetwork
+      }
       await relay?.regions?.recordP2pPunch(opened: false, reason: punchError.reason)
       throw punchError
     }
+  }
+
+  /// A desktop went on without its punch, which had its time in `network` and was not through.
+  func leftPunch(in network: Int) {
+    if network == self.network { punchFailedIn = network }
   }
 
   /// Closes any active or in-flight WebRTC P2P connections (e.g. on backgrounding or disconnect).
