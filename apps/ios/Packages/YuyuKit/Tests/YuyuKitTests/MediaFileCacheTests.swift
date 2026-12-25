@@ -748,6 +748,80 @@ struct MediaFileCacheTests {
     #expect(recovered.data == payloadV1)
   }
 
+  @Test func aCallerCancelledBeforeItWaitsEndsOnlyAReadNobodyElseWaitsFor() async throws {
+    // Asked for the time while a caller looks for a read to share, so a caller can be cancelled
+    // after it was let in and before it waits.
+    let cancels = Mutex(true)
+    let cache = MediaResourceCache<StubThumbnail>(now: {
+      if cancels.withLock({ $0 }) { withUnsafeCurrentTask { $0?.cancel() } }
+      return .now
+    })
+    let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "left.png", sessionId: "s1")
+    let bytes = Data("left".utf8)
+    let probe: @Sendable () async throws -> MediaRead = { Self.fileRead(bytes: bytes, version: "v1", probeOnly: true) }
+
+    let ended = Mutex(false)
+    let alone = Task {
+      try await cache.loadFileBytes(
+        for: key, maxBytes: 1024, probe: probe,
+        readFull: {
+          defer { ended.withLock { $0 = true } }
+          try await Task.sleep(for: .seconds(20))
+          return Self.fileRead(bytes: bytes, version: "v1")
+        })
+    }
+    await #expect(throws: CancellationError.self) { try await alone.value }
+    try await waitFor { ended.withLock { $0 } }
+
+    // Another caller's read goes on.
+    let shared = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "shared.png", sessionId: "s1")
+    let reads = Mutex(0)
+    let latch = Latch()
+    latch.shut()
+    let readFull: @Sendable () async throws -> MediaRead = {
+      reads.withLock { $0 += 1 }
+      await latch.pass()
+      try Task.checkCancellation()
+      return Self.fileRead(bytes: bytes, version: "v1")
+    }
+    cancels.withLock { $0 = false }
+    let first = Task { try await cache.loadFileBytes(for: shared, maxBytes: 1024, probe: probe, readFull: readFull) }
+    try await waitFor { latch.held == 1 }
+    cancels.withLock { $0 = true }
+    let second = Task { try await cache.loadFileBytes(for: shared, maxBytes: 1024, probe: probe, readFull: readFull) }
+    await #expect(throws: CancellationError.self) { try await second.value }
+    cancels.withLock { $0 = false }
+    latch.open()
+    #expect(try await first.value.data == bytes)
+    #expect(reads.withLock { $0 } == 1)
+  }
+
+  @Test func aReadGivenUpButStillEndingHoldsNobodyUp() async throws {
+    let cache = MediaResourceCache<StubThumbnail>()
+    let key = MediaCacheKey.blob(hostId: "h1", sessionId: "s1", hash: "given-up")
+    // As a request to the host, which goes on until its answer comes.
+    let latch = Latch()
+    latch.shut()
+    let left = Task {
+      try await cache.loadImmutableBytes(for: key) {
+        await latch.pass()
+        throw CancellationError()
+      }
+    }
+    try await waitFor { latch.held == 1 }
+    left.cancel()
+    await #expect(throws: CancellationError.self) { try await left.value }
+
+    let loaded = Mutex<Data?>(nil)
+    let next = Task {
+      let data = try await cache.loadImmutableBytes(for: key) { Data("new".utf8) }.data
+      loaded.withLock { $0 = data }
+    }
+    try await waitFor { loaded.withLock { $0 } == Data("new".utf8) }
+    next.cancel()
+    latch.open()
+  }
+
   @Test func invalidationMidFlightStartsFreshEpochAndPreventsStaleOverwrite() async throws {
     let clock = FakeClock()
     let cache = MediaResourceCache<StubThumbnail>(
