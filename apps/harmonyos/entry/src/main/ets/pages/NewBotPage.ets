@@ -13,6 +13,8 @@ import {
   botGrantId,
   defaultBotAvatar,
   mergeBotGrants,
+  reconcileNewBotAgent,
+  reconcileNewBotHome,
   sanitizeBotHandleInput,
   shouldSetCreatedBotAsPersonal,
   standardBotLimits,
@@ -27,6 +29,7 @@ import type {
   BotView,
   ConfigChoice,
   HostSummary,
+  NewBotHostChoice,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { AgentStartOptions, LiveAgent } from '../state/LiveSessions';
@@ -45,6 +48,7 @@ import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { homeComputerSwitchedText } from '../yuyu/YuyuNewBotText';
 import { BotAddResourceSheet } from '../components/BotAddResourceSheet';
 import { BotAvatarPickerSheet } from '../components/BotAvatarPickerSheet';
 import { BotAvatarView } from '../components/BotAvatarView';
@@ -57,7 +61,7 @@ import { BackArrow } from '../components/BackStep';
 
 @Component
 export struct NewBotPage {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop initialHostId: string = '';
   @Prop prefill: NewBotPrefill | null = null;
   @Prop setAsPersonal: boolean = false;
@@ -89,17 +93,10 @@ export struct NewBotPage {
   @State addResourceOpen: boolean = false;
   @State creating: boolean = false;
   @State createError: string = '';
+  @State homeSwitchedNotice: string = '';
+  private lastKnownHostName: string = '';
 
   aboutToAppear(): void {
-    const hosts = this.onlineHosts();
-    if (this.initialHostId.length > 0) {
-      this.hostId = this.initialHostId;
-    } else if (hosts.length > 0) {
-      this.hostId = hosts[0].id;
-    } else if (this.store.hosts.length > 0) {
-      this.hostId = this.store.hosts[0].id;
-    }
-
     if (this.prefill !== null) {
       this.step = 'form';
       this.name = this.prefill.name;
@@ -121,10 +118,72 @@ export struct NewBotPage {
       this.chatLevel = this.prefill.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL;
     }
 
+    this.reconcileSelection(true);
     if (this.hostId.length > 0) {
-      this.seedDefaultAgentIfEmpty();
       void this.store.refreshAgentOptions(this.hostId);
       void this.store.refreshBotTargets(this.hostId);
+    }
+  }
+
+  private onStoreChanged(): void {
+    this.reconcileSelection(false);
+  }
+
+  private hostChoices(): NewBotHostChoice[] {
+    return this.store.hosts.map((h: HostSummary): NewBotHostChoice => ({
+      id: h.id,
+      name: h.name,
+      online: this.store.isHostConnected(h.id),
+    }));
+  }
+
+  private reconcileSelection(initial: boolean): void {
+    const prevHostId = this.hostId;
+    const res = reconcileNewBotHome(
+      this.hostId,
+      this.lastKnownHostName,
+      initial ? this.initialHostId : '',
+      this.hostChoices(),
+    );
+    this.hostId = res.hostId;
+    this.lastKnownHostName = res.hostName;
+    if (res.switched) {
+      if (res.notice !== null) {
+        this.homeSwitchedNotice = homeComputerSwitchedText(this.lang(), res.notice.fromName, res.notice.toName);
+      }
+      this.model = '';
+      this.effort = '';
+      if (res.hostId.length > 0 && res.hostId !== prevHostId) {
+        void this.store.refreshAgentOptions(res.hostId);
+        void this.store.refreshBotTargets(res.hostId);
+      }
+    }
+    this.reconcileAgent();
+  }
+
+  private reconcileAgent(): void {
+    if (this.hostId.length === 0) return;
+    const available = this.hostAgents().map((a: LiveAgent): string => a.id);
+    const preferred = this.store.defaultStartAgentForHost(this.hostId)?.id ?? '';
+    const next = reconcileNewBotAgent(this.agentId, preferred, available);
+    this.agentId = next.agentId;
+    if (next.changed) {
+      this.model = '';
+      this.effort = '';
+    }
+  }
+
+  private selectHomeHost(h: HostSummary): void {
+    const previous = this.hostId;
+    this.homeSwitchedNotice = '';
+    this.hostId = h.id;
+    this.lastKnownHostName = h.name;
+    if (previous !== h.id) {
+      this.model = '';
+      this.effort = '';
+      this.reconcileAgent();
+      void this.store.refreshAgentOptions(h.id);
+      void this.store.refreshBotTargets(h.id);
     }
   }
 
@@ -138,16 +197,6 @@ export struct NewBotPage {
 
   private hostAgents(): LiveAgent[] {
     return this.store.hostAgentsByHost[this.hostId] ?? [];
-  }
-
-  private seedDefaultAgentIfEmpty(): void {
-    if (this.agentId.length > 0) return;
-    const def = this.store.defaultStartAgentForHost(this.hostId);
-    if (def !== undefined) {
-      this.agentId = def.id;
-    } else if (this.hostAgents().length > 0) {
-      this.agentId = this.hostAgents()[0].id;
-    }
   }
 
   private applyExample(spec: BotExampleSpec): void {
@@ -281,13 +330,7 @@ export struct NewBotPage {
       ForEach(this.onlineHosts(), (h: HostSummary) => {
         MenuItem({ content: (this.hostId === h.id ? '✓ ' : '') + h.name })
           .onClick((): void => {
-            this.hostId = h.id;
-            this.agentId = '';
-            this.model = '';
-            this.effort = '';
-            this.seedDefaultAgentIfEmpty();
-            void this.store.refreshAgentOptions(h.id);
-            void this.store.refreshBotTargets(h.id);
+            this.selectHomeHost(h);
           });
       }, (h: HostSummary): string => h.id);
     }
@@ -426,6 +469,23 @@ export struct NewBotPage {
               .borderRadius(15)
               .border({ width: 0.5, color: this.palette.line })
               .bindMenu(this.HostMenu);
+            }
+
+            if (this.homeSwitchedNotice.length > 0) {
+              ListItem() {
+                Row({ space: 8 }) {
+                  YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.att });
+                  Text(this.homeSwitchedNotice)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .layoutWeight(1);
+                }
+                .width('100%')
+                .padding(12)
+                .backgroundColor(this.palette.attTint)
+                .borderRadius(12)
+                .border({ width: 0.5, color: this.palette.attRing });
+              }
             }
 
             ListItem() {
@@ -667,6 +727,23 @@ export struct NewBotPage {
             .backgroundColor(this.palette.card)
             .borderRadius(15)
             .border({ width: 0.5, color: this.palette.line });
+          }
+
+          if (this.homeSwitchedNotice.length > 0) {
+            ListItem() {
+              Row({ space: 8 }) {
+                YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.att });
+                Text(this.homeSwitchedNotice)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .layoutWeight(1);
+              }
+              .width('100%')
+              .padding(12)
+              .backgroundColor(this.palette.attTint)
+              .borderRadius(12)
+              .border({ width: 0.5, color: this.palette.attRing });
+            }
           }
 
           // Initial resources

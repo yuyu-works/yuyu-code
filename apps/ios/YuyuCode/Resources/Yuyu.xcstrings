@@ -15858,6 +15858,23 @@
           }
         }
       }
+    },
+    "%@ is no longer available. Home computer switched to %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%1$@” is no longer available. Home computer switched to “%2$@”."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%1$@」已不可用，安家的电脑已换为「%2$@」。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

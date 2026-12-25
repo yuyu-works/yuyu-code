@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A new Bot on one page: what it starts from, who it is, what it runs on and what it can touch.
 /// Everything else has a setting of its own once it is there.
@@ -12,6 +12,8 @@ struct NewBotPage: View {
   /// The example it starts from; nil for a blank one or one that was suggested.
   @State private var example: BotExampleSpec?
   @State private var home: String
+  @State private var lastHomeName: String = ""
+  @State private var homeSwitchedNotice: NewBotHomeSwitchNotice?
   @State private var name: String
   @State private var avatar: BotAvatar
   @State private var agentId: String
@@ -43,14 +45,23 @@ struct NewBotPage: View {
     _role = State(initialValue: prefill?.roleMarkdown ?? start.map { BotV2Labels.exampleRoleMarkdown($0.id) } ?? "")
   }
 
+  private var hostSnapshot: [NewBotHostChoice] {
+    app.hosts.map { NewBotHostChoice(id: $0.id, name: $0.displayName, online: $0.state.isConnected) }
+  }
+
   private var host: HostModel? {
-    app.host(home) ?? app.hosts.first { $0.state.isConnected } ?? app.hosts.first
+    guard !home.isEmpty else { return nil }
+    return app.host(home)
+  }
+
+  private var availableAgentIds: [String] {
+    host?.botAgentChoices.map(\.id) ?? []
   }
 
   private var online: Bool { host?.state.isConnected == true }
   private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
   /// What the chosen agent is called by the computer: the one picked, else its first.
-  private var agent: String { agentId.isEmpty ? host?.botAgentChoices.first?.id ?? "claude-code" : agentId }
+  private var agent: String { agentId.isEmpty ? availableAgentIds.first ?? "claude-code" : agentId }
 
   var body: some View {
     Form {
@@ -88,6 +99,21 @@ struct NewBotPage: View {
       }
       Section {
         if let host { homeRow(host) }
+        if let notice = homeSwitchedNotice {
+          HStack(alignment: .top, spacing: 8) {
+            Image(icon: .alert)
+              .font(Typography.icon(14))
+              .foregroundStyle(Palette.att)
+              .padding(.top, 2)
+            Text(
+              "\(notice.fromName) is no longer available. Home computer switched to \(notice.toName).",
+              tableName: "Yuyu"
+            )
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+          }
+        }
         if let host { agentRow(host) }
       } header: {
         Text("Runs on")
@@ -138,6 +164,16 @@ struct NewBotPage: View {
           grants = BotGrant.merging(grants, with: added)
         }
       }
+    }
+    .onAppear {
+      reconcileHome(initial: true)
+      reconcileAgent()
+    }
+    .onChange(of: hostSnapshot) {
+      reconcileHome(initial: false)
+    }
+    .onChange(of: availableAgentIds) {
+      reconcileAgent()
     }
     .task(id: "\(host?.id ?? "")/\(online)") {
       guard let host, online else { return }
@@ -259,6 +295,39 @@ struct NewBotPage: View {
     return words.hasSuffix(".") ? String(words.dropLast()) : words
   }
 
+  // MARK: Selection stability
+
+  private func reconcileHome(initial: Bool) {
+    let result = NewBotFormPolicy.reconcileHome(
+      currentHomeId: home,
+      lastKnownHomeName: lastHomeName,
+      initialHostId: initial ? hostId : nil,
+      hosts: hostSnapshot
+    )
+    home = result.homeId
+    lastHomeName = result.homeName
+    if result.switched {
+      if let notice = result.notice {
+        homeSwitchedNotice = notice
+      }
+      model = nil
+      effort = nil
+      reconcileAgent()
+    }
+  }
+
+  private func reconcileAgent() {
+    let result = NewBotFormPolicy.reconcileAgent(
+      currentAgentId: agentId,
+      availableAgentIds: availableAgentIds
+    )
+    agentId = result.agentId
+    if result.changed {
+      model = nil
+      effort = nil
+    }
+  }
+
   // MARK: Runs on
 
   @ViewBuilder private func homeRow(_ host: HostModel) -> some View {
@@ -271,7 +340,9 @@ struct NewBotPage: View {
             on: other.id == host.id, disabled: !other.state.isConnected
           ) {
             guard other.id != host.id else { return }
+            homeSwitchedNotice = nil
             home = other.id
+            lastHomeName = other.displayName
             // What was picked is another computer's: its projects, agents and models.
             grants = []
             agentId = ""
@@ -362,9 +433,9 @@ struct NewBotPage: View {
               text: Text(verbatim: BotV2Labels.grantLevelShort(level))
                 .foregroundStyle(level == .full ? Palette.att : Palette.ink2)
             )
-              .font(Typography.scaled(14, .medium, relativeTo: .footnote))
-              .frame(minHeight: 32)
-              .contentShape(Rectangle())
+            .font(Typography.scaled(14, .medium, relativeTo: .footnote))
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
           .fixedSize(horizontal: false, vertical: true)
@@ -428,7 +499,8 @@ struct NewBotPage: View {
       do {
         let created = try await host.createBot(draft)
         if let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId {
-          try? await host.client.answerBotChange(session, entryId: entry, decision: .confirm, createdBotId: created.id, shown: [])
+          try? await host.client.answerBotChange(
+            session, entryId: entry, decision: .confirm, createdBotId: created.id, shown: [])
         }
         app.goBack()
         app.open(BotRef(hostId: host.id, botId: created.id))
