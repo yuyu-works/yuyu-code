@@ -1477,6 +1477,8 @@ export class AgentManager {
       )
     }
     if (h.detection?.state !== 'available' || (await this.chosenLeft(h))) await this.detect(h)
+    // Another caller may have started it since the checks above.
+    if (slot.starting || slot.runtime) return this.ensureReady(agentId)
     const detection = h.detection
     if (detection?.state !== 'available') {
       throw new HostError(

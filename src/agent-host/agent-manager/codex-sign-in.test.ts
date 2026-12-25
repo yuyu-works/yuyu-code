@@ -334,6 +334,14 @@ it('ends the process that has the account signed out of', async () => {
   expect(c.status()).toEqual({ signIn: 'required', email: null, waits: false })
 })
 
+it('starts one process for requests that come together, as after a sign-in or sign-out', async () => {
+  const c = await codex({ before: ADA })
+  await c.agents.logout('codex')
+  const runtimes = await Promise.all([1, 2, 3].map(() => c.agents.ensureReady('codex')))
+  expect(new Set(runtimes).size).toBe(1)
+  expect([c.stops(), c.launches()]).toEqual([1, 2])
+})
+
 it('says the usage is being read after a sign-in, not that the last read failed', async () => {
   const c = await codex({ before: ADA })
   c.state.readLimits = async () => {
