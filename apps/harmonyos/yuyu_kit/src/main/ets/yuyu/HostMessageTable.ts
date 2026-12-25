@@ -306,6 +306,8 @@ export const HOST_MESSAGES: Map<string, HostMessageWords> = new Map<string, Host
   ["notice.choiceRefused.description", { en: "{{reason}} The session goes on with {{current}}.", zh: "{{reason}} 会话继续使用 {{current}}。" }],
   ["notice.choiceRefused.notOffered", { en: "The agent does not offer it.", zh: "智能体不提供这个选项。" }],
   ["notice.choiceRefused.title", { en: "Could not switch {{option}} to {{value}}", zh: "未能把{{option}}切换为 {{value}}" }],
+  ["notice.claudeUncInstructionsSkipped.description", { en: "Claude Code does not load CLAUDE.md when started from a UNC network path. Map the network share to a drive letter and reopen the project from that drive.", zh: "Claude Code 从网络路径（UNC）启动时不会读取 CLAUDE.md。请把共享文件夹映射成盘符，再从该盘符重新打开项目。" }],
+  ["notice.claudeUncInstructionsSkipped.title", { en: "CLAUDE.md was not loaded on this network path", zh: "网络路径下未加载 CLAUDE.md" }],
   ["notice.closedBeforeSent.description", { en: "It waits in the queue until you resume it.", zh: "消息会留在队列中，点击「继续」后才会发出。" }],
   ["notice.closedBeforeSent.title", { en: "The session closed before your message was sent", zh: "会话在消息发出前已关闭" }],
   ["notice.commitsSaved.description", { en: "No branch leads to them any more. They stay for {{days}} days as {{ref}} in {{repo}}. To get them back, run there: git branch recovered {{ref}}", zh: "它们已经不在任何分支上，会在 {{repo}} 里以 {{ref}} 保留 {{days}} 天。要找回，在那里运行：git branch recovered {{ref}}" }],
