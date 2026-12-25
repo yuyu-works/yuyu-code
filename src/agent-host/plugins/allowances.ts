@@ -120,7 +120,12 @@ function allowedBy(grant: TextGrant): Allowed[] {
       kind: grant.kind,
       what: short(what),
       high: true,
-      digest: createHash('sha256').update(grant.basis).digest('hex'),
+      // One text may allow two things, such as a command and a line in it, so what is allowed is in
+      // the digest too: as JSON, which tells where it ends whatever characters it has.
+      digest: createHash('sha256')
+        .update(JSON.stringify(grant.what))
+        .update(grant.basis)
+        .digest('hex'),
     },
   ]
 }

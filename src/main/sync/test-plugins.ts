@@ -1,0 +1,63 @@
+// Test computers whose plugins are real, behind the sync bridge, over the folders of a `TestDevice`.
+
+import { join } from 'node:path'
+import type { HostSyncSnapshot } from '@shared/config-sync-bridge'
+import { pluginsOf, type PluginRepos } from '../../agent-host/plugins/sync-fixture'
+import { AgentHostSyncBridge, type AgentHostSyncBridgeDeps } from '../../agent-host/sync-bridge'
+import type { FakeSyncGateway } from './fake-gateway'
+import { DesktopLocalSyncAdapter } from './local-adapter'
+import { noteLostFiles } from './synced-files'
+import { device, manager, type TestDevice } from './test-devices'
+
+export async function pluginComputer(
+  gateway: FakeSyncGateway,
+  repos: PluginRepos,
+  deviceId: string,
+  first?: { keys: TestDevice['keys'] },
+) {
+  const base = await device()
+  const removed: string[] = []
+  const start = () => pluginsOf(base.dir, repos, { onRemoved: (id) => removed.push(id) })
+  let host = start()
+  const none = async () => []
+  const bridge = new AgentHostSyncBridge({
+    get plugins() {
+      return host.plugins
+    },
+    marketSkills: { exportCustomSkillsForSync: none },
+    bots: { exportPersonasForSync: none },
+    routines: { listRawForSync: none },
+    providers: { listForSync: none },
+    listProjects: () => [],
+    flush: () => host.plugins.flushWritten(),
+  } as unknown as AgentHostSyncBridgeDeps)
+  /** Changes what sync reads, as an earlier version of the app reads it. */
+  const reads = { as: (snapshot: HostSyncSnapshot): HostSyncSnapshot => snapshot }
+  const adapter = new DesktopLocalSyncAdapter({
+    userDataPath: base.dir,
+    settings: base.settings,
+    agentHost: {
+      readSnapshot: async () => reads.as(await bridge.readSnapshot()),
+      applyChanges: (request) => bridge.applyChanges(request),
+    },
+  })
+  if (first) await base.keys.saveKey('acc', (await first.keys.loadKey('acc'))!.masterKey)
+  const sync = manager({ ...base, adapter }, gateway, deviceId, { enabledDomains: ['plugins'] })
+  if (!first) await sync.initializeNewKey()
+  return {
+    keys: base.keys,
+    list: join(base.dir, 'state', 'kettu-plugins.json'),
+    /** The plugins whose keys and data went. */
+    removed,
+    reads,
+    sync,
+    host: () => host,
+    /** Starts the app again on what is on the disk. */
+    restart: async () => {
+      await host.plugins.flush()
+      await noteLostFiles(base.dir)
+      host = start()
+    },
+    names: async () => (await host.plugins.list()).map(({ contents }) => contents.name),
+  }
+}
