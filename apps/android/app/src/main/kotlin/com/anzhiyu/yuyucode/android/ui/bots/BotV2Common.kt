@@ -244,6 +244,7 @@ data class NewBotPrefill(
     val grants: List<BotGrant> = emptyList(),
     val changeRequestId: String? = null,
     val changeSessionId: String? = null,
+    val changeHostId: String? = null,
 )
 
 /** Shared Bot v2 localized copy, status labels, timestamps, and formatting helpers. */
