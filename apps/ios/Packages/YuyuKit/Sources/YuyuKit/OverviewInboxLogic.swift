@@ -565,10 +565,11 @@ public enum InboxOrdering {
     return sections
   }
 
-  /// Running Now sheet grouping priority: `needsYou` first, then `running`.
+  /// Running Now sheet grouping priority: `needsYou` first, then `running`, then `paused`.
   public enum RunningNowGroup: Int, CaseIterable, Hashable, Sendable {
     case needsYou = 0
     case running = 1
+    case paused = 2
   }
 
   /// Sorts Running Now rows: `needsYou` before `running`, then newest `updatedAt` first.
@@ -589,3 +590,212 @@ public enum InboxOrdering {
     }
   }
 }
+
+// MARK: - Overview Running Now Classification & Deduplication
+
+/// Deduplication key pairing a target computer ID with a session ID.
+public struct RunningNowSessionKey: Hashable, Sendable {
+  public let hostId: String
+  public let sessionId: String
+
+  public init(hostId: String, sessionId: String) {
+    self.hostId = hostId
+    self.sessionId = sessionId
+  }
+}
+
+/// Pure host snapshot used to classify and deduplicate Overview Running Now entries in tests.
+public struct OverviewRunningNowHostSnapshot: Sendable {
+  public let hostId: String
+  public let botRequests: [BotRequest]
+  public let tasks: [TaskSummary]
+  public let sessions: [SessionSummary]
+  public let archivedBotSessionIds: Set<String>
+
+  public init(
+    hostId: String,
+    botRequests: [BotRequest] = [],
+    tasks: [TaskSummary] = [],
+    sessions: [SessionSummary] = [],
+    archivedBotSessionIds: Set<String> = []
+  ) {
+    self.hostId = hostId
+    self.botRequests = botRequests
+    self.tasks = tasks
+    self.sessions = sessions
+    self.archivedBotSessionIds = archivedBotSessionIds
+  }
+}
+
+/// Pure projected Running Now entry produced by `OverviewRunningNowLogic.collect(hosts:)`.
+public struct OverviewRunningNowRecord: Equatable, Sendable {
+  public enum Kind: Equatable, Sendable {
+    case botDispatch
+    case task
+    case session
+  }
+
+  public let id: String
+  public let kind: Kind
+  public let hostId: String
+  public let sessionId: String?
+  public let group: InboxOrdering.RunningNowGroup
+  public let updatedAt: Double
+
+  public init(
+    id: String,
+    kind: Kind,
+    hostId: String,
+    sessionId: String?,
+    group: InboxOrdering.RunningNowGroup,
+    updatedAt: Double
+  ) {
+    self.id = id
+    self.kind = kind
+    self.hostId = hostId
+    self.sessionId = sessionId
+    self.group = group
+    self.updatedAt = updatedAt
+  }
+}
+
+/// Pure classification and cross-host deduplication rules for iPhone Overview's Running Now list.
+public enum OverviewRunningNowLogic {
+  /// Classifies a running workflow task: waiting on user takes precedence, errored tasks are paused
+  /// (excluded from the active running count), and healthy tasks are running.
+  public static func taskGroup(task: TaskSummary, nodeNeedsYou: Bool) -> InboxOrdering.RunningNowGroup? {
+    guard task.archivedAt == nil, task.status == .running else { return nil }
+    if task.needsYou || nodeNeedsYou { return .needsYou }
+    if task.error { return .paused }
+    return .running
+  }
+
+  /// Whether a session is waiting on the user, including `.awaitingPermission` even when `permissionCount == 0`.
+  public static func sessionWaits(_ summary: SessionSummary) -> Bool {
+    summary.waits || summary.status == .awaitingPermission
+  }
+
+  /// Classifies a session for Overview Running Now. Waiting always overrides `.working`.
+  public static func sessionGroup(
+    _ summary: SessionSummary,
+    nodeNeedsYou: Bool = false,
+    nodeRunning: Bool = false
+  ) -> InboxOrdering.RunningNowGroup? {
+    guard summary.archivedAt == nil else { return nil }
+    if nodeNeedsYou || sessionWaits(summary) { return .needsYou }
+    if nodeRunning || summary.working { return .running }
+    return nil
+  }
+
+  /// Resolves the target computer ID for a Bot dispatch, falling back to the Bot's home host.
+  public static func botDispatchTargetHostId(request: BotRequest, homeHostId: String) -> String {
+    if let target = request.targetHostId, !target.isEmpty { return target }
+    return homeHostId
+  }
+
+  /// Deduplication key `(targetHostId, sessionId)` for a Bot dispatch that already has a work session.
+  public static func botDispatchSessionKey(request: BotRequest, homeHostId: String) -> RunningNowSessionKey? {
+    guard let sessionId = request.sessionId, !sessionId.isEmpty else { return nil }
+    return RunningNowSessionKey(
+      hostId: botDispatchTargetHostId(request: request, homeHostId: homeHostId),
+      sessionId: sessionId
+    )
+  }
+
+  /// Classifies an active Bot dispatch. Only unarchived `.running` and `.received` dispatches enter
+  /// Running Now (`.queued`, `.waitingUser`, and terminal states are excluded). If the target session
+  /// is waiting on the user, it downgrades to `.needsYou`.
+  public static func botDispatchGroup(
+    request: BotRequest,
+    targetSession: SessionSummary? = nil
+  ) -> InboxOrdering.RunningNowGroup? {
+    guard request.archivedAt == nil else { return nil }
+    guard request.status == .running || request.status == .received else { return nil }
+    if let targetSession, sessionWaits(targetSession) { return .needsYou }
+    return .running
+  }
+
+  /// Projects and deduplicates Bot dispatches, workflow tasks, and sessions across paired hosts.
+  public static func collect(hosts: [OverviewRunningNowHostSnapshot]) -> [OverviewRunningNowRecord] {
+    var sessionLookup: [RunningNowSessionKey: SessionSummary] = [:]
+    for host in hosts {
+      for summary in host.sessions {
+        sessionLookup[RunningNowSessionKey(hostId: host.hostId, sessionId: summary.id)] = summary
+      }
+    }
+
+    var out: [OverviewRunningNowRecord] = []
+    var seenSessions: Set<RunningNowSessionKey> = []
+
+    // 1. Active Bot dispatches deduplicated by (targetHostId ?? homeHostId, sessionId).
+    for host in hosts {
+      for req in host.botRequests {
+        let targetHostId = botDispatchTargetHostId(request: req, homeHostId: host.hostId)
+        let sessionKey = botDispatchSessionKey(request: req, homeHostId: host.hostId)
+        let targetSession = sessionKey.flatMap { sessionLookup[$0] }
+        guard let group = botDispatchGroup(request: req, targetSession: targetSession) else { continue }
+        if let sessionKey {
+          guard seenSessions.insert(sessionKey).inserted else { continue }
+        }
+        out.append(
+          OverviewRunningNowRecord(
+            id: "botreq:\(host.hostId)/\(req.id)",
+            kind: .botDispatch,
+            hostId: targetHostId,
+            sessionId: req.sessionId,
+            group: group,
+            updatedAt: req.updatedAt
+          )
+        )
+      }
+    }
+
+    // 2. Active workflow tasks and their step sessions.
+    for host in hosts {
+      for task in host.tasks {
+        guard let group = taskGroup(task: task, nodeNeedsYou: false) else { continue }
+        for step in task.steps {
+          if let sid = step.sessionId, !sid.isEmpty {
+            seenSessions.insert(RunningNowSessionKey(hostId: host.hostId, sessionId: sid))
+          }
+        }
+        out.append(
+          OverviewRunningNowRecord(
+            id: "task:\(host.hostId)/\(task.id)",
+            kind: .task,
+            hostId: host.hostId,
+            sessionId: nil,
+            group: group,
+            updatedAt: task.updatedAt
+          )
+        )
+      }
+    }
+
+    // 3. Remaining user, botMain, and botWork sessions not already claimed by a dispatch or workflow step.
+    for host in hosts {
+      for summary in host.sessions {
+        guard summary.archivedAt == nil,
+          summary.origin == .user || summary.origin == .botMain || summary.origin == .botWork
+        else { continue }
+        if summary.origin == .botMain, host.archivedBotSessionIds.contains(summary.id) { continue }
+        guard let group = sessionGroup(summary) else { continue }
+        let key = RunningNowSessionKey(hostId: host.hostId, sessionId: summary.id)
+        guard seenSessions.insert(key).inserted else { continue }
+        out.append(
+          OverviewRunningNowRecord(
+            id: "session:\(host.hostId)/\(summary.id)",
+            kind: .session,
+            hostId: host.hostId,
+            sessionId: summary.id,
+            group: group,
+            updatedAt: summary.updatedAt
+          )
+        )
+      }
+    }
+
+    return InboxOrdering.sortRunningNow(out, group: \.group, updatedAt: \.updatedAt, id: \.id)
+  }
+}
+

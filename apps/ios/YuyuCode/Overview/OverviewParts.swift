@@ -325,13 +325,14 @@ struct InboxRowDivider: View {
 struct InboxRunningNowPill: View {
   let runningCount: Int
   let needsYouCount: Int
+  var pausedCount: Int = 0
   let live: Bool
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
       HStack(spacing: 9) {
-        DotMatrix(size: 15, tint: Palette.fox, live: live)
+        DotMatrix(size: 15, tint: Palette.fox, live: live && runningCount > 0)
         if runningCount > 0 {
           Text("\(runningCount) running")
             .foregroundStyle(Palette.ink)
@@ -354,6 +355,12 @@ struct InboxRunningNowPill: View {
               .fixedSize(horizontal: true, vertical: false)
           }
           .fixedSize(horizontal: true, vertical: false)
+        }
+        if runningCount == 0 && needsYouCount == 0 && pausedCount > 0 {
+          Text("\(String(pausedCount)) paused")
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
+            .fixedSize(horizontal: true, vertical: false)
         }
         Image(icon: .chevronUp)
           .font(Typography.icon(15, .medium))

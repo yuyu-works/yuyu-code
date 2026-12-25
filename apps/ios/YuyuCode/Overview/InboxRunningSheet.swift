@@ -17,6 +17,10 @@ struct InboxRunningSheet: View {
     items.filter { $0.group == .running }
   }
 
+  private var pausedItems: [RunningNowItem] {
+    items.filter { $0.group == .paused }
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       header
@@ -36,6 +40,14 @@ struct InboxRunningSheet: View {
               sectionHeader(LocalizedStringResource("Running", defaultValue: "Running"))
                 .padding(.top, needsYouItems.isEmpty ? 0 : 8)
               ForEach(Array(runningItems.enumerated()), id: \.element.id) { index, item in
+                if index > 0 { InboxRowDivider(leading: 56) }
+                row(item)
+              }
+            }
+            if !pausedItems.isEmpty {
+              sectionHeader(LocalizedStringResource("Paused", defaultValue: "Paused"))
+                .padding(.top, needsYouItems.isEmpty && runningItems.isEmpty ? 0 : 8)
+              ForEach(Array(pausedItems.enumerated()), id: \.element.id) { index, item in
                 if index > 0 { InboxRowDivider(leading: 56) }
                 row(item)
               }
@@ -81,6 +93,8 @@ struct InboxRunningSheet: View {
       return Text("\(waitingCount) need you")
     } else if runningCount > 0 {
       return Text("\(runningCount) running")
+    } else if !pausedItems.isEmpty {
+      return Text("\(String(pausedItems.count)) paused")
     }
     return Text("Nothing running right now")
   }
@@ -112,7 +126,7 @@ struct InboxRunningSheet: View {
               BotAvatarView(
                 avatar: bot.avatar,
                 size: 13,
-                host: item.host,
+                host: item.botHost ?? item.host,
                 botId: bot.id,
                 fallbackName: item.botFallbackName ?? bot.name
               )
@@ -137,6 +151,11 @@ struct InboxRunningSheet: View {
           InboxTagPill(
             text: String(shown: LocalizedStringResource("Inbox pill: Needs you", defaultValue: "Needs you")),
             tone: .wait
+          )
+        } else if item.group == .paused {
+          InboxTagPill(
+            text: String(localized: "Paused"),
+            tone: .danger
           )
         } else if let progress = item.stepProgressText {
           Text(verbatim: progress)

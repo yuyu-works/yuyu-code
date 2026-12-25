@@ -29,6 +29,7 @@ struct OverviewPage: View {
     let runningItems = RunningNowItem.items(in: app)
     let runningCount = runningItems.count { $0.group == .running }
     let runningNeedsYouCount = runningItems.count { $0.group == .needsYou }
+    let runningPausedCount = runningItems.count { $0.group == .paused }
     let anyConnected = app.hosts.contains { $0.state.isConnected }
 
     let safeWaitingIds = waitingItems.filter { $0.isBatchEligible(asks) }.map(\.id)
@@ -96,6 +97,7 @@ struct OverviewPage: View {
         InboxRunningNowPill(
           runningCount: runningCount,
           needsYouCount: runningNeedsYouCount,
+          pausedCount: runningPausedCount,
           live: anyConnected
         ) {
           showRunningSheet = true
