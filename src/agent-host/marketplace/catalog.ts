@@ -358,7 +358,7 @@ export function catalogSections(entries: Record<string, unknown>): CatalogSectio
   return SECTIONS.map((section) => ({
     id: section.id,
     items: section.ids.flatMap((id) => server(id) ?? []),
-  }))
+  })).filter((section) => section.items.length > 0)
 }
 
 export interface CatalogOptions {
