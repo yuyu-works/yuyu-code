@@ -496,7 +496,9 @@ export function WorkflowLaunchCard({
   // ==================== 态② - 已选工作流：P1 精工竖版执行蓝图 ====================
   if (!activeWorkflow) {
     // A library not read says nothing of the workflow's file.
-    if (!libraryEntry && !workflows.loaded) return <Skeleton className="mt-3.5 h-24 w-full" />
+    if (!libraryEntry && (!workflows.loaded || Boolean(workflows.loading))) {
+      return <Skeleton className="mt-3.5 h-24 w-full" />
+    }
     if (!libraryEntry && workflows.error) {
       return (
         <div className="mt-3.5 flex w-full flex-col items-center gap-2 rounded-2xl bg-surface px-4 py-4 text-center text-meta text-secondary shadow-(--thread-card-shadow)">

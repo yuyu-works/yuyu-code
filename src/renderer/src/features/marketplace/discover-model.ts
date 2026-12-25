@@ -879,7 +879,6 @@ export function buildWorkflowsPageModel(
   const installedByListing = installedWorkflowByListing(addedCommunity)
   const communityPending =
     !src.catalogOff && (!pages || (pages.loading && pages.items.length === 0))
-  const pending = addedCommunity.length === 0 && (communityPending || src.workflowsPending)
 
   interface RankedItem {
     entry: DiscoverEntry
@@ -903,6 +902,8 @@ export function buildWorkflowsPageModel(
     extraLocalCount++
     all.push({ entry: workflowEntry(wf, locale), order: idx++ })
   }
+
+  const pending = all.length === 0 && (communityPending || src.workflowsPending)
 
   const sorted = [...all].sort((a, b) => {
     if (opts.sort === 'az') return a.entry.title.localeCompare(b.entry.title)
@@ -1446,7 +1447,8 @@ export function buildSearchBuckets(
 
   const pending =
     Boolean(src.search?.query === registry && src.search.loading && all.length === 0) ||
-    Boolean(allCommunitySearch?.loading && allCommunitySearch.at === 0 && all.length === 0)
+    Boolean(allCommunitySearch?.loading && allCommunitySearch.at === 0 && all.length === 0) ||
+    Boolean(registry === null && all.length === 0 && (src.catalogPending || src.skillsPending))
 
   const registrySearch = src.search?.query === registry ? src.search : null
   const registryState =

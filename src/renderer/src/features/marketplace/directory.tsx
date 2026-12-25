@@ -356,13 +356,14 @@ function AppearanceKindPage({
     return { count: model.modeCounts.all, isOpen: model.totalIsOpen }
   }, [src, sort, scope.hostId, i18n.language])
 
-  const hideTopNotes =
-    filter === 'avatars' &&
+  const avatarSectionShowsFailed =
+    filter !== 'themes' &&
     !catalogOff &&
     Boolean(avatarPackPage?.error) &&
     !avatarPackPage?.loading &&
     (avatarPackPage?.items.length ?? 0) === 0 &&
     installedAvatarCount === 0
+  const hideTopNotes = filter === 'avatars' && avatarSectionShowsFailed
 
   return (
     <>
@@ -379,6 +380,7 @@ function AppearanceKindPage({
           searchFailed={false}
           src={src}
           appearanceFilter={filter}
+          suppressAvatarError={avatarSectionShowsFailed}
         />
       )}
       <AppearanceDiscoverView
@@ -704,6 +706,7 @@ function DiscoverNotes({
   searchFailed,
   src,
   appearanceFilter = 'all',
+  suppressAvatarError = false,
 }: {
   kind: DiscoverKind
   registry: string | null
@@ -713,6 +716,7 @@ function DiscoverNotes({
   searchFailed: boolean
   src: DiscoverSources
   appearanceFilter?: AppearanceFilter
+  suppressAvatarError?: boolean
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -808,7 +812,7 @@ function DiscoverNotes({
         ? null
         : (src.communityPages[communityScopeKey(themeScope)]?.error ?? null)
     const avatarError =
-      appearanceFilter === 'themes'
+      appearanceFilter === 'themes' || suppressAvatarError
         ? null
         : (src.communityPages[communityScopeKey(avatarScope)]?.error ?? null)
     const failedScopes: { scope: CommunityScope; label: string; error: string }[] = []

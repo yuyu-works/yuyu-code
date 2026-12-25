@@ -59,7 +59,7 @@ export function useDiscoverSources(): DiscoverSources {
     loading: workflowsLoading,
     error: workflowsError,
   } = useWorkflows()
-  const workflowsPending = !workflowsLoaded || (workflows.length === 0 && Boolean(workflowsLoading))
+  const workflowsPending = !workflowsLoaded || Boolean(workflowsLoading)
   const nativeAll = useNativePlugins()
   const nativePlugins = useMemo(
     // The protocol converter installs itself when a provider needs it, so it is never offered.

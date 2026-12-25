@@ -10,10 +10,14 @@ import type {
   MarketSkills,
 } from '@shared/marketplace'
 import { DYNAMIC_ISLAND_PLUGIN_ID, type NativePluginRecord } from '@shared/native-plugins'
+import type { WireWorkflowEntry } from '@shared/workflow'
 import { applyLanguage } from '@renderer/lib/i18n'
 import MarketplacePage from '@renderer/features/marketplace/marketplace-page'
+import { WorkflowListing } from '@renderer/features/marketplace/workflow-listing'
 import { YourListingsPage } from '@renderer/features/marketplace/your-listings'
 import { useNativePluginsStore } from '@renderer/features/marketplace/native-plugin-hooks'
+import { useWorkflowChoice } from '@renderer/features/session/new-session/workflow-choice'
+import { WorkflowLaunchCard } from '@renderer/features/session/new-session/workflow-launch-card'
 import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
 import { LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -47,6 +51,15 @@ afterEach(() => {
   })
   useNativePluginsStore.setState({ plugins: [], loading: false, error: null })
   useWorkflowsStore.setState({ byHost: {} })
+  useWorkflowChoice.setState({
+    chosen: {},
+    modes: {},
+    selections: {},
+    recentIds: [],
+    draftOverrides: {},
+    roleChecks: {},
+    aiPlans: {},
+  })
   publishedStore(null, LOCAL_SCOPE.request).setState({
     account: undefined,
     published: null,
@@ -107,10 +120,12 @@ function sampleNativePlugin(): NativePluginRecord {
 interface MockOptions {
   locale: 'en' | 'zh-CN'
   catalog: MarketCatalog
+  catalogHandler?: () => Promise<MarketCatalog>
   catalogOff?: boolean
   community: CommunityDirectory
   communityHandler?: (params: HostRequestParams<'market.community'>) => Promise<CommunityDirectory>
   skills?: MarketSkills
+  skillsHandler?: () => Promise<MarketSkills>
   skillRepoHandler?: (
     params: HostRequestParams<'market.skillRepository'>,
   ) => Promise<MarketSkillRepository>
@@ -121,7 +136,7 @@ interface MockOptions {
 }
 
 function sampleCommunityItem(
-  kind: 'theme' | 'avatar-pack',
+  kind: 'theme' | 'avatar-pack' | 'workflow',
   id: string,
   name: string,
 ): CommunityItem {
@@ -146,17 +161,40 @@ function sampleCommunityItem(
             sample: [],
           },
         }
-      : {
-          theme: {
-            modes: ['light', 'dark'],
-            preview: {
-              light: { bg: '#ffffff', panel: '#f4f4f5', accent: '#2563eb', text: '#111827' },
+      : kind === 'theme'
+        ? {
+            theme: {
+              modes: ['light', 'dark'],
+              preview: {
+                light: { bg: '#ffffff', panel: '#f4f4f5', accent: '#2563eb', text: '#111827' },
+              },
+              parts: [],
+              contrast: {},
+              css: false,
             },
-            parts: [],
-            contrast: {},
-            css: false,
-          },
-        }),
+          }
+        : {
+            steps: ['Plan', 'Ship'],
+          }),
+  }
+}
+
+function sampleLocalWorkflow(id: string, name: string): WireWorkflowEntry {
+  return {
+    id,
+    source: 'user',
+    workflow: null,
+    name,
+    problems: [],
+    approval: 'approved',
+    hash: '0'.repeat(64),
+    origin: null,
+    file: `${id}.yaml`,
+    addedAt: 1,
+    approvedAt: 1,
+    changedAt: null,
+    pins: {},
+    enabled: true,
   }
 }
 
@@ -209,7 +247,9 @@ function setupMarketMocks(options: MockOptions) {
     mcpToolChanges: {},
   })
 
-  const catalogCalls = vi.fn(async () => options.catalog)
+  const catalogCalls = vi.fn(async () =>
+    options.catalogHandler ? options.catalogHandler() : options.catalog,
+  )
   const communityCalls = vi.fn(async (params: HostRequestParams<'market.community'>) =>
     options.communityHandler ? options.communityHandler(params) : options.community,
   )
@@ -219,7 +259,9 @@ function setupMarketMocks(options: MockOptions) {
     repositories: [],
     error: null,
   }
-  const skillsCalls = vi.fn(async () => skillsResult)
+  const skillsCalls = vi.fn(async () =>
+    options.skillsHandler ? options.skillsHandler() : skillsResult,
+  )
   const skillRepoCalls = vi.fn(
     async (params: HostRequestParams<'market.skillRepository'>): Promise<MarketSkillRepository> =>
       options.skillRepoHandler
@@ -490,7 +532,8 @@ describe.each(['en', 'zh-CN'] as const)(
       const sampleTheme = sampleCommunityItem('theme', 'sunset-theme', 'Sunset Theme')
       const sampleAvatarPack = sampleCommunityItem('avatar-pack', 'fox-pack', 'Fox Pack')
 
-      // 1. Both theme and avatar-pack fail offline: never claim empty, top Retry reloads both.
+      // 1. Both theme and avatar-pack fail offline on All (no installed avatar packs):
+      // top note reports only theme failure (not avatar-pack twice); bottom section owns avatar-pack failure.
       const bothFail = setupMarketMocks({
         locale,
         catalog: { sections: [], fetchedAt: null, error: null },
@@ -502,20 +545,26 @@ describe.each(['en', 'zh-CN'] as const)(
       expect(view1.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
       const topNote1 = view1.container.querySelector('.k-mkt-notes')
       expect(topNote1).not.toBeNull()
+      expect(topNote1?.textContent).toContain(
+        isZh ? '没能加载市场里的主题。' : 'Couldn’t load Marketplace themes.',
+      )
       bothFail.communityCalls.mockClear()
       const retryButtons1 = screen.getAllByRole('button', { name: isZh ? '重试' : 'Retry' })
-      expect(retryButtons1.length).toBeGreaterThanOrEqual(2)
-      const [firstRetry1] = retryButtons1
-      if (!firstRetry1) throw new Error('Expected top Retry button')
+      expect(retryButtons1).toHaveLength(2)
+      const [firstRetry1, secondRetry1] = retryButtons1
+      if (!firstRetry1 || !secondRetry1)
+        throw new Error('Expected theme and avatar-pack Retry buttons')
       fireEvent.click(firstRetry1)
       await settle()
-      const retriedKinds1 = bothFail.communityCalls.mock.calls.map(([p]) => p?.kind)
-      expect(retriedKinds1).toContain('theme')
-      expect(retriedKinds1).toContain('avatar-pack')
+      expect(bothFail.communityCalls.mock.calls.map(([p]) => p?.kind)).toEqual(['theme'])
+      bothFail.communityCalls.mockClear()
+      fireEvent.click(secondRetry1)
+      await settle()
+      expect(bothFail.communityCalls.mock.calls.map(([p]) => p?.kind)).toEqual(['avatar-pack'])
       cleanup()
 
-      // 2. Theme succeeds, only avatar-pack fails: themes list normally, top Retry reloads only avatar-pack,
-      // and Bot avatars sub-tab shows unreachable + Retry + folded Details without emptyDiscover.
+      // 2. Theme succeeds, only avatar-pack fails on All (no installed avatar packs):
+      // themes list normally, top note does not repeat avatar-pack failure, only one Retry + Details on screen.
       const avatarOnlyFail = setupMarketMocks({
         locale,
         catalog: { sections: [], fetchedAt: null, error: null },
@@ -529,10 +578,15 @@ describe.each(['en', 'zh-CN'] as const)(
       await settle()
       expect(view2.container.textContent).toContain('Sunset Theme')
       expect(view2.container.textContent).not.toContain(emptyDiscoverText)
+      expect(view2.container.querySelector('.k-mkt-notes')).toBeNull()
+      expect(view2.container.querySelectorAll('.k-mkt-stale').length).toBe(0)
+      const retryButtons2 = screen.getAllByRole('button', { name: isZh ? '重试' : 'Retry' })
+      expect(retryButtons2).toHaveLength(1)
+      expect(screen.getAllByRole('button', { name: isZh ? '详情' : 'Details' })).toHaveLength(1)
       avatarOnlyFail.communityCalls.mockClear()
-      const [topRetry2] = screen.getAllByRole('button', { name: isZh ? '重试' : 'Retry' })
-      if (!topRetry2) throw new Error('Expected Retry button for failed avatar-pack')
-      fireEvent.click(topRetry2)
+      const [avatarRetry2] = retryButtons2
+      if (!avatarRetry2) throw new Error('Expected Retry button for failed avatar-pack')
+      fireEvent.click(avatarRetry2)
       await settle()
       expect(avatarOnlyFail.communityCalls.mock.calls.map(([p]) => p?.kind)).toEqual([
         'avatar-pack',
@@ -802,6 +856,220 @@ describe.each(['en', 'zh-CN'] as const)(
       expect(detailsBtn).not.toBeNull()
       if (detailsBtn) fireEvent.click(detailsBtn)
       expect(pagerErr?.textContent).toContain('net::ERR_NAME_NOT_RESOLVED')
+    })
+
+    it('keeps short offline searches pending instead of flashing nothing found during cold load and retry', async () => {
+      const nothingFoundText = isZh ? '没有找到“ab”' : 'Nothing found for “ab”'
+      const searchFailedTitle = isZh ? '搜索没有完成' : 'Couldn’t finish the search'
+
+      // 1. Catalog off + short query: cold load and Retry while catalog request is pending must never flash Nothing found.
+      let resolveCatalog: (cat: MarketCatalog) => void = () => {}
+      const catMocks = setupMarketMocks({
+        locale,
+        catalogOff: true,
+        catalog: { sections: [], fetchedAt: null, error: null },
+        catalogHandler: async () =>
+          new Promise<MarketCatalog>((resolve) => {
+            resolveCatalog = resolve
+          }),
+        community: { signedIn: false, items: [], yours: [], next: null, error: null },
+      })
+      useMarketplaceStore.setState({ query: 'ab' })
+      const view1 = render(<MarketplacePage item={null} tab="all" />)
+      await settle()
+      expect(view1.container.textContent).not.toContain(nothingFoundText)
+
+      resolveCatalog({ sections: [], fetchedAt: null, error: catalogRawError })
+      await settle()
+      expect(screen.getByText(searchFailedTitle)).toBeTruthy()
+
+      catMocks.catalogCalls.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
+      await settle()
+      expect(catMocks.catalogCalls).toHaveBeenCalledTimes(1)
+      expect(view1.container.textContent).not.toContain(nothingFoundText)
+
+      resolveCatalog({ sections: [], fetchedAt: Date.now(), error: null })
+      await settle()
+      expect(view1.container.textContent).toContain(nothingFoundText)
+      cleanup()
+
+      // 2. Short query where skills failed (top-level error): Retry while skills request is pending never flashes Nothing found.
+      let resolveSkills: (sk: MarketSkills) => void = () => {}
+      let retrySkillsPending = false
+      const skillsMocks = setupMarketMocks({
+        locale,
+        catalogOff: true,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: { signedIn: false, items: [], yours: [], next: null, error: null },
+        skillsHandler: async () => {
+          if (!retrySkillsPending) {
+            return {
+              catalog: [],
+              own: [],
+              repositories: [],
+              error: isZh
+                ? '连不上 GitHub：net::ERR_NAME_NOT_RESOLVED'
+                : 'Could not reach GitHub: net::ERR_NAME_NOT_RESOLVED',
+            }
+          }
+          return new Promise<MarketSkills>((resolve) => {
+            resolveSkills = resolve
+          })
+        },
+      })
+      useMarketplaceStore.setState({ query: 'ab' })
+      const view2 = render(<MarketplacePage item={null} tab="all" />)
+      await settle()
+      expect(screen.getByText(searchFailedTitle)).toBeTruthy()
+
+      retrySkillsPending = true
+      skillsMocks.skillsCalls.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
+      await settle()
+      expect(skillsMocks.skillsCalls).toHaveBeenCalledTimes(1)
+      expect(view2.container.textContent).not.toContain(nothingFoundText)
+
+      resolveSkills({ catalog: [], own: [], repositories: [], error: null })
+      await settle()
+      expect(view2.container.textContent).toContain(nothingFoundText)
+    })
+
+    it('folds WorkflowListing error details and keeps retrying pending without flashing missing', async () => {
+      let resolveListingRetry: (entries: HostResult<'workflows.list'>) => void = () => {}
+      let listingRetryPending = false
+      setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+        workflowsHandler: async () => {
+          if (!listingRetryPending) throw new Error('net::ERR_NAME_NOT_RESOLVED')
+          return new Promise<HostResult<'workflows.list'>>((resolve) => {
+            resolveListingRetry = resolve
+          })
+        },
+      })
+      const listingView = render(<WorkflowListing id="missing-wf" tab="workflow" back={() => {}} />)
+      await settle()
+      expect(screen.getByText(isZh ? '无法读取工作流' : 'Couldn’t read the workflows')).toBeTruthy()
+      expect(listingView.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
+      fireEvent.click(screen.getByRole('button', { name: isZh ? '详情' : 'Details' }))
+      expect(listingView.container.textContent).toContain('net::ERR_NAME_NOT_RESOLVED')
+
+      listingRetryPending = true
+      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
+      await settle()
+      expect(listingView.container.textContent).not.toContain(
+        isZh ? '找不到这个工作流' : 'This workflow isn’t here',
+      )
+      resolveListingRetry([])
+      await settle()
+      expect(screen.getByText(isZh ? '找不到这个工作流' : 'This workflow isn’t here')).toBeTruthy()
+    })
+
+    it('keeps WorkflowLaunchCard retrying pending without flashing unreadableHint', async () => {
+      let resolveCardRetry: (entries: HostResult<'workflows.list'>) => void = () => {}
+      let cardRetryPending = false
+      setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+        workflowsHandler: async () => {
+          if (!cardRetryPending) throw new Error('net::ERR_NAME_NOT_RESOLVED')
+          return new Promise<HostResult<'workflows.list'>>((resolve) => {
+            resolveCardRetry = resolve
+          })
+        },
+      })
+      useWorkflowChoice.setState({
+        chosen: { '/repo': 'missing-wf' },
+        modes: { '/repo': 'workflow' },
+        selections: { '/repo': { kind: 'library', workflowId: 'missing-wf' } },
+      })
+      const cardView = render(
+        <WorkflowLaunchCard hostId={null} projectPath="/repo" sessionPick={null} />,
+      )
+      await settle()
+      const cardRetryBtn = screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })
+      cardRetryPending = true
+      fireEvent.click(cardRetryBtn)
+      await settle()
+      expect(cardView.container.textContent).not.toContain(
+        isZh ? '文件读不出来' : "Its file doesn't read",
+      )
+      resolveCardRetry([])
+      await settle()
+      expect(cardView.container.textContent).toContain(
+        isZh ? '文件读不出来' : "Its file doesn't read",
+      )
+    })
+
+    it('avoids stacked skeletons when community workflows loaded and avoids empty flash when retrying with local workflows', async () => {
+      // 1. Community workflows loaded while local workflows are still pending: no stacked skeletons.
+      let resolvePendingLocal: (entries: HostResult<'workflows.list'>) => void = () => {}
+      const communityWorkflow = sampleCommunityItem('workflow', 'ship-release', 'Ship Release')
+      setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: {
+          signedIn: true,
+          items: [communityWorkflow],
+          yours: [],
+          next: null,
+          error: null,
+        },
+        workflowsHandler: async () =>
+          new Promise<HostResult<'workflows.list'>>((resolve) => {
+            resolvePendingLocal = resolve
+          }),
+      })
+      const pendingWfView = render(<MarketplacePage item={null} tab="workflow" />)
+      try {
+        await settle()
+        expect(pendingWfView.container.textContent).toContain('Ship Release')
+        expect(pendingWfView.container.querySelectorAll('.mx-drow--skeleton')).toHaveLength(0)
+      } finally {
+        resolvePendingLocal([])
+        await settle()
+      }
+      cleanup()
+
+      // 2. Existing local non-community workflow + empty community catalog: retrying failed local load
+      // must keep pending instead of flashing communityEmpty.
+      let resolveLocalRetry: (entries: HostResult<'workflows.list'>) => void = () => {}
+      const localOnly = sampleLocalWorkflow('own-wf', 'Own Workflow')
+      const localRetryMocks = setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+        workflowsHandler: async () =>
+          new Promise<HostResult<'workflows.list'>>((resolve) => {
+            resolveLocalRetry = resolve
+          }),
+      })
+      useWorkflowsStore.setState({
+        byHost: {
+          '': {
+            entries: [localOnly],
+            settings: null,
+            loaded: true,
+            loading: false,
+            error: 'net::ERR_NAME_NOT_RESOLVED',
+          },
+        },
+      })
+      const localWfView = render(<MarketplacePage item={null} tab="workflow" />)
+      await settle()
+      const wfRetryBtn = screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })
+      localRetryMocks.workflowsCalls.mockClear()
+      fireEvent.click(wfRetryBtn)
+      await settle()
+      expect(localRetryMocks.workflowsCalls).toHaveBeenCalledTimes(1)
+      expect(localWfView.container.textContent).not.toContain(
+        isZh ? '这里还没有' : 'Nothing here yet',
+      )
+      resolveLocalRetry([localOnly])
+      await settle()
     })
 
     it('places Published read-failed note below page header and hides noHandle when mine is null', async () => {
