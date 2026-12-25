@@ -5,6 +5,7 @@ import { AsideConnection } from './standby'
 import {
   MAX_PAD,
   padAsked,
+  PathTrial,
   TIMED_MS,
   TIMED_PINGS,
   timePaths,
@@ -326,5 +327,36 @@ describe('a standby', () => {
     await vi.advanceTimersByTimeAsync(TIMED_MS)
     expect(times.least('standby')).toBeCloseTo(450, -1)
     standby.close()
+  })
+})
+
+describe('what a comparison waits for', () => {
+  /** The handshakes of a comparison, which `open` finishes. */
+  function comparing(urgent: boolean) {
+    const trial = new PathTrial()
+    const close = vi.fn()
+    let open = (): void => {}
+    const opening = new Promise<string>((resolve) => (open = () => resolve('opened')))
+    trial.begin(urgent)
+    return { trial, close, open, opened: trial.handshakes(opening, close) }
+  }
+
+  it('is given up at once, what opens later closed', async () => {
+    const { trial, close, open, opened } = comparing(false)
+    trial.giveUp()
+    expect(await opened).toBeNull()
+    open()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(close).toHaveBeenCalledWith('opened')
+  })
+
+  it('is given up while it leaves a failing path only once the session is gone', async () => {
+    const leaving = comparing(true)
+    leaving.trial.giveUp()
+    leaving.open()
+    expect(await leaving.opened).toBe('opened')
+    const gone = comparing(true)
+    gone.trial.over()
+    expect(await gone.opened).toBeNull()
   })
 })

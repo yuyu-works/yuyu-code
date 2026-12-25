@@ -246,21 +246,74 @@ export async function timePaths(
   if (!paths.some((path) => times.beats(path, current, current))) await own
 }
 
-/** The trial a comparison waits for, unless something comes up that cannot wait as long. */
+/**
+ * What a comparison waits for, first the other paths' handshakes and then a trial of those, unless
+ * something comes up that cannot wait as long.
+ */
 export class PathTrial {
-  private cut: AbortController | null = null
+  /** Ends what the comparison under way waits for, from its handshakes on. */
+  private cut = new AbortController()
+  private running = false
+  private urgent = false
+
+  /** A comparison begins. An `urgent` one, which leaves a failing path, goes by the handshakes. */
+  begin(urgent: boolean): void {
+    this.urgent = urgent
+  }
+
+  /** Whether the comparison under way goes without a trial. */
+  get skipped(): boolean {
+    return this.urgent
+  }
+
+  /** What `opening` comes to, or null once given up: what still opens is then for `close`. */
+  async handshakes<T>(opening: Promise<T>, close: (late: T) => void): Promise<T | null> {
+    const { signal } = (this.cut = new AbortController())
+    const over = new Promise<null>((resolve) =>
+      signal.addEventListener('abort', () => resolve(null), { once: true }),
+    )
+    const opened = await Promise.race([opening, over])
+    if (opened !== null && !signal.aborted) return opened
+    void opening.then(close)
+    return null
+  }
 
   /** Whether `trial`, which ends with its signal, was left to finish. */
   async run(trial: (cut: AbortSignal) => Promise<void>): Promise<boolean> {
-    const { signal } = (this.cut = new AbortController())
-    await trial(signal)
-    this.cut = null
+    const { signal } = this.cut
+    if (signal.aborted) return false
+    this.running = true
+    try {
+      await trial(signal)
+    } finally {
+      this.running = false
+    }
     return !signal.aborted
   }
 
-  /** Ends the trial under way: whether there is one. */
-  end(): boolean {
-    this.cut?.abort()
-    return this.cut !== null
+  /** Ends the trial under way, if there is one. */
+  end(): void {
+    if (this.running) this.cut.abort()
+  }
+
+  /**
+   * The session has to leave its path: the comparison under way ends its trial, or goes on without
+   * one. False when it does so anyway.
+   */
+  skip(): boolean {
+    if (this.urgent) return false
+    this.urgent = true
+    this.end()
+    return true
+  }
+
+  /** What was asked so far counts no longer: ends the comparison, unless it leaves a failing path. */
+  giveUp(): void {
+    if (!this.urgent) this.cut.abort()
+  }
+
+  /** The session is gone, and with it whatever is compared for it. */
+  over(): void {
+    this.cut.abort()
   }
 }

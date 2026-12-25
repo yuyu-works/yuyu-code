@@ -35,6 +35,7 @@ import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
 import { rankRegions } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
+import { TIMED_MS } from '@shared/remote/trial'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { ActivityLog } from './activity'
 import { HostClient, type ClientRegions, type HostClientOptions } from './client'
@@ -57,6 +58,7 @@ let logged: { message: string; data: unknown }[] = []
 const log = (_: string, message: string, data?: unknown): void =>
   void logged.push({ message, data })
 const cleanups: (() => Promise<void> | void)[] = []
+const LONG = { timeout: 60_000 }
 
 afterEach(async () => {
   // First, as what is cleaned up may wait for timers.
@@ -469,8 +471,9 @@ async function setup({
     deviceName: 'Laptop',
     relay: { id: relayId, urls: [MAIN] },
   }))!
-  // What reached main, and every connection state the host had.
+  // What reached main, how it asks what nobody answers, and every connection state the host had.
   const main: unknown[] = []
+  let ask = (): void => {}
   const states: HostConnection['state'][] = []
   const client: HostClient = new HostClient({
     key: laptopKey,
@@ -480,6 +483,7 @@ async function setup({
     openMainPort: async () => {
       const [ours, theirs] = memoryPorts()
       theirs.onMessage((message) => main.push(message))
+      ask = () => theirs.send({ type: 'request', id: 1, method: 'test.never', params: {} })
       return ours
     },
     changed: () => {
@@ -563,6 +567,7 @@ async function setup({
     connection,
     events,
     states,
+    ask: () => ask(),
   }
 }
 
@@ -1509,13 +1514,18 @@ describe('a session whose host has more to say than its path carries', () => {
   const steady = { ms: 700, bytesPerSec: 286 * KB }
   const quicker = { ...steady, ms: 400 }
 
-  it.each([
+  const leaving = [
     { when: 'its relay drains', act: drains, tries: 'tries a path', here: main, there: slow },
     { when: 'another is picked', act: picks, tries: 'tries a path', here: main, there: slow },
     { when: 'its relay drains', act: drains, tries: 'times one', here: steady, there: quicker },
     { when: 'another is picked', act: picks, tries: 'times one', here: steady, there: quicker },
-  ])('leaves at once when $when, though it $tries', { timeout: 60_000 }, async (one) => {
-    const { act, here, there } = one
+  ].flatMap((one) => [
+    { ...one, tries: `opens and ${one.tries}`, afterMs: 0 },
+    { ...one, afterMs: 1_000 },
+  ])
+
+  it.each(leaving)('leaves at once when $when, though it $tries', LONG, async (one) => {
+    const { act, here, there, afterMs } = one
     begin()
     const dialed: number[] = []
     const t = await setup({
@@ -1533,11 +1543,179 @@ describe('a session whose host has more to say than its path carries', () => {
     if (here === main) keepSaying(t.agents, 40 * KB)
     else t.client.regionsChanged(false)
     await until(() => expect(dialed).toHaveLength(1), MINUTE)
-    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.advanceTimersByTimeAsync(afterMs)
     act(t)
-    await vi.advanceTimersByTimeAsync(3_000)
+    await vi.advanceTimersByTimeAsync(here === main ? 3_000 : 2_000)
     expect(t.connection()).toMatchObject({ relay: HK })
     expect(t.states).toEqual(['online'])
+  })
+
+  /** Hears nothing of what the device says, so a handshake there takes all the time it has. */
+  const deaf = (end: Transport): Transport => ({ ...end, onMessage: () => {} })
+  const near = { ms: 200, bytesPerSec: 286 * KB }
+
+  it.each([
+    { when: 'before an address answers', changes: false },
+    { when: 'right before the network changes', changes: true },
+  ])('leaves for one that is picked $when', LONG, async ({ changes }) => {
+    begin()
+    let address = '192.0.2.5'
+    const t = await setup({
+      regions: true,
+      lines: { [MAIN]: farLine(steady), [HK]: farLine(quicker), lan: deaf },
+      networkInterfaces: () => ({ en0: [{ address, internal: false } as NetworkInterfaceInfo] }),
+    })
+    t.client.start()
+    await until(() => expect(t.opened).toEqual(['lan', 'lan']))
+    await vi.advanceTimersByTimeAsync(1_000)
+    picks(t)
+    await vi.advanceTimersByTimeAsync(100)
+    if (changes) {
+      address = '198.51.100.5'
+      t.client.resume()
+    }
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.connection()).toMatchObject({ relay: HK })
+    expect(t.states).toEqual(['online'])
+  })
+
+  it('leaves one that goes silent while another opens', LONG, async () => {
+    begin()
+    const line = new ShapedLinkState()
+    const here = (end: Transport): Transport => shaped(end, { bytesPerSec: 286 * KB }, line)
+    const there = farLine({ ...steady, ms: 1_500 })
+    const t = await setup({ regions: true, lines: { [MAIN]: here, [HK]: there } })
+    t.client.start()
+    await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+    await vi.advanceTimersByTimeAsync(5_000)
+    line.stall()
+    t.ask()
+    // It asks for another way 5 s later, when the one that opens has not answered yet.
+    await vi.advanceTimersByTimeAsync(4_000)
+    t.client.regionsChanged(false)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(t.connection()).toMatchObject({ relay: HK })
+    expect(t.states).toEqual(['online'])
+  })
+
+  it('compares anew on another network before an address answers', LONG, async () => {
+    begin()
+    let address = '192.0.2.5'
+    let lan = deaf
+    const t = await setup({
+      lines: { [MAIN]: farLine(near), lan: (end) => lan(end) },
+      networkInterfaces: () => ({ en0: [{ address, internal: false } as NetworkInterfaceInfo] }),
+    })
+    t.client.start()
+    await until(() => expect(t.opened).toEqual(['lan', 'lan']))
+    address = '198.51.100.5'
+    lan = (end) => end
+    t.client.resume()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(t.via()).toBe('direct')
+  })
+
+  it.each([
+    { when: 'its connection went', leave: (_: Setup, end: Transport) => end.close() },
+    {
+      when: 'the user left and came back',
+      leave: ({ client }: Setup) => {
+        const { id } = client.list()[0]!
+        client.disconnect(id)
+        void client.reconnect(id)
+      },
+    },
+  ])('compares again once $when before an address answered', LONG, async ({ leave }) => {
+    begin()
+    let lan = deaf
+    const ends: Transport[] = []
+    const here = (end: Transport): Transport => {
+      ends.push(end)
+      return farLine(near)(end)
+    }
+    const t = await setup({ lines: { [MAIN]: here, lan: (end) => lan(end) } })
+    t.client.start()
+    await until(() => expect(t.opened).toEqual(['lan', 'lan']))
+    leave(t, ends.at(-1)!)
+    await until(() => expect(t.opened).toHaveLength(3))
+    lan = (end) => end
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(t.via()).toBe('direct')
+  })
+
+  /** A browser's link on the first of `lines`, with the others once it is connected. */
+  async function browserOn(lines: Record<string, (end: Transport) => Transport>) {
+    begin()
+    const t = await setup()
+    const web = { picked: null as string | null, trail: [] as string[], opened: [] as string[] }
+    const routes = Object.entries(lines).map(([key, through]) =>
+      serverRoute(t.server, key, (end) => {
+        web.opened.push(key)
+        return through(end)
+      }),
+    )
+    const link: HostLink = new HostLink({
+      dial: routes[0]!.dial,
+      routes: () => (link.state.kind === 'connected' ? routes : routes.slice(0, 1)),
+      onRoute: (route) => {
+        if (route) web.trail.push(route.key)
+      },
+      preferredRelay: () => web.picked,
+      retryDelay: () => 100,
+      ...t.keys,
+      hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    })
+    cleanups.push(() => link.stop())
+    link.start()
+    await until(() => expect(link.state.kind).toBe('connected'))
+    return { ...web, web, link }
+  }
+
+  it('has the web client leave one that drains while another opens', LONG, async () => {
+    const t = await browserOn({ here: farLine(steady), there: farLine(quicker) })
+    t.link.wake()
+    await until(() => expect(t.opened).toEqual(['here', 'there']))
+    const left = vi.fn()
+    t.link.drained('here', left)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.trail).toEqual(['here', 'there'])
+    expect(left).not.toHaveBeenCalled()
+  })
+
+  it('has it leave for one that is picked before another answers', LONG, async () => {
+    const lines = { here: farLine(steady), there: farLine(quicker), deaf }
+    const t = await browserOn(lines)
+    t.link.wake()
+    await until(() => expect(t.opened).toEqual(['here', 'there', 'deaf']))
+    await vi.advanceTimersByTimeAsync(1_000)
+    t.web.picked = 'there'
+    t.link.recheckRoutes()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.trail).toEqual(['here', 'there'])
+  })
+
+  it.each([
+    { when: 'on another network', leave: null },
+    { when: 'once its connection went', leave: (end: Transport) => end.close() },
+  ])('has it compare anew $when before the other answers', LONG, async ({ leave }) => {
+    let line = deaf
+    const ends: Transport[] = []
+    const here = (end: Transport): Transport => {
+      ends.push(end)
+      return farLine(steady)(end)
+    }
+    const t = await browserOn({ here, there: (end) => line(end) })
+    t.link.wake()
+    await until(() => expect(t.opened).toEqual(['here', 'there']))
+    line = farLine(quicker)
+    leave?.(ends[0]!)
+    if (leave) {
+      await until(() => expect(t.link.state.kind).not.toBe('connected'))
+      await until(() => expect(t.link.state.kind).toBe('connected'))
+    }
+    t.link.wake(leave === null)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(t.trail.at(-1)).toBe('there')
   })
 
   it('has the web client leave one that goes silent then', { timeout: 60_000 }, async () => {
@@ -1883,6 +2061,9 @@ describe("the web client's link moving between relay regions", () => {
       link.wake()
       await until(() => expect(compared()).toBe(2))
       expect(link.state.kind).toBe('connected')
+      // That one times the route in use too, which the slow pings had put in question.
+      await vi.advanceTimersByTimeAsync(TIMED_MS)
+      expect(compared()).toBe(2)
 
       // So does the route failing: it drains, and with nowhere to move the link leaves it.
       let left = false

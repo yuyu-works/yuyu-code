@@ -1243,7 +1243,10 @@ class HostLink {
    * one that is are compared again, its connection pinged so one that went is noticed soon.
    */
   wake(networkChanged = false): void {
-    if (networkChanged) this.times.networkChanged()
+    if (networkChanged) {
+      this.times.networkChanged()
+      this.trial.giveUp()
+    }
     this.p2pBackoff.reset()
     this.punchFailed = false
     if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
@@ -1600,7 +1603,6 @@ class HostLink {
     this.wslMaintenance.clear()
     this.cancel()
     this.compares.stop()
-    this.trial.end()
     if (this.joinTimer) clearTimeout(this.joinTimer)
     this.joinTimer = null
     if (this.pickTimer) clearTimeout(this.pickTimer)
@@ -1629,6 +1631,7 @@ class HostLink {
 
   /** Ends the session without its end counting as the host's. */
   private drop(): void {
+    this.trial.over()
     const session = this.session
     if (session) this.client.options.twoWay?.disconnected(session)
     this.session = null
@@ -1843,16 +1846,18 @@ class HostLink {
 
   /**
    * One comparison at a time: one asked while another runs gets false, but for one that leaves a
-   * failing path, which waits for no trial.
+   * failing path, which follows the other's handshakes and waits for no trial.
    */
   private async compare(
     failing = false,
     earlySession?: HostSession,
     again = false,
   ): Promise<boolean> {
-    if ((failing || earlySession) && this.trial.end()) await this.comparing
-    if (this.comparing) return false
-    const comparing = this.compareNow(failing, earlySession, again).finally(() => {
+    const suspect = failing || earlySession !== undefined
+    if (suspect && this.comparing && this.trial.skip()) await this.comparing
+    if (this.comparing || (earlySession && this.session !== earlySession)) return false
+    this.trial.begin(suspect)
+    const comparing = this.compareNow(failing, suspect, again).finally(() => {
       this.comparing = null
       // A relay picked meanwhile; one picked during a move waits for its welcome.
       if (this.asked && !this.taking) this.compareSoon(0)
@@ -1876,12 +1881,7 @@ class HostLink {
    * While a move would cut off something in use, only a failing path is left, or one for the relay
    * somebody just picked; any other comparison waits.
    */
-  private async compareNow(
-    failing: boolean,
-    earlySession: HostSession | undefined,
-    again: boolean,
-  ): Promise<boolean> {
-    const suspect = failing || earlySession !== undefined
+  private async compareNow(failing: boolean, suspect: boolean, again: boolean): Promise<boolean> {
     if (!suspect) await this.session?.pathChecked()
     const session = this.session
     const host = this.host
@@ -1901,7 +1901,7 @@ class HostLink {
         ? this.client.relayTierFor(host.relay, this.id, session.via.relay)
         : null
     // The user's own order of the relays stands, whatever they carry.
-    const backlogMs =
+    let backlogMs =
       suspect || asked || again || preferred !== null || currentTier !== null
         ? 0
         : session.backlogMs
@@ -1916,11 +1916,18 @@ class HostLink {
     const times = this.mayTry && !suspect && backlogMs === 0
     const same = times && this.times.inQuestion(on.key) ? this.sameAgain(host, session.via) : null
     this.compares.started()
-    const probed = await probe(
+    const opening = probe(
       same ? [...candidates, same] : candidates,
       (transport) => startDeviceChannel({ transport, hostKey, key: options.key, hello: null }),
       PROBE_TIMEOUT_MS,
     )
+    const probed = await this.trial.handshakes(opening, (late) => {
+      for (const { channel } of late) channel?.close()
+    })
+    if (!probed) {
+      this.asked ||= asked
+      return false
+    }
     const beside = same ? probed.pop()!.channel : null
     for (const { via, key, channel } of probed) {
       if (channel && via) this.times.sample(pathKey(via), channel.handshakeMs)
@@ -1936,7 +1943,9 @@ class HostLink {
     }
     const own = beside && { channel: beside, burst: session.countMore() }
     let tried = true
-    if (this.mayTry && backlogMs > 0) {
+    // Without a trial it goes by the round trips alone, whatever waits at the host.
+    if (this.trial.skipped) backlogMs = 0
+    else if (this.mayTry && backlogMs > 0) {
       tried = await this.trial.run((cut) => tryPaths(this.times, others, cut))
     } else if (times) {
       tried = await this.trial.run((cut) => timePaths(this.times, on, others, own, cut))
@@ -1947,7 +1956,7 @@ class HostLink {
       return false
     }
     const current = this.pathRefOf(session.via)
-    const effectiveFailing = failing || (earlySession === session && session.pingPending)
+    const effectiveFailing = failing || (this.trial.skipped && session.pingPending)
     const now = (this.client.options.now ?? Date.now)()
     const failbackCooldown = this.client.options.failbackCooldownMs ?? FAILBACK_COOLDOWN_MS
     let move: PathRef | null = null
@@ -2260,6 +2269,7 @@ class HostLink {
     if (session?.open) {
       if ('relay' in session.via) {
         this.asked = true
+        this.trial.giveUp()
         this.compareSoon(0)
         return
       }
@@ -2309,8 +2319,10 @@ class HostLink {
     this.times.failed(pathKey(session.via))
     void (async () => {
       // A comparison under way may move the session already; a failing one follows it.
-      this.trial.end()
-      while (this.comparing) await this.comparing
+      while (this.comparing) {
+        this.trial.skip()
+        await this.comparing
+      }
       const moved = this.session === session && (await this.compare(true))
       if (!moved && this.session === session) leave()
     })()
@@ -2976,7 +2988,7 @@ class HostLink {
   }
 
   private ended(session: HostSession, { welcomed, reason }: SessionEnd): void {
-    this.trial.end()
+    this.trial.over()
     this.client.options.twoWay?.disconnected(session)
     this.forwards.dropConnections()
     if (this.closed || this.paused) return

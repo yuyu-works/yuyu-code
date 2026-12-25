@@ -586,6 +586,7 @@ export class HostLink {
     // The welcome looks at it.
     if (this.connecting || this.taking) return
     if (this.session) {
+      this.trial.giveUp()
       this.compareSoon(0)
       return
     }
@@ -636,7 +637,10 @@ export class HostLink {
    * pings the host, so a connection that went is noticed soon, and compares the routes again.
    */
   wake(networkChanged = false): void {
-    if (networkChanged) this.times.networkChanged()
+    if (networkChanged) {
+      this.times.networkChanged()
+      this.trial.giveUp()
+    }
     this.p2pBackoff.reset()
     if (this.stopped || this.connecting || this.taking) return
     const session = this.session
@@ -661,7 +665,7 @@ export class HostLink {
       this.timer = null
     }
     this.compares.stop()
-    this.trial.end()
+    this.trial.over()
     this.acks.pause()
     if (this.keptTimer) {
       clearTimeout(this.keptTimer)
@@ -926,7 +930,7 @@ export class HostLink {
       this.timer = null
     }
     this.compares.stop()
-    this.trial.end()
+    this.trial.over()
     this.acks.pause()
     if (this.keptTimer) {
       clearTimeout(this.keptTimer)
@@ -1064,7 +1068,7 @@ export class HostLink {
     session.keepalive?.stop()
     session.pings?.stop()
     if (this.session !== session) return
-    this.trial.end()
+    this.trial.over()
     this.session = null
     this.options.onRoute?.(null)
     this.acks.pause()
@@ -1110,12 +1114,14 @@ export class HostLink {
 
   /**
    * One comparison at a time: one asked while another runs gets false, but for one that leaves a
-   * failing route, which waits for no trial.
+   * failing route, which follows the other's handshakes and waits for no trial.
    */
   private async compare(failing = false, earlySession?: Session, again = false): Promise<boolean> {
-    if ((failing || earlySession) && this.trial.end()) await this.comparing
-    if (this.comparing) return false
-    const comparing = this.compareNow(failing, earlySession, again).finally(() => {
+    const suspect = failing || earlySession !== undefined
+    if (suspect && this.comparing && this.trial.skip()) await this.comparing
+    if (this.comparing || (earlySession && this.session !== earlySession)) return false
+    this.trial.begin(suspect)
+    const comparing = this.compareNow(failing, suspect, again).finally(() => {
       this.comparing = null
       // A relay picked meanwhile; without a session the next welcome looks at it.
       if (this.asked && this.session) this.compareSoon(0)
@@ -1137,12 +1143,7 @@ export class HostLink {
    * route while keeping direct routes preferred over any relay. With `again`, opens only the routes
    * left in doubt.
    */
-  private async compareNow(
-    failing: boolean,
-    earlySession: Session | undefined,
-    again: boolean,
-  ): Promise<boolean> {
-    const suspect = failing || earlySession !== undefined
+  private async compareNow(failing: boolean, suspect: boolean, again: boolean): Promise<boolean> {
     if (!suspect) await this.session?.pings?.checked()
     const session = this.session
     if (this.stopped || this.connecting || this.taking || !session) return false
@@ -1150,7 +1151,7 @@ export class HostLink {
     if (!suspect) this.asked = false
     if (!resumable(session) || this.resumeToken === null) return false
     const preferred = this.options.preferredRelay?.() ?? null
-    const backlogMs = suspect || again || preferred !== null ? 0 : (session.pings?.backlogMs ?? 0)
+    let backlogMs = suspect || again || preferred !== null ? 0 : (session.pings?.backlogMs ?? 0)
     const allOthers = this.routes().filter(
       ({ key }) => key !== session.route.key && (!again || this.times.inDoubt(key)),
     )
@@ -1164,10 +1165,12 @@ export class HostLink {
     const times = this.mayTry && !suspect && backlogMs === 0
     const same = times && this.times.inQuestion(session.route.key) ? session.route : null
     this.compares.started()
-    const [probed, beside] = await Promise.all([
-      Promise.all(others.map((route) => this.probe(route))),
-      same && this.probe(same),
-    ])
+    const opening = Promise.all((same ? [...others, same] : others).map((one) => this.probe(one)))
+    const probed = await this.trial.handshakes(opening, (late) => {
+      for (const { opened } of late) opened?.channel.close()
+    })
+    if (!probed) return false
+    const beside = same ? probed.pop()!.opened?.channel : undefined
     const opened = probed.flatMap(({ opened, ...route }) => (opened ? [{ ...route, opened }] : []))
     for (const path of probed) {
       if (path.opened) this.times.sample(path.key, path.opened.channel.handshakeMs)
@@ -1179,19 +1182,20 @@ export class HostLink {
       ...(session.route.penaltyMs !== undefined ? { penaltyMs: session.route.penaltyMs } : {}),
     }
     const paths = opened.map((path) => ({ ...path, channel: path.opened.channel }))
+    const own = beside ? { channel: beside, burst: session.pings?.countMore() } : null
     let tried = true
-    if (this.mayTry && backlogMs > 0) {
+    // Without a trial it goes by the round trips alone, whatever waits at the host.
+    if (this.trial.skipped) backlogMs = 0
+    else if (this.mayTry && backlogMs > 0) {
       const untried = paths.filter(({ key }) => this.times.mayTry(key))
       const best = rankPaths(untried, this.times).slice(0, MAX_TRIALS)
       tried = await this.trial.run((cut) => tryPaths(this.times, best, cut))
     } else if (times) {
-      const channel = beside?.opened?.channel
-      const own = channel ? { channel, burst: session.pings?.countMore() } : null
       tried = await this.trial.run((cut) => timePaths(this.times, current, paths, own, cut))
     }
-    beside?.opened?.channel.close()
+    beside?.close()
     const effectiveFailing =
-      failing || (earlySession === session && session.keepalive?.pingPending === true)
+      failing || (this.trial.skipped && session.keepalive?.pingPending === true)
     const moving = tried && this.session === session && !this.taking && !this.stopped
     let target: (LinkRoute & { opened: Opened }) | null = null
     if (moving) {
@@ -1247,8 +1251,10 @@ export class HostLink {
     this.times.failed(key)
     void (async () => {
       // A comparison under way may move the session already; a failing one follows it.
-      this.trial.end()
-      while (this.comparing) await this.comparing
+      while (this.comparing) {
+        this.trial.skip()
+        await this.comparing
+      }
       const moved = this.session === session && (await this.compare(true))
       if (!moved && this.session === session) leave()
     })()
