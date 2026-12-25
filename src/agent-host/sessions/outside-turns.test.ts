@@ -1594,16 +1594,56 @@ describe('an outside message joining a Bot work turn of the owner', () => {
     expect(live.record.turnRole).toBeUndefined()
   })
 
+  it.each([
+    ['at once', async () => {}],
+    ['one after the other', settled],
+  ])("leaves the turn the owner's when two messages sent %s fail", async (_when, between) => {
+    const over = workOver({ botWorkPermission: { level: 'commands' } })
+    const h = await setup('auto', over, EVERY_MODE)
+    await h.type('Start my work')
+    await h.reached('Start my work')
+    const answers: { none: () => void; fail: () => void }[] = []
+    h.agent.steers = () =>
+      new Promise((resolve, reject) =>
+        answers.push({
+          none: () => resolve('promptRequired'),
+          fail: () => reject(new Error('the turn is over')),
+        }),
+      )
+    const sent = ['One', 'Two'].map(async (text, index) => {
+      if (index > 0) await between()
+      const from = outsideFrom({ ceiling: 'commands' })
+      const { itemId } = await h.sessions.queue(
+        CHAT,
+        [{ type: 'text', text }],
+        undefined,
+        undefined,
+        undefined,
+        { from },
+      )
+      await h.sessions.steer(CHAT, itemId!)
+    })
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+    answers[0]!.none()
+    await settled()
+    expect(h.sessions.turnLevel(CHAT)).toBe('commands')
+    answers[1]!.fail()
+    await Promise.allSettled(sent)
+    expect(h.sessions.turnLevel(CHAT)).toBeNull()
+    expect(h.inside.live.get(CHAT)!.outsideTurn).toBeNull()
+  })
+
   it('leaves a turn theirs that another of their messages joined as well', async () => {
     const { h, live } = await joinedIn('auto', 'commands')
     const { outsideTurns: turns } = h.sessions as unknown as {
       outsideTurns: {
         join(l: unknown, prompt: LevelPrompt): Promise<boolean>
-        unjoin(l: unknown, before: null): void
+        unjoin(l: unknown, prompt: LevelPrompt): void
       }
     }
-    expect(await turns.join(live, { from: outsideFrom({ ceiling: 'commands' }) })).toBe(true)
-    turns.unjoin(live, null)
+    const another = { from: outsideFrom({ ceiling: 'commands' }) }
+    expect(await turns.join(live, another)).toBe(true)
+    turns.unjoin(live, another)
     expect(h.sessions.turnLevel(CHAT)).toBe('commands')
   })
 

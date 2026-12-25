@@ -186,15 +186,15 @@ function holdsReadIn(live: Live, mode: string | null): boolean {
 
 export class OutsideTurns {
   /**
-   * The turn level and role an own Bot work turn had before an outside message joined it, and how
-   * many have by now, as two can be on their way in at once.
+   * The turn level and role an own Bot work turn had before an outside message joined it, and the
+   * ones that have by now, as two can be on their way in at once.
    */
   private readonly joinedOwnTurns = new WeakMap<
     OutsideTurn,
     {
       turnLevel: SessionRecord['turnLevel']
       turnRole: SessionRecord['turnRole']
-      messages: number
+      prompts: Set<LevelPrompt>
     }
   >()
 
@@ -298,13 +298,13 @@ export class OutsideTurns {
     if (!live.thread.session.waitingBackground || live.botTurn) {
       if (!live.botTurn && this.levelFor(live, prompt) !== null) {
         const open = live.outsideTurn && this.joinedOwnTurns.get(live.outsideTurn)
-        if (open) open.messages += 1
+        open?.prompts.add(prompt)
         const joined = this.withinOwnWorkTurn(live, prompt)
         if (joined !== null) {
           const prior = {
             turnLevel: live.record.turnLevel,
             turnRole: live.record.turnRole,
-            messages: 1,
+            prompts: new Set([prompt]),
           }
           this.begin(live, joined, prompt, { asOwn: true })
           const turn = live.outsideTurn
@@ -324,13 +324,12 @@ export class OutsideTurns {
   }
 
   /**
-   * What joined the owner's own turn since `before` did not get in: the turn is the owner's again,
-   * unless another message joined it as well.
+   * `prompt` did not get in: an own turn of the owner's that it joined is theirs again, unless
+   * another message joined it as well.
    */
-  unjoin(live: Live, before: OutsideTurn | null): void {
-    const turn = live.outsideTurn
-    if (!turn || turn === before) return
-    if (this.joinedOwnTurns.get(turn)?.messages === 1) this.release(live)
+  unjoin(live: Live, prompt: LevelPrompt): void {
+    const open = live.outsideTurn && this.joinedOwnTurns.get(live.outsideTurn)
+    if (open?.prompts.delete(prompt) && open.prompts.size === 0) this.release(live)
   }
 
   /** A turn opened: Kettu's gate is at its level from here on, before anything can ask. */

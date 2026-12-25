@@ -30603,7 +30603,6 @@ export class SessionManager {
     const stillQueued = (): boolean =>
       !attempt.cancelled && live.thread.session.queue.find((i) => i.id === itemId) === item
 
-    const before = live.outsideTurn
     let taken = false
     const run = (async (): Promise<'steered' | 'promptRequired' | 'cancelled'> => {
       try {
@@ -30814,7 +30813,7 @@ export class SessionManager {
         if (!isAutomatic(item)) this.skipQuestions(live)
         return 'steered'
       } finally {
-        if (!taken) this.outsideTurns.unjoin(live, before)
+        if (!taken) this.outsideTurns.unjoin(live, item)
         if (attempts.get(itemId) === attempt) attempts.delete(itemId)
       }
     })()
@@ -45277,12 +45276,11 @@ export class SessionManager {
     now = false,
     check?: () => void,
   ): Promise<SteerOutcome> {
-    const before = live.outsideTurn
     let outcome: SteerOutcome = 'promptRequired'
     try {
       outcome = await this.steerBatchInto(live, batch, now, check)
     } finally {
-      if (outcome === 'promptRequired') this.outsideTurns.unjoin(live, before)
+      if (outcome === 'promptRequired') this.outsideTurns.unjoin(live, batch[0]!)
     }
     return outcome
   }
