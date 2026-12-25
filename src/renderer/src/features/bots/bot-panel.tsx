@@ -1191,6 +1191,7 @@ function TaskGroups({
                       summary={item.summary}
                       waitingCount={item.waitingCount}
                       now={now}
+                      offline={offline}
                     />
                   </div>
                 )
