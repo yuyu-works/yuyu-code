@@ -1608,32 +1608,32 @@
   },
   "values": {
     "yuyu.settings.access": {
-      "read": "unreleased",
-      "inject": "unreleased"
+      "read": "0.2.6",
+      "inject": "0.2.6"
     },
     "yuyu.profiles.kind": {
-      "endpoint": "unreleased"
+      "endpoint": "0.2.6"
     },
     "yuyu.profiles.auth": {
-      "bearer": "unreleased",
-      "x-goog-api-key": "unreleased"
+      "bearer": "0.2.6",
+      "x-goog-api-key": "0.2.6"
     },
     "yuyu.profiles.operations.method": {
-      "POST": "unreleased"
+      "POST": "0.2.6"
     },
     "yuyu.profiles.operations.body": {
-      "json": "unreleased",
-      "multipart": "unreleased"
+      "json": "0.2.6",
+      "multipart": "0.2.6"
     },
     "yuyu.profiles.result.kind": {
-      "binary": "unreleased",
-      "json": "unreleased"
+      "binary": "0.2.6",
+      "json": "0.2.6"
     },
     "yuyu.profiles.result.as": {
-      "base64": "unreleased",
-      "dataUrl": "unreleased",
-      "url": "unreleased",
-      "auto": "unreleased"
+      "base64": "0.2.6",
+      "dataUrl": "0.2.6",
+      "url": "0.2.6",
+      "auto": "0.2.6"
     },
     "yuyu.tools.input.type": {
       "string": "unreleased",
@@ -1747,106 +1747,106 @@
       "failed": "0.2.2"
     },
     "page.widthClass": {
-      "wide": "unreleased",
-      "narrow": "unreleased"
+      "wide": "0.2.7",
+      "narrow": "0.2.7"
     },
     "page.icon": {
-      "alert": "unreleased",
-      "bell": "unreleased",
-      "branch": "unreleased",
-      "bug": "unreleased",
-      "calendar": "unreleased",
-      "chart": "unreleased",
-      "check": "unreleased",
-      "clock": "unreleased",
-      "code": "unreleased",
-      "comment": "unreleased",
-      "database": "unreleased",
-      "file": "unreleased",
-      "flag": "unreleased",
-      "folder": "unreleased",
-      "globe": "unreleased",
-      "info": "unreleased",
-      "link": "unreleased",
-      "list": "unreleased",
-      "lock": "unreleased",
-      "mail": "unreleased",
-      "play": "unreleased",
-      "plus": "unreleased",
-      "pull-request": "unreleased",
-      "reload": "unreleased",
-      "rocket": "unreleased",
-      "search": "unreleased",
-      "settings": "unreleased",
-      "sparkles": "unreleased",
-      "star": "unreleased",
-      "tag": "unreleased",
-      "tool": "unreleased",
-      "trash": "unreleased",
-      "user": "unreleased",
-      "image": "unreleased",
-      "images": "unreleased"
+      "alert": "0.2.7",
+      "bell": "0.2.7",
+      "branch": "0.2.7",
+      "bug": "0.2.7",
+      "calendar": "0.2.7",
+      "chart": "0.2.7",
+      "check": "0.2.7",
+      "clock": "0.2.7",
+      "code": "0.2.7",
+      "comment": "0.2.7",
+      "database": "0.2.7",
+      "file": "0.2.7",
+      "flag": "0.2.7",
+      "folder": "0.2.7",
+      "globe": "0.2.7",
+      "info": "0.2.7",
+      "link": "0.2.7",
+      "list": "0.2.7",
+      "lock": "0.2.7",
+      "mail": "0.2.7",
+      "play": "0.2.7",
+      "plus": "0.2.7",
+      "pull-request": "0.2.7",
+      "reload": "0.2.7",
+      "rocket": "0.2.7",
+      "search": "0.2.7",
+      "settings": "0.2.7",
+      "sparkles": "0.2.7",
+      "star": "0.2.7",
+      "tag": "0.2.7",
+      "tool": "0.2.7",
+      "trash": "0.2.7",
+      "user": "0.2.7",
+      "image": "0.2.7",
+      "images": "0.2.7"
     },
     "page.jobState": {
-      "awaitingConsent": "unreleased",
-      "declined": "unreleased",
-      "expired": "unreleased",
-      "queued": "unreleased",
-      "submitting": "unreleased",
-      "running": "unreleased",
-      "downloading": "unreleased",
-      "succeeded": "unreleased",
-      "partial": "unreleased",
-      "failed": "unreleased",
-      "cancelled": "unreleased",
-      "unknown": "unreleased"
+      "awaitingConsent": "0.2.7",
+      "declined": "0.2.7",
+      "expired": "0.2.7",
+      "queued": "0.2.7",
+      "submitting": "0.2.7",
+      "running": "0.2.7",
+      "downloading": "0.2.7",
+      "succeeded": "0.2.7",
+      "partial": "0.2.7",
+      "failed": "0.2.7",
+      "cancelled": "0.2.7",
+      "unknown": "0.2.7"
     },
     "page.cellState": {
-      "waiting": "unreleased",
-      "queued": "unreleased",
-      "running": "unreleased",
-      "ready": "unreleased",
-      "failed": "unreleased",
-      "blocked": "unreleased",
-      "stopped": "unreleased",
-      "missing": "unreleased",
-      "unknown": "unreleased"
+      "waiting": "0.2.7",
+      "queued": "0.2.7",
+      "running": "0.2.7",
+      "ready": "0.2.7",
+      "failed": "0.2.7",
+      "blocked": "0.2.7",
+      "stopped": "0.2.7",
+      "missing": "0.2.7",
+      "unknown": "0.2.7"
     },
     "job.failureCode": {
-      "address_restricted": "unreleased",
-      "download_domain_blocked": "unreleased",
-      "connection_failed": "unreleased",
-      "timeout": "unreleased",
-      "too_large": "unreleased",
-      "service_error": "unreleased",
-      "parse_failed": "unreleased",
-      "quota_exceeded": "unreleased",
-      "cancelled": "unreleased",
-      "declined": "unreleased",
-      "expired": "unreleased",
-      "revoked": "unreleased",
-      "unavailable": "unreleased"
+      "address_restricted": "0.2.7",
+      "download_domain_blocked": "0.2.7",
+      "connection_failed": "0.2.7",
+      "timeout": "0.2.7",
+      "too_large": "0.2.7",
+      "service_error": "0.2.7",
+      "parse_failed": "0.2.7",
+      "quota_exceeded": "0.2.7",
+      "cancelled": "0.2.7",
+      "declined": "0.2.7",
+      "expired": "0.2.7",
+      "revoked": "0.2.7",
+      "unavailable": "0.2.7"
     },
     "page.outcome": {
-      "accepted": "unreleased",
-      "declined": "unreleased",
-      "expired": "unreleased",
-      "failed": "unreleased"
+      "accepted": "0.2.9",
+      "declined": "0.2.9",
+      "expired": "0.2.9",
+      "failed": "0.2.9"
     },
     "files.accept": {
-      "image/png": "unreleased",
-      "image/jpeg": "unreleased",
-      "image/webp": "unreleased"
+      "image/png": "0.2.9",
+      "image/jpeg": "0.2.9",
+      "image/webp": "0.2.9"
     },
     "files.source": {
-      "system": "unreleased"
+      "system": "0.2.9"
     },
     "files.failureCode": {
-      "unsupported_type": "unreleased",
-      "too_large": "unreleased",
-      "busy": "unreleased",
-      "unavailable": "unreleased",
-      "failed": "unreleased"
+      "unsupported_type": "0.2.9",
+      "too_large": "0.2.9",
+      "busy": "0.2.9",
+      "unavailable": "0.2.9",
+      "failed": "0.2.9"
     }
   },
   "limits": {
