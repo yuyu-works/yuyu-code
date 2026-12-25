@@ -444,7 +444,7 @@ object AgentProviderRouting {
         if (decoded != null) {
             val (providerId, modelId) = decoded
             val prov = providers.firstOrNull { it.id == providerId }
-            val opt = buildProviderEffortOption(
+            val opt = resolveEffortOption(
                 agentId = agentId,
                 providerView = SessionProviderView(providerId = providerId, model = modelId),
                 providerRecord = prov,
