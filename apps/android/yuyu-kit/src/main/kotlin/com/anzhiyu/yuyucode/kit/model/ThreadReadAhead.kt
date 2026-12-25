@@ -3,14 +3,17 @@ package com.anzhiyu.yuyucode.kit.model
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * A small view of live host state used to decide which conversations to read ahead.
@@ -33,6 +36,7 @@ class ThreadReadAhead(
     private val scope: CoroutineScope,
     private val read: suspend (String) -> SessionSnapshot,
     private val sleep: suspend (Long) -> Unit = { delay(it) },
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     data class Network(
         val isExpensive: Boolean = false,
@@ -238,13 +242,19 @@ class ThreadReadAhead(
 
     private suspend fun next(): SessionSummary? {
         val sessions = source.summaries
-        val likely = likely(sessions, limits.sessions)
+        val likely = withContext(computeDispatcher) { likely(sessions, limits.sessions) }
+        if (stopped || allowance(source.network) != allowed) return null
         val notes = cache.readAheadNotes(hostId) ?: return null
         if (stopped || allowance(source.network) != allowed) return null
         cache.expect(likely.map { it.id }, hostId)
-        val behind = likely.take(allowed).filter {
-            !source.follows(it.id) && isBehind(it, notes[it.id])
-        }
+        val currentSessions = source.summaries
+        val behind = likely.take(allowed)
+            .mapNotNull { currentSessions[it.id] }
+            .filter {
+                !isSessionArchived(currentSessions, it.id) &&
+                    !source.follows(it.id) &&
+                    isBehind(it, notes[it.id])
+            }
         return behind.firstOrNull { it.id !in late } ?: behind.firstOrNull()
     }
 
@@ -294,9 +304,18 @@ class ThreadReadAhead(
             return true
         }
         val thread = try {
-            ThreadState.fromSnapshot(snapshot)
+            withContext(computeDispatcher) { ThreadState.fromSnapshot(snapshot) }
+        } catch (error: CancellationException) {
+            if (hadAsked) asked += summary.id
+            throw error
         } catch (_: Throwable) {
             refused[summary.id] = Listed(summary)
+            return true
+        }
+        if (stopped) return false
+        if (source.summaries[summary.id] == null) return true
+        if (isSessionArchived(source.summaries, summary.id)) {
+            cache.remove(listOf(summary.id), hostId)
             return true
         }
         val kept = cache.saveReadAheadAsync(thread, summary, hostId, readingToken)
@@ -316,7 +335,7 @@ class ThreadReadAhead(
 
     private suspend fun readWithPatience(sessionId: String): ReadOutcome = coroutineScope {
         val result = CompletableDeferred<ReadOutcome>()
-        val readJob = launch(start = CoroutineStart.LAZY) {
+        val readJob = launch(context = computeDispatcher, start = CoroutineStart.LAZY) {
             try {
                 result.complete(ReadOutcome.Read(read(sessionId)))
             } catch (error: CancellationException) {

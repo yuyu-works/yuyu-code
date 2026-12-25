@@ -7,17 +7,26 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.CoroutineContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -33,6 +42,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 private fun snapshotFor(id: String, updatedAt: Double = 1.0) = SessionSnapshot(
     session = buildJsonObject {
@@ -130,19 +142,28 @@ class ThreadReadAheadTest {
         val asked = mutableListOf<String>()
         val cancelled = mutableListOf<String>()
         val readStarted = CompletableDeferred<Unit>()
-        val readAhead = ThreadReadAhead("host", cache, source, scope, { id ->
-            asked += id
-            readStarted.complete(Unit)
-            try {
-                readDelay(id)
-                onRead(id)
-                val updatedAt = source.summaries[id]?.updatedAt ?: 1.0
-                snapshotFor(id, updatedAt = updatedAt)
-            } catch (error: CancellationException) {
-                cancelled += id
-                throw error
-            }
-        })
+        val computeDispatcher = (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher)
+            ?: Dispatchers.Unconfined
+        val readAhead = ThreadReadAhead(
+            "host",
+            cache,
+            source,
+            scope,
+            read = { id ->
+                asked += id
+                readStarted.complete(Unit)
+                try {
+                    readDelay(id)
+                    onRead(id)
+                    val updatedAt = source.summaries[id]?.updatedAt ?: 1.0
+                    snapshotFor(id, updatedAt = updatedAt)
+                } catch (error: CancellationException) {
+                    cancelled += id
+                    throw error
+                }
+            },
+            computeDispatcher = computeDispatcher,
+        )
 
         fun connect() {
             readAhead.connected()
@@ -172,7 +193,8 @@ class ThreadReadAheadTest {
         val cache = DeviceCache(dir)
         val source = Source((opened + unopened).associateWith { summary(it) })
         val client = HostClient(channel)
-        val ahead = ThreadReadAhead("host", cache, source, this, { client.snapshot(it) })
+        val testDispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
+        val ahead = ThreadReadAhead("host", cache, source, this, { client.snapshot(it) }, computeDispatcher = testDispatcher)
         try {
             for ((idx, id) in opened.withIndex()) {
                 cache.save(thread(id), "host", 10_000L + idx)
@@ -261,7 +283,8 @@ class ThreadReadAheadTest {
                 snapshotFor(params["sessionId"]?.jsonPrimitive?.contentOrNull ?: "s-2"),
             )
         }
-        val ahead = ThreadReadAhead("host", cache, source, this, { rawClient.snapshot(it) })
+        val testDispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
+        val ahead = ThreadReadAhead("host", cache, source, this, { rawClient.snapshot(it) }, computeDispatcher = testDispatcher)
         val waitObserver = launch {
             asking.awaited.collect { awaited ->
                 source.isAwaited = awaited
@@ -983,6 +1006,156 @@ class ThreadReadAheadTest {
             assertEquals(listOf("other"), harness.asked)
         } finally {
             harness.close()
+        }
+    }
+
+    private class CountingDispatcher(
+        private val delegate: CoroutineDispatcher,
+        private val onBeforeDispatch: ((Int) -> Unit)? = null,
+    ) : CoroutineDispatcher() {
+        val dispatches = AtomicInteger(0)
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            val count = dispatches.incrementAndGet()
+            delegate.dispatch(
+                context,
+                Runnable {
+                    onBeforeDispatch?.invoke(count)
+                    block.run()
+                },
+            )
+        }
+    }
+
+    @Test
+    fun `likely ranking snapshot read and thread decoding run off the main scope dispatcher`(@TempDir dir: File) = runBlocking {
+        val mainDispatcher = Executors.newSingleThreadExecutor { Thread(it, "read-ahead-main") }.asCoroutineDispatcher()
+        val rawCompute = Executors.newSingleThreadExecutor { Thread(it, "read-ahead-compute") }.asCoroutineDispatcher()
+        val computeDispatcher = CountingDispatcher(rawCompute)
+        val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+        val cache = DeviceCache(dir)
+        val sourceThreads = CopyOnWriteArrayList<String>()
+        val readThreads = CopyOnWriteArrayList<String>()
+        val source = object : ThreadReadAheadSource {
+            private val backing = mapOf("s" to summary("s"))
+            override val summaries: Map<String, SessionSummary>
+                get() {
+                    sourceThreads += Thread.currentThread().name
+                    return backing
+                }
+            override val isInForeground: Boolean
+                get() {
+                    sourceThreads += Thread.currentThread().name
+                    return true
+                }
+            override val isAwaited: Boolean
+                get() {
+                    sourceThreads += Thread.currentThread().name
+                    return false
+                }
+            override val network: ThreadReadAhead.Network?
+                get() {
+                    sourceThreads += Thread.currentThread().name
+                    return ThreadReadAhead.Network()
+                }
+            val completed = CopyOnWriteArrayList<String>()
+            override fun follows(sessionId: String): Boolean {
+                sourceThreads += Thread.currentThread().name
+                return false
+            }
+            override fun didReadAhead(sessionId: String) {
+                sourceThreads += Thread.currentThread().name
+                completed += sessionId
+            }
+        }
+        val ahead = ThreadReadAhead(
+            hostId = "host",
+            cache = cache,
+            source = source,
+            scope = scope,
+            read = { id ->
+                readThreads += Thread.currentThread().name
+                snapshotFor(id)
+            },
+            sleep = { ms -> if (ms == 3_000L) awaitCancellation() },
+            computeDispatcher = computeDispatcher,
+        )
+        try {
+            withContext(mainDispatcher) {
+                ahead.connected()
+                ahead.synced()
+            }
+            withContext(mainDispatcher) {
+                ahead.awaitIdleForTest()
+            }
+            assertEquals(listOf("s"), source.completed.toList())
+            assertEquals(listOf("read-ahead-compute"), readThreads.toList())
+            assertTrue(sourceThreads.isNotEmpty())
+            assertTrue(sourceThreads.all { it == "read-ahead-main" })
+            // 1: likely (first pass), 2: read(id), 3: ThreadState.fromSnapshot, 4: likely (second pass).
+            assertEquals(4, computeDispatcher.dispatches.get())
+            assertNotNull(cache.thread("s", "host"))
+        } finally {
+            withContext(mainDispatcher) { ahead.stop() }
+            scope.cancel()
+            cache.close()
+            mainDispatcher.close()
+            rawCompute.close()
+        }
+    }
+
+    @Test
+    fun `archiving or stopping while decoding off the main dispatcher skips writing to disk`(@TempDir dir: File) = runBlocking {
+        for (mode in listOf("archive", "stop")) {
+            val mainDispatcher = Executors.newSingleThreadExecutor { Thread(it, "read-ahead-main-$mode") }.asCoroutineDispatcher()
+            val rawCompute = Executors.newSingleThreadExecutor { Thread(it, "read-ahead-compute-$mode") }.asCoroutineDispatcher()
+            val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+            val cache = DeviceCache(File(dir, mode))
+            val source = Source(mapOf("s" to summary("s")))
+            lateinit var ahead: ThreadReadAhead
+            val computeDispatcher = CountingDispatcher(rawCompute) { count ->
+                // Dispatch #3 is ThreadState.fromSnapshot(snapshot); mutate state on main while decoding runs off-main.
+                if (count == 3) {
+                    val mutated = CompletableDeferred<Unit>()
+                    scope.launch {
+                        if (mode == "archive") {
+                            source.summaries = mapOf("s" to summary("s", archivedAt = 5.0))
+                        } else {
+                            ahead.stop()
+                        }
+                        mutated.complete(Unit)
+                    }
+                    runBlocking { mutated.await() }
+                }
+            }
+            ahead = ThreadReadAhead(
+                hostId = "host",
+                cache = cache,
+                source = source,
+                scope = scope,
+                read = { id -> snapshotFor(id) },
+                sleep = { ms -> if (ms == 3_000L) awaitCancellation() },
+                computeDispatcher = computeDispatcher,
+            )
+            try {
+                withContext(mainDispatcher) {
+                    ahead.connected()
+                    ahead.synced()
+                }
+                withContext(mainDispatcher) {
+                    ahead.awaitIdleForTest()
+                }
+                cache.flushNow()
+                assertEquals(0, cache.readAheadWritesForTest)
+                assertNull(cache.thread("s", "host"))
+                assertTrue(source.completed.isEmpty())
+            } finally {
+                withContext(mainDispatcher) { ahead.stop() }
+                scope.cancel()
+                cache.close()
+                mainDispatcher.close()
+                rawCompute.close()
+            }
         }
     }
 }

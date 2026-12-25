@@ -1132,6 +1132,15 @@ class DeviceCache(
     internal var encodedEntryCountForTest: Int = 0
         private set
 
+    /** Test hook invoked on the cache writer thread right after reading host metadata inside [writeReadAhead]. */
+    @Volatile
+    internal var onAfterReadAheadNotesForTest: (() -> Unit)? = null
+
+    /** Counts read-ahead file writes attempted on disk, for deterministic race tests. */
+    @Volatile
+    internal var readAheadWritesForTest: Int = 0
+        private set
+
     private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "kettu-device-cache").apply { isDaemon = true }
     }
@@ -1347,20 +1356,27 @@ class DeviceCache(
         }.getOrNull()
     }
 
+    /** Must be called while holding [lock]. */
+    private fun isReadAheadCurrentLocked(reading: ReadAheadRead): Boolean =
+        !isStopped &&
+            (generations[reading.hostId] ?: 0) == reading.generation &&
+            (readAheadEpochs[reading.hostId] ?: 0) == reading.readAheadEpoch &&
+            cleared == reading.cleared &&
+            (changes[reading.file] ?: 0) == reading.change
+
     private fun writeReadAhead(cached: CachedThread, note: CachedThreadNote, reading: ReadAheadRead): Boolean {
         val saved = cached.copy(savedAt = nowMs())
         val name = hashId(note.sessionId)
         val (current, pendingSavedAt) = synchronized(lock) {
-            val ok = !isStopped &&
-                (generations[reading.hostId] ?: 0) == reading.generation &&
-                (readAheadEpochs[reading.hostId] ?: 0) == reading.readAheadEpoch &&
-                cleared == reading.cleared &&
-                (changes[reading.file] ?: 0) == reading.change
-            ok to pending[reading.file]?.takeIf { it.change == reading.change }?.content?.savedAt
+            isReadAheadCurrentLocked(reading) to
+                pending[reading.file]?.takeIf { it.change == reading.change }?.content?.savedAt
         }
         if (!current) return false
-        val notes = notesOnExecutor(reading.hostId) ?: run {
-            if (!reading.file.exists() && synchronized(lock) { !isStopped }) {
+        val loadedNotes = notesOnExecutor(reading.hostId)
+        onAfterReadAheadNotesForTest?.invoke()
+        val notes = loadedNotes ?: run {
+            if (!reading.file.exists() && synchronized(lock) { isReadAheadCurrentLocked(reading) }) {
+                readAheadWritesForTest += 1
                 runCatching {
                     writeAtomic(reading.file, ModelJson.encodeToString(Envelope(version = 1, content = saved)))
                     reading.file.setLastModified(saved.savedAt)
@@ -1377,7 +1393,8 @@ class DeviceCache(
             lastReadAheadAt = maxOf(lastReadAheadAt + 1L, nowMs())
             lastReadAheadAt
         }
-        if (synchronized(lock) { isStopped }) return false
+        if (synchronized(lock) { !isReadAheadCurrentLocked(reading) }) return false
+        readAheadWritesForTest += 1
         writeAtomic(reading.file, ModelJson.encodeToString(Envelope(version = 1, content = saved)))
         reading.file.setLastModified(fileDate)
         val savedNote = if (wasOpened) note.copy(isReadAhead = false) else note
@@ -1683,6 +1700,7 @@ class DeviceCache(
     internal fun threadFileForTest(sessionId: String, hostId: String): File = threadFile(sessionId, hostId)
     internal fun notesFileForTest(hostId: String): File = notesFile(hostId)
     internal fun forgetNotesForTest(hostId: String) { synchronized(lock) { notesCache.remove(hostId) } }
+    internal fun hostGenerationForTest(hostId: String): Int = synchronized(lock) { generations[hostId] ?: 0 }
 
     companion object {
         private const val MAX_CACHED_ENTRY_SIZES = 2_048

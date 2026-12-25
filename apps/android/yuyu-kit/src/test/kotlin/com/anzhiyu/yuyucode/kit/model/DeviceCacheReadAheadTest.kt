@@ -15,6 +15,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class DeviceCacheReadAheadTest {
     private fun summary(
@@ -364,6 +367,134 @@ class DeviceCacheReadAheadTest {
             assertTrue(jsonFiles(dir).isEmpty())
         } finally {
             cache.close()
+        }
+    }
+
+    @Test
+    fun `read-ahead invalidated while loading host metadata writes nothing and never overwrites user save`(
+        @TempDir dir: File,
+    ) {
+        val callerPool = Executors.newFixedThreadPool(2)
+        try {
+            // 1. Sign-out (cancelReadAhead) during notesOnExecutor writes zero files.
+            run {
+                val sub = File(dir, "cancel")
+                val cache = DeviceCache(sub)
+                try {
+                    val reading = cache.reading("s", "host")
+                    val entered = CountDownLatch(1)
+                    val release = CountDownLatch(1)
+                    cache.onAfterReadAheadNotesForTest = {
+                        entered.countDown()
+                        assertTrue(release.await(5, TimeUnit.SECONDS))
+                    }
+                    val writeFuture = callerPool.submit<Boolean> {
+                        cache.saveReadAhead(thread("s", text = "stale"), summary("s"), "host", reading)
+                    }
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    cache.cancelReadAhead("host")
+                    release.countDown()
+                    assertFalse(writeFuture.get(5, TimeUnit.SECONDS))
+                    assertEquals(0, cache.readAheadWritesForTest)
+                    assertFalse(cache.threadFileForTest("s", "host").exists())
+                    assertFalse(cache.notesFileForTest("host").exists())
+                } finally {
+                    cache.close()
+                }
+            }
+
+            // 2. Host removal (remove(hostId)) during notesOnExecutor writes zero bytes before deletion.
+            run {
+                val sub = File(dir, "remove-host")
+                val cache = DeviceCache(sub)
+                try {
+                    val reading = cache.reading("s", "host")
+                    val genBefore = cache.hostGenerationForTest("host")
+                    val entered = CountDownLatch(1)
+                    val release = CountDownLatch(1)
+                    cache.onAfterReadAheadNotesForTest = {
+                        entered.countDown()
+                        assertTrue(release.await(5, TimeUnit.SECONDS))
+                    }
+                    val writeFuture = callerPool.submit<Boolean> {
+                        cache.saveReadAhead(thread("s", text = "stale"), summary("s"), "host", reading)
+                    }
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    val removeFuture = callerPool.submit { cache.remove("host") }
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                    while (cache.hostGenerationForTest("host") == genBefore && System.nanoTime() < deadline) {
+                        Thread.yield()
+                    }
+                    assertTrue(cache.hostGenerationForTest("host") > genBefore)
+                    release.countDown()
+                    assertFalse(writeFuture.get(5, TimeUnit.SECONDS))
+                    removeFuture.get(5, TimeUnit.SECONDS)
+                    assertEquals(0, cache.readAheadWritesForTest)
+                    assertTrue(jsonFiles(sub).isEmpty())
+                } finally {
+                    cache.close()
+                }
+            }
+
+            // 3. User opens and saves the session during notesOnExecutor: stale read-ahead writes nothing and preserves user copy.
+            run {
+                val sub = File(dir, "user-save")
+                val cache = DeviceCache(sub, delayMillis = 60_000L)
+                try {
+                    val reading = cache.reading("s", "host")
+                    val entered = CountDownLatch(1)
+                    val release = CountDownLatch(1)
+                    cache.onAfterReadAheadNotesForTest = {
+                        entered.countDown()
+                        assertTrue(release.await(5, TimeUnit.SECONDS))
+                    }
+                    val writeFuture = callerPool.submit<Boolean> {
+                        cache.saveReadAhead(thread("s", text = "stale read-ahead"), summary("s"), "host", reading)
+                    }
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    cache.save(thread("s", updatedAt = 2.0, text = "user opened"), "host", 20_000L)
+                    release.countDown()
+                    assertFalse(writeFuture.get(5, TimeUnit.SECONDS))
+                    assertEquals(0, cache.readAheadWritesForTest)
+                    assertFalse(cache.threadFileForTest("s", "host").exists())
+                    cache.flushNow()
+                    assertEquals("user opened", text(cache, "s"))
+                    assertFalse(cache.notes("host")?.get("s")?.isReadAhead ?: true)
+                } finally {
+                    cache.close()
+                }
+            }
+
+            // 4. Unreadable threads.json fallback branch also rechecks before writing.
+            run {
+                val sub = File(dir, "unreadable-fallback")
+                val cache = DeviceCache(sub)
+                try {
+                    val sidecar = cache.notesFileForTest("host")
+                    sidecar.parentFile?.mkdirs()
+                    sidecar.writeText("not valid json")
+                    val reading = cache.reading("s", "host")
+                    val entered = CountDownLatch(1)
+                    val release = CountDownLatch(1)
+                    cache.onAfterReadAheadNotesForTest = {
+                        entered.countDown()
+                        assertTrue(release.await(5, TimeUnit.SECONDS))
+                    }
+                    val writeFuture = callerPool.submit<Boolean> {
+                        cache.saveReadAhead(thread("s", text = "stale"), summary("s"), "host", reading)
+                    }
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    cache.cancelReadAhead("host")
+                    release.countDown()
+                    assertFalse(writeFuture.get(5, TimeUnit.SECONDS))
+                    assertEquals(0, cache.readAheadWritesForTest)
+                    assertFalse(cache.threadFileForTest("s", "host").exists())
+                } finally {
+                    cache.close()
+                }
+            }
+        } finally {
+            callerPool.shutdownNow()
         }
     }
 }

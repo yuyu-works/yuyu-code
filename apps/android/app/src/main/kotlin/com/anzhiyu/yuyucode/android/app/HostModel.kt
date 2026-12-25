@@ -962,12 +962,18 @@ class HostModel(
     private val hostCache = HostCache()
     private val readAhead: ThreadReadAhead? = deviceCache?.let { cache ->
         val snapshotClient = HostClient(channel)
+        val computeDispatcher = if (dispatcher == Dispatchers.Unconfined) {
+            Dispatchers.Unconfined
+        } else {
+            Dispatchers.Default
+        }
         ThreadReadAhead(
             id,
             cache,
             this,
             scope,
             read = { sessionId -> snapshotClient.snapshot(sessionId) },
+            computeDispatcher = computeDispatcher,
         )
     }
     /** A move of its Bots here that the host has not taken yet, which outlasts the process. */
