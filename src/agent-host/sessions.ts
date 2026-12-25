@@ -876,6 +876,8 @@ import type {
 } from './usage/antigravity-subagents'
 import { normalizeModel, priceFor } from './usage/model'
 import type { ModelPrice } from '@shared/providers'
+import { sessionUses } from './damaged-records'
+import type { UnreadSource } from './host/idle-archive-pause'
 import type { UnreadableEntries } from './unreadable'
 import { buildTurnUsage, recordRows, repriceTurnUsage } from './usage/record'
 import {
@@ -2541,14 +2543,23 @@ export class SessionManager {
     return this.deps.file.unreadable
   }
 
-  /** yuyu: Whether sessions.json is held read-only because damaged data could not be kept or is newer. */
-  get fileReadOnly(): boolean {
-    return this.deps.file.readOnly
-  }
-
-  /** yuyu: Files for an unreadable sessions-unreadable ledger holding back every session. */
-  get unreadableStateFiles(): string[] {
-    return this.deps.file.unreadable?.stateHoldFiles() ?? []
+  /** yuyu: Session-list and returned-message files holding back every session from auto-archive. */
+  idleArchivePauseSource(): UnreadSource {
+    return {
+      holdFiles: () => {
+        const { file, returned } = this.deps
+        const files: string[] = []
+        if (file.readOnly && file.status !== 'missing') files.push(file.file)
+        if (file.unreadable?.stateUnread === true) files.push(...file.unreadable.stateHoldFiles())
+        if (file.unreadable?.hasEntry((value) => sessionUses(value) === null, 'sessions')) {
+          files.push(...file.unreadable.holdFiles())
+        }
+        if (returned.unreadPath) files.push(returned.unreadPath)
+        return files
+      },
+      refresh: () =>
+        Promise.all([this.deps.file.unreadable?.refresh(), this.deps.returned.refreshUnread()]),
+    }
   }
 
   /** Whether the list is known in part only, so what no session refers to may still be needed. */
@@ -42602,7 +42613,7 @@ export class SessionManager {
   /** What holds the session of a workflow step, whose task takes it along; see `archiveInactive`. */
   inactiveStepHold(sessionId: string, idleMs: number): IdleArchiveHold | null {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    if (!record && this.deps.damaged?.mayBe('sessions', sessionId)) return 'in-use'
+    if (!record && this.mayBeUnreadableSession(sessionId)) return 'in-use'
     return record?.origin === 'task' ? this.inactiveHold(sessionId, idleMs, true) : 'gone'
   }
 
@@ -42669,13 +42680,7 @@ export class SessionManager {
       return true
     }
     // A session under it, or a message given back to it, may be among what did not read.
-    if (
-      this.deps.file.readOnly ||
-      this.deps.file.unreadable?.stateUnread === true ||
-      this.deps.damaged?.mayUse('sessions', id) ||
-      this.deps.returned.unread
-    )
-      return true
+    if (this.mayHaveUnreadableChild(id) || this.deps.returned.unread) return true
     if (this.deps.sessionInUse?.(id) === true) return true
     const live = this.live.get(id)
     if (!live) return false
@@ -42685,6 +42690,32 @@ export class SessionManager {
       queue.length > 0 ||
       live.pendingInterSession.length > 0 ||
       this.activeSessionHoldReason(live) !== null
+    )
+  }
+
+  /** yuyu: Whether an unreadable session record may hang under `id`. */
+  private mayHaveUnreadableChild(id: string): boolean {
+    const { file, damaged } = this.deps
+    if (file.readOnly || file.unreadable?.stateUnread === true) return true
+    if (
+      file.unreadable?.hasEntry((value) => {
+        const uses = sessionUses(value)
+        return uses === null || uses.includes(id)
+      }, 'sessions')
+    ) {
+      return true
+    }
+    return damaged?.mayUse('sessions', id) === true
+  }
+
+  /** yuyu: Whether a missing `sessionId` may be one of the session records that did not read. */
+  private mayBeUnreadableSession(sessionId: string): boolean {
+    const { file, damaged } = this.deps
+    return (
+      file.readOnly ||
+      file.unreadable?.stateUnread === true ||
+      file.unreadable?.mayHold(sessionId) === true ||
+      damaged?.mayBe('sessions', sessionId) === true
     )
   }
 

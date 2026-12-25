@@ -3276,15 +3276,8 @@ export class BotManager {
     return !this.loaded || this.storage.workUnread
   }
 
-  /** yuyu: Damaged Bot ledger files or copies currently holding back auto-archive. */
-  unreadWorkFiles(): string[] {
-    return this.loaded ? this.storage.unreadWorkFiles() : []
-  }
-
-  /** yuyu: Rechecks whether damaged Bot ledger backups still sit on disk. */
-  refreshWorkUnread(): Promise<boolean> {
-    return this.storage.refreshWorkUnread()
-  }
+  /** yuyu: Bot ledger source for auto-archive pause tracking. */
+  unreadWork = () => this.storage.unreadWorkSource(() => this.loaded)
   /**
    * Whether `sessionId` is a Bot's main conversation with active dispatched work, outgoing handoffs,
    * or a pending completion report debounce, used by SessionManager to hold the main agent warm

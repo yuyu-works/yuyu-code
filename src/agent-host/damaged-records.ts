@@ -67,13 +67,28 @@ function allTold(
   return isNames(told) ? told : null
 }
 
+/** What a damaged session record hangs on (parent session or worktree path), or null when unknown. */
+export function sessionUses(record: unknown): string[] | null {
+  if (!isRecord(record)) return null
+  const uses: string[] = []
+  const { parentId, worktree } = record
+  // Only `null` says that it has none.
+  if (parentId !== null) {
+    if (typeof parentId !== 'string' || parentId === '') return null
+    uses.push(parentId)
+  }
+  if (worktree !== undefined && worktree !== null) {
+    if (!isRecord(worktree) || typeof worktree.path !== 'string' || worktree.path === '') {
+      return null
+    }
+    uses.push(worktree.path)
+  }
+  return uses
+}
+
 /** What a record of each kind hangs on: what it came out of, and the worktree a session works in. */
 const USES: Record<DamagedKind, (record: Record<string, unknown>) => unknown[]> = {
-  sessions: ({ parentId, worktree }) => [
-    // Only `null` says that it has none.
-    parentId === null ? [] : parentId,
-    isRecord(worktree) ? worktree.path : (worktree ?? []),
-  ],
+  sessions: (record) => sessionUses(record) ?? [null],
   'bot-requests': ({ parentRequestId }) => [parentRequestId ?? []],
   'bot-handoffs': ({ parentHandoffId: id }) => (typeof id === 'string' ? [id] : []),
 }
@@ -161,6 +176,11 @@ export class DamagedRecords {
       }
     }
     return files
+  }
+
+  /** All files or copies in this ledger pausing auto-archive across the host. */
+  holdFiles(): string[] {
+    return [...this.openWorkFiles(), ...this.allSessionHoldFiles()]
   }
 
   private async scanOpenWork(): Promise<string[] | null> {

@@ -56,7 +56,9 @@ import { isAbsolutePath, samePath } from './paths'
 import { classifyRemoteSessionFailure } from './session-failure'
 import { isRanked, normalizeModeAlias } from './started-mode'
 import type { CliSessionEvent } from './cli-agents'
-import { DamagedOriginal, writeFileAtomic, type LogFn } from './storage'
+import { DamagedOriginal } from './damaged-original'
+import type { UnreadSource } from './host/idle-archive-pause'
+import { writeFileAtomic, type LogFn } from './storage'
 import type { OutsideMark } from './turn-origin'
 import { hostsUnanswered, requireReachable } from './unreachable-host'
 
@@ -472,6 +474,17 @@ export class SessionDispatcher {
       this.unreadBackup = null
     }
     return this.unread
+  }
+
+  /** yuyu: Unread dispatch ledger source for auto-archive pause tracking. */
+  unreadSource(): UnreadSource {
+    return {
+      holdFiles: () => {
+        const file = this.unreadFile()
+        return file ? [file] : []
+      },
+      refresh: () => this.refreshUnread(),
+    }
   }
 
   /** Loads the ledger; remote events are subscribed to only while a dispatch is unsettled. */
