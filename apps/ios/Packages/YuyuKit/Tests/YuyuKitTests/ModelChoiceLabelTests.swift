@@ -464,4 +464,101 @@ import Testing
     )
     #expect(officialOpt?.choices?.map(\.value) == ["low", "medium", "high"])
   }
+
+  @Test func selectableEffortOptionMatchesDesktopForOpencodeAndDeepseek() {
+    let provider = HostModelProvider(
+      id: "prov-multi",
+      name: "Multi",
+      endpoints: ProviderEndpoints(chat: "https://api.multi.example/v1"),
+      models: [
+        ProviderModel(
+          id: "oc-custom",
+          name: "OC Custom",
+          reasoning: true,
+          reasoningLevels: ["none", "minimal", "high"],
+          enabled: true,
+          source: .custom
+        ),
+        ProviderModel(id: "oc-default", name: "OC Default", reasoning: true, enabled: true, source: .custom),
+        ProviderModel(
+          id: "ds-custom",
+          name: "DS Custom",
+          reasoning: true,
+          reasoningLevels: ["none", "minimal", "xhigh"],
+          enabled: true,
+          source: .custom
+        ),
+        ProviderModel(id: "ds-default", name: "DS Default", reasoning: true, enabled: true, source: .custom),
+        ProviderModel(
+          id: "ds-off-only",
+          name: "DS Off Only",
+          reasoning: true,
+          reasoningLevels: ["none"],
+          enabled: true,
+          source: .custom
+        ),
+      ]
+    )
+    let deepseekCached = AgentOptions(
+      agentId: "deepseek",
+      config: [],
+      levels: [
+        "ds-default": ConfigOption(
+          id: "thought_level",
+          name: "Thinking",
+          category: .thoughtLevel,
+          type: "select",
+          value: .string("low"),
+          choices: [ConfigOption.Choice(value: "low", name: "Low")]
+        )
+      ],
+      remembered: [:],
+      observedAt: 0
+    )
+
+    let ocCustom = AgentProviderRouting.selectableEffortOption(
+      agentId: "opencode",
+      model: AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-multi", modelId: "oc-custom"),
+      agentOptions: [],
+      providers: [provider]
+    )
+    #expect(ocCustom?.id == "effort")
+    #expect(ocCustom?.choices?.map(\.value) == ["none", "minimal", "high"])
+
+    let ocDefault = AgentProviderRouting.selectableEffortOption(
+      agentId: "opencode",
+      model: AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-multi", modelId: "oc-default"),
+      agentOptions: [],
+      providers: [provider]
+    )
+    #expect(ocDefault?.id == "effort")
+    #expect(ocDefault?.choices?.map(\.value) == ["low", "medium", "high", "max"])
+
+    let dsCustom = AgentProviderRouting.selectableEffortOption(
+      agentId: "deepseek",
+      model: AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-multi", modelId: "ds-custom"),
+      agentOptions: [deepseekCached],
+      providers: [provider]
+    )
+    #expect(dsCustom?.id == "effort")
+    #expect(dsCustom?.choices?.map(\.value) == ["off", "minimal", "xhigh"])
+
+    let dsDefault = AgentProviderRouting.selectableEffortOption(
+      agentId: "deepseek",
+      model: AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-multi", modelId: "ds-default"),
+      agentOptions: [deepseekCached],
+      providers: [provider]
+    )
+    #expect(dsDefault?.id == "effort")
+    #expect(dsDefault?.choices?.map(\.value) == ["low", "medium", "high", "max"])
+
+    #expect(
+      AgentProviderRouting.selectableEffortOption(
+        agentId: "deepseek",
+        model: AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-multi", modelId: "ds-off-only"),
+        agentOptions: [deepseekCached],
+        providers: [provider]
+      ) == nil
+    )
+  }
 }

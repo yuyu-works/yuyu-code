@@ -347,4 +347,88 @@ class ModelChoiceLabelTest {
             state.selectableEffortOption("claude-code", "claude-sonnet-4-6")?.choices?.map { it.value },
         )
     }
+
+    @Test
+    fun `selectableEffortOption matches desktop option id and levels for opencode and deepseek`() {
+        val provider = HostModelProvider(
+            id = "prov-multi",
+            name = "Multi",
+            endpoints = ProviderEndpoints(chat = "https://api.multi.example/v1"),
+            models = listOf(
+                ProviderModel(
+                    id = "oc-custom",
+                    name = "OC Custom",
+                    reasoning = true,
+                    reasoningLevels = listOf("none", "minimal", "high"),
+                    enabled = true,
+                ),
+                ProviderModel(id = "oc-default", name = "OC Default", reasoning = true, enabled = true),
+                ProviderModel(
+                    id = "ds-custom",
+                    name = "DS Custom",
+                    reasoning = true,
+                    reasoningLevels = listOf("none", "minimal", "xhigh"),
+                    enabled = true,
+                ),
+                ProviderModel(id = "ds-default", name = "DS Default", reasoning = true, enabled = true),
+                ProviderModel(
+                    id = "ds-off-only",
+                    name = "DS Off Only",
+                    reasoning = true,
+                    reasoningLevels = listOf("none"),
+                    enabled = true,
+                ),
+            ),
+        )
+        val deepseekCached = AgentOptions(
+            agentId = "deepseek",
+            config = emptyList(),
+            levels = mapOf(
+                "ds-default" to ConfigOption(
+                    id = "thought_level",
+                    name = "Thinking",
+                    category = ConfigOption.Category.THOUGHT_LEVEL,
+                    type = "select",
+                    value = ConfigValue.Text("low"),
+                    choices = listOf(ConfigOption.Choice("low", "Low")),
+                ),
+            ),
+        )
+        val state = hostState(providers = listOf(provider), agentOptions = listOf(deepseekCached))
+
+        val ocCustom = state.selectableEffortOption(
+            "opencode",
+            AgentProviderRouting.encodeProviderModelChoice("prov-multi", "oc-custom"),
+        )
+        assertEquals("effort", ocCustom?.id)
+        assertEquals(listOf("none", "minimal", "high"), ocCustom?.choices?.map { it.value })
+
+        val ocDefault = state.selectableEffortOption(
+            "opencode",
+            AgentProviderRouting.encodeProviderModelChoice("prov-multi", "oc-default"),
+        )
+        assertEquals("effort", ocDefault?.id)
+        assertEquals(listOf("low", "medium", "high", "max"), ocDefault?.choices?.map { it.value })
+
+        val dsCustom = state.selectableEffortOption(
+            "deepseek",
+            AgentProviderRouting.encodeProviderModelChoice("prov-multi", "ds-custom"),
+        )
+        assertEquals("effort", dsCustom?.id)
+        assertEquals(listOf("off", "minimal", "xhigh"), dsCustom?.choices?.map { it.value })
+
+        val dsDefault = state.selectableEffortOption(
+            "deepseek",
+            AgentProviderRouting.encodeProviderModelChoice("prov-multi", "ds-default"),
+        )
+        assertEquals("effort", dsDefault?.id)
+        assertEquals(listOf("low", "medium", "high", "max"), dsDefault?.choices?.map { it.value })
+
+        assertNull(
+            state.selectableEffortOption(
+                "deepseek",
+                AgentProviderRouting.encodeProviderModelChoice("prov-multi", "ds-off-only"),
+            ),
+        )
+    }
 }

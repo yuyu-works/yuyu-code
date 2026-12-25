@@ -571,10 +571,10 @@ const CLAUDE_EFFORT_LEVELS: string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const CLAUDE_DEFAULT_EFFORT_LEVELS: string[] = ['low', 'medium', 'high', 'max'];
 const PI_EFFORT_LEVELS: string[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const PI_DEFAULT_EFFORT_LEVELS: string[] = ['off', 'minimal', 'low', 'medium', 'high'];
-const OPENCODE_EFFORT_LEVELS: string[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-const OPENCODE_DEFAULT_EFFORT_LEVELS: string[] = ['low', 'medium', 'high'];
-const DEEPSEEK_EFFORT_LEVELS: string[] = ['off', 'low', 'medium', 'high'];
-const DEEPSEEK_DEFAULT_EFFORT_LEVELS: string[] = ['off', 'low', 'medium', 'high'];
+const OPENCODE_EFFORT_LEVELS: string[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const OPENCODE_DEFAULT_EFFORT_LEVELS: string[] = ['low', 'medium', 'high', 'max'];
+const DEEPSEEK_EFFORT_LEVELS: string[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const DEEPSEEK_DEFAULT_EFFORT_LEVELS: string[] = ['low', 'medium', 'high', 'max'];
 const EFFORT_ORDER: string[] = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const NON_TUNABLE_EFFORT_VALUES: string[] = ['', 'none', 'off', 'default'];
 
@@ -618,7 +618,7 @@ export function providerEffortOptionId(agentOrHarnessId: string): string | null 
     case 'opencode':
       return 'effort';
     case 'deepseek':
-      return 'thought_level';
+      return 'effort';
     default:
       return null;
   }

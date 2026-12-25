@@ -79,6 +79,10 @@ public enum AgentProviderRouting {
   private static let claudeDefaultEffortLevels = ["low", "medium", "high", "max"]
   private static let piEffortLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
   private static let piDefaultEffortLevels = ["off", "minimal", "low", "medium", "high"]
+  private static let opencodeEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+  private static let opencodeDefaultEffortLevels = ["low", "medium", "high", "max"]
+  private static let deepseekEffortLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+  private static let deepseekDefaultEffortLevels = ["low", "medium", "high", "max"]
   private static let nonTunableEffortValues: Set<String> = ["", "none", "off", "default"]
   private static let effortOrder = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 
@@ -324,6 +328,7 @@ public enum AgentProviderRouting {
     case "claude-code": "effort"
     case "pi": "thought_level"
     case "opencode": "effort"
+    case "deepseek": "effort"
     default: nil
     }
   }
@@ -359,6 +364,21 @@ public enum AgentProviderRouting {
         if !levels.isEmpty { return levels }
       }
       return piDefaultEffortLevels
+    case "opencode":
+      if let raw = model?.reasoningLevels, !raw.isEmpty {
+        let levels = normalize(raw, opencodeEffortLevels, [:])
+        if !levels.isEmpty { return levels }
+      }
+      if model?.reasoning == true { return opencodeDefaultEffortLevels }
+      return []
+    case "deepseek":
+      if let raw = model?.reasoningLevels, !raw.isEmpty {
+        let levels = normalize(raw, deepseekEffortLevels, ["none": "off"])
+        if levels.contains(where: { $0 != "off" }) { return levels }
+        if !levels.isEmpty { return [] }
+      }
+      if model?.reasoning == true { return deepseekDefaultEffortLevels }
+      return []
     default:
       return []
     }
@@ -410,7 +430,9 @@ public enum AgentProviderRouting {
 
     let fallbackValue = hasUsableEffortChoices(fallbackOption) ? fallbackOption?.stringValue : nil
     let currentVal = pickedValue ?? fallbackValue
-    if modelMeta?.reasoningLevels?.isEmpty != false,
+    let harness = harnessId(of: agentId)
+    if harness != "deepseek",
+      modelMeta?.reasoningLevels?.isEmpty != false,
       var known = knownLevels?[providerView.model],
       hasUsableEffortChoices(known),
       let choices = known.choices, !choices.isEmpty
@@ -420,8 +442,6 @@ public enum AgentProviderRouting {
       known.value = .string(carried)
       return known
     }
-
-    let harness = harnessId(of: agentId)
     guard let optionId = effortOptionId(for: harness) else { return fallbackOption }
     let levels = effortLevels(for: harness, model: modelMeta)
     guard !levels.isEmpty else { return nil }

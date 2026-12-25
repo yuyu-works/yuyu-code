@@ -105,6 +105,10 @@ object AgentProviderRouting {
     private val claudeDefaultEffortLevels = listOf("low", "medium", "high", "max")
     private val piEffortLevels = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
     private val piDefaultEffortLevels = listOf("off", "minimal", "low", "medium", "high")
+    private val opencodeEffortLevels = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    private val opencodeDefaultEffortLevels = listOf("low", "medium", "high", "max")
+    private val deepseekEffortLevels = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
+    private val deepseekDefaultEffortLevels = listOf("low", "medium", "high", "max")
     private val effortOrder = listOf("off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
     private val nonTunableEffortValues = setOf("", "none", "off", "default")
 
@@ -273,6 +277,7 @@ object AgentProviderRouting {
         "claude-code" -> "effort"
         "pi" -> "thought_level"
         "opencode" -> "effort"
+        "deepseek" -> "effort"
         else -> null
     }
 
@@ -311,6 +316,23 @@ object AgentProviderRouting {
                 } else {
                     piDefaultEffortLevels
                 }
+            }
+            "opencode" -> {
+                val raw = model?.reasoningLevels
+                if (!raw.isNullOrEmpty()) {
+                    val levels = normalize(raw, opencodeEffortLevels)
+                    if (levels.isNotEmpty()) return levels
+                }
+                if (model?.reasoning == true) opencodeDefaultEffortLevels else emptyList()
+            }
+            "deepseek" -> {
+                val raw = model?.reasoningLevels
+                if (!raw.isNullOrEmpty()) {
+                    val levels = normalize(raw, deepseekEffortLevels, mapOf("none" to "off"))
+                    if (levels.any { it != "off" }) return levels
+                    if (levels.isNotEmpty()) return emptyList()
+                }
+                if (model?.reasoning == true) deepseekDefaultEffortLevels else emptyList()
             }
             else -> emptyList()
         }
@@ -368,7 +390,8 @@ object AgentProviderRouting {
 
         val fallbackValue = if (hasUsableEffortChoices(fallbackOption)) fallbackOption?.stringValue else null
         val currentVal = pickedValue ?: fallbackValue
-        if (modelMeta?.reasoningLevels.isNullOrEmpty()) {
+        val harness = harnessId(agentId)
+        if (harness != "deepseek" && modelMeta?.reasoningLevels.isNullOrEmpty()) {
             val known = knownLevels?.get(providerView.model)
             if (known != null && hasUsableEffortChoices(known)) {
                 val values = known.choices.orEmpty().map { it.value }
@@ -376,8 +399,6 @@ object AgentProviderRouting {
                 return known.copy(value = ConfigValue.Text(carried))
             }
         }
-
-        val harness = harnessId(agentId)
         val optionId = effortOptionId(harness) ?: return fallbackOption
         val levels = effortLevels(harness, modelMeta)
         if (levels.isEmpty()) return null

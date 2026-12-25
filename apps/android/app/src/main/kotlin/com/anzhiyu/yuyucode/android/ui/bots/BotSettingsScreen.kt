@@ -1418,7 +1418,11 @@ private fun BotModelSettingsCard(
                         } else null,
                         onClick = {
                             modelMenuOpen = false
-                            onUpdate(BotChanges(model = ch.value, clearEffort = true), null)
+                            val currentEffort = bot.effort?.trim().orEmpty()
+                            val nextEffort = hostState.selectableEffortOption(bot.agentId, ch.value)
+                            val clearEffort = currentEffort.isNotEmpty() &&
+                                (nextEffort == null || nextEffort.choices.orEmpty().none { it.value == currentEffort })
+                            onUpdate(BotChanges(model = ch.value, clearEffort = clearEffort), null)
                         },
                     )
                 }

@@ -311,8 +311,24 @@ struct NewBotPage: View {
                 switch AgentProviderRouting.nextPickedModelValue(current: model, pickedTag: val) {
                 case .unchanged:
                   break
-                case .changed(let next):
+                case .changed(let next?):
                   model = next
+                  let currentEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                  if !currentEffort.isEmpty {
+                    let nextEffort =
+                      targetHost?.selectableEffortOption(agentId: agentId, model: next)
+                      ?? AgentProviderRouting.selectableEffortOption(
+                        agentId: agentId,
+                        model: next,
+                        agentOptions: [],
+                        providers: []
+                      )
+                    if !(nextEffort?.effortStops.contains(where: { $0.value == currentEffort }) ?? false) {
+                      effort = nil
+                    }
+                  }
+                case .changed(nil):
+                  model = nil
                   effort = nil
                 }
               }

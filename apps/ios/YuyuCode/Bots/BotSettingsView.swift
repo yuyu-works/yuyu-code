@@ -758,7 +758,12 @@ private struct BotModelSettingsSection: View {
               case .unchanged:
                 break
               case .changed(let next?):
-                onSave(BotChanges(model: next, clearEffort: true))
+                let currentEffort = bot.effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let nextEffort = host.selectableEffortOption(agentId: bot.agentId, model: next)
+                let clearEffort =
+                  !currentEffort.isEmpty
+                  && !(nextEffort?.effortStops.contains(where: { $0.value == currentEffort }) ?? false)
+                onSave(BotChanges(model: next, clearEffort: clearEffort))
               case .changed(nil):
                 onSave(BotChanges(clearModel: true, clearEffort: true))
               }

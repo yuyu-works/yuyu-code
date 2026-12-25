@@ -494,7 +494,13 @@ export struct RoutineWhereRows {
         let nextOpts = withRoutineOption(this.options, cfg.id, null);
         if (clearsIncompatibleEffort) {
           const startEntry = findStartOptions(this.store, this.hostId, this.agentId);
-          const defaultModel = typeof cfg.value === 'string' ? cfg.value : undefined;
+          const origModelCfg = startEntry?.config.find(
+            (c: SessionConfig): boolean => c.category === 'model',
+          );
+          const defaultModel =
+            origModelCfg !== undefined && typeof origModelCfg.value === 'string'
+              ? origModelCfg.value
+              : undefined;
           const nextEffort = this.store.selectableEffortOption(this.hostId, this.agentId, defaultModel);
           const thoughtIds = collectThoughtLevelIds(startEntry, this.agentId, this.effortConfig()?.id);
           nextOpts = nextOpts.filter((opt: RoutineOption): boolean => {

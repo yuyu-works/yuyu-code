@@ -356,3 +356,120 @@ test('selectableEffortOption hides non-reasoning models, lists custom provider l
     ['high', 'max'],
   );
 });
+
+test('selectableEffortOption matches desktop option id and levels for opencode and deepseek', () => {
+  const provider = {
+    id: 'prov-multi',
+    name: 'Multi',
+    endpoints: { chat: 'https://api.multi.example/v1' },
+    models: [
+      {
+        id: 'oc-custom',
+        name: 'OC Custom',
+        reasoning: true,
+        reasoningLevels: ['none', 'minimal', 'high'],
+        enabled: true,
+      },
+      {
+        id: 'oc-default',
+        name: 'OC Default',
+        reasoning: true,
+        enabled: true,
+      },
+      {
+        id: 'ds-custom',
+        name: 'DS Custom',
+        reasoning: true,
+        reasoningLevels: ['none', 'minimal', 'xhigh'],
+        enabled: true,
+      },
+      {
+        id: 'ds-default',
+        name: 'DS Default',
+        reasoning: true,
+        enabled: true,
+      },
+      {
+        id: 'ds-off-only',
+        name: 'DS Off Only',
+        reasoning: true,
+        reasoningLevels: ['none'],
+        enabled: true,
+      },
+    ],
+  };
+  const deepseekCached = [
+    {
+      agentId: 'deepseek',
+      config: [],
+      levels: {
+        'ds-default': {
+          id: 'thought_level',
+          name: 'Thinking',
+          category: 'thought_level',
+          type: 'select',
+          value: 'low',
+          choices: [{ value: 'low', name: 'Low' }],
+        },
+      },
+    },
+  ];
+
+  const ocCustom = selectableEffortOption(
+    'opencode',
+    encodeProviderModelChoice('prov-multi', 'oc-custom'),
+    [],
+    [provider],
+  );
+  assert.equal(ocCustom?.id, 'effort');
+  assert.deepEqual(
+    ocCustom?.choices.map((c) => c.value),
+    ['none', 'minimal', 'high'],
+  );
+
+  const ocDefault = selectableEffortOption(
+    'opencode',
+    encodeProviderModelChoice('prov-multi', 'oc-default'),
+    [],
+    [provider],
+  );
+  assert.equal(ocDefault?.id, 'effort');
+  assert.deepEqual(
+    ocDefault?.choices.map((c) => c.value),
+    ['low', 'medium', 'high', 'max'],
+  );
+
+  const dsCustom = selectableEffortOption(
+    'deepseek',
+    encodeProviderModelChoice('prov-multi', 'ds-custom'),
+    deepseekCached,
+    [provider],
+  );
+  assert.equal(dsCustom?.id, 'effort');
+  assert.deepEqual(
+    dsCustom?.choices.map((c) => c.value),
+    ['off', 'minimal', 'xhigh'],
+  );
+
+  const dsDefault = selectableEffortOption(
+    'deepseek',
+    encodeProviderModelChoice('prov-multi', 'ds-default'),
+    deepseekCached,
+    [provider],
+  );
+  assert.equal(dsDefault?.id, 'effort');
+  assert.deepEqual(
+    dsDefault?.choices.map((c) => c.value),
+    ['low', 'medium', 'high', 'max'],
+  );
+
+  assert.equal(
+    selectableEffortOption(
+      'deepseek',
+      encodeProviderModelChoice('prov-multi', 'ds-off-only'),
+      deepseekCached,
+      [provider],
+    ),
+    undefined,
+  );
+});
