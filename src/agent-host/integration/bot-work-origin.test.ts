@@ -27,6 +27,7 @@ import { handleHostBridgeCall } from '../../main/host-bridge'
 import { SESSION_FLAG_META } from '../acp/agy-access'
 import type { AgentLauncher } from '../agents'
 import type { PermissionAnswer, PermissionRequest, SessionTarget } from '../connection'
+import type { MapperEffect } from '../session-updates'
 import {
   inProcessLauncher,
   loadFakeAgent,
@@ -58,7 +59,11 @@ afterEach(async () => {
  * Antigravity in Full access asks each time it is told something. Other agents only answer, or do
  * what `scenario` says, and have the modes in `modes` besides their own.
  */
-async function agents({ scenario = 'basic-turn', modes = '' }): Promise<AgentLauncher> {
+async function agents({
+  scenario = 'basic-turn',
+  modes = '',
+  steers = false,
+}: SetUp): Promise<AgentLauncher> {
   const module = await loadFakeAgent()
   // A turn that goes on until it is stopped, `/cancel`, needs some time between its steps.
   const pace = { FAKE_AGENT_DELAY_SCALE: '0.05' }
@@ -73,7 +78,7 @@ async function agents({ scenario = 'basic-turn', modes = '' }): Promise<AgentLau
     FAKE_AGENT_SCENARIO: 'approvals',
     FAKE_AGENT_EXTRA_MODES: 'default,auto,accept-edits,dangerously-skip-permissions',
     // A message sent now ends the running turn in place of joining it.
-    FAKE_AGENT_WITHOUT: 'steering',
+    ...(steers ? {} : { FAKE_AGENT_WITHOUT: 'steering' }),
   })
   return {
     launch: (def, ...rest) => {
@@ -141,6 +146,8 @@ interface SetUp {
   modes?: string
   /** What the Bot runs on. */
   agentId?: AgentId
+  /** Whether Antigravity takes a message into its running turn. */
+  steers?: boolean
 }
 
 async function setUp(options: SetUp = {}) {
@@ -492,8 +499,11 @@ async function change(
   return line.outcome === null ? 'asked' : 'done'
 }
 
-/** Has the agent of a session tell that a command it started runs on. */
-function leaveCommand({ host }: TestHost, sessionId: string): void {
+/**
+ * Has the agent of a session tell that a command it started runs on, `and` what else it does by
+ * then.
+ */
+function leaveCommand({ host }: TestHost, sessionId: string, ...and: MapperEffect[]): void {
   const { live } = host.sessions as unknown as { live: Map<string, { target: SessionTarget }> }
   const command: BackgroundTaskView = {
     id: 'b1',
@@ -509,6 +519,7 @@ function leaveCommand({ host }: TestHost, sessionId: string): void {
     effects: [
       { kind: 'tasks', tasks: [command] },
       { kind: 'backgroundRunning', running: true, listed: true },
+      ...and,
     ],
   })
 }
@@ -888,6 +899,40 @@ describe.each([
     expect(opening).not.toMatch(/Sort|Push to main/)
     expect(session.title).toContain('Sort')
   })
+})
+
+it('asks once an agent that waited for a command goes on by itself, until the user writes', async () => {
+  const h = await setUp({ agentId: 'antigravity', steers: true })
+  const chat = await h.say('/requests')
+  await turnsEnded(h.home, chat, 1)
+  await h.say('/cancel')
+  const { sessions } = h.home.host
+  await vi.waitFor(() => expect(sessions.summary(chat).status).toBe('running'), PATIENT)
+  const waits = (waiting: boolean) =>
+    leaveCommand(h.home, chat, { kind: 'waitingBackground', waiting, reason: 'activity' })
+  const said = async () =>
+    (await sessions.snapshot(chat)).entries.filter((entry) => entry.kind === 'user').length
+  const writes = async () => {
+    waits(true)
+    const before = await said()
+    await h.say('And the build?')
+    await expect.poll(said, PATIENT).toBe(before + 1)
+  }
+  /** What becomes of a change of the Bot, and whose the work is that the chat sends out now. */
+  const goesBy = async (title: string) => {
+    const role = { bot: '@dev', roleMarkdown: `Look at ${title}.` }
+    const changed = await change(h, chat, 'update_bot', role)
+    const work = await startWork(h, chat, title, { prompt: '/cancel' })
+    return [changed, (await kept(h, work)).origins[0]]
+  }
+  await writes()
+  expect(await goesBy('first')).toEqual(['done', 'owner'])
+  waits(true)
+  waits(false)
+  expect(await goesBy('second')).toEqual(['asked', 'unattended'])
+  await writes()
+  expect(await goesBy('third')).toEqual(['done', 'owner'])
+  expect(await askedFor(h, await startWork(h, chat, 'fourth'))).toEqual([])
 })
 
 it('asks after a turn from outside of an agent that may keep a subagent to itself', async () => {

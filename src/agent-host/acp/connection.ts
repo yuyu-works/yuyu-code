@@ -3572,7 +3572,7 @@ export class AcpConnection implements AgentConnection {
               }
               target.apply({
                 patches: [],
-                effects: [{ kind: 'waitingBackground', waiting }],
+                effects: [{ kind: 'waitingBackground', waiting, reason }],
               })
               const rootId = this.agyRootOf(sessionId)
               if (this.agySwarm?.snapshotOf(rootId)) {
@@ -3623,7 +3623,7 @@ export class AcpConnection implements AgentConnection {
               ],
             })
           },
-          onWaitingChange: (sessionId, waiting) => {
+          onWaitingChange: (sessionId, waiting, reason) => {
             const target = this.targets.get(sessionId)
             if (!target) return
             const effects: MapperEffect[] = []
@@ -3643,7 +3643,7 @@ export class AcpConnection implements AgentConnection {
                 },
               )
             }
-            effects.push({ kind: 'waitingBackground', waiting })
+            effects.push({ kind: 'waitingBackground', waiting, reason })
             target.apply({ patches: [], effects })
           },
         })
@@ -4922,7 +4922,7 @@ export class AcpConnection implements AgentConnection {
                 nextRetryAt: observedAt + delay,
                 observedAt,
               })
-              this.agyWait?.onSteered(sessionId)
+              this.agyWait?.onSteered(sessionId, undefined, { retry: true })
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
                 if (agyRetry.cancelled) {
@@ -4971,7 +4971,7 @@ export class AcpConnection implements AgentConnection {
                 nextRetryAt: observedAt + delay,
                 observedAt,
               })
-              this.agyWait?.onSteered(sessionId)
+              this.agyWait?.onSteered(sessionId, undefined, { retry: true })
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
                 if (agyRetry.cancelled) {

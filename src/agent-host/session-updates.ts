@@ -143,8 +143,13 @@ export type MapperEffect =
   // `recurring`: those of them that repeat, for an agent that tells them apart.
   | { kind: 'scheduled'; jobs: number; recurring?: number }
   // The agent finished its reply and is idle waiting for background work (sub-agents, background
-  // commands, or scheduled timers) while keeping its prompt open.
-  | { kind: 'waitingBackground'; waiting: boolean }
+  // commands, or scheduled timers) while keeping its prompt open. `reason`: what ended that. Unless
+  // a message sent to it did (`steer`), it goes on by itself, as after a `retry` of the host's.
+  | {
+      kind: 'waitingBackground'
+      waiting: boolean
+      reason?: 'activity' | 'steer' | 'card' | 'retry'
+    }
   // The agent or its upstream model stream reported a retryable timeout/error while running.
   | {
       kind: 'modelRetry'
@@ -168,7 +173,8 @@ export type MapperEffect =
   // The commands and monitors the agent has running or has ended since, replacing the last list.
   | { kind: 'tasks'; tasks: BackgroundTaskView[] }
   // A turn the agent started between the host's own, as when such a command ended. A prompt that
-  // crossed it joins it, and the prompt's answer ends both.
+  // crossed it joins it, and the prompt's answer ends both. An agent that goes on like that in the
+  // host's own turn, with its answer out and no message from the host, tells `joined` too.
   | { kind: 'agentTurn'; phase: 'started' }
   | { kind: 'agentTurn'; phase: 'joined' }
   | { kind: 'agentTurn'; phase: 'ended'; result: PromptResult }

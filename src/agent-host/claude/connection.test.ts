@@ -10058,4 +10058,158 @@ describe('the connection', () => {
       await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
     })
   })
+
+  describe('what Claude Code goes on with once its answer is out', () => {
+    const opened: ClaudeConnection[] = []
+
+    afterEach(() => {
+      for (const connection of opened.splice(0)) connection.close()
+    })
+
+    /**
+     * A turn of the user's, and what Claude Code sends of it: the order of its frames was measured
+     * with 2.0.60, 2.1.100, 2.1.200, 2.1.314 and 2.1.358.
+     */
+    async function answering() {
+      const { sdk, connection } = await setup()
+      opened.push(connection as ClaudeConnection)
+      const { sessionId } = await connection.newSession('/repo')
+      const target = new Target()
+      connection.register(sessionId, target)
+      sdk.script = (q) => {
+        if (q.inputs.length === 1) q.running()
+      }
+      const turn = connection.prompt(sessionId, [{ type: 'text', text: 'Work' }])
+      turn.catch(() => {})
+      await settle()
+      const query = sdk.last
+      const emit = (...messages: object[]) =>
+        query.emit(
+          ...messages.map((message) => ({ ...message, session_id: query.sessionId }) as SdkMessage),
+        )
+      const state = (state: string) => ({ type: 'system', subtype: 'session_state_changed', state })
+      let replies = 0
+      const frames = {
+        starts: { type: 'system', subtype: 'init' },
+        streams: { type: 'stream_event', event: { type: 'message_start', message: {} } },
+        takes: (uuid: string) => ({
+          type: 'user',
+          message: { role: 'user', content: [] },
+          parent_tool_use_id: null,
+          isReplay: true,
+          uuid,
+        }),
+        replies: (content: object = { type: 'text', text: 'So.' }, model = 'claude-opus-5') => ({
+          type: 'assistant',
+          message: { id: `msg_${++replies}`, model, content: [content] },
+          parent_tool_use_id: null,
+          uuid: `uuid-${replies}`,
+        }),
+        result: (fields: object = {}) => ({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          stop_reason: 'end_turn',
+          terminal_reason: 'completed',
+          total_cost_usd: 0,
+          usage: {},
+          modelUsage: {},
+          ...fields,
+        }),
+        idle: state('idle'),
+        runs: state('running'),
+      }
+      return {
+        ...frames,
+        turn,
+        first: query.inputs[0]!.uuid,
+        send: async (text: string, behindCalls?: SteerReceipt) => {
+          await connection.steer(sessionId, [{ type: 'text', text }], { behindCalls })
+          await settle()
+          return query.inputs.at(-1)!.uuid
+        },
+        /** What Claude Code sends next, and what was told of turns of its own by then. */
+        after: async (...messages: object[]) => {
+          emit(...messages)
+          await settle()
+          return target.effects.flatMap((e) => (e.kind === 'agentTurn' ? [e.phase] : []))
+        },
+      }
+    }
+
+    it('tells of it as of a turn of its own, before the calls it makes in it', async () => {
+      const s = await answering()
+      const answer = [s.starts, s.takes(s.first), s.streams, s.replies()]
+      expect(await s.after(...answer, s.result({ user_message_uuids: [s.first] }))).toEqual([])
+      // Nor is what a subagent that it left running says meanwhile.
+      expect(await s.after({ ...s.replies(), parent_tool_use_id: 'helper' })).toEqual([])
+      // A command had ended as it wrote that, so it goes on with the output instead of going idle.
+      expect(await s.after(s.starts, s.streams)).toEqual([])
+      const call = s.replies({ type: 'tool_use', id: 'call', name: 'Bash', input: {} })
+      expect(await s.after(call)).toEqual(['joined'])
+      const ends = s.result({ origin: { kind: 'task-notification' } })
+      expect(await s.after(s.replies(), ends)).toEqual(['joined'])
+      // The next command's output is one more, also if it repeats that as it does a message.
+      const next = [s.starts, s.takes('note'), s.replies(), ends, s.idle]
+      expect(await s.after(...next)).toEqual(['joined', 'joined'])
+      await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+      const own = [s.runs, s.starts, s.replies(), ends, s.starts, s.replies()]
+      expect(await s.after(...own)).toEqual(['joined', 'joined', 'started'])
+    })
+
+    it('takes what a message of the user sets off for theirs, whatever it says of it when', async () => {
+      const stopped = (uuids: string[]) => ({
+        terminal_reason: 'aborted_streaming',
+        ...(uuids.length > 0 ? { user_message_uuids: uuids } : {}),
+      })
+      type Turn = Awaited<ReturnType<typeof answering>>
+      const orders: Record<string, (s: Turn, sent: string) => object[]> = {
+        'names what a result answers': (s, sent) => [
+          s.result(stopped([s.first])),
+          ...[s.starts, s.takes(sent), s.streams, s.replies()],
+          s.result({ user_message_uuids: [sent] }),
+        ],
+        'repeats the message once its reply streams': (s, sent) => [
+          s.result(stopped([])),
+          ...[s.starts, s.streams, s.takes(sent), s.replies()],
+          s.result(),
+        ],
+        'had just ended its answer': (s, sent) => [
+          ...[s.result({ user_message_uuids: [s.first] }), s.idle, s.runs],
+          ...[s.starts, s.takes(sent), s.streams, s.replies()],
+          s.result({ user_message_uuids: [sent] }),
+        ],
+      }
+      for (const [name, order] of Object.entries(orders)) {
+        const s = await answering()
+        await s.after(s.starts, s.takes(s.first), s.streams, s.replies())
+        const sent = await s.send('And this')
+        expect(await s.after(...order(s, sent)), name).toEqual([])
+        // What follows that answer is its own again.
+        expect(await s.after(s.starts, s.streams, s.replies()), name).toEqual(['joined'])
+      }
+    })
+
+    it('tells its own part from that of a message that waited for the answer as well', async () => {
+      const s = await answering()
+      const receipt = { read: () => {}, unread: () => {} }
+      const sent = await s.send('From B', receipt)
+      await s.after(s.starts, s.takes(s.first), s.streams, s.replies(), s.result())
+      expect(await s.after(s.starts, s.streams, s.replies(), s.result())).toEqual(['joined'])
+      const reads = [s.starts, s.takes(sent), s.streams, s.replies()]
+      expect(await s.after(...reads, s.result(), s.idle)).toEqual(['joined'])
+      await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    })
+
+    it('does not take the output of a command of its own, such as /context, for that', async () => {
+      const s = await answering()
+      await s.after(s.starts, s.takes(s.first), s.streams)
+      const sent = await s.send('/context')
+      const stopped = s.result({ terminal_reason: 'aborted_streaming' })
+      const output = s.replies({ type: 'text', text: '## Context Usage' }, '<synthetic>')
+      const command = [s.starts, output, s.takes(sent), s.result(), s.idle]
+      expect(await s.after(stopped, ...command)).toEqual([])
+      await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    })
+  })
 })

@@ -4253,6 +4253,7 @@ describe("agy's waiting-on-background detection", () => {
     const prompts: string[] = []
     let client: AgentContext | null = null
     let running: ((reason: 'end_turn' | 'cancelled') => void) | null = null
+    let fail: (error: Error) => void = () => {}
     const app = agent({ name: 'agy-bg-wait' })
       .onRequest(methods.agent.initialize, () => ({
         protocolVersion: 1,
@@ -4266,8 +4267,9 @@ describe("agy's waiting-on-background detection", () => {
         prompts.push(block?.type === 'text' ? block.text : '')
         client = ctx.client
         running?.('end_turn')
-        const stopReason = await new Promise<'end_turn' | 'cancelled'>((resolve) => {
+        const stopReason = await new Promise<'end_turn' | 'cancelled'>((resolve, reject) => {
           running = resolve
+          fail = reject
         })
         return { stopReason }
       })
@@ -4283,6 +4285,7 @@ describe("agy's waiting-on-background detection", () => {
       log: () => {},
       agentId: 'antigravity',
       name: 'Google Antigravity',
+      agyNotFoundRetryDelaysMs: [0, 0],
       agyTailReader:
         waitOptions.tailReader !== undefined ? waitOptions.tailReader : async () => null,
       agyWaitSettleMs: waitOptions.settleMs ?? 15,
@@ -4305,8 +4308,67 @@ describe("agy's waiting-on-background detection", () => {
         running?.('end_turn')
         running = null
       },
+      fail: (error: Error) => {
+        running = null
+        fail(error)
+      },
     }
   }
+
+  it('tells what ended a wait, so that only a message sent in it counts as one', async () => {
+    const agy = waitingAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const { target } = threadTarget()
+    let waiting = false
+    const ended: unknown[] = []
+    agy.connection.register(sessionId, {
+      ...target,
+      apply: (output) => {
+        target.apply(output)
+        for (const effect of output.effects) {
+          if (effect.kind !== 'waitingBackground') continue
+          waiting = effect.waiting
+          if (!waiting) ended.push(effect.reason)
+        }
+      },
+      requestPermission: async () => ({ optionId: 'allow' }),
+    })
+    const turn = agy.connection.prompt(sessionId, text('Watch the checks'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+    const says = (words: string) =>
+      agy.notify({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: words },
+      })
+    let used = 1000
+    const waits = async () => {
+      await says('The checks still run.')
+      await agy.notify({ sessionUpdate: 'usage_update', used: (used += 100), size: 100_000 })
+      await vi.waitFor(() => expect(waiting).toBe(true))
+    }
+
+    await waits()
+    await agy.connection.steer(sessionId, text('And the build?'))
+    await waits()
+    await says('One check has ended.')
+    await waits()
+    await agy.askPermission({ toolCallId: 'call-1', kind: 'execute', title: 'Run', rawInput: {} })
+    // Kettu has it go on after such an error, which it got from what it began by itself.
+    const notFound = 'NOT_FOUND (code 404): Requested entity was not found.'
+    await waits()
+    agy.fail(new RequestError(-32603, notFound))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(3))
+    await waits()
+    await says(`\n\u26a0 ${notFound}\n`)
+    agy.end()
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(4))
+    expect(ended).toEqual(['steer', 'activity', 'card', 'retry', 'retry'])
+
+    agy.end()
+    await turn
+    agy.connection.close()
+  })
 
   it('signals waitingBackground once a reply settles while background work holds session/prompt open, and starts a fresh entry on wakeup', async () => {
     const agy = waitingAgy('1.5.18')

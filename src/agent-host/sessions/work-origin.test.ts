@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { FromChannel, FromSession, ToolEntry } from '@shared/thread'
+import type { BackgroundTaskView, FromChannel, FromSession, Patch, ToolEntry } from '@shared/thread'
 import { TURN_ORIGINS, TURN_SOURCES } from '@shared/turn-origin'
 import type { AgentManager } from '../agents'
 import {
@@ -122,6 +122,11 @@ async function setup(
   const reopened = async () => ({ config: [], commands: [] })
   /** Whether the agent may have left a subagent running that it does not tell of. */
   const untold = { may: false }
+  /** What becomes of a message sent into a turn, and what the agent does before it takes it. */
+  const steering = {
+    outcome: 'injected' as 'injected' | 'promptRequired',
+    meanwhile: (): void => {},
+  }
   const connection = {
     mayRunUntoldSubagents: () => untold.may,
     isClosed: false,
@@ -141,8 +146,9 @@ async function setup(
         })
       }),
     steer: async (acpId: string, blocks: readonly PromptBlock[]) => {
-      deliver(acpId, blocks)
-      return 'injected' as const
+      if (steering.outcome === 'injected') deliver(acpId, blocks)
+      steering.meanwhile()
+      return steering.outcome
     },
     cancel: async () => {},
     closeSession: async () => {},
@@ -219,6 +225,8 @@ async function setup(
   }
   const effect = (id: string, ...effects: MapperEffect[]) =>
     targets.get(`acp-${id}`)!.apply({ patches: [], effects })
+  const patch = (id: string, ...patches: Patch[]) =>
+    targets.get(`acp-${id}`)!.apply({ patches, effects: [] })
   /** The agent asks before a call; `answered` is what the disk said once it got the answer. */
   const asks = async (id: string) => {
     const entry: ToolEntry = {
@@ -251,7 +259,7 @@ async function setup(
   }
   return {
     ...{ sessions, file, got, running, untold, say, tell, started, end, ended, turn, effect },
-    asks,
+    ...{ patch, asks, steering },
   }
 }
 
@@ -377,6 +385,244 @@ describe('what a session sends out', () => {
       expect(h.sessions.workOrigin('own')).toBe('owner')
     },
   )
+
+  describe('while an agent holds its prompt open for what it left running', () => {
+    type WaitEnd = Extract<MapperEffect, { kind: 'waitingBackground' }>['reason']
+    const command: BackgroundTaskView = {
+      ...{ id: 'b1', kind: 'shell', title: 'Watch the checks', status: 'running' },
+      ...{ startedAt: 1, endedAt: null, summary: null },
+    }
+
+    /** A turn of the user's, after one of theirs or `before`, whose agent has started a command. */
+    async function start(agentId: 'antigravity' | 'omp' = 'antigravity', before?: FromSession) {
+      const h = await setup([record('own', { agentId })])
+      const { sessions } = h
+      const runs = (running: boolean) =>
+        h.effect(
+          'own',
+          { kind: 'tasks', tasks: running ? [command] : [] },
+          { kind: 'backgroundRunning', running, listed: true },
+        )
+      const waits = (waiting: boolean, reason?: WaitEnd) =>
+        h.effect('own', { kind: 'waitingBackground', waiting, reason })
+      /** Whether work sent out now is the user's, and whether what else the agent does is. */
+      const whose = () => [sessions.workOrigin('own'), sessions.actsForUser('own')]
+      await h.turn('own', () => (before ? h.tell('own', before) : h.say('own', 'user')))
+      await h.say('own', 'user')
+      await h.started('own')
+      runs(true)
+      return { ...h, runs, waits, whose }
+    }
+
+    it.each<[string, WaitEnd]>([
+      ['takes up what the command said', 'activity'],
+      ['asks for a permission', 'card'],
+      ['goes on after an error since Kettu told it to', 'retry'],
+      ['goes on for a reason that nobody told', undefined],
+    ])("is not the user's own any more once it %s", async (_what, reason) => {
+      for (const agentId of ['antigravity', 'omp'] as const) {
+        const h = await start(agentId)
+        h.waits(true)
+        expect(h.whose()).toEqual(['owner', true])
+        // The card is there before the word that it ended the wait.
+        const card = reason === 'card' ? await h.asks('own') : null
+        h.waits(false, reason)
+        expect(h.whose()).toEqual(['unattended', false])
+        if (card) await h.sessions.respond('own', card.requestId, { optionId: 'allow' })
+        h.waits(true)
+        expect(h.whose()).toEqual(['unattended', false])
+        await vi.waitFor(() => expect(onDisk('own').workOrigin).toBe('unattended'), PATIENT)
+        h.runs(false)
+        await h.ended('own')
+        await h.say('own', 'user')
+        await h.started('own')
+        expect(h.whose()).toEqual(['owner', true])
+        await h.ended('own')
+      }
+    })
+
+    it("is the user's again with what they write while Antigravity only waits", async () => {
+      const h = await start()
+      const writes = async () => {
+        const before = h.got.length
+        await h.say('own', 'user', 'And the build?')
+        expect(h.got).toHaveLength(before + 1)
+        return h.whose()
+      }
+      const helper = { kind: 'subagent' as const, sessionId: 'acp-helper' }
+      const over = { stopReason: 'end_turn' as const, error: null, tokens: null }
+      const starts = () => h.effect('own', { ...helper, state: { kind: 'running' } })
+      const stops = () => h.effect('own', { ...helper, state: { kind: 'idle', ...over } })
+      // A subagent that they had it start may still run then.
+      starts()
+      h.waits(true)
+      h.steering.meanwhile = () => h.waits(false, 'steer')
+      expect(await writes()).toEqual(['owner', true])
+      stops()
+      h.waits(true)
+      h.waits(false, 'activity')
+      h.waits(true)
+      h.waits(false, 'activity')
+      h.waits(true)
+      expect(await writes()).toEqual(['owner', true])
+      // It can go on by itself just as the message reaches it, and then takes that up instead.
+      h.waits(true)
+      h.steering.meanwhile = () => h.waits(false, 'activity')
+      expect(await writes()).toEqual(['owner', true])
+      h.steering.meanwhile = () => {}
+
+      // Not while a subagent runs on that it may have started by itself.
+      h.waits(true)
+      h.waits(false, 'activity')
+      starts()
+      h.waits(true)
+      expect(await writes()).toEqual(['unattended', false])
+      stops()
+      h.waits(true)
+      expect(await writes()).toEqual(['owner', true])
+
+      // Nor once another session had a part in what it went on with.
+      h.waits(true)
+      h.waits(false, 'activity')
+      await h.tell('own', from('owner'))
+      h.waits(true)
+      expect(await writes()).toEqual(['unattended', true])
+      await h.ended('own')
+    })
+
+    it("is the user's again only as far as what set the turn off was", async () => {
+      const h = await start()
+      h.waits(true)
+      h.waits(false, 'activity')
+      h.runs(false)
+      await h.ended('own')
+      await h.tell('own', from())
+      await h.started('own')
+      h.runs(true)
+      h.waits(true)
+      await h.say('own', 'user', 'And the build?')
+      expect(h.whose()).toEqual(['unattended', true])
+      h.waits(true)
+      h.waits(false, 'activity')
+      h.runs(false)
+      await h.ended('own')
+      await h.say('own', 'user')
+      await h.started('own')
+      h.waits(true)
+      await h.say('own', 'user', 'And the build?')
+      expect(h.whose()).toEqual(['owner', true])
+      await h.ended('own')
+    })
+
+    it('is what the turn before was as well, which it may go on with', async () => {
+      // One of OMP that was stopped leaves its commands running, and no list tells of them.
+      const h = await start('omp', { ...from(), outside: true })
+      h.runs(false)
+      h.waits(true)
+      expect(h.whose()).toEqual(['owner', true])
+      const card = await h.asks('own')
+      h.waits(false, 'card')
+      expect(h.whose()).toEqual(['outside', false])
+      await h.sessions.respond('own', card.requestId, { optionId: 'allow' })
+      await h.ended('own')
+    })
+
+    it("is still the user's when the turn ends before the wait does", async () => {
+      const h = await start()
+      h.waits(true)
+      await h.ended('own')
+      h.waits(false, 'activity')
+      await h.say('own', 'user')
+      await h.started('own')
+      expect(h.whose()).toEqual(['owner', true])
+      await h.ended('own')
+    })
+
+    it('goes by what a worker that the user writes to does by itself too', async () => {
+      const h = await start()
+      const over = { stopReason: 'end_turn' as const, error: null, tokens: null }
+      h.effect('own', {
+        ...{ kind: 'subagent', sessionId: 'acp-worker', state: { kind: 'idle', ...over } },
+        swarmMember: {
+          ...{ coordinatorSessionId: 'own', name: 'worker', role: 'worker', model: null },
+          ...{ workspaceMode: 'inherit', killed: false, directPromptable: true },
+        },
+      })
+      const worker = h.sessions.list().find((item) => item.parentId === 'own')!.id
+      h.waits(true)
+      await h.say(worker, 'user')
+      await h.started('worker')
+      h.effect('worker', { kind: 'waitingBackground', waiting: true })
+      expect(h.sessions.workOrigin('own')).toBe('owner')
+      h.effect('worker', { kind: 'waitingBackground', waiting: false, reason: 'activity' })
+      expect(h.sessions.workOrigin('own')).toBe('unattended')
+      const isDone = async () => {
+        h.end('worker')
+        await vi.waitFor(() => expect(h.sessions.summary(worker).status).toBe('ready'), PATIENT)
+      }
+      await isDone()
+      await h.say('own', 'user', 'And the build?')
+      expect(h.whose()).toEqual(['owner', true])
+
+      h.waits(true)
+      h.waits(false, 'activity')
+      h.waits(true)
+      await h.tell(worker, from())
+      await h.started('worker')
+      await isDone()
+      await h.say('own', 'user', 'And the build?')
+      expect(h.whose()).toEqual(['unattended', true])
+      await h.ended('own')
+    })
+
+    it("is the user's again with their next prompt when OMP takes no message meanwhile", async () => {
+      const h = await start('omp')
+      h.steering.outcome = 'promptRequired'
+      h.waits(true)
+      h.waits(false, 'activity')
+      h.waits(true)
+      const { itemId } = await h.say('own', 'user', 'And the build?')
+      expect(h.whose()).toEqual(['unattended', false])
+      await h.sessions.sendNow('own', itemId!)
+      h.runs(false)
+      h.end('own')
+      await vi.waitFor(() => expect(h.got.at(-1)?.text).toBe('And the build?'), PATIENT)
+      expect(h.whose()).toEqual(['owner', true])
+      await h.ended('own')
+    })
+
+    it('is not that with a message that another agent takes into what it goes on with', async () => {
+      const h = await start('omp')
+      h.waits(true)
+      h.waits(false, 'activity')
+      h.waits(true)
+      await h.say('own', 'user', 'And the build?')
+      expect(h.got.at(-1)?.text).toBe('And the build?')
+      expect(h.whose()).toEqual(['unattended', false])
+      await h.ended('own')
+    })
+
+    it('is not that after Kettu had the agent make room for a message, but with that', async () => {
+      const h = await start()
+      const usage = (used: number) => ({ used, size: 200, cost: null, tokens: null })
+      const changes = (used: number) => ({
+        commands: [{ name: 'compact', description: '' }],
+        usage: usage(used),
+      })
+      h.patch('own', { op: 'session.update', changes: changes(200) })
+      h.waits(true)
+      await h.say('own', 'user', 'And the build?')
+      await vi.waitFor(() => expect(h.got.at(-1)?.text).toBe('/compact'), PATIENT)
+      h.waits(false, 'steer')
+      // What the command says by now it takes up in the same prompt.
+      expect(h.whose()).toEqual(['unattended', false])
+      h.patch('own', { op: 'session.update', changes: changes(20) })
+      h.waits(true)
+      await vi.waitFor(() => expect(h.got.at(-1)?.text).toBe('And the build?'), PATIENT)
+      await vi.waitFor(() => expect(h.whose()).toEqual(['owner', true]), PATIENT)
+      await h.ended('own')
+    })
+  })
 
   it('counts for no more than the turns before while a subagent of theirs may run untold', async () => {
     threads = new ThreadStore({

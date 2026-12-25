@@ -2436,6 +2436,8 @@ interface Live {
   originSaved: Promise<void> | null
   /** The origin of work sent out from the turn before the last one. */
   workOriginBefore: TurnOrigin | undefined
+  /** That of the running turn without what its agent went on with by itself; null before that. */
+  workOriginAsked: { origin: TurnOrigin | undefined } | null
   /**
    * The origin of the last turn's own prompts, whatever else ran beside it; undefined when unknown
    * or before the first turn since the session was loaded.
@@ -13994,6 +13996,9 @@ export class SessionManager {
     // What an earlier turn left running may send out work in the middle of this one.
     const joins = options?.joins || record !== live.record || this.earlierWorkRuns(live)
     if (!joins) live.workOriginBefore = kept
+    const root = this.live.get(record.id) ?? live
+    const asked = root === live && !options?.joins ? null : root.workOriginAsked
+    root.workOriginAsked = asked && { origin: leastTrusted(asked.origin, added) }
     let lowered = setOrigin(record, 'workOrigin', joins ? leastTrusted(kept, added) : added)
     let told: Promise<void> | undefined
     if (record.bot?.role === 'work') {
@@ -14036,7 +14041,26 @@ export class SessionManager {
    * other agent it joins what the agent went on with.
    */
   private noteAskedInWait(live: Live, prompt: TurnPrompt): void {
-    if (harnessOf(live.record.agentId) === 'antigravity') this.noteAskedBy(live, [prompt])
+    if (harnessOf(live.record.agentId) !== 'antigravity') return
+    this.noteAskedBy(live, [prompt])
+    // What the agent did by itself is over, unless it had something else call tools meanwhile.
+    if (!live.workOriginAsked || this.otherCallersRun(live)) return
+    setOrigin(live.record, 'workOrigin', live.workOriginAsked.origin)
+  }
+
+  /**
+   * Counts what the agent does from now on as its own, as in a turn it starts: the answer to what
+   * the turn was asked is out, and no message set off the rest.
+   */
+  private goesOnByItself(live: Live): void {
+    if (!live.turn) return
+    const record = this.rootRecordOf(live.record)
+    const root = this.live.get(record.id) ?? live
+    const asked = root.workOriginAsked ?? { origin: record.workOrigin }
+    this.noteWorkOrigin(live, [BY_AGENT], { joins: true })
+    // What it goes on with may be left from the turn before, as by one that was stopped.
+    this.joinTurnBefore(live)
+    root.workOriginAsked = asked
   }
 
   /** Counts the first message of a Bot's new work as received before the session is first saved. */
@@ -17540,6 +17564,7 @@ export class SessionManager {
       channelTurn: false,
       originSaved: null,
       workOriginBefore: undefined,
+      workOriginAsked: null,
       askedBy: undefined,
       titlePrompt: null,
       titleLanguage: null,
@@ -20656,6 +20681,8 @@ export class SessionManager {
         this.syncRunningSnapshot()
         break
       case 'waitingBackground':
+        // Not in the next call, which does nothing once a card or a message ended the wait here.
+        if (!effect.waiting && effect.reason !== 'steer') this.goesOnByItself(live)
         this.setWaitingBackground(live, effect.waiting)
         break
       case 'modelRetry':
@@ -39874,6 +39901,7 @@ export class SessionManager {
     }
     if (outcome === 'promptRequired') return 'promptRequired'
     live.contextOverflowCompactTried = true
+    this.goesOnByItself(live)
     const now = this.now()
     if (live.turn && !live.turn.ended) {
       live.turn.segmentStartedAt = now

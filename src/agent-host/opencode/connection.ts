@@ -193,6 +193,17 @@ interface Session {
   eventEpoch: number
   /** 运行中收到的尚未收到 `session.inbox.delivered` 的入队项 ID。 */
   midTurnInbox: Set<string>
+  /**
+   * What its loop goes on for: what started it, the tools its last step called or, with the answer
+   * out, since that step called none, only what comes into its inbox.
+   */
+  goesOnFor: 'prompt' | 'tools' | 'inbox'
+  /** What it took from its inbox for the step to come, by id. */
+  takenUp: Set<string>
+  /** The ids of the messages Kettu sent it. */
+  sent: Set<string>
+  /** How many requests with such a message have no answer yet, which says its id. */
+  asking: number
   /** 已结束但尚未在父会话观测到对应 `<subagent>` 入队的子代理 ID。 */
   awaitingSubagents: Set<string>
   /** 先于子代理结束事件到达父会话的 `<subagent>` 入队子代理 ID（容忍乱序）。 */
@@ -1183,6 +1194,10 @@ export class OpenCodeConnection implements AgentConnection {
       counted: new Set(),
       eventEpoch: 0,
       midTurnInbox: new Set(),
+      goesOnFor: 'prompt',
+      takenUp: new Set(),
+      sent: new Set(),
+      asking: 0,
       awaitingSubagents: new Set(),
       reportedSubagents: new Set(),
       handoff: false,
@@ -1913,7 +1928,9 @@ export class OpenCodeConnection implements AgentConnection {
     type Admitted = { data?: { id?: unknown } } | undefined
     const refOf = (admitted: Admitted): Sent => {
       const id = admitted?.data?.id
-      return typeof id === 'string' && MESSAGE_ID.test(id) ? { ...TURN, ref: id } : TURN
+      if (typeof id !== 'string' || !MESSAGE_ID.test(id)) return TURN
+      session.sent.add(id)
+      return { ...TURN, ref: id }
     }
     let files = input.files
     let said = text
@@ -1928,6 +1945,7 @@ export class OpenCodeConnection implements AgentConnection {
         session.ahead = ahead
         return CANCELLED
       }
+      session.asking++
       try {
         return refOf(
           await this.call<Admitted>(
@@ -1963,6 +1981,8 @@ export class OpenCodeConnection implements AgentConnection {
         }
         session.ahead = ahead
         throw error
+      } finally {
+        session.asking--
       }
     }
   }
@@ -2365,6 +2385,7 @@ export class OpenCodeConnection implements AgentConnection {
       const queued = inbox.length > 0
       if (runs) {
         if (!session.running) this.started(session)
+        this.rereadSteps(session, messages)
         await this.waiting(session)
         return
       }
@@ -2452,7 +2473,10 @@ export class OpenCodeConnection implements AgentConnection {
       case 'session.inbox.delivered': {
         session.eventEpoch++
         const { inboxID } = data<'session.inbox.delivered'>()
-        if (typeof inboxID === 'string') session.midTurnInbox.delete(inboxID)
+        if (typeof inboxID === 'string') {
+          session.midTurnInbox.delete(inboxID)
+          session.takenUp.add(inboxID)
+        }
         return
       }
       case 'session.execution.started':
@@ -2472,6 +2496,7 @@ export class OpenCodeConnection implements AgentConnection {
         this.ended(session, 'failed', data<'session.execution.failed'>().error)
         break
       case 'session.step.started': {
+        this.stepStarted(session)
         const model = data<'session.step.started'>().model
         session.stepModel = model ? modelValue(model) : null
         // The context is the running model's, also for a subagent and after a switch.
@@ -2495,6 +2520,18 @@ export class OpenCodeConnection implements AgentConnection {
         this.count(session, step.assistantMessageID, null, step.tokens)
         break
       }
+      case 'session.tool.called':
+      case 'session.tool.failed':
+        // Not for one that the model's provider ran.
+        if (!data<'session.tool.called' | 'session.tool.failed'>().executed) {
+          session.goesOnFor = 'tools'
+        }
+        break
+      case 'session.compaction.started':
+        if (data<'session.compaction.started'>().reason !== 'manual') break
+        // A `/compact`, which is all its turn is for.
+        session.goesOnFor = 'inbox'
+        break
       case 'session.model.selected': {
         const { model } = data<'session.model.selected'>()
         session.chosen = {
@@ -2627,11 +2664,44 @@ export class OpenCodeConnection implements AgentConnection {
     if (session.running) {
       if (typeof data.inboxID === 'string' && data.inboxID !== '') {
         session.midTurnInbox.add(data.inboxID)
+        // It may take a message up before the answer to the request comes in here.
+        if (session.asking > 0 && data.item?.type === 'user') session.sent.add(data.inboxID)
       }
       return
     }
     this.beginOwnTurn(session)
     if (session.handoff) this.clearHandoff(session)
+  }
+
+  /**
+   * A step starts. Once the answer to the user is out, OpenCode goes on in the same turn for what
+   * its inbox holds, and without a message of theirs there it does so by itself.
+   */
+  private stepStarted(session: Session): void {
+    const { turn, takenUp } = session
+    const byItself =
+      session.goesOnFor === 'inbox' &&
+      takenUp.size > 0 &&
+      ![...takenUp].some((id) => session.sent.has(id))
+    session.goesOnFor = 'inbox'
+    takenUp.clear()
+    if (byItself && turn && !turn.own) this.deliver(session.id, agentTurn('joined'))
+  }
+
+  /** Goes over the steps of the loop that runs again, some of which the stream did not say. */
+  private rereadSteps(session: Session, messages: readonly MessageInfo[]): void {
+    session.goesOnFor = 'prompt'
+    const before = messages.findLastIndex((message) => message.type === 'idle')
+    for (const message of messages.slice(before + 1)) {
+      if (message.type === 'assistant') {
+        this.stepStarted(session)
+        if (message.content.some((part) => part.type === 'tool' && !part.executed)) {
+          session.goesOnFor = 'tools'
+        }
+      } else if (message.type === 'user' || message.type === 'synthetic') {
+        session.takenUp.add(message.id)
+      }
+    }
   }
 
   /**
@@ -2715,6 +2785,7 @@ export class OpenCodeConnection implements AgentConnection {
     session.running = true
     session.spent = null
     session.midTurnInbox.clear()
+    session.goesOnFor = 'prompt'
     if (session.stopping) {
       session.stopping = false
       void this.api.request('POST', `/api/session/${session.id}/interrupt`).catch(() => {})

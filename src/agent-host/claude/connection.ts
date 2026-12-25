@@ -497,6 +497,10 @@ interface Turn {
   onActivity: (() => void) | null
   /** Claude Code started it between Kettu's turns, so its end goes to the host as an effect. */
   byAgent: boolean
+  /** The uuids of all messages Kettu sent it in this turn. */
+  sent: Set<string>
+  /** Its answer is out, and it has taken up no message of Kettu's since. */
+  answered: boolean
   /** Steered user message UUIDs injected into this turn and not yet finished by a result. */
   pendingSteers: Set<string>
   /**
@@ -656,6 +660,8 @@ function newTurn(
     onText: null,
     onActivity: null,
     byAgent: false,
+    sent: new Set(),
+    answered: false,
     pendingSteers: new Set(),
     awaitingSteer: false,
     resultSettling: false,
@@ -2448,6 +2454,7 @@ export class ClaudeConnection implements AgentConnection {
       }
       const top = !user.parent_tool_use_id && !user.agent_id
       if (top && user.isReplay && typeof user.uuid === 'string') {
+        if (turn?.sent.has(user.uuid)) turn.answered = false
         if (
           turn &&
           (turn.pendingSteers.has(user.uuid) || session.held.has(user.uuid)) &&
@@ -2475,6 +2482,8 @@ export class ClaudeConnection implements AgentConnection {
       if (turn && top && !synthetic && (turn.awaitingSteer || turn.resultSettling)) {
         this.noteTurnResumedActivity(turn)
       }
+      // Told only now: an older Claude Code repeats the message it takes up once its reply streams.
+      if (turn?.answered && top && !synthetic) this.goesOnByItself(session, turn)
       if (synthetic || assistant.error) {
         const blocks = Array.isArray(assistant.message.content) ? assistant.message.content : []
         const text = blocks
@@ -2845,6 +2854,7 @@ export class ClaudeConnection implements AgentConnection {
       turn?.pendingSteers.delete(uuid)
     }
     if (!turn) return
+    turn.answered = true
     turn.calls.clear()
     turn.tokens = addTokenTotals(turn.tokens, tokenTotals(result.usage ?? {}))
     for (const [model, tokens] of spent) {
@@ -2944,6 +2954,15 @@ export class ClaudeConnection implements AgentConnection {
     turn.awaitingSteer = false
     turn.resultSettling = false
     this.clearTurnTimers(turn)
+  }
+
+  /**
+   * After its answer Claude Code goes on in the same turn with what waited for that and is not from
+   * Kettu, such as the output of a command that ended meanwhile: a turn of its own in all but name.
+   */
+  private goesOnByItself(session: Session, turn: Turn): void {
+    turn.answered = false
+    if (!turn.byAgent) this.tellTurn(session, { kind: 'agentTurn', phase: 'joined' })
   }
 
   private armResultIdleTimer(session: Session, turn: Turn): void {
@@ -3423,6 +3442,7 @@ export class ClaudeConnection implements AgentConnection {
       session_id: session.id,
       ...(priority ? { priority } : {}),
     })
+    session.turn?.sent.add(uuid)
     return uuid
   }
 
