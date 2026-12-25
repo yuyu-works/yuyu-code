@@ -8,7 +8,7 @@ import type {
   ArtifactSummary,
   BackgroundTask,
   DiffFile,
-  DiffLine,
+  GitFileDiffView,
   MobileDeviceInfo,
   SessionBrowserTab,
   SessionSummary,
@@ -22,6 +22,7 @@ import {
   pullRequestIcon,
   pullRequestStateLabel,
   rawSessionIdOf,
+  resolveGitFileDiffView,
   sessionFolderOf,
   sessionNeedsAnswer,
 } from '@yuyu/kit';
@@ -62,38 +63,7 @@ import { DeviceViewerPage } from '../pages/DeviceViewerPage';
 import { SurfacesPage } from '../pages/SurfacesPage';
 import { TerminalPage } from '../pages/TerminalPage';
 import { modelRequestStatusLabel } from '../yuyu/YuyuServerCopy';
-import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
-
-function buildUnifiedDiff(result: GitFileDiffResult): DiffFile {
-  const oldLines = result.oldText !== undefined ? result.oldText.split('\n') : [];
-  const newLines = result.newText !== undefined ? result.newText.split('\n') : [];
-  let prefix = 0;
-  let suffix = 0;
-  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix++;
-  while (suffix < oldLines.length - prefix && suffix < newLines.length - prefix &&
-    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]) suffix++;
-  const removed = oldLines.length - prefix - suffix;
-  const added = newLines.length - prefix - suffix;
-  const lines: DiffLine[] = [];
-  for (let i = Math.max(0, prefix - 3); i < prefix; i++) {
-    lines.push({ kind: 'context', oldLine: i + 1, newLine: i + 1, text: oldLines[i] });
-  }
-  for (let i = prefix; i < prefix + removed; i++) {
-    lines.push({ kind: 'remove', oldLine: i + 1, text: oldLines[i] });
-  }
-  for (let i = prefix; i < prefix + added; i++) {
-    lines.push({ kind: 'add', newLine: i + 1, text: newLines[i] });
-  }
-  for (let i = 0; i < Math.min(suffix, 3); i++) {
-    lines.push({
-      kind: 'context',
-      oldLine: prefix + removed + 1 + i,
-      newLine: prefix + added + 1 + i,
-      text: newLines[prefix + added + i],
-    });
-  }
-  return { path: result.path, added, removed, lines };
-}
+import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct SessionPanelSheet {
@@ -594,6 +564,28 @@ export struct SessionPanelSheet {
 
   // MARK: Changes
 
+  private selectedDiffView(): GitFileDiffView | null {
+    return this.selectedDiff !== undefined ? resolveGitFileDiffView(this.selectedDiff) : null;
+  }
+
+  private selectedDiffKind(): string {
+    const view = this.selectedDiffView();
+    return view !== null ? view.kind : '';
+  }
+
+  private selectedDiffFile(): DiffFile {
+    const view = this.selectedDiffView();
+    if (view !== null && (view.kind === 'patch' || view.kind === 'full')) {
+      return view.diff;
+    }
+    return { path: this.selectedDiff?.path ?? '', added: 0, removed: 0, lines: [] };
+  }
+
+  private selectedDiffNotice(): string {
+    const view = this.selectedDiffView();
+    return view !== null ? gitFileDiffNoticeText(view, this.strings.language) : '';
+  }
+
   @Builder
   private ChangesBody() {
     if (this.diffBusy) {
@@ -602,20 +594,27 @@ export struct SessionPanelSheet {
     } else if (this.selectedDiff !== undefined) {
       Scroll() {
         Column({ space: 10 }) {
-          if (this.selectedDiff.binary) {
-            Text(this.zh() ? '二进制文件差异' : 'Binary file diff')
-              .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3);
-          } else if (this.selectedDiff.tooLarge) {
-            Text(this.zh() ? '差异过大，无法完整显示。' : 'Diff is too large to display.')
-              .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3);
-          } else {
+          if (this.selectedDiffKind() === 'patch' || this.selectedDiffKind() === 'full') {
+            if (this.selectedDiffKind() === 'patch') {
+              Text(yuyuUiCopy(this.strings.language).diffPartialPatchNotice)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .width('100%')
+                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                .borderRadius(8)
+                .backgroundColor(this.palette.subtle);
+            }
             DiffBlock({
-              diff: buildUnifiedDiff(this.selectedDiff),
+              diff: this.selectedDiffFile(),
               palette: this.palette,
               textSizeIndex: this.store.textSizeIndex,
+              language: this.strings.language,
             });
+          } else {
+            Text(this.selectedDiffNotice())
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .width('100%');
           }
         }
         .width('100%')

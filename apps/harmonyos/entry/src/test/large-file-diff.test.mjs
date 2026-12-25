@@ -1,0 +1,245 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as kit from '@yuyu/kit';
+import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { gitFileDiffNoticeText, yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+
+function decodeFileDiff(payload) {
+  const wire = new LiveSessions();
+  const req = wire.fileDiff('/repo', payload.path ?? 'big.json');
+  const update = wire.receive({ type: 'response', id: req.id, result: payload });
+  assert.ok(update && update.gitFileDiff, 'expected gitFileDiff update');
+  return update.gitFileDiff;
+}
+
+test('git.fileDiff decodes patch and tooLargeReason and keeps legacy payloads compatible', () => {
+  const patch = [
+    'diff --git a/big.json b/big.json',
+    'index 1111111..2222222 100644',
+    '--- a/big.json',
+    '+++ b/big.json',
+    '@@ -10,3 +10,3 @@',
+    '   "a": 1,',
+    '-  "b": 2,',
+    '+  "b": 3,',
+    '   "c": 4',
+    '@@ -50000 +50000,2 @@',
+    '-  "tail": false',
+    '\\ No newline at end of file',
+    '+  "tail": true,',
+    '+  "done": 1',
+    '\\ No newline at end of file',
+  ].join('\n');
+
+  const withPatch = decodeFileDiff({
+    path: 'big.json',
+    oldText: null,
+    newText: null,
+    binary: false,
+    tooLarge: true,
+    patch,
+  });
+  assert.equal(withPatch.tooLarge, true);
+  assert.equal(withPatch.patch, patch);
+  assert.equal(withPatch.tooLargeReason, undefined);
+
+  const diffTooLarge = decodeFileDiff({
+    path: 'huge.json',
+    oldText: null,
+    newText: null,
+    binary: false,
+    tooLarge: true,
+    tooLargeReason: 'diff-too-large',
+  });
+  assert.equal(diffTooLarge.tooLargeReason, 'diff-too-large');
+  assert.equal(diffTooLarge.patch, undefined);
+
+  const longLines = decodeFileDiff({
+    path: 'bundle.min.js',
+    oldText: null,
+    newText: null,
+    binary: false,
+    tooLarge: true,
+    tooLargeReason: 'long-lines',
+  });
+  assert.equal(longLines.tooLargeReason, 'long-lines');
+
+  const legacy = decodeFileDiff({
+    path: 'legacy.json',
+    oldText: null,
+    newText: null,
+    binary: false,
+    tooLarge: true,
+  });
+  assert.equal(legacy.tooLarge, true);
+  assert.equal(legacy.patch, undefined);
+  assert.equal(legacy.tooLargeReason, undefined);
+});
+
+test('resolveGitFileDiffView renders unified patch hunks with exact line numbers and no-newline markers', () => {
+  assert.equal(typeof kit.resolveGitFileDiffView, 'function', 'resolveGitFileDiffView must be exported from @yuyu/kit');
+  const patch = [
+    'diff --git a/big.json b/big.json',
+    '--- a/big.json',
+    '+++ b/big.json',
+    '@@ -10,3 +10,3 @@ section',
+    ' ctx1',
+    '-old1',
+    '+new1',
+    ' ctx2',
+    '@@ -50000 +50000,2 @@',
+    '-lastOld',
+    '\\ No newline at end of file',
+    '+lastNew',
+    '+extraNew',
+    '\\ No newline at end of file',
+  ].join('\r\n');
+
+  const view = kit.resolveGitFileDiffView({
+    path: 'big.json',
+    binary: false,
+    tooLarge: true,
+    patch,
+  });
+  assert.equal(view.kind, 'patch');
+  assert.equal(view.diff.path, 'big.json');
+  assert.equal(view.diff.added, 3);
+  assert.equal(view.diff.removed, 2);
+
+  const lines = view.diff.lines;
+  assert.equal(lines[0].kind, 'hunk');
+  assert.equal(lines[0].text, '@@ -10,3 +10,3 @@ section');
+  assert.deepEqual(lines[1], { kind: 'context', oldLine: 10, newLine: 10, text: 'ctx1' });
+  assert.deepEqual(lines[2], { kind: 'remove', oldLine: 11, text: 'old1' });
+  assert.deepEqual(lines[3], { kind: 'add', newLine: 11, text: 'new1' });
+  assert.deepEqual(lines[4], { kind: 'context', oldLine: 12, newLine: 12, text: 'ctx2' });
+
+  assert.equal(lines[5].kind, 'hunk');
+  assert.deepEqual(lines[6], { kind: 'remove', oldLine: 50000, text: 'lastOld', noNewline: true });
+  assert.deepEqual(lines[7], { kind: 'add', newLine: 50000, text: 'lastNew' });
+  assert.deepEqual(lines[8], { kind: 'add', newLine: 50001, text: 'extraNew', noNewline: true });
+  assert.equal(lines.length, 9);
+});
+
+test('resolveGitFileDiffView distinguishes tooLargeReason values and legacy fallback copy', () => {
+  assert.equal(typeof kit.resolveGitFileDiffView, 'function');
+  const diffTooLargeView = kit.resolveGitFileDiffView({
+    path: 'a.json',
+    binary: false,
+    tooLarge: true,
+    tooLargeReason: 'diff-too-large',
+  });
+  assert.deepEqual(diffTooLargeView, { kind: 'too-large', reason: 'diff-too-large', legacy: false });
+
+  const longLinesView = kit.resolveGitFileDiffView({
+    path: 'min.js',
+    binary: false,
+    tooLarge: true,
+    tooLargeReason: 'long-lines',
+  });
+  assert.deepEqual(longLinesView, { kind: 'too-large', reason: 'long-lines', legacy: false });
+
+  const legacyView = kit.resolveGitFileDiffView({
+    path: 'old-host.json',
+    binary: false,
+    tooLarge: true,
+  });
+  assert.deepEqual(legacyView, { kind: 'too-large', reason: 'file-too-large', legacy: true });
+
+  // Invalid patch falls back to too-large reason rather than showing an empty diff.
+  const brokenPatchView = kit.resolveGitFileDiffView({
+    path: 'broken.json',
+    binary: false,
+    tooLarge: true,
+    patch: 'diff --git a/broken.json b/broken.json\n',
+    tooLargeReason: 'diff-too-large',
+  });
+  assert.deepEqual(brokenPatchView, { kind: 'too-large', reason: 'diff-too-large', legacy: false });
+
+  // Bilingual copy distinguishes each reason and preserves legacy wording.
+  const en = yuyuUiCopy('en');
+  const zh = yuyuUiCopy('zh-CN');
+  assert.match(en.diffTooLargeDiffNotice, /256 KB/);
+  assert.match(zh.diffTooLargeDiffNotice, /256 KB/);
+  assert.match(en.diffTooLargeLongLinesNotice, /4,000/);
+  assert.match(zh.diffTooLargeLongLinesNotice, /4,000/);
+  assert.equal(en.diffTooLargeLegacyNotice, 'Diff is too large to display.');
+  assert.equal(zh.diffTooLargeLegacyNotice, '差异过大，无法完整显示。');
+});
+
+test('sliceDiffLineBatch paginates long patches without rendering every row at once', () => {
+  assert.equal(typeof kit.sliceDiffLineBatch, 'function');
+  const patchLines = ['diff --git a/big.txt b/big.txt', '--- a/big.txt', '+++ b/big.txt', '@@ -1,550 +1,550 @@'];
+  for (let i = 1; i <= 550; i++) {
+    patchLines.push(`+line ${i}`);
+  }
+  const view = kit.resolveGitFileDiffView({
+    path: 'big.txt',
+    binary: false,
+    tooLarge: true,
+    patch: patchLines.join('\n'),
+  });
+  assert.equal(view.kind, 'patch');
+  // 1 hunk header + 550 added lines = 551 lines.
+  assert.equal(view.diff.lines.length, 551);
+
+  const first = kit.sliceDiffLineBatch(view.diff.lines, kit.DIFF_BATCH_LINES);
+  assert.equal(first.visible.length, kit.DIFF_BATCH_LINES);
+  assert.equal(first.remaining, 551 - kit.DIFF_BATCH_LINES);
+  assert.equal(first.total, 551);
+
+  const second = kit.sliceDiffLineBatch(view.diff.lines, kit.DIFF_BATCH_LINES * 2);
+  assert.equal(second.visible.length, kit.DIFF_BATCH_LINES * 2);
+  assert.equal(second.remaining, 551 - kit.DIFF_BATCH_LINES * 2);
+
+  const all = kit.sliceDiffLineBatch(view.diff.lines, kit.DIFF_BATCH_LINES * 3);
+  assert.equal(all.visible.length, 551);
+  assert.equal(all.remaining, 0);
+});
+
+test('gitFileDiffNoticeText returns localized reason copy in EN and ZH', () => {
+  const diffTooLarge = kit.resolveGitFileDiffView({
+    path: 'a.json',
+    binary: false,
+    tooLarge: true,
+    tooLargeReason: 'diff-too-large',
+  });
+  const longLines = kit.resolveGitFileDiffView({
+    path: 'min.js',
+    binary: false,
+    tooLarge: true,
+    tooLargeReason: 'long-lines',
+  });
+  const fileTooLarge = kit.resolveGitFileDiffView({
+    path: 'big.json',
+    binary: false,
+    tooLarge: true,
+    tooLargeReason: 'file-too-large',
+  });
+  const legacy = kit.resolveGitFileDiffView({
+    path: 'old.json',
+    binary: false,
+    tooLarge: true,
+  });
+
+  assert.equal(gitFileDiffNoticeText(diffTooLarge, 'en'), 'The diff exceeds the 256 KB preview limit.');
+  assert.equal(gitFileDiffNoticeText(diffTooLarge, 'zh-CN'), '本次改动超过 256 KB 预览上限。');
+  assert.equal(
+    gitFileDiffNoticeText(longLines, 'en'),
+    'This change includes lines over 4,000 characters, such as a minified file.',
+  );
+  assert.equal(
+    gitFileDiffNoticeText(longLines, 'zh-CN'),
+    '此更改包含超过 4,000 字符的超长单行（如压缩文件）。',
+  );
+  assert.equal(
+    gitFileDiffNoticeText(fileTooLarge, 'en'),
+    'One side of this change is over 1 MB and no patch preview is available.',
+  );
+  assert.equal(
+    gitFileDiffNoticeText(fileTooLarge, 'zh-CN'),
+    '此更改有一侧超过 1 MB，且无法生成局部差异预览。',
+  );
+  assert.equal(gitFileDiffNoticeText(legacy, 'en'), 'Diff is too large to display.');
+  assert.equal(gitFileDiffNoticeText(legacy, 'zh-CN'), '差异过大，无法完整显示。');
+});

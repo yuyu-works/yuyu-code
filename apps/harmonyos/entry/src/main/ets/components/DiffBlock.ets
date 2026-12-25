@@ -1,15 +1,51 @@
 // Syntax-highlighted unified code diff card ported from Kettu for iOS.
 
-import type { DiffFile, DiffLine, SyntaxToken } from '@yuyu/kit';
-import { tokenizeCodeLine } from '@yuyu/kit';
+import type { DiffFile, DiffLine, DiffLineBatch, SyntaxToken } from '@yuyu/kit';
+import {
+  DIFF_BATCH_LINES,
+  diffMaxLineNumber,
+  sliceDiffLineBatch,
+  tokenizeCodeLine,
+} from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct DiffBlock {
-  @Prop diff: DiffFile;
+  @Prop @Watch('onDiffChanged') diff: DiffFile;
   @Prop palette: ThemePalette;
   @Prop textSizeIndex: number = 2;
+  @Prop language: AppLanguage = 'en';
+  @State private visibleLimit: number = DIFF_BATCH_LINES;
+  private lastDiffPath: string = '';
+  private lastDiffCount: number = -1;
+
+  aboutToAppear(): void {
+    this.lastDiffPath = this.diff.path;
+    this.lastDiffCount = this.diff.lines.length;
+    this.visibleLimit = DIFF_BATCH_LINES;
+  }
+
+  private onDiffChanged(): void {
+    if (this.diff.path !== this.lastDiffPath || this.diff.lines.length !== this.lastDiffCount) {
+      this.lastDiffPath = this.diff.path;
+      this.lastDiffCount = this.diff.lines.length;
+      this.visibleLimit = DIFF_BATCH_LINES;
+    }
+  }
+
+  private currentBatch(): DiffLineBatch {
+    return sliceDiffLineBatch(this.diff.lines, this.visibleLimit);
+  }
+
+  private lineNumColumnWidth(): number {
+    const maxNum = diffMaxLineNumber(this.diff.lines);
+    if (maxNum <= 0) return 0;
+    const digits = Math.max(2, String(maxNum).length);
+    return digits * 7 + 6;
+  }
 
   private lineBackground(kind: string): string {
     if (kind === 'add') {
@@ -17,6 +53,9 @@ export struct DiffBlock {
     }
     if (kind === 'remove') {
       return this.palette.diffDel;
+    }
+    if (kind === 'hunk') {
+      return this.palette.subtle;
     }
     return 'transparent';
   }
@@ -79,45 +118,102 @@ export struct DiffBlock {
 
       Scroll() {
         Column({ space: 0 }) {
-          ForEach(this.diff.lines, (line: DiffLine, idx: number) => {
-            Row({ space: 6 }) {
-              Text(this.prefixChar(line.kind))
-                .fontSize(scaledFont(12, this.textSizeIndex))
-                .fontFamily(MONO_FONT_FAMILY)
-                .fontColor(
-                  line.kind === 'add'
-                    ? this.palette.added
-                    : line.kind === 'remove'
-                      ? this.palette.removed
-                      : this.palette.faint
-                )
-                .width(12);
+          ForEach(this.currentBatch().visible, (line: DiffLine, idx: number) => {
+            Column({ space: 0 }) {
+              Row({ space: 6 }) {
+                if (this.lineNumColumnWidth() > 0 && line.kind !== 'hunk') {
+                  Text(line.oldLine !== undefined ? `${line.oldLine}` : '')
+                    .fontSize(scaledFont(10.5, this.textSizeIndex))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.palette.faint)
+                    .textAlign(TextAlign.End)
+                    .width(this.lineNumColumnWidth());
+                  Text(line.newLine !== undefined ? `${line.newLine}` : '')
+                    .fontSize(scaledFont(10.5, this.textSizeIndex))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.palette.faint)
+                    .textAlign(TextAlign.End)
+                    .width(this.lineNumColumnWidth());
+                }
 
-              if (line.kind === 'hunk') {
-                Text(line.text)
-                  .fontSize(scaledFont(11, this.textSizeIndex))
+                Text(this.prefixChar(line.kind))
+                  .fontSize(scaledFont(12, this.textSizeIndex))
                   .fontFamily(MONO_FONT_FAMILY)
-                  .fontColor(this.palette.threadMuted);
-              } else {
-                Text() {
-                  ForEach(tokenizeCodeLine(line.text), (tok: SyntaxToken) => {
-                    Span(tok.text)
-                      .fontColor(this.tokenColor(tok.kind))
-                      .fontSize(scaledFont(12, this.textSizeIndex))
-                      .fontFamily(MONO_FONT_FAMILY);
-                  }, (_tok: SyntaxToken, tokIdx: number) => `${idx}-${tokIdx}`);
+                  .fontColor(
+                    line.kind === 'add'
+                      ? this.palette.added
+                      : line.kind === 'remove'
+                        ? this.palette.removed
+                        : this.palette.faint
+                  )
+                  .width(12);
+
+                if (line.kind === 'hunk') {
+                  Text(line.text)
+                    .fontSize(scaledFont(11, this.textSizeIndex))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.palette.threadMuted);
+                } else {
+                  Text() {
+                    ForEach(tokenizeCodeLine(line.text), (tok: SyntaxToken) => {
+                      Span(tok.text)
+                        .fontColor(this.tokenColor(tok.kind))
+                        .fontSize(scaledFont(12, this.textSizeIndex))
+                        .fontFamily(MONO_FONT_FAMILY);
+                    }, (_tok: SyntaxToken, tokIdx: number) => `${idx}-${tokIdx}`);
+                  }
                 }
               }
+              .width('100%')
+              .padding({ left: 8, right: 10, top: 2, bottom: 2 })
+              .backgroundColor(this.lineBackground(line.kind));
+
+              if (line.noNewline === true) {
+                Row() {
+                  Text('\\ No newline at end of file')
+                    .fontSize(scaledFont(10.5, this.textSizeIndex))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.palette.faint);
+                }
+                .width('100%')
+                .padding({
+                  left: this.lineNumColumnWidth() > 0 ? (this.lineNumColumnWidth() * 2 + 38) : 26,
+                  right: 10,
+                  top: 1,
+                  bottom: 2,
+                })
+                .backgroundColor(this.lineBackground(line.kind));
+              }
             }
-            .width('100%')
-            .padding({ left: 8, right: 10, top: 2, bottom: 2 })
-            .backgroundColor(this.lineBackground(line.kind));
+            .alignItems(HorizontalAlign.Start);
           }, (_line: DiffLine, idx: number) => `${this.diff.path}-${idx}`);
         }
         .alignItems(HorizontalAlign.Start);
       }
       .scrollable(ScrollDirection.Horizontal)
       .width('100%');
+
+      if (this.currentBatch().remaining > 0) {
+        Row() {
+          Text(
+            yuyuUiCopy(this.language).diffShowMoreLines.replace(
+              '{n}',
+              String(this.currentBatch().remaining),
+            ),
+          )
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(this.palette.control)
+            .fontWeight(FontWeight.Medium);
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ top: 9, bottom: 9 })
+        .backgroundColor(this.palette.subtle)
+        .border({ width: { top: 1 }, color: this.palette.lineSubtle })
+        .onClick((): void => {
+          this.visibleLimit += DIFF_BATCH_LINES;
+        });
+      }
     }
     .width('100%')
     .backgroundColor(this.palette.codeBlock)

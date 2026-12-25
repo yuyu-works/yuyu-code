@@ -9,6 +9,10 @@ nonisolated struct DiffDocument: Sendable {
   let diff: LineDiff
   let old: [AttributedString]
   let new: [AttributedString]
+  /// Pre-highlighted lines indexed by `diff.lines` when constructed from a bounded unified patch.
+  private let patchLines: [AttributedString]?
+  /// True when showing bounded changed hunks for a file larger than 1 MB.
+  let isPartialPatch: Bool
   /// Into `diff.lines`: the stretch of a changed line, in characters, that differs from the line
   /// it replaces or is replaced by.
   let words: [Int: Range<Int>]
@@ -22,15 +26,62 @@ nonisolated struct DiffDocument: Sendable {
     diff = LineDiff(old: oldText, new: newText)
     old = CodeLines(oldText ?? "", language: language).lines
     new = CodeLines(newText ?? "", language: language).lines
+    patchLines = nil
+    isPartialPatch = false
     words = Self.words(diff.lines)
+  }
+
+  init(path: String, patchDiff: LineDiff) {
+    let language = CodeLanguage(path: path)
+    diff = patchDiff
+    old = []
+    new = []
+    isPartialPatch = true
+    var removedSource: [String] = []
+    var currentSource: [String] = []
+    for line in patchDiff.lines {
+      if line.kind == .removed {
+        removedSource.append(line.text)
+      } else {
+        currentSource.append(line.text)
+      }
+    }
+    let removedHighlighted = CodeLines(removedSource.joined(separator: "\n"), language: language).lines
+    let currentHighlighted = CodeLines(currentSource.joined(separator: "\n"), language: language).lines
+    var colored: [AttributedString] = []
+    colored.reserveCapacity(patchDiff.lines.count)
+    var removedIdx = 0
+    var currentIdx = 0
+    for line in patchDiff.lines {
+      if line.kind == .removed {
+        let piece = removedHighlighted.indices.contains(removedIdx)
+          ? removedHighlighted[removedIdx]
+          : AttributedString(line.text)
+        colored.append(piece)
+        removedIdx += 1
+      } else {
+        let piece = currentHighlighted.indices.contains(currentIdx)
+          ? currentHighlighted[currentIdx]
+          : AttributedString(line.text)
+        colored.append(piece)
+        currentIdx += 1
+      }
+    }
+    patchLines = colored
+    words = Self.words(patchDiff.lines)
   }
 
   /// A line's colored text, from the side it belongs to, its changed words marked.
   @MainActor func text(_ index: Int) -> AttributedString {
     let line = diff.lines[index]
-    let (side, number) = line.kind == .removed ? (old, line.oldNumber) : (new, line.newNumber)
-    guard let number, side.indices.contains(number - 1) else { return AttributedString(line.text) }
-    var text = side[number - 1]
+    var text: AttributedString
+    if let patchLines {
+      text = patchLines.indices.contains(index) ? patchLines[index] : AttributedString(line.text)
+    } else {
+      let (side, number) = line.kind == .removed ? (old, line.oldNumber) : (new, line.newNumber)
+      guard let number, side.indices.contains(number - 1) else { return AttributedString(line.text) }
+      text = side[number - 1]
+    }
     if let range = words[index] {
       let characters = text.characters
       // Tabs are widened in the colored text, so the stretch is found again by its characters.
@@ -84,7 +135,7 @@ final class DiffSet {
     case loading
     case ready(DiffDocument)
     case binary
-    case tooLarge
+    case tooLarge(FileDiffTooLargeReason)
     case failed(String)
   }
 
@@ -133,11 +184,18 @@ final class DiffSet {
     diffs[file.path] = .loading
     do {
       let diff = try await host.client.fileDiff(projectPath, path: file.path, oldPath: file.oldPath, ref: commit?.oid)
-      if diff.binary {
+      switch diff.resolvePreview() {
+      case .binary:
         diffs[file.path] = .binary
-      } else if diff.tooLarge {
-        diffs[file.path] = .tooLarge
-      } else {
+      case .patch(let parsed):
+        // Coloring a bounded patch happens off the main thread just like a full diff.
+        diffs[file.path] = .ready(
+          await Task.detached(priority: .userInitiated) {
+            DiffDocument(path: diff.path, patchDiff: parsed)
+          }.value)
+      case .tooLarge(let reason):
+        diffs[file.path] = .tooLarge(reason)
+      case .full:
         // Comparing and coloring a long file takes a while, so it happens off the main thread.
         diffs[file.path] = .ready(await Task.detached(priority: .userInitiated) { DiffDocument(diff) }.value)
       }
