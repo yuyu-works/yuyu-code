@@ -7,7 +7,7 @@ import {
   type ConfigSyncCoreDomain,
   type ConfigSyncState,
 } from '@shared/config-sync'
-import type { CommunityItem } from '@shared/market-community'
+import type { CommunityDirectory, CommunityItem } from '@shared/market-community'
 import {
   DYNAMIC_ISLAND_PLUGIN_ID,
   REMOTE_DESKTOP_PLUGIN_ID,
@@ -20,9 +20,11 @@ import MarketplacePage from '@renderer/features/marketplace/marketplace-page'
 import { useNativePluginsStore } from '@renderer/features/marketplace/native-plugin-hooks'
 import { SyncFreeHeroCard } from '@renderer/features/settings/sync-section'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
+import { LOCAL_SCOPE, scopeOfHost } from '@renderer/stores/host-scope'
+import { useHostsStore, type OtherHost } from '@renderer/stores/hosts'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useViewStore } from '@renderer/stores/view'
+import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 const BASE_KETTU = window.kettu
@@ -30,8 +32,19 @@ const BASE_KETTU = window.kettu
 afterEach(() => {
   cleanup()
   Object.defineProperty(window, 'kettu', { value: BASE_KETTU, configurable: true })
+  useHostsStore.setState({ status: null, kept: [] })
+  useViewStore.setState({ hostFilter: null, lastMarketplaceView: null })
+  useMarketplaceStore.setState({ query: '', pluginFilter: 'all', communityPages: {} })
   vi.restoreAllMocks()
 })
+
+const REMOTE_HOST: OtherHost = {
+  id: 'remote-mac',
+  name: 'Remote Mac',
+  platform: 'darwin',
+  connection: { state: 'online', peer: true },
+  lastOnlineAt: Date.now(),
+}
 
 const IDLE_CORE_DOMAINS: Record<ConfigSyncCoreDomain, boolean> = {
   settings: true,
@@ -197,8 +210,13 @@ const COMMUNITY_ITEMS: CommunityItem[] = [
   },
 ]
 
-function setupSyncAndMarketMocks(options: { marketplaceCatalog: boolean }) {
+function setupSyncAndMarketMocks(options: {
+  marketplaceCatalog: boolean
+  communityHandler?: (params: HostRequestParams<'market.community'>) => Promise<CommunityDirectory>
+}) {
   seedStores()
+  useHostsStore.setState({ status: null, kept: [] })
+  useViewStore.setState({ hostFilter: null, lastMarketplaceView: null })
   useSettingsStore.setState((s) => ({
     settings: {
       ...s.settings,
@@ -212,6 +230,7 @@ function setupSyncAndMarketMocks(options: { marketplaceCatalog: boolean }) {
   useNativePluginsStore.setState({ plugins: NATIVE_PLUGINS, loading: false, error: null })
   useMarketplaceStore.setState({
     query: '',
+    pluginFilter: 'all',
     communityPages: {},
     communityGeneration: 0,
     catalog: { sections: [], fetchedAt: Date.now(), error: null },
@@ -239,6 +258,9 @@ function setupSyncAndMarketMocks(options: { marketplaceCatalog: boolean }) {
   } = {
     'market.community': async (params) => {
       communityCalls.push(params)
+      if (options.communityHandler) {
+        return options.communityHandler(params)
+      }
       return {
         signedIn: false,
         items: COMMUNITY_ITEMS,
@@ -372,6 +394,206 @@ describe.each(['en', 'zh-CN'] as const)('Sync plugins marketplace flow (%s)', (l
     expect(afterText).not.toContain('Dynamic Island')
     expect(afterText).not.toContain('灵动岛')
     expect(afterText).not.toContain('WeChat Channel')
+    market.unmount()
+  })
+})
+
+describe('Sync plugins filter lifecycle and pagination', () => {
+  it('opens this computer with sync filter when sidebar picks a remote host, preserves filter on detail return, and clears it on other entries or home click', async () => {
+    applyLanguage('en')
+    setupSyncAndMarketMocks({ marketplaceCatalog: true })
+    useHostsStore.setState({ status: null, kept: [REMOTE_HOST] })
+    useViewStore.setState({ hostFilter: REMOTE_HOST.id })
+    const remoteScope = scopeOfHost(REMOTE_HOST.id)
+    remoteScope.useMarketplaceStore.setState({ pluginFilter: 'all', communityPages: {} })
+
+    // 1. From Cloud sync while sidebar selects a remote computer: opens this computer with sync filter.
+    const hero = render(<SyncFreeHeroCard />)
+    fireEvent.click(screen.getByRole('button', { name: /Browse storage backend plugins/i }))
+    hero.unmount()
+
+    expect(useViewStore.getState().main).toEqual({
+      kind: 'marketplace',
+      tab: 'plugins',
+      hostId: null,
+    })
+    expect(LOCAL_SCOPE.useMarketplaceStore.getState().pluginFilter).toBe('sync')
+    expect(remoteScope.useMarketplaceStore.getState().pluginFilter).toBe('all')
+
+    const synced = renderMarketplaceFromView()
+    await settle()
+    expect(synced.container.textContent).toContain('S3 Sync')
+    expect(synced.container.textContent).toContain('WebDAV Sync')
+    expect(synced.container.textContent).not.toContain('WeChat Channel')
+    expect(synced.container.textContent).not.toContain('Dynamic Island')
+    synced.unmount()
+
+    // 2. Open an item detail page from the filtered list, then return with restoreScroll: filter stays.
+    act(() => openMarketplace({ item: 'community:listing-sync-s3', tab: 'plugins' }))
+    expect(LOCAL_SCOPE.useMarketplaceStore.getState().pluginFilter).toBe('sync')
+    act(() => openMarketplace({ tab: 'plugins', restoreScroll: true }))
+    expect(useViewStore.getState().main).toEqual({
+      kind: 'marketplace',
+      tab: 'plugins',
+      hostId: null,
+    })
+    expect(LOCAL_SCOPE.useMarketplaceStore.getState().pluginFilter).toBe('sync')
+
+    // 3. Leave Marketplace and return via sidebar no-arg openMarketplace(): keeps last position and filter.
+    act(() => useViewStore.setState({ main: { kind: 'launch' } }))
+    act(() => openMarketplace())
+    expect(useViewStore.getState().main).toEqual({
+      kind: 'marketplace',
+      tab: 'plugins',
+      hostId: null,
+    })
+    expect(LOCAL_SCOPE.useMarketplaceStore.getState().pluginFilter).toBe('sync')
+
+    // 4. Already in Marketplace, clicking Marketplace again returns to home and clears the sync filter.
+    act(() => openMarketplace())
+    expect(useViewStore.getState().main).toEqual({ kind: 'marketplace' })
+    expect(LOCAL_SCOPE.useMarketplaceStore.getState().pluginFilter).toBe('all')
+
+    // 5. Re-enter from Cloud sync, then open Plugins from another entry (e.g. Bot settings): filter resets.
+    const heroAgain = render(<SyncFreeHeroCard />)
+    fireEvent.click(screen.getByRole('button', { name: /Browse storage backend plugins/i }))
+    heroAgain.unmount()
+    expect(LOCAL_SCOPE.useMarketplaceStore.getState().pluginFilter).toBe('sync')
+
+    act(() => openMarketplace({ tab: 'plugins', hostId: null }))
+    expect(LOCAL_SCOPE.useMarketplaceStore.getState().pluginFilter).toBe('all')
+
+    const allPlugins = renderMarketplaceFromView()
+    await settle()
+    expect(allPlugins.container.textContent).toContain('WeChat Channel')
+    expect(allPlugins.container.textContent).toContain('Dynamic Island')
+    expect(allPlugins.container.textContent).toContain('S3 Sync')
+    allPlugins.unmount()
+  })
+
+  it('keeps loading skeletons and loads page 2 when page 1 has only non-sync plugins', async () => {
+    applyLanguage('en')
+    const page2: { resolve: ((dir: CommunityDirectory) => void) | null } = { resolve: null }
+
+    setupSyncAndMarketMocks({
+      marketplaceCatalog: true,
+      communityHandler: async (params) => {
+        if (!params.cursor) {
+          return {
+            signedIn: false,
+            items: [COMMUNITY_ITEMS[0]!, COMMUNITY_ITEMS[1]!],
+            next: 'page-2',
+            total: 4,
+            yours: [],
+            error: null,
+          }
+        }
+        return new Promise<CommunityDirectory>((resolve) => {
+          page2.resolve = resolve
+        })
+      },
+    })
+
+    act(() => openMarketplace({ tab: 'plugins', hostId: null, pluginFilter: 'sync' }))
+    const market = renderMarketplaceFromView()
+    try {
+      await settle()
+
+      // While page 2 is still in flight, filtered page 1 is empty and must show loading skeletons, not empty state.
+      expect(page2.resolve).not.toBeNull()
+      expect(market.container.querySelectorAll('.mx-drow--skeleton').length).toBeGreaterThan(0)
+      expect(market.container.textContent).not.toContain('No plugins to show')
+
+      const resolvePage2 = page2.resolve
+      if (!resolvePage2) throw new Error('expected page 2 request in flight')
+      page2.resolve = null
+      await act(async () => {
+        resolvePage2({
+          signedIn: false,
+          items: [COMMUNITY_ITEMS[2]!, COMMUNITY_ITEMS[3]!],
+          next: null,
+          total: 4,
+          yours: [],
+          error: null,
+        })
+        await Promise.resolve()
+      })
+      await settle()
+
+      expect(market.container.textContent).toContain('S3 Sync')
+      expect(market.container.textContent).toContain('WebDAV Sync')
+      expect(market.container.textContent).not.toContain('WeChat Channel')
+      expect(market.container.textContent).not.toContain('S3 Image Uploader')
+    } finally {
+      page2.resolve?.({
+        signedIn: false,
+        items: [],
+        next: null,
+        total: 4,
+        yours: [],
+        error: null,
+      })
+      market.unmount()
+    }
+  })
+
+  it('shows Retry instead of empty state when page 1 filters empty and page 2 fails, then recovers on Retry', async () => {
+    applyLanguage('en')
+    let page2Attempts = 0
+
+    setupSyncAndMarketMocks({
+      marketplaceCatalog: true,
+      communityHandler: async (params) => {
+        if (!params.cursor) {
+          return {
+            signedIn: false,
+            items: [COMMUNITY_ITEMS[0]!, COMMUNITY_ITEMS[1]!],
+            next: 'page-2',
+            total: 4,
+            yours: [],
+            error: null,
+          }
+        }
+        page2Attempts += 1
+        if (page2Attempts === 1) {
+          return {
+            signedIn: false,
+            items: [],
+            next: 'page-2',
+            total: 4,
+            yours: [],
+            error: 'temporary failure',
+          }
+        }
+        return {
+          signedIn: false,
+          items: [COMMUNITY_ITEMS[2]!, COMMUNITY_ITEMS[3]!],
+          next: null,
+          total: 4,
+          yours: [],
+          error: null,
+        }
+      },
+    })
+
+    act(() => openMarketplace({ tab: 'plugins', hostId: null, pluginFilter: 'sync' }))
+    const market = renderMarketplaceFromView()
+    await settle()
+
+    expect(page2Attempts).toBe(1)
+    expect(market.container.textContent).not.toContain('No plugins to show')
+    const retryBtn = screen.getByRole('button', { name: /Retry/i })
+
+    await act(async () => {
+      fireEvent.click(retryBtn)
+      await Promise.resolve()
+    })
+    await settle()
+
+    expect(page2Attempts).toBe(2)
+    expect(market.container.textContent).toContain('S3 Sync')
+    expect(market.container.textContent).toContain('WebDAV Sync')
+    expect(market.container.textContent).not.toContain('WeChat Channel')
     market.unmount()
   })
 })

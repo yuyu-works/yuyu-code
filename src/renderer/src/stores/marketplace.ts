@@ -1250,6 +1250,58 @@ export const useMarketplaceStore = createMarketplaceStore(host, (patch) =>
   window.kettu.marketplace.setKeys(patch),
 )
 
+type MarketplaceStoreForHostResolver = (
+  hostId: string,
+  create: boolean,
+) => MarketplaceStoreHook | null
+type MarketplaceActiveHostResolver = (pinnedHostId?: string | null) => string | null
+
+let storeForHostResolver: MarketplaceStoreForHostResolver | null = null
+let activeHostResolver: MarketplaceActiveHostResolver | null = null
+
+/** Registers how host-scoped Marketplace stores are looked up without circular store imports. */
+export function registerMarketplaceStoreForHostResolver(
+  resolver: MarketplaceStoreForHostResolver,
+): void {
+  storeForHostResolver = resolver
+}
+
+/** Registers how the active Marketplace computer is resolved when a route omits `hostId`. */
+export function registerMarketplaceActiveHostResolver(
+  resolver: MarketplaceActiveHostResolver,
+): void {
+  activeHostResolver = resolver
+}
+
+/** Sets `pluginFilter` (and optionally clears `query`) on the Marketplace store for `pinnedHostId`. */
+export function setMarketplacePluginFilter(
+  pinnedHostId: string | null | undefined,
+  pluginFilter: MarketplacePluginFilter,
+  options?: { clearQuery?: boolean; fallbackHostId?: string | null },
+): void {
+  const targetHostId =
+    pinnedHostId !== undefined
+      ? pinnedHostId
+      : activeHostResolver
+        ? activeHostResolver(undefined)
+        : (options?.fallbackHostId ?? null)
+  const store =
+    targetHostId === null
+      ? useMarketplaceStore
+      : (storeForHostResolver?.(targetHostId, pluginFilter !== 'all') ?? null)
+  if (!store) return
+  const state = store.getState()
+  if (options?.clearQuery) {
+    if (state.query !== '' || state.pluginFilter !== pluginFilter) {
+      store.setState({ query: '', pluginFilter })
+    }
+    return
+  }
+  if (state.pluginFilter !== pluginFilter) {
+    store.setState({ pluginFilter })
+  }
+}
+
 /** Marks an install or change as under way, or done. */
 export function setBusy(store: MarketplaceStoreHook, key: string, busy: boolean): void {
   store.setState((s) => ({

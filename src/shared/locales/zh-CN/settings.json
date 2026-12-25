@@ -6166,7 +6166,7 @@
       "browsePlugins": "浏览第三方同步后端插件",
       "availableGroup": "无需登录也能用",
       "pluginBackendName": "自选存储后端插件（WebDAV / S3）",
-      "pluginBackendDesc": "通过同一套 Sync Provider 与 E2EE 加密内核，将加密密文存到你自己的私有 Git 仓库、WebDAV 或对象存储。",
+      "pluginBackendDesc": "通过同一套 Sync Provider 与 E2EE 加密内核，将加密密文存到你自己的 WebDAV 或对象存储。",
       "pluginBackendInstalledDesc_other": "已检测到 {{count}} 个存储后端插件，选择一个即可继续初始化端到端加密同步。",
       "selectPluginBackend": "选择插件后端",
       "openMarketplace": "去 Marketplace 查看",

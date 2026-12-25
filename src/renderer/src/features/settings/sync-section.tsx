@@ -35,7 +35,6 @@ import {
 } from '@renderer/stores/config-sync'
 import { toast } from '@renderer/components/ui/toast'
 import { formatStorageBytes } from '@renderer/stores/remote-data-services'
-import { useMarketplaceStore } from '@renderer/stores/marketplace'
 import { closeSettings, openBot, openMarketplace, openSettings } from '@renderer/stores/view'
 import {
   ControlError,
@@ -48,9 +47,7 @@ import {
 import { syncWaitsFor, useSyncActionError, useSyncFailure } from './sync-text'
 
 function openSyncPluginsInMarketplace(): void {
-  useMarketplaceStore.setState({ query: '', pluginFilter: 'sync' })
-  closeSettings()
-  openMarketplace({ tab: 'plugins' })
+  openMarketplace({ tab: 'plugins', hostId: null, pluginFilter: 'sync' })
 }
 
 /** 状态页头部主开关与同步状态行。 */

@@ -6283,7 +6283,7 @@
       "browsePlugins": "Browse storage backend plugins",
       "availableGroup": "Available without signing in",
       "pluginBackendName": "Bring-your-own storage backend plugin (WebDAV / S3)",
-      "pluginBackendDesc": "Uses the same Sync Provider and E2EE engine to store encrypted ciphertext in your own private Git repository, WebDAV or S3 bucket.",
+      "pluginBackendDesc": "Uses the same Sync Provider and E2EE engine to store encrypted ciphertext in your own WebDAV or S3 bucket.",
       "pluginBackendInstalledDesc_one": "1 storage backend plugin is installed. Choose it to set up end-to-end encrypted sync.",
       "pluginBackendInstalledDesc_other": "{{count}} storage backend plugins are installed. Choose one to set up end-to-end encrypted sync.",
       "selectPluginBackend": "Select plugin backend",

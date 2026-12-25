@@ -73,14 +73,17 @@ describe('Cloud sync marketplace copy and filtering', () => {
   it('lists WebDAV and S3 without mentioning nonexistent Git sync plugins', () => {
     for (const locale of ['en', 'zh-CN'] as const) {
       const raw = readSettingsLocale(locale)
+      type SyncFreeCopy = {
+        signedOutDesc: string
+        pluginBackendName: string
+        pluginBackendDesc: string
+      }
       const branded = brandResources({
         [locale]: { settings: raw },
       } as Parameters<typeof brandResources>[0])[locale].settings as {
-        sync: { free: { signedOutDesc: string; pluginBackendName: string } }
+        sync: { free: SyncFreeCopy }
       }
-      const rawFree = (
-        raw as { sync: { free: { signedOutDesc: string; pluginBackendName: string } } }
-      ).sync.free
+      const rawFree = (raw as { sync: { free: SyncFreeCopy } }).sync.free
 
       expect(rawFree.signedOutDesc).not.toMatch(/\bGit\b/i)
       expect(rawFree.signedOutDesc).toContain('WebDAV')
@@ -90,10 +93,16 @@ describe('Cloud sync marketplace copy and filtering', () => {
       expect(rawFree.pluginBackendName).toContain('WebDAV')
       expect(rawFree.pluginBackendName).toContain('S3')
 
+      expect(rawFree.pluginBackendDesc).not.toMatch(/\bGit\b/i)
+      expect(rawFree.pluginBackendDesc).toContain('WebDAV')
+      expect(rawFree.pluginBackendDesc).toContain(locale === 'en' ? 'S3' : '对象存储')
+
       expect(branded.sync.free.signedOutDesc).not.toMatch(/\bGit\b/i)
       expect(branded.sync.free.pluginBackendName).not.toMatch(/\bGit\b/i)
       expect(branded.sync.free.pluginBackendName).toContain('WebDAV')
       expect(branded.sync.free.pluginBackendName).toContain('S3')
+      expect(branded.sync.free.pluginBackendDesc).not.toMatch(/\bGit\b/i)
+      expect(branded.sync.free.pluginBackendDesc).toContain('WebDAV')
     }
   })
 

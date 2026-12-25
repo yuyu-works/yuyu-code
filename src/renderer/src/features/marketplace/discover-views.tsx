@@ -1913,7 +1913,11 @@ export function PluginsKindPage({
 
       {model.showCatalogGate ? (
         <LocalCatalogOffCard variant="sync-plugins" />
-      ) : !model.pending && !pager.pageLoading && model.entries.length === 0 ? (
+      ) : !model.pending &&
+        !pager.pageLoading &&
+        !model.hasMorePages &&
+        !pager.moreError &&
+        model.entries.length === 0 ? (
         catalogOff ? (
           <LocalCatalogOffCard variant={filter === 'sync' ? 'sync-plugins' : 'default'} />
         ) : (
