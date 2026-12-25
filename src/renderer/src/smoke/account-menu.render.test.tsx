@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SIGNED_OUT, type AccountStatus } from '@shared/account'
-import { ACCOUNT_POINTS } from '@shared/yuyu/features'
 import { AccountMenu } from '@renderer/features/account/account-menu'
 import { identityOf } from '@renderer/features/account/model'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -24,18 +23,12 @@ const SIGNED_IN: Extract<AccountStatus, { state: 'signed-in' }> = {
   plainText: false,
 }
 
-// The Points row shows only while accounts have points.
-const SIGNED_IN_ROWS = ACCOUNT_POINTS ? 8 : 7
-
 // Each state with how many rows the arrow keys walk.
 const STATES: [string, AccountStatus, boolean, number][] = [
-  ['signed in', SIGNED_IN, true, SIGNED_IN_ROWS],
-  [
-    'signed in, not read yet',
-    { ...SIGNED_IN, plan: null, usage: null, points: null },
-    true,
-    SIGNED_IN_ROWS,
-  ],
+  ['signed in', SIGNED_IN, true, 8],
+  ['signed in, zero points', { ...SIGNED_IN, points: 0 }, true, 8],
+  ['signed in, no points', { ...SIGNED_IN, points: null }, true, 7],
+  ['signed in, not read yet', { ...SIGNED_IN, plan: null, usage: null, points: null }, true, 8],
   ['signed out', SIGNED_OUT, true, 5],
   ['signing in', { state: 'signing-in' }, true, 5],
   ['Local mode', SIGNED_IN, false, 4],
@@ -85,7 +78,7 @@ describe('Account menu rows', () => {
       for (const [label, row] of [
         ['Devices, 3 of 5', 'devices'],
         ['Cloud storage, 312 MB of 1 GB', 'storage'],
-        ...(ACCOUNT_POINTS ? ([['Points, 36', 'points']] as const) : []),
+        ['Points, 36', 'points'],
       ] as const) {
         close.mockClear()
         fireEvent.click(screen.getByRole('menuitem', { name: label }))
@@ -101,4 +94,60 @@ describe('Account menu rows', () => {
       guard.restore()
     }
   })
+
+  it.each([
+    ['en', 'Points, 36', 'Points, 0', 'Points'],
+    ['zh-CN', '积分，36 分', '积分，0 分', '积分'],
+  ] as const)(
+    'shows points for positive and zero balances, a dash while unread, and hides the row when omitted or signed out (%s)',
+    async (locale, positiveName, zeroName, label) => {
+      applyLanguage(locale)
+
+      const positive = await open(SIGNED_IN, true)
+      try {
+        expect(screen.getByRole('menuitem', { name: positiveName })).toBeTruthy()
+        positive.guard.expectNoCrash(`Account menu › points 36 (${locale})`)
+      } finally {
+        positive.guard.restore()
+        cleanup()
+      }
+
+      const zero = await open({ ...SIGNED_IN, points: 0 }, true)
+      try {
+        const item = screen.getByRole('menuitem', { name: zeroName })
+        expect(item.querySelector('[data-unread]')).toBeNull()
+        zero.guard.expectNoCrash(`Account menu › points 0 (${locale})`)
+      } finally {
+        zero.guard.restore()
+        cleanup()
+      }
+
+      const unread = await open({ ...SIGNED_IN, plan: null, usage: null, points: null }, true)
+      try {
+        const item = screen.getByRole('menuitem', { name: new RegExp(`^${label}`) })
+        expect(item.querySelector('[data-unread]')?.textContent).toBe('—')
+        unread.guard.expectNoCrash(`Account menu › points unread (${locale})`)
+      } finally {
+        unread.guard.restore()
+        cleanup()
+      }
+
+      const omitted = await open({ ...SIGNED_IN, points: null }, true)
+      try {
+        expect(screen.queryByRole('menuitem', { name: new RegExp(`^${label}`) })).toBeNull()
+        omitted.guard.expectNoCrash(`Account menu › points omitted (${locale})`)
+      } finally {
+        omitted.guard.restore()
+        cleanup()
+      }
+
+      const signedOut = await open(SIGNED_OUT, true)
+      try {
+        expect(screen.queryByRole('menuitem', { name: new RegExp(`^${label}`) })).toBeNull()
+        signedOut.guard.expectNoCrash(`Account menu › signed out (${locale})`)
+      } finally {
+        signedOut.guard.restore()
+      }
+    },
+  )
 })

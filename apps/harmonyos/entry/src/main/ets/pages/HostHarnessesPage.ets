@@ -123,7 +123,8 @@ export struct HostHarnessesPage {
   private versions(agent: RichAgentStatus): string {
     const next = (version?: string): string => version !== undefined ? `→ ${version}` : '';
     const cli = [agent.cli?.version ? `CLI ${agent.cli.version}` : '', next(agent.cli?.latest)];
-    const pkg = [agent.pkg?.version ? `Pkg ${agent.pkg.version}` : '', next(agent.latestVersion)];
+    const own = agent.pkg?.version ?? agent.releaseVersion;
+    const pkg = [own ? `Pkg ${own}` : '', next(agent.latestVersion)];
     return [cli, pkg].map((part: string[]): string => part.join(' ').trim())
       .filter((part: string): boolean => part.length > 0).join(' · ');
   }
