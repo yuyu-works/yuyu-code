@@ -40,7 +40,13 @@ keys.release.push(rawOf(releaseKey))
 keys.sources.push(rawOf(sourcesKey))
 
 const D = client.DOWNLOADS_URL
+const CN_MIRROR = 'https://yuyu-code-download.anzhiyu.site'
 const G = client.GITHUB_SOURCE.url
+const THREE_SOURCES = [
+  { id: 'kettu', url: D },
+  { id: 'cn-mirror', url: CN_MIRROR },
+  { id: 'github', url: G },
+]
 const FEEDS = ['latest-mac.yml', 'latest.yml', 'latest-linux.yml', 'latest-linux-arm64.yml']
 const NOW = 1_800_000_000_000
 
@@ -81,6 +87,9 @@ async function tool(line: string, key: string | undefined = pemOf(sourcesKey)): 
   await main(line.split(' '), {
     client,
     fetch: async (url) => {
+      if (`${url}`.startsWith(CN_MIRROR)) {
+        throw new Error(`unexpected request to unreachable mirror: ${url}`)
+      }
       const base = [D, G].find((one) => `${url}` === `${one}/latest`)
       if (base) {
         const location = `${base}/tag/v${latest[base]}`
@@ -422,7 +431,7 @@ describe('a list gone wrong', () => {
     signByHand(stuck({ sources: gone, channels: policy({}) }))
     expect(await app()).toBe('0.2.0')
     await tool('percent 50')
-    expect(live().sources).toEqual(client.BUILT_IN_SOURCES.sources)
+    expect(live().sources).toEqual(THREE_SOURCES)
   })
 
   it('that was taken off the server is still kept by the app, until a new one', async () => {
@@ -502,5 +511,127 @@ globalThis.fetch = async (url) => new Response(files[url] ?? null, { status: url
     expect(run({})).toBe('')
     const parsed = client.parseSourceList(run({ SOURCES_KEY: pemOf(sourcesKey) }), 1)
     expect(parsed.ok && parsed.list.channels).toEqual(policy({}))
+    expect(parsed.ok && parsed.list.sources).toEqual(THREE_SOURCES)
+  })
+})
+
+describe('the second mirror in signed lists', () => {
+  it('writes three sources while keeping BUILT_IN_SOURCES at two and prints them in show', async () => {
+    expect(client.BUILT_IN_SOURCES.sources).toEqual([
+      { id: 'kettu', url: D },
+      { id: 'github', url: G },
+    ])
+    const noListShown = await tool('show')
+    expect(noListShown).toContain('2 (built-in):')
+    expect(noListShown).toContain(D)
+    expect(noListShown).toContain(G)
+
+    await tool('stable 0.2.0 --from none')
+    expect(live().sources).toEqual(THREE_SOURCES)
+
+    const shown = await tool('show')
+    expect(shown).toContain('sources  3:')
+    expect(shown).toContain(`cn-mirror (${CN_MIRROR})`)
+  })
+
+  it('re-signs when only sources change, reports the count change, and rejects a repeat', async () => {
+    const twoSources = [
+      { id: 'kettu', url: D },
+      { id: 'github', url: G },
+    ]
+    signByHand({
+      serial: 10,
+      sources: twoSources,
+      connectTimeoutSeconds: 10,
+      stallSeconds: 15,
+      channels: policy({}),
+    })
+
+    const preview = await tool('percent 100', '')
+    expect(preview).toContain('sources  2:')
+    expect(preview).toContain('sources  3:')
+    expect(preview).toContain(`cn-mirror (${CN_MIRROR})`)
+    expect(preview).toContain('Sources changed from 2 to 3; rollout unchanged.')
+    expect(live().sources).toEqual(twoSources)
+
+    const signedSaid = await tool('percent 100')
+    expect(signedSaid).toContain('Sources changed from 2 to 3; rollout unchanged.')
+    expect(live().sources).toEqual(THREE_SOURCES)
+    expect(live().channels).toEqual(policy({}))
+    await expect(tool('percent 100')).rejects.toThrow('that changes nothing')
+
+    // Removing an extra source without changing the rollout also works and reports the count drop.
+    signByHand({
+      serial: live().serial + 1,
+      sources: [
+        { id: 'kettu', url: D },
+        { id: 'cn-mirror', url: CN_MIRROR },
+        { id: 'extra', url: 'https://extra.example' },
+        { id: 'github', url: G },
+      ],
+      connectTimeoutSeconds: 10,
+      stallSeconds: 15,
+      channels: policy({}),
+    })
+    const shrinkPreview = await tool('percent 100', '')
+    expect(shrinkPreview).toContain('Sources changed from 4 to 3; rollout unchanged.')
+    await tool('percent 100')
+    expect(live().sources).toEqual(THREE_SOURCES)
+    await expect(tool('percent 100')).rejects.toThrow('that changes nothing')
+
+    // Updating sources with no rollout active (off) also works once, then rejects a repeat.
+    signByHand({
+      serial: live().serial + 1,
+      sources: twoSources,
+      connectTimeoutSeconds: 10,
+      stallSeconds: 15,
+    })
+    const offPreview = await tool('off', '')
+    expect(offPreview).toContain('Sources changed from 2 to 3; rollout unchanged.')
+    await tool('off')
+    expect(live().sources).toEqual(THREE_SOURCES)
+    expect(live().channels).toBeUndefined()
+    await expect(tool('off')).rejects.toThrow('that changes nothing')
+  })
+
+  it('signs without ever contacting the second mirror when it is unreachable', async () => {
+    let mirrorAttempts = 0
+    const runWithBlockedMirror = async (line: string): Promise<string> => {
+      const said: string[] = []
+      let written = ''
+      await main(line.split(' '), {
+        client,
+        fetch: async (url) => {
+          if (`${url}`.startsWith(CN_MIRROR)) {
+            mirrorAttempts++
+            throw new Error('connect ECONNREFUSED')
+          }
+          const base = [D, G].find((one) => `${url}` === `${one}/latest`)
+          if (base) {
+            return new Response(null, {
+              status: 302,
+              headers: { location: `${base}/tag/v${latest[base]}` },
+            })
+          }
+          const file = online.get(`${url}`)
+          return file ? new Response(new Uint8Array(file)) : new Response(null, { status: 404 })
+        },
+        now: () => NOW,
+        key: pemOf(sourcesKey),
+        say: (text) => said.push(text),
+        write: (text) => (written += text),
+      })
+      if (written) online.set(client.SOURCES_URL, Buffer.from(written))
+      return said.join('\n')
+    }
+
+    await runWithBlockedMirror('stable 0.2.0 --from none')
+    await runWithBlockedMirror('stable 0.3.0 --percent 20')
+    await runWithBlockedMirror('percent 100')
+    await runWithBlockedMirror('show')
+    makeLatest('0.3.0')
+    await runWithBlockedMirror('off')
+    expect(mirrorAttempts).toBe(0)
+    expect(live().sources).toEqual(THREE_SOURCES)
   })
 })

@@ -62,6 +62,7 @@ import { findProjectForRepoPath, repoPathBasename } from '@renderer/stores/proje
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry, useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage, useKeptPageUnavailable } from '@renderer/stores/kept-page'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { turnChanges, type TurnChange } from '../turn-work'
 import {
@@ -162,6 +163,8 @@ export const ChangesCard = memo(function ChangesCard({
   className,
 }: ChangesCardProps) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
+  const keptUnavailable = useKeptPageUnavailable(sessionId)
   const entries = useToolEntries(sessionId, toolIds)
   const sessionStatus = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.status)
   const changes = useMemo(() => turnChanges(entries), [entries])
@@ -325,6 +328,10 @@ export const ChangesCard = memo(function ChangesCard({
   )
   const orderedPaths = useMemo(() => ordered.map((change) => change.path), [ordered])
   const undone = undoneLocally || undoneFromEntries
+  const openUndo = (): void => {
+    if (pageIsKept(sessionId)) return
+    setUndoOpen(true)
+  }
   const busy =
     sessionStatus === 'running' ||
     sessionStatus === 'awaiting_permission' ||
@@ -425,11 +432,11 @@ export const ChangesCard = memo(function ChangesCard({
               <Button
                 variant="outline"
                 className="ks-btn"
-                disabled={busy || undone}
+                disabled={busy || undone || keptUnavailable}
                 aria-label={undoLabel}
                 title={undoTitle}
                 data-changes-undo=""
-                onClick={() => setUndoOpen(true)}
+                onClick={openUndo}
               >
                 <Icon icon={Undo02Icon} size={14} />
                 <span className="ks-btn__label">{undoLabel}</span>
@@ -483,8 +490,10 @@ export const ChangesCard = memo(function ChangesCard({
 
         {!botWork && (
           <TurnUndoDialog
-            open={undoOpen}
-            onOpenChange={setUndoOpen}
+            open={undoOpen && !kept}
+            onOpenChange={(open) => {
+              if (!kept) setUndoOpen(open)
+            }}
             sessionId={sessionId}
             projectPath={projectPath}
             toolIds={toolIds}
@@ -541,11 +550,11 @@ export const ChangesCard = memo(function ChangesCard({
             <Button
               variant="outline"
               className="ks-btn"
-              disabled={busy || undone}
+              disabled={busy || undone || keptUnavailable}
               aria-label={undoLabel}
               title={undoTitle}
               data-changes-undo=""
-              onClick={() => setUndoOpen(true)}
+              onClick={openUndo}
             >
               <Icon icon={Undo02Icon} size={14} />
               <span className="ks-btn__label">{undoLabel}</span>
@@ -615,8 +624,10 @@ export const ChangesCard = memo(function ChangesCard({
       </Collapsible>
       {!botWork && (
         <TurnUndoDialog
-          open={undoOpen}
-          onOpenChange={setUndoOpen}
+          open={undoOpen && !kept}
+          onOpenChange={(open) => {
+            if (!kept) setUndoOpen(open)
+          }}
           sessionId={sessionId}
           projectPath={projectPath}
           toolIds={toolIds}

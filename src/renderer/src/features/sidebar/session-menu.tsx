@@ -120,6 +120,8 @@ import {
 } from '@renderer/stores/hosts'
 import { hostSupportsTopLevel, useHostSupportsTopLevel } from '@renderer/stores/host-top-level'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
   isMarkedUnread,
@@ -264,6 +266,8 @@ export function SessionMenuItems({
   subagents?: readonly SessionSummary[]
 }) {
   const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'composer', 'yuyu'])
+  const kept = useKeptPage(summary.id)
+  const keptPage = kept
   const pane = usePane()
   const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
   // The agents of the session's host that can run one now; More options opens New session with
@@ -378,8 +382,10 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
+            disabled={keptPage}
             variant="destructive"
             onClick={(event) => {
+              if (pageIsKept(id)) return
               if (isAccidentalMenuStop(openedAtRef.current, performance.now(), event?.detail)) {
                 event?.preventBaseUIHandler?.()
                 return
@@ -396,7 +402,14 @@ export function SessionMenuItems({
         )
       case 'retry':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={() => void retrySession(id)}>
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) void retrySession(id)
+            }}
+          >
             <MenuGlyph icon={RefreshIcon} />
             {t('row.retry')}
             {shortcut}
@@ -463,7 +476,14 @@ export function SessionMenuItems({
         )
       case 'rename':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={onRename}>
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) onRename?.()
+            }}
+          >
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('row.rename')}
             {shortcut}
@@ -474,10 +494,14 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            disabled={regeneratingTitle}
-            onClick={() =>
-              void regenerateSessionTitle(id).catch((error: unknown) => toast(errorMessage(error)))
-            }
+            disabled={keptPage || regeneratingTitle}
+            onClick={() => {
+              if (!pageIsKept(id)) {
+                void regenerateSessionTitle(id).catch((error: unknown) =>
+                  toast(errorMessage(error)),
+                )
+              }
+            }}
           >
             {regeneratingTitle ? (
               <TurnDots phase="working" className="size-3.5" />
@@ -492,9 +516,12 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() =>
-              void forkSession(id).catch((error: unknown) => toast(errorMessage(error)))
-            }
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) {
+                void forkSession(id).catch((error: unknown) => toast(errorMessage(error)))
+              }
+            }}
           >
             <ForkIcon />
             {summary.worktree && hasLiveWorktree(summary)
@@ -510,11 +537,14 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() =>
-              void forkSession(id, undefined, 'same').catch((error: unknown) =>
-                toast(errorMessage(error)),
-              )
-            }
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) {
+                void forkSession(id, undefined, 'same').catch((error: unknown) =>
+                  toast(errorMessage(error)),
+                )
+              }
+            }}
           >
             <ForkIcon />
             {t('worktree.forkSame')}
@@ -525,7 +555,9 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
+            disabled={keptPage}
             onClick={() => {
+              if (pageIsKept(id)) return
               if (!summary.worktree) return
               openNewSessionInWorktree(summary.projectPath, {
                 path: summary.worktree.path,
@@ -539,7 +571,14 @@ export function SessionMenuItems({
         )
       case 'removeWorktree':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={() => void askRemoveWorktree(summary)}>
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) void askRemoveWorktree(summary)
+            }}
+          >
             <MenuGlyph icon={FolderRemoveIcon} />
             {t('worktree.menu')}
           </DropdownMenuItem>
@@ -547,7 +586,7 @@ export function SessionMenuItems({
       case 'newSubSession':
         return (
           <DropdownMenuSub key={name}>
-            <DropdownMenuSubTrigger>
+            <DropdownMenuSubTrigger disabled={keptPage}>
               <MenuGlyph icon={ArrowMoveDownRightIcon} />
               {t('row.newSubSession')}
             </DropdownMenuSubTrigger>
@@ -557,7 +596,9 @@ export function SessionMenuItems({
                 {agents.map((agent) => (
                   <DropdownMenuItem
                     key={agent.id}
+                    disabled={keptPage}
                     onClick={() => {
+                      if (pageIsKept(id)) return
                       onNewSubSession()
                       openNewSubSession(summary, agent.id)
                     }}
@@ -574,7 +615,9 @@ export function SessionMenuItems({
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuItem
+                disabled={keptPage}
                 onClick={() => {
+                  if (pageIsKept(id)) return
                   onNewSubSession()
                   openNewSubSession(summary, summary.agentId)
                 }}
@@ -587,14 +630,28 @@ export function SessionMenuItems({
         )
       case 'moveToTopLevel':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={() => moveToTopLevelWithUndo([summary])}>
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) moveToTopLevelWithUndo([summary])
+            }}
+          >
             <MenuGlyph icon={ArrowMoveUpLeftIcon} />
             {t('yuyu:topLevel.move')}
           </DropdownMenuItem>
         )
       case 'moveSubSessionsToTopLevel':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={() => moveToTopLevelWithUndo(movable)}>
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) moveToTopLevelWithUndo(movable)
+            }}
+          >
             <MenuGlyph icon={ArrowMoveUpLeftIcon} />
             {t('yuyu:topLevel.moveSubSessions')}
           </DropdownMenuItem>
@@ -893,8 +950,10 @@ export function SessionMenuItems({
             <DropdownMenuItem
               key={name}
               {...props}
-              disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title)}
+              disabled={keptPage || archiveChecking}
+              onClick={() => {
+                if (!pageIsKept(id)) archiveWithUndo([id], title)
+              }}
             >
               {archiveIcon}
               {t('row.archive')}
@@ -906,8 +965,10 @@ export function SessionMenuItems({
           <Fragment key={name}>
             <DropdownMenuItem
               {...props}
-              disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title, true)}
+              disabled={keptPage || archiveChecking}
+              onClick={() => {
+                if (!pageIsKept(id)) archiveWithUndo([id], title, true)
+              }}
             >
               {archiveIcon}
               {t('row.archiveAll')}
@@ -915,8 +976,10 @@ export function SessionMenuItems({
             </DropdownMenuItem>
             <DropdownMenuItem
               data-accelerator={ARCHIVE_ALONE}
-              disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title, false)}
+              disabled={keptPage || archiveChecking}
+              onClick={() => {
+                if (!pageIsKept(id)) archiveWithUndo([id], title, false)
+              }}
             >
               {archiveIcon}
               {t('row.archiveAlone')}
@@ -933,10 +996,11 @@ export function SessionMenuItems({
             data-quick-accelerator={QUICK_DELETE}
             variant="destructive"
             // A session cannot be removed mid-write; Stop comes first.
-            disabled={running}
+            disabled={keptPage || running}
             // As drawn, a disabled Delete keeps its color and fades only its icon.
             className="data-disabled:opacity-100 data-disabled:[&>svg]:opacity-50"
             onClick={(event) => {
+              if (pageIsKept(id)) return
               if (event.metaKey || event.ctrlKey) void deleteUnlessAtStake([summary], onDelete)
               else onDelete()
             }}
@@ -951,14 +1015,16 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() =>
+            disabled={keptPage}
+            onClick={() => {
+              if (pageIsKept(id)) return
               void host('sessions.setBotWorkVisibility', {
                 sessionId: id,
                 visibility: 'project',
               })
                 .then(() => toast(t('bots:work.movedToProject')))
                 .catch((error: unknown) => toast(errorMessage(error)))
-            }
+            }}
           >
             <MenuGlyph icon={FolderOpenIcon} />
             {t('row.showInProject')}
@@ -969,14 +1035,16 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() =>
+            disabled={keptPage}
+            onClick={() => {
+              if (pageIsKept(id)) return
               void host('sessions.setBotWorkVisibility', {
                 sessionId: id,
                 visibility: 'bot_private',
               })
                 .then(() => toast(t('bots:work.movedToBotPrivate')))
                 .catch((error: unknown) => toast(errorMessage(error)))
-            }
+            }}
           >
             <MenuGlyph icon={ViewOffSlashIcon} />
             {t('row.moveToBotPrivate')}
@@ -1087,6 +1155,7 @@ export function MultiSessionMenuItems({
   const summaries = useSessionsStore(
     useShallow((s) => ids.map((id) => s.byId[id]).filter((x): x is SessionSummary => !!x)),
   )
+  const kept = useThreadsStore((s) => summaries.some((summary) => pageIsKept(summary.id, s)))
   const frontComposer = findFrontComposer()
   const referenceEval = evaluateSessionsForComposer(summaries, frontComposer, (key, options) =>
     String(t(key as never, options as never)),
@@ -1202,8 +1271,10 @@ export function MultiSessionMenuItems({
                   <DropdownMenuItem
                     key={name}
                     {...props}
+                    disabled={kept}
                     variant="destructive"
                     onClick={(event) => {
+                      if (summaries.some((summary) => pageIsKept(summary.id))) return
                       if (
                         isAccidentalMenuStop(openedAtRef.current, performance.now(), event?.detail)
                       ) {
@@ -1271,7 +1342,9 @@ export function MultiSessionMenuItems({
                   <DropdownMenuItem
                     key={name}
                     {...props}
+                    disabled={kept}
                     onClick={() => {
+                      if (summaries.some((summary) => pageIsKept(summary.id))) return
                       clearSelection()
                       moveToTopLevelWithUndo(summaries)
                     }}
@@ -1295,8 +1368,10 @@ export function MultiSessionMenuItems({
                     <DropdownMenuItem
                       key={name}
                       {...props}
-                      disabled={archiveChecking}
-                      onClick={archive()}
+                      disabled={kept || archiveChecking}
+                      onClick={() => {
+                        if (!summaries.some((summary) => pageIsKept(summary.id))) archive()()
+                      }}
                     >
                       {archiveIcon}
                       {t('row.archiveCount', { count })}
@@ -1306,15 +1381,23 @@ export function MultiSessionMenuItems({
                 }
                 return (
                   <Fragment key={name}>
-                    <DropdownMenuItem {...props} disabled={archiveChecking} onClick={archive(true)}>
+                    <DropdownMenuItem
+                      {...props}
+                      disabled={kept || archiveChecking}
+                      onClick={() => {
+                        if (!summaries.some((summary) => pageIsKept(summary.id))) archive(true)()
+                      }}
+                    >
                       {archiveIcon}
                       {t('row.archiveAll')}
                       {shortcut(accelerator)}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       data-accelerator={ARCHIVE_ALONE}
-                      disabled={archiveChecking}
-                      onClick={archive(false)}
+                      disabled={kept || archiveChecking}
+                      onClick={() => {
+                        if (!summaries.some((summary) => pageIsKept(summary.id))) archive(false)()
+                      }}
                     >
                       {archiveIcon}
                       {t('row.archiveAloneCount', { count })}
@@ -1329,7 +1412,9 @@ export function MultiSessionMenuItems({
                     key={name}
                     {...props}
                     variant="destructive"
+                    disabled={kept}
                     onClick={(event) => {
+                      if (summaries.some((summary) => pageIsKept(summary.id))) return
                       if (event.metaKey || event.ctrlKey) {
                         void deleteUnlessAtStake(summaries, onDelete)
                       } else onDelete()

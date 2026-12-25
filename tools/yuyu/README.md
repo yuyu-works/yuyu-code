@@ -322,7 +322,7 @@ node tools/yuyu/update-rollout.mjs stable 0.3.0 --percent 20
 | stop it for good, on both channels                                                    | `block 0.3.0`, until `stable 0.3.1`                                    |
 | stop a bad release that went out without a rollout                                    | `stable 0.2.0`, the last good one                                      |
 | end the rollout, once everyone is offered the version and it is the latest on `D` too | `off`                                                                  |
-| see what is live, what is paused, and whether it is behind `latest`                   | `show`                                                                 |
+| see what is live, its sources, what is paused, and whether it is behind `latest`      | `show`                                                                 |
 
 Stopping a version does not take it back: who has it keeps it, and what is downloaded already is
 still installed. The fix is a newer release. Pressing the update check passes over the percentage,
@@ -363,6 +363,29 @@ deleting `D/sources.json` undoes nothing. It refuses a serial below the last it 
 therefore uses the time, and where even the highest serial was used, the same one again. A rollout
 that a release forgot holds everyone back without a word, so end each one, and run `show` after a
 release.
+
+#### Download sources in `sources.json`
+
+Signed lists written by `update-rollout.mjs` carry three sources in order: the download service `D`
+(`kettu`), a mainland China mirror at `https://yuyu-code-download.anzhiyu.site` (`cn-mirror`), and
+GitHub `G` (`github`). The mirror proxies `D` with the same paths and files; it only serves mainland
+China visitors and drops other connections quickly so the app moves on to `G`.
+
+Extra mirrors live only in `EXTRA_SOURCES` inside [`update-rollout.mjs`](./update-rollout.mjs), not
+in the app's `BUILT_IN_SOURCES`, so adding or removing a mirror takes a re-signed `sources.json`
+rather than a new app release. `checkPublished` and `readLatest` still check only the two built-in
+sources so signing works from hosts that cannot reach a region-restricted mirror.
+
+- **Add a mirror**: append `{ id, url }` to `EXTRA_SOURCES` (`id` matches `[a-z0-9-]{1,32}`, `url`
+  is `https://` with no trailing slash, query, or fragment; the mirror must proxy `D` paths verbatim
+  and allow the `t` query parameter used on latest-manifest reads), then re-sign and upload
+  `sources.json`.
+- **Remove a mirror**: delete the entry from `EXTRA_SOURCES` (or leave it empty), then re-sign and
+  upload `sources.json`.
+
+When `sources` differs from the live list, `update-rollout.mjs` allows re-signing even if the
+rollout itself does not change—for example `percent 100` while a 100% rollout is live, or `off` when
+no rollout is live—and prints the sources in both the preview and `show`, noting when they change.
 
 ### What release.mjs checks
 

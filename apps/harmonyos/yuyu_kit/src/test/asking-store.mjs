@@ -44,7 +44,12 @@ export function waiting() {
     markRequestAnsweredOptimistically(id) {
       this.pendingAsksBySession = { ...this.pendingAsksBySession, [id]: { requests: [], answeredHere: true } };
     },
+    async resolvePermissionOutcome(sessionId, requestId, optionId, note) {
+      const err = await this.resolvePermissionWithReason(sessionId, requestId, optionId, note);
+      return err !== undefined && err.length > 0 ? { status: 'failed', error: err } : { status: 'answered' };
+    },
     async resolvePermissionWithReason(_, requestId) { this.allowed.push(requestId); },
+    async deliverOverviewDecisionNote() { return { delivered: true, pendingItemId: null, pendingRequestId: null }; },
     async submitQuestion() {},
     async answerAgentInbox(_, id, answer) { this.sent.push(answer); },
     async refreshSessionOutputs() {}, async refreshAgentInbox() {},
