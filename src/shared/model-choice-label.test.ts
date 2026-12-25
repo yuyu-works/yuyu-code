@@ -264,4 +264,49 @@ describe('model-choice-label', () => {
       'Using Pay$1 · Model$&Pro.',
     )
   })
+
+  it('matches registered provider model ids containing brackets, parens, CJK, and respects word boundaries', () => {
+    const relayProvider: ModelChoiceProvider = {
+      id: 'prov-relay',
+      name: 'Relay',
+      models: [
+        { id: 'claude-opus-4-6[1m]', name: 'Claude Opus 4.6 (1M)' },
+        { id: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+        { id: 'qwen-plus(v2)', name: 'Qwen Plus V2' },
+        { id: '中文模型', name: '中文展示名' },
+        { id: 'gpt-4', name: 'GPT-4' },
+        { id: 'gpt-4o', name: 'GPT-4o' },
+      ],
+    }
+    const shortOnlyProvider: ModelChoiceProvider = {
+      id: 'prov-short',
+      name: 'ShortOnly',
+      models: [{ id: 'gpt-4', name: 'GPT-4' }],
+    }
+    const providers = [relayProvider, shortOnlyProvider]
+
+    const opus1m = encodeProviderModelChoice('prov-relay', 'claude-opus-4-6[1m]')
+    const parenV2 = encodeProviderModelChoice('prov-relay', 'qwen-plus(v2)')
+    const cjkId = encodeProviderModelChoice('prov-relay', '中文模型')
+    const gpt4 = encodeProviderModelChoice('prov-relay', 'gpt-4')
+    const gpt4o = encodeProviderModelChoice('prov-relay', 'gpt-4o')
+    const shortGpt4 = encodeProviderModelChoice('prov-short', 'gpt-4')
+    const shortGpt4o = encodeProviderModelChoice('prov-short', 'gpt-4o')
+
+    expect(formatProviderChoicesInText(`${opus1m}不在候选池中`, providers)).toBe(
+      'Relay · Claude Opus 4.6 (1M)不在候选池中',
+    )
+    expect(formatProviderChoicesInText(`${parenV2}不在候选池中`, providers)).toBe(
+      'Relay · Qwen Plus V2不在候选池中',
+    )
+    expect(formatProviderChoicesInText(`${cjkId}不可用`, providers)).toBe(
+      'Relay · 中文展示名不可用',
+    )
+    expect(formatProviderChoicesInText(`${gpt4o}和${gpt4}不可用`, providers)).toBe(
+      'Relay · GPT-4o和Relay · GPT-4不可用',
+    )
+    expect(formatProviderChoicesInText(`${shortGpt4o}和${shortGpt4}不可用`, providers)).toBe(
+      'ShortOnly · gpt-4o和ShortOnly · GPT-4不可用',
+    )
+  })
 })

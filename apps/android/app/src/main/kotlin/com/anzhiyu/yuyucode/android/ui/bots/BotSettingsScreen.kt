@@ -1323,8 +1323,8 @@ private fun BotModelSettingsCard(
     }
     val effectiveModelId = bot.model?.takeIf { it.isNotBlank() }
         ?: (agentEntry?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL }?.value as? com.anzhiyu.yuyucode.kit.model.ConfigValue.Text)?.value
-    val effortOption = remember(agentEntry, effectiveModelId) {
-        agentEntry?.effortOption(effectiveModelId)
+    val effortOption = remember(hostState.agentOptions, hostState.providers, bot.agentId, effectiveModelId) {
+        hostState.selectableEffortOption(bot.agentId, effectiveModelId)
     }
     val effortChoices = effortOption?.choices.orEmpty()
 

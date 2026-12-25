@@ -326,4 +326,142 @@ import Testing
       AgentProviderRouting.formatProviderChoicesInText("Using \(dollarToken).", providers: providers)
         == "Using Pay$1 · Model$&Pro.")
   }
+
+  @Test func formatProviderChoicesInTextMatchesRegisteredIdsWithBracketsParensCjkAndWordBoundaries() {
+    let relayProvider = HostModelProvider(
+      id: "prov-relay",
+      name: "Relay",
+      endpoints: ProviderEndpoints(anthropic: "https://api.relay.example/anthropic"),
+      models: [
+        ProviderModel(id: "claude-opus-4-6[1m]", name: "Claude Opus 4.6 (1M)", enabled: true, source: .custom),
+        ProviderModel(id: "claude-opus-4-6", name: "Claude Opus 4.6", enabled: true, source: .custom),
+        ProviderModel(id: "qwen-plus(v2)", name: "Qwen Plus V2", enabled: true, source: .custom),
+        ProviderModel(id: "中文模型", name: "中文展示名", enabled: true, source: .custom),
+        ProviderModel(id: "gpt-4", name: "GPT-4", enabled: true, source: .custom),
+        ProviderModel(id: "gpt-4o", name: "GPT-4o", enabled: true, source: .custom),
+      ]
+    )
+    let shortOnlyProvider = HostModelProvider(
+      id: "prov-short",
+      name: "ShortOnly",
+      endpoints: ProviderEndpoints(anthropic: "https://api.short.example/anthropic"),
+      models: [ProviderModel(id: "gpt-4", name: "GPT-4", enabled: true, source: .custom)]
+    )
+    let providers = [relayProvider, shortOnlyProvider]
+
+    let opus1m = AgentProviderRouting.encodeProviderModelChoice(
+      providerId: "prov-relay", modelId: "claude-opus-4-6[1m]")
+    let parenV2 = AgentProviderRouting.encodeProviderModelChoice(
+      providerId: "prov-relay", modelId: "qwen-plus(v2)")
+    let cjkId = AgentProviderRouting.encodeProviderModelChoice(
+      providerId: "prov-relay", modelId: "中文模型")
+    let gpt4 = AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-relay", modelId: "gpt-4")
+    let gpt4o = AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-relay", modelId: "gpt-4o")
+    let shortGpt4 = AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-short", modelId: "gpt-4")
+    let shortGpt4o = AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-short", modelId: "gpt-4o")
+
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("\(opus1m)不在候选池中", providers: providers)
+        == "Relay · Claude Opus 4.6 (1M)不在候选池中")
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("\(parenV2)不在候选池中", providers: providers)
+        == "Relay · Qwen Plus V2不在候选池中")
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("\(cjkId)不可用", providers: providers)
+        == "Relay · 中文展示名不可用")
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("\(gpt4o)和\(gpt4)不可用", providers: providers)
+        == "Relay · GPT-4o和Relay · GPT-4不可用")
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("\(shortGpt4o)和\(shortGpt4)不可用", providers: providers)
+        == "ShortOnly · gpt-4o和ShortOnly · GPT-4不可用")
+  }
+
+  @Test func selectableModelChoicesFiltersDisabledMissingAndClearedProviders() {
+    let mixedProvider = HostModelProvider(
+      id: "prov-mixed",
+      name: "Mixed",
+      endpoints: ProviderEndpoints(anthropic: "https://api.mixed.example/anthropic"),
+      models: [
+        ProviderModel(id: "model-on", name: "Model On", enabled: true, source: .custom),
+        ProviderModel(id: "model-off", name: "Model Off", enabled: false, source: .custom),
+        ProviderModel(id: "model-gone", name: "Model Gone", enabled: true, source: .custom, missingUpstream: true),
+      ]
+    )
+    let clearedProvider = HostModelProvider(
+      id: "prov-cleared",
+      name: "Cleared",
+      endpoints: ProviderEndpoints(anthropic: "https://api.cleared.example/anthropic"),
+      models: [
+        ProviderModel(id: "disabled-a", name: "Disabled A", enabled: false, source: .custom),
+        ProviderModel(id: "disabled-b", name: "Disabled B", enabled: false, source: .custom),
+      ],
+      modelsPicked: true
+    )
+    let config = AgentProvidersConfig(
+      bindings: [
+        AgentProviderBinding(providerId: "prov-mixed", mainModel: "model-on"),
+        AgentProviderBinding(providerId: "prov-cleared", mainModel: "disabled-a"),
+      ],
+      officialDisabled: true
+    )
+
+    let choices = AgentProviderRouting.selectableModelChoices(
+      agentId: "claude-code",
+      agentOptions: [claudeOptions],
+      providers: [mixedProvider, clearedProvider],
+      config: config,
+      currentValue: nil
+    )
+    #expect(choices.map(\.value) == [
+      AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-mixed", modelId: "model-on")
+    ])
+    #expect(choices.map(\.name) == ["Mixed · Model On"])
+  }
+
+  @Test func selectableEffortOptionHidesNonReasoningUsesProviderLevelsAndKeepsOfficialModels() {
+    let relayProvider = HostModelProvider(
+      id: "prov-relay",
+      name: "Relay",
+      endpoints: ProviderEndpoints(anthropic: "https://api.relay.example/anthropic"),
+      models: [
+        ProviderModel(id: "plain-chat", name: "Plain Chat", reasoning: false, enabled: true, source: .custom),
+        ProviderModel(
+          id: "reason-pro",
+          name: "Reason Pro",
+          reasoning: true,
+          reasoningLevels: ["low", "high", "max"],
+          enabled: true,
+          source: .custom
+        ),
+      ]
+    )
+    let noReasoning = AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-relay", modelId: "plain-chat")
+    let customLevels = AgentProviderRouting.encodeProviderModelChoice(providerId: "prov-relay", modelId: "reason-pro")
+
+    #expect(
+      AgentProviderRouting.selectableEffortOption(
+        agentId: "claude-code",
+        model: noReasoning,
+        agentOptions: [claudeOptions],
+        providers: [relayProvider]
+      ) == nil
+    )
+
+    let customOpt = AgentProviderRouting.selectableEffortOption(
+      agentId: "claude-code",
+      model: customLevels,
+      agentOptions: [claudeOptions],
+      providers: [relayProvider]
+    )
+    #expect(customOpt?.choices?.map(\.value) == ["low", "high", "max"])
+
+    let officialOpt = AgentProviderRouting.selectableEffortOption(
+      agentId: "claude-code",
+      model: "claude-sonnet-4-6",
+      agentOptions: [claudeOptions],
+      providers: [relayProvider]
+    )
+    #expect(officialOpt?.choices?.map(\.value) == ["low", "medium", "high"])
+  }
 }

@@ -16,7 +16,7 @@ struct RoutineWhereRows: View {
   let options: [RoutineOption]
   let setProject: (String?) -> Void
   let setAgent: (String) -> Void
-  let setOption: (String, String) -> Void
+  let setOptions: ([RoutineOption]) -> Void
 
   var body: some View {
     hostRow
@@ -205,11 +205,42 @@ struct RoutineWhereRows: View {
     }
   }
 
-  /// 按当前选中的模型解析思考等级选项，已观测为无思考等级的模型不展示该菜单。
+  /// 按当前选中的模型解析思考等级选项，服务商模型按服务商元数据解析，无思考等级的模型不展示该菜单。
   private func effortOption(for model: ConfigOption) -> ConfigOption? {
     let selected = chosen(model)
-    return host?.agentOptions.first { $0.agentId == agentId }?.effortOption(
-      for: selected.isEmpty ? nil : selected)
+    return host?.selectableEffortOption(agentId: agentId, model: selected.isEmpty ? nil : selected)
+  }
+
+  private func updatedOptions(setting option: ConfigOption, to value: String) -> [RoutineOption] {
+    var thoughtIds = host?.agentOptions.first(where: { $0.agentId == agentId })?.thoughtLevelIds ?? []
+    if let providerEffId = AgentProviderRouting.effortOptionId(for: agentId) {
+      thoughtIds.insert(providerEffId)
+    }
+    if option.category == .model && !option.isBoolean {
+      let nextEffort = host?.selectableEffortOption(agentId: agentId, model: value.isEmpty ? nil : value)
+      if let nextEffort {
+        thoughtIds.insert(nextEffort.id)
+      }
+      var next = options.filter { existing in
+        if existing.id == option.id { return false }
+        if thoughtIds.contains(existing.id) {
+          guard let nextEffort else { return false }
+          return existing.id == nextEffort.id && nextEffort.takes(existing.value)
+        }
+        return true
+      }
+      next.append(RoutineOption(id: option.id, value: .string(value)))
+      return next
+    }
+    if option.category == .thoughtLevel && !option.isBoolean {
+      thoughtIds.insert(option.id)
+      var next = options.filter { !thoughtIds.contains($0.id) }
+      next.append(RoutineOption(id: option.id, value: .string(value)))
+      return next
+    }
+    var next = options.filter { $0.id != option.id }
+    next.append(RoutineOption(id: option.id, value: .string(value)))
+    return next
   }
 
   private func chosen(_ option: ConfigOption) -> String {
@@ -253,7 +284,7 @@ struct RoutineWhereRows: View {
   }
 
   @ViewBuilder private func picker(_ option: ConfigOption) -> some View {
-    Picker(option.name, selection: Binding(get: { chosen(option) }, set: { setOption(option.id, $0) })) {
+    Picker(option.name, selection: Binding(get: { chosen(option) }, set: { setOptions(updatedOptions(setting: option, to: $0)) })) {
       if option.category == .thoughtLevel && !option.isBoolean {
         ForEach(option.effortStops) { Text(verbatim: $0.name).tag($0.value) }
       } else if option.category == .model && !option.isBoolean {

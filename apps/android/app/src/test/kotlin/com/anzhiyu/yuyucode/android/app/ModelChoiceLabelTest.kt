@@ -220,4 +220,131 @@ class ModelChoiceLabelTest {
         assertEquals("High", AgentProviderRouting.formatEffortChoiceLabel("claude-code", encoded, "high"))
         assertNull(AgentProviderRouting.formatModelChoiceLabel("   "))
     }
+
+    @Test
+    fun `formatProviderChoicesInText matches registered ids with brackets, parens, CJK, and word boundaries`() {
+        val relayProvider = HostModelProvider(
+            id = "prov-relay",
+            name = "Relay",
+            endpoints = ProviderEndpoints(anthropic = "https://api.relay.example/anthropic"),
+            models = listOf(
+                ProviderModel(id = "claude-opus-4-6[1m]", name = "Claude Opus 4.6 (1M)", enabled = true),
+                ProviderModel(id = "claude-opus-4-6", name = "Claude Opus 4.6", enabled = true),
+                ProviderModel(id = "qwen-plus(v2)", name = "Qwen Plus V2", enabled = true),
+                ProviderModel(id = "中文模型", name = "中文展示名", enabled = true),
+                ProviderModel(id = "gpt-4", name = "GPT-4", enabled = true),
+                ProviderModel(id = "gpt-4o", name = "GPT-4o", enabled = true),
+            ),
+        )
+        val shortOnlyProvider = HostModelProvider(
+            id = "prov-short",
+            name = "ShortOnly",
+            endpoints = ProviderEndpoints(anthropic = "https://api.short.example/anthropic"),
+            models = listOf(ProviderModel(id = "gpt-4", name = "GPT-4", enabled = true)),
+        )
+        val state = hostState(providers = listOf(relayProvider, shortOnlyProvider))
+
+        val opus1m = AgentProviderRouting.encodeProviderModelChoice("prov-relay", "claude-opus-4-6[1m]")
+        val parenV2 = AgentProviderRouting.encodeProviderModelChoice("prov-relay", "qwen-plus(v2)")
+        val cjkId = AgentProviderRouting.encodeProviderModelChoice("prov-relay", "中文模型")
+        val gpt4 = AgentProviderRouting.encodeProviderModelChoice("prov-relay", "gpt-4")
+        val gpt4o = AgentProviderRouting.encodeProviderModelChoice("prov-relay", "gpt-4o")
+        val shortGpt4 = AgentProviderRouting.encodeProviderModelChoice("prov-short", "gpt-4")
+        val shortGpt4o = AgentProviderRouting.encodeProviderModelChoice("prov-short", "gpt-4o")
+
+        assertEquals(
+            "Relay · Claude Opus 4.6 (1M)不在候选池中",
+            state.formatProviderChoicesInText("${opus1m}不在候选池中"),
+        )
+        assertEquals(
+            "Relay · Qwen Plus V2不在候选池中",
+            state.formatProviderChoicesInText("${parenV2}不在候选池中"),
+        )
+        assertEquals(
+            "Relay · 中文展示名不可用",
+            state.formatProviderChoicesInText("${cjkId}不可用"),
+        )
+        assertEquals(
+            "Relay · GPT-4o和Relay · GPT-4不可用",
+            state.formatProviderChoicesInText("${gpt4o}和${gpt4}不可用"),
+        )
+        assertEquals(
+            "ShortOnly · gpt-4o和ShortOnly · GPT-4不可用",
+            state.formatProviderChoicesInText("${shortGpt4o}和${shortGpt4}不可用"),
+        )
+    }
+
+    @Test
+    fun `selectableModelChoices filters disabled, missingUpstream, and cleared providers`() {
+        val mixedProvider = HostModelProvider(
+            id = "prov-mixed",
+            name = "Mixed",
+            endpoints = ProviderEndpoints(anthropic = "https://api.mixed.example/anthropic"),
+            models = listOf(
+                ProviderModel(id = "model-on", name = "Model On", enabled = true),
+                ProviderModel(id = "model-off", name = "Model Off", enabled = false),
+                ProviderModel(id = "model-gone", name = "Model Gone", enabled = true, missingUpstream = true),
+            ),
+        )
+        val clearedProvider = HostModelProvider(
+            id = "prov-cleared",
+            name = "Cleared",
+            endpoints = ProviderEndpoints(anthropic = "https://api.cleared.example/anthropic"),
+            models = listOf(
+                ProviderModel(id = "disabled-a", name = "Disabled A", enabled = false),
+                ProviderModel(id = "disabled-b", name = "Disabled B", enabled = false),
+            ),
+            modelsPicked = true,
+        )
+        val state = hostState(providers = listOf(mixedProvider, clearedProvider)).copy(
+            agentProviders = mapOf(
+                "claude-code" to AgentProvidersConfig(
+                    bindings = listOf(
+                        AgentProviderBinding(providerId = "prov-mixed", mainModel = "model-on"),
+                        AgentProviderBinding(providerId = "prov-cleared", mainModel = "disabled-a"),
+                    ),
+                    officialDisabled = true,
+                ),
+            ),
+        )
+
+        val choices = state.selectableModelChoices("claude-code")
+        assertEquals(
+            listOf(AgentProviderRouting.encodeProviderModelChoice("prov-mixed", "model-on")),
+            choices.map { it.value },
+        )
+        assertEquals(listOf("Mixed · Model On"), choices.map { it.name })
+    }
+
+    @Test
+    fun `selectableEffortOption hides non-reasoning, uses custom provider levels, and keeps official models`() {
+        val relayProvider = HostModelProvider(
+            id = "prov-relay",
+            name = "Relay",
+            endpoints = ProviderEndpoints(anthropic = "https://api.relay.example/anthropic"),
+            models = listOf(
+                ProviderModel(id = "plain-chat", name = "Plain Chat", reasoning = false, enabled = true),
+                ProviderModel(
+                    id = "reason-pro",
+                    name = "Reason Pro",
+                    reasoning = true,
+                    reasoningLevels = listOf("low", "high", "max"),
+                    enabled = true,
+                ),
+            ),
+        )
+        val state = hostState(providers = listOf(relayProvider))
+        val noReasoning = AgentProviderRouting.encodeProviderModelChoice("prov-relay", "plain-chat")
+        val customLevels = AgentProviderRouting.encodeProviderModelChoice("prov-relay", "reason-pro")
+
+        assertNull(state.selectableEffortOption("claude-code", noReasoning))
+        assertEquals(
+            listOf("low", "high", "max"),
+            state.selectableEffortOption("claude-code", customLevels)?.choices?.map { it.value },
+        )
+        assertEquals(
+            listOf("low", "medium", "high"),
+            state.selectableEffortOption("claude-code", "claude-sonnet-4-6")?.choices?.map { it.value },
+        )
+    }
 }

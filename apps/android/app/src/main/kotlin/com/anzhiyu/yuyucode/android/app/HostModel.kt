@@ -572,12 +572,13 @@ data class HostUiState(
     fun selectableModelChoices(agentId: String, currentModel: String? = null): List<ConfigOption.Choice> {
         val list = buildList {
             for (bound in boundProviders(agentId)) {
-            val enabled = bound.provider.models.filter { it.enabled }
-            val candidates = (if (enabled.isNotEmpty()) enabled else bound.provider.models).toMutableList()
-            if (candidates.isEmpty() && bound.mainModel.isNotBlank()) {
+            if (AgentProviderRouting.providerModelsCleared(bound.provider)) continue
+            val candidates = AgentProviderRouting.offeredProviderModels(bound.provider).toMutableList()
+            val trimmedMain = bound.mainModel.trim()
+            if (candidates.isEmpty() && trimmedMain.isNotEmpty()) {
                 candidates.add(
                     ProviderModel(
-                        id = bound.mainModel,
+                        id = trimmedMain,
                         enabled = true,
                         source = ProviderModelSource.CUSTOM,
                     ),
@@ -613,6 +614,15 @@ data class HostUiState(
         }
         return list
     }
+
+    /** Resolves the selectable reasoning-effort option for either a provider model or an official model. */
+    fun selectableEffortOption(agentId: String, model: String?): ConfigOption? =
+        AgentProviderRouting.selectableEffortOption(
+            agentId = agentId,
+            model = model,
+            agentOptions = agentOptions,
+            providers = providers,
+        )
 
     /** Formats a stored model value (official id or `kettu-provider:...`) for display. */
     fun formatModelChoiceLabel(
@@ -688,7 +698,15 @@ data class HostUiState(
                 break
             }
             out.append(text, cursor, start)
-            var end = start + PROVIDER_CHOICE_PREFIX.length
+            val afterPrefix = start + PROVIDER_CHOICE_PREFIX.length
+            val registeredEnd = AgentProviderRouting.matchRegisteredProviderModelEnd(text, afterPrefix, providers)
+            if (registeredEnd > afterPrefix) {
+                val core = text.substring(start, registeredEnd)
+                out.append(formatModelChoiceLabel("", core) ?: core)
+                cursor = registeredEnd
+                continue
+            }
+            var end = afterPrefix
             while (
                 end < text.length &&
                 !text.startsWith(PROVIDER_CHOICE_PREFIX, end) &&

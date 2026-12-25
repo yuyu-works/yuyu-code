@@ -555,6 +555,54 @@ public enum AgentProviderRouting {
     ch == "." || ch == ":" || ch == "!" || ch == "?"
   }
 
+  private static func isModelIdWordChar(_ ch: Character) -> Bool {
+    guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else {
+      return false
+    }
+    switch scalar.value {
+    case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x2D, 0x5F, 0x2E:
+      return true
+    default:
+      return false
+    }
+  }
+
+  private static func matchRegisteredProviderModelEnd(
+    in text: String,
+    afterPrefix: String.Index,
+    providers: [HostModelProvider]
+  ) -> String.Index? {
+    guard !providers.isEmpty, afterPrefix < text.endIndex else { return nil }
+    guard let slash = text[afterPrefix...].firstIndex(of: "/"), slash > afterPrefix else {
+      return nil
+    }
+    let restStart = text.index(after: slash)
+    guard restStart < text.endIndex else { return nil }
+    let rawProvider = String(text[afterPrefix..<slash])
+    guard !rawProvider.contains(providerChoicePrefix) else { return nil }
+    let providerId = rawProvider.removingPercentEncoding ?? rawProvider
+    guard let provider = providers.first(where: { $0.id == providerId }), !provider.models.isEmpty else {
+      return nil
+    }
+    let ordered = provider.models.sorted { $0.id.count > $1.id.count }
+    for model in ordered {
+      guard !model.id.isEmpty else { continue }
+      guard let matched = text.range(of: model.id, options: [.anchored, .literal], range: restStart..<text.endIndex) else {
+        continue
+      }
+      let matchEnd = matched.upperBound
+      if matchEnd < text.endIndex,
+        let lastChar = model.id.last,
+        isModelIdWordChar(lastChar),
+        isModelIdWordChar(text[matchEnd])
+      {
+        continue
+      }
+      return matchEnd
+    }
+    return nil
+  }
+
   public static func formatProviderChoicesInText(
     _ text: String,
     providers: [HostModelProvider],
@@ -569,6 +617,22 @@ public enum AgentProviderRouting {
         break
       }
       out += text[cursor..<match.lowerBound]
+      if let registeredEnd = matchRegisteredProviderModelEnd(
+        in: text, afterPrefix: match.upperBound, providers: providers)
+      {
+        let core = String(text[match.lowerBound..<registeredEnd])
+        let label =
+          formatModelChoiceLabel(
+            agentId: "",
+            rawValue: core,
+            agentOptions: [],
+            providers: providers,
+            includeProvider: includeProvider
+          ) ?? core
+        out += label
+        cursor = registeredEnd
+        continue
+      }
       var end = match.upperBound
       while end < text.endIndex {
         if text[end...].hasPrefix(providerChoicePrefix) || isChoiceTokenDelimiter(text[end]) {
@@ -624,6 +688,49 @@ public enum AgentProviderRouting {
   /// bound Model API provider models (encoded with `kettu-provider:...`) followed by official
   /// models unless official models are disabled, plus a fallback entry for `currentValue` when
   /// its provider was deleted or unbound.
+  /// True when the user explicitly cleared all models on this provider (matching desktop `providerModelsCleared`).
+  public static func providerModelsCleared(_ provider: HostModelProvider) -> Bool {
+    provider.modelsPicked == true && !provider.models.isEmpty && !provider.models.contains(where: \.enabled)
+  }
+
+  /// Models a provider offers in pickers (matching desktop `offeredProviderModels`):
+  /// enabled non-missing models, or all non-missing models while the user has not explicitly picked yet.
+  public static func offeredProviderModels(_ provider: HostModelProvider) -> [ProviderModel] {
+    let available = provider.models.filter { $0.missingUpstream != true }
+    let enabled = available.filter(\.enabled)
+    return (!enabled.isEmpty || provider.modelsPicked == true) ? enabled : available
+  }
+
+  /// Resolves the selectable reasoning-effort option for either an encoded `kettu-provider:` model
+  /// or an official model choice (falling back to `AgentOptions.effortOption(for:)`).
+  public static func selectableEffortOption(
+    agentId: String,
+    model: String?,
+    agentOptions: [AgentOptions],
+    providers: [HostModelProvider]
+  ) -> ConfigOption? {
+    let trimmedModel: String? = {
+      guard let raw = model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        return nil
+      }
+      return raw
+    }()
+    let entry = agentOptions.first(where: { $0.agentId == agentId })
+    if let trimmedModel, let decoded = decodeProviderModelChoice(trimmedModel) {
+      let provider = providers.first(where: { $0.id == decoded.providerId })
+      let resolved = resolveEffortOption(
+        agentId: agentId,
+        providerView: SessionProviderView(providerId: decoded.providerId, model: decoded.modelId),
+        providerRecord: provider,
+        knownLevels: entry?.levels,
+        fallbackOption: nil,
+        pickedValue: nil
+      )
+      return resolved?.choices?.isEmpty == false ? resolved : nil
+    }
+    return entry?.effortOption(for: trimmedModel)
+  }
+
   public static func selectableModelChoices(
     agentId: String,
     agentOptions: [AgentOptions],
@@ -634,10 +741,11 @@ public enum AgentProviderRouting {
     var out: [ConfigOption.Choice] = []
     var seen: Set<String> = []
     for bound in boundProviders(for: agentId, config: config, providers: providers) {
-      let enabled = bound.provider.models.filter(\.enabled)
-      var candidates = enabled.isEmpty ? bound.provider.models : enabled
-      if candidates.isEmpty, !bound.mainModel.isEmpty {
-        candidates = [ProviderModel(id: bound.mainModel, enabled: true)]
+      if providerModelsCleared(bound.provider) { continue }
+      var candidates = offeredProviderModels(bound.provider)
+      let mainModel = bound.mainModel.trimmingCharacters(in: .whitespacesAndNewlines)
+      if candidates.isEmpty, !mainModel.isEmpty {
+        candidates = [ProviderModel(id: mainModel, enabled: true)]
       }
       let provName = bound.provider.name.trimmingCharacters(in: .whitespacesAndNewlines)
       for entry in candidates {

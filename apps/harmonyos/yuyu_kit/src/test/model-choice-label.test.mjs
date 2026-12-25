@@ -7,6 +7,7 @@ import {
   formatModelAndEffortLabels,
   formatModelChoiceLabel,
   formatProviderChoicesInText,
+  selectableEffortOption,
   selectableModelChoices,
 } from '../main/ets/index.ts';
 
@@ -228,5 +229,130 @@ test('formatProviderChoicesInText handles CJK, full-width punctuation, brackets,
   assert.equal(
     formatProviderChoicesInText(`Using ${dollarToken}.`, providers),
     'Using Pay$1 · Model$&Pro.',
+  );
+});
+
+test('formatProviderChoicesInText matches registered model ids with brackets, parens, CJK, and respects word boundaries', () => {
+  const relayProvider = {
+    id: 'prov-relay',
+    name: 'Relay',
+    endpoints: { anthropic: 'https://api.relay.example/anthropic' },
+    models: [
+      { id: 'claude-opus-4-6[1m]', name: 'Claude Opus 4.6 (1M)', enabled: true },
+      { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', enabled: true },
+      { id: 'qwen-plus(v2)', name: 'Qwen Plus V2', enabled: true },
+      { id: '中文模型', name: '中文展示名', enabled: true },
+      { id: 'gpt-4', name: 'GPT-4', enabled: true },
+      { id: 'gpt-4o', name: 'GPT-4o', enabled: true },
+    ],
+  };
+  const shortOnlyProvider = {
+    id: 'prov-short',
+    name: 'ShortOnly',
+    endpoints: { anthropic: 'https://api.short.example/anthropic' },
+    models: [{ id: 'gpt-4', name: 'GPT-4', enabled: true }],
+  };
+  const providers = [relayProvider, shortOnlyProvider];
+
+  const opus1m = encodeProviderModelChoice('prov-relay', 'claude-opus-4-6[1m]');
+  const parenV2 = encodeProviderModelChoice('prov-relay', 'qwen-plus(v2)');
+  const cjkId = encodeProviderModelChoice('prov-relay', '中文模型');
+  const gpt4 = encodeProviderModelChoice('prov-relay', 'gpt-4');
+  const gpt4o = encodeProviderModelChoice('prov-relay', 'gpt-4o');
+  const shortGpt4 = encodeProviderModelChoice('prov-short', 'gpt-4');
+  const shortGpt4o = encodeProviderModelChoice('prov-short', 'gpt-4o');
+
+  assert.equal(
+    formatProviderChoicesInText(`${opus1m}不在候选池中`, providers),
+    'Relay · Claude Opus 4.6 (1M)不在候选池中',
+  );
+  assert.equal(
+    formatProviderChoicesInText(`${parenV2}不在候选池中`, providers),
+    'Relay · Qwen Plus V2不在候选池中',
+  );
+  assert.equal(
+    formatProviderChoicesInText(`${cjkId}不可用`, providers),
+    'Relay · 中文展示名不可用',
+  );
+  assert.equal(
+    formatProviderChoicesInText(`${gpt4o}和${gpt4}不可用`, providers),
+    'Relay · GPT-4o和Relay · GPT-4不可用',
+  );
+  assert.equal(
+    formatProviderChoicesInText(`${shortGpt4o}和${shortGpt4}不可用`, providers),
+    'ShortOnly · gpt-4o和ShortOnly · GPT-4不可用',
+  );
+});
+
+test('selectableModelChoices lists only enabled non-missing models and skips providers whose models are all cleared', () => {
+  const mixedProvider = {
+    id: 'prov-mixed',
+    name: 'Mixed',
+    endpoints: { anthropic: 'https://api.mixed.example/anthropic' },
+    models: [
+      { id: 'model-on', name: 'Model On', enabled: true },
+      { id: 'model-off', name: 'Model Off', enabled: false },
+      { id: 'model-gone', name: 'Model Gone', enabled: true, missingUpstream: true },
+    ],
+  };
+  const clearedProvider = {
+    id: 'prov-cleared',
+    name: 'Cleared',
+    endpoints: { anthropic: 'https://api.cleared.example/anthropic' },
+    modelsPicked: true,
+    models: [
+      { id: 'disabled-a', name: 'Disabled A', enabled: false },
+      { id: 'disabled-b', name: 'Disabled B', enabled: false },
+    ],
+  };
+  const cfg = {
+    bindings: [
+      { providerId: 'prov-mixed', mainModel: 'model-on' },
+      { providerId: 'prov-cleared', mainModel: 'disabled-a' },
+    ],
+    officialDisabled: true,
+  };
+
+  const choices = selectableModelChoices('claude-code', claudeOptions, [mixedProvider, clearedProvider], cfg, null);
+  assert.deepEqual(
+    choices.map((c) => [c.value, c.name]),
+    [[encodeProviderModelChoice('prov-mixed', 'model-on'), 'Mixed · Model On']],
+  );
+});
+
+test('selectableEffortOption hides non-reasoning models, lists custom provider levels, and preserves official models', () => {
+  const relayProvider = {
+    id: 'prov-relay',
+    name: 'Relay',
+    endpoints: { anthropic: 'https://api.relay.example/anthropic' },
+    models: [
+      { id: 'plain-chat', name: 'Plain Chat', reasoning: false, enabled: true },
+      {
+        id: 'reason-pro',
+        name: 'Reason Pro',
+        reasoning: true,
+        reasoningLevels: ['low', 'high', 'max'],
+        enabled: true,
+      },
+    ],
+  };
+  const noReasoningChoice = encodeProviderModelChoice('prov-relay', 'plain-chat');
+  const customLevelsChoice = encodeProviderModelChoice('prov-relay', 'reason-pro');
+
+  assert.equal(
+    selectableEffortOption('claude-code', noReasoningChoice, claudeOptions, [relayProvider]),
+    undefined,
+  );
+
+  const customOpt = selectableEffortOption('claude-code', customLevelsChoice, claudeOptions, [relayProvider]);
+  assert.deepEqual(
+    customOpt?.choices.map((c) => c.value),
+    ['low', 'high', 'max'],
+  );
+
+  const officialOpt = selectableEffortOption('claude-code', 'claude-opus-4-6', claudeOptions, [relayProvider]);
+  assert.deepEqual(
+    officialOpt?.choices.map((c) => c.value),
+    ['high', 'max'],
   );
 });

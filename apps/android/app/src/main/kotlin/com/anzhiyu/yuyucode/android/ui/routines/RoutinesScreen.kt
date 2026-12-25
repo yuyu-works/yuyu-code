@@ -124,6 +124,7 @@ import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
@@ -2221,12 +2222,16 @@ fun RoutineDetailScreen(
                                                     label = choice.name,
                                                     selected = choice.value == chosenModelVal,
                                                     onClick = {
-                                                        val nextEffort = agentEntry.effortOption(choice.value)
-                                                        val thoughtIds = agentEntry.thoughtLevelIds
+                                                        val nextEffort = hState.selectableEffortOption(editAgentId, choice.value)
+                                                        val thoughtIds = buildSet {
+                                                            addAll(agentEntry.thoughtLevelIds)
+                                                            AgentProviderRouting.effortOptionId(editAgentId)?.let(::add)
+                                                            nextEffort?.id?.let(::add)
+                                                        }
                                                         val filtered = editOptions.filterNot { opt ->
                                                             opt.id == agentConfig.id || (
                                                                 opt.id in thoughtIds &&
-                                                                    (nextEffort == null || !nextEffort.takes(opt.value))
+                                                                    (nextEffort == null || opt.id != nextEffort.id || !nextEffort.takes(opt.value))
                                                                 )
                                                         }
                                                         val nextOpts = filtered + RoutineOption(agentConfig.id, ConfigValue.Text(choice.value))
@@ -2237,7 +2242,7 @@ fun RoutineDetailScreen(
                                         }
                                     }
                                 }
-                                val effortConfig = agentEntry?.effortOption(chosenModelVal)
+                                val effortConfig = hState.selectableEffortOption(editAgentId, chosenModelVal)
                                 if (effortConfig != null && !effortConfig.choices.isNullOrEmpty()) {
                                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                     val chosenEffortVal = (editOptions.firstOrNull { it.id == effortConfig.id }?.value as? ConfigValue.Text)?.value
@@ -2259,7 +2264,11 @@ fun RoutineDetailScreen(
                                                     label = choice.name,
                                                     selected = choice.value == chosenEffortVal,
                                                     onClick = {
-                                                        val thoughtIds = agentEntry.thoughtLevelIds
+                                                        val thoughtIds = buildSet {
+                                                            addAll(agentEntry?.thoughtLevelIds.orEmpty())
+                                                            AgentProviderRouting.effortOptionId(editAgentId)?.let(::add)
+                                                            add(effortConfig.id)
+                                                        }
                                                         val nextOpts = editOptions.filterNot { it.id in thoughtIds } +
                                                             RoutineOption(effortConfig.id, ConfigValue.Text(choice.value))
                                                         autoSave.updateOptions(nextOpts)
@@ -3025,12 +3034,16 @@ fun NewRoutineScreen(
                                         label = c.name,
                                         selected = c.value == pickedVal,
                                         onClick = {
-                                            val nextEffort = newAgentEntry.effortOption(c.value)
-                                            val thoughtIds = newAgentEntry.thoughtLevelIds
+                                            val nextEffort = hState?.selectableEffortOption(agentId, c.value)
+                                            val thoughtIds = buildSet {
+                                                addAll(newAgentEntry.thoughtLevelIds)
+                                                AgentProviderRouting.effortOptionId(agentId)?.let(::add)
+                                                nextEffort?.id?.let(::add)
+                                            }
                                             options = options.filterNot { opt ->
                                                 opt.id == modelOpt.id || (
                                                     opt.id in thoughtIds &&
-                                                        (nextEffort == null || !nextEffort.takes(opt.value))
+                                                        (nextEffort == null || opt.id != nextEffort.id || !nextEffort.takes(opt.value))
                                                     )
                                             } + RoutineOption(modelOpt.id, ConfigValue.Text(c.value))
                                         },
@@ -3039,7 +3052,7 @@ fun NewRoutineScreen(
                             }
                         }
                     }
-                    val newEffortOpt = newAgentEntry?.effortOption(pickedVal)
+                    val newEffortOpt = hState?.selectableEffortOption(agentId, pickedVal)
                     if (newEffortOpt != null && !newEffortOpt.choices.isNullOrEmpty()) {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                         val pickedEffort = (options.firstOrNull { it.id == newEffortOpt.id }?.value as? ConfigValue.Text)?.value
@@ -3061,7 +3074,11 @@ fun NewRoutineScreen(
                                         label = c.name,
                                         selected = c.value == pickedEffort,
                                         onClick = {
-                                            val thoughtIds = newAgentEntry.thoughtLevelIds
+                                            val thoughtIds = buildSet {
+                                                addAll(newAgentEntry?.thoughtLevelIds.orEmpty())
+                                                AgentProviderRouting.effortOptionId(agentId)?.let(::add)
+                                                add(newEffortOpt.id)
+                                            }
                                             options = options.filterNot { it.id in thoughtIds } +
                                                 RoutineOption(newEffortOpt.id, ConfigValue.Text(c.value))
                                         },

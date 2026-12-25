@@ -82,10 +82,7 @@ struct NewRoutinePage: View {
           agentId: draft.agentId, options: draft.options,
           setProject: { draft.projectPath = $0 },
           setAgent: { setAgent($0) },
-          setOption: { id, value in
-            draft.options.removeAll { $0.id == id }
-            draft.options.append(RoutineOption(id: id, value: .string(value)))
-          }
+          setOptions: { draft.options = $0 }
         )
         .disabled(host == nil)
       }

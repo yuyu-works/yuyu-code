@@ -189,11 +189,10 @@ export struct NewBotPage {
 
   private effortChoices(): ConfigChoice[] {
     const opt = this.agentOpt();
-    if (opt === undefined) return [];
-    if (this.model.length > 0 && opt.noLevels !== undefined && opt.noLevels.includes(this.model)) {
-      return [];
-    }
-    return opt.config.find((c): boolean => c.category === 'thought_level')?.choices ?? [];
+    const modelOpt = opt?.config.find((c): boolean => c.category === 'model');
+    const defaultModel = typeof modelOpt?.value === 'string' ? modelOpt.value : undefined;
+    const activeModel = this.model.length > 0 ? this.model : defaultModel;
+    return this.store.selectableEffortOption(this.hostId, this.agentId, activeModel)?.choices ?? [];
   }
 
   private currentModelLabel(): string {
@@ -316,7 +315,12 @@ export struct NewBotPage {
         MenuItem({ content: (this.model === c.value ? '✓ ' : '') + c.name })
           .onClick((): void => {
             this.model = c.value;
-            if (this.agentOpt()?.noLevels?.includes(c.value) === true) {
+            const nextEffort = this.store.selectableEffortOption(this.hostId, this.agentId, c.value);
+            if (
+              this.effort.length > 0 &&
+              (nextEffort === undefined ||
+                !nextEffort.choices.some((ch: ConfigChoice): boolean => ch.value === this.effort))
+            ) {
               this.effort = '';
             }
           });

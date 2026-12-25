@@ -725,7 +725,7 @@ private struct BotModelSettingsSection: View {
     let agentEntry = host.agentOptions.first(where: { $0.agentId == bot.agentId })
     let modelOpt = agentEntry?.config.first(where: { $0.category == .model && !$0.isBoolean })
     let selectedModel = (bot.model?.isEmpty == false ? bot.model : nil) ?? modelOpt?.stringValue
-    let effortOpt = agentEntry?.effortOption(for: selectedModel)
+    let effortOpt = host.selectableEffortOption(agentId: bot.agentId, model: selectedModel)
     let modelChoices = host.modelPickerChoices(for: bot.agentId, currentModel: bot.model)
 
     Section {

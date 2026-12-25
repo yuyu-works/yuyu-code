@@ -2457,6 +2457,16 @@ final class HostModel: Identifiable {
     )
   }
 
+  /// Resolves the selectable reasoning-effort option for either a provider model or an official model.
+  func selectableEffortOption(agentId: String, model: String?) -> ConfigOption? {
+    AgentProviderRouting.selectableEffortOption(
+      agentId: agentId,
+      model: model,
+      agentOptions: agentOptions,
+      providers: providers
+    )
+  }
+
   /// Returns the cached provider bindings and default selection for one agent.
   func agentProviderConfig(for agentId: String) -> AgentProvidersConfig {
     agentProviders[agentId] ?? AgentProvidersConfig()

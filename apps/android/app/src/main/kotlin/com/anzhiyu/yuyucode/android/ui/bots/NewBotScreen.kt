@@ -449,6 +449,7 @@ fun NewBotScreen(
                                 } else null,
                                 onClick = {
                                     model = ""
+                                    effort = ""
                                     modelMenuOpen = false
                                 },
                             )
@@ -460,6 +461,13 @@ fun NewBotScreen(
                                     } else null,
                                     onClick = {
                                         model = ch.value
+                                        val nextEffort = hostState?.selectableEffortOption(agentId, ch.value)
+                                        if (
+                                            effort.isNotBlank() &&
+                                            (nextEffort == null || nextEffort.choices.orEmpty().none { it.value == effort })
+                                        ) {
+                                            effort = ""
+                                        }
                                         modelMenuOpen = false
                                     },
                                 )

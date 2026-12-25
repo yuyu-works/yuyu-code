@@ -118,13 +118,6 @@ struct BotEditorSheet: View {
     return ordered.isEmpty ? targetHost.agents : ordered
   }
 
-  private var currentModelChoices: [ConfigOption.Choice] {
-    guard let options = targetHost.agentOptions.first(where: { $0.agentId == agentId }),
-      let modelOption = options.config.first(where: { $0.category == .model })
-    else { return [] }
-    return modelOption.choices ?? []
-  }
-
   private var harnessModelLabel: String {
     targetHost.formatModelChoiceLabel(agentId: agentId, model: model)
       ?? targetHost.agentName(agentId)

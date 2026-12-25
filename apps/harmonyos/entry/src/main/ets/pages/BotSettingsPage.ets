@@ -507,12 +507,10 @@ export struct BotSettingsPage {
 
   private effortChoices(bot: BotView): ConfigChoice[] {
     const opt = this.agentOptionsFor(bot.agentId);
-    if (opt === undefined) return [];
-    const activeModel = bot.model ?? '';
-    if (activeModel.length > 0 && opt.noLevels !== undefined && opt.noLevels.includes(activeModel)) {
-      return [];
-    }
-    return opt.config.find((c): boolean => c.category === 'thought_level')?.choices ?? [];
+    const modelOpt = opt?.config.find((c): boolean => c.category === 'model');
+    const defaultModel = typeof modelOpt?.value === 'string' ? modelOpt.value : undefined;
+    const activeModel = bot.model !== undefined && bot.model.length > 0 ? bot.model : defaultModel;
+    return this.store.selectableEffortOption(this.hostId, bot.agentId, activeModel)?.choices ?? [];
   }
 
   private currentModelLabel(bot: BotView): string {
@@ -846,10 +844,15 @@ export struct BotSettingsPage {
       ForEach(this.modelChoices(bot), (choice: ConfigChoice) => {
         MenuItem({ content: (bot.model === choice.value ? '✓ ' : '') + choice.name })
           .onClick((): void => {
-            const hidesEffort = this.agentOptionsFor(bot.agentId)?.noLevels?.includes(choice.value) === true;
+            const nextEffort = this.store.selectableEffortOption(this.hostId, bot.agentId, choice.value);
+            const currentEffort = bot.effort ?? '';
+            const keepEffort =
+              currentEffort.length > 0 &&
+              nextEffort !== undefined &&
+              nextEffort.choices.some((c: ConfigChoice): boolean => c.value === currentEffort);
             void this.patchBot({
               model: choice.value,
-              clearEffort: hidesEffort ? true : undefined,
+              clearEffort: currentEffort.length > 0 && !keepEffort ? true : undefined,
             });
           });
       }, (c: ConfigChoice): string => `sm-${c.value}`);

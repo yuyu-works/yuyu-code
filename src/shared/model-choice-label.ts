@@ -56,6 +56,54 @@ function isTrailingSentencePunctuation(ch: string): boolean {
   return ch === '.' || ch === ':' || ch === '!' || ch === '?'
 }
 
+function isModelIdWordChar(ch: string): boolean {
+  const code = ch.charCodeAt(0)
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    ch === '-' ||
+    ch === '_' ||
+    ch === '.'
+  )
+}
+
+function matchRegisteredProviderModelEnd(
+  text: string,
+  afterPrefix: number,
+  providers?: readonly ModelChoiceProvider[],
+): number | null {
+  if (!providers || providers.length === 0) return null
+  const slash = text.indexOf('/', afterPrefix)
+  if (slash <= afterPrefix || slash + 1 >= text.length) return null
+  const rawProvider = text.slice(afterPrefix, slash)
+  if (rawProvider.includes(PROVIDER_CHOICE_PREFIX)) return null
+  let providerId: string
+  try {
+    providerId = decodeURIComponent(rawProvider)
+  } catch {
+    return null
+  }
+  const provider = providers.find((item) => item.id === providerId)
+  if (!provider || provider.models.length === 0) return null
+  const restStart = slash + 1
+  const ordered = [...provider.models].sort((a, b) => b.id.length - a.id.length)
+  for (const model of ordered) {
+    if (model.id.length === 0) continue
+    if (!text.startsWith(model.id, restStart)) continue
+    const matchEnd = restStart + model.id.length
+    if (
+      matchEnd < text.length &&
+      isModelIdWordChar(model.id.charAt(model.id.length - 1)) &&
+      isModelIdWordChar(text.charAt(matchEnd))
+    ) {
+      continue
+    }
+    return matchEnd
+  }
+  return null
+}
+
 function findModelOption(options: ModelChoiceOptions | null | undefined): ConfigOption | undefined {
   const config = options?.config
   if (!config || config.length === 0) return undefined
@@ -169,7 +217,20 @@ export function formatProviderChoicesInText(
       break
     }
     out += text.slice(cursor, start)
-    let end = start + PROVIDER_CHOICE_PREFIX.length
+    const afterPrefix = start + PROVIDER_CHOICE_PREFIX.length
+    const registeredEnd = matchRegisteredProviderModelEnd(text, afterPrefix, providers)
+    if (registeredEnd !== null) {
+      const core = text.slice(start, registeredEnd)
+      const label = formatModelChoiceLabel({
+        model: core,
+        providers,
+        includeProvider,
+      })
+      out += label ?? core
+      cursor = registeredEnd
+      continue
+    }
+    let end = afterPrefix
     while (
       end < text.length &&
       !text.startsWith(PROVIDER_CHOICE_PREFIX, end) &&

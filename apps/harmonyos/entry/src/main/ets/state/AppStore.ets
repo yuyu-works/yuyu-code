@@ -58,6 +58,7 @@ import {
   formatEffortChoiceLabel,
   formatModelChoiceLabel,
   formatProviderChoicesInText,
+  selectableEffortOption,
   selectableModelChoices,
   HostModelProvider,
   isOfficialDisabledFor,
@@ -8090,6 +8091,19 @@ export class AppStore {
       this.providersForHost(hostId),
       this.agentProviderConfig(hostId, agentId),
       currentModel,
+    );
+  }
+
+  selectableEffortOption(
+    hostId: string,
+    agentId: string,
+    model?: string | null,
+  ): SessionConfig | undefined {
+    return selectableEffortOption(
+      agentId,
+      model,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
     );
   }
 

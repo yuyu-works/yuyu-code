@@ -209,7 +209,14 @@ struct NewBotPage: View {
     let agentEntry = targetHost?.agentOptions.first(where: { $0.agentId == agentId })
     let modelOpt = agentEntry?.config.first(where: { $0.category == .model && !$0.isBoolean })
     let selectedModel = (model?.isEmpty == false ? model : nil) ?? modelOpt?.stringValue
-    let effortOpt = agentEntry?.effortOption(for: selectedModel)
+    let effortOpt =
+      targetHost?.selectableEffortOption(agentId: agentId, model: selectedModel)
+      ?? AgentProviderRouting.selectableEffortOption(
+        agentId: agentId,
+        model: selectedModel,
+        agentOptions: [],
+        providers: []
+      )
     let modelChoices =
       targetHost?.modelPickerChoices(for: agentId, currentModel: model)
       ?? AgentProviderRouting.modelPickerChoices(

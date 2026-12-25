@@ -506,6 +506,7 @@ data class HostModelProvider(
     val budget: ProviderBudget? = null,
     val status: ProviderStatus = ProviderStatus(),
     val models: List<ProviderModel> = emptyList(),
+    val modelsPicked: Boolean? = null,
     val createdAt: Double = 0.0,
     val updatedAt: Double = 0.0,
 ) {
