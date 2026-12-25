@@ -73,7 +73,6 @@ export interface FailedOperation {
   log: string
   busy: boolean
   code?: string | null
-  data?: unknown
 }
 
 /** A write to the repository, with what the host needs to run it. */
@@ -1641,20 +1640,10 @@ export async function runGitOperation(
     return result
   } catch (error) {
     const code = errorCode(error)
-    const data =
-      typeof error === 'object' && error !== null && 'data' in error
-        ? (error as { data?: unknown }).data
-        : undefined
     useGitStore.setState((s) => ({
       failed: {
         ...s.failed,
-        [projectPath]: {
-          kind,
-          log: errorMessage(error),
-          busy: code === 'busy',
-          code,
-          ...(data === undefined ? {} : { data }),
-        },
+        [projectPath]: { kind, log: errorMessage(error), busy: code === 'busy', code },
       },
     }))
     return null

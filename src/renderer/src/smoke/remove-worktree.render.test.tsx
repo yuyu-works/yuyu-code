@@ -128,7 +128,6 @@ describe.each([
     from: 'Starts from abc1234',
     fromOther: 'Starts from def5678',
     moved: 'The worktree moved away from abc1234, so no branch was created.',
-    keptBranch: 'Branch fix/loose was created and kept',
     wrongCommit:
       'Branch fix/loose was created at def5678 instead of abc1234; the original commits are still not on any branch.',
     unverifiedCommit:
@@ -148,7 +147,6 @@ describe.each([
     from: '从 abc1234 开始',
     fromOther: '从 def5678 开始',
     moved: '工作树已离开 abc1234，没有新建分支。',
-    keptBranch: '分支 fix/loose 已经建出并留在仓库里',
     wrongCommit:
       '分支 fix/loose 建在了另一个提交 def5678 上，而不是 abc1234，原来那个提交还不在任何分支上。',
     unverifiedCommit:
@@ -232,27 +230,6 @@ describe.each([
     await settle()
 
     expect(root.textContent).toContain(text.moved)
-    expect(page.queryByRole('button', { name: text.remove })).toBeNull()
-    expect(page.queryByRole('button', { name: text.checkAgain })).not.toBeNull()
-  })
-
-  it('reports the kept branch and blocks direct deletion when rollback failed (#1222)', async () => {
-    const { root, page } = await ask(
-      inspected({ unpushed: 2, unsavedHead: true, loose: { count: 2, head: HEAD } }),
-    )
-    act(() => page.getByRole('button', { name: text.branch }).click())
-    await settle()
-    fireEvent.change(page.getByLabelText(text.name), { target: { value: 'fix/loose' } })
-    switchError = Object.assign(new Error('HEAD moved but branch fix/loose stayed'), {
-      code: 'conflict',
-      data: { branchKept: 'fix/loose' },
-    })
-    answers.push(inspected({ unpushed: 0 }))
-    act(() => page.getByRole('button', { name: text.create }).click())
-    await settle()
-
-    expect(root.textContent).toContain(text.keptBranch)
-    expect(root.textContent).not.toContain(text.moved)
     expect(page.queryByRole('button', { name: text.remove })).toBeNull()
     expect(page.queryByRole('button', { name: text.checkAgain })).not.toBeNull()
   })

@@ -2262,6 +2262,35 @@ describe('switchBranch with expectedHead (#1222)', () => {
     return { fixture, wt, baseHead, looseHead }
   }
 
+  function asLegacyGit(baseExec: Exec): Exec {
+    return async (file, args, opts) => {
+      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: unknown command: symref-update HEAD\n',
+          failure: null,
+          message: 'unknown command',
+        }
+      }
+      return baseExec(file, args, opts)
+    }
+  }
+
+  function headFilePath(cwd: string): string {
+    return path.resolve(cwd, gitSync(cwd, 'rev-parse', '--git-path', 'HEAD'))
+  }
+
+  async function pathExists(target: string): Promise<boolean> {
+    try {
+      await lstat(target)
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
+    }
+  }
+
   it('refuses with conflict and leaves branches and working tree untouched when HEAD moved', async () => {
     const { fixture, wt, baseHead, looseHead } = await makeDetachedFixture()
     gitSync(wt, 'checkout', '-q', '--detach', baseHead)
@@ -2327,63 +2356,6 @@ describe('switchBranch with expectedHead (#1222)', () => {
     expect(await readFile(path.join(wt, 'untracked.txt'), 'utf8')).toBe('keep\n')
   })
 
-  it('supports Git < 2.46 fallback (without symref-update) for match, race rejection, and switch rollback', async () => {
-    const { fixture, wt, baseHead, looseHead } = await makeDetachedFixture()
-    let mode: 'race-before-create' | 'race-before-switch' | 'normal' = 'race-before-create'
-    const fallbackExec: Exec = async (file, args, opts) => {
-      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
-        return {
-          code: 128,
-          stdout: '',
-          stderr: 'fatal: unknown command: symref-update HEAD\n',
-          failure: null,
-          message: 'unknown command',
-        }
-      }
-      if (
-        mode === 'race-before-create' &&
-        file === 'git' &&
-        args[0] === 'update-ref' &&
-        opts.input?.includes('verify HEAD')
-      ) {
-        mode = 'normal'
-        gitSync(wt, 'checkout', '-q', '--detach', baseHead)
-      }
-      if (mode === 'race-before-switch' && file === 'git' && args[0] === 'rev-parse') {
-        mode = 'normal'
-        gitSync(wt, 'checkout', '-q', '--detach', baseHead)
-      }
-      return fixture.exec(file, args, opts)
-    }
-
-    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
-    cleanups.push(() => service.dispose())
-
-    // 1. Race right before verify+create -> rejected atomically, no branch left behind.
-    await expect(service.switchBranch(wt, 'fix/fb-race', true, looseHead)).rejects.toMatchObject({
-      code: 'conflict',
-    })
-    expect(gitSync(wt, 'branch', '--list', 'fix/fb-race')).toBe('')
-    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(baseHead)
-
-    // 2. Race right after verify+create and before switch -> deletes created branch and rejects.
-    gitSync(wt, 'checkout', '-q', '--detach', looseHead)
-    mode = 'race-before-switch'
-    await expect(
-      service.switchBranch(wt, 'fix/fb-rollback', true, looseHead),
-    ).rejects.toMatchObject({ code: 'conflict' })
-    expect(gitSync(wt, 'branch', '--list', 'fix/fb-rollback')).toBe('')
-    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(baseHead)
-
-    // 3. Move back to looseHead and verify fallback succeeds when HEAD matches.
-    gitSync(wt, 'checkout', '-q', '--detach', looseHead)
-    await writeFile(path.join(wt, 'a'), 'dirty-fb\n')
-    const ok = await service.switchBranch(wt, 'fix/fb-ok', true, looseHead)
-    expect(ok.status.head).toEqual({ branch: 'fix/fb-ok', oid: looseHead, detached: false })
-    expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/fb-ok')).toBe(looseHead)
-    expect(await readFile(path.join(wt, 'a'), 'utf8')).toBe('dirty-fb\n')
-  })
-
   it('keeps creating from current HEAD when expectedHead is omitted and rejects malformed commit ids', async () => {
     const { fixture, wt, looseHead } = await makeDetachedFixture()
     const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
@@ -2403,164 +2375,303 @@ describe('switchBranch with expectedHead (#1222)', () => {
     expect(normal.status.head).toEqual({ branch: 'fix/normal', oid: looseHead, detached: false })
   })
 
-  it('keeps a new commit made between branch creation and HEAD attach on Git < 2.46 fallback', async () => {
-    const { fixture, wt, looseHead } = await makeDetachedFixture()
-    let committed: string | null = null
-    const fallbackExec: Exec = async (file, args, opts) => {
-      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
-        return {
-          code: 128,
-          stdout: '',
-          stderr: 'fatal: unknown command: symref-update HEAD\n',
-          failure: null,
-          message: 'unknown command',
-        }
-      }
-      if (
-        committed === null &&
-        file === 'git' &&
-        (args[0] === 'switch' || args.includes('symbolic-ref'))
-      ) {
-        await writeFile(path.join(wt, 'a'), 'agent-c3\n')
-        gitSync(wt, 'add', 'a')
-        gitSync(wt, 'commit', '-q', '-m', 'agent c3')
-        committed = gitSync(wt, 'rev-parse', 'HEAD')
-      }
-      return fixture.exec(file, args, opts)
+  it('attaches the new branch in the main worktree on Git < 2.46 without touching index, files, or leaving HEAD.lock', async () => {
+    const fixture = await createRepoFixture({ a: 'base\n' })
+    cleanups.push(() => fixture.cleanup())
+    gitSync(fixture.repo, 'checkout', '-q', '--detach')
+    await writeFile(path.join(fixture.repo, 'a'), 'detached-commit\n')
+    gitSync(fixture.repo, 'add', 'a')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'detached commit')
+    const detachedHead = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'staged.txt'), 'staged\n')
+    gitSync(fixture.repo, 'add', 'staged.txt')
+    await writeFile(path.join(fixture.repo, 'a'), 'unstaged-edit\n')
+    await writeFile(path.join(fixture.repo, 'untracked.txt'), 'untracked\n')
+    const statusBefore = gitShortStatus(fixture.repo)
+    const stagedBefore = gitSync(fixture.repo, 'diff', '--cached')
+    const headPath = headFilePath(fixture.repo)
+    if (process.platform !== 'win32') {
+      await chmod(headPath, 0o640)
     }
 
-    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
+    const service = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: asLegacyGit(fixture.exec) },
+    )
     cleanups.push(() => service.dispose())
 
-    await expect(service.switchBranch(wt, 'fix/fb-c3', true, looseHead)).rejects.toMatchObject({
-      code: 'conflict',
+    const result = await service.switchBranch(fixture.repo, 'fix/legacy-main', true, detachedHead)
+
+    expect(result.status.head).toEqual({
+      branch: 'fix/legacy-main',
+      oid: detachedHead,
+      detached: false,
     })
-
-    expect(committed).not.toBeNull()
-    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(committed)
-    expect(await readFile(path.join(wt, 'a'), 'utf8')).toBe('agent-c3\n')
-    expect(gitSync(wt, 'branch', '--list', 'fix/fb-c3')).toBe('')
-  })
-
-  it('does not overwrite a newer commit when restoring HEAD and refuses uncertain HEAD@{1} on Git < 2.46', async () => {
-    const { fixture, wt, looseHead } = await makeDetachedFixture()
-    let c3: string | null = null
-    let c4: string | null = null
-    let mode: 'c4-race' | 'unreadable-reflog' = 'c4-race'
-    const fallbackExec: Exec = async (file, args, opts) => {
-      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
-        return {
-          code: 128,
-          stdout: '',
-          stderr: 'fatal: unknown command: symref-update HEAD\n',
-          failure: null,
-          message: 'unknown command',
-        }
-      }
-      if (mode === 'c4-race' && file === 'git' && args.includes('symbolic-ref') && c3 === null) {
-        await writeFile(path.join(wt, 'a'), 'agent-c3\n')
-        gitSync(wt, 'add', 'a')
-        gitSync(wt, 'commit', '-q', '-m', 'agent c3')
-        c3 = gitSync(wt, 'rev-parse', 'HEAD')
-      }
-      if (
-        mode === 'c4-race' &&
-        file === 'git' &&
-        args[0] === 'update-ref' &&
-        args.includes('--no-deref') &&
-        args.includes('HEAD') &&
-        c4 === null
-      ) {
-        await writeFile(path.join(wt, 'b'), 'agent-c4\n')
-        gitSync(wt, 'add', 'b')
-        gitSync(wt, 'commit', '-q', '-m', 'agent c4')
-        c4 = gitSync(wt, 'rev-parse', 'HEAD')
-      }
-      if (mode === 'unreadable-reflog' && file === 'git' && args.includes('HEAD@{1}')) {
-        return {
-          code: 128,
-          stdout: '',
-          stderr: 'fatal: no reflog\n',
-          failure: null,
-          message: 'no reflog',
-        }
-      }
-      return fixture.exec(file, args, opts)
+    expect(gitSync(fixture.repo, 'symbolic-ref', 'HEAD')).toBe('refs/heads/fix/legacy-main')
+    expect(gitSync(fixture.repo, 'rev-parse', 'refs/heads/fix/legacy-main')).toBe(detachedHead)
+    expect(gitShortStatus(fixture.repo)).toBe(statusBefore)
+    expect(gitSync(fixture.repo, 'diff', '--cached')).toBe(stagedBefore)
+    expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('unstaged-edit\n')
+    expect(await readFile(path.join(fixture.repo, 'staged.txt'), 'utf8')).toBe('staged\n')
+    expect(await readFile(path.join(fixture.repo, 'untracked.txt'), 'utf8')).toBe('untracked\n')
+    expect(await pathExists(`${headPath}.lock`)).toBe(false)
+    if (process.platform !== 'win32') {
+      expect((await lstat(headPath)).mode & 0o777).toBe(0o640)
     }
-
-    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
-    cleanups.push(() => service.dispose())
-
-    const c4Error = await service
-      .switchBranch(wt, 'fix/fb-c4', true, looseHead)
-      .catch((error: unknown) => error)
-    expect(c4Error).toMatchObject({ code: 'conflict', data: { branchKept: 'fix/fb-c4' } })
-    expect(c4).not.toBeNull()
-    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(c4)
-    expect(String((c4Error as Error).message)).toContain('fix/fb-c4')
-    expect(String((c4Error as Error).message)).not.toMatch(/no branch was created|没有新建分支/i)
-
-    gitSync(wt, 'checkout', '-q', '--detach', looseHead)
-    mode = 'unreadable-reflog'
-    const uncertainError = await service
-      .switchBranch(wt, 'fix/fb-uncertain', true, looseHead)
-      .catch((error: unknown) => error)
-    expect(uncertainError).toMatchObject({
-      code: 'conflict',
-      data: { branchKept: 'fix/fb-uncertain' },
-    })
-    expect(String((uncertainError as Error).message)).toContain('fix/fb-uncertain')
   })
 
-  it('reports the kept branch instead of claiming no branch was created when rollback fails', async () => {
+  it('attaches the new branch in a linked worktree on Git < 2.46 without touching index, files, or leaving HEAD.lock', async () => {
+    const { fixture, wt, looseHead } = await makeDetachedFixture()
+    const mainHeadBefore = gitSync(fixture.repo, 'symbolic-ref', 'HEAD')
+    await writeFile(path.join(wt, 'staged.txt'), 'staged\n')
+    gitSync(wt, 'add', 'staged.txt')
+    await writeFile(path.join(wt, 'a'), 'dirty-wt\n')
+    await writeFile(path.join(wt, 'untracked.txt'), 'keep\n')
+    const statusBefore = gitShortStatus(wt)
+    const stagedBefore = gitSync(wt, 'diff', '--cached')
+    const wtHeadPath = headFilePath(wt)
+    const mainHeadPath = headFilePath(fixture.repo)
+
+    const service = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: asLegacyGit(fixture.exec) },
+    )
+    cleanups.push(() => service.dispose())
+
+    const result = await service.switchBranch(wt, 'fix/legacy-wt', true, looseHead)
+
+    expect(result.status.head).toEqual({
+      branch: 'fix/legacy-wt',
+      oid: looseHead,
+      detached: false,
+    })
+    expect(gitSync(wt, 'symbolic-ref', 'HEAD')).toBe('refs/heads/fix/legacy-wt')
+    expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/legacy-wt')).toBe(looseHead)
+    expect(gitSync(fixture.repo, 'symbolic-ref', 'HEAD')).toBe(mainHeadBefore)
+    expect(gitShortStatus(wt)).toBe(statusBefore)
+    expect(gitSync(wt, 'diff', '--cached')).toBe(stagedBefore)
+    expect(await readFile(path.join(wt, 'a'), 'utf8')).toBe('dirty-wt\n')
+    expect(await readFile(path.join(wt, 'staged.txt'), 'utf8')).toBe('staged\n')
+    expect(await readFile(path.join(wt, 'untracked.txt'), 'utf8')).toBe('keep\n')
+    expect(await pathExists(`${wtHeadPath}.lock`)).toBe(false)
+    expect(await pathExists(`${mainHeadPath}.lock`)).toBe(false)
+  })
+
+  it('refuses on Git < 2.46 when HEAD moved or has no commits, creating no branch and leaving no HEAD.lock', async () => {
     const { fixture, wt, baseHead, looseHead } = await makeDetachedFixture()
-    let created = false
+    const wtHeadPath = headFilePath(wt)
+
+    // 1. HEAD moves between status check and acquiring HEAD.lock.
     let moved = false
-    const fallbackExec: Exec = async (file, args, opts) => {
-      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
-        return {
-          code: 128,
-          stdout: '',
-          stderr: 'fatal: unknown command: symref-update HEAD\n',
-          failure: null,
-          message: 'unknown command',
-        }
-      }
-      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('verify HEAD')) {
-        created = true
-      }
-      if (created && !moved && file === 'git' && args[0] === 'rev-parse' && args.includes('HEAD')) {
+    const raceExec = asLegacyGit(async (file, args, opts) => {
+      if (!moved && file === 'git' && args[0] === 'rev-parse' && args.includes('--git-path')) {
         moved = true
         gitSync(wt, 'checkout', '-q', '--detach', baseHead)
       }
-      if (file === 'git' && args[0] === 'update-ref' && args[1] === '-d') {
-        return {
-          code: 1,
-          stdout: '',
-          stderr: 'error: cannot lock ref\n',
-          failure: null,
-          message: 'cannot lock ref',
-        }
+      return fixture.exec(file, args, opts)
+    })
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: raceExec })
+    cleanups.push(() => service.dispose())
+
+    await expect(
+      service.switchBranch(wt, 'fix/legacy-moved', true, looseHead),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(moved).toBe(true)
+    expect(gitSync(wt, 'branch', '--list', 'fix/legacy-moved')).toBe('')
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(baseHead)
+    expect(await pathExists(`${wtHeadPath}.lock`)).toBe(false)
+
+    // 2. Unborn repository (no commits yet).
+    const unborn = path.join(fixture.root, 'unborn')
+    await mkdir(unborn, { recursive: true })
+    gitSync(unborn, 'init', '-q', '-b', 'main')
+    const unbornHeadPath = headFilePath(unborn)
+    await expect(
+      switchBranch(asLegacyGit(fixture.exec), unborn, 'fix/legacy-unborn', true, looseHead),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(gitSync(unborn, 'branch', '--list', 'fix/legacy-unborn')).toBe('')
+    expect(await pathExists(`${unbornHeadPath}.lock`)).toBe(false)
+
+    // 3. Orphan branch in a linked worktree (HEAD moved to unborn).
+    gitSync(wt, 'checkout', '-q', '--orphan', 'orphan-empty')
+    await expect(
+      switchBranch(asLegacyGit(fixture.exec), wt, 'fix/legacy-orphan', true, looseHead),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(gitSync(wt, 'branch', '--list', 'fix/legacy-orphan')).toBe('')
+    expect(await pathExists(`${wtHeadPath}.lock`)).toBe(false)
+  })
+
+  it('holds HEAD.lock during branch creation on Git < 2.46 so concurrent commit and checkout cannot move HEAD', async () => {
+    const { fixture, wt, baseHead, looseHead } = await makeDetachedFixture()
+    const wtHeadPath = headFilePath(wt)
+    const lockPath = `${wtHeadPath}.lock`
+    let intercepted = false
+    let lockPresentDuringUpdate = false
+    let commitWhileLockedCode: number | null = 0
+    let commitWhileLockedStderr = ''
+    let headAfterBlockedCommit = ''
+    let checkoutWhileLockedCode: number | null = 0
+    let checkoutWhileLockedStderr = ''
+    let headAfterBlockedCheckout = ''
+
+    const lockedExec = asLegacyGit(async (file, args, opts) => {
+      if (
+        !intercepted &&
+        file === 'git' &&
+        args[0] === 'update-ref' &&
+        args.includes('--create-reflog') &&
+        !args.includes('--stdin')
+      ) {
+        intercepted = true
+        lockPresentDuringUpdate = await pathExists(lockPath)
+
+        const commitRes = await fixture.exec(
+          'git',
+          ['commit', '--allow-empty', '-m', 'concurrent commit while locked'],
+          { cwd: wt, timeoutMs: 10_000 },
+        )
+        commitWhileLockedCode = commitRes.code
+        commitWhileLockedStderr = commitRes.stderr
+        headAfterBlockedCommit = gitSync(wt, 'rev-parse', 'HEAD')
+
+        const checkoutRes = await fixture.exec('git', ['checkout', '--detach', baseHead], {
+          cwd: wt,
+          timeoutMs: 10_000,
+        })
+        checkoutWhileLockedCode = checkoutRes.code
+        checkoutWhileLockedStderr = checkoutRes.stderr
+        headAfterBlockedCheckout = gitSync(wt, 'rev-parse', 'HEAD')
       }
       return fixture.exec(file, args, opts)
-    }
+    })
 
-    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: lockedExec })
+    cleanups.push(() => service.dispose())
+
+    const result = await service.switchBranch(wt, 'fix/legacy-locked', true, looseHead)
+
+    expect(intercepted).toBe(true)
+    expect(lockPresentDuringUpdate).toBe(true)
+    expect(commitWhileLockedCode).not.toBe(0)
+    expect(commitWhileLockedStderr).toMatch(/HEAD\.lock|cannot lock ref 'HEAD'/i)
+    expect(headAfterBlockedCommit).toBe(looseHead)
+    expect(checkoutWhileLockedCode).not.toBe(0)
+    expect(checkoutWhileLockedStderr).toMatch(/HEAD\.lock|cannot lock ref 'HEAD'/i)
+    expect(headAfterBlockedCheckout).toBe(looseHead)
+
+    expect(result.status.head).toEqual({
+      branch: 'fix/legacy-locked',
+      oid: looseHead,
+      detached: false,
+    })
+    expect(gitSync(wt, 'symbolic-ref', 'HEAD')).toBe('refs/heads/fix/legacy-locked')
+    expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/legacy-locked')).toBe(looseHead)
+    expect(await pathExists(lockPath)).toBe(false)
+
+    // Once HEAD.lock is released, real git commit and checkout succeed normally.
+    const afterCommit = await fixture.exec(
+      'git',
+      ['commit', '--allow-empty', '-m', 'commit after unlock'],
+      { cwd: wt, timeoutMs: 10_000 },
+    )
+    expect(afterCommit.code).toBe(0)
+    const afterCommitHead = gitSync(wt, 'rev-parse', 'HEAD')
+    expect(afterCommitHead).not.toBe(looseHead)
+    expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/legacy-locked')).toBe(afterCommitHead)
+
+    const afterCheckout = await fixture.exec('git', ['checkout', '--detach', baseHead], {
+      cwd: wt,
+      timeoutMs: 10_000,
+    })
+    expect(afterCheckout.code).toBe(0)
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(baseHead)
+  })
+
+  it('refuses on Git < 2.46 when HEAD.lock is held by another process without deleting their lock', async () => {
+    const { fixture, wt, looseHead } = await makeDetachedFixture()
+    const lockPath = `${headFilePath(wt)}.lock`
+    await writeFile(lockPath, 'other-git-process\n')
+    cleanups.push(() => rm(lockPath, { force: true }))
+
+    const service = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: asLegacyGit(fixture.exec) },
+    )
     cleanups.push(() => service.dispose())
 
     const error = await service
-      .switchBranch(wt, 'fix/fb-kept', true, looseHead)
+      .switchBranch(wt, 'fix/legacy-busy', true, looseHead)
       .catch((err: unknown) => err)
-    expect(error).toMatchObject({ code: 'conflict', data: { branchKept: 'fix/fb-kept' } })
-    expect(String((error as Error).message)).toContain('fix/fb-kept')
-    expect(String((error as Error).message)).not.toMatch(/no branch was created|没有新建分支/i)
-    expect(gitSync(wt, 'branch', '--list', 'fix/fb-kept').trim()).toBe('fix/fb-kept')
+
+    expect(error).toMatchObject({ code: 'busy' })
+    expect(String((error as Error).message)).toMatch(/Git|try again|重试/i)
+    expect(gitSync(wt, 'branch', '--list', 'fix/legacy-busy')).toBe('')
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(looseHead)
+    expect(await pathExists(lockPath)).toBe(true)
+    expect(await readFile(lockPath, 'utf8')).toBe('other-git-process\n')
   })
 
-  it('preserves the original error when rev-parse fails with timeout or exit 128 and keeps branch on unknown HEAD', async () => {
+  it('refuses on Git < 2.46 when the branch already exists without moving HEAD or leaving HEAD.lock', async () => {
+    const { fixture, wt, baseHead, looseHead } = await makeDetachedFixture()
+    const lockPath = `${headFilePath(wt)}.lock`
+
+    const service = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: asLegacyGit(fixture.exec) },
+    )
+    cleanups.push(() => service.dispose())
+
+    const error = await service
+      .switchBranch(wt, 'wt-branch', true, looseHead)
+      .catch((err: unknown) => err)
+
+    expect((error as { code?: unknown }).code).not.toBe('conflict')
+    expect(String((error as Error).message)).toMatch(/already exists/i)
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(looseHead)
+    expect(gitSync(wt, 'rev-parse', 'refs/heads/wt-branch')).toBe(baseHead)
+    expect(await pathExists(lockPath)).toBe(false)
+  })
+
+  it('deletes the created branch and rethrows if renaming HEAD.lock fails on Git < 2.46', async () => {
+    const { fixture, wt, looseHead } = await makeDetachedFixture()
+    const lockPath = `${headFilePath(wt)}.lock`
+    let droppedLock = false
+
+    const renameFailExec = asLegacyGit(async (file, args, opts) => {
+      const result = await fixture.exec(file, args, opts)
+      if (
+        !droppedLock &&
+        file === 'git' &&
+        args[0] === 'update-ref' &&
+        args.includes('--create-reflog') &&
+        !args.includes('--stdin')
+      ) {
+        droppedLock = true
+        await rm(lockPath, { force: true })
+      }
+      return result
+    })
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: renameFailExec })
+    cleanups.push(() => service.dispose())
+
+    const error = await service
+      .switchBranch(wt, 'fix/legacy-rename-fail', true, looseHead)
+      .catch((err: unknown) => err)
+
+    expect(droppedLock).toBe(true)
+    expect((error as NodeJS.ErrnoException).code).toBe('ENOENT')
+    expect(gitSync(wt, 'branch', '--list', 'fix/legacy-rename-fail')).toBe('')
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(looseHead)
+    expect(await pathExists(lockPath)).toBe(false)
+  })
+
+  it('preserves the original error when rev-parse fails with timeout or exit 128', async () => {
     const { fixture, wt, looseHead } = await makeDetachedFixture()
 
-    // 1. update-ref exits 128 for a non-HEAD reason and rev-parse also exits 128 -> keep original error.
+    // 1. Git >= 2.46: update-ref exits 128 for a non-HEAD reason and rev-parse also exits 128 -> keep original error.
     const exit128Exec: Exec = async (file, args) => {
       if (file === 'git' && args[0] === 'update-ref') {
         return {
@@ -2588,7 +2699,7 @@ describe('switchBranch with expectedHead (#1222)', () => {
     expect((err128 as { code?: unknown }).code).not.toBe('conflict')
     expect(String((err128 as Error).message)).toMatch(/not a git repository/i)
 
-    // 2. update-ref fails (branch exists) and follow-up rev-parse times out -> keep original error.
+    // 2. Git >= 2.46: update-ref fails (branch exists) and follow-up rev-parse times out -> keep original error.
     const timeoutExec: Exec = async (file, args) => {
       if (file === 'git' && args[0] === 'update-ref') {
         return {
@@ -2616,19 +2727,10 @@ describe('switchBranch with expectedHead (#1222)', () => {
     expect((errTimeout as { code?: unknown }).code).not.toBe('conflict')
     expect(String((errTimeout as Error).message)).toMatch(/reference already exists/i)
 
-    // 3. Git < 2.46 fallback: verify+create succeeds, then rev-parse times out -> do NOT delete created branch.
-    let deleteCalled = false
-    const fbTimeoutExec: Exec = async (file, args, opts) => {
-      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
-        return {
-          code: 128,
-          stdout: '',
-          stderr: 'fatal: unknown command: symref-update HEAD\n',
-          failure: null,
-          message: 'unknown command',
-        }
-      }
-      if (file === 'git' && args[0] === 'rev-parse') {
+    // 3. Git < 2.46: reading HEAD while holding HEAD.lock times out -> keep original error, create nothing, release lock.
+    const lockPath = `${headFilePath(wt)}.lock`
+    const fbTimeoutExec = asLegacyGit(async (file, args, opts) => {
+      if (file === 'git' && args[0] === 'rev-parse' && args.includes('--verify')) {
         return {
           code: null,
           stdout: '',
@@ -2637,139 +2739,14 @@ describe('switchBranch with expectedHead (#1222)', () => {
           message: 'timed out',
         }
       }
-      if (file === 'git' && args[0] === 'update-ref' && args[1] === '-d') {
-        deleteCalled = true
-      }
       return fixture.exec(file, args, opts)
-    }
+    })
     const fbErr = await switchBranch(fbTimeoutExec, wt, 'fix/fb-timeout', true, looseHead).catch(
       (err: unknown) => err,
     )
-    expect(deleteCalled).toBe(false)
-    expect(gitSync(wt, 'branch', '--list', 'fix/fb-timeout').trim()).toBe('fix/fb-timeout')
-    expect(String((fbErr as Error).message)).toContain('fix/fb-timeout')
-    expect(String((fbErr as Error).message)).not.toMatch(/no branch was created|没有新建分支/i)
-  })
-
-  it('keeps and verifies the new branch when symbolic-ref times out after attaching HEAD on Git < 2.46', async () => {
-    const { fixture, wt, looseHead } = await makeDetachedFixture()
-    let attachTimedOut = false
-    let deleteCalled = false
-    const fallbackExec: Exec = async (file, args, opts) => {
-      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
-        return {
-          code: 128,
-          stdout: '',
-          stderr: 'fatal: unknown command: symref-update HEAD\n',
-          failure: null,
-          message: 'unknown command',
-        }
-      }
-      if (file === 'git' && args[0] === 'update-ref' && args[1] === '-d') {
-        deleteCalled = true
-      }
-      if (
-        file === 'git' &&
-        args.includes('symbolic-ref') &&
-        args.includes('refs/heads/fix/fb-attach-timeout')
-      ) {
-        attachTimedOut = true
-        await fixture.exec(file, args, opts)
-        return {
-          code: null,
-          stdout: '',
-          stderr: '',
-          failure: 'timeout',
-          message: 'timed out',
-        }
-      }
-      return fixture.exec(file, args, opts)
-    }
-
-    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
-    cleanups.push(() => service.dispose())
-
-    const result = await service.switchBranch(wt, 'fix/fb-attach-timeout', true, looseHead)
-
-    expect(attachTimedOut).toBe(true)
-    expect(deleteCalled).toBe(false)
-    expect(result.status.head).toEqual({
-      branch: 'fix/fb-attach-timeout',
-      oid: looseHead,
-      detached: false,
-    })
-    expect(gitSync(wt, 'symbolic-ref', 'HEAD')).toBe('refs/heads/fix/fb-attach-timeout')
-    expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/fb-attach-timeout')).toBe(looseHead)
-  })
-
-  it('keeps the branch and reports conflict when symbolic-ref and follow-up HEAD check both time out on Git < 2.46', async () => {
-    const { fixture, wt, looseHead } = await makeDetachedFixture()
-    let attachTimedOut = false
-    let quietCheckTimedOut = false
-    let deleteCalled = false
-    const fallbackExec: Exec = async (file, args, opts) => {
-      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
-        return {
-          code: 128,
-          stdout: '',
-          stderr: 'fatal: unknown command: symref-update HEAD\n',
-          failure: null,
-          message: 'unknown command',
-        }
-      }
-      if (file === 'git' && args[0] === 'update-ref' && args[1] === '-d') {
-        deleteCalled = true
-      }
-      if (
-        file === 'git' &&
-        args.includes('symbolic-ref') &&
-        args.includes('refs/heads/fix/fb-attach-uncertain')
-      ) {
-        attachTimedOut = true
-        await fixture.exec(file, args, opts)
-        return {
-          code: null,
-          stdout: '',
-          stderr: '',
-          failure: 'timeout',
-          message: 'timed out',
-        }
-      }
-      if (
-        attachTimedOut &&
-        !quietCheckTimedOut &&
-        file === 'git' &&
-        args[0] === 'symbolic-ref' &&
-        args.includes('--quiet') &&
-        args.includes('HEAD')
-      ) {
-        quietCheckTimedOut = true
-        return {
-          code: null,
-          stdout: '',
-          stderr: '',
-          failure: 'timeout',
-          message: 'timed out',
-        }
-      }
-      return fixture.exec(file, args, opts)
-    }
-
-    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
-    cleanups.push(() => service.dispose())
-
-    const error = await service
-      .switchBranch(wt, 'fix/fb-attach-uncertain', true, looseHead)
-      .catch((err: unknown) => err)
-
-    expect(attachTimedOut).toBe(true)
-    expect(quietCheckTimedOut).toBe(true)
-    expect(deleteCalled).toBe(false)
-    expect(error).toMatchObject({
-      code: 'conflict',
-      data: { branchKept: 'fix/fb-attach-uncertain' },
-    })
-    expect(gitSync(wt, 'symbolic-ref', 'HEAD')).toBe('refs/heads/fix/fb-attach-uncertain')
-    expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/fb-attach-uncertain')).toBe(looseHead)
+    expect((fbErr as { code?: unknown }).code).not.toBe('conflict')
+    expect(String((fbErr as Error).message)).toMatch(/timed out/i)
+    expect(gitSync(wt, 'branch', '--list', 'fix/fb-timeout')).toBe('')
+    expect(await pathExists(lockPath)).toBe(false)
   })
 })
