@@ -187,6 +187,48 @@ export function countInstalledTabs(input: InstalledTabsCountInput): InstalledTab
   }
 }
 
+export type InstalledCountTabId = 'plugins' | 'mcp' | 'skills' | 'workflows' | 'themes' | 'avatars'
+
+export interface OtherInstalledTabEntry {
+  id: InstalledCountTabId
+  count: number
+}
+
+const INSTALLED_COUNT_TAB_ORDER: readonly InstalledCountTabId[] = [
+  'plugins',
+  'mcp',
+  'skills',
+  'workflows',
+  'themes',
+  'avatars',
+]
+
+/**
+ * When the active Installed tab has zero user-installed items, lists the other tabs that hold
+ * installed items (in tab order) so the empty state can explain where they live and jump to them.
+ */
+export function otherInstalledTabs(
+  currentTab: string,
+  counts: InstalledTabsCount,
+): OtherInstalledTabEntry[] {
+  const currentCount =
+    currentTab === 'plugins' ||
+    currentTab === 'mcp' ||
+    currentTab === 'skills' ||
+    currentTab === 'workflows' ||
+    currentTab === 'themes' ||
+    currentTab === 'avatars'
+      ? counts[currentTab]
+      : null
+  if (currentCount === null || currentCount > 0 || counts.total === 0) return []
+  const result: OtherInstalledTabEntry[] = []
+  for (const id of INSTALLED_COUNT_TAB_ORDER) {
+    if (id === currentTab) continue
+    if (counts[id] > 0) result.push({ id, count: counts[id] })
+  }
+  return result
+}
+
 /** Display order for Built into Kettu tool groups, putting everyday tools first. */
 export const BUILTIN_GROUP_DISPLAY_ORDER = [
   'sessions',

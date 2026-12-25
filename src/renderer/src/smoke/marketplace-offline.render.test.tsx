@@ -21,7 +21,7 @@ import { publishedStore } from '@renderer/stores/market-published'
 import { communityScopeKey, useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
-import { useViewStore } from '@renderer/stores/view'
+import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import { seedStores, settle } from './fixtures'
 
@@ -140,9 +140,10 @@ function sampleCommunityItem(
     ...(kind === 'avatar-pack'
       ? {
           avatarPack: {
-            avatarCount: 1,
+            count: 1,
             states: ['idle', 'working', 'needs', 'paused', 'done'],
-            previews: [],
+            modes: ['fullBleed'],
+            sample: [],
           },
         }
       : {
@@ -200,7 +201,7 @@ function setupMarketMocks(options: MockOptions) {
     pluginsError: null,
     communityInstalled: { plugins: [], standings: {} },
     terminal: [],
-    discovery: { items: [], found: [], checkedAt: Date.now(), errors: [] },
+    discovery: { servers: [], errors: [], notice: null },
     keys: {},
     connections: {},
     connectionsLoaded: true,
@@ -228,6 +229,7 @@ function setupMarketMocks(options: MockOptions) {
               id: params.id,
               publisher: params.id,
               trust: 'official',
+              url: `https://github.com/${params.id}`,
               read: false,
               error: null,
             },
@@ -263,19 +265,23 @@ function setupMarketMocks(options: MockOptions) {
         drafts: [],
         origins: {},
       },
-    'plugins.list': async () => ({ plugins: [] }),
     'workflows.list': async () => workflowsCalls(),
-    'workflows.settings': async () => ({ allowAutoRun: false }),
+    'workflows.settings': async () => ({ suggest: false, agents: [] }),
     'market.mcpTerminal': async () => [],
-    'market.discoverMcp': async () => ({ items: [], found: [], checkedAt: Date.now(), errors: [] }),
+    'market.discoverMcp': async () => ({ servers: [], errors: [], notice: null }),
     'market.connections': async () => ({}),
     'market.mcpChecks': async () => ({}),
     'market.mcpToolChanges': async () => [],
     'market.keys': async () => ({}),
     'market.heldKeys': async () => ({}),
     'market.skillTerminal': async () => [],
-    'market.commandsAndRoles': async () => ({ commands: [], roles: [] }),
-    'market.skillUsage': async () => ({ usedAt: {} }),
+    'market.commandsAndRoles': async () => ({
+      commands: [],
+      roles: [],
+      commandsDir: '',
+      rolesDir: '',
+    }),
+    'market.skillUsage': async () => ({ trackedSince: 0, usage: {}, recentUpdates: [] }),
     'market.checkSkillUpdates': async () => ({ updates: {} }),
     'market.localSkillSources': async () => ({ sources: {} }),
   }
@@ -456,6 +462,7 @@ describe.each(['en', 'zh-CN'] as const)(
                 id: 'anthropics/skills',
                 publisher: 'Anthropic',
                 trust: 'official',
+                url: 'https://github.com/anthropics/skills',
                 read: false,
                 error: githubError,
               },
@@ -676,6 +683,7 @@ describe.each(['en', 'zh-CN'] as const)(
               id: 'anthropics/skills',
               publisher: 'Anthropic',
               trust: 'official',
+              url: 'https://github.com/anthropics/skills',
               read: false,
               error: 'net::ERR_NAME_NOT_RESOLVED',
             },
@@ -683,6 +691,7 @@ describe.each(['en', 'zh-CN'] as const)(
               id: 'healthy/skills',
               publisher: 'Healthy',
               trust: 'official',
+              url: 'https://github.com/healthy/skills',
               read: true,
               error: null,
             },
@@ -715,6 +724,7 @@ describe.each(['en', 'zh-CN'] as const)(
           id: 'anthropics/skills',
           publisher: 'Anthropic',
           trust: 'official',
+          url: 'https://github.com/anthropics/skills',
           read: true,
           error: null,
         },
@@ -796,10 +806,9 @@ describe.each(['en', 'zh-CN'] as const)(
 
     it('places Published read-failed note below page header and hides noHandle when mine is null', async () => {
       const account = {
-        id: 'acct-1',
         email: 'user@example.com',
         name: 'Test User',
-        avatarUrl: null,
+        publishing: true,
       }
       setupMarketMocks({
         locale,
@@ -827,6 +836,97 @@ describe.each(['en', 'zh-CN'] as const)(
       expect(view.container.textContent).not.toContain(
         isZh ? '第一次发布时定发布者名' : 'You choose your publisher name at your first publish',
       )
+    })
+    it('labels the in-use built-in theme and links empty Installed tabs to tabs that hold items', async () => {
+      // 1. Local Installed > Themes with zero user themes shows built-in label on ThemeInUseCard.
+      setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+      })
+      const themesView = render(<MarketplacePage item={null} tab="installed" subtab="themes" />)
+      await settle()
+      const inUseCard = themesView.container.querySelector('.mk5-inuse')
+      expect(inUseCard).not.toBeNull()
+      expect(inUseCard?.textContent).toContain(
+        isZh ? '内置 · 不能卸载' : "Built in · can't be uninstalled",
+      )
+      // When nothing is installed anywhere, no elsewhere note is shown.
+      expect(themesView.container.querySelector('.mk5-elsewhere')).toBeNull()
+      cleanup()
+
+      // 2. When Plugins is 0 while MCP (1) and Themes (1) have user-installed items, empty Plugins shows
+      // clickable links naming those tabs and their counts, and clicking switches directly to Themes.
+      setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+      })
+      useSettingsStore.setState((s) => ({
+        settings: {
+          ...s.settings,
+          marketplace: {
+            ...s.settings.marketplace,
+            mcp: [
+              {
+                id: 'manual:demo',
+                name: 'demo',
+                title: 'Demo MCP',
+                source: 'manual',
+                version: null,
+                spec: {
+                  type: 'http',
+                  transport: 'streamable-http',
+                  url: 'https://example.com/mcp',
+                  headers: [],
+                },
+                agents: 'all',
+                on: true,
+              },
+            ],
+          },
+        },
+      }))
+      useThemesStore.setState((s) => ({
+        state: {
+          ...s.state,
+          installed: [
+            {
+              id: 'sunset-theme',
+              theme: { name: 'Sunset Theme' },
+              ignored: [],
+            },
+          ],
+          failed: null,
+          failedPlugins: [],
+        },
+      }))
+      openMarketplace({ tab: 'installed', subtab: 'plugins' })
+      function InstalledHarness() {
+        const subtab = useViewStore((st) =>
+          st.main.kind === 'marketplace' ? (st.main.subtab ?? 'plugins') : 'plugins',
+        )
+        return <MarketplacePage item={null} tab="installed" subtab={subtab} />
+      }
+      const view = render(<InstalledHarness />)
+      await settle()
+
+      const elsewhere = view.container.querySelector('.mk5-elsewhere')
+      expect(elsewhere).not.toBeNull()
+      expect(elsewhere?.textContent).toContain(isZh ? 'MCP' : 'MCP')
+      expect(elsewhere?.textContent).toContain('1')
+      expect(elsewhere?.textContent).toContain(isZh ? '主题' : 'Themes')
+
+      const themesJump = screen.getByRole('button', {
+        name: isZh ? '主题（1）' : 'Themes (1)',
+      })
+      fireEvent.click(themesJump)
+      await settle()
+      expect(
+        view.container
+          .querySelector('[data-installed-tab="themes"]')
+          ?.getAttribute('aria-selected'),
+      ).toBe('true')
     })
   },
 )

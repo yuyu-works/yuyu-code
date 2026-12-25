@@ -5,6 +5,7 @@ import {
   countInstalledOnComputer,
   countInstalledTabs,
   excludeLiftedItems,
+  otherInstalledTabs,
   partitionNeedsYou,
   summarizeBuiltinContext,
   type NeedsYouCandidate,
@@ -317,5 +318,37 @@ describe('countInstalledTabs', () => {
       avatars: 1,
       total: 14,
     })
+  })
+  it('lists other tabs that hold installed items only when the current tab is empty', () => {
+    const counts = countInstalledTabs({
+      plugins: 0,
+      nativePlugins: 0,
+      mcp: 2,
+      skills: 0,
+      workflows: 1,
+      userThemes: 1,
+      avatarPacks: 0,
+    })
+    expect(otherInstalledTabs('plugins', counts)).toEqual([
+      { id: 'mcp', count: 2 },
+      { id: 'workflows', count: 1 },
+      { id: 'themes', count: 1 },
+    ])
+    expect(otherInstalledTabs('mcp', counts)).toEqual([])
+    expect(otherInstalledTabs('builtin', counts)).toEqual([])
+    expect(
+      otherInstalledTabs(
+        'plugins',
+        countInstalledTabs({
+          plugins: 0,
+          nativePlugins: 0,
+          mcp: 0,
+          skills: 0,
+          workflows: 0,
+          userThemes: 0,
+          avatarPacks: 0,
+        }),
+      ),
+    ).toEqual([])
   })
 })

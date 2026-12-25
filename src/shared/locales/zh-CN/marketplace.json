@@ -5544,7 +5544,9 @@
         "unused": "{{avatars}} 个角色 · 还没有 Bot 在用",
         "goToBot": "去 Bot 设置换上",
         "changeInBot": "给 Bot 换头像在 Bot 设置的头像选择里。"
-      }
+      },
+      "elsewhereLead": "其他已安装项在：",
+      "elsewhereTab": "{{label}}（{{count}}）"
     }
   },
   "githubSource": {

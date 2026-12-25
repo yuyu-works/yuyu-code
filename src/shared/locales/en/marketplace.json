@@ -5747,7 +5747,9 @@
         "unused": "{{avatars}} characters · no Bot uses it yet",
         "goToBot": "Change in Bot settings",
         "changeInBot": "A Bot's avatar is changed in its settings, from its avatar picker."
-      }
+      },
+      "elsewhereLead": "Installed in other tabs:",
+      "elsewhereTab": "{{label}} ({{count}})"
     }
   },
   "githubSource": {

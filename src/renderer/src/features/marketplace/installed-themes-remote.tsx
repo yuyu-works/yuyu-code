@@ -1,7 +1,7 @@
 // Marketplace > Installed > Themes of another computer: what is installed there, each usable on
 // the device in front of the user.
 
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { InstalledTheme } from '@shared/themes'
@@ -19,9 +19,11 @@ import { useInstalledText } from './use-item-text'
 export function RemoteInstalledThemesSection({
   themes,
   query,
+  elsewhereNote,
 }: {
   themes: readonly InstalledTheme[]
   query: string
+  elsewhereNote?: ReactNode
 }) {
   const { t } = useTranslation('marketplace')
   const host = useResolvedHostLabel(useHostScope().hostId)
@@ -52,7 +54,10 @@ export function RemoteInstalledThemesSection({
         <span className="mx-igroup__n">{filtered.length}</span>
       </div>
       {filtered.length === 0 ? (
-        <div className="mx-host-group__empty">{t('multiHost.remoteThemes.empty')}</div>
+        <>
+          <div className="mx-host-group__empty">{t('multiHost.remoteThemes.empty')}</div>
+          {elsewhereNote}
+        </>
       ) : (
         <>
           <div className="mx-hint">

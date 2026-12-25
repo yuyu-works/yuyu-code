@@ -454,6 +454,7 @@ export function InstalledThemesSection({
                 theme={inUse.theme}
                 publisherName={inUse.publisherName}
                 publisherVerified={inUse.publisherVerified}
+                factOverride={inUse.factOverride}
                 version={inUse.version}
                 description={inUse.description}
                 updateVersion={inUse.updateVersion}
@@ -519,6 +520,7 @@ function ThemeInUseCard({
   theme,
   publisherName,
   publisherVerified,
+  factOverride,
   version,
   description,
   updateVersion,
@@ -532,6 +534,7 @@ function ThemeInUseCard({
   theme: Theme | null
   publisherName: string
   publisherVerified: boolean
+  factOverride?: string
   version: string | null
   description: string | null
   updateVersion: string | null
@@ -571,6 +574,7 @@ function ThemeInUseCard({
         <h3 className="mk5-inuse__name">{name}</h3>
         <div className="mk5-inuse__meta">
           <PublisherField name={publisherName} verified={publisherVerified} size={12} />
+          {factOverride && <span> · {factOverride}</span>}
           {version && <span> · {version}</span>}
           {updateVersion && (
             <span className="mk5-inuse__up">

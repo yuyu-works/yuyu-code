@@ -630,7 +630,13 @@ function AvatarPackDetailDialog({
   )
 }
 
-export function InstalledAvatarPacksSection({ query = '' }: { query?: string }) {
+export function InstalledAvatarPacksSection({
+  query = '',
+  elsewhereNote,
+}: {
+  query?: string
+  elsewhereNote?: ReactNode
+}) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const hKey = avatarPackHostKey(scope.hostId)
@@ -674,10 +680,13 @@ export function InstalledAvatarPacksSection({ query = '' }: { query?: string }) 
   return (
     <section className="mx-igroup">
       {filtered.length === 0 ? (
-        <div className="mx-ap-note">
-          <Icon icon={InformationCircleIcon} size={14} />
-          <span>{t('appearance.emptyInstalled')}</span>
-        </div>
+        <>
+          <div className="mx-ap-note">
+            <Icon icon={InformationCircleIcon} size={14} />
+            <span>{t('appearance.emptyInstalled')}</span>
+          </div>
+          {elsewhereNote}
+        </>
       ) : (
         <div className="mx-ap-grid">
           {filtered.map((pack) => (
