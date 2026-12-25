@@ -2,13 +2,15 @@ package com.anzhiyu.yuyucode.kit.model
 
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 
 /**
  * A small view of live host state used to decide which conversations to read ahead.
@@ -21,6 +23,7 @@ interface ThreadReadAheadSource {
     val network: ThreadReadAhead.Network?
     fun follows(sessionId: String): Boolean
     fun didReadAhead(sessionId: String)
+    fun isPendingDelete(sessionId: String): Boolean = false
 }
 
 class ThreadReadAhead(
@@ -48,7 +51,15 @@ class ThreadReadAhead(
     private data class Listed(val updatedAt: Double, val waits: Boolean) {
         constructor(summary: SessionSummary) : this(summary.updatedAt, summary.waits)
     }
+
     private data class ActiveRead(val sessionId: String, val job: Job)
+
+    private sealed class ReadOutcome {
+        data class Read(val snapshot: SessionSnapshot) : ReadOutcome()
+        data object Late : ReadOutcome()
+        data object CancelledSession : ReadOutcome()
+        data class Failed(val error: Throwable) : ReadOutcome()
+    }
 
     private val limits = Limits()
     private var isSynced = false
@@ -60,14 +71,14 @@ class ThreadReadAhead(
     private var activeRead: ActiveRead? = null
     private var resting: Job? = null
     private var tidying: Job? = null
-    private var lastNetwork: Network? = null
+    private var lastNetworkIdentity: String? = null
     private val asked = mutableSetOf<String>()
     private val caughtUp = mutableSetOf<String>()
     private val refused = mutableMapOf<String, Listed>()
     private val late = mutableSetOf<String>()
 
     fun connected() {
-        stopped = false
+        if (stopped) return
         isSynced = false
         reading?.cancel()
         reading = null
@@ -75,18 +86,19 @@ class ThreadReadAhead(
         clearings = cache.clearings
         caughtUp.clear()
         refused.clear()
-        asked.clear()
         update()
     }
 
     fun synced() {
+        if (stopped) return
         isSynced = true
         cancelIfMissingOrArchived()
-        tidy()
+        launchTidy(pruneMissing = true)
         update()
     }
 
     fun disconnected() {
+        if (stopped) return
         isSynced = false
         update()
     }
@@ -94,16 +106,21 @@ class ThreadReadAhead(
     fun stop() {
         stopped = true
         isSynced = false
+        allowed = 0
+        isDue = false
         resting?.cancel()
         resting = null
         reading?.cancel()
         reading = null
+        activeRead?.job?.cancel()
+        activeRead = null
         tidying?.cancel()
         tidying = null
         cache.cancelReadAhead(hostId)
     }
 
     fun changed(old: SessionSummary, new: SessionSummary) {
+        if (stopped) return
         if (new.waits && !old.waits && !source.follows(new.id)) asked += new.id
         if (isSessionArchived(source.summaries, new.id)) cache.remove(listOf(new.id), hostId)
         cancelIfArchived()
@@ -111,49 +128,72 @@ class ThreadReadAhead(
 
     /** Stops an in-flight snapshot after an optimistic or confirmed deletion without deleting its cache. */
     fun cancelSessions(sessionIds: Iterable<String>) {
-        activeRead?.takeIf { it.sessionId in sessionIds }?.job?.cancel()
+        val active = activeRead ?: return
+        if (active.sessionId in sessionIds) active.job.cancel()
     }
 
     fun tidy() {
-        tidying?.cancel()
-        tidying = scope.launch { tidyNow() }
+        if (stopped) return
+        cancelIfArchived()
+        launchTidy(pruneMissing = false)
     }
 
     internal suspend fun tidyForTest() {
-        tidyNow()
+        if (stopped) return
+        tidyNow(pruneMissing = isSynced)
     }
 
-    private suspend fun tidyNow() {
+    private fun launchTidy(pruneMissing: Boolean) {
+        tidying?.cancel()
+        tidying = scope.launch { tidyNow(pruneMissing = pruneMissing) }
+    }
+
+    private suspend fun tidyNow(pruneMissing: Boolean) {
         val sessions = source.summaries
-        val archived = sessions.values.filter { isSessionArchived(sessions, it.id) }.mapTo(linkedSetOf()) { it.id }
-        cancelSessions(archived)
+        val archivedInList = sessions.values.filter { isSessionArchived(sessions, it.id) }.mapTo(hashSetOf()) { it.id }
+        cancelSessions(archivedInList)
         val notes = cache.readAheadNotes(hostId) ?: return
-        archived += notes.values.mapNotNull { note ->
-            note.sessionId.takeIf {
-                note.isReadAhead &&
+        val toRemove = linkedSetOf<String>()
+        for (sessionId in notes.keys) {
+            if (isSessionArchived(sessions, sessionId)) toRemove += sessionId
+        }
+        for (sessionId in cache.pendingThreadSessionIds(hostId)) {
+            if (isSessionArchived(sessions, sessionId)) toRemove += sessionId
+        }
+        if (pruneMissing && isSynced) {
+            for (note in notes.values) {
+                if (note.isReadAhead &&
                     note.sessionId !in sessions &&
+                    !source.isPendingDelete(note.sessionId) &&
                     note.origin != null &&
                     note.origin !in setOf(SessionOrigin.ROUTINE, SessionOrigin.TASK, SessionOrigin.UNKNOWN)
+                ) {
+                    toRemove += note.sessionId
+                }
             }
         }
-        cache.remove(archived, hostId)
+        if (toRemove.isNotEmpty()) cache.remove(toRemove, hostId)
     }
 
     fun networkChanged() {
+        if (stopped) return
         resting?.cancel()
         resting = null
         late.clear()
+        lastNetworkIdentity = source.network?.identity?.takeIf(String::isNotEmpty)
         update()
     }
 
     fun update() {
+        if (stopped) return
         val network = source.network
-        if (network != lastNetwork && lastNetwork != null) {
+        val nextIdentity = network?.identity?.takeIf(String::isNotEmpty)
+        if (lastNetworkIdentity != null && nextIdentity != null && nextIdentity != lastNetworkIdentity) {
             resting?.cancel()
             resting = null
             late.clear()
         }
-        lastNetwork = network
+        if (nextIdentity != null) lastNetworkIdentity = nextIdentity
         val nextAllowed = allowance(network)
         if (nextAllowed != allowed) {
             if (allowed > 0) cache.cancelReadAhead(hostId)
@@ -164,12 +204,12 @@ class ThreadReadAhead(
         if (allowed <= 0) return
         isDue = true
         if (reading?.isActive == true) return
-        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { readDue() }
+        val job = scope.launch(start = CoroutineStart.LAZY) { readDue() }
         reading = job
         job.invokeOnCompletion {
             if (reading === job) {
                 reading = null
-                if (isDue && allowance(source.network) > 0) update()
+                if (!stopped && isDue && allowance(source.network) > 0) update()
             }
         }
         job.start()
@@ -179,7 +219,7 @@ class ThreadReadAhead(
     internal suspend fun awaitIdleForTest() { reading?.join() }
 
     private fun allowance(network: Network?): Int {
-        if (!isSynced || resting != null || cache.clearings != clearings ||
+        if (stopped || !isSynced || resting != null || cache.clearings != clearings ||
             !source.isInForeground || source.isAwaited || network == null || network.isConstrained
         ) return 0
         return if (network.isExpensive) limits.sessionsWhenExpensive else limits.sessions
@@ -199,9 +239,9 @@ class ThreadReadAhead(
     private suspend fun next(): SessionSummary? {
         val sessions = source.summaries
         val likely = likely(sessions, limits.sessions)
-        cache.expect(likely.map { it.id }, hostId)
         val notes = cache.readAheadNotes(hostId) ?: return null
-        if (allowance(source.network) != allowed) return null
+        if (stopped || allowance(source.network) != allowed) return null
+        cache.expect(likely.map { it.id }, hostId)
         val behind = likely.take(allowed).filter {
             !source.follows(it.id) && isBehind(it, notes[it.id])
         }
@@ -212,40 +252,40 @@ class ThreadReadAhead(
         if (refused[summary.id] == Listed(summary)) return false
         if (note == null) return true
         if (note.isCurrent(summary) && summary.id !in asked) {
-            if (summary.status.isRunning) caughtUp += summary.id
+            caughtUp += summary.id
             return false
         }
         return summary.waits || !summary.status.isRunning || summary.id !in caughtUp
     }
 
     private suspend fun readAhead(summary: SessionSummary): Boolean {
-        val active = ActiveRead(summary.id, currentCoroutineContext()[Job] ?: return false)
-        activeRead = active
-        try {
-            return readAheadSnapshot(summary)
-        } finally {
-            if (activeRead === active) activeRead = null
-        }
-    }
-
-    private suspend fun readAheadSnapshot(summary: SessionSummary): Boolean {
-        val reading = cache.reading(summary.id, hostId)
+        val readingToken = cache.reading(summary.id, hostId)
         val hadAsked = asked.remove(summary.id)
-        val snapshot = try {
-            withTimeout(limits.patienceMs) { read(summary.id) }
-        } catch (error: TimeoutCancellationException) {
-            if (hadAsked) asked += summary.id
-            late += summary.id
-            rest()
-            return false
+        val outcome = try {
+            readWithPatience(summary.id)
         } catch (error: CancellationException) {
             if (hadAsked) asked += summary.id
             throw error
-        } catch (error: Throwable) {
-            if (hadAsked) asked += summary.id
-            if (error is HostRpcException && error.code in setOf("offline", "host_restarted")) return false
-            refused[summary.id] = Listed(summary)
-            return true
+        }
+        val snapshot = when (outcome) {
+            is ReadOutcome.Read -> outcome.snapshot
+            ReadOutcome.Late -> {
+                if (hadAsked) asked += summary.id
+                late += summary.id
+                rest()
+                return false
+            }
+            ReadOutcome.CancelledSession -> {
+                if (hadAsked && !isSessionArchived(source.summaries, summary.id)) asked += summary.id
+                return !stopped
+            }
+            is ReadOutcome.Failed -> {
+                if (hadAsked) asked += summary.id
+                val error = outcome.error
+                if (error is HostRpcException && error.code in setOf("offline", "host_restarted")) return false
+                refused[summary.id] = Listed(summary)
+                return true
+            }
         }
         if (stopped) return false
         if (source.summaries[summary.id] == null) return true
@@ -259,8 +299,9 @@ class ThreadReadAhead(
             refused[summary.id] = Listed(summary)
             return true
         }
-        val kept = cache.saveReadAheadAsync(thread, summary, hostId, reading)
-        if (isSessionArchived(source.summaries, summary.id)) {
+        val kept = cache.saveReadAheadAsync(thread, summary, hostId, readingToken)
+        if (stopped) return false
+        if (source.summaries[summary.id] == null || isSessionArchived(source.summaries, summary.id)) {
             cache.remove(listOf(summary.id), hostId)
             return true
         }
@@ -273,19 +314,60 @@ class ThreadReadAhead(
         return true
     }
 
+    private suspend fun readWithPatience(sessionId: String): ReadOutcome = coroutineScope {
+        val result = CompletableDeferred<ReadOutcome>()
+        val readJob = launch(start = CoroutineStart.LAZY) {
+            try {
+                result.complete(ReadOutcome.Read(read(sessionId)))
+            } catch (error: CancellationException) {
+                result.complete(ReadOutcome.CancelledSession)
+                throw error
+            } catch (error: Throwable) {
+                result.complete(ReadOutcome.Failed(error))
+            }
+        }
+        val active = ActiveRead(sessionId, readJob)
+        activeRead = active
+        readJob.start()
+        val timerJob = if (result.isCompleted) {
+            null
+        } else {
+            launch {
+                sleep(limits.patienceMs)
+                if (result.complete(ReadOutcome.Late)) {
+                    readJob.cancel()
+                }
+            }
+        }
+        try {
+            val outcome = result.await()
+            timerJob?.cancel()
+            readJob.cancel()
+            readJob.join()
+            if (outcome is ReadOutcome.CancelledSession) {
+                currentCoroutineContext().ensureActive()
+            }
+            outcome
+        } finally {
+            timerJob?.cancel()
+            readJob.cancel()
+            if (activeRead === active) activeRead = null
+        }
+    }
+
     private fun cancelIfArchived() {
-        val sessionId = activeRead?.sessionId ?: return
-        val sessions = source.summaries
-        if (isSessionArchived(sessions, sessionId)) activeRead?.job?.cancel()
+        val active = activeRead ?: return
+        if (isSessionArchived(source.summaries, active.sessionId)) active.job.cancel()
     }
 
     private fun cancelIfMissingOrArchived() {
-        val sessionId = activeRead?.sessionId ?: return
+        val active = activeRead ?: return
         val sessions = source.summaries
-        if (sessionId !in sessions || isSessionArchived(sessions, sessionId)) activeRead?.job?.cancel()
+        if (active.sessionId !in sessions || isSessionArchived(sessions, active.sessionId)) active.job.cancel()
     }
 
     private fun rest() {
+        if (stopped) return
         resting?.cancel()
         resting = scope.launch {
             sleep(limits.restMs)
@@ -304,7 +386,9 @@ class ThreadReadAhead(
             }
             val latestBots = candidates.filter { it.isBotMain && !it.bot?.botId.isNullOrBlank() }
                 .groupBy { it.bot!!.botId }
-                .mapValues { (_, values) -> values.maxBy { it.updatedAt }.id }
+                .mapValues { (_, values) ->
+                    values.maxWith(compareBy<SessionSummary> { it.updatedAt }.thenByDescending { it.id }).id
+                }
             fun rank(summary: SessionSummary): Int = when {
                 summary.waits -> 0
                 summary.status.isRunning -> 1

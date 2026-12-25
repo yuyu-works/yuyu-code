@@ -8,7 +8,7 @@ How to build, test, benchmark, and sign Yuyu Code for Android. What the app does
 - `:app`: Native Jetpack Compose + Material 3 UI (`com.anzhiyu.yuyucode.android`, `minSdk = 26`, `targetSdk = 36`) covering Welcome onboarding, Home session tree & Needs You inline approvals, streaming Session view with desktop-style Model Picker & request cards, Bots tab & workbench, Workflow Tasks (Timeline + interactive Flowchart canvas), Files / Changes / VT100 Terminal / Remote Devices / Board / Sub-sessions / Model Requests panels, sandboxed Artifacts gallery & viewer (`page-runtime.js`), in-session GenUI renderer, Routines, Usage & Plan Limits charts/heatmap, Computers / Live Load / CameraX+ZXing QR pairing, Marketplace, You & Settings (6 app icons, instant EN/ZH switching, 7 text sizes, biometric lock), Share target, Notifications + Live Updates, and Jetpack Glance widgets.
 - `:macrobenchmark`: Macrobenchmarks of startup and of a long session, and the generator of the app's Baseline Profile and Startup Profile ([docs/performance.md](./performance.md)).
 
-While the app is in the foreground on a known network with Data Saver off, it caches the 30 highest-ranked eligible sessions on unmetered networks or 10 on metered networks using only `sessions.snapshot`.
+`DeviceCache` keeps each host's lists and latest threads on the device so the app draws them until the host answers, and `ThreadReadAhead` fills it ahead of a tap: while the app is in the foreground on a known network with Data Saver off and the user waits for nothing, it caches the 30 highest-ranked eligible sessions on unmetered networks or 10 on metered networks using only `sessions.snapshot`, which starts no agent and marks nothing as seen.
 
 ## Building & Testing
 

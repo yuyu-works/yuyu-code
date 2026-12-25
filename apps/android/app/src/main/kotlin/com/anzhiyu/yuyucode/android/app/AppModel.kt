@@ -417,6 +417,10 @@ class AppModel(val context: Context) {
         hostModels.values.toList().forEach { it.updateReadAheadEligibility() }
     }
 
+    internal fun notifyReadAheadNetworkChanged() {
+        hostModels.values.toList().forEach { it.onNetworkChanged() }
+    }
+
     val deviceCache: DeviceCache get() = activeScope.deviceCache
     val drafts: DraftStore get() = activeScope.drafts
     /** What waits for a Bot on the server in use. It stays with that server when another takes its place. */
@@ -1451,8 +1455,11 @@ class AppModel(val context: Context) {
     }
 
     private fun handleNetworkTransition(decision: NetworkTransitionFilter.Decision) {
-        scope.launch { updateReadAheadEligibility() }
-        if (decision.transition == NetworkTransitionFilter.Transition.NONE) return
+        if (decision.transition == NetworkTransitionFilter.Transition.NONE) {
+            scope.launch { updateReadAheadEligibility() }
+            return
+        }
+        scope.launch { notifyReadAheadNetworkChanged() }
         lastCellularOnly = decision.cellularOnly
         val recoveredOrChanged = decision.transition == NetworkTransitionFilter.Transition.RECOVERED ||
             decision.transition == NetworkTransitionFilter.Transition.CHANGED
@@ -1483,14 +1490,18 @@ class AppModel(val context: Context) {
 
     private fun observeNetworkChanges() {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
-        ContextCompat.registerReceiver(
-            context,
-            object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) = updateReadAheadEligibility()
-            },
-            IntentFilter(ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        scope.launch { updateReadAheadEligibility() }
+                    }
+                },
+                IntentFilter(ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
         val initialNetwork = runCatching { cm.activeNetwork }.getOrNull()
         val initialCellular = runCatching {
             initialNetwork?.let { isCellularOnlyCapabilities(cm.getNetworkCapabilities(it)) } ?: false
@@ -3030,6 +3041,7 @@ class AppModel(val context: Context) {
         keepAliveGraceTimerJob?.cancel()
         keepAliveGraceTimerJob = null
         foregroundState.onActivityStarted()
+        updateReadAheadEligibility()
         onSystemLocaleChanged()
         YuyuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
@@ -3042,6 +3054,7 @@ class AppModel(val context: Context) {
         keepAliveGraceTimerJob?.cancel()
         keepAliveGraceTimerJob = null
         foregroundState.onActivityResumed()
+        updateReadAheadEligibility()
         YuyuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
         updater.onActivityResumed()
@@ -3069,6 +3082,7 @@ class AppModel(val context: Context) {
     fun onActivityLeavingForeground() {
         pausePairing()
         foregroundState.onActivityLeavingForeground()
+        updateReadAheadEligibility()
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = true)
     }
 
@@ -3503,9 +3517,11 @@ class AppModel(val context: Context) {
         pendingBotShareDispatcher.removeHost(hostId)
         clearLiveUpdateStateForHost(hostId)
         hostModels.remove(hostId)?.let {
+            it.stopSavingCache()
             it.stopSavingDrafts()
             it.stop()
         }
+        updateReadAheadEligibility()
         knownHostStore.remove(hostId)
         deviceCache.remove(hostId)
         activeScope.pictures.remove(hostId)

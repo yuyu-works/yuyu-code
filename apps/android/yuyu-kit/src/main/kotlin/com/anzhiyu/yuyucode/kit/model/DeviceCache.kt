@@ -684,6 +684,12 @@ class HostCache {
         return result
     }
 
+    /** True while an optimistic session or task deletion involving [id] is still unsettled. */
+    fun isPendingDelete(id: String): Boolean =
+        id in pendingDeletes ||
+            pendingDeletes.values.any { it.saved.containsKey(id) } ||
+            pendingTaskDeletes.values.any { it.steps.containsKey(id) }
+
     private fun isDeletingSession(id: String): Boolean =
         pendingDeletes.values.any { !it.holding && it.saved.containsKey(id) } ||
             pendingTaskDeletes.values.any { !it.holding && it.steps.containsKey(id) }
@@ -1087,7 +1093,11 @@ class DeviceCache(
             override val savedAt: Long get() = lists.savedAt
         }
 
-        data class Thread(val snapshot: ThreadCacheSnapshot, override val savedAt: Long) : Content()
+        data class Thread(
+            val snapshot: ThreadCacheSnapshot,
+            override val savedAt: Long,
+            val shouldWrite: (() -> Boolean)? = null,
+        ) : Content()
     }
 
     private data class Pending(
@@ -1140,7 +1150,7 @@ class DeviceCache(
     fun thread(sessionId: String, hostId: String): CachedThread? {
         val file = threadFile(sessionId, hostId)
         val mem = synchronized(lock) { pending[file]?.content as? Content.Thread }
-        if (mem != null) {
+        if (mem != null && mem.shouldWrite?.invoke() != false) {
             // Return the latest in-memory trim result directly (including null when the newest
             // entry exceeds bytesPerThread) rather than falling back to an outdated disk file.
             return trimmed(mem.snapshot, mem.savedAt)
@@ -1167,10 +1177,21 @@ class DeviceCache(
 
     val clearings: Int get() = synchronized(lock) { cleared }
 
-    fun save(thread: ThreadState, hostId: String, savedAtMillis: Long = System.currentTimeMillis()) {
+    fun save(
+        thread: ThreadState,
+        hostId: String,
+        savedAtMillis: Long = System.currentTimeMillis(),
+        shouldWrite: (() -> Boolean)? = null,
+    ) {
         // 仅提取末尾条目不可变引用构成轻快照，避免在主线程深拷贝整棵 ThreadState
         val snapshot = thread.cacheSnapshot(limits.entriesPerThread)
-        put(Content.Thread(snapshot, savedAtMillis), threadFile(snapshot.sessionId, hostId), hostId)
+        put(Content.Thread(snapshot, savedAtMillis, shouldWrite), threadFile(snapshot.sessionId, hostId), hostId)
+    }
+
+    internal fun pendingThreadSessionIds(hostId: String): Set<String> = synchronized(lock) {
+        pending.values.mapNotNullTo(hashSetOf()) { item ->
+            if (item.hostId == hostId) (item.content as? Content.Thread)?.snapshot?.sessionId else null
+        }
     }
 
     /** Reads read-ahead metadata without blocking the host event loop. */
@@ -1248,23 +1269,26 @@ class DeviceCache(
         summary: SessionSummary,
         hostId: String,
         reading: ReadAheadRead,
-    ): Boolean = suspendCancellableCoroutine { continuation ->
-        val task = runCatching {
-            executor.submit {
-                runCatching {
-                    val cached = trimmed(thread.cacheSnapshot(limits.entriesPerThread), nowMs(), rememberEntrySizes = false)
-                    val note = cached?.let { CachedThreadNote.from(it, summary, isReadAhead = true) }
-                    cached != null && note != null && writeReadAhead(cached, note, reading)
-                }.fold(
-                    onSuccess = { runCatching { if (continuation.isActive) continuation.resume(it) } },
-                    onFailure = { runCatching { if (continuation.isActive) continuation.resume(false) } },
-                )
+    ): Boolean {
+        if (summary.id != reading.sessionId || reading.hostId != hostId) return false
+        return suspendCancellableCoroutine { continuation ->
+            val task = runCatching {
+                executor.submit {
+                    runCatching {
+                        val cached = trimmed(thread.cacheSnapshot(limits.entriesPerThread), nowMs(), rememberEntrySizes = false)
+                        val note = cached?.let { CachedThreadNote.from(it, summary, isReadAhead = true) }
+                        cached != null && note != null && writeReadAhead(cached, note, reading)
+                    }.fold(
+                        onSuccess = { runCatching { if (continuation.isActive) continuation.resume(it) } },
+                        onFailure = { runCatching { if (continuation.isActive) continuation.resume(false) } },
+                    )
+                }
+            }.getOrNull()
+            if (task == null) {
+                continuation.resume(false)
+            } else {
+                continuation.invokeOnCancellation { task.cancel(false) }
             }
-        }.getOrNull()
-        if (task == null) {
-            continuation.resume(false)
-        } else {
-            continuation.invokeOnCancellation { task.cancel(false) }
         }
     }
 
@@ -1299,9 +1323,9 @@ class DeviceCache(
             val name = file.nameWithoutExtension
             val note = saved[name] ?: run {
                 val cached = readFile<CachedThread>(file) ?: return null
-                CachedThreadNote.from(cached) ?: return null
+                CachedThreadNote.from(cached)
             }
-            notes[name] = note
+            if (note != null) notes[name] = note
         }
         return if (notes != saved) keepNotes(hostId, notes) else {
             synchronized(lock) { notesCache[hostId] = notes }
@@ -1311,6 +1335,11 @@ class DeviceCache(
 
     private fun keepNotes(hostId: String, notes: Map<String, CachedThreadNote>): Map<String, CachedThreadNote>? {
         val file = notesFile(hostId)
+        val skip = synchronized(lock) {
+            if (isStopped) return null
+            notesCache[hostId] == notes && file.isFile
+        }
+        if (skip) return notes
         return runCatching {
             writeAtomic(file, ModelJson.encodeToString(Envelope(version = 1, content = notes)))
             synchronized(lock) { notesCache[hostId] = notes }
@@ -1321,43 +1350,45 @@ class DeviceCache(
     private fun writeReadAhead(cached: CachedThread, note: CachedThreadNote, reading: ReadAheadRead): Boolean {
         val saved = cached.copy(savedAt = nowMs())
         val name = hashId(note.sessionId)
-        val savedNotes = synchronized(lock) {
-            val current =
+        val (current, pendingSavedAt) = synchronized(lock) {
+            val ok = !isStopped &&
                 (generations[reading.hostId] ?: 0) == reading.generation &&
-                    (readAheadEpochs[reading.hostId] ?: 0) == reading.readAheadEpoch &&
-                    cleared == reading.cleared &&
-                    (changes[reading.file] ?: 0) == reading.change
-            if (!current) return false
-            val notes = notesOnExecutor(reading.hostId) ?: run {
-                if (!reading.file.exists()) {
-                    runCatching {
-                        writeAtomic(reading.file, ModelJson.encodeToString(Envelope(version = 1, content = saved)))
-                        reading.file.setLastModified(saved.savedAt)
-                    }
-                }
-                return false
-            }
-            val pendingSavedAt = pending[reading.file]?.takeIf { it.change == reading.change }?.content?.savedAt
-            val existingNote = notes[name]
-            val openedAt = pendingSavedAt ?: reading.file.takeIf { it.exists() }?.lastModified() ?: 0L
-            val wasOpened = existingNote?.isReadAhead == false || pendingSavedAt != null
-            val fileDate = if (wasOpened) {
-                openedAt
-            } else {
-                lastReadAheadAt = maxOf(lastReadAheadAt + 1L, nowMs())
-                lastReadAheadAt
-            }
-            writeAtomic(reading.file, ModelJson.encodeToString(Envelope(version = 1, content = saved)))
-            reading.file.setLastModified(fileDate)
-            val savedNote = if (wasOpened) note.copy(isReadAhead = false) else note
-            val updated = notes.toMutableMap().apply { put(name, savedNote) }
-            val kept = keepNotes(reading.hostId, updated) ?: return false
-            if (pending[reading.file]?.change == reading.change) pending.remove(reading.file)
-            kept
+                (readAheadEpochs[reading.hostId] ?: 0) == reading.readAheadEpoch &&
+                cleared == reading.cleared &&
+                (changes[reading.file] ?: 0) == reading.change
+            ok to pending[reading.file]?.takeIf { it.change == reading.change }?.content?.savedAt
         }
-        val deleted = evictThreads(reading.hostId, savedNotes)
-        if (deleted.isNotEmpty()) keepNotes(reading.hostId, savedNotes - deleted.toSet())
-        return name in (notesOnExecutor(reading.hostId) ?: return false)
+        if (!current) return false
+        val notes = notesOnExecutor(reading.hostId) ?: run {
+            if (!reading.file.exists() && synchronized(lock) { !isStopped }) {
+                runCatching {
+                    writeAtomic(reading.file, ModelJson.encodeToString(Envelope(version = 1, content = saved)))
+                    reading.file.setLastModified(saved.savedAt)
+                }
+            }
+            return false
+        }
+        val existingNote = notes[name]
+        val openedAt = pendingSavedAt ?: reading.file.takeIf { it.exists() }?.lastModified() ?: 0L
+        val wasOpened = existingNote?.isReadAhead == false || pendingSavedAt != null
+        val fileDate = if (wasOpened) {
+            openedAt
+        } else {
+            lastReadAheadAt = maxOf(lastReadAheadAt + 1L, nowMs())
+            lastReadAheadAt
+        }
+        if (synchronized(lock) { isStopped }) return false
+        writeAtomic(reading.file, ModelJson.encodeToString(Envelope(version = 1, content = saved)))
+        reading.file.setLastModified(fileDate)
+        val savedNote = if (wasOpened) note.copy(isReadAhead = false) else note
+        val updated = notes.toMutableMap().apply { put(name, savedNote) }
+        val deleted = evictThreads(reading.hostId, updated)
+        val finalNotes = if (deleted.isEmpty()) updated else updated - deleted.toSet()
+        keepNotes(reading.hostId, finalNotes) ?: return false
+        synchronized(lock) {
+            if (pending[reading.file]?.change == reading.change) pending.remove(reading.file)
+        }
+        return name in finalNotes
     }
 
     private fun put(content: Content, file: File, hostId: String) {
@@ -1417,12 +1448,14 @@ class DeviceCache(
             }
         }
         executor.execute {
+            if (synchronized(lock) { isStopped }) return@execute
             val deleted = mutableSetOf<String>()
             for (file in files) {
                 if (!file.exists() || file.delete()) deleted += file.nameWithoutExtension
             }
             val notes = notesOnExecutor(hostId) ?: return@execute
-            keepNotes(hostId, notes - deleted)
+            val remaining = notes - deleted
+            if (remaining.size != notes.size) keepNotes(hostId, remaining)
         }
     }
 
@@ -1444,6 +1477,7 @@ class DeviceCache(
         val target = hostFolder(hostId)
         executor.submit {
             if (target.exists()) target.deleteRecursively()
+            synchronized(lock) { notesCache.remove(hostId) }
         }.get()
     }
 
@@ -1461,6 +1495,7 @@ class DeviceCache(
         synchronized(sizeCacheLock) { entryByteSizes.clear() }
         executor.submit {
             if (folder.exists()) folder.deleteRecursively()
+            synchronized(lock) { notesCache.clear() }
         }.get()
     }
 
@@ -1494,15 +1529,18 @@ class DeviceCache(
         // 按保存时间升序写盘，保证文件修改时间与保存顺序一致
         for ((file, item) in work.sortedBy { it.second.content.savedAt }) {
             val current = synchronized(lock) {
-                (generations[item.hostId] ?: 0) == item.generation &&
+                !isStopped &&
+                    (generations[item.hostId] ?: 0) == item.generation &&
                     cleared == item.cleared &&
                     (changes[file] ?: 0) == item.change
             }
             if (!current) continue
+            if (item.content is Content.Thread && item.content.shouldWrite?.invoke() == false) continue
             val ok = runCatching { writeSingle(item.content, file, item.hostId) }.isSuccess
             if (!ok) {
                 synchronized(lock) {
-                    if (pending[file] == null &&
+                    if (!isStopped &&
+                        pending[file] == null &&
                         (generations[item.hostId] ?: 0) == item.generation &&
                         cleared == item.cleared &&
                         (changes[file] ?: 0) == item.change
@@ -1515,6 +1553,7 @@ class DeviceCache(
     }
 
     private fun writeSingle(content: Content, file: File, hostId: String) {
+        var writtenThread: CachedThread? = null
         val jsonText = when (content) {
             is Content.Lists -> ModelJson.encodeToString(Envelope(version = 1, content = content.lists))
             is Content.Thread -> {
@@ -1522,25 +1561,27 @@ class DeviceCache(
                     val deleted = !file.exists() || file.delete()
                     if (deleted) {
                         val notes = notesOnExecutor(hostId)
-                        if (notes != null) keepNotes(hostId, notes - file.nameWithoutExtension)
+                        if (notes != null && file.nameWithoutExtension in notes) {
+                            keepNotes(hostId, notes - file.nameWithoutExtension)
+                        }
                     }
                     return
                 }
+                writtenThread = cached
                 ModelJson.encodeToString(Envelope(version = 1, content = cached))
             }
         }
         writeAtomic(file, jsonText)
         if (content is Content.Thread) {
             file.setLastModified(content.savedAt)
-            val cached = readFile<CachedThread>(file) ?: return
             val existing = notesOnExecutor(hostId)
             if (existing != null) {
-                val note = CachedThreadNote.from(cached)
+                val note = writtenThread?.let { CachedThreadNote.from(it) }
                 val notes = existing.toMutableMap()
                 if (note == null) notes.remove(file.nameWithoutExtension) else notes[file.nameWithoutExtension] = note
-                keepNotes(hostId, notes)
                 val deleted = evictThreads(hostId, notes)
-                if (deleted.isNotEmpty()) keepNotes(hostId, notes - deleted.toSet())
+                val finalNotes = if (deleted.isEmpty()) notes else notes - deleted.toSet()
+                keepNotes(hostId, finalNotes)
             }
         }
     }
@@ -1602,24 +1643,30 @@ class DeviceCache(
         val directory = threadsFolder(hostId)
         if (!directory.isDirectory) return emptyList()
         val files = directory.listFiles() ?: return emptyList()
+        val openedLimit = limits.threadsPerHost.coerceAtLeast(0)
+        val aheadLimit = limits.threadsAheadPerHost.coerceAtLeast(0)
         val threads = files.filter { it.isFile && it.extension == "json" }
-        val unreadable = threads.filter { readFile<CachedThread>(it) == null }
-            .mapTo(hashSetOf()) { it.nameWithoutExtension }
-        val readable = threads.filterNot { it.nameWithoutExtension in unreadable }
-        val opened = readable.filter { notes[it.nameWithoutExtension]?.isReadAhead == false }
+        if (threads.size <= minOf(openedLimit, aheadLimit)) return emptyList()
+        val known = threads.filter { it.canRead() && it.nameWithoutExtension in notes }
+        val opened = known.filter { notes[it.nameWithoutExtension]?.isReadAhead == false }
             .sortedByDescending { it.lastModified() }
-        val deleted = mutableListOf<String>()
-        for (file in opened.drop(limits.threadsPerHost.coerceAtLeast(0))) {
-            if (file.delete()) deleted += file.nameWithoutExtension
-        }
         val expected = synchronized(lock) { expectedThreads[hostId].orEmpty() }
-        val ahead = readable.filter { notes[it.nameWithoutExtension]?.isReadAhead == true }
-            .sortedWith(
-                compareByDescending<File> { it.nameWithoutExtension in expected }
-                    .thenByDescending { notes[it.nameWithoutExtension]?.updatedAt ?: Double.NEGATIVE_INFINITY }
-                    .thenByDescending { it.lastModified() },
-            )
-        for (file in ahead.drop(limits.threadsAheadPerHost.coerceAtLeast(0))) {
+        val deleted = mutableListOf<String>()
+        val aheadCandidates = mutableListOf<File>()
+        for (file in opened.drop(openedLimit)) {
+            if (file.nameWithoutExtension in expected) {
+                aheadCandidates += file
+            } else if (file.delete()) {
+                deleted += file.nameWithoutExtension
+            }
+        }
+        aheadCandidates += known.filter { notes[it.nameWithoutExtension]?.isReadAhead == true }
+        val sortedAhead = aheadCandidates.sortedWith(
+            compareByDescending<File> { it.nameWithoutExtension in expected }
+                .thenByDescending { notes[it.nameWithoutExtension]?.updatedAt ?: Double.NEGATIVE_INFINITY }
+                .thenByDescending { it.lastModified() },
+        )
+        for (file in sortedAhead.drop(aheadLimit)) {
             if (file.delete()) deleted += file.nameWithoutExtension
         }
         return deleted

@@ -2,27 +2,32 @@ package com.anzhiyu.yuyucode.kit.model
 
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.core.AskingChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -55,10 +60,10 @@ private fun snapshotFor(id: String, updatedAt: Double = 1.0) = SessionSnapshot(
     seq = 1,
 )
 
-
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThreadReadAheadTest {
     private fun thread(id: String, updatedAt: Double = 1.0) = ThreadState.fromSnapshot(snapshotFor(id, updatedAt))
+
     private fun text(thread: CachedThread?): String? =
         (thread?.entries?.firstOrNull()?.get("content") as? JsonArray)
             ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
@@ -67,23 +72,23 @@ class ThreadReadAheadTest {
         sessions: Map<String, SessionSummary>,
     ) : ThreadReadAheadSource {
         private var currentSummaries = sessions
-        private var summariesRead = 0
-        var onSummariesRead: ((Int) -> Unit)? = null
+        var onSummariesRead: (() -> Unit)? = null
         override var summaries: Map<String, SessionSummary>
             get() {
-                summariesRead += 1
-                onSummariesRead?.invoke(summariesRead)
+                onSummariesRead?.invoke()
                 return currentSummaries
             }
             set(value) { currentSummaries = value }
-        fun resetSummaryReads() { summariesRead = 0 }
+
         override var isInForeground = true
         override var isAwaited = false
         override var network: ThreadReadAhead.Network? = ThreadReadAhead.Network()
         val followed = mutableSetOf<String>()
+        val pendingDeletes = mutableSetOf<String>()
         val completed = mutableListOf<String>()
         override fun follows(sessionId: String) = sessionId in followed
         override fun didReadAhead(sessionId: String) { completed += sessionId }
+        override fun isPendingDelete(sessionId: String) = sessionId in pendingDeletes
     }
 
     private fun summary(
@@ -96,12 +101,14 @@ class ThreadReadAheadTest {
         archivedAt: Double? = null,
         prepared: Boolean = false,
         botId: String? = null,
+        permissionCount: Int = if (attention == SessionAttention.PERMISSION) 1 else 0,
     ) = SessionSummary(
         id = id,
         agentId = "codex",
         projectPath = "/project",
         status = status,
         attention = attention,
+        permissionCount = permissionCount,
         updatedAt = updatedAt,
         origin = origin,
         parentId = parentId,
@@ -129,7 +136,8 @@ class ThreadReadAheadTest {
             try {
                 readDelay(id)
                 onRead(id)
-                snapshotFor(id)
+                val updatedAt = source.summaries[id]?.updatedAt ?: 1.0
+                snapshotFor(id, updatedAt = updatedAt)
             } catch (error: CancellationException) {
                 cancelled += id
                 throw error
@@ -155,20 +163,46 @@ class ThreadReadAheadTest {
 
     @Test
     fun `unopened sessions are saved and open from disk after the computer disconnects`(@TempDir dir: File) = runTest {
-        val sessionIds = listOf("new-1", "new-2", "new-3")
-        val harness = Harness(this, dir, sessionIds.map { summary(it) })
+        val opened = (0 until 10).map { "opened-$it" }
+        val unopened = (0 until 12).map { "unopened-$it" }
+        val channel = FixtureChannel().handle("sessions.snapshot") { params ->
+            val id = params["sessionId"]?.jsonPrimitive?.contentOrNull ?: ""
+            YuyuJson.encodeToJsonElement(SessionSnapshot.serializer(), snapshotFor(id))
+        }
+        val cache = DeviceCache(dir)
+        val source = Source((opened + unopened).associateWith { summary(it) })
+        val client = HostClient(channel)
+        val ahead = ThreadReadAhead("host", cache, source, this, { client.snapshot(it) })
         try {
-            harness.connect()
-            idle(harness.readAhead)
-            harness.readAhead.disconnected()
-            val next = DeviceCache(dir)
-            for (id in sessionIds) {
-                val cached = next.thread(id, "host")
-                assertEquals(id, cached?.session?.get("id")?.toString()?.trim('"'))
-                assertEquals("Message $id", text(cached))
+            for ((idx, id) in opened.withIndex()) {
+                cache.save(thread(id), "host", 10_000L + idx)
             }
-            next.close()
-        } finally { harness.close() }
+            cache.flushNow()
+
+            ahead.connected()
+            ahead.synced()
+            idle(ahead)
+            ahead.disconnected()
+
+            val requestedIds = channel.recorded.mapNotNull { it.params["sessionId"]?.jsonPrimitive?.contentOrNull }
+            assertEquals(unopened.toSet(), requestedIds.toSet())
+            assertEquals(12, requestedIds.size)
+            assertEquals(setOf("sessions.snapshot"), channel.recorded.map { it.method }.toSet())
+
+            val next = DeviceCache(dir)
+            try {
+                for (id in opened + unopened) {
+                    val cached = next.thread(id, "host")
+                    assertEquals(id, cached?.session?.get("id")?.jsonPrimitive?.contentOrNull)
+                    assertEquals("Message $id", text(cached))
+                }
+            } finally {
+                next.close()
+            }
+        } finally {
+            ahead.stop()
+            cache.close()
+        }
     }
 
     @Test
@@ -190,7 +224,9 @@ class ThreadReadAheadTest {
             harness.readAhead.update()
             idle(harness.readAhead)
             assertEquals(listOf("b", "b"), harness.asked)
-        } finally { harness.close() }
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
@@ -199,38 +235,62 @@ class ThreadReadAheadTest {
         var first = true
         val cache = DeviceCache(dir)
         val source = Source(mapOf("s" to summary("s")))
-        val client = HostClient(channel)
+        val rawClient = HostClient(channel)
+        val asking = AskingChannel(channel, this)
+        val userClient = HostClient(asking)
         val cancelled = CompletableDeferred<Unit>()
         val snapshotStarted = CompletableDeferred<Unit>()
+        val openReply = CompletableDeferred<Unit>()
         channel.handle("sessions.snapshot") { params ->
             snapshotStarted.complete(Unit)
             if (first) {
                 first = false
-                kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+                suspendCancellableCoroutine<Unit> { continuation ->
                     continuation.invokeOnCancellation { cancelled.complete(Unit) }
                 }
             }
-            YuyuJson.encodeToJsonElement(SessionSnapshot.serializer(), snapshotFor(params["sessionId"]?.toString()?.trim('"') ?: "s"))
+            YuyuJson.encodeToJsonElement(
+                SessionSnapshot.serializer(),
+                snapshotFor(params["sessionId"]?.jsonPrimitive?.contentOrNull ?: "s"),
+            )
         }
-        val ahead = ThreadReadAhead("host", cache, source, this, { client.snapshot(it) })
+        channel.handle("sessions.open") { params ->
+            openReply.await()
+            YuyuJson.encodeToJsonElement(
+                SessionSnapshot.serializer(),
+                snapshotFor(params["sessionId"]?.jsonPrimitive?.contentOrNull ?: "s-2"),
+            )
+        }
+        val ahead = ThreadReadAhead("host", cache, source, this, { rawClient.snapshot(it) })
+        val waitObserver = launch {
+            asking.awaited.collect { awaited ->
+                source.isAwaited = awaited
+                ahead.update()
+            }
+        }
         try {
             ahead.connected()
             ahead.synced()
             advanceTimeBy(2_000)
             runCurrent()
             snapshotStarted.await()
-            assertEquals("sessions.snapshot", channel.recorded.single().method)
-            source.isAwaited = true
-            ahead.update()
+            assertEquals(listOf("sessions.snapshot"), channel.recorded.map { it.method })
+
+            val opening = async { userClient.open("s-2") }
             runCurrent()
             assertTrue(cancelled.isCompleted)
+            assertEquals(listOf("sessions.snapshot", "sessions.open"), channel.recorded.map { it.method })
             assertFalse(ahead.isReadingForTest())
-            source.isAwaited = false
-            ahead.update()
+
+            openReply.complete(Unit)
+            opening.await()
+            runCurrent()
             idle(ahead)
-            assertEquals(2, channel.recorded.size)
-            assertEquals("s", cache.thread("s", "host")?.session?.get("id")?.toString()?.trim('"'))
+            assertEquals(listOf("sessions.snapshot", "sessions.open", "sessions.snapshot"), channel.recorded.map { it.method })
+            assertEquals(listOf("s"), source.completed)
+            assertEquals("s", cache.thread("s", "host")?.session?.get("id")?.jsonPrimitive?.contentOrNull)
         } finally {
+            waitObserver.cancel()
             ahead.stop()
             cache.close()
         }
@@ -238,8 +298,9 @@ class ThreadReadAheadTest {
 
     @Test
     fun `slow reads rest for ten minutes and a network change retries immediately`(@TempDir dir: File) = runTest {
-        val harness = Harness(this, dir, listOf(summary("a")), readDelay = { delay(4_000) })
+        val harness = Harness(this, dir, listOf(summary("a", 2.0), summary("b", 1.0)), readDelay = { delay(4_000) })
         try {
+            harness.source.network = ThreadReadAhead.Network(isExpensive = false, isConstrained = false, identity = "net-1")
             harness.connect()
             advanceTimeBy(2_000)
             runCurrent()
@@ -247,16 +308,29 @@ class ThreadReadAheadTest {
             advanceTimeBy(3_000)
             runCurrent()
             assertEquals(listOf("a"), harness.asked)
-            harness.source.summaries = mapOf("a" to summary("a", 2.0))
+            assertEquals(listOf("a"), harness.cancelled)
+
+            // Updates, disconnects/reconnects, and cost-only changes on the same network keep resting.
+            harness.source.summaries = harness.source.summaries + ("a" to summary("a", 3.0))
             harness.readDelay = {}
+            harness.readAhead.disconnected()
+            harness.connect()
+            harness.source.network = ThreadReadAhead.Network(isExpensive = true, isConstrained = false, identity = "net-1")
             harness.readAhead.update()
             runCurrent()
+            assertFalse(harness.readAhead.isReadingForTest())
             assertEquals(listOf("a"), harness.asked)
-            harness.source.network = ThreadReadAhead.Network(isExpensive = true, identity = "other")
-            harness.readAhead.update()
+
+            // An actual network change clears the rest immediately.
+            harness.source.network = ThreadReadAhead.Network(isExpensive = false, isConstrained = false, identity = "net-2")
+            harness.readAhead.networkChanged()
             idle(harness.readAhead)
-            assertEquals(listOf("a", "a"), harness.asked)
-        } finally { harness.close() }
+            assertNotNull(harness.cache.thread("a", "host"))
+            assertNotNull(harness.cache.thread("b", "host"))
+            assertFalse(harness.readAhead.isReadingForTest())
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
@@ -266,26 +340,33 @@ class ThreadReadAheadTest {
             harness.source.network = null
             harness.connect()
             runCurrent()
+            assertFalse(harness.readAhead.isReadingForTest())
             assertTrue(harness.asked.isEmpty())
+
+            harness.source.network = ThreadReadAhead.Network(isExpensive = true, isConstrained = true)
+            harness.readAhead.update()
+            runCurrent()
+            assertFalse(harness.readAhead.isReadingForTest())
+
             harness.source.network = ThreadReadAhead.Network(isExpensive = true)
             harness.source.isInForeground = false
             harness.readAhead.update()
             runCurrent()
+            assertFalse(harness.readAhead.isReadingForTest())
             assertTrue(harness.asked.isEmpty())
+
             harness.source.isInForeground = true
-            harness.source.network = ThreadReadAhead.Network(isExpensive = true, isConstrained = true)
-            harness.readAhead.update()
-            runCurrent()
-            assertTrue(harness.asked.isEmpty())
-            harness.source.network = ThreadReadAhead.Network(isExpensive = true)
             harness.readAhead.update()
             idle(harness.readAhead)
-            assertEquals(10, harness.asked.size)
+            assertEquals((39 downTo 30).map { "s$it" }, harness.asked)
+
             harness.source.network = ThreadReadAhead.Network()
             harness.readAhead.update()
             idle(harness.readAhead)
-            assertEquals(30, harness.asked.size)
-        } finally { harness.close() }
+            assertEquals((39 downTo 10).map { "s$it" }, harness.asked)
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
@@ -298,7 +379,36 @@ class ThreadReadAheadTest {
             harness.readAhead.update()
             idle(harness.readAhead)
             assertEquals(listOf("run"), harness.asked)
-        } finally { harness.close() }
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `already current session on connect is not chased once it starts running`(@TempDir dir: File) = runTest {
+        val seed = DeviceCache(dir)
+        try {
+            seed.save(thread("s", updatedAt = 5.0), "host", 10_000L)
+            seed.flushNow()
+        } finally {
+            seed.close()
+        }
+        val harness = Harness(this, dir, listOf(summary("s", updatedAt = 5.0, status = SessionStatus.READY)))
+        try {
+            harness.connect()
+            idle(harness.readAhead)
+            assertTrue(harness.asked.isEmpty())
+
+            val old = harness.source.summaries.getValue("s")
+            val running = old.copy(status = SessionStatus.RUNNING, updatedAt = 6.0)
+            harness.source.summaries = mapOf("s" to running)
+            harness.readAhead.changed(old, running)
+            harness.readAhead.update()
+            idle(harness.readAhead)
+            assertTrue(harness.asked.isEmpty())
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
@@ -316,6 +426,7 @@ class ThreadReadAheadTest {
             harness.readAhead.update()
             idle(harness.readAhead)
             assertEquals(2, harness.asked.size)
+            assertEquals(2.0, harness.cache.notes("host")?.get("s")?.updatedAt)
 
             for (updatedAt in 3..8) {
                 old = harness.source.summaries.getValue("s")
@@ -356,37 +467,46 @@ class ThreadReadAheadTest {
             harness.readAhead.update()
             idle(harness.readAhead)
             assertEquals(5, harness.asked.size)
-        } finally { harness.close() }
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
     fun `archived subagent and unknown sessions are filtered while task runs remain eligible`(@TempDir dir: File) = runTest {
-        val harness = Harness(this, dir, listOf(
-            summary("archived", archivedAt = 5.0),
-            summary("child", parentId = "parent"),
-            summary("parent", archivedAt = 5.0),
-            summary("unknown", origin = SessionOrigin.UNKNOWN),
-            summary("prepared", prepared = true),
-            summary("routine", origin = SessionOrigin.ROUTINE),
-            summary("task", origin = SessionOrigin.TASK),
-            summary("keep"),
-        ))
+        val harness = Harness(
+            this,
+            dir,
+            listOf(
+                summary("archived", archivedAt = 5.0),
+                summary("child", parentId = "parent"),
+                summary("parent", archivedAt = 5.0),
+                summary("unknown", origin = SessionOrigin.UNKNOWN),
+                summary("prepared", prepared = true),
+                summary("routine", origin = SessionOrigin.ROUTINE),
+                summary("task", origin = SessionOrigin.TASK),
+                summary("keep"),
+            ),
+        )
         try {
             harness.connect()
             idle(harness.readAhead)
             assertEquals(listOf("keep", "routine", "task"), harness.asked)
             harness.cache.remove(listOf("keep"), "host")
             harness.cache.flushNow()
-            assertTrue(harness.cache.thread("keep", "host") == null)
-        } finally { harness.close() }
+            assertNull(harness.cache.thread("keep", "host"))
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
-    fun `sync removes missing ordinary read-ahead but keeps task routine and unknown entries`(@TempDir dir: File) = runTest {
+    fun `sync removes missing ordinary read-ahead but keeps task routine unknown and pending deletes`(@TempDir dir: File) = runTest {
         val harness = Harness(this, dir, emptyList())
         try {
             for ((id, origin) in listOf(
                 "gone" to SessionOrigin.USER,
+                "deleting" to SessionOrigin.USER,
                 "routine" to SessionOrigin.ROUTINE,
                 "task" to SessionOrigin.TASK,
                 "unknown" to SessionOrigin.UNKNOWN,
@@ -394,23 +514,31 @@ class ThreadReadAheadTest {
                 assertTrue(harness.cache.saveReadAhead(thread(id), summary(id, origin = origin), "host"))
             }
             harness.cache.flushNow()
+            harness.source.pendingDeletes += "deleting"
             harness.connect()
             harness.readAhead.tidyForTest()
             harness.cache.flushNow()
             assertNull(harness.cache.thread("gone", "host"))
-            assertTrue(harness.cache.thread("routine", "host") != null)
-            assertTrue(harness.cache.thread("task", "host") != null)
-            assertTrue(harness.cache.thread("unknown", "host") != null)
-        } finally { harness.close() }
+            assertNotNull(harness.cache.thread("deleting", "host"))
+            assertNotNull(harness.cache.thread("routine", "host"))
+            assertNotNull(harness.cache.thread("task", "host"))
+            assertNotNull(harness.cache.thread("unknown", "host"))
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
     fun `sync removes cached sessions archived directly or through a parent`(@TempDir dir: File) = runTest {
-        val harness = Harness(this, dir, listOf(
-            summary("child", parentId = "parent"),
-            summary("parent", archivedAt = 9.0),
-            summary("other"),
-        ))
+        val harness = Harness(
+            this,
+            dir,
+            listOf(
+                summary("child", parentId = "parent"),
+                summary("parent", archivedAt = 9.0),
+                summary("other"),
+            ),
+        )
         try {
             for (id in listOf("child", "parent", "other")) {
                 assertTrue(harness.cache.saveReadAhead(thread(id), harness.source.summaries.getValue(id), "host"))
@@ -421,8 +549,10 @@ class ThreadReadAheadTest {
             harness.cache.flushNow()
             assertNull(harness.cache.thread("child", "host"))
             assertNull(harness.cache.thread("parent", "host"))
-            assertTrue(harness.cache.thread("other", "host") != null)
-        } finally { harness.close() }
+            assertNotNull(harness.cache.thread("other", "host"))
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
@@ -440,26 +570,37 @@ class ThreadReadAheadTest {
 
             assertNotNull(harness.cache.thread("archived", "host"))
             assertNull(harness.cache.notes("host"))
-        } finally { harness.close() }
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
-    fun `archiving or deleting the active session cancels the snapshot request`(@TempDir dir: File) = runTest {
+    fun `archiving or deleting the active session cancels the snapshot request and continues to the next`(@TempDir dir: File) = runTest {
         for (target in listOf("self", "parent", "delete")) {
             val activeId = if (target == "parent") "child" else "self"
             val sessions = if (target == "parent") {
-                listOf(summary("child", parentId = "parent"), summary("parent"))
+                listOf(
+                    summary("child", updatedAt = 5.0, parentId = "parent"),
+                    summary("parent", updatedAt = 4.0),
+                    summary("next", updatedAt = 1.0),
+                )
             } else {
-                listOf(summary("self"))
+                listOf(summary("self", updatedAt = 5.0), summary("next", updatedAt = 1.0))
             }
-            val harness = Harness(this, File(dir, target), sessions, readDelay = { awaitCancellation() })
+            val harness = Harness(
+                this,
+                File(dir, target),
+                sessions,
+                readDelay = { id -> if (id == activeId) awaitCancellation() },
+            )
             try {
                 harness.connect()
                 advanceTimeBy(2_000)
                 runCurrent()
                 harness.readStarted.await()
                 if (target == "delete") {
-                    harness.source.summaries = emptyMap()
+                    harness.source.summaries = harness.source.summaries - activeId
                     harness.readAhead.cancelSessions(setOf(activeId))
                     harness.cache.remove(listOf(activeId), "host")
                 } else {
@@ -470,26 +611,36 @@ class ThreadReadAheadTest {
                     harness.readAhead.tidy()
                 }
                 runCurrent()
+                harness.readAhead.awaitIdleForTest()
 
                 assertEquals(listOf(activeId), harness.cancelled)
                 assertFalse(harness.readAhead.isReadingForTest())
                 assertNull(harness.cache.thread(activeId, "host"))
-            } finally { harness.close() }
+                assertNotNull(harness.cache.thread("next", "host"))
+            } finally {
+                harness.close()
+            }
         }
     }
 
     @Test
     fun `archive tidy invalidates a queued cache write before it reaches disk`(@TempDir dir: File) = runTest {
-        val harness = Harness(this, dir, listOf(
-            summary("parent", archivedAt = 5.0),
-            summary("child", parentId = "parent"),
-        ))
+        val harness = Harness(
+            this,
+            dir,
+            listOf(
+                summary("parent", archivedAt = 5.0),
+                summary("child", parentId = "parent"),
+            ),
+        )
         try {
             harness.cache.save(thread("child"), "host")
             harness.readAhead.tidyForTest()
             harness.cache.flushNow()
             assertNull(harness.cache.thread("child", "host"))
-        } finally { harness.close() }
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
@@ -512,7 +663,9 @@ class ThreadReadAheadTest {
             harness.readAhead.update()
             idle(harness.readAhead)
             assertEquals(listOf("refused", "refused"), harness.asked)
-        } finally { harness.close() }
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
@@ -530,7 +683,9 @@ class ThreadReadAheadTest {
             idle(harness.readAhead)
             assertEquals(listOf("too-large"), harness.asked)
             assertNull(harness.cache.thread("too-large", "host"))
-        } finally { harness.close() }
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
@@ -543,13 +698,18 @@ class ThreadReadAheadTest {
             summary("unread", 4.0, attention = SessionAttention.UNREAD),
             summary("failed", 5.0, status = SessionStatus.FAILED, attention = SessionAttention.ERROR),
             summary("running", 6.0, status = SessionStatus.RUNNING),
-            summary("wait", 0.0, status = SessionStatus.AWAITING_PERMISSION),
-        ).map { if (it.id == "wait") it.copy(permissionCount = 1) else it }.associateBy { it.id }
-        assertEquals(
-            listOf("wait", "running", "failed", "unread", "bot", "new", "bot-old", "old"),
-            ThreadReadAhead.likelyForTest(all, 30),
-        )
+            summary("wait", 0.0, status = SessionStatus.AWAITING_PERMISSION, attention = SessionAttention.PERMISSION),
+            summary("archived", 10.0, archivedAt = 11.0),
+            summary("below", 10.0, parentId = "archived"),
+            summary("sub-agent", 10.0, origin = SessionOrigin.SUBAGENT, parentId = "new"),
+            summary("prepared", 10.0, prepared = true),
+            summary("unknown", 10.0, origin = SessionOrigin.UNKNOWN),
+        ).associateBy { it.id }
+        val expectedOrder = listOf("wait", "running", "failed", "unread", "bot", "new", "bot-old", "old")
+        assertEquals(expectedOrder, ThreadReadAhead.likelyForTest(all, 30))
+        assertEquals(expectedOrder.take(3), ThreadReadAhead.likelyForTest(all, 3))
     }
+
     @Test
     fun `read-ahead waits the full ten-minute rest after a slow response`(@TempDir dir: File) = runTest {
         val harness = Harness(
@@ -579,63 +739,93 @@ class ThreadReadAheadTest {
             runCurrent()
             harness.readAhead.awaitIdleForTest()
             assertEquals(listOf("slow", "other", "slow"), harness.asked)
-        } finally { harness.close() }
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
-    fun `parent and self archive or confirmed removal during a read leave no file`(@TempDir dir: File) = runTest {
-        for (change in listOf("self", "parent", "delete")) {
-            val sessions = if (change == "parent") {
-                listOf(summary("child", parentId = "parent"), summary("parent"))
-            } else {
-                listOf(summary("self"))
-            }
+    fun `parent self other archive or confirmed removal during a read behaves consistently and restores`(@TempDir dir: File) = runTest {
+        for (change in listOf("child", "parent", "other", "delete")) {
+            val sessions = listOf(
+                summary("child", parentId = "parent"),
+                summary("parent"),
+                summary("other"),
+            )
             val harness = Harness(this, File(dir, change), sessions)
             try {
+                harness.source.followed += setOf("parent", "other")
                 harness.onRead = { id ->
                     if (change == "delete") {
-                        harness.source.summaries = emptyMap()
+                        harness.source.summaries = harness.source.summaries - id
                         harness.cache.remove(listOf(id), "host")
                     } else {
-                        val changed = harness.source.summaries.toMutableMap()
-                        val target = if (change == "parent") "parent" else id
-                        changed[target] = changed.getValue(target).copy(archivedAt = 9.0)
-                        harness.source.summaries = changed
+                        val old = harness.source.summaries.getValue(change)
+                        val archived = old.copy(archivedAt = 9.0)
+                        harness.source.summaries = harness.source.summaries + (change to archived)
+                        harness.readAhead.changed(old, archived)
                         harness.readAhead.tidy()
                     }
                 }
                 harness.connect()
                 idle(harness.readAhead)
-                assertTrue(harness.cache.thread(if (change == "parent") "child" else "self", "host") == null)
-            } finally { harness.close() }
+                harness.cache.flushNow()
+                val kept = change == "other"
+                assertEquals(listOf("child"), harness.asked)
+                assertEquals(kept, harness.cache.thread("child", "host") != null)
+                assertEquals(if (kept) listOf("child") else emptyList(), harness.source.completed)
+
+                // Restoring without changing updatedAt must read the session again.
+                if (change == "child" || change == "parent") {
+                    harness.onRead = {}
+                    val old = harness.source.summaries.getValue(change)
+                    val restored = old.copy(archivedAt = null)
+                    harness.source.summaries = harness.source.summaries + (change to restored)
+                    harness.readAhead.changed(old, restored)
+                    harness.readAhead.update()
+                    idle(harness.readAhead)
+                    assertNotNull(harness.cache.thread("child", "host"))
+                    assertEquals(listOf("child"), harness.source.completed)
+                }
+            } finally {
+                harness.close()
+            }
         }
     }
 
     @Test
     fun `archiving self parent or another session during cache write is rechecked`(@TempDir dir: File) = runTest {
         for (target in listOf("child", "parent", "other")) {
-            val harness = Harness(this, File(dir, target), listOf(
-                summary("child", parentId = "parent"),
-                summary("parent"),
-                summary("other"),
-            ))
+            val harness = Harness(
+                this,
+                File(dir, target),
+                listOf(
+                    summary("child", parentId = "parent"),
+                    summary("parent"),
+                    summary("other"),
+                ),
+            )
             try {
                 harness.source.followed += setOf("parent", "other")
-                harness.connect()
-                harness.source.resetSummaryReads()
-                harness.source.onSummariesRead = { count ->
-                    if (count == 4) {
+                var archivedAfterWrite = false
+                harness.source.onSummariesRead = {
+                    if (!archivedAfterWrite && harness.cache.threadFileForTest("child", "host").exists()) {
+                        archivedAfterWrite = true
                         harness.source.summaries = harness.source.summaries.toMutableMap().apply {
                             this[target] = getValue(target).copy(archivedAt = 5.0)
                         }
-                        harness.source.onSummariesRead = null
                     }
                 }
+                harness.connect()
                 idle(harness.readAhead)
                 harness.cache.flushNow()
-                val expected = if (target == "other") "child" else null
-                assertEquals(expected, harness.cache.thread("child", "host")?.session?.get("id")?.toString()?.trim('"'))
-            } finally { harness.close() }
+                assertTrue(archivedAfterWrite)
+                val kept = target == "other"
+                assertEquals(kept, harness.cache.thread("child", "host") != null)
+                assertEquals(if (kept) listOf("child") else emptyList(), harness.source.completed)
+            } finally {
+                harness.close()
+            }
         }
     }
 
@@ -651,7 +841,25 @@ class ThreadReadAheadTest {
             runCurrent()
             assertEquals(listOf("late"), harness.cancelled)
             assertNull(harness.cache.thread("late", "host"))
-        } finally { harness.close() }
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `snapshot arriving after stop is not saved`(@TempDir dir: File) = runTest {
+        val harness = Harness(this, dir, listOf(summary("late")))
+        try {
+            harness.onRead = { harness.readAhead.stop() }
+            harness.connect()
+            idle(harness.readAhead)
+            harness.cache.flushNow()
+            assertEquals(listOf("late"), harness.asked)
+            assertNull(harness.cache.thread("late", "host"))
+            assertTrue(harness.source.completed.isEmpty())
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
@@ -667,7 +875,9 @@ class ThreadReadAheadTest {
             runCurrent()
             assertEquals(listOf("a"), harness.cancelled)
             assertNull(harness.cache.thread("a", "host"))
-        } finally { harness.close() }
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
@@ -683,34 +893,58 @@ class ThreadReadAheadTest {
             runCurrent()
             assertEquals(listOf("a"), harness.cancelled)
             assertNull(harness.cache.thread("a", "host"))
-            harness.readAhead.disconnected()
+
+            // Updates on the same connection must not start reading again.
             harness.readDelay = {}
+            val old = harness.source.summaries.getValue("a")
+            val updated = old.copy(updatedAt = 2.0)
+            harness.source.summaries = mapOf("a" to updated)
+            harness.readAhead.changed(old, updated)
+            harness.readAhead.update()
+            runCurrent()
+            assertFalse(harness.readAhead.isReadingForTest())
+            assertNull(harness.cache.thread("a", "host"))
+
+            harness.readAhead.disconnected()
             harness.connect()
             idle(harness.readAhead)
             assertEquals(listOf("a", "a"), harness.asked)
-            assertTrue(harness.cache.thread("a", "host") != null)
-        } finally { harness.close() }
+            assertNotNull(harness.cache.thread("a", "host"))
+        } finally {
+            harness.close()
+        }
     }
 
     @Test
     fun `host timestamps including a ten-minute phone clock skew determine whether to reread`(@TempDir dir: File) = runTest {
         for (offset in listOf(-600_000.0, 600_000.0)) {
             val timestamp = System.currentTimeMillis().toDouble() + offset
-            val seed = DeviceCache(File(dir, offset.toLong().toString()))
+            val folder = File(dir, offset.toLong().toString())
+            val first = Harness(this, folder, listOf(summary("same", timestamp)))
             try {
-                assertTrue(seed.saveReadAhead(thread("same", timestamp), summary("same", timestamp), "host"))
-                seed.flushNow()
-                val harness = Harness(this, seed.folder, listOf(summary("same", timestamp)))
-                try {
-                    harness.connect()
-                    idle(harness.readAhead)
-                    assertTrue(harness.asked.isEmpty())
-                    harness.source.summaries = mapOf("same" to summary("same", timestamp + 1))
-                    harness.readAhead.update()
-                    idle(harness.readAhead)
-                    assertEquals(listOf("same"), harness.asked)
-                } finally { harness.close() }
-            } finally { seed.close() }
+                first.connect()
+                idle(first.readAhead)
+                assertEquals(listOf("same"), first.asked)
+                first.readAhead.disconnected()
+                first.connect()
+                idle(first.readAhead)
+                assertEquals(listOf("same"), first.asked)
+            } finally {
+                first.close()
+            }
+
+            val next = Harness(this, folder, listOf(summary("same", timestamp)))
+            try {
+                next.connect()
+                idle(next.readAhead)
+                assertTrue(next.asked.isEmpty())
+                next.source.summaries = mapOf("same" to summary("same", timestamp + 1))
+                next.readAhead.update()
+                idle(next.readAhead)
+                assertEquals(listOf("same"), next.asked)
+            } finally {
+                next.close()
+            }
         }
     }
 
@@ -722,7 +956,33 @@ class ThreadReadAheadTest {
             harness.connect()
             idle(harness.readAhead)
             assertEquals(listOf("other"), harness.asked)
-        } finally { harness.close() }
-    }
 
+            // Its screen saves it while awaiting permission, then leaves once answered and running.
+            val awaiting = summary(
+                "open",
+                status = SessionStatus.AWAITING_PERMISSION,
+                attention = SessionAttention.PERMISSION,
+                permissionCount = 1,
+            )
+            val prev = harness.source.summaries.getValue("open")
+            harness.source.summaries = harness.source.summaries + ("open" to awaiting)
+            harness.readAhead.changed(prev, awaiting)
+            harness.cache.save(thread("open"), "host", 10_000L)
+            harness.cache.flushNow()
+
+            val running = awaiting.copy(
+                status = SessionStatus.RUNNING,
+                attention = SessionAttention.NONE,
+                permissionCount = 0,
+            )
+            harness.source.summaries = harness.source.summaries + ("open" to running)
+            harness.readAhead.changed(awaiting, running)
+            harness.source.followed.clear()
+            harness.readAhead.update()
+            idle(harness.readAhead)
+            assertEquals(listOf("other"), harness.asked)
+        } finally {
+            harness.close()
+        }
+    }
 }

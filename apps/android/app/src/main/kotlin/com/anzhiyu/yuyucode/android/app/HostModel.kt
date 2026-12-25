@@ -984,7 +984,14 @@ class HostModel(
     private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
     private val sessionModels = LinkedHashMap<String, SessionModel>()
     private val pendingTaskDeleteSessions = hashMapOf<Pair<String, Double>, Set<String>>()
-    private val deletedSessionIds = hashSetOf<String>()
+    private val deletedSessionIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    @Volatile
+    private var savesCache = true
+    @Volatile
+    private var cacheSummariesSnapshot: Map<String, SessionSummary> = emptyMap()
+    @Volatile
+    private var archivedTaskStepSessionIds: Set<String> = emptySet()
+    private var hasLiveSessions = false
     private val shownSessionIds = LinkedHashSet<String>()
     private val shownMutex = Mutex()
     private var shownRetry: Job? = null
@@ -1397,7 +1404,7 @@ class HostModel(
         get() = hostCache.summaries
 
     override val isInForeground: Boolean
-        get() = isAppForeground
+        get() = isAppForeground && (app?.isAppInForegroundForReadAhead() ?: true)
 
     override val isAwaited: Boolean
         get() = app?.hasAwaitedHostRequest() ?: asking.awaited.value
@@ -1413,8 +1420,14 @@ class HostModel(
         sessionModels[sessionId]?.releaseThreadIfIdle()
     }
 
+    override fun isPendingDelete(sessionId: String): Boolean = hostCache.isPendingDelete(sessionId)
+
     internal fun updateReadAheadEligibility() {
         readAhead?.update()
+    }
+
+    internal fun onNetworkChanged() {
+        readAhead?.networkChanged()
     }
 
     internal fun hasAwaitedUserRequest(): Boolean = asking.awaited.value
@@ -1567,13 +1580,17 @@ class HostModel(
         // awaiting `sessionWatches.flush(...)` on reconnect always follow the re-sent watch RPC.
         if (st is ConnectionState.Online) {
             if (shouldRefreshIfOnline) {
+                hasLiveSessions = false
                 readAhead?.connected()
                 sessionWatches.reconnected()
             } else {
-                if (hasLiveLists) readAhead?.synced() else readAhead?.connected()
+                if (hasLiveLists && hasLiveSessions) readAhead?.synced() else readAhead?.connected()
                 sessionWatches.resumed()
             }
         } else {
+            if (st is ConnectionState.Offline || st is ConnectionState.Failed) {
+                hasLiveSessions = false
+            }
             readAhead?.disconnected()
             sessionWatches.disconnected()
         }
@@ -1887,6 +1904,7 @@ class HostModel(
                     cancelConflictRetryJob()
                     sessionsRevision = null
                     hasLiveLists = false
+                    hasLiveSessions = false
                     hasLiveTasks = false
                     hasLiveAgents = false
                     hasSyncedBotList = false
@@ -1910,10 +1928,12 @@ class HostModel(
                     locallySyncedBotAvatarVersions.clear()
                     botAvatarCache.clear()
                     BotAvatarRegistry.evictHost(id)
+                    stopSavingCache()
                     deviceCache?.remove(id)
                     client.pictures.clearAll()
                     sessionBlobCache.clear()
                     clearPendingDeleteDrafts()
+                    pendingTaskDeleteSessions.clear()
                     stopSavingDrafts()
                     drafts?.remove(id)
                     app?.onHostForgotten(id)
@@ -2082,6 +2102,7 @@ class HostModel(
                         }
                     }.orEmpty()
                     hostCache.apply(effectiveEvent)
+                    syncCacheGuardSnapshot()
                     if (removedTaskSessions.isNotEmpty()) forgetDeletedSessionPictures(removedTaskSessions)
                     if (effectiveEvent is HostEventMessage.SessionSummaryUpdated) {
                         oldSummary?.let { readAhead?.changed(it, effectiveEvent.summary) }
@@ -2213,7 +2234,7 @@ class HostModel(
 
     private fun persistLists() {
         // 仅当内存缓存已建立完整列表且处于在线或实时数据态时写盘，避免覆盖已有完整离线快照
-        if (hostCache.loaded && (hasLiveLists || isOnline || remote == null)) {
+        if (savesCache && hostCache.loaded && (hasLiveLists || isOnline || remote == null)) {
             deviceCache?.save(hostCache.cached(), id)
         }
     }
@@ -2568,6 +2589,7 @@ class HostModel(
                     concurrentEvents = concurrentSessionEvents,
                     syncEpochUnchanged = sessionsSyncEpoch.get() == startSessionsSyncEpoch,
                 )
+                hasLiveSessions = true
                 sessionsApplied = true
                 anyCoreApplied = true
                 anyDataApplied = true
@@ -2634,6 +2656,12 @@ class HostModel(
                     for (event in recordedEvents[ListDomain.TASKS].orEmpty()) {
                         hostCache.apply(event)
                     }
+                }
+                syncCacheGuardSnapshot()
+                val summariesAfterTasks = hostCache.summaries
+                for ((sessionId, updated) in summariesAfterTasks) {
+                    val previous = summariesBefore[sessionId] ?: continue
+                    if (previous != updated) readAhead?.changed(previous, updated)
                 }
                 val pendingTaskIds = pendingTaskDeleteSessions.keys.mapTo(hashSetOf()) { it.first }
                 val removedTaskSteps = tasksBefore
@@ -2732,7 +2760,7 @@ class HostModel(
                 artifactTitles.changed()
             }
             runCatching { app?.syncWidgetsAndLiveNotifications() }
-            if (sessionsApplied && cycleSettled) readAhead?.synced()
+            if (canFinalizeLiveSync && hasLiveSessions) readAhead?.synced()
             if (canFinalizeLiveSync) return
         }
 
@@ -2834,8 +2862,25 @@ class HostModel(
                 sessionsRevision = null
             }
         }
-        val deletedSessionIds = hostCache.deletedSessions(summariesBefore)
+        syncCacheGuardSnapshot()
+        val summariesAfter = hostCache.summaries
+        var anyArchived = false
+        for ((sessionId, updated) in summariesAfter) {
+            val previous = summariesBefore[sessionId]
+            if (previous != null && previous != updated) {
+                readAhead?.changed(previous, updated)
+            }
+            if (updated.archivedAt != null && previous?.archivedAt == null) {
+                anyArchived = true
+            }
+        }
+        val explicitlyRemoved = when (result) {
+            is SessionsFetchResult.Delta -> if (result.delta.full) emptySet() else result.delta.removed.toSet()
+            is SessionsFetchResult.Legacy -> emptySet()
+        }
+        val deletedSessionIds = hostCache.deletedSessions(summariesBefore) + explicitlyRemoved
         forgetDeletedSessionPictures(deletedSessionIds)
+        if (anyArchived) readAhead?.tidy()
         synchronized(listRevisionLock) {
             sessionSummaryChangeSeq += 1L
             sessionsBaselineChangeSeq = sessionSummaryChangeSeq
@@ -2990,6 +3035,7 @@ class HostModel(
     }
 
     private fun publishCache() {
+        syncCacheGuardSnapshot()
         val visibleAgents = hostCache.agents.filter { it.disabled != true && it.hidden != true }
         val limits = visibleAgents.flatMap { it.limits }
         val orderedBots = BotView.homeOrdered(hostCache.bots.values.toList())
@@ -3342,11 +3388,34 @@ class HostModel(
         savesDrafts = false
     }
 
+    /** Keeps a session still on screen from writing cache again once the host is removed or forgotten. */
+    fun stopSavingCache() {
+        savesCache = false
+        readAhead?.stop()
+    }
+
+    private fun syncCacheGuardSnapshot() {
+        cacheSummariesSnapshot = hostCache.summaries
+        archivedTaskStepSessionIds = hostCache.tasks.values.asSequence()
+            .filter { it.archivedAt != null }
+            .flatMap { it.steps.asSequence() }
+            .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
+            .toHashSet()
+    }
+
+    private fun canSaveThread(sessionId: String): Boolean {
+        if (!savesCache) return false
+        val summaries = cacheSummariesSnapshot
+        if (isSessionArchived(summaries, sessionId)) return false
+        if (sessionId in archivedTaskStepSessionIds) return false
+        if (sessionId in deletedSessionIds && sessionId !in summaries) return false
+        return true
+    }
+
     fun cacheThread(thread: ThreadState) {
-        if (hostCache.isArchived(thread.session.id) ||
-            thread.session.id in deletedSessionIds && thread.session.id !in hostCache.summaries
-        ) return
-        deviceCache?.save(thread, id)
+        val sessionId = thread.session.id
+        if (!canSaveThread(sessionId)) return
+        deviceCache?.save(thread, id, shouldWrite = { canSaveThread(sessionId) })
     }
 
     /** 仅在用户注视电脑仪表盘或负载详情页时申请 `host.load.watch` 租约并按协议定期续约，离开即退订。 */
@@ -3486,13 +3555,17 @@ class HostModel(
     fun archiveSession(sessionId: String, cascadeChildren: Boolean = true) {
         val at = System.currentTimeMillis().toDouble()
         hostCache.archiveNow(sessionId, subSessions = cascadeChildren, at = at)
-        readAhead?.tidy()
+        syncCacheGuardSnapshot()
+        readAhead?.cancelSessions(
+            hostCache.summaries.keys.filter { isSessionArchived(hostCache.summaries, it) },
+        )
         readAhead?.update()
         publishCache()
         scope.launch {
             runCatching {
                 client.archive(sessionId, subSessions = cascadeChildren)
                 hostCache.archiveSettled(sessionId, at = at, archived = true)
+                syncCacheGuardSnapshot()
                 readAhead?.tidy()
                 readAhead?.update()
                 publishCache()
@@ -3505,6 +3578,7 @@ class HostModel(
                 )
             }.onFailure {
                 hostCache.archiveSettled(sessionId, at = at, archived = false)
+                syncCacheGuardSnapshot()
                 readAhead?.update()
                 publishCache()
                 reportActionError(it.message)
@@ -3634,21 +3708,40 @@ class HostModel(
         }
     }
 
+    private fun taskStepSessionIds(taskId: String): Set<String> = buildSet {
+        hostCache.tasks[taskId]?.steps.orEmpty()
+            .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
+            .forEach(::add)
+        hostCache.summaries.values
+            .filter { it.task?.taskId == taskId }
+            .forEach { add(it.id) }
+    }
+
     /** Holds a workflow task and its step sessions while dust sweep plays. */
     fun holdDeleteTask(taskId: String): Pair<Double, Set<String>> {
-        val token = System.nanoTime().toDouble()
-        val steps = hostCache.holdDeleteTask(taskId, at = token) +
-            hostCache.tasks[taskId]?.steps.orEmpty().mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
+        val token = nextDeleteToken()
+        val preSteps = taskStepSessionIds(taskId)
+        val steps = hostCache.holdDeleteTask(taskId, at = token) + preSteps
         readAhead?.cancelSessions(steps)
-        pendingTaskDeleteSessions[taskId to token] = steps
+        if (steps.isNotEmpty() || hostCache.tasks[taskId] != null) {
+            pendingTaskDeleteSessions[taskId to token] = steps
+        }
         return token to steps
     }
 
     /** Commits removal of a held workflow task once the dust sweep passes the row. */
     fun commitDeleteTask(taskId: String, token: Double) {
-        val steps = hostCache.commitDeleteTask(taskId, at = token) +
-            pendingTaskDeleteSessions[taskId to token].orEmpty()
-        pendingTaskDeleteSessions[taskId to token] = steps
+        val wasPresent = hostCache.tasks[taskId] != null
+        val preSteps = taskStepSessionIds(taskId)
+        val key = taskId to token
+        val committed = hostCache.commitDeleteTask(taskId, at = token)
+        val removedFromCache = wasPresent && hostCache.tasks[taskId] == null
+        if (!removedFromCache && committed.isEmpty()) return
+        val pendingSteps = pendingTaskDeleteSessions[key]
+        val steps = committed + preSteps + pendingSteps.orEmpty()
+        if (pendingSteps != null) {
+            pendingTaskDeleteSessions[key] = steps
+        }
         sessionOutputsCache.removeAll(steps)
         for (sid in steps) {
             removeSessionModel(sid)
@@ -3663,9 +3756,9 @@ class HostModel(
 
     /** Immediately removes a workflow task optimistically and returns its settle token. */
     fun deleteTaskNow(taskId: String): Double {
-        val token = System.nanoTime().toDouble()
-        val steps = hostCache.deleteTaskNow(taskId, at = token) +
-            hostCache.tasks[taskId]?.steps.orEmpty().mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
+        val token = nextDeleteToken()
+        val preSteps = taskStepSessionIds(taskId)
+        val steps = hostCache.deleteTaskNow(taskId, at = token) + preSteps
         readAhead?.cancelSessions(steps)
         pendingTaskDeleteSessions[taskId to token] = steps
         sessionOutputsCache.removeAll(steps)
@@ -3685,6 +3778,7 @@ class HostModel(
     fun settleDeleteTask(taskId: String, token: Double, deleted: Boolean) {
         val stepSessions = pendingTaskDeleteSessions.remove(taskId to token).orEmpty()
         hostCache.deleteTaskSettled(taskId, at = token, deleted = deleted)
+        syncCacheGuardSnapshot()
         if (deleted) forgetDeletedSessionPictures(stepSessions)
         readAhead?.update()
         publishCache()
@@ -5296,7 +5390,7 @@ class HostModel(
         synchronized(gitWatchLock) {
             gitWatchTails.clear()
         }
-        readAhead?.stop()
+        stopSavingCache()
         sessionWatches.disconnected()
         disposeAllSessionModels()
         scope.cancel()

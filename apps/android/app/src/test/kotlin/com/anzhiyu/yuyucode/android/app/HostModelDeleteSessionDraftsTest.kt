@@ -610,7 +610,14 @@ class HostModelDeleteSessionDraftsTest {
         val host = sampleHost(channel, drafts, cache)
         try {
             host.refreshAll()
-            host.sessionModel("gone").updateDraft("keep this draft")
+            val model = host.sessionModel("gone")
+            model.updateDraft("keep this draft")
+            model.adoptPreSessionDraft(
+                text = "",
+                attachments = listOf(
+                    Attachment(id = "keep-image", type = "image", name = "keep.png", mimeType = "image/png"),
+                ),
+            )
             cache.save(cachedThread("gone"), host.id)
             cache.flushNow()
             drafts.flushNow()
@@ -622,6 +629,216 @@ class HostModelDeleteSessionDraftsTest {
 
             assertNull(cache.thread("gone", host.id))
             assertEquals("keep this draft", drafts.read(host.id, "gone")?.text)
+            assertEquals(listOf("keep-image"), drafts.read(host.id, "gone")?.attachments?.map { it.id })
+        } finally {
+            host.stop()
+            cache.close()
+        }
+    }
+
+    @Test
+    fun `deleteTaskNow and settleDeleteTask clear step caches even when steps are not in sessions list`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val task = TaskSummary(
+            id = "task-1",
+            projectPath = "/work/demo",
+            title = "Task 1",
+            workflowId = "workflow-1",
+            workflowName = "Workflow 1",
+            steps = listOf(
+                TaskStepSummary(id = "step-1", name = "Step 1", sessionId = "step-1"),
+                TaskStepSummary(id = "step-2", name = "Step 2", sessionId = "step-2"),
+            ),
+        )
+        // Real hosts do not list workflow step sessions in sessions.list.
+        val channel = channelWithSessions(listOf(sampleSummary("other")))
+            .handle("tasks.list") { YuyuJson.encodeToJsonElement(listOf(task)) }
+        val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
+        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        try {
+            host.refreshAll()
+            for (id in listOf("step-1", "step-2", "other")) cache.save(cachedThread(id), host.id)
+            cache.flushNow()
+
+            val rollbackToken = host.deleteTaskNow("task-1")
+            host.settleDeleteTask("task-1", rollbackToken, deleted = false)
+            cache.flushNow()
+            assertNotNull(cache.thread("step-1", host.id))
+            assertNotNull(cache.thread("step-2", host.id))
+
+            val confirmToken = host.deleteTaskNow("task-1")
+            host.settleDeleteTask("task-1", confirmToken, deleted = true)
+            cache.flushNow()
+            assertNull(cache.thread("step-1", host.id))
+            assertNull(cache.thread("step-2", host.id))
+            assertNotNull(cache.thread("other", host.id))
+        } finally {
+            host.stop()
+            cache.close()
+        }
+    }
+
+    @Test
+    fun `holdDeleteTask settled before commitDeleteTask clears step caches and ignores stale commits`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val task = TaskSummary(
+            id = "task-1",
+            projectPath = "/work/demo",
+            title = "Task 1",
+            workflowId = "workflow-1",
+            workflowName = "Workflow 1",
+            steps = listOf(TaskStepSummary(id = "step-1", name = "Step 1", sessionId = "step-1")),
+        )
+        val channel = channelWithSessions(listOf(sampleSummary("other")))
+            .handle("tasks.list") { YuyuJson.encodeToJsonElement(listOf(task)) }
+        val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
+        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        try {
+            host.refreshAll()
+            cache.save(cachedThread("step-1"), host.id)
+            cache.save(cachedThread("other"), host.id)
+            cache.flushNow()
+
+            val (token, heldSteps) = host.holdDeleteTask("task-1")
+            assertEquals(setOf("step-1"), heldSteps)
+            // Host confirms before the sweep finishes.
+            host.settleDeleteTask("task-1", token, deleted = true)
+            host.commitDeleteTask("task-1", token)
+            cache.flushNow()
+
+            assertNull(cache.thread("step-1", host.id))
+            assertNotNull(cache.thread("other", host.id))
+        } finally {
+            host.stop()
+            cache.close()
+        }
+    }
+
+    @Test
+    fun `cacheThread skips archived or deleted sessions and blocks writes archived during debounce`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val sessions = listOf(sampleSummary("parent"), sampleSummary("child", parentId = "parent"), sampleSummary("deleted"))
+        val channel = channelWithSessions(sessions)
+        val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 60_000L)
+        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        try {
+            host.refreshAll()
+
+            // Queue child in debounce, then archive its parent before the write flushes.
+            host.cacheThread(cachedThread("child"))
+            channel.emitEvent(
+                "session.summary",
+                buildJsonObject {
+                    put("type", "session.summary")
+                    put("summary", YuyuJson.encodeToJsonElement(sampleSummary("parent").copy(archivedAt = 2_000.0)))
+                },
+            )
+            cache.flushNow()
+            assertNull(cache.thread("child", host.id))
+
+            // Opening an archived session later must not write a cache file either.
+            host.cacheThread(cachedThread("child"))
+            cache.flushNow()
+            assertNull(cache.thread("child", host.id))
+
+            // A deleted session must not write a cache file.
+            channel.emitEvent(
+                "session.removed",
+                buildJsonObject {
+                    put("type", "session.removed")
+                    put("sessionId", "deleted")
+                },
+            )
+            host.cacheThread(cachedThread("deleted"))
+            cache.flushNow()
+            assertNull(cache.thread("deleted", host.id))
+        } finally {
+            host.stop()
+            cache.close()
+        }
+    }
+
+    @Test
+    fun `didReadAhead releases idle off-screen thread memory but preserves on-screen and unsent models`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val sessions = listOf(sampleSummary("idle"), sampleSummary("active"), sampleSummary("unsent"))
+        val channel = channelWithSessions(sessions)
+            .handle("sessions.watch") { JsonNull }
+            .respondOk("sessions.unwatch")
+            .handle("sessions.context") { JsonNull }
+            .handle("workflows.suggestions") { buildJsonArray {} }
+            .handle("browser.tabs") { buildJsonArray {} }
+            .handle("sessions.shown") { JsonNull }
+            .handle("sessions.open") { params ->
+                val id = params["sessionId"]?.toString()?.trim('"') ?: "idle"
+                YuyuJson.encodeToJsonElement(
+                    SessionSnapshot(
+                        session = buildJsonObject {
+                            put("id", id)
+                            put("agentId", "claude-code")
+                            put("projectPath", "/work/demo")
+                            put("status", "ready")
+                            put("title", "Session $id")
+                            put("createdAt", 1_000.0)
+                            put("updatedAt", 1_000.0)
+                            put("origin", "user")
+                            put("queue", buildJsonArray {})
+                            put("queuePaused", false)
+                        },
+                        entries = emptyList(),
+                        seq = 1,
+                    ),
+                )
+            }
+        val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
+        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        try {
+            host.refreshAll()
+
+            val idleModel = host.sessionModel("idle")
+            idleModel.open()
+            assertNotNull(idleModel.state.value.thread)
+            idleModel.close()
+            assertNotNull(idleModel.state.value.thread)
+            host.didReadAhead("idle")
+            assertNull(idleModel.state.value.thread)
+
+            val activeModel = host.sessionModel("active")
+            activeModel.open()
+            assertNotNull(activeModel.state.value.thread)
+            host.didReadAhead("active")
+            assertNotNull(activeModel.state.value.thread)
+            activeModel.close()
+
+            val unsentModel = host.sessionModel("unsent")
+            unsentModel.open()
+            unsentModel.adoptPreSessionDraft(text = "", attachments = emptyList(), unsent = listOf(unsentText("u1", "queued")))
+            unsentModel.close()
+            assertNotNull(unsentModel.state.value.thread)
+            host.didReadAhead("unsent")
+            assertNotNull(unsentModel.state.value.thread)
+        } finally {
+            host.stop()
+            cache.close()
+        }
+    }
+
+    @Test
+    fun `stopSavingCache blocks subsequent thread writes after host removal`(@TempDir tempDir: File) = runBlocking {
+        val channel = channelWithSessions(listOf(sampleSummary("s1")))
+        val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
+        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        try {
+            host.refreshAll()
+            host.stopSavingCache()
+            cache.remove(host.id)
+            host.cacheThread(cachedThread("s1"))
+            cache.flushNow()
+            assertNull(cache.thread("s1", host.id))
         } finally {
             host.stop()
             cache.close()
