@@ -242,6 +242,9 @@
 .kettu-pickup__status[data-status='waiting'] {
   color: var(--composer-waiting);
 }
+.kettu-pickup__status[data-status='interrupted'] {
+  color: var(--warning);
+}
 .kettu-pickup__status[data-status='failed'] {
   color: var(--danger);
 }

@@ -1600,7 +1600,8 @@
       "title": "接着上次继续",
       "waiting": "等待你批准",
       "working": "进行中",
-      "failed": "出错停止",
+      "failed": "{{ago}}失败",
+      "interrupted": "{{ago}}中断",
       "signIn": "等待登录",
       "finished": "{{ago}}完成"
     },

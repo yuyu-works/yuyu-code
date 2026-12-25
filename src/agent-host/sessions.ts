@@ -2979,10 +2979,45 @@ export class SessionManager {
    * failed once seen, except under the user's own unread mark, which it would hide for good.
    */
   private failureShown(record: SessionRecord, live: Live | undefined): boolean {
-    const session = live?.thread.session
-    if (!live || !session || session.status === 'running') return false
-    if (session.status === 'failed') return !live.errorSeen || !this.markedUnread(record)
-    return Boolean(session.error) && !live.errorSeen
+    if (live) {
+      const { session } = live.thread
+      if (session.status === 'running') return false
+      if (session.status === 'failed') return !live.errorSeen || !this.markedUnread(record)
+      if (session.error && !live.errorSeen) return true
+    }
+    return record.unseenError === true
+  }
+
+  /** Tracks whether the user saw a failure right away, keeping unseen failures across releases. */
+  private noteError(live: Live, at?: number): void {
+    const seen = this.inFront(live.id)
+    live.errorSeen = seen
+    if (seen) {
+      this.clearUnseenError(live.id, live.record)
+      if (live.record.lastViewedAt !== null && !live.record.manualUnread) {
+        const viewed = Math.max(
+          live.record.lastViewedAt,
+          at ?? live.thread.session.updatedAt,
+          live.record.updatedAt,
+        )
+        if (viewed > live.record.lastViewedAt) {
+          live.record.lastViewedAt = viewed
+          if (live.saved) this.saveIndex(live.id)
+        }
+      }
+      return
+    }
+    if (!live.record.unseenError) {
+      live.record.unseenError = true
+      if (live.saved) this.saveIndex(live.id)
+    }
+  }
+
+  private clearUnseenError(sessionId: string, record: SessionRecord, save = true): boolean {
+    if (!record.unseenError) return false
+    delete record.unseenError
+    if (save && this.records.has(sessionId)) this.saveIndex(sessionId)
+    return true
   }
 
   summary(sessionId: string): SessionSummary {
@@ -7158,6 +7193,7 @@ export class SessionManager {
     ])
     live.failure = null
     this.update(live, { status: 'ready', error: null, updatedAt: now })
+    this.noteError(live, now)
     this.save(live)
     this.planContinue(live.record)
     this.touch(live.id)
@@ -10898,7 +10934,12 @@ export class SessionManager {
       live.turn.resumeQueueAfterCancel = false
     }
     const prevStatus = live.thread.session.status
-    if (changes.error) live.errorSeen = this.inFront(live.id)
+    if (changes.error) {
+      if (live.replaying) live.errorSeen = this.inFront(live.id)
+      else this.noteError(live, changes.updatedAt)
+    } else if (!live.replaying && changes.error === null && changes.status === 'running') {
+      this.clearUnseenError(live.id, live.record)
+    }
     // 轮次执行期间若出现报错或进入等待审批，立即取消本轮结束保持已读的预约。
     if (changes.error || changes.status === 'awaiting_permission') {
       if (live.turn) live.turn.markReadOnEnd = false
@@ -15381,7 +15422,11 @@ export class SessionManager {
     if (sameShown) {
       for (const id of next) {
         const record = this.recordOf(id)
-        if (this.persistedUnread(record) || this.live.get(id)?.unread) {
+        if (
+          this.persistedUnread(record) ||
+          this.live.get(id)?.unread ||
+          record.unseenError === true
+        ) {
           this.syncShown(id, { markRead: true })
         }
       }
@@ -15397,7 +15442,11 @@ export class SessionManager {
     for (const id of changed) {
       if (previous?.has(id) && next.has(id)) {
         const record = this.recordOf(id)
-        if (this.persistedUnread(record) || this.live.get(id)?.unread) {
+        if (
+          this.persistedUnread(record) ||
+          this.live.get(id)?.unread ||
+          record.unseenError === true
+        ) {
           this.syncShown(id, { markRead: true })
         }
         continue
@@ -15664,14 +15713,20 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const wasPersistedUnread = this.persistedUnread(record)
     const hadLiveUnread = live?.unread === true
-    const hadUnseenError = live !== undefined && !live.errorSeen
+    const hadPersistedUnseenError = record.unseenError === true
+    const hadUnseenError = (live !== undefined && !live.errorSeen) || hadPersistedUnseenError
     if (live) {
       live.unread = false
       live.errorSeen = true
     }
+    if (hadPersistedUnseenError) {
+      delete record.unseenError
+    }
     // 已读会话切换时不再改写 lastViewedAt，避免每次点击会话重写整份 sessions.json。
-    if (wasPersistedUnread || hadLiveUnread) {
-      record.lastViewedAt = Math.max(this.now(), record.updatedAt)
+    if (wasPersistedUnread || hadLiveUnread || hadPersistedUnseenError) {
+      if (record.origin !== 'subagent') {
+        record.lastViewedAt = Math.max(this.now(), record.updatedAt)
+      }
       // 未读转已读采用 8 秒慢防抖，高频连点多个未读会话合并为单次落盘。
       if (this.records.has(sessionId)) this.saveIndex(sessionId, { delayMs: 8_000 })
       this.touch(sessionId)
@@ -22243,7 +22298,7 @@ export class SessionManager {
       if (cut) {
         const now = this.now()
         this.update(live, { updatedAt: now })
-        if (this.inFront(live.id)) live.record.lastViewedAt = now
+        this.noteError(live, now)
         const stopped: { message: string; detail?: string } = {
           message: notice.title,
           ...(notice.description ? { detail: notice.description } : {}),
@@ -31124,6 +31179,7 @@ export class SessionManager {
     // Starting a new turn supersedes any unseen completion/error notice from the previous turn.
     live.unread = false
     live.errorSeen = true
+    this.clearUnseenError(live.id, live.record, false)
     this.deps.events.seen(live.id)
     // A running turn has no ending, so a list never shows the last one's on it.
     delete live.record.lastTurn
@@ -36778,6 +36834,7 @@ export class SessionManager {
         updatedAt: now,
         ...(pendingRewound ? { rewound: pendingRewound } : {}),
       })
+      this.noteError(live, now)
     } else {
       this.update(live, {
         status: 'ready',
@@ -37222,6 +37279,7 @@ export class SessionManager {
         ...(stowed ? { lastTurn: stowed } : {}),
       }
       delete live.record.lastTurn
+      this.clearUnseenError(live.id, live.record, false)
       this.clearContinueTimer(live.id)
       this.continueRetries.delete(live.id)
       live.setAside = [...aside, ...(live.setAside ?? [])].sort((a, b) => a.pos - b.pos)
