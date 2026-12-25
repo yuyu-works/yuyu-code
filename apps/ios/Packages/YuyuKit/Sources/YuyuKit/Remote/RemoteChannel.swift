@@ -177,6 +177,8 @@ public actor RemoteChannel: HostChannel {
     /// Anti-flap cooldown before failing back to a recovered higher-priority relay tier in
     /// priority routing mode (default 60 seconds).
     public var failbackCooldown: Duration = .seconds(60)
+    /// The clock the paths' round trips are taken by, which a test may turn itself.
+    var now: @Sendable () -> ContinuousClock.Instant = { .now }
 
     public init() {}
   }
@@ -1459,7 +1461,7 @@ public actor RemoteChannel: HostChannel {
       let key = try deviceKey()
       let opened = try await Self.handshake(
         addresses, within: limit, relay: relay, hostKey: host.publicKey, key: key, psk: pairing?.secret,
-        connect: connect)
+        now: timing.now, connect: connect)
       let (transport, ciphers, reach) = (opened.transport, opened.ciphers, opened.reach)
       handshaken.withLock { $0 = true }
       if reach.isRelay { joinedRelay.withLock { $0 = reach } }
@@ -2015,7 +2017,9 @@ public actor RemoteChannel: HostChannel {
         throw DataLaneFailure.Direct.timedOut
       }
       group.addTask {
-        try await handshake(context.addresses, relay: nil, hostKey: context.host.publicKey, key: key, psk: nil) {
+        try await handshake(
+          context.addresses, relay: nil, hostKey: context.host.publicKey, key: key, psk: nil, now: { .now }
+        ) {
           address in
           do {
             let transport = try await context.connect(address)
@@ -2054,11 +2058,12 @@ public actor RemoteChannel: HostChannel {
   /// the time an address has, however long the relay takes.
   private static func handshake(
     _ addresses: [DirectAddress], within limit: Duration? = nil, relay: RelayRoute?, hostKey: Data,
-    key: NoiseKeyPair, psk: Data?, connect: @escaping Connect
+    key: NoiseKeyPair, psk: Data?,
+    now: @escaping @Sendable () -> ContinuousClock.Instant, connect: @escaping Connect
   ) async throws -> Opened {
     try await withThrowingTaskGroup(of: Opened.self) { group in
       @Sendable func shake(_ transport: any Transport, _ reach: HostReach) async throws -> Opened {
-        try await Self.shake(transport, reach, hostKey: hostKey, key: key, psk: psk)
+        try await Self.shake(transport, reach, hostKey: hostKey, key: key, psk: psk, now: now)
       }
       for address in addresses {
         group.addTask {
@@ -2105,12 +2110,13 @@ public actor RemoteChannel: HostChannel {
   /// The Noise handshake as the initiator on a connection just opened, timed from the first
   /// message out to the answer in. The connection is closed when it fails.
   private static func shake(
-    _ transport: any Transport, _ reach: HostReach, hostKey: Data, key: NoiseKeyPair, psk: Data?
+    _ transport: any Transport, _ reach: HostReach, hostKey: Data, key: NoiseKeyPair, psk: Data?,
+    now: @Sendable () -> ContinuousClock.Instant
   ) async throws -> Opened {
     do {
       var handshake = try NoiseHandshake(
         pattern: psk == nil ? .ik : .ikpsk1, role: .initiator(remoteStaticKey: hostKey), staticKey: key, psk: psk)
-      let started = ContinuousClock.now
+      let started = now()
       try transport.send(try handshake.writeMessage())
       let reply: Data
       do {
@@ -2120,7 +2126,7 @@ public actor RemoteChannel: HostChannel {
         if Task.isCancelled { throw error }
         throw Refused()
       }
-      let rtt = ContinuousClock.now - started
+      let rtt = now() - started
       _ = try handshake.readMessage(reply)
       let handshakeHash = try handshake.handshakeHash
       return Opened(
@@ -2180,7 +2186,7 @@ public actor RemoteChannel: HostChannel {
         guard (try? await Task.sleep(for: limit)) != nil else { return }
         await self?.checkUnanswered(check, on: current)
       }
-    case .slow(let since): compareSoon(compareSchedule.slowPingDelay(since: since))
+    case .slow(let since): compareSoon(compareSchedule.slowPingDelay(since: since, at: timing.now()))
     }
   }
 
@@ -2385,10 +2391,10 @@ public actor RemoteChannel: HostChannel {
       return false
     }
     let began = ContinuousClock.now
-    compareSchedule.started(at: began)
+    compareSchedule.started(at: timing.now())
     clearCompareAgain()
     comparing = true
-    let probed = await Self.probe(candidates, hostKey: host.publicKey, key: key, limit: timing.probe)
+    let probed = await Self.probe(candidates, hostKey: host.publicKey, key: key, limit: timing.probe, now: timing.now)
     comparing = false
     var opened: [Opened] = []
     for result in probed {
@@ -2518,14 +2524,15 @@ public actor RemoteChannel: HostChannel {
 
   /// Opens every candidate at once and finishes its handshake without a hello, for its round trip.
   /// Returns once each opened or failed, or after `limit`, which fails the rest, in their order.
-  private static func probe(_ candidates: [Candidate], hostKey: Data, key: NoiseKeyPair, limit: Duration) async
-    -> [ProbeResult]
-  {
+  private static func probe(
+    _ candidates: [Candidate], hostKey: Data, key: NoiseKeyPair, limit: Duration,
+    now: @escaping @Sendable () -> ContinuousClock.Instant
+  ) async -> [ProbeResult] {
     await withTaskGroup(of: (Int, ProbeResult).self) { group in
       for (index, candidate) in candidates.enumerated() {
         group.addTask {
           guard let (transport, reach) = try? await candidate.open() else { return (index, .failed(reach: nil)) }
-          guard let opened = try? await shake(transport, reach, hostKey: hostKey, key: key, psk: nil) else {
+          guard let opened = try? await shake(transport, reach, hostKey: hostKey, key: key, psk: nil, now: now) else {
             return (index, .failed(reach: reach))
           }
           return (index, .opened(opened))
@@ -2706,7 +2713,7 @@ public actor RemoteChannel: HostChannel {
     let (hostKey, deviceKey, limit) = (host.publicKey, deviceKey, timing.attempt)
     let work = Task { () async throws -> Opened in
       let (transport, reach) = try await route()
-      return try await Self.shake(transport, reach, hostKey: hostKey, key: try deviceKey(), psk: nil)
+      return try await Self.shake(transport, reach, hostKey: hostKey, key: try deviceKey(), psk: nil, now: timing.now)
     }
     let deadline = Task {
       guard (try? await Task.sleep(for: limit)) != nil else { return }
@@ -2872,13 +2879,13 @@ public actor RemoteChannel: HostChannel {
       let value: JSONValue
       switch message {
       case .bytes(let stream, let data)?:
-        pings?.hold()
+        pings?.hold(at: timing.now())
         received(data, on: stream)
         counted(bytes: data.count)
         continue
       case .json(let json)?: value = json
       case nil:
-        pings?.hold()
+        pings?.hold(at: timing.now())
         continue
       }
       let type = value["type"]?.stringValue
@@ -3016,11 +3023,11 @@ public actor RemoteChannel: HostChannel {
           }
         }
       case "ping":
-        pings?.hold()
+        pings?.hold(at: timing.now())
         if session?.version ?? 0 >= keepaliveVersion { sendJSON(["type": "pong"]) }
       case "pong":
         session?.answeredAt = .now
-        if let step = pings?.answered(&times) { timePath(step) }
+        if let step = pings?.answered(&times, at: timing.now()) { timePath(step) }
       case "closing":
         // A reason this side does not know yet reconnects as after a drop.
         return .closing(value["reason"]?.stringValue.flatMap(ClosingReason.init(rawValue:)))
@@ -3226,7 +3233,7 @@ public actor RemoteChannel: HostChannel {
     scheduleAlive(connection, at: .now + timing.quiet)
     guard let reach = session?.reach else { return }
     pings = PathPings(key: reach.pathKey)
-    if let step = pings?.begin(&times) { timePath(step) }
+    if let step = pings?.begin(&times, at: timing.now()) { timePath(step) }
   }
 
   /// Starts the keepalive's one timer over, to check the connection next at `due`.
@@ -3280,7 +3287,7 @@ public actor RemoteChannel: HostChannel {
       pingEarlyCompared = false
       if let due = steadyPings.due(after: timing.quiet), now >= due {
         steadyPings.pinged()
-        pings?.pinged(at: now)
+        pings?.pinged(at: timing.now())
         sendJSON(["type": "ping"])
       }
       next = nextCheckAt(for: session, waiting: waiting)
@@ -3293,7 +3300,7 @@ public actor RemoteChannel: HostChannel {
       pingEarlyCompared = false
       // The last one may have gone before the app was suspended when this check comes late.
       if steadyPings.pinged() || late {
-        pings?.pinged(at: now)
+        pings?.pinged(at: timing.now())
         sendJSON(["type": "ping"])
       }
       next = now + (early ?? limit)
@@ -3323,7 +3330,7 @@ public actor RemoteChannel: HostChannel {
     }
     pingedAt = now
     steadyPings.pinged()
-    pings?.pinged(at: now)
+    pings?.pinged(at: timing.now())
     pingAnswerLimit = limit
     pingEarlyCompareLimit = early
     pingEarlyCompared = false

@@ -412,6 +412,10 @@ export class DualAcpConnection implements AgentConnection {
     return this.delegate?.reportsBack === true
   }
 
+  mayRunUntoldSubagents(sessionId: string): boolean {
+    return this.delegate?.mayRunUntoldSubagents?.(sessionId) === true
+  }
+
   get hiddenSessions(): boolean {
     return this.delegate?.hiddenSessions === true
   }

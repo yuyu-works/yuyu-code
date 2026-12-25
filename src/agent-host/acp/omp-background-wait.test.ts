@@ -1,6 +1,10 @@
+import { agent, methods, type AgentContext } from '@agentclientprotocol/sdk/unstable'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BackgroundTaskView } from '@shared/thread'
+import { threadFromSnapshot, type BackgroundTaskView } from '@shared/thread'
+import type { SessionTarget } from '../connection'
+import { newTurnScope } from '../session-updates'
+import { AcpConnection, inProcessTransport } from './connection'
 import {
   DEFAULT_OMP_SETTLE_MS,
   OmpBackgroundWait,
@@ -701,5 +705,97 @@ describe('OmpBackgroundWait', () => {
       reply(tracker)
       expect(tracker.isWaiting('s1')).toBe(false)
     })
+  })
+})
+
+describe('the connection to OMP', () => {
+  it('tells what ended a wait, so that only a message sent in it counts as one', async () => {
+    let client!: AgentContext
+    let answer!: (stopReason: 'end_turn') => void
+    const app = agent({ name: 'omp' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'omp', version: '19.4.9' },
+        agentCapabilities: {},
+        _meta: { steering: { supported: true } },
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 's1' }))
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        client = ctx.client
+        return { stopReason: await new Promise<'end_turn'>((resolve) => (answer = resolve)) }
+      })
+      .onRequest(
+        '_session/steering',
+        (params: unknown) => params,
+        () => ({ outcome: 'injected' }),
+      )
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'omp',
+      name: 'OMP',
+      ompWaitSettleMs: 5,
+    })
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const session = {
+      ...{ id: sessionId, agentId: 'omp', acpSessionId: sessionId, projectPath: '/repo' },
+      ...{ title: null, status: 'running', createdAt: 0, updatedAt: 0, config: [], commands: [] },
+      ...{ usage: null, error: null, turnStartedAt: null, turnStartUsed: null, parentId: null },
+      ...{ origin: 'user', subagent: null, routine: null, queue: [], queuePaused: false },
+    } as const
+    const thread = threadFromSnapshot({ session, entries: [], seq: 0 } as never)
+    const scope = newTurnScope()
+    let entries = 0
+    let waiting = false
+    const ended: unknown[] = []
+    connection.register(sessionId, {
+      context: () => ({
+        ...{ thread, scope, replaying: false, cancelling: false, now: 1 },
+        nextId: () => `e:${++entries}`,
+        sessionIdFor: () => null,
+      }),
+      apply: ({ effects }) => {
+        for (const effect of effects) {
+          if (effect.kind !== 'waitingBackground') continue
+          waiting = effect.waiting
+          if (!waiting) ended.push(effect.reason)
+        }
+      },
+      requestPermission: async () => ({ optionId: 'allow' }),
+      send: () => {},
+      startMode: () => null,
+      readProjectFile: async () => null,
+    } satisfies SessionTarget)
+
+    const turn = connection.prompt(sessionId, [{ type: 'text', text: 'Watch the checks' }])
+    const notify = (sent: acp.SessionUpdate) =>
+      client.notify(methods.client.session.update, { sessionId, update: sent })
+    await vi.waitFor(() => expect(client).toBeDefined())
+    await notify(toolCall('bg', { name: 'bash', title: '$ gh pr checks --watch' }))
+    await notify(toolUpdate('bg', { rawOutput: asyncOutput('running') }))
+    let used = 1000
+    const waits = async () => {
+      await notify(textChunk('The checks still run.'))
+      await notify(usageUpdate((used += 100)))
+      await vi.waitFor(() => expect(waiting).toBe(true))
+    }
+    await waits()
+    await connection.steer(sessionId, [{ type: 'text', text: 'And the build?' }])
+    await waits()
+    await notify(textChunk('One check has ended.'))
+    await waits()
+    await client.request(methods.client.session.requestPermission, {
+      sessionId,
+      toolCall: { toolCallId: 'call-1', kind: 'execute', rawInput: { command: 'rm -rf dist' } },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+    })
+    expect(ended).toEqual(['steer', 'activity', 'card'])
+
+    answer('end_turn')
+    await turn
+    connection.close()
   })
 })

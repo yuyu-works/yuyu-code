@@ -91,7 +91,7 @@
         "queue": [
           {
             "id": "queued-1", "content": [{"type": "text", "text": "/permission"}], "at": 5000,
-            "device": {"id": "phone-1", "name": "Phone"}
+            "device": {"id": "phone-1", "name": "Phone"}, "source": "user"
           }
         ],
         "queuePaused": false, "sideChat": {"route": "hidden", "answerAgent": null, "entries": []},

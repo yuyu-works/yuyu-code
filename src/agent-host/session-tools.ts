@@ -449,6 +449,14 @@ export interface SessionToolsDeps {
     turnCeiling?: BotGrantLevel,
   ): BotGrantLevel | null
   /**
+   * The level a Routine's run with Full access writes to work the same Routine sent out; null for
+   * every other caller and session.
+   */
+  botRoutineWorkLevel?(
+    callerId: string,
+    target: { hostId: string | null; sessionId: string },
+  ): BotGrantLevel | null
+  /**
    * Who set off the turn a session is in, which the work it sends out keeps; undefined when
    * unknown. Read it as the call comes in: the session may be in another turn by the time a card
    * is answered or another computer has replied.
@@ -461,15 +469,15 @@ export interface SessionToolsDeps {
   turnCeiling?(sessionId: string): BotGrantLevel | undefined
   /**
    * Shows the missing-grant card for a project; null once the user granted it, otherwise what
-   * to tell the agent (denied, still waiting, or no card could be shown). `turnOrigin` is who set
-   * off the turn that asks.
+   * to tell the agent (denied, still waiting, or no card could be shown). `turnCeiling` is that of
+   * the turn that asks.
    */
   requestBotGrant?(
     callerId: string,
     target: { hostId: string | null; projectPath: string },
     level: BotGrantLevel,
     reason: string,
-    turnOrigin?: TurnOrigin,
+    turnCeiling?: BotGrantLevel,
   ): Promise<string | null>
   /** Whether `callerId` is a personal owner-direct `bot_main` conversation (not external channel/webhook/work). */
   isOwnerDirectBot?(sessionId: string): boolean
@@ -493,7 +501,7 @@ export interface SessionToolsDeps {
   /**
    * Sends a follow-up to the session running a job the caller handed to a Bot while that job is
    * open; null when the target runs no job the caller handed over. `origin` is who set off the turn
-   * that writes.
+   * that writes, which counts for the job from then on, and `ceiling` its `turnCeiling`.
    */
   handoffFollowUp?(
     callerSessionId: string,
@@ -501,11 +509,13 @@ export interface SessionToolsDeps {
     text: string,
     now: boolean,
     origin: TurnOrigin | undefined,
+    ceiling: BotGrantLevel | undefined,
   ): Promise<ToolDelivery | null>
   /**
    * 显式重新武装处于终态或已归档的 Bot 工作任务，供 `send_message` 返工使用；
    * 返回幂等回滚句柄，供后续消息投递失败时恢复任务原状态。
-   * `origin` is who set off the turn that writes to the work, and `ceiling` its `turnCeiling`.
+   * `origin` is who set off the turn that writes to the work, which counts for the work from then
+   * on, and `ceiling` its `turnCeiling`.
    */
   rearmBotWork?(
     targetHostId: string | null,
@@ -3432,6 +3442,25 @@ export class SessionTools {
   }
 
   /**
+   * The level a message to the Bot's own work runs at, within `turnCeiling`: a Routine keeps what
+   * it sent out itself.
+   */
+  private ownWorkLevel(
+    caller: Caller,
+    session: ToolSession,
+    remoteHost: HostBridgeTarget | null,
+    turnCeiling: BotGrantLevel | undefined,
+  ): BotGrantLevel | null {
+    const kept = this.deps.botRoutineWorkLevel?.(caller.sessionId, {
+      hostId: remoteHost?.hostId ?? null,
+      sessionId: session.id,
+    })
+    return kept
+      ? minGrantLevel(kept, turnCeiling)
+      : this.botLevelFor(caller, session, remoteHost, turnCeiling)
+  }
+
+  /**
    * Checks that a Bot's session may `read` or `send` to the target, or `manage` it (stop, archive,
    * rename); a user's session in a project without a grant asks with the missing-grant card.
    * Returns the Bot's level for one of the user's sessions, null for one of its own. What it writes
@@ -3496,7 +3525,7 @@ export class SessionTools {
         : action === 'manage'
           ? `Manage the session "${titleOf(session)}"`
           : `Send a message to the session "${titleOf(session)}"`,
-      ...(turnCeiling ? (['outside'] as const) : []),
+      ...(turnCeiling ? ([turnCeiling] as const) : []),
     )
     if (refused !== null) throw notAllowed(refused)
     const granted = this.botLevelFor(caller, session, remoteHost, turnCeiling)
@@ -6822,10 +6851,8 @@ export class SessionTools {
 
   /** `send_message` of a derived user session, whatever arguments its declaration leaves out. */
   private async sendToRelated(caller: Caller, o: Args): Promise<CallToolResult> {
-    const mark = outsideMark(
-      this.deps.turnOrigin?.(caller.sessionId),
-      this.deps.turnCeiling?.(caller.sessionId),
-    )
+    const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
+    const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
     const value = text(o, 'text')
     if (o.host !== undefined && o.host !== null) {
       throw notAllowed('This session can message only sessions on this computer; omit host.')
@@ -6845,7 +6872,8 @@ export class SessionTools {
           sessionId: caller.sessionId,
           title: this.deps.name(caller.sessionId),
           report: false,
-          ...mark,
+          ...(turnOrigin ? { turnOrigin } : {}),
+          ...outsideMark(turnOrigin, turnCeiling),
         },
         false,
         () => {
@@ -6924,7 +6952,7 @@ export class SessionTools {
           ownWorkBot = this.fromBot(
             botId,
             minGrantLevel(
-              this.botLevelFor(caller, session, remoteHost, turnCeiling) ?? 'commands',
+              this.ownWorkLevel(caller, session, remoteHost, turnCeiling) ?? 'commands',
               turnCeiling,
             ),
           )
@@ -6951,9 +6979,10 @@ export class SessionTools {
             text: value,
             now: useNow,
             report: reportFlag,
+            ...(turnOrigin ? { turnOrigin } : {}),
             ...(attributedBot ? { bot: attributedBot } : {}),
             ...(!activeBot && ownWorkBot ? { ownBotWork: true } : {}),
-            ...(turnOrigin ? { mark: outsideMark(turnOrigin, turnCeiling) } : {}),
+            ...(turnOrigin || turnCeiling ? { mark: outsideMark(turnOrigin, turnCeiling) } : {}),
           })
         } catch (error) {
           await rearmed?.rollback().catch(() => {})
@@ -7039,6 +7068,7 @@ export class SessionTools {
           value,
           urgent,
           turnOrigin,
+          turnCeiling,
         )
       } catch (error) {
         mapHostError(error)
@@ -7082,7 +7112,7 @@ export class SessionTools {
         session.botId === botId &&
         session.botVisibility === 'project'
       if (isCollaborativeOwnWork) {
-        level = this.botLevelFor(caller, session, null, turnCeiling)
+        level = this.ownWorkLevel(caller, session, null, turnCeiling)
       }
       if (level !== null) {
         if (!this.deps.sendFromBot) {
@@ -7104,6 +7134,7 @@ export class SessionTools {
             sessionId: caller.sessionId,
             title: this.deps.name(caller.sessionId),
             ...(botReportFlag ? {} : { report: false }),
+            ...(turnOrigin ? { turnOrigin } : {}),
             bot,
             ...outsideMark(turnOrigin, turnCeiling),
           }
@@ -7171,7 +7202,7 @@ export class SessionTools {
         ? this.fromBot(
             botId,
             minGrantLevel(
-              this.botLevelFor(caller, session, null, turnCeiling) ?? 'commands',
+              this.ownWorkLevel(caller, session, null, turnCeiling) ?? 'commands',
               turnCeiling,
             ),
           )
@@ -7185,6 +7216,7 @@ export class SessionTools {
           sessionId: ownerId,
           title: caller.external ? caller.external.label : this.deps.name(caller.sessionId),
           ...(localReportFlag ? {} : { report: false }),
+          ...(turnOrigin ? { turnOrigin } : {}),
           ...(ownWorkBot ? { bot: ownWorkBot } : {}),
           ...outsideMark(turnOrigin, turnCeiling),
         },
@@ -7490,6 +7522,7 @@ export class SessionTools {
         sessionId: caller.sessionId,
         title: this.deps.name(caller.sessionId),
         ...(reported ? {} : { report: false }),
+        ...(turnOrigin ? { turnOrigin } : {}),
         bot,
         ...outsideMark(turnOrigin, turnCeiling),
       }
@@ -7511,6 +7544,7 @@ export class SessionTools {
         sessionId: ownerId,
         title: external ? caller.external!.label : this.deps.name(caller.sessionId),
         ...(localReportFlag ? {} : { report: false }),
+        ...(turnOrigin ? { turnOrigin } : {}),
         ...(ownWorkBot ? { bot: ownWorkBot } : {}),
         ...outsideMark(turnOrigin, turnCeiling),
       }
@@ -7825,9 +7859,10 @@ export class SessionTools {
         ...(params.summarize ? { summarize: true } : {}),
         ...(params.followUpText !== undefined ? { text: params.followUpText } : {}),
         report: reportFlag,
+        ...(turnOrigin ? { turnOrigin } : {}),
         ...(attributedBot ? { bot: attributedBot } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
-        ...(turnOrigin ? { mark: outsideMark(turnOrigin, turnCeiling) } : {}),
+        ...(turnOrigin || turnCeiling ? { mark: outsideMark(turnOrigin, turnCeiling) } : {}),
       })
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
@@ -7968,7 +8003,7 @@ export class SessionTools {
       { hostId: remoteHost?.hostId ?? null, projectPath },
       targetLevel,
       `Upgrade access to work with "${titleOf(session)}" (currently ${LEVEL_NAMES[currentLevel]})`,
-      ...(turnCeiling ? (['outside'] as const) : []),
+      ...(turnCeiling ? ([turnCeiling] as const) : []),
     )
     if (refused !== null) throw notAllowed(refused)
     const upgraded = this.botLevelFor(caller, session, remoteHost, turnCeiling)

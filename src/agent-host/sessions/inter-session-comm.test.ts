@@ -2805,14 +2805,15 @@ describe('peer steered turn-end reporting (#8284)', () => {
       ].join('\n')
 
     async function family(steering: boolean) {
-      const { sessions, fake } = setup(steering)
+      const { sessions, fake, file } = setup(steering)
       await sessions.load()
       const tools = new SessionTools({
         info: (id: string) => sessions.sessionInfo(id),
         name: (id: string) => sessions.toolName(id),
         starterRank: (id: string) => sessions.starterRank(id),
         messageMode: (id: string) => sessions.messageMode(id),
-        send: (id, text, from, now, check) => sessions.sendFromTool(id, text, from, now, check),
+        send: (id, text, from, now, check) =>
+          sessions.sendFromTool(id, text, from, now, undefined, check),
       } as SessionToolsDeps)
       const a = (await sessions.create({ agentId: 'codex', projectPath: dir, title: 'A' })).id
       const started = async (prompt: string) => {
@@ -2828,7 +2829,7 @@ describe('peer steered turn-end reporting (#8284)', () => {
       const entries = async (id: string) => (await sessions.open(id)).entries
       const reports = async (id: string, from: string) =>
         (await entries(id)).filter((entry) => isReport(entry) && entry.from?.sessionId === from)
-      return { sessions, fake, a, b, c, send, entries, reports }
+      return { sessions, fake, file, a, b, c, send, entries, reports }
     }
 
     it('says sent, steered or queued, and stops no running turn', async () => {
@@ -2916,6 +2917,40 @@ describe('peer steered turn-end reporting (#8284)', () => {
         await vi.waitFor(() => expect(got()).toHaveLength(1))
       },
     )
+
+    it.each<[string, (h: Awaited<ReturnType<typeof family>>, mode: ConfigOption) => unknown]>([
+      [
+        'lets do more',
+        ({ fake, c }, mode) => {
+          const config = [{ ...mode, value: 'agent-full-access' } as ConfigOption]
+          const patches = [{ op: 'session.update' as const, changes: { config } }]
+          fake.targets.get(c.turn.acpSessionId)!.apply({ patches, effects: [] })
+        },
+      ],
+      ['archives', ({ sessions, c }) => sessions.archive(c.id)],
+    ])('refuses a sibling the user %s just as the message goes into its turn', async (_, act) => {
+      const h = await family(true)
+      const { sessions, fake, b, c } = h
+      c.turn.done.resolve({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(sessions.sessionInfo(c.id)?.status).toBe('ready'))
+      const work = [{ type: 'text' as const, text: 'Work of the user' }]
+      await sessions.queue(c.id, work, undefined, undefined, undefined, { source: 'user' })
+      await vi.waitFor(() =>
+        expect(fake.prompts.map((prompt) => prompt.text)).toContain('Work of the user'),
+      )
+      const [mode] = (await sessions.open(c.id)).session.config
+      // That it hears another session too is written first.
+      let acted: unknown
+      vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(async () => {
+        acted = act(h, mode!) ?? true
+        return true
+      })
+      expect((await h.send(b.id, c.id, 'Go on')).isError).toBe(true)
+      expect(acted).toBeDefined()
+      await acted
+      expect(fake.steers).toEqual([])
+      expect(sessions.pendingInterSessionOf(c.id)).toEqual([])
+    })
 
     it('keeps the one report to the parent and sends none to the sibling', async () => {
       const { fake, a, b, c, send, reports } = await family(true)

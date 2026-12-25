@@ -111,6 +111,13 @@ test('botOpeningPrompt unwraps routine prompts with CRLF, quotes, bidi chars, an
   assert.equal(cleanBotLabel('\u202eOps\u0007 '), 'Ops');
 });
 
+test('a routine that goes by its id adds nothing to the name of the Bot', () => {
+  const raw = ROUTINE_PROMPT.replace('Check \u202eprod', 'r-0123456789ab');
+  const opening = botOpeningPrompt(userEntry(raw), 'first', 'routine', OWNER);
+  assert.deepEqual(opening, { title: 'Ops', text: '  Check the last deploy.' });
+  assert.equal(botRoutineTitle(raw), 'Ops');
+});
+
 test('botOpeningPrompt unwraps channel and webhook triggers and handles older-host fallbacks', () => {
   const channelBot = { ...OWNER, sourceKind: 'channel' };
   const channelEntry = userEntry(CHANNEL_PROMPT, { fromSessionId: 'chat', fromBot: FROM_BOT });

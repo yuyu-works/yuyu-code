@@ -53,6 +53,14 @@ import Testing
     #expect(entry.content.plainText == raw)
   }
 
+  @Test func aRoutineThatGoesByItsIdAddsNothingToTheBotsName() {
+    let raw = routine.replacingOccurrences(of: "Check \u{202e}prod", with: "r-0123456789ab")
+    let prompt = UserEntry(id: "first", content: [.text(raw)])
+      .botOpeningPrompt(origin: .routine, bot: bot, firstEntryId: "first")
+    #expect(prompt?.title == "Ops")
+    #expect(prompt?.text == "  Check the last deploy.")
+  }
+
   @Test func cleansBothNamesAndFallsBackToTheHandle() {
     let noName = BotSessionRef(botId: "ops", role: .work)
     let raw = routine.replacingOccurrences(of: "Ops", with: "\u{2066}\u{7}")

@@ -1,6 +1,7 @@
 // A single resource: SwiftPM ships it in YuyuKit, Gradle copies it into the JVM resources,
 // and the host and renderer bundle it here. These expressions run in JS, ICU and Java.
 import tags from '../../apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/BotPromptTags.json'
+import { ROUTINE_ID } from './routines'
 import type { SessionView, ThreadEntry, UserContent } from './thread'
 
 const rules = tags.map(({ header, end, tail, ...rule }) => ({
@@ -42,7 +43,13 @@ function promptHeader(text: string, source?: string) {
     if (!title) return null
     const bot = rule.botGroup ? cleanBotLabel(match[rule.botGroup]!) : ''
     const handle = rule.handleGroup ? cleanBotLabel(match[rule.handleGroup]!) : ''
-    return { rule, title, name: bot || (handle ? '@' + handle : ''), length: match[0].length }
+    return {
+      rule,
+      // A run's header has the id of its Routine, where older hosts wrote the name.
+      title: rule.source === 'routine' && ROUTINE_ID.test(title) ? '' : title,
+      name: bot || (handle ? '@' + handle : ''),
+      length: match[0].length,
+    }
   }
   return null
 }
@@ -81,7 +88,7 @@ export function splitBotRoutinePrompt(text: string): { routine: string; prompt: 
 }
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
-type PromptOwner = Pick<SessionView, 'origin' | 'bot'>
+type PromptOwner = Pick<SessionView, 'origin' | 'bot'> & Partial<Pick<SessionView, 'title'>>
 
 /** Only the host's opening entry may be unwrapped. Never parse a user's quoted example. */
 export function botOpeningPrompt(entry: UserEntry, session: PromptOwner | undefined) {
@@ -101,5 +108,7 @@ export function botOpeningPrompt(entry: UserEntry, session: PromptOwner | undefi
     parsed.name ||
     cleanBotLabel(entry.from?.bot?.name ?? bot.botHandle ?? bot.botId)
   const content: UserContent[] = [{ ...only, text: parsed.prompt }]
-  return { name, title: parsed.title, content, prompt: parsed.prompt }
+  // A run's session starts with the name of its Routine as its title.
+  const title = parsed.title || cleanBotLabel(session.title ?? '')
+  return { name, title, content, prompt: parsed.prompt }
 }

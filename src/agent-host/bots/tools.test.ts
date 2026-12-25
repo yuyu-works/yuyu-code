@@ -11,11 +11,13 @@ import {
   defaultBotAuthorizedHosts,
   type BotChanges,
   type BotDraft,
+  type BotGrantLevel,
+  type BotHostTarget,
   type BotView,
 } from '@shared/bots'
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { CONTROL_WAIT_MS } from '@shared/control'
-import type { TurnOrigin } from '../turn-origin'
+import type { TurnOrigin } from '@shared/turn-origin'
 import { REPORT_DELIVERY } from './delivery'
 import {
   ANSWER_WORK_REQUEST,
@@ -47,6 +49,24 @@ import {
 } from './tools'
 import { BOT_CHANNEL_SEND_MAX_BODY_CHARS } from './channels/manager'
 import type { ChannelPairedTarget } from './channels/types'
+
+/** What the card says of a folder that the Bot cannot reach. */
+const OTHER_FOLDER: BotTargetAccessAsk = {
+  botId: 'bot-dev-1',
+  botName: 'Dev Bot',
+  botHandle: 'dev',
+  hostId: null,
+  hostName: 'This Mac',
+  platform: 'darwin',
+  online: true,
+  alreadyAuthorizedHost: true,
+  requestedProjectPath: '/Users/dev/other',
+  requestedProjectName: 'other',
+  availableProjects: [],
+  existingProjects: [],
+  reason: 'Fix it',
+  level: 'full',
+}
 
 function makeAgent(id: 'claude-code' | 'codex'): AgentStatus {
   return {
@@ -928,6 +948,94 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     expect(handoffSpy).not.toHaveBeenCalled()
   })
 
+  it('hands a job over with who set off the turn, read as the call comes in (#1087)', async () => {
+    const devBot = makeBotView({ id: 'bot-dev-1', handle: 'dev', name: 'Dev' })
+    let turn: TurnOrigin = 'outside'
+    const handoff = vi.fn(async () => ({ botSessionId: 'work-dev-1', entryId: 'entry-1' }))
+    const tools = new BotTools({
+      // The user writes in the chat while the Bot is looked up.
+      list: async () => {
+        turn = 'owner'
+        return { bots: [devBot], requests: [], channels: [] }
+      },
+      get: async () => devBot,
+      findByHandle: () => {
+        turn = 'owner'
+        return devBot
+      },
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff,
+      turnOrigin: () => turn,
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => 'bot-coord-1',
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+    })
+    const out = await tools.call({ sessionId: 'main-coord', project: '/tmp/ws' }, HANDOFF_TO_BOT, {
+      bot: '@dev',
+      text: 'Look into it',
+    })
+    expect(out.isError).toBeFalsy()
+    expect(turn).toBe('owner')
+    expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ turnOrigin: 'outside' }))
+  })
+
+  it('answers its work with who set off the turn, read as the call comes in (#1087)', async () => {
+    let turn: TurnOrigin | undefined
+    let ceiling: BotGrantLevel | undefined
+    const answerWorkRequest = vi.fn<(params: unknown) => Promise<{ message: string }>>()
+    answerWorkRequest.mockResolvedValue({ message: 'Answered.' })
+    const tools = new BotTools({
+      list: async () => ({ bots: [], requests: [], channels: [] }),
+      get: async () => makeBotView(),
+      findByHandle: () => null,
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: vi.fn(),
+      answerWorkRequest,
+      turnOrigin: () => turn,
+      turnCeiling: () => ceiling,
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => 'bot-coord-1',
+      sessionAgent: () => 'claude-code',
+      agents: () => [],
+      ask: () => null,
+      settle: () => {},
+    })
+    const answerIn = async (origin: TurnOrigin | undefined, level?: BotGrantLevel) => {
+      turn = origin
+      ceiling = level
+      const called = tools.call({ sessionId: 'chat-1', project: '/tmp/ws' }, ANSWER_WORK_REQUEST, {
+        sessionId: 'work-1',
+        requestId: 'question-1',
+        answers: [{ question: 0, choices: [0] }],
+      })
+      // The user writes in the chat right after.
+      turn = 'owner'
+      ceiling = undefined
+      expect((await called).isError).toBeFalsy()
+      return answerWorkRequest.mock.lastCall?.[0]
+    }
+    expect(await answerIn('outside')).toMatchObject({
+      workSessionId: 'work-1',
+      requestId: 'question-1',
+      sentBy: { sessionId: 'chat-1', origin: 'outside' },
+    })
+    expect(await answerIn(undefined)).not.toHaveProperty('sentBy')
+    expect(await answerIn(undefined, 'write')).toMatchObject({
+      sentBy: { sessionId: 'chat-1', ceiling: 'write' },
+    })
+  })
+
   it('blocks create_bot when the turn was not started by the user', async () => {
     const devBot = makeBotView()
     const askSpy = vi.fn()
@@ -1784,6 +1892,7 @@ describe('BotTools update_bot direct self-update fast-path vs confirmation cards
       }),
       inspectRegisterProject: async () => ({
         kind: 'ask',
+        grants: true,
         card: {
           botId: 'bot-dev-1',
           botName: 'Dev Bot',
@@ -2444,7 +2553,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     const recordApplied = vi.fn()
     const tools = new BotTools({
       ...h.deps,
-      gate: (_sid, action) => gateFor('full', action),
+      gate: (_sid, action) => gateFor('full', action, true),
       canAutoApplyBotChange: () => true,
       recordApplied,
     })
@@ -2456,6 +2565,102 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect((await pending).structuredContent).toMatchObject({ outcome: 'decline' })
     expect(h.deleteSpy).not.toHaveBeenCalled()
     expect(recordApplied).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['only once it is to be made', true],
+    ['only as the call comes in', false],
+  ])('asks for a change that would need no card %s (#1087)', async (_name, later) => {
+    const h = createHarness()
+    // The user writes in the chat, or their turn ends, while the tool looks things up.
+    let direct = !later
+    const turns = async () => {
+      direct = later
+    }
+    const rules = {
+      gate: () => (direct ? ('allow' as const) : ('default' as const)),
+      canAutoApplyBotChange: () => direct,
+      canAutoApplySelfUpdate: () => direct,
+      canAutoApproveTargetAccess: () => direct,
+    }
+    const declined = {
+      entryId: 'card-1',
+      answer: Promise.resolve({ decision: 'decline' as const }),
+    }
+    const place = async () => {
+      await turns()
+      return { kind: 'ask' as const, grants: true, card: OTHER_FOLDER }
+    }
+    const grant = vi.fn()
+    const calls: [string, Record<string, unknown>, (keyof typeof rules)[]][] = [
+      [CREATE_BOT, { name: 'Research Bot' }, ['gate', 'canAutoApplyBotChange']],
+      [
+        UPDATE_BOT,
+        { bot: '@dev', description: 'Reviews changes' },
+        ['gate', 'canAutoApplyBotChange', 'canAutoApplySelfUpdate'],
+      ],
+      [
+        REQUEST_BOT_TARGET_ACCESS,
+        { hostId: null, projectPath: '/Users/dev/other', level: 'full', reason: 'Fix it' },
+        ['gate', 'canAutoApproveTargetAccess'],
+      ],
+      [
+        REGISTER_PROJECT,
+        { path: '/Users/dev/other', level: 'full', reason: 'Fix it' },
+        ['gate', 'canAutoApproveTargetAccess'],
+      ],
+    ]
+    for (const [name, input, by] of calls) {
+      for (const rule of by) {
+        direct = !later
+        const asked = vi.fn(() => declined)
+        const tools = new BotTools({
+          ...h.deps,
+          botIdOfSession: () => 'bot-dev-1',
+          checkCreate: turns,
+          checkUpdate: turns,
+          inspectTargetAccess: place,
+          inspectRegisterProject: place,
+          applyTargetAccessGrant: grant,
+          ask: asked,
+          askTargetAccess: asked,
+          [rule]: rules[rule],
+        })
+        await tools.call(h.caller, name, input)
+        expect(asked, `${name} by ${rule}`).toHaveBeenCalledTimes(1)
+      }
+    }
+    expect(h.createSpy).not.toHaveBeenCalled()
+    expect(h.updateSpy).not.toHaveBeenCalled()
+    expect(grant).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['asks', 'gives the Bot more access', true],
+    ['needs no card', 'gives the Bot nothing new', false],
+  ])('%s in Full access for a project that %s (#1087)', async (_name, _what, grants) => {
+    const h = createHarness()
+    const declined = Promise.resolve({ decision: 'decline' as const })
+    const asked = vi.fn(() => ({ entryId: 'card-1', answer: declined }))
+    const path = '/Users/dev/other'
+    const grant = vi.fn(async () => ({
+      host: { hostId: null, name: 'This Mac' } as BotHostTarget,
+      projectMode: 'selected_projects' as const,
+      unlockedProjects: [{ path, name: 'other' }],
+      level: 'full' as const,
+    }))
+    const tools = new BotTools({
+      ...h.deps,
+      botIdOfSession: () => 'bot-dev-1',
+      // As in a turn of the user while something else may call tools beside it.
+      gate: (_sid, action) => gateFor('full', action, false),
+      inspectRegisterProject: async () => ({ kind: 'ask', grants, card: OTHER_FOLDER }),
+      applyTargetAccessGrant: grant,
+      askTargetAccess: asked,
+    })
+    await tools.call(h.caller, REGISTER_PROJECT, { path, level: 'full', reason: 'Fix it' })
+    expect(asked).toHaveBeenCalledTimes(grants ? 1 : 0)
+    expect(grant).toHaveBeenCalledTimes(grants ? 0 : 1)
   })
 
   it.each(['full', 'ask'] as const)(
@@ -2472,7 +2677,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
         create: createSpy,
         canCreateBot: () => true,
         mustConfirmCreateBot: () => true,
-        gate: (_sid, action) => gateFor(tier, action),
+        gate: (_sid, action) => gateFor(tier, action, true),
         canAutoApplyBotChange: () => true,
         ask: (_sid, ask) => {
           asks.push(ask)
@@ -2890,10 +3095,13 @@ describe('whose turn a call goes by', () => {
       // The user's own turns need no card.
       canAutoApplyBotChange: () => turn === 'owner',
       canAutoApproveTargetAccess: () => turn === 'owner',
+      gate: (_sid, action) =>
+        action === 'project.register' && turn === 'owner' ? 'allow' : 'default',
       inspectTargetAccess: () => answers({ kind: 'ask' as const, card }),
       inspectRegisterProject: () =>
         answers({
           kind: 'ask' as const,
+          grants: false,
           card: { ...card, requestedFolder: true as const, registerProjectOnly: true as const },
         }),
       update: async (...args) => {
@@ -2928,11 +3136,11 @@ describe('whose turn a call goes by', () => {
       return out
     }
     const access = { botId: 'bot-dev-1', reason: 'Look into it', level: 'commands' }
-    /** Asks for the target of work that a turn of `turnOrigin` sent. */
-    const start = (turnOrigin: TurnOrigin) =>
+    /** Asks for the target of work that a turn sent, which had `turnCeiling`. */
+    const start = (turnCeiling?: BotGrantLevel) =>
       tools.requestForDispatch(
         { ...h.caller, sessionId: 'main-1' },
-        { hostId: null, projectPath: repo, level: 'commands', reason: 'Start it', turnOrigin },
+        { hostId: null, projectPath: repo, level: 'commands', reason: 'Start it', turnCeiling },
       )
     return {
       asked,
@@ -2971,18 +3179,19 @@ describe('whose turn a call goes by', () => {
 
   it('goes by the turn that sent the work when that needs a target', async () => {
     const theirs = harness('owner', 'owner')
-    expect(await theirs.start('outside')).toMatchObject({ kind: 'not_granted' })
+    expect(await theirs.start('write')).toMatchObject({ kind: 'not_granted' })
     expect(theirs.asked).toHaveBeenCalledTimes(1)
     expect(theirs.applied).not.toHaveBeenCalled()
     const mine = harness('owner', 'owner')
-    expect(await mine.start('owner')).toMatchObject({ kind: 'granted', level: 'commands' })
+    expect(await mine.start()).toMatchObject({ kind: 'granted', level: 'commands' })
     expect(mine.asked).not.toHaveBeenCalled()
   })
 
   it('hands a job over with who set the turn off', async () => {
     const h = harness('outside', 'owner')
     await h.handOver()
-    expect(h.handoff).toHaveBeenCalledWith(expect.objectContaining({ turnOrigin: 'outside' }))
+    const turn = { turnOrigin: 'outside', turnCeiling: 'write' }
+    expect(h.handoff).toHaveBeenCalledWith(expect.objectContaining(turn))
   })
 
   it.each([

@@ -226,6 +226,10 @@ interface Turn {
   started: boolean
   /** Started by pi itself between Kettu's turns, such as for a message left in its queue. */
   own: boolean
+  /** Its answer is out: the latest reply called no tool, or its run ended for good. */
+  answered: boolean
+  /** Who wrote what pi took up since the latest reply: the user, if any of it is theirs. */
+  tookUp: 'user' | 'other' | null
   /** Reports the user prompt's timestamp reference once pi echoes it, for edit-from-here rewind. */
   sent?: (ref: string) => void
 }
@@ -454,12 +458,12 @@ type Start =
   { kind: 'new' } | { kind: 'resume'; file: string | null } | { kind: 'fork'; file: string }
 
 function agentTurn(
-  phase: 'started' | 'ended' | 'failed',
+  phase: 'started' | 'joined' | 'ended' | 'failed',
   result?: PromptResult,
   error?: unknown,
 ): MapperOutput {
-  if (phase === 'started')
-    return { patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] }
+  if (phase === 'started' || phase === 'joined')
+    return { patches: [], effects: [{ kind: 'agentTurn', phase }] }
   if (phase === 'ended')
     return { patches: [], effects: [{ kind: 'agentTurn', phase: 'ended', result: result! }] }
   return { patches: [], effects: [{ kind: 'agentTurn', phase: 'failed', error }] }
@@ -2380,6 +2384,8 @@ export class PiConnection implements AgentConnection {
       stop: null,
       started: false,
       own,
+      answered: false,
+      tookUp: null,
       ...(sent ? { sent } : {}),
     }
     session.turn = turn
@@ -2773,6 +2779,7 @@ export class PiConnection implements AgentConnection {
       }
     }
     if (proc.stopping || (session.proc !== null && session.proc !== proc)) return
+    this.followAnswer(session, event)
     let before: Before
     switch (event.type) {
       case 'agent_start':
@@ -2858,6 +2865,32 @@ export class PiConnection implements AgentConnection {
     this.deliver(session.id, () => agentTurn('started'))
   }
 
+  /**
+   * Once the answer to the user is out, pi goes on in the same turn for what its queue holds, and
+   * without a message of theirs there it does so by itself.
+   */
+  private followAnswer(session: Session, event: PiEvent): void {
+    const { turn } = session
+    if (!turn || turn.own) return
+    if (event.type === 'agent_end') {
+      turn.answered = !event.willRetry
+    } else if (event.type === 'compaction_end') {
+      // It made room for another try at the answer, which was cut off or did not fit.
+      if (event.willRetry) turn.answered = false
+    } else if (event.type === 'message_end') {
+      const { role, content } = event.message
+      if (role !== 'assistant') return
+      turn.answered = !Array.isArray(content) || content.every(({ type }) => type !== 'toolCall')
+    } else if (event.type === 'message_start') {
+      const { role } = event.message
+      if (role === 'user' || role === 'custom') turn.tookUp ??= 'other'
+      if (role !== 'assistant') return
+      const byItself = turn.answered && turn.tookUp === 'other'
+      turn.tookUp = null
+      if (byItself) this.deliver(session.id, () => agentTurn('joined'))
+    }
+  }
+
   /** Records the turn's prompt timestamp once pi echoes it, ignoring later steered prompts. */
   private noteUserRef(session: Session, proc: Proc, message: PiMessage): void {
     if (message.role !== 'user' || typeof message.timestamp !== 'number') return
@@ -2941,6 +2974,7 @@ export class PiConnection implements AgentConnection {
       }
     }
     kept.reverse()
+    if (session.turn && kept.length < session.pendingSteers.length) session.turn.tookUp = 'user'
     session.pendingSteers = kept
   }
 

@@ -68,6 +68,7 @@ import {
   type ToolContent,
   type ToolEntry,
 } from './thread'
+import { TURN_ORIGINS } from './turn-origin'
 import {
   estimateSessionCostFromTurns,
   hasValidSessionCost,
@@ -2076,6 +2077,17 @@ describe("a Bot's message origin", () => {
         bot: { id: 'b1', name: 'Dev', level: 'write', extra: 1 },
       }),
     ).toEqual({ sessionId: 'main', title: 'Dev', bot: { id: 'b1', name: 'Dev', level: 'write' } })
+  })
+
+  it('keeps who set the message off, and drops what it does not know (#1087)', () => {
+    const from = { sessionId: 'work', title: 'Fix it' }
+    for (const turnOrigin of TURN_ORIGINS) {
+      const sent = { ...from, outside: true, turnOrigin }
+      expect(parseFromSession(sent)).toEqual(sent)
+    }
+    for (const turnOrigin of ['someone', '', 1, null, undefined]) {
+      expect(parseFromSession({ ...from, outside: 'yes', turnOrigin })).toEqual(from)
+    }
   })
 
   it('drops the whole origin when the Bot or its level is unreadable', () => {
