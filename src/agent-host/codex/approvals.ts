@@ -20,6 +20,7 @@ import {
 import { formFields, isWebUrl } from '../elicitation'
 import { named, t, titled } from '../i18n'
 import { answerWords } from '../question-answers'
+import { SERVICE_NAME } from '../service-name'
 import { findActiveToolEntryId, type MapperContext, type MapperOutput } from '../session-updates'
 import { askedAccess } from './asked-access'
 import { replyText, type AsyncQuestionItem, type QuestionReply } from './async-questions'
@@ -628,6 +629,12 @@ export function elicitationApproval(
   const allowAlways =
     (approvalOptions?.allowAlways ?? true) && supportsPersistMode(meta, PERSIST_ALWAYS)
   const out = output()
+  const defaultOwnPrompt =
+    mcpToolApproval &&
+    toolName !== null &&
+    server === SERVICE_NAME &&
+    typeof message === 'string' &&
+    message.trim() === `Allow the ${SERVICE_NAME} MCP server to run tool "${toolName}"?`
   const entryId = mapper.tool(ctx, out, toolCallId, {
     ...(mcpToolApproval && toolName
       ? // Without a key: a viewer gives Kettu's own tools the product's name by this title.
@@ -635,7 +642,8 @@ export function elicitationApproval(
       : titled('codex.approval.elicitationTitle', { server })),
     toolKind: 'other',
     status: 'pending',
-    content: message ? [{ type: 'markdown', markdown: message }] : [],
+    // Drop only Codex's default prompt so any other message stays visible.
+    content: message && !defaultOwnPrompt ? [{ type: 'markdown', markdown: message }] : [],
   })
   // An MCP cancel dismisses the request without stopping the turn, so it is not ranked as a stop.
   const options: Option[] = ordered([
