@@ -3768,22 +3768,34 @@ private fun WorktreeInspectRemoveSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var inspection by remember { mutableStateOf<WorktreeInspection?>(null) }
+    var inspectError by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var removing by remember { mutableStateOf(false) }
     var deleteBranch by remember { mutableStateOf(false) }
     var inspectTick by remember { mutableIntStateOf(0) }
     var branchTarget by remember { mutableStateOf<LooseWorktreeCommits?>(null) }
     var newBranchName by remember { mutableStateOf("") }
+    var branchError by remember { mutableStateOf<String?>(null) }
     var creatingBranch by remember { mutableStateOf(false) }
 
     LaunchedEffect(sessionId, inspectTick) {
+        inspection = null
+        inspectError = null
         loading = true
-        runCatching { host.client.inspectWorktree(sessionId) }
-            .onSuccess { res ->
-                inspection = res
-                deleteBranch = res.choice == WorktreeInspection.Choice.BRANCH
+        try {
+            val res = host.client.inspectWorktree(sessionId)
+            inspection = res
+            deleteBranch = res.choice == WorktreeInspection.Choice.BRANCH
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            val reason = err.message?.takeIf { it.isNotBlank() }
+            inspectError = if (reason != null) {
+                YuyuStrings.tf("Couldn't check the worktree: %@", reason)
+            } else {
+                YuyuStrings.t("Failed to inspect worktree")
             }
-            .onFailure { err -> onError(err.message ?: YuyuStrings.t("Failed to inspect worktree")) }
+        }
         loading = false
     }
 
@@ -3822,11 +3834,45 @@ private fun WorktreeInspectRemoveSheet(
                 )
             }
 
+            val readError = inspectError
             if (loading) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DotMatrix(size = 12.dp, color = colors.fox, animated = true)
                     Text(YuyuStrings.t("Checking worktree status…"), style = YuyuType.facts, color = colors.ink3)
                 }
+            } else if (readError != null) {
+                SelectionContainer {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.dangerTint)
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        YuyuIconView(icon = YuyuIcon.Alert, size = 18.dp, tint = colors.dangerStrong)
+                        Text(
+                            text = readError,
+                            style = YuyuType.facts,
+                            color = colors.dangerStrong,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                YuyuButton(
+                    text = YuyuStrings.t("Check again"),
+                    onClick = {
+                        inspection = null
+                        inspectError = null
+                        loading = true
+                        inspectTick++
+                    },
+                    style = YuyuButtonStyle.Primary,
+                    icon = YuyuIcon.Refresh,
+                    enabled = !loading && !creatingBranch,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             } else {
                 val info = inspection
                 if (info != null) {
@@ -3913,6 +3959,7 @@ private fun WorktreeInspectRemoveSheet(
                             onClick = {
                                 branchTarget = firstLoose
                                 newBranchName = ""
+                                branchError = null
                             },
                             style = YuyuButtonStyle.Primary,
                             icon = YuyuIcon.Plus,
@@ -3957,7 +4004,12 @@ private fun WorktreeInspectRemoveSheet(
     if (target != null) {
         val candidate = newBranchName.trim()
         AlertDialog(
-            onDismissRequest = { if (!creatingBranch) branchTarget = null },
+            onDismissRequest = {
+                if (!creatingBranch) {
+                    branchTarget = null
+                    branchError = null
+                }
+            },
             containerColor = colors.card,
             title = { Text(YuyuStrings.t("New branch"), style = YuyuType.navTitle, color = colors.ink) },
             text = {
@@ -3972,11 +4024,22 @@ private fun WorktreeInspectRemoveSheet(
                     )
                     YuyuDialogTextField(
                         value = newBranchName,
-                        onValueChange = { newBranchName = it },
+                        onValueChange = {
+                            newBranchName = it
+                            branchError = null
+                        },
                         placeholder = YuyuStrings.t("Name"),
                         singleLine = true,
                         enabled = !creatingBranch,
                     )
+                    val createError = branchError
+                    if (createError != null) {
+                        Text(
+                            text = createError,
+                            style = YuyuType.facts,
+                            color = colors.dangerStrong,
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -3984,17 +4047,25 @@ private fun WorktreeInspectRemoveSheet(
                     enabled = candidate.isNotEmpty() && !creatingBranch,
                     onClick = {
                         creatingBranch = true
+                        branchError = null
                         scope.launch {
-                            runCatching {
+                            try {
                                 host.client.gitSwitchBranch(target.path, candidate, create = true)
-                            }.onSuccess {
                                 branchTarget = null
                                 newBranchName = ""
+                                branchError = null
+                                inspection = null
+                                inspectError = null
+                                loading = true
                                 inspectTick++
-                            }.onFailure { err ->
-                                onError(err.message ?: YuyuStrings.t("Couldn't do that"))
+                            } catch (err: CancellationException) {
+                                throw err
+                            } catch (err: Throwable) {
+                                branchError = err.message?.takeIf { it.isNotBlank() }
+                                    ?: YuyuStrings.t("Couldn't do that")
+                            } finally {
+                                creatingBranch = false
                             }
-                            creatingBranch = false
                         }
                     },
                 ) {
@@ -4007,7 +4078,10 @@ private fun WorktreeInspectRemoveSheet(
             dismissButton = {
                 TextButton(
                     enabled = !creatingBranch,
-                    onClick = { branchTarget = null },
+                    onClick = {
+                        branchTarget = null
+                        branchError = null
+                    },
                 ) {
                     Text(YuyuStrings.t("Cancel"), color = colors.ink2)
                 }
