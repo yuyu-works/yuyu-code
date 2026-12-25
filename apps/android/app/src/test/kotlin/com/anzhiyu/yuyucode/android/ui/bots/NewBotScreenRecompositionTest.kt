@@ -162,7 +162,21 @@ class NewBotScreenRecompositionTest {
             assertEquals("host-b", homeSel!!.selectedHostId)
             assertNull(homeSel!!.homeSwitchedNotice)
 
-            // Now B actually disappears while A is online -> must reselect A and announce it naming both.
+            // B goes offline while A is online: MUST stay on B with no switch notice!
+            hosts = listOf(
+                NewBotHostChoice("host-a", "办公室 Mac", online = true),
+                NewBotHostChoice("host-b", "家里 Linux", online = false),
+            )
+            recompose()
+            assertEquals("host-b", homeSel!!.selectedHostId, "offline computer still in list must stay selected")
+            assertNull(homeSel!!.homeSwitchedNotice, "disconnecting must not show a home-switched notice")
+
+            // Empty/loading agent list never clobbers chosen codex.
+            agentsByHost = mapOf("host-a" to listOf("claude-code", "codex"), "host-b" to emptyList())
+            recompose()
+            assertEquals("codex", agentSel!!.agentId, "empty/loading agent list must not reset chosen agent")
+
+            // Now B is actually removed from hosts while A is online -> must reselect A and announce it naming both.
             hosts = listOf(
                 NewBotHostChoice("host-a", "办公室 Mac", online = true),
             )
@@ -185,6 +199,23 @@ class NewBotScreenRecompositionTest {
             recompose()
             assertEquals("claude-code", agentSel!!.agentId)
             assertEquals(beforeClear + 1, agentClearedCount)
+        }
+
+    @Test
+    fun `initial open from an offline computer still in list keeps it instead of switching to another online host`() =
+        runCompositionTest { setContent, _ ->
+            var homeSel: NewBotHomeSelection? = null
+            setContent {
+                homeSel = rememberNewBotHomeSelection(
+                    initialHostId = "host-b",
+                    hosts = listOf(
+                        NewBotHostChoice("host-a", "办公室 Mac", online = true),
+                        NewBotHostChoice("host-b", "家里 Linux", online = false),
+                    ),
+                )
+            }
+            assertEquals("host-b", homeSel!!.selectedHostId)
+            assertNull(homeSel!!.homeSwitchedNotice)
         }
 
     @Test
@@ -301,13 +332,24 @@ class NewBotScreenRecompositionTest {
             assertNull(accessSel!!.pendingFullGrant)
             assertFalse(accessSel!!.grants.any { it.isLocalHostGrant() && it.isFullAccess })
 
-            // Also verify automatic fallback when B goes offline triggers the same re-confirmation for A.
+            // Disconnecting B while still in hosts must keep B, keep grants untouched, and NOT re-prompt.
             accessSel!!.requestAddGrant(localFullComputer)
             recompose()
             accessSel!!.confirmCurrentPendingGrant()
             recompose()
             assertTrue(accessSel!!.grants.any { it.isLocalHostGrant() && it.isFullAccess })
 
+            hosts = listOf(
+                NewBotHostChoice("host-a", "办公室 Mac", online = true),
+                NewBotHostChoice("host-b", "家里 Linux", online = false),
+            )
+            recompose()
+            assertEquals("host-b", homeSel!!.selectedHostId, "disconnecting B must not switch to A")
+            assertNull(homeSel!!.homeSwitchedNotice)
+            assertTrue(accessSel!!.grants.any { it.isLocalHostGrant() && it.isFullAccess }, "disconnecting B must leave grants untouched")
+            assertNull(accessSel!!.pendingFullGrant)
+
+            // Removing B from hosts triggers automatic fallback to A and re-confirmation for A.
             hosts = listOf(NewBotHostChoice("host-a", "办公室 Mac", online = true))
             recompose()
             assertEquals("host-a", homeSel!!.selectedHostId)

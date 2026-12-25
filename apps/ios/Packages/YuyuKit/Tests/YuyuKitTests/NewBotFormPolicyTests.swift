@@ -40,6 +40,28 @@ struct NewBotFormPolicyTests {
     #expect(!afterCLeave.switched)
     #expect(afterCLeave.notice == nil)
 
+    // B goes offline while still in hosts and A is online: MUST stay on B with no switch and no notice.
+    let afterBOffline = NewBotFormPolicy.reconcileHome(
+      currentHomeId: "host-b",
+      lastKnownHomeName: "Linux Box",
+      initialHostId: "host-a",
+      hosts: [hostA, NewBotHostChoice(id: "host-b", name: "Linux Box", online: false)]
+    )
+    #expect(afterBOffline.homeId == "host-b")
+    #expect(!afterBOffline.switched)
+    #expect(afterBOffline.notice == nil)
+
+    // Initial open from an offline computer still in hosts: keep it instead of jumping to A.
+    let initialOffline = NewBotFormPolicy.reconcileHome(
+      currentHomeId: "",
+      lastKnownHomeName: "",
+      initialHostId: "host-b",
+      hosts: [hostA, NewBotHostChoice(id: "host-b", name: "Linux Box", online: false)]
+    )
+    #expect(initialOffline.homeId == "host-b")
+    #expect(!initialOffline.switched)
+    #expect(initialOffline.notice == nil)
+
     // B is removed completely while A is online: must reselect A and surface notice naming both.
     let afterBGone = NewBotFormPolicy.reconcileHome(
       currentHomeId: "host-b",
@@ -51,16 +73,30 @@ struct NewBotFormPolicyTests {
     #expect(afterBGone.switched)
     #expect(afterBGone.notice == NewBotHomeSwitchNotice(fromName: "Linux Box", toName: "Office Mac"))
 
-    // All computers offline: keep B without jumping to an empty ID.
+    // All computers offline while B is still in the list: keep B with no switch or notice.
     let allOffline = NewBotFormPolicy.reconcileHome(
       currentHomeId: "host-b",
       lastKnownHomeName: "Linux Box",
       initialHostId: "host-a",
-      hosts: [NewBotHostChoice(id: "host-a", name: "Office Mac", online: false)]
+      hosts: [
+        NewBotHostChoice(id: "host-a", name: "Office Mac", online: false),
+        NewBotHostChoice(id: "host-b", name: "Linux Box", online: false),
+      ]
     )
     #expect(allOffline.homeId == "host-b")
     #expect(!allOffline.switched)
     #expect(allOffline.notice == nil)
+
+    // Empty host list keeps B without jumping to an empty ID.
+    let emptyHosts = NewBotFormPolicy.reconcileHome(
+      currentHomeId: "host-b",
+      lastKnownHomeName: "Linux Box",
+      initialHostId: "host-a",
+      hosts: []
+    )
+    #expect(emptyHosts.homeId == "host-b")
+    #expect(!emptyHosts.switched)
+    #expect(emptyHosts.notice == nil)
   }
 
   @Test func agentSelectionStaysPutWhenOtherAgentsArriveAndReselectsOnlyWhenChosenDisappears() {

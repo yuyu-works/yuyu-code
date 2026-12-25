@@ -604,6 +604,26 @@ export struct NewBotPage {
               .bindMenu(this.HostMenu);
             }
 
+            if (this.hostId.length > 0 && !this.store.isHostConnected(this.hostId)) {
+              ListItem() {
+                Row({ space: 8 }) {
+                  YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.ink3 });
+                  Text(botV2Strings(this.lang()).hostOfflineTitle.replace(
+                    '{host}',
+                    this.store.hostById(this.hostId)?.name ?? this.hostId,
+                  ))
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3)
+                    .layoutWeight(1);
+                }
+                .width('100%')
+                .padding(12)
+                .backgroundColor(this.palette.card)
+                .borderRadius(12)
+                .border({ width: 0.5, color: this.palette.line });
+              }
+            }
+
             if (this.homeSwitchedNotice.length > 0) {
               ListItem() {
                 Row({ space: 8 }) {
@@ -860,6 +880,26 @@ export struct NewBotPage {
             .backgroundColor(this.palette.card)
             .borderRadius(15)
             .border({ width: 0.5, color: this.palette.line });
+          }
+
+          if (this.hostId.length > 0 && !this.store.isHostConnected(this.hostId)) {
+            ListItem() {
+              Row({ space: 8 }) {
+                YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.ink3 });
+                Text(botV2Strings(this.lang()).hostOfflineTitle.replace(
+                  '{host}',
+                  this.store.hostById(this.hostId)?.name ?? this.hostId,
+                ))
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .layoutWeight(1);
+              }
+              .width('100%')
+              .padding(12)
+              .backgroundColor(this.palette.card)
+              .borderRadius(12)
+              .border({ width: 0.5, color: this.palette.line });
+            }
           }
 
           if (this.homeSwitchedNotice.length > 0) {

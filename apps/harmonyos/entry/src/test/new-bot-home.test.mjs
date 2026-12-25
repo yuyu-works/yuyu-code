@@ -104,6 +104,7 @@ function loadNewBotPage(extraParts = {}) {
     fullAccessConfirmBody: 'Full access body',
     cancel: 'Cancel',
     grantFullAccessAction: 'Grant full access',
+    hostOfflineTitle: '{host} is offline',
   };
   const botS = {
     newBot: 'New Bot',
@@ -191,15 +192,39 @@ test('HarmonyOS NewBotPage keeps chosen computer when another joins/leaves, rese
   assert.equal(page.hostId, 'host-b');
   assert.equal(page.agentId, 'codex');
 
-  // Now B goes offline while A and C are online: page must reselect to an online host and show explicit notice naming both.
-  store.setOnline('host-b', false);
-  const shown = textOn(page);
-  assert.notEqual(page.hostId, 'host-b', 'should reselect when chosen computer goes offline');
-  assert.equal(store.isHostConnected(page.hostId), true);
-  assert.match(shown, /Linux Box/, 'notice should name the computer that went away');
-  assert.match(shown, /Office Mac/, 'notice should name the newly chosen computer');
+  // Add a local full-access grant on B.
+  const localFull = { kind: 'computer', hostId: null, hostName: 'Linux Box', level: 'full' };
+  page.grants = [localFull];
 
-  // If chosen agent disappears from current host's available agents, reselect to an available agent.
+  // B goes offline while A and C are online: MUST stay on B, NO switch notice, grants untouched, shows offline wording.
+  store.setOnline('host-b', false);
+  const offlineShown = textOn(page);
+  assert.equal(page.hostId, 'host-b', 'offline computer still in list must stay selected');
+  assert.equal(page.homeSwitchedNotice, '', 'disconnecting must not show a home-switched notice');
+  assert.equal(page.grants.length, 1, 'disconnecting must leave grants untouched');
+  assert.match(offlineShown, /Linux Box is offline/, 'page must say the chosen computer is offline');
+
+  // Empty/loading agent list never clobbers chosen agent.
+  store.setAgents('host-b', []);
+  textOn(page);
+  assert.equal(page.agentId, 'codex', 'empty/loading agent list must not reset chosen agent');
+
+  // Now B is actually removed from store.hosts while A and C are online: reselect A, show notice, re-confirm local full access.
+  const removeDialogs = [];
+  page.getUIContext = () => ({ showAlertDialog(opts) { removeDialogs.push(opts); } });
+  store.setHosts([
+    { id: 'host-a', name: 'Office Mac', online: true },
+    { id: 'host-c', name: 'Mac mini', online: true },
+  ]);
+  const removedShown = textOn(page);
+  assert.equal(page.hostId, 'host-a', 'removing chosen computer from list must reselect an online host');
+  assert.match(removedShown, /Linux Box/, 'notice should name the computer that was removed');
+  assert.match(removedShown, /Office Mac/, 'notice should name the newly chosen computer');
+  assert.equal(removeDialogs.length, 1, 'removing chosen computer must re-confirm local full access for new host');
+  assert.match(removeDialogs[0].message, /Office Mac/);
+  assert.equal(page.grants.length, 0, 'unconfirmed local full grant must be pulled out on fallback switch');
+
+  // If chosen agent disappears from a non-empty available list, reselect to an available agent.
   store.setAgents(page.hostId, [{ id: 'claude-code', name: 'Claude Code' }]);
   textOn(page);
   assert.equal(page.agentId, 'claude-code');

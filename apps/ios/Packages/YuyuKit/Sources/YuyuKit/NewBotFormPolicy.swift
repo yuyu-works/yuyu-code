@@ -13,7 +13,7 @@ public struct NewBotHostChoice: Hashable, Sendable {
   }
 }
 
-/// Notice displayed when the selected home computer goes offline or disappears and another is picked.
+/// Notice displayed when the selected home computer is removed from the list and another is picked.
 public struct NewBotHomeSwitchNotice: Hashable, Sendable {
   public var fromName: String
   public var toName: String
@@ -52,9 +52,9 @@ public enum NewBotFormPolicy {
   }
 
   /// Reconciles the chosen home computer against the latest host list.
-  /// Keeps `currentHomeId` whenever it is still online, regardless of other computers joining or
-  /// leaving. Switches only when the chosen computer is genuinely unavailable/offline and another
-  /// online computer exists, surfacing an explicit notice whenever a chosen computer is replaced.
+  /// Keeps `currentHomeId` whenever it remains in `hosts` (regardless of whether it is online or
+  /// offline). Switches only when the chosen computer is removed from `hosts`, surfacing an
+  /// explicit notice naming both computers.
   public static func reconcileHome(
     currentHomeId: String,
     lastKnownHomeName: String,
@@ -64,54 +64,40 @@ public enum NewBotFormPolicy {
     let online = hosts.filter(\.online)
     let current = currentHomeId.isEmpty ? nil : hosts.first(where: { $0.id == currentHomeId })
 
-    if let current, current.online {
+    if let current {
       let label = current.name.isEmpty ? current.id : current.name
       return HomeReconciliation(homeId: current.id, homeName: label, switched: false, notice: nil)
     }
 
     if currentHomeId.isEmpty {
       if let initialHostId, !initialHostId.isEmpty {
-        let initialHost = hosts.first(where: { $0.id == initialHostId })
-        if let initialHost, initialHost.online {
+        if let initialHost = hosts.first(where: { $0.id == initialHostId }) {
           let label = initialHost.name.isEmpty ? initialHost.id : initialHost.name
           return HomeReconciliation(homeId: initialHost.id, homeName: label, switched: false, notice: nil)
         }
-        if let next = online.first {
-          let fromName = (initialHost?.name.isEmpty == false ? initialHost!.name : initialHostId)
+        if let next = online.first ?? hosts.first {
           let toName = next.name.isEmpty ? next.id : next.name
           return HomeReconciliation(
             homeId: next.id,
             homeName: toName,
             switched: true,
             notice: NewBotHomeSwitchNotice(
-              fromName: VisibleText.singleLine(fromName),
+              fromName: VisibleText.singleLine(initialHostId),
               toName: VisibleText.singleLine(toName)
             )
           )
         }
-        let fallbackName = (initialHost?.name.isEmpty == false ? initialHost!.name : initialHostId)
-        return HomeReconciliation(homeId: initialHostId, homeName: fallbackName, switched: false, notice: nil)
+        return HomeReconciliation(homeId: initialHostId, homeName: initialHostId, switched: false, notice: nil)
       }
-      if let next = online.first {
+      if let next = online.first ?? hosts.first {
         let label = next.name.isEmpty ? next.id : next.name
         return HomeReconciliation(homeId: next.id, homeName: label, switched: false, notice: nil)
-      }
-      if let first = hosts.first {
-        let label = first.name.isEmpty ? first.id : first.name
-        return HomeReconciliation(homeId: first.id, homeName: label, switched: false, notice: nil)
       }
       return HomeReconciliation(homeId: "", homeName: "", switched: false, notice: nil)
     }
 
-    if let next = online.first {
-      let fromName: String
-      if let current, !current.name.isEmpty {
-        fromName = current.name
-      } else if !lastKnownHomeName.isEmpty {
-        fromName = lastKnownHomeName
-      } else {
-        fromName = currentHomeId
-      }
+    if let next = online.first ?? hosts.first {
+      let fromName = lastKnownHomeName.isEmpty ? currentHomeId : lastKnownHomeName
       let toName = next.name.isEmpty ? next.id : next.name
       return HomeReconciliation(
         homeId: next.id,
@@ -124,14 +110,7 @@ public enum NewBotFormPolicy {
       )
     }
 
-    let keptName: String
-    if let current, !current.name.isEmpty {
-      keptName = current.name
-    } else if !lastKnownHomeName.isEmpty {
-      keptName = lastKnownHomeName
-    } else {
-      keptName = currentHomeId
-    }
+    let keptName = lastKnownHomeName.isEmpty ? currentHomeId : lastKnownHomeName
     return HomeReconciliation(homeId: currentHomeId, homeName: keptName, switched: false, notice: nil)
   }
 

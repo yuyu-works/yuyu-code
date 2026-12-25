@@ -100,6 +100,12 @@ struct NewBotPage: View {
       }
       Section {
         if let host { homeRow(host) }
+        if let host, !online {
+          Text("\(VisibleText.singleLine(host.displayName)) is offline.")
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink3)
+            .fixedSize(horizontal: false, vertical: true)
+        }
         if let notice = homeSwitchedNotice {
           HStack(alignment: .top, spacing: 8) {
             Image(icon: .alert)

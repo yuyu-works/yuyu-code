@@ -351,15 +351,16 @@ fun NewBotScreen(
                 }
             }
 
-            // Home computer selector (when 2+ hosts exist or when an automatic fallback switch occurred)
-            if ((appState.hosts.size > 1 || homeSelection.homeSwitchedNotice != null) && host != null) {
+            // Home computer selector (when 2+ hosts exist, current host is offline, or a fallback switch occurred)
+            if ((appState.hosts.size > 1 || homeSelection.homeSwitchedNotice != null || host?.isOnline == false) && host != null) {
+                val canSwitchHost = onlineHostPairs.any { it.first.id != host.id }
                 item(key = "newbot_host") {
                     BotFormSectionCard(title = YuyuStrings.t("Home computer")) {
                         Box {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable(enabled = onlineHostPairs.size > 1) { hostMenuOpen = true }
+                                    .clickable(enabled = canSwitchHost) { hostMenuOpen = true }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -375,7 +376,7 @@ fun NewBotScreen(
                                     color = colors.ink,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (onlineHostPairs.size > 1) {
+                                if (canSwitchHost) {
                                     YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
                                 }
                             }
@@ -399,6 +400,28 @@ fun NewBotScreen(
                                         },
                                     )
                                 }
+                            }
+                        }
+                        if (!host.isOnline) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                YuyuIconView(
+                                    icon = YuyuIcon.Alert,
+                                    size = 15.dp,
+                                    tint = colors.ink3,
+                                )
+                                Text(
+                                    text = YuyuStrings.t("Computer is offline"),
+                                    style = YuyuType.tag,
+                                    color = colors.ink3,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                         homeSelection.homeSwitchedNotice?.let { notice ->

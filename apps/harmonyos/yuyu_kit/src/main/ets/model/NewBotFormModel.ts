@@ -29,9 +29,9 @@ export interface NewBotAgentReconciliation {
 
 /**
  * Reconciles the selected home computer against the latest host list.
- * Keeps `currentHostId` whenever it is still online, regardless of other hosts joining or leaving.
- * Switches only when the selected computer is genuinely no longer online/available and another
- * online computer exists, returning an explicit notice when a chosen computer was replaced.
+ * Keeps `currentHostId` whenever it remains in `hosts` (even while offline or reconnecting).
+ * Switches only when the selected computer is removed from `hosts`, returning an explicit notice
+ * naming both computers.
  */
 export function reconcileNewBotHome(
   currentHostId: string,
@@ -44,8 +44,8 @@ export function reconcileNewBotHome(
     ? hosts.find((h: NewBotHostChoice): boolean => h.id === currentHostId)
     : undefined;
 
-  // Chosen computer is still online: never jump away when other computers join or leave.
-  if (current !== undefined && current.online) {
+  // Chosen computer is still in the host list: keep it regardless of online/offline state.
+  if (current !== undefined) {
     return {
       hostId: current.id,
       hostName: current.name.length > 0 ? current.name : current.id,
@@ -54,11 +54,11 @@ export function reconcileNewBotHome(
     };
   }
 
-  // Nothing chosen yet: seed from initialHostId if online, else first online, else initialHostId / first host.
+  // Nothing chosen yet: keep initialHostId if present (even if offline), else pick first online/host.
   if (currentHostId.length === 0) {
     if (initialHostId.length > 0) {
       const initHost = hosts.find((h: NewBotHostChoice): boolean => h.id === initialHostId);
-      if (initHost !== undefined && initHost.online) {
+      if (initHost !== undefined) {
         return {
           hostId: initHost.id,
           hostName: initHost.name.length > 0 ? initHost.name : initHost.id,
@@ -66,34 +66,23 @@ export function reconcileNewBotHome(
           notice: null,
         };
       }
-      if (online.length > 0) {
-        const next = online[0];
-        const fromName = initHost !== undefined && initHost.name.length > 0 ? initHost.name : initialHostId;
-        const toName = next.name.length > 0 ? next.name : next.id;
+      const fallback = online.length > 0 ? online[0] : (hosts.length > 0 ? hosts[0] : undefined);
+      if (fallback !== undefined) {
+        const toName = fallback.name.length > 0 ? fallback.name : fallback.id;
         return {
-          hostId: next.id,
+          hostId: fallback.id,
           hostName: toName,
           switched: true,
-          notice: { fromName, toName },
+          notice: { fromName: initialHostId, toName },
         };
       }
-      const fallbackName = initHost !== undefined && initHost.name.length > 0 ? initHost.name : initialHostId;
-      return { hostId: initialHostId, hostName: fallbackName, switched: false, notice: null };
+      return { hostId: initialHostId, hostName: initialHostId, switched: false, notice: null };
     }
-    if (online.length > 0) {
-      const next = online[0];
+    const seed = online.length > 0 ? online[0] : (hosts.length > 0 ? hosts[0] : undefined);
+    if (seed !== undefined) {
       return {
-        hostId: next.id,
-        hostName: next.name.length > 0 ? next.name : next.id,
-        switched: false,
-        notice: null,
-      };
-    }
-    if (hosts.length > 0) {
-      const first = hosts[0];
-      return {
-        hostId: first.id,
-        hostName: first.name.length > 0 ? first.name : first.id,
+        hostId: seed.id,
+        hostName: seed.name.length > 0 ? seed.name : seed.id,
         switched: false,
         notice: null,
       };
@@ -101,12 +90,10 @@ export function reconcileNewBotHome(
     return { hostId: '', hostName: '', switched: false, notice: null };
   }
 
-  // Chosen computer is offline or removed: switch only if another online computer is available.
-  if (online.length > 0) {
-    const next = online[0];
-    const fromName = current !== undefined && current.name.length > 0
-      ? current.name
-      : (lastKnownHostName.length > 0 ? lastKnownHostName : currentHostId);
+  // Chosen computer was removed from the host list: switch to an available host with notice.
+  const next = online.length > 0 ? online[0] : (hosts.length > 0 ? hosts[0] : undefined);
+  if (next !== undefined) {
+    const fromName = lastKnownHostName.length > 0 ? lastKnownHostName : currentHostId;
     const toName = next.name.length > 0 ? next.name : next.id;
     return {
       hostId: next.id,
@@ -116,10 +103,7 @@ export function reconcileNewBotHome(
     };
   }
 
-  // No online computers at all: stay on currentHostId; Create stays disabled until online.
-  const keptName = current !== undefined && current.name.length > 0
-    ? current.name
-    : (lastKnownHostName.length > 0 ? lastKnownHostName : currentHostId);
+  const keptName = lastKnownHostName.length > 0 ? lastKnownHostName : currentHostId;
   return { hostId: currentHostId, hostName: keptName, switched: false, notice: null };
 }
 

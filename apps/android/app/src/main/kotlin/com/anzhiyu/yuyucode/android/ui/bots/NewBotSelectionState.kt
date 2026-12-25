@@ -96,9 +96,10 @@ internal class NewBotFullAccessState(
 }
 
 /**
- * Keeps the user's chosen home computer stable across unrelated hosts connecting or disconnecting.
- * Re-selects only when the chosen computer is genuinely offline or removed while another online
- * computer exists, and surfaces an explicit notice naming both computers when that happens.
+ * Keeps the user's chosen home computer stable across connects, disconnects, and unrelated host
+ * list changes. As long as the selected computer remains in [hosts], it stays selected (even while
+ * offline). Re-selects only when the selected computer is removed from [hosts], surfacing an
+ * explicit notice naming both computers.
  */
 @Composable
 internal fun rememberNewBotHomeSelection(
@@ -128,7 +129,7 @@ internal fun rememberNewBotHomeSelection(
         val online = hosts.filter { it.online }
         val currentId = selectedHostId
         val currentHost = currentId?.let { id -> hosts.firstOrNull { it.id == id } }
-        if (currentHost != null && currentHost.online) {
+        if (currentHost != null) {
             if (currentHost.name.isNotBlank()) {
                 lastKnownHostName = currentHost.name
             }
@@ -140,11 +141,9 @@ internal fun rememberNewBotHomeSelection(
             lastKnownHostName = next.name.ifBlank { next.id }
             return@LaunchedEffect
         }
-        if (online.isNotEmpty()) {
-            val next = online.first()
-            val fromName = currentHost?.name?.takeIf { it.isNotBlank() }
-                ?: lastKnownHostName.takeIf { it.isNotBlank() }
-                ?: currentId
+        val next = online.firstOrNull() ?: hosts.firstOrNull()
+        if (next != null) {
+            val fromName = lastKnownHostName.takeIf { it.isNotBlank() } ?: currentId
             val toName = next.name.ifBlank { next.id }
             selectedHostId = next.id
             lastKnownHostName = toName
