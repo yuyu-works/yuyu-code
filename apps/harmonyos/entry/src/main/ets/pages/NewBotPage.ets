@@ -207,6 +207,7 @@ export struct NewBotPage {
   }
 
   private handleHomeComputerSwitched(): void {
+    this.addResourceOpen = false;
     this.verifiedFullGrantIds.clear();
     this.verifiedFullChatLevel = false;
     const split = partitionGrantsForHomeSwitch(this.grants, this.pendingFullGrants);
@@ -1117,11 +1118,6 @@ export struct NewBotPage {
           lang: this.lang(),
           onDismiss: (): void => { this.addResourceOpen = false; },
           onAddGrants: (added: BotGrant[]): void => {
-            for (let i = 0; i < added.length; i++) {
-              if (botGrantIsFullAccess(added[i])) {
-                this.verifiedFullGrantIds.add(botGrantId(added[i]));
-              }
-            }
             this.grants = mergeBotGrants(this.grants, added);
           },
         });

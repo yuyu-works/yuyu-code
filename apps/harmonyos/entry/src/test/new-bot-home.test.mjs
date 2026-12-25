@@ -537,3 +537,66 @@ test('HarmonyOS NewBotPage locks home computer and snapshots draft while creatin
   assert.equal(answeredCalls[0].createdBotId, undefined);
   assert.deepEqual(onCreatedCalls, [{ hostId: 'host-b', botId: 'bot-b-1' }], 'onCreated must open Bot on captured host-b');
 });
+
+test('HarmonyOS BotAddResourceSheet does not pre-verify added full-access grants; submitCreate verifies them', async () => {
+  let sheetProps = null;
+  let allowAuth = false;
+  const authCalls = [];
+  const createdCalls = [];
+  const { NewBotPage } = loadNewBotPage({
+    BotAddResourceSheet: (props) => {
+      sheetProps = props;
+    },
+    securityLock: {
+      async confirmRoutineFullAccess(prompt) {
+        authCalls.push(prompt);
+        return allowAuth;
+      },
+    },
+  });
+  const store = makeStore(
+    [{ id: 'host-a', name: 'Office Mac', online: true }],
+    { 'host-a': [{ id: 'claude-code', name: 'Claude Code' }] },
+  );
+  store.createBot = async (hostId, draft) => {
+    createdCalls.push({ hostId, draft });
+    return { id: 'bot-a-1', name: draft.name };
+  };
+
+  const page = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: null,
+    setAsPersonal: false,
+    palette,
+    strings: { language: 'zh-CN' },
+    isDark: false,
+    topInset: 0,
+    bottomInset: 0,
+    onBack: () => {},
+    onCreated: () => {},
+    getUIContext: () => ({ showAlertDialog() {} }),
+  });
+
+  page.step = 'form';
+  page.name = 'Ops Bot';
+  page.addResourceOpen = true;
+  textOn(page);
+  assert.ok(sheetProps && typeof sheetProps.onAddGrants === 'function', 'BotAddResourceSheet should render with onAddGrants');
+
+  const localFull = { kind: 'computer', hostId: null, hostName: 'Office Mac', level: 'full' };
+  sheetProps.onAddGrants([localFull]);
+  assert.equal(page.grants.length, 1);
+
+  // Security lock denies -> MUST prompt securityLock and MUST NOT create Bot.
+  allowAuth = false;
+  await page.submitCreate();
+  assert.equal(authCalls.length, 1, 'submitCreate must verify full-access grant added via BotAddResourceSheet');
+  assert.equal(createdCalls.length, 0, 'denied verification must abort createBot');
+
+  // Security lock approves -> createBot proceeds.
+  allowAuth = true;
+  await page.submitCreate();
+  assert.equal(authCalls.length, 2);
+  assert.equal(createdCalls.length, 1);
+});
