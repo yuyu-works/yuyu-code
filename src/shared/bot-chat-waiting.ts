@@ -51,9 +51,10 @@ export function isWaitingChatEntry(entry: ThreadEntry): boolean {
     case 'device_access':
     case 'surface_access':
     case 'computer_app':
-    case 'project_mcp':
     case 'project_hooks':
       return entry.decision === null
+    case 'project_mcp':
+      return !entry.notice && entry.decision === null
     case 'computer_setup':
     case 'control_ask':
     case 'problem_report':

@@ -509,6 +509,53 @@ describe('resolveChatWaitingDisplay', () => {
     })
   })
 
+  it('ignores notice-only project_mcp entries while keeping real project_mcp asks', () => {
+    const noticeOnly: ThreadEntry = {
+      kind: 'project_mcp',
+      id: 'mcp-notice',
+      servers: [{ name: 'always-on-mcp', target: 'npx always-on-mcp' }],
+      notice: true,
+      decision: null,
+      after: null,
+    }
+    const realAsk: ThreadEntry = {
+      kind: 'project_mcp',
+      id: 'mcp-ask',
+      servers: [{ name: 'github-mcp', target: 'npx github-mcp' }],
+      decision: null,
+      after: null,
+    }
+
+    expect(isWaitingChatEntry(noticeOnly)).toBe(false)
+    expect(isWaitingChatEntry(realAsk)).toBe(true)
+
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [noticeOnly, realAsk],
+        askedAt: { 'mcp-notice': 1000, 'mcp-ask': 2000 },
+        fallbackTitle: 'Main chat',
+      }),
+    ).toEqual({
+      title: 'github-mcp',
+      tooltip: 'github-mcp',
+      hasContent: true,
+      moreCount: 0,
+    })
+
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [noticeOnly],
+        fallbackTitle: 'Main chat',
+        waitingCount: 1,
+      }),
+    ).toEqual({
+      title: 'Main chat',
+      tooltip: 'Main chat',
+      hasContent: false,
+      moreCount: 0,
+    })
+  })
+
   it('ignores bot_channel_reply entries because channel replies have their own row', () => {
     const channelReply = makeChannelReplyEntry('reply-entry-1')
     expect(isWaitingChatEntry(channelReply)).toBe(false)
