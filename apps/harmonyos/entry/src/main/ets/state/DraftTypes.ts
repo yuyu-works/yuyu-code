@@ -1,5 +1,6 @@
 import type { AttachmentRecord, ContentRefItem, SessionProviderView } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { SentDeliveryThread, SentMark, WireEntry } from './OptimisticSend';
+import type { PendingSend } from './PendingSend';
 
 /** Raw host thread state inspected for reconnect delivery verification and switch settling. */
 export interface RawSessionThreadState extends SentDeliveryThread {
@@ -32,6 +33,8 @@ export interface HeldMessage {
   switchTo?: SessionSwitchPick;
   /** Where the thread stood when this message went on the wire; undefined before first dispatch. */
   sent?: SentMark;
+  /** Absent for one no computer was sent yet, and for one an earlier version saved. */
+  send?: PendingSend;
 }
 
 export interface SessionDraft {
@@ -59,7 +62,7 @@ export function normalizeLoadedDraft(draft: SessionDraft): NormalizedLoadedDraft
   const held: HeldMessage[] = [];
   for (const item of draft.held) {
     if (item.sending === true) {
-      if (item.sent !== undefined) {
+      if (item.sent !== undefined || item.send !== undefined) {
         held.push({
           id: item.id,
           text: item.text,
@@ -68,6 +71,7 @@ export function normalizeLoadedDraft(draft: SessionDraft): NormalizedLoadedDraft
           refs: item.refs,
           switchTo: item.switchTo,
           sent: item.sent,
+          send: item.send !== undefined ? { ...item.send, unsure: true } : undefined,
         });
       } else {
         legacyUncertain.push(item);
@@ -81,6 +85,7 @@ export function normalizeLoadedDraft(draft: SessionDraft): NormalizedLoadedDraft
         refs: item.refs,
         switchTo: item.switchTo,
         sent: item.sent,
+        send: item.send,
       });
     }
   }
@@ -120,6 +125,7 @@ export function serializeDraftForStorage(draft: SessionDraft): SessionDraft {
     if (item.refs !== undefined && item.refs.length > 0) out.refs = item.refs;
     if (item.switchTo !== undefined) out.switchTo = item.switchTo;
     if (item.sent !== undefined) out.sent = item.sent;
+    if (item.send !== undefined) out.send = item.send;
     return out;
   });
   const out: SessionDraft = { text: draft.text, held };

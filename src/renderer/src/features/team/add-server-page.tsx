@@ -2,6 +2,7 @@
 // Progressive flow: Address -> Check certificate (frame b1) -> Sign in in browser.
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { errorMessage } from '@renderer/lib/host'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -188,7 +189,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
           versionSupported: false,
           policyEvaluation: null,
           errorCode: 'unreachable',
-          errorDetail: error instanceof Error ? error.message : String(error),
+          errorDetail: errorMessage(error),
         })
       } finally {
         if (probeSeqRef.current === seq) {
@@ -820,20 +821,33 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
               <div className="yy-team-status-hero__head" data-tone="bad">
                 <TeamIcon icon={Shield01Icon} size={18} />
                 <h1>
-                  {policyEval.blockedReason === 'policy-unsupported-capability'
-                    ? t('teamInstances.home.policyCapabilityTitle')
-                    : t('teamInstances.home.policyUpdateTitle', { server: serverTitle })}
+                  {policyEval.blockedReason === 'registry-unreadable'
+                    ? t('teamInstances.home.registryUnreadableTitle')
+                    : policyEval.blockedReason === 'policy-unsupported-capability'
+                      ? t('teamInstances.home.policyCapabilityTitle')
+                      : t('teamInstances.home.policyUpdateTitle', { server: serverTitle })}
                 </h1>
               </div>
               <p className="yy-team-status-hero__body">
-                {policyEval.blockedReason === 'policy-unsupported-capability'
-                  ? t('teamInstances.home.policyCapabilityBody')
-                  : t('teamInstances.home.policyUpdateBody')}
+                {policyEval.blockedReason === 'registry-unreadable'
+                  ? t('teamInstances.home.registryUnreadableBody')
+                  : policyEval.blockedReason === 'policy-unsupported-capability'
+                    ? t('teamInstances.home.policyCapabilityBody')
+                    : t('teamInstances.home.policyUpdateBody')}
               </p>
               <div className="yy-team-buttons">
-                <Button size="md" onClick={() => void runProbe()}>
-                  {t('teamInstances.common.checkAgain')}
-                </Button>
+                {policyEval.blockedReason === 'registry-unreadable' ? (
+                  <Button
+                    size="md"
+                    onClick={() => void window.kettu?.unreadFiles?.retry().then(() => runProbe())}
+                  >
+                    {t('teamInstances.common.retry')}
+                  </Button>
+                ) : (
+                  <Button size="md" onClick={() => void runProbe()}>
+                    {t('teamInstances.common.checkAgain')}
+                  </Button>
+                )}
               </div>
               <details className="yy-team-details yy-team-details--inline">
                 <summary>{t('teamInstances.common.details')}</summary>

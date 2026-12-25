@@ -66,8 +66,15 @@ import {
   type MapperOutput,
   type SubagentState,
 } from '../../session-updates'
-import { CARRIED_DATA_LIMIT, cachedInInput, isAcpCommandSkill, normalizeUsageCost } from '../mapper'
+import {
+  CARRIED_DATA_LIMIT,
+  cachedInInput,
+  isAcpCommandSkill,
+  markStackable,
+  normalizeUsageCost,
+} from '../mapper'
 import { parseAcpRetryUpdate } from '../agy-stream-retry'
+import { withoutRepeatedReply } from '../repeated-replies'
 import type { V2TerminalTracker } from './terminals'
 
 class Output implements MapperOutput {
@@ -290,6 +297,8 @@ export interface V2MapOptions {
   sessionId?: string
   terminals?: V2TerminalTracker
   skills?: ReadonlySet<string>
+  /** The agent's commands that stack at the start of a message. */
+  stackable?: readonly string[]
   /** Message IDs submitted by this client in the live turn, whose echoed updates are skipped. */
   echoedUserMessages?: ReadonlySet<string>
 }
@@ -384,11 +393,15 @@ function mapMessageChunk(
 ): void {
   const existingId = findMessageEntryId(ctx, kind, chunk.messageId)
   const existing = existingId ? ctx.thread.byId[existingId] : undefined
-  const text = acp.ContentBlock.isText(chunk.content) ? chunk.content.text : null
-  const isText = text !== null
+  let text = acp.ContentBlock.isText(chunk.content) ? chunk.content.text : null
+  if (text !== null && kind === 'agent' && !ctx.replaying) {
+    const shown = existing?.kind === 'agent' ? existing : null
+    text = withoutRepeatedReply(text, shown, chunk.messageId, ctx.scope)
+    if (text === null) return
+  }
 
   if (existing && existing.kind === kind) {
-    if (isText) {
+    if (text !== null) {
       if (text !== '') {
         out.patches.push({ op: 'entry.appendText', id: existing.id, text })
       }
@@ -408,7 +421,7 @@ function mapMessageChunk(
     return
   }
 
-  if (kind === 'thought' && !isText) {
+  if (kind === 'thought' && text === null) {
     out.effects.push({
       kind: 'ignored',
       variant: 'agent_thought_chunk',
@@ -424,7 +437,7 @@ function mapMessageChunk(
       kind: 'agent',
       id,
       markdown: text ?? '',
-      attachments: isText ? [] : [mapV2ContentRef(chunk.content)],
+      attachments: text === null ? [mapV2ContentRef(chunk.content)] : [],
       streaming,
       ...(streaming ? { at: ctx.now } : {}),
     })
@@ -871,6 +884,7 @@ export function mapV2Config(
 export function mapV2Commands(
   commands: readonly acp.AvailableCommand[] | null | undefined,
   skills?: ReadonlySet<string>,
+  stackable?: readonly string[],
 ): SlashCommand[] {
   const listed = new Map<string, SlashCommand>()
   for (const command of commands ?? []) {
@@ -908,7 +922,7 @@ export function mapV2Commands(
       })
     }
   }
-  return [...listed.values()]
+  return markStackable([...listed.values()], stackable)
 }
 
 export function mapV2AuthMethod(method: acp.AuthMethod): AuthMethodInfo {
@@ -1197,7 +1211,9 @@ export function mapV2SessionUpdate(
   if (acp.SessionUpdate.isAvailableCommandsUpdate(update)) {
     out.patches.push({
       op: 'session.update',
-      changes: { commands: mapV2Commands(update.availableCommands, options?.skills) },
+      changes: {
+        commands: mapV2Commands(update.availableCommands, options?.skills, options?.stackable),
+      },
     })
     return out
   }

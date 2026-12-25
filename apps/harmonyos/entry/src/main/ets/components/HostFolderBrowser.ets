@@ -30,6 +30,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { ProjectFolderMark } from './ComposerParts';
+import { Scrim } from './Scrim';
 
 interface FsMkdirParams {
   path: string;
@@ -477,13 +478,9 @@ export struct HostFolderBrowser {
       // New Folder modal dialog (`fs.mkdir`)
       if (this.newFolderOpen) {
         Stack({ alignContent: Alignment.Center }) {
-          Column()
-            .width('100%')
-            .height('100%')
-            .backgroundColor('#55000000')
-            .onClick((): void => {
+          Scrim({ tint: '#55000000', onBack: (): void => {
               if (!this.creatingFolder) this.newFolderOpen = false;
-            });
+            } });
 
           Column({ space: 12 }) {
             Text(homeNewSessionStrings(this.strings.language).newFolder)

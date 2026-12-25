@@ -659,7 +659,7 @@ describe('artifact Tweak frame-scoped undo (#8080)', () => {
 
     // Unmounting must not flush the cancelled debounced radius edit.
     session.dispose()
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(TWEAK_PARAMS_SAVE_MS)
     expect(calls).toHaveLength(2)
     expect(coordinator.committedValues('art-undo-serial', 'params:a', 3)).toEqual(baseline)
   })
@@ -864,7 +864,7 @@ describe('artifact Tweak frame-scoped undo (#8080)', () => {
 
     undoGate.resolve({ version: 3 })
     await expect(undoPromise).resolves.toEqual({ version: 3 })
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(TWEAK_PARAMS_SAVE_MS)
 
     expect(onUndone).toHaveBeenCalledWith(3, baseline)
     expect(calls).toEqual([

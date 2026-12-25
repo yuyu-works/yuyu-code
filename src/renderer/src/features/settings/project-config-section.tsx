@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import type { ProjectConfigConsentRow } from '@shared/agent-host'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
+import { AGENT_NAMES } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { subscribeProjectConfigConsentsChanged } from '@renderer/stores/project-config-events'
 import { useViewStore } from '@renderer/stores/view'
@@ -71,7 +72,13 @@ export function useProjectConfigSection(): SectionDef {
     item: {
       name: row.name,
       description: row.path,
-      keywords: [row.path, row.status, ...row.harnesses].join(' '),
+      keywords: [
+        row.path,
+        row.status,
+        ...row.harnesses,
+        ...row.harnesses.map((harness) => AGENT_NAMES[harness] ?? harness),
+        ...(row.hasMcp ? [t('projectConfig.mcpAllAgents')] : []),
+      ].join(' '),
     },
     group: list,
     layout: 'custom',

@@ -669,12 +669,7 @@ class AppUpdateDownloadService : Service() {
                 putExtra(EXTRA_OPEN_APP_UPDATE, true)
                 putExtra(EXTRA_AUTO_INSTALL_UPDATE, autoInstall)
             }
-            return PendingIntent.getActivity(
-                context,
-                requestCode,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+            return openAppPendingIntent(context, requestCode, intent)
         }
 
         private fun buildProgressNotification(

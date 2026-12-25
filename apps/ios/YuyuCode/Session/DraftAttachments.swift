@@ -675,6 +675,8 @@ struct DraftAttachment: Identifiable {
   var thumb: UIImage?
   /// Thumbnail data URL kept for restored drafts or fallback preview.
   var thumbDataURL: String?
+  /// The picture as it goes to the host, for a look at it before it is sent.
+  var picture: Data?
   var status = Status.adding
   /// The word an `@` mention wrote for it in the text, such as `@report.ts`.
   var mention: String?

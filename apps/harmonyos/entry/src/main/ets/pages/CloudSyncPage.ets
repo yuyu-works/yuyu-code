@@ -62,6 +62,7 @@ import {
 } from '../yuyu/YuyuCloudSyncText';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { BackArrow } from '../components/BackStep';
 
 @Component
 export struct CloudSyncPage {
@@ -593,7 +594,7 @@ export struct CloudSyncPage {
       // Top bar
       Row({ space: 10 }) {
         Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'chevron-left', iconSize: 18, tint: this.palette.ink })
+          BackArrow({ icon: 'chevron-left', iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() })
         }
         .width(36)
         .height(36)

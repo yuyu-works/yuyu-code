@@ -1,9 +1,12 @@
 import { act, cleanup, render } from '@testing-library/react'
-import { afterEach, describe, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MIGRATION_SOURCE_IDS } from '@shared/migration-contract'
+import * as features from '@shared/yuyu/features'
 import Onboarding from '@renderer/features/onboarding/onboarding'
+import { ImportBotDialog } from '@renderer/features/migration/import-bot-dialog'
 import { MigrationWizardHost } from '@renderer/features/migration/migration-wizard'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
-import { applyLanguage } from '@renderer/lib/i18n'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import {
   closeMigrationWizard,
   openMigrationWizard,
@@ -16,11 +19,22 @@ import { mountGuard, seedStores, settle } from './fixtures'
 afterEach(() => {
   closeMigrationWizard()
   cleanup()
+  vi.restoreAllMocks()
 })
 
-describe.each(['en', 'zh-CN'] as const)('External migration UI mounts (%s)', (locale) => {
-  it('mounts Settings › Import & Migration, the Migration Wizard, and Onboarding strip without crashing', async () => {
-    applyLanguage(locale)
+describe.each([
+  ['en', true],
+  ['en', false],
+  ['zh-CN', true],
+  ['zh-CN', false],
+] as const)('External migration UI mounts (%s, can migrate: %s)', (locale, canMigrate) => {
+  beforeEach(() => {
+    // yuyu: workbench migration is gated off until releases carry our own migrator helper.
+    vi.spyOn(features, 'WORKBENCH_MIGRATION', 'get').mockReturnValue(true)
+  })
+
+  it('mounts every place that offers a migration, which only a host that can migrate gets', async () => {
+    await applyLanguage(locale)
     seedStores()
     useMigrationStore.setState({
       byHost: {
@@ -58,6 +72,7 @@ describe.each(['en', 'zh-CN'] as const)('External migration UI mounts (%s)', (lo
             verified: true,
             updatedAt: '2026-12-21T00:00:00.000Z',
           },
+          canMigrate,
           error: null,
         },
       },
@@ -72,6 +87,13 @@ describe.each(['en', 'zh-CN'] as const)('External migration UI mounts (%s)', (lo
       const settingsView = render(<SettingsContent />, guard.rootOptions)
       await settle()
       guard.expectNoCrash('Settings › migration')
+      const offers = (row: string): number =>
+        settingsView.container.querySelectorAll(`[data-setting-row="${row}"] .ui-sg-control button`)
+          .length
+      for (const source of MIGRATION_SOURCE_IDS) {
+        expect(offers(`migration-${source}`)).toBe(canMigrate ? 1 : 0)
+      }
+      expect(offers('migration-offline')).toBe(1)
       settingsView.unmount()
 
       // 2. Migration Wizard Dialog (Stage 1 scanning state)
@@ -92,9 +114,84 @@ describe.each(['en', 'zh-CN'] as const)('External migration UI mounts (%s)', (lo
       const onboardingView = render(<Onboarding />, guard.rootOptions)
       await settle()
       guard.expectNoCrash('Onboarding › welcome (migration strip)')
+      const start = onboardingView.queryByTestId('onboarding-migration-start')
+      expect(start !== null).toBe(canMigrate)
+      expect(onboardingView.queryByTestId('onboarding-import-options') !== null).toBe(!canMigrate)
       onboardingView.unmount()
+
+      // 4. Import Bot, which scans Orca by itself where it can
+      const botView = render(
+        <ImportBotDialog open hostId={null} onClose={() => {}} />,
+        guard.rootOptions,
+      )
+      await settle()
+      guard.expectNoCrash('ImportBotDialog (Orca detected)')
+      const texts = botView.baseElement.textContent ?? ''
+      expect(texts.includes(i18n.t('bots:importDialog.scanningDetected'))).toBe(canMigrate)
+      expect(texts.includes(i18n.t('bots:importDialog.orcaUnavailable'))).toBe(!canMigrate)
+      botView.unmount()
     } finally {
       guard.restore()
     }
   })
+})
+
+it('hides workbench migration entries while WORKBENCH_MIGRATION is off', async () => {
+  await applyLanguage('en')
+  seedStores()
+  useMigrationStore.setState({
+    byHost: {
+      local: {
+        loaded: true,
+        loading: false,
+        sources: [
+          {
+            source: 'orca',
+            label: 'Orca',
+            detected: true,
+            inspectedPaths: ['/Users/me/.orca/bots'],
+            foundPaths: ['/Users/me/.orca/bots'],
+          },
+        ],
+        cache: null,
+        canMigrate: true,
+        error: null,
+      },
+    },
+    onboardingDismissed: false,
+    wizard: null,
+  })
+  const guard = mountGuard()
+  try {
+    openSettings('migration')
+    const settingsView = render(<SettingsContent />, guard.rootOptions)
+    await settle()
+    guard.expectNoCrash('Settings › migration (disabled)')
+    for (const source of MIGRATION_SOURCE_IDS) {
+      expect(
+        settingsView.container.querySelector(`[data-setting-row="migration-${source}"]`),
+      ).toBeNull()
+    }
+    expect(
+      settingsView.container.querySelectorAll(
+        '[data-setting-row="migration-offline"] .ui-sg-control button',
+      ).length,
+    ).toBe(1)
+    settingsView.unmount()
+
+    useSettingsStore.setState((s) => ({
+      settings: {
+        ...s.settings,
+        onboarding: { ...s.settings.onboarding, done: false, step: 'welcome' },
+      },
+    }))
+    const onboardingView = render(<Onboarding />, guard.rootOptions)
+    await settle()
+    guard.expectNoCrash('Onboarding › welcome (disabled)')
+    expect(onboardingView.queryByTestId('onboarding-migration-start')).toBeNull()
+    expect(onboardingView.queryByTestId('onboarding-import-options')).toBeNull()
+    onboardingView.unmount()
+  } finally {
+    guard.restore()
+  }
 })

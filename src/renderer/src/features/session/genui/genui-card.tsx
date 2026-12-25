@@ -23,6 +23,8 @@ import {
 } from '@shared/genui-state-saver'
 import type { GenUiEntry as Entry } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
+import { copyText } from '@renderer/lib/copy-text'
+import { observeOverviewAnswer, useOverviewAnswerObserver } from '../entries/answer-observer'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
@@ -63,6 +65,7 @@ export const GenUiEntry = memo(function GenUiEntry({
   const entry = useEntry(sessionId, entryId, 'genui')
   const animation = useEntryAnimation(sessionId, entryId)
   const revealNonce = useFindRevealNonce(sessionId, entryId)
+  const overviewAnswer = useOverviewAnswerObserver()
 
   const callbacks = useMemo<GenUiCardCallbacks>(
     () => ({
@@ -72,19 +75,25 @@ export const GenUiEntry = memo(function GenUiEntry({
       },
       onSubmit: ({ action, label, summary, state, payload }) => {
         if (pageIsKept(sessionId)) return
-        return host('genui.submit', {
-          sessionId,
-          entryId,
-          action,
-          ...(label ? { label } : {}),
-          ...(summary ? { summary } : {}),
-          state,
-          ...(payload ? { payload } : {}),
-        })
+        return observeOverviewAnswer(overviewAnswer, () =>
+          host('genui.submit', {
+            sessionId,
+            entryId,
+            action,
+            ...(label ? { label } : {}),
+            ...(summary ? { summary } : {}),
+            state,
+            ...(payload ? { payload } : {}),
+          }),
+        )
       },
       onDismiss: () => {
         if (pageIsKept(sessionId)) return
-        return host('genui.dismiss', { sessionId, entryId })
+        return observeOverviewAnswer(
+          overviewAnswer,
+          () => host('genui.dismiss', { sessionId, entryId }),
+          { hint: 'denied' },
+        )
       },
       onPromote: (state) => {
         if (pageIsKept(sessionId)) return
@@ -99,7 +108,7 @@ export const GenUiEntry = memo(function GenUiEntry({
         else openArtifact(artifactId)
       },
     }),
-    [sessionId, entryId],
+    [sessionId, entryId, overviewAnswer],
   )
 
   if (!entry) return null
@@ -303,12 +312,7 @@ export const GenUiCardView = memo(function GenUiCardView({
             : button.copyText !== undefined
               ? interpolateGenUiText(button.copyText, draftState)
               : JSON.stringify(draftState, null, 2)
-        try {
-          await navigator.clipboard.writeText(text)
-          toast(t('genui.copied'))
-        } catch {
-          toast(t('genui.copyFailed'))
-        }
+        toast(t((await copyText(text)) ? 'genui.copied' : 'genui.copyFailed'))
         return
       }
       const summarySource = button.summaryTemplate ?? entry.spec?.footer?.summaryTemplate

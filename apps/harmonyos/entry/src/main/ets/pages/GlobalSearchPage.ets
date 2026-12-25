@@ -449,7 +449,7 @@ export struct GlobalSearchPage {
       } else if (this.routine) {
         Text(this.routine.name).fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette.ink);
         Text(this.routine.enabled ? this.word('已启用', 'Enabled') : this.word('已暂停', 'Paused')).fontColor(this.palette.ink3);
-        Scroll() { Text(this.routine.prompt).fontSize(16).fontColor(this.palette.ink); }.layoutWeight(1);
+        Scroll() { Text(this.routine.prompt).fontSize(16).fontColor(this.palette.ink); }.align(Alignment.Top).layoutWeight(1);
       }
     }.width('100%').height('100%').padding(18).backgroundColor(this.palette.app);
   }

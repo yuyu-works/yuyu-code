@@ -48,6 +48,21 @@ extension HostClient {
     try await send("tasks.delete", ["taskId": .string(taskId)])
   }
 
+  /// What removing a worktree an ended task left on disk would lose.
+  public func inspectTaskWorktree(taskId: String, lane: String) async throws -> WorktreeInspection {
+    try await call("tasks.inspectWorktree", ["taskId": .string(taskId), "lane": .string(lane)])
+  }
+
+  /// Removes a worktree an ended task left on disk; refused with `conflict` when it changed since
+  /// `inspected` was read.
+  public func removeTaskWorktree(taskId: String, lane: String, inspected: WorktreeInspection) async throws
+    -> TaskWorktreeRemoved
+  {
+    try await call(
+      "tasks.removeWorktree",
+      ["taskId": .string(taskId), "lane": .string(lane), "expected": inspected.expected])
+  }
+
   /// Adds to the task for the step that works and the ones after it; the flow does not move.
   public func addTaskNote(_ taskId: String, text: String) async throws -> TaskView {
     try await call("tasks.note", ["taskId": .string(taskId), "text": .string(text)])

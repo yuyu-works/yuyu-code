@@ -352,6 +352,11 @@ class LiveUpdatesControllerTest {
             )
         }
 
+        // A longer request is not cut in the list, where Allow once stands beside it.
+        val longer = oneWaitTwoRun.copy(leadApprovalSummary = "Wants to run " + "x".repeat(60))
+        assertTrue(longer.leadApprovalSummary!! in buildLiveUpdateContent(longer, nowMs = 5_000L).expandedBody)
+        assertTrue((resolveLiveNotificationActions(longer) as LiveNotificationActionsSpec.Approval).allowOnceEnabled)
+
         // 2 waiting requests + 1 running -> chip escalates to "2待批" / "2 wait" and includes View all requests.
         val twoWaitOneRun = reducer.reduce(
             sessions = listOf(waitingSession.copy(permissionCount = 2), runningA),
@@ -842,5 +847,31 @@ class LiveUpdatesControllerTest {
         withLocale("zh-CN") {
             assertEquals("未命名会话", buildLiveUpdateContent(blankTitleState, nowMs = 5_000L).title)
         }
+    }
+
+    @Test
+    fun `unloaded waiting approval offers only Open, not Allow once`() {
+        val reducer = LiveUpdateReducer()
+        val raw = LivePendingApproval(
+            allowOnce = HostAttention.AllowOnce(requestId = "req-unloaded", optionId = "allow-once"),
+            summary = "pnpm test",
+        )
+        val waiting = snapshot(
+            sessionId = "s-unloaded",
+            status = SessionStatus.AWAITING_PERMISSION,
+            permissionCount = 1,
+            pendingApproval = raw.heldTo(emptyList()),
+        )
+        val state = reducer.reduce(
+            sessions = listOf(waiting),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = 5_000L,
+        )
+        assertNull(state.leadAllowOnce)
+        val actions = resolveLiveNotificationActions(state) as LiveNotificationActionsSpec.Approval
+        assertFalse(actions.allowOnceEnabled)
+        assertTrue(actions.openActionEnabled)
+        assertEquals("", actions.requestId)
     }
 }

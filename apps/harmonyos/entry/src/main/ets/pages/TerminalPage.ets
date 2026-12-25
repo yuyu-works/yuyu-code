@@ -36,6 +36,7 @@ import {
 } from '../components/LiveSurfaceParts';
 import { TerminalKeyBar } from '../components/TerminalKeyBar';
 import { TurnDots } from '../components/TurnDots';
+import { BackArrow } from '../components/BackStep';
 
 const CELL_W_VP: number = 7.4;
 const CELL_H_VP: number = 16.5;
@@ -432,7 +433,7 @@ export struct TerminalPage {
       // Top bar (hidden when embedded in merged SurfacesPage)
       if (!this.embedded) {
         Row({ space: 10 }) {
-          Row() { YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink }); }
+          Row() { BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onClose() }); }
             .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
 

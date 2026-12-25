@@ -27,9 +27,11 @@ import { isReadMethod, logDeviceAnswer, logRequest } from '@shared/log/requests'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
 import type { PortDevice } from '@shared/remote/device'
 import { findPlaces, isBinary } from '@shared/remote/places'
-import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
+import type { DigestedThreadEntry, SlashCommand, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
+import { commandListHash } from './command-refs'
+import { eventWithoutPluginAgents, resultWithoutPluginAgents } from './plugin-runtime/older-clients'
 
 // A market request can make several API calls through async services shared by all devices.
 const marketLanguage = new AsyncLocalStorage<Locale>()
@@ -58,6 +60,8 @@ export interface PortHubDeps {
   validators: Validators
   /** A port closed: its watches and retains go with it. */
   closed(portId: string): void
+  /** Sees every event broadcast, whether or not a port is open. */
+  broadcasted?(event: HostEvent): void
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -97,6 +101,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'tasks.reportInUse', // yuyu: ours
   'sessions.cancel',
   'sessions.cancelContinue',
+  'sessions.cancelRestart',
   'permissions.respond',
   'sessions.toolRespondPermission',
   'settings.answerChange',
@@ -115,6 +120,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'control.answerAsk',
   'browser.answerOrigin',
   'browser.bind',
+  'artifacts.edits',
   'browser.tabs',
   'browser.reportTabs',
   'devices.answerAccess',
@@ -138,12 +144,18 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'agentInbox.reopen',
   'agentInbox.archive',
   'agentInbox.archiveReports',
+  'reminders.set',
+  'reminders.cancel',
+  'reminders.complete',
+  'reminders.undo',
   'sessions.answerSshAccess',
   'sessions.answerSshExec',
   'sessions.answerSshRollout',
   'ssh.revokeLease',
   'ssh.stopForward',
   'ssh.cancelDraftProbe',
+  'ssh.claimSignIn',
+  'ssh.answerSignIn',
 ])
 
 /**
@@ -269,6 +281,43 @@ function downgradeResponseDiffs(method: string, result: unknown): unknown {
   return next === page.entries ? result : { ...page, entries: next }
 }
 
+/** Replaces prepared command lists with a content hash for clients that can fetch them on demand. */
+function adaptPreparedCommands(method: string, result: unknown, useCommandRefs: boolean): unknown {
+  if (typeof result !== 'object' || result === null) return result
+  if (method === 'sessions.prepare') {
+    if (!useCommandRefs) return result
+    const summary = result as { prepared?: unknown }
+    if (typeof summary.prepared !== 'object' || summary.prepared === null) return result
+    const prepared = summary.prepared as { commands?: unknown }
+    if (!Array.isArray(prepared.commands) || prepared.commands.length === 0) return result
+    const commands = prepared.commands as SlashCommand[]
+    const rest = { ...prepared }
+    delete rest.commands
+    return {
+      ...summary,
+      prepared: { ...rest, commandsHash: commandListHash(commands) },
+    }
+  }
+  if (method === 'bots.prepareChat') {
+    const prepared = result as { preparedId?: unknown; commands?: unknown }
+    if (!useCommandRefs) return result
+    if (typeof prepared.preparedId !== 'string') return result
+    if (!Array.isArray(prepared.commands) || prepared.commands.length === 0) return result
+    const commands = prepared.commands as SlashCommand[]
+    const rest = { ...prepared }
+    delete rest.commands
+    return { ...rest, commandsHash: commandListHash(commands) }
+  }
+  return result
+}
+
+/** Replaces a prepared session's commands in a summary event for hash-capable clients. */
+function adaptPreparedSummaryEvent(event: HostEvent, useCommandRefs: boolean): HostEvent {
+  if (!useCommandRefs || event.type !== 'session.summary' || !event.summary.prepared) return event
+  const summary = adaptPreparedCommands('sessions.prepare', event.summary, true)
+  return summary === event.summary ? event : { ...event, summary: summary as typeof event.summary }
+}
+
 function downgradeEventDiffs(event: HostEvent): HostEvent {
   if (event.type !== 'session.patches') return event
   const next = downgradePatchBatchDiffs(event.batch)
@@ -285,14 +334,18 @@ function adaptOutboundEvent(
   event: HostEvent,
   readsRefs: boolean,
   readsDiffs: boolean,
+  readsCommandRefs: boolean,
   cache: OutboundEventCache,
 ): HostEvent {
-  if (readsRefs && readsDiffs) return event
-  if (!readsRefs && readsDiffs) return (cache.bytesOnly ??= withoutImageRefs(event))
-  if (readsRefs && !readsDiffs) return (cache.legacyDiffs ??= downgradeEventDiffs(event))
-  return (cache.bytesAndLegacyDiffs ??= withoutImageRefs(
-    (cache.legacyDiffs ??= downgradeEventDiffs(event)),
-  ))
+  let adapted: HostEvent
+  if (readsRefs && readsDiffs) adapted = event
+  else if (!readsRefs && readsDiffs) adapted = cache.bytesOnly ??= withoutImageRefs(event)
+  else if (readsRefs && !readsDiffs) adapted = cache.legacyDiffs ??= downgradeEventDiffs(event)
+  else
+    adapted = cache.bytesAndLegacyDiffs ??= withoutImageRefs(
+      (cache.legacyDiffs ??= downgradeEventDiffs(event)),
+    )
+  return adaptPreparedSummaryEvent(adapted, readsCommandRefs)
 }
 
 /** A response's size as a device receives it: its JSON in UTF-8, binary values as their bytes. */
@@ -442,6 +495,16 @@ export class PortHub {
     return this.ports.has(portId) && !this.takes.has(portId)
   }
 
+  /**
+   * Whether `portId` is a window of the app or a paired device, where a request is the user's own:
+   * not the menu bar panel, main's port, or a program that reached the host's socket unnamed.
+   */
+  isUserPort(portId: string): boolean {
+    return (
+      this.isInteractivePort(portId) && (this.devices.has(portId) || this.windowIds.has(portId))
+    )
+  }
+
   /** The latest open port of `deviceId` that runs browser calls, or null when it has none. */
   browserPort(deviceId: string): string | null {
     let found: string | null = null
@@ -452,31 +515,23 @@ export class PortHub {
   }
 
   broadcast(event: HostEvent): void {
-    const cache: OutboundEventCache = {}
-    for (const [portId, channel] of this.ports) {
-      if (!this.takesEvent(portId, event)) continue
-      const sent = adaptOutboundEvent(
-        event,
-        this.readsImageRefs(portId),
-        this.readsStructuredDiffs(portId),
-        cache,
-      )
-      const pacer = this.pacers.get(portId)
-      if (pacer) pacer.enqueue(sent)
-      else channel.send({ type: 'event', event: sent })
-    }
+    this.deps.broadcasted?.(event)
+    this.send(this.ports.keys(), event)
   }
 
   send(portIds: Iterable<string>, event: HostEvent): void {
     const cache: OutboundEventCache = {}
     for (const portId of portIds) {
       if (!this.takesEvent(portId, event)) continue
-      const sent = adaptOutboundEvent(
+      const adapted = adaptOutboundEvent(
         event,
         this.readsImageRefs(portId),
         this.readsStructuredDiffs(portId),
+        this.readsCommandRefs(portId),
         cache,
       )
+      const sent = this.takesPluginAgents(portId) ? adapted : eventWithoutPluginAgents(adapted)
+      if (!sent) continue
       const pacer = this.pacers.get(portId)
       if (pacer) pacer.enqueue(sent)
       else this.ports.get(portId)?.send({ type: 'event', event: sent })
@@ -504,6 +559,17 @@ export class PortHub {
   private readsStructuredDiffs(portId: string): boolean {
     const device = this.devices.get(portId)
     return !device || device.structuredDiff === true
+  }
+
+  /** A device that negotiated prepared command references. Windows receive the full list. */
+  private readsCommandRefs(portId: string): boolean {
+    return this.devices.get(portId)?.commandRefs === true
+  }
+
+  /** A window's port, or a device's that negotiated `PLUGIN_AGENTS_FEATURE`. */
+  private takesPluginAgents(portId: string): boolean {
+    const device = this.devices.get(portId)
+    return !device || device.pluginAgents === true
   }
 
   /**
@@ -586,6 +652,12 @@ export class PortHub {
         }
         if (!this.readsImageRefs(portId)) {
           next = withoutImageRefs(next)
+        }
+        if (device && typeof method === 'string') {
+          next = adaptPreparedCommands(method, next, device.commandRefs === true)
+        }
+        if (!this.takesPluginAgents(portId) && typeof method === 'string') {
+          next = resultWithoutPluginAgents(method, next)
         }
         if (next !== response.result) sent = { ...response, result: next }
       }

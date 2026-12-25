@@ -37,7 +37,12 @@ vi.mock('react-i18next', async (importOriginal) => ({
     t: (key: string, { count }: { count: number }) => `${key} ${count}`,
   }),
 }))
-vi.mock('@renderer/lib/platform', () => ({ isWeb: false, platform: 'darwin', isMac: true }))
+vi.mock('@renderer/lib/platform', () => ({
+  isWeb: false,
+  platform: 'darwin',
+  isMac: true,
+  TITLE_ROW: 44,
+}))
 vi.mock('@renderer/stores/view', () => ({
   openSession: vi.fn(),
   NO_PROJECT_GROUP: 'no-project',

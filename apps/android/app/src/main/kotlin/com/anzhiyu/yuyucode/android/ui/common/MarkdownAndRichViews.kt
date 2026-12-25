@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -73,7 +74,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -94,6 +94,7 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -128,6 +129,10 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.files.highlightCodeBlock
 import com.anzhiyu.yuyucode.kit.highlight.CodeLanguage
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
+import com.anzhiyu.yuyucode.kit.model.ThreadRefMark
+import com.anzhiyu.yuyucode.kit.model.isBareThreadRefLabel
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
+import com.anzhiyu.yuyucode.kit.terminal.ShellBlock
 import java.io.File
 import java.util.UUID
 import kotlin.math.abs
@@ -551,6 +556,14 @@ private fun parseMarkdownTail(text: String, startOffset: Int, streaming: Boolean
     )
 }
 
+/** What a button of a reply's command bar does with the command. */
+enum class ShellCommandAction {
+    RUN,
+
+    /** Types it into a new terminal without Enter, for the user to check and start. */
+    PUT_IN_TERMINAL,
+}
+
 /** 渲染 Agent 回复的 Markdown 正文（16sp 系统字体、狐狸橙行内代码、代码块高亮/命令条、Alerts、任务列表、Mermaid/KaTeX/SVG）。 */
 @Composable
 fun YuyuMarkdown(
@@ -558,7 +571,7 @@ fun YuyuMarkdown(
     modifier: Modifier = Modifier,
     highlightQuery: String = "",
     onLinkClick: ((String) -> Unit)? = null,
-    onRunShellCommand: ((command: String, mode: String) -> Unit)? = null,
+    onShellCommand: ((command: String, action: ShellCommandAction) -> Unit)? = null,
     streaming: Boolean = false,
     initialSection: YuyuLink.Artifact.Place.Section? = null,
     documentScroll: ScrollState? = null,
@@ -788,7 +801,7 @@ fun YuyuMarkdown(
                                 modifier = blockModifier,
                                 closed = block.closed,
                                 title = block.title,
-                                onRunShellCommand = onRunShellCommand,
+                                onShellCommand = onShellCommand,
                             )
                         }
                     }
@@ -864,6 +877,15 @@ private fun InlineMarkdownText(
     val codeBorder = if (colors.isDark) Color(0x2EF27642) else Color(0x1CF2581B)
 
     val nodes = remember(text) { parseInlineMarkdown(text) }
+    val threadRefs = LocalThreadRefs.current
+    val refTargets = remember(nodes, threadRefs) {
+        if (threadRefs == null) emptyMap() else collectThreadRefTargets(nodes)
+    }
+    val refViews = remember(refTargets, threadRefs) {
+        derivedStateOf { threadRefs?.views(refTargets.values).orEmpty() }
+    }
+    // The text is laid out again for a new title, never for a status, which only redraws its mark.
+    val refTexts by remember(refViews) { derivedStateOf { refViews.value.mapValues { it.value.text } } }
     val hasMath = remember(nodes) { containsInlineMath(nodes) }
     val artifactTitles = artifactTitlesFor(nodes)
     val fontSizeDp = (style.fontSize.value * density.fontScale).coerceAtLeast(10f)
@@ -953,16 +975,47 @@ private fun InlineMarkdownText(
         fontSizeCss,
         densityBucket,
         artifactTitles,
+        refTargets,
+        refTexts,
     ) {
-        val inlineMap = if (hasMath) HashMap<String, InlineTextContent>() else emptyMap<String, InlineTextContent>()
+        val inlineMap = if (hasMath || refTexts.isNotEmpty()) {
+            HashMap<String, InlineTextContent>()
+        } else {
+            emptyMap<String, InlineTextContent>()
+        }
         val mutableInlineMap = inlineMap as? HashMap<String, InlineTextContent>
         var mathIndex = 0
+        var refIndex = 0
         val built = buildAnnotatedString {
+            /** Appends the reference [node] stands for; false when it is not one the app lists. */
+            fun appendRef(node: InlineMdNode, words: String?): Boolean {
+                val refs = threadRefs ?: return false
+                val target = refTargets[node] ?: return false
+                val text = refTexts[target] ?: return false
+                val id = "ref_${refIndex++}"
+                val markSize = (style.fontSize.value * 0.875f).sp
+                appendThreadRef(
+                    id = id,
+                    target = target,
+                    label = words ?: inlineRefTitle(text.title),
+                    suffix = text.hostName,
+                    look = ThreadRefLook.reply(colors, dim = text.dim),
+                    onOpen = { refs.open(target) },
+                )
+                mutableInlineMap?.put(
+                    id,
+                    threadRefInlineContent(markSize) { size ->
+                        ThreadRefMarkView(mark = refViews.value[target]?.mark ?: ThreadRefMark.IDLE, size = size)
+                    },
+                )
+                return true
+            }
+
             fun appendNodes(list: List<InlineMdNode>, inBold: Boolean) {
                 for (node in list) {
                     when (node) {
                         is InlineMdNode.Text -> append(node.text)
-                        is InlineMdNode.Code -> {
+                        is InlineMdNode.Code -> if (!appendRef(node, words = null)) {
                             append("\u2009")
                             val codeStart = length
                             pushStringAnnotation("INLINE_CODE", "1")
@@ -1069,6 +1122,18 @@ private fun InlineMarkdownText(
                             }
                         }
                         is InlineMdNode.Link -> {
+                            val refTarget = refTargets[node]
+                            if (refTarget != null && threadRefs != null) {
+                                val bareLabel = isBareThreadRefLabel(node.label, refTarget)
+                                if (!appendRef(node, words = node.label.takeUnless { bareLabel })) {
+                                    appendUnlistedThreadRef(
+                                        label = node.label.ifBlank { refTarget.id },
+                                        color = colors.ink3,
+                                        onOpen = { threadRefs.open(refTarget) },
+                                    )
+                                }
+                                continue
+                            }
                             val isBare = node.artifactId == null && node.label == node.url
                             val linkColor = if (isBare) colors.control else colors.ink
                             val linkSpanStyle = SpanStyle(color = linkColor)
@@ -1106,75 +1171,37 @@ private fun InlineMarkdownText(
         built to inlineMap
     }
 
-    val codeAnnotations = remember(annotated) {
-        annotated.getStringAnnotations("INLINE_CODE", 0, annotated.length)
+    val codeRanges = remember(annotated) {
+        annotated.getStringAnnotations("INLINE_CODE", 0, annotated.length).map { TextRange(it.start, it.end) }
     }
-    val hasCodePills = codeAnnotations.isNotEmpty()
-    var textLayoutResult by remember(annotated, hasCodePills) { mutableStateOf<TextLayoutResult?>(null) }
+    val needsLayout = codeRanges.isNotEmpty() || refTexts.isNotEmpty()
+    var textLayoutResult by remember(annotated, needsLayout) { mutableStateOf<TextLayoutResult?>(null) }
 
-    val drawCodePillsModifier = if (!hasCodePills) {
-        modifier
+    val body: @Composable (Modifier) -> Unit = { textModifier ->
+        Text(
+            text = annotated,
+            inlineContent = inlineContent + artifactIconContent(colors.ink),
+            style = style,
+            color = color,
+            modifier = textModifier.inlinePills(codeRanges, codeBg, codeBorder) { textLayoutResult },
+            onTextLayout = if (needsLayout) {
+                { textLayoutResult = it }
+            } else {
+                {}
+            },
+        )
+    }
+    if (threadRefs == null || refTexts.isEmpty()) {
+        body(modifier)
     } else {
-        modifier.drawBehind {
-            val layout = textLayoutResult ?: return@drawBehind
-            val radius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
-            val padX = 2.dp.toPx()
-            val insetY = 2.dp.toPx()
-            val strokeWidth = 0.5.dp.toPx()
-            val maxIdx = annotated.length - 1
-            if (maxIdx < 0) return@drawBehind
-
-            for (ann in codeAnnotations) {
-                val start = ann.start.coerceIn(0, maxIdx)
-                val endExclusive = ann.end.coerceIn(start + 1, annotated.length)
-                val startLine = layout.getLineForOffset(start)
-                val endLine = layout.getLineForOffset((endExclusive - 1).coerceAtLeast(start))
-
-                for (line in startLine..endLine) {
-                    val segStart = if (line == startLine) start else layout.getLineStart(line)
-                    val segEndExclusive = if (line == endLine) endExclusive else layout.getLineEnd(line, visibleEnd = true)
-                    if (segEndExclusive <= segStart) continue
-
-                    val firstBox = layout.getBoundingBox(segStart.coerceIn(0, maxIdx))
-                    val lastBox = layout.getBoundingBox((segEndExclusive - 1).coerceIn(0, maxIdx))
-                    val left = (minOf(firstBox.left, lastBox.left) - padX).coerceAtLeast(0f)
-                    val right = (maxOf(firstBox.right, lastBox.right) + padX).coerceAtMost(size.width)
-                    val lineTop = layout.getLineTop(line)
-                    val lineBottom = layout.getLineBottom(line)
-                    val boxTop = (lineTop + insetY).coerceAtMost(lineBottom - 2f)
-                    val boxHeight = (lineBottom - lineTop - insetY * 2f).coerceAtLeast(10f)
-                    val boxWidth = (right - left).coerceAtLeast(4f)
-
-                    drawRoundRect(
-                        color = codeBg,
-                        topLeft = Offset(left, boxTop),
-                        size = Size(boxWidth, boxHeight),
-                        cornerRadius = radius,
-                    )
-                    drawRoundRect(
-                        color = codeBorder,
-                        topLeft = Offset(left, boxTop),
-                        size = Size(boxWidth, boxHeight),
-                        cornerRadius = radius,
-                        style = Stroke(width = strokeWidth),
-                    )
-                }
-            }
+        ThreadRefPressArea(
+            refs = threadRefs,
+            layoutResult = { textLayoutResult },
+            modifier = modifier,
+        ) {
+            body(Modifier.threadRefSemantics(threadRefs) { refViews.value })
         }
     }
-
-    Text(
-        text = annotated,
-        inlineContent = inlineContent + artifactIconContent(colors.ink),
-        style = style,
-        color = color,
-        modifier = drawCodePillsModifier,
-        onTextLayout = if (hasCodePills) {
-            { textLayoutResult = it }
-        } else {
-            {}
-        },
-    )
 }
 
 private const val CODE_COLLAPSE_THRESHOLD = 20
@@ -1214,7 +1241,7 @@ internal fun svgNeedsLightPaper(source: String): Boolean {
 }
 
 @Composable
-private fun BareIconAction(
+internal fun BareIconAction(
     icon: YuyuIcon,
     contentDescription: String,
     tint: Color,
@@ -1232,6 +1259,10 @@ private fun BareIconAction(
     }
 }
 
+/** Returns the shell command only once the fenced block has closed, so streaming replies never offer Run early. */
+internal fun runnableShellCommand(command: ShellBlock, closed: Boolean): String? =
+    command.run?.takeIf { closed }
+
 /** Sunken frameless code block with compact short mode, syntax highlighting, >20-line folding, and clean shell command bar. */
 @Composable
 fun MarkdownCodeCard(
@@ -1240,17 +1271,16 @@ fun MarkdownCodeCard(
     modifier: Modifier = Modifier,
     closed: Boolean = true,
     title: String? = null,
-    onRunShellCommand: ((command: String, mode: String) -> Unit)? = null,
+    onShellCommand: ((command: String, action: ShellCommandAction) -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
     var copied by remember(code) { mutableStateOf(false) }
     var expanded by remember(code) { mutableStateOf(false) }
     val headerLabel = title?.takeIf { it.isNotBlank() } ?: language
-    val isShell = language.lowercase() in setOf("sh", "bash", "zsh", "shell", "console")
     val trimmedCode = remember(code) { if (code.endsWith("\n")) code.dropLast(1) else code }
     val lineCount = remember(trimmedCode) { if (trimmedCode.isEmpty()) 0 else trimmedCode.count { it == '\n' } + 1 }
-    val isCommandBar = isShell && title.isNullOrBlank() && onRunShellCommand != null
+    val isCommandBar = ShellBlock.isCommand(language) && title.isNullOrBlank() && onShellCommand != null
     val isCompact = !isCommandBar && headerLabel.isBlank() && lineCount <= 3
     val canCollapse = !isCommandBar && closed && lineCount > CODE_COLLAPSE_THRESHOLD
     val isCollapsed = canCollapse && !expanded
@@ -1269,6 +1299,8 @@ fun MarkdownCodeCard(
 
     if (isCommandBar) {
         val lines = remember(trimmedCode) { trimmedCode.split('\n') }
+        val command = remember(code, language) { ShellBlock.of(code, language) }
+        val transcript = ShellBlock.isTranscript(language)
         Row(
             modifier = modifier
                 .fillMaxWidth()
@@ -1282,21 +1314,42 @@ fun MarkdownCodeCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .horizontalScroll(rememberScrollState())
                     .padding(vertical = 3.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 lines.forEach { line ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val visibleLine = visibleRequestText(line)
+                    if (transcript) {
+                        // A transcript writes its own prompts, and its output has none.
+                        Text(
+                            text = buildAnnotatedString {
+                                append(visibleLine)
+                                if (line == "$" || line.startsWith("$ ")) {
+                                    addStyle(SpanStyle(color = colors.threadFaint), 0, 1)
+                                }
+                            },
+                            style = YuyuType.code.copy(lineHeight = 19.sp),
+                            color = colors.ink,
+                            softWrap = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        return@forEach
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Text(
                             text = "$",
                             style = YuyuType.code.copy(lineHeight = 19.sp),
                             color = colors.threadFaint,
                         )
                         Text(
-                            text = line,
+                            text = visibleLine,
                             style = YuyuType.code.copy(lineHeight = 19.sp),
                             color = colors.ink,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -1310,26 +1363,28 @@ fun MarkdownCodeCard(
                     contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy"),
                     tint = if (copied) colors.ok else colors.threadMuted,
                     onClick = {
-                        clipboard.setText(AnnotatedString(code))
+                        clipboard.setText(AnnotatedString(command.copy))
                         copied = true
                     },
                 )
-                Text(
-                    text = YuyuStrings.t("Run"),
-                    style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                    color = colors.primaryInk,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(colors.primaryBg)
-                        .clickable { onRunShellCommand?.invoke(code.trim(), "run") }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                )
-                BareIconAction(
-                    icon = YuyuIcon.Terminal,
-                    contentDescription = YuyuStrings.t("Put in terminal"),
-                    tint = colors.threadMuted,
-                    onClick = { onRunShellCommand?.invoke(code.trim(), "paste") },
-                )
+                runnableShellCommand(command, closed)?.let { run ->
+                    Text(
+                        text = YuyuStrings.t("Run"),
+                        style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
+                        color = colors.primaryInk,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.primaryBg)
+                            .clickable { onShellCommand?.invoke(run, ShellCommandAction.RUN) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                    BareIconAction(
+                        icon = YuyuIcon.Terminal,
+                        contentDescription = YuyuStrings.t("Put in terminal"),
+                        tint = colors.threadMuted,
+                        onClick = { onShellCommand?.invoke(run, ShellCommandAction.PUT_IN_TERMINAL) },
+                    )
+                }
             }
         }
         return

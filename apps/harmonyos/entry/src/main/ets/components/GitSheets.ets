@@ -261,6 +261,7 @@ export struct CommitSheet {
         .padding(16)
         .alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
 
@@ -499,6 +500,7 @@ export struct CreatePullRequestSheet {
         .padding(16)
         .alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .layoutWeight(1).width('100%');
 
       Divider().color(this.palette.lineSubtle);
@@ -683,6 +685,7 @@ export struct BranchSheet {
           }
           .padding({ left: 16, right: 16, bottom: 24 });
         }
+        .align(Alignment.Top)
         .layoutWeight(1).width('100%');
       }
     }
@@ -866,6 +869,7 @@ export struct FullPullRequestSheet {
         }
         .padding(16).alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .layoutWeight(1).width('100%');
     }
     .width('100%').height('100%').backgroundColor(this.palette.card);

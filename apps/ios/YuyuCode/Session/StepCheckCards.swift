@@ -44,7 +44,7 @@ private struct StepCall {
   let result: JSONObject
 
   init(_ tool: ToolEntry) {
-    input = tool.rawInput.flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)).objectValue } ?? [:]
+    input = tool.rawInput.flatMap { try? JSONValue(parsing: Data($0.utf8)).objectValue } ?? [:]
     result = tool.structured?.objectValue ?? [:]
     if case .bool(let accepted) = result["accepted"] {
       self.accepted = accepted

@@ -9,7 +9,8 @@ import { Diagnostics } from '../diagnostics'
 import { HostError, invalidParams } from '../errors'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 import type { WorktreeManager } from '../worktrees/manager'
 
@@ -649,6 +650,10 @@ describe('Worktree baseBranch forwarding, base normalization, and resilient disc
       },
     })
 
+    // A discard is refused while the first turn still runs.
+    const ended = (id: string) =>
+      vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
+
     // 1. Already gone on disk and branch -> marks removed and returns 'gone'.
     inspectMode = 'gone'
     const goneSess = await h.sessions.createBotWorkSession({
@@ -661,6 +666,7 @@ describe('Worktree baseBranch forwarding, base normalization, and resilient disc
       worktree: true,
       bot: { botId: 'bot-1', role: 'work', requestId: 'req-d1', sourceKind: 'main' },
     })
+    await ended(goneSess.sessionId)
     expect(await h.sessions.removeBotWorktree(goneSess.sessionId, 'discarded')).toBe('gone')
     expect(h.sessions.worktreeState(goneSess.sessionId)).toBe('removed')
 
@@ -676,6 +682,7 @@ describe('Worktree baseBranch forwarding, base normalization, and resilient disc
       worktree: true,
       bot: { botId: 'bot-1', role: 'work', requestId: 'req-d2', sourceKind: 'main' },
     })
+    await ended(movedSess.sessionId)
     expect(await h.sessions.removeBotWorktree(movedSess.sessionId, 'discarded')).toBe('gone')
     expect(h.sessions.worktreeState(movedSess.sessionId)).toBe('removed')
 
@@ -693,6 +700,7 @@ describe('Worktree baseBranch forwarding, base normalization, and resilient disc
       worktree: true,
       bot: { botId: 'bot-1', role: 'work', requestId: 'req-d3', sourceKind: 'main' },
     })
+    await ended(raceSess.sessionId)
     expect(await h.sessions.removeBotWorktree(raceSess.sessionId, 'discarded')).toBe('gone')
     expect(removeCount).toBe(1)
     expect(inspectCount).toBe(2)

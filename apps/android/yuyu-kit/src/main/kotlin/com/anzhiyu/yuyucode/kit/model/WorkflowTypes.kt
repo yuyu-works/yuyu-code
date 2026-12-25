@@ -868,6 +868,8 @@ data class TaskView(
     val needs: List<TaskNeed> = emptyList(),
     val from: TaskFrom? = null,
     val deliverables: List<TaskDeliveryEntry.Deliverable>? = null,
+    /** Worktrees of its parallel branches that stayed on disk when it ended; null from an older host. */
+    val keptWorktrees: List<TaskKeptWorktree>? = null,
 ) {
     val id: String get() = summary.id
     val title: String get() = summary.title
@@ -930,6 +932,9 @@ private object TaskViewSerializer : KSerializer<TaskView> {
             from = obj["from"]?.takeIf { it !is JsonNull }
                 ?.let { ModelJson.decodeFromJsonElement<TaskFrom>(it) },
             deliverables = deliverables,
+            keptWorktrees = (obj["keptWorktrees"] as? JsonArray)?.mapNotNull {
+                runCatching { ModelJson.decodeFromJsonElement<TaskKeptWorktree>(it) }.getOrNull()
+            },
         )
     }
 }

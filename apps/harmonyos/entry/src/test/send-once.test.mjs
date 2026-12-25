@@ -1,0 +1,437 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import test from 'node:test';
+
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
+import * as langSync from '../main/ets/state/LanguagePreferenceSync.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import * as sends from '../main/ets/state/PendingSend.ts';
+import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
+
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve)); };
+const strings = () => ({ maybeArrived: '{host} didn’t answer, so the message may have arrived.' });
+
+const deps = { ...kit, ...drafts, ...sends, ...langSync, i18n: { System: { getSystemLanguage: () => 'en' } }, normalizeLoadedDraft, SessionSendCoordinator, HostSessions, HostCallError,
+  AttachmentDraft, restoredTile, withSessionChanges, withThread,
+  currentHostStorageScope: () => 'official',
+  sessionStrings: strings, util: { generateRandomUUID: randomUUID } };
+const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
+  .replace(/^@Observed\r?\n/gm, '')).replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+const load = new Function(...Object.keys(deps), 'PreferencesDraftStorage', source + '\nreturn AppStore;');
+
+/** A computer named Studio that runs what reaches it once per `requestId`, and can lose its answers. */
+function studio() {
+  const host = {
+    ran: [], ids: [], checks: 0, lost: 0, refusesNext: false, unreached: false, knowsIds: true, answers: new Map(),
+    handle(request) {
+      const { method, params } = request;
+      if (this.unreached) throw new Error('offline');
+      if (method === 'sessions.checkSend') {
+        this.checks += 1;
+        if (!this.knowsIds) return { error: { code: 'unknown_method', message: 'Unknown method' } };
+        return { result: { sent: this.answers.has(params.requestId) } };
+      }
+      if (!['sessions.prompt', 'sessions.queue', 'sessions.switchAgent', 'sessions.sideAsk', 'bots.sendChat'].includes(method)) {
+        return { result: null };
+      }
+      this.ids.push(params.requestId);
+      if (this.refusesNext) {
+        this.refusesNext = false;
+        return { error: { code: 'busy', message: 'The session is busy' } };
+      }
+      if (!this.knowsIds || !this.answers.has(params.requestId)) {
+        this.ran.push(params.text ?? params.question ?? params.content[0].text);
+        this.answers.set(params.requestId, method === 'sessions.queue' ? { itemId: `q${this.ran.length}` } : null);
+      }
+      if (this.lost > 0) {
+        this.lost -= 1;
+        throw new Error('host_restarted');
+      }
+      return { result: this.answers.get(params.requestId) };
+    },
+  };
+  return host;
+}
+
+/** The app on a phone whose saved drafts outlive it. Its timers are `t`'s. */
+function phone(t, host) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const saved = new Map();
+  const start = () => {
+    const Store = load(...Object.values(deps), class {
+      read(id) { return saved.get(id) ?? ''; }
+      async write(id, encoded) { if (encoded === null) saved.delete(id); else saved.set(id, encoded); }
+    });
+    const store = new Store();
+    store.hosts = [{ id: 'h1', name: 'Studio', signal: 'connected', connection: 'direct' }];
+    store.sessions = [{ id: 'h1/s1', hostId: 'h1', title: 'Fix the login page', agentId: 'a' }];
+    const client = new HostSessions('h1', 'Studio', async (raw) => {
+      const request = JSON.parse(raw);
+      const answer = host.handle(request);
+      client.receive({ type: answer.error === undefined ? 'response' : 'error', id: request.id, ...answer });
+    }, () => {});
+    store.clients.set('h1', client);
+    store.activeSessionId = 'h1/s1';
+    store.readySession = 'h1/s1';
+    return store;
+  };
+  return { saved, start };
+}
+
+const text = (store) => store.loadDraft('h1/s1').text;
+async function send(store, message, action = 'send') {
+  store.setDraft('h1/s1', message);
+  const ok = await store.sendMessage('h1/s1', message, action);
+  await settle();
+  return ok;
+}
+
+test('only an unchanged retry keeps the id', () => {
+  let made = 0;
+  const id = () => `r${++made}`;
+  const next = (before, message, scope = 's1', options = '') =>
+    sends.nextSend(before, scope, sends.sentMessage(message), options, id).requestId;
+  const first = sends.nextSend(undefined, 's1', sends.sentMessage('Go'), '', id);
+  assert.equal(next(first, ' Go\n'), first.requestId);
+  assert.notEqual(next(first, 'Run the tests'), first.requestId);
+  assert.notEqual(next(first, 'Go', 's2'), first.requestId);
+  assert.notEqual(next(first, 'Go', 's1', 'b'), first.requestId);
+  assert.notEqual(next(sends.withOtherOptions(first), 'Go'), first.requestId);
+  const file = { id: 'att-1', name: 'a.png', type: 'image' };
+  assert.notEqual(sends.sentMessage('Go', [file]), sends.sentMessage('Go'));
+});
+
+test('a send is unsure when no answer came, and stays so when the next try is refused', () => {
+  const made = sends.nextSend(undefined, 's1', sends.sentMessage('Go'), '', () => 'r1');
+  const refused = new HostCallError('busy', 'The session is busy');
+  assert.equal(sends.afterFailure(made, refused), undefined);
+  assert.equal(sends.afterFailure(made, new Error('offline')), undefined);
+  const unsure = sends.afterFailure(made, new Error('host_restarted'));
+  assert.deepEqual([unsure.requestId, unsure.unsure], ['r1', true]);
+  assert.equal(sends.afterFailure(unsure, refused), unsure);
+  assert.equal(sends.afterFailure(unsure, new Error('offline')), unsure);
+});
+
+test('a call open when the link closes may have arrived; one never sent did not', async () => {
+  const open = new HostSessions('h1', 'Studio', () => new Promise(() => {}), () => {});
+  const call = open.call(open.wire.sendText('s1', 'Go', [], [], 'r1'));
+  open.close();
+  await assert.rejects(call, sends.mayHaveArrived);
+  const unsent = new HostSessions('h1', 'Studio', async () => { throw new Error('offline'); }, () => {});
+  await assert.rejects(unsent.call(unsent.wire.sendText('s1', 'Go')), (error) => !sends.mayHaveArrived(error));
+});
+
+test('a message without an answer stays held and runs once on reconnect, after a restart too', async (t) => {
+  const host = studio();
+  const app = phone(t, host);
+  let store = app.start();
+  host.lost = 1;
+  // The computer cannot be asked yet.
+  const check = store.checkSend;
+  store.checkSend = async () => { throw new Error('offline'); };
+  assert.equal(await send(store, 'Run the tests'), false);
+  assert.equal(store.loadDraft('h1/s1').held[0].text, 'Run the tests');
+  assert.equal(store.loadDraft('h1/s1').held[0].send.unsure, true);
+  store.checkSend = check;
+
+  store = app.start();
+  assert.equal(store.loadDraft('h1/s1').held[0].text, 'Run the tests');
+  assert.equal(store.loadDraft('h1/s1').held[0].send.unsure, true);
+  await store.flushHeld('h1/s1');
+  assert.deepEqual(host.ran, ['Run the tests']);
+  assert.equal(new Set(host.ids).size, 1);
+  assert.deepEqual(store.loadDraft('h1/s1').held, []);
+  assert.equal(text(store), '');
+  assert.equal(store.sessionIssue, '');
+  // Answered, so the same words again are another message.
+  await send(store, 'Run the tests');
+  assert.equal(host.ran.length, 2);
+  await settle();
+  assert.equal(app.saved.size, 0);
+});
+
+test('once the computer says it arrived the held send is cleared, and an edited box is kept', async (t) => {
+  const host = studio();
+  const app = phone(t, host);
+  const store = app.start();
+  host.lost = 1;
+  await send(store, 'Run the tests');
+  store.readySession = 'h1/s1';
+  await store.flushHeld('h1/s1');
+  assert.equal(text(store), '');
+  assert.deepEqual(store.loadDraft('h1/s1').held, []);
+  assert.equal(store.sessionIssue, '');
+  assert.equal(host.checks, 1);
+
+  host.lost = 1;
+  await send(store, 'Run the tests');
+  store.setDraft('h1/s1', 'Run all the tests');
+  store.readySession = 'h1/s1';
+  await store.flushHeld('h1/s1');
+  assert.deepEqual(store.loadDraft('h1/s1').held, []);
+  assert.equal(text(store), 'Run all the tests');
+  assert.equal(store.sessionIssue, '');
+  assert.equal(await store.sendMessage('h1/s1', 'Run all the tests'), true);
+  assert.equal(host.ran.at(-1), 'Run all the tests');
+});
+
+test('a refused message is a new send, and so is one with another option', async (t) => {
+  const host = studio();
+  const store = phone(t, host).start();
+  host.refusesNext = true;
+  await send(store, 'Go');
+  assert.equal(store.sessionIssue, 'send');
+  assert.equal(text(store), 'Go');
+  await store.sendMessage('h1/s1', 'Go');
+  assert.equal(new Set(host.ids).size, 2);
+
+  // Changing options on a pending draft marks it as a new send.
+  store.checkSend = async () => false;
+  store.setDraft('h1/s1', 'Run the tests');
+  const first = store.startSend('h1/s1', 's1', 'Run the tests', [], []);
+  assert.equal(store.keepUnanswered('h1/s1', first, new Error('host_restarted'), 'Run the tests'), true);
+  store.sendOptionsChanged('h1/s1');
+  const second = store.startSend('h1/s1', 's1', 'Run the tests', [], []);
+  assert.notEqual(second.send.requestId, first.send.requestId);
+  store.endSend('h1/s1', second);
+});
+
+test('a computer too old to keep ids works as before', async (t) => {
+  const host = studio();
+  host.knowsIds = false;
+  const store = phone(t, host).start();
+  assert.equal(await send(store, 'Go'), true);
+  host.lost = 1;
+  assert.equal(await send(store, 'Go'), false);
+  assert.equal(store.loadDraft('h1/s1').held[0].text, 'Go');
+  assert.equal(store.loadDraft('h1/s1').held[0].send.unsure, true);
+  store.readySession = 'h1/s1';
+  store.sendCoordinator.onThreadUpdated('h1/s1', [], true);
+  const wire = store.clients.get('h1').wire;
+  const [, openReq] = wire.openSession('s1');
+  wire.receive({
+    type: 'response',
+    id: openReq.id,
+    result: {
+      seq: 1,
+      session: { id: 's1', title: 'Fix the login page', agentId: 'a', status: 'idle', updatedAt: 1, queue: [] },
+      entries: [],
+    },
+  });
+  await store.flushHeld('h1/s1');
+  assert.equal(host.checks, 1);
+  assert.equal(host.ran.length, 3);
+  assert.deepEqual(store.loadDraft('h1/s1').held, []);
+});
+
+test('a message waiting in the outbox runs once, whether its answer or the app was lost', async (t) => {
+  const host = studio();
+  const app = phone(t, host);
+  let store = app.start();
+  store.hosts = [{ id: 'h1', name: 'Studio', signal: 'reconnecting', connection: 'direct' }];
+  await send(store, 'Go');
+  assert.equal(host.ran.length, 0);
+  store.hosts = [{ id: 'h1', name: 'Studio', signal: 'connected', connection: 'direct' }];
+  host.lost = 1;
+  await store.flushHeld('h1/s1');
+  assert.deepEqual(host.ran, ['Go']);
+  assert.equal(store.loadDraft('h1/s1').held[0].send.unsure, true);
+
+  store = app.start();
+  await store.flushHeld('h1/s1');
+  assert.deepEqual(host.ran, ['Go']);
+  assert.equal(host.checks, 1);
+  assert.deepEqual(store.loadDraft('h1/s1').held, []);
+  await settle();
+  assert.equal(app.saved.size, 0);
+});
+
+test('a message on its way when the app is stopped is there again and keeps its id', async (t) => {
+  const host = studio();
+  const app = phone(t, host);
+  let store = app.start();
+  const client = store.clients.get('h1');
+  const call = client.call;
+  client.call = (request) => { void call.call(client, request); return new Promise(() => {}); };
+  store.setDraft('h1/s1', 'Go');
+  void store.sendMessage('h1/s1', 'Go');
+  await settle();
+  assert.equal(text(store), '');
+  assert.deepEqual(host.ran, ['Go']);
+  const sentId = host.ids[0];
+
+  store = app.start();
+  assert.equal(store.loadDraft('h1/s1').held[0].text, 'Go');
+  assert.equal(store.loadDraft('h1/s1').held[0].send.requestId, sentId);
+  assert.equal(store.loadDraft('h1/s1').held[0].send.unsure, true);
+  await store.flushHeld('h1/s1');
+  assert.deepEqual(host.ran, ['Go']);
+  assert.deepEqual(store.loadDraft('h1/s1').held, []);
+});
+
+test('what was written meanwhile is kept apart from a message without an answer', async (t) => {
+  const host = studio();
+  const store = phone(t, host).start();
+  const client = store.clients.get('h1');
+  const call = client.call;
+  let lose;
+  client.call = (request) => request.method === 'sessions.queue'
+    ? call.call(client, request).then(() => new Promise((_, reject) => { lose = reject; })) : call.call(client, request);
+  store.setDraft('h1/s1', 'Go');
+  const sending = store.sendMessage('h1/s1', 'Go');
+  await settle();
+  store.setDraft('h1/s1', 'Run the tests');
+  lose(new Error('host_restarted'));
+  await sending;
+  assert.equal(text(store), 'Run the tests');
+  assert.equal(store.loadDraft('h1/s1').held[0].text, 'Go');
+  store.readySession = 'h1/s1';
+  await store.flushHeld('h1/s1');
+  assert.deepEqual(host.ran, ['Go']);
+  assert.deepEqual(store.loadDraft('h1/s1').held, []);
+  assert.equal(text(store), 'Run the tests');
+});
+
+test('switching the agent with a message runs once', async (t) => {
+  const host = studio();
+  const app = phone(t, host);
+  let store = app.start();
+  store.checkSend = async () => { throw new Error('offline'); };
+  host.lost = 1;
+  store.setDraft('h1/s1', 'Go');
+  assert.equal(await store.switchSessionAgent('h1/s1', 'b', 'Go'), false);
+  assert.equal(store.loadDraft('h1/s1').held[0].switchTo.agentId, 'b');
+  assert.equal(store.loadDraft('h1/s1').held[0].send.unsure, true);
+  store = app.start();
+  await store.flushHeld('h1/s1');
+  assert.deepEqual(host.ran, ['Go']);
+  assert.equal(new Set(host.ids).size, 1);
+  assert.deepEqual(store.loadDraft('h1/s1').held, []);
+});
+
+test('a Bot\'s first message runs once when sent again after a restart', async (t) => {
+  const host = studio();
+  const app = phone(t, host);
+  const id = drafts.firstMessageDraftId('h1', 'b1', 'main');
+  // What the chat page does with its box.
+  const first = async (store, options) => {
+    const item = store.startSend(id, 'b1', 'Go', [], [], JSON.stringify(options));
+    store.setDraft(id, '');
+    try {
+      const client = store.clients.get('h1');
+      await client.call(client.wire.sendBotChat('b1', 'main', 'Go', [], undefined, [], item.send.requestId));
+      store.endSend(id, item);
+      return true;
+    } catch (error) {
+      return !store.keepUnanswered(id, item, error, 'Go');
+    }
+  };
+  let store = app.start();
+  store.checkSend = async () => { throw new Error('offline'); };
+  host.lost = 1;
+  store.setDraft(id, 'Go');
+  assert.equal(await first(store, { agentId: 'a' }), false);
+  await settle();
+  store = app.start();
+  assert.equal(store.draftText(id), 'Go');
+  assert.equal(await first(store, { agentId: 'a' }), true);
+  assert.deepEqual(host.ran, ['Go']);
+  // Asked on its own it is emptied, and the page is told.
+  host.lost = 1;
+  store.setDraft(id, 'Go');
+  let told = 0;
+  store.tileWatchers.set(id, () => { told += 1; });
+  assert.equal(await first(store, { agentId: 'b' }), false);
+  await settle();
+  assert.equal(store.draftText(id), '');
+  assert.equal(told, 1);
+  const page = readFileSync(new URL('../main/ets/pages/BotChatPage.ets', import.meta.url), 'utf8');
+  assert.match(page, /startSend\(draftId, bot\.id, trimmed, .*JSON\.stringify\(options\)\)/);
+  assert.match(page, /item\.send\?\.requestId/);
+  assert.match(page, /keepUnanswered\(draftId, item, error as Error, kept, box, taken\)/);
+});
+
+test('a Bot chat that gets its session while it is open opens that session', () => {
+  const page = readFileSync(new URL('../main/ets/pages/BotChatPage.ets', import.meta.url), 'utf8');
+  const body = page.slice(page.lastIndexOf('if (this.resolvedFullSessionId().length > 0) {'), page.lastIndexOf('this.BlankChatView('));
+  assert.match(body, /SessionDetailPage\(/);
+  assert.match(body, /\.onAppear\(\(\): void => this\.syncSessionAndVisibility\(\)\)/);
+  const sync = page.slice(page.indexOf('private syncSessionAndVisibility(): void {'));
+  assert.match(sync.slice(0, sync.indexOf('\n  }\n')), /if \(this\.store\.activeSessionId !== fullId\) \{\s*void this\.store\.openSession\(fullId\);/);
+});
+
+test('without a draft, the same message sent again runs once and one that arrived is told', async (t) => {
+  const host = studio();
+  const store = phone(t, host).start();
+  host.lost = 1;
+  assert.equal(await store.sideAsk('h1/s1', 'Go'), false);
+  assert.equal(await store.sideAsk('h1/s1', 'Go'), true);
+  assert.deepEqual(host.ran, ['Go']);
+  assert.equal(await store.sideAsk('h1/s1', 'Go'), true);
+  assert.equal(host.ran.length, 2);
+
+  let told = 0;
+  const queue = () => store.sendOnce('h1', 'direct', 's1', ['Go'], async (requestId) => {
+    const client = store.clients.get('h1');
+    await client.call(client.wire.queueText('s1', 'Go', [], [], requestId));
+  }, () => { told += 1; });
+  host.lost = 1;
+  await assert.rejects(queue(), (error) => {
+    assert.equal(store.sendFailureWords('h1', error, 'en'), 'Studio didn’t answer, so the message may have arrived.');
+    return true;
+  });
+  await settle();
+  assert.equal(told, 1);
+});
+
+test('comments sent again are the same, though each prompt has a mark of its own', () => {
+  const threads = (body) => [{ id: 't1', anchor: { version: 2, path: 'index.html', page: null, offset: null, tag: null, text: 'Sign up', missing: false },
+    comments: [{ body }] }];
+  const prompt = (body, mark) => kit.buildArtifactCommentsPrompt('a1', 'Page', 2, threads(body), mark);
+  assert.notEqual(prompt('Make it blue', '01'), prompt('Make it blue', '02'));
+  assert.notEqual(prompt('Make it blue', ''), prompt('Make it green', ''));
+  const sheet = readFileSync(new URL('../main/ets/components/ArtifactSheets.ets', import.meta.url), 'utf8');
+  assert.match(sheet, /prompt,\s+buildArtifactCommentsPrompt\([^)]*pending, ''\)/);
+});
+
+test('a reply typed on a notification answers its request once, and is kept unless it was taken', async (t) => {
+  const host = studio();
+  const store = phone(t, host).start();
+  const asked = [];
+  const answer = { result: null };
+  const handle = host.handle.bind(host);
+  host.handle = (request) => {
+    if (request.method !== 'permissions.respond') return handle(request);
+    asked.push([request.params.requestId, request.params.answers[0].text]);
+    if (answer.lost) throw new Error('host_restarted');
+    return answer.error === undefined ? { result: null } : { error: answer.error };
+  };
+  const reply = () => store.submitTypedReply('h1/s1', 'ask-1', 'the dev branch');
+
+  assert.equal(await reply(), true);
+  assert.deepEqual(asked, [['ask-1', 'the dev branch']]);
+  assert.equal(store.sessionIssue, '');
+
+  answer.error = { code: 'not_found', message: 'No such request' };
+  assert.equal(await reply(), false, 'answered elsewhere meanwhile');
+  assert.equal(store.sessionIssue, '');
+
+  answer.error = { code: 'busy', message: 'The session is busy' };
+  assert.equal(await reply(), false);
+  assert.equal(store.sessionIssue, 'action');
+
+  answer.lost = true;
+  assert.equal(await reply(), false);
+  assert.equal(store.sessionIssue, 'delivery', 'it may have arrived, so it is not said to have failed');
+
+  store.hosts = [{ ...store.hosts[0], signal: 'offline' }];
+  assert.equal(await reply(), false);
+  assert.equal(asked.length, 4, 'nothing goes out while the computer is away');
+  assert.deepEqual(host.ran, []);
+});

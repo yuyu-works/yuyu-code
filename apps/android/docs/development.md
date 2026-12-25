@@ -4,9 +4,11 @@ How to build, test, benchmark, and sign Yuyu Code for Android. What the app does
 
 ## Modules
 
-- `:yuyu-kit`: Pure Kotlin JVM core library implementing Noise_IK / IKpsk1 encryption (`BouncyCastle`), direct TCP (2-byte length header) + WebSocket relay + self-hosted pinned relay (`OkHttp`), multi-region RTT discovery, pairing codes (`v1`–`v3`), same-account discovery, end-to-end push decryption, incremental `ThreadState` patches, full RPC clients (`HostClient`, `TerminalClient`, `MobileDeviceClient`), offline `DeviceCache`, and 18-language syntax highlighting. Verified against all shared protocol test vectors.
+- `:yuyu-kit`: Pure Kotlin JVM core library implementing Noise_IK / IKpsk1 encryption (`BouncyCastle`), direct TCP (2-byte length header) + WebSocket relay + self-hosted pinned relay (`OkHttp`), multi-region RTT discovery, pairing codes (`v1`–`v3`), same-account discovery, end-to-end push decryption, incremental `ThreadState` patches, read-ahead of likely-to-open sessions over `sessions.snapshot`, full RPC clients (`HostClient`, `TerminalClient`, `MobileDeviceClient`), offline `DeviceCache`, and 18-language syntax highlighting. Verified against all shared protocol test vectors.
 - `:app`: Native Jetpack Compose + Material 3 UI (`com.anzhiyu.yuyucode.android`, `minSdk = 26`, `targetSdk = 36`) covering Welcome onboarding, Home session tree & Needs You inline approvals, streaming Session view with desktop-style Model Picker & request cards, Bots tab & workbench, Workflow Tasks (Timeline + interactive Flowchart canvas), Files / Changes / VT100 Terminal / Remote Devices / Board / Sub-sessions / Model Requests panels, sandboxed Artifacts gallery & viewer (`page-runtime.js`), in-session GenUI renderer, Routines, Usage & Plan Limits charts/heatmap, Computers / Live Load / CameraX+ZXing QR pairing, Marketplace, You & Settings (6 app icons, instant EN/ZH switching, 7 text sizes, biometric lock), Share target, Notifications + Live Updates, and Jetpack Glance widgets.
 - `:macrobenchmark`: Macrobenchmarks of startup and of a long session, and the generator of the app's Baseline Profile and Startup Profile ([docs/performance.md](./performance.md)).
+
+`DeviceCache` keeps each host's lists and latest threads on the device so the app draws them until the host answers, and `ThreadReadAhead` fills it ahead of a tap: while the app is in the foreground on a known network with Data Saver off and the user waits for nothing, it caches the 30 highest-ranked eligible sessions on unmetered networks or 10 on metered networks using only `sessions.snapshot`, which starts no agent and marks nothing as seen.
 
 ## Building & Testing
 
@@ -130,6 +132,18 @@ and writes their names into `ui/bots/BotFigureText.kt`. `bot-felt.mjs` paints th
 `app/src/main/assets/bot-felt/` in Chrome; run it when the felt or a plush shape changes.
 `host-messages.mjs` writes the words for what a computer sends into the iPhone kit, from where the
 build of `yuyu-kit` copies them.
+
+## Texts with a Count
+
+Pass the count to `YuyuStrings.tf`, and give a text that reads differently for one its form in `app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt`. CI refuses a text without one, and a count put into a text by hand:
+
+```sh
+node tools/l10n/check-counts.mjs
+```
+
+## Terminals
+
+[terminals.md](./terminals.md) has the rule for joining a terminal's replay with the output that follows it.
 
 ## Release & Signing
 

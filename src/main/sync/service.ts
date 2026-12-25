@@ -51,10 +51,14 @@ import type {
   RemoteSyncHandoffResult,
   RemoteSyncPeerNotificationWire,
 } from '@shared/host-control'
+import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
+import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { computeHandoffSasCode } from '../../remote-host/sync-relay'
 import { t } from '../i18n'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { readJsonFile, UnreadFileError, writeFileAtomic, type JsonReadResult } from '../json-file'
+import { forgetUnread, noteUnread } from '../unread-files'
 import type { IdentityCipher } from '../remote-identity'
+import { AutoSync, type AutoSyncEnvironment, type AutoSyncOutcome } from './auto-sync'
 import {
   SyncBackendError,
   type SyncBackendErrorCode,
@@ -74,11 +78,13 @@ import {
   SyncRollbackError,
   type LocalSyncAdapter,
   type SyncRunOptions,
+  type SyncRunResult,
 } from './manager'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { DesktopBotSyncContext } from './local-adapter'
 import { syncItemTitle, type LocalBotOwnerIdentity } from './provider'
-import { conflictPreview, groupConflicts, providerPreview } from './provider-pairs'
+import { conflictPreview, groupConflicts, providerPairOf, providerPreview } from './provider-pairs'
+import { differingHostKeys } from './ssh-bookmarks'
 
 const CONFIG_FILE_VERSION = 1
 const CONFIG_FILE_MODE = 0o600
@@ -87,11 +93,6 @@ const FREE_DEFAULT_QUOTA_BYTES = 1 * 1024 * 1024 * 1024
 const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 const HANDOFF_TTL_MS = 60_000
 const DEVICE_NAMES_TTL_MS = 5 * 60_000
-const AUTO_SYNC_FIRST_MS = 60_000
-/** Leaves time to resolve the next conflict before the answers go out. */
-const AUTO_SYNC_AFTER_CONFLICT_MS = 3_000
-const AUTO_SYNC_INTERVAL_MS = 15 * 60_000
-const AUTO_SYNC_MAX_INTERVAL_MS = 2 * 60 * 60_000
 /** Errors that trying again cannot end, so automatic sync stops until something changes. */
 const AUTO_SYNC_STOPS: ReadonlySet<string> = new Set([
   'sync_disabled',
@@ -276,6 +277,8 @@ export interface ConfigSyncServiceDeps {
   getAccessToken: (refused?: string) => Promise<string | null>
   /** 账号服务基地址（默认 `https://www.kettu.sh`）。 */
   accountBaseUrl?: string
+  /** Why the official backend cannot be used in this run; absent when it can. */
+  officialUnavailable?: string
   /** 桌面端安全钥匙串加密器（未注入自定义 `keyStore` 时必填）。 */
   identityCipher?: IdentityCipher
   /** 可选自定义密钥存储（用于测试注入内存存储）。 */
@@ -322,8 +325,6 @@ export interface ConfigSyncServiceDeps {
   /** 可选：注入 fetch（用于官方云后端）。 */
   fetch?: typeof fetch
   now?: () => number
-  /** Runs the next automatic sync after a delay and returns how to cancel it; tests replace it. */
-  schedule?: (run: () => Promise<void>, delayMs: number) => () => void
   log?: {
     info(message: string): void
     warn(message: string): void
@@ -340,8 +341,15 @@ type VaultReset =
 
 type ResetTask = Promise<'unchanged' | 'left' | void>
 
-async function readReset(dir: string, pausePaths: readonly string[]): Promise<VaultReset | null> {
-  const read = await readJsonFile(join(dir, 'reset.json'))
+/** What a file says once it was read; one that is there but does not read throws. */
+type SyncFileRead = Exclude<JsonReadResult, { kind: 'failed' }>
+
+async function readReset(
+  dir: string,
+  pausePaths: readonly string[],
+  readFile: (path: string) => Promise<SyncFileRead>,
+): Promise<VaultReset | null> {
+  const read = await readFile(join(dir, 'reset.json'))
   if (read.kind === 'missing') {
     // A pause alone cannot authorize a request, a remote check or key deletion.
     for (const path of pausePaths) {
@@ -380,6 +388,8 @@ interface AccountSync {
   /** The user turned sync on while the content here belongs to another account. */
   confirmRequested: boolean
   lastError: string | null
+  /** The last sync was unauthorized only for want of an access token, as without the network. */
+  isOffline?: boolean
   lastVaultGeneration: number
   syncing: boolean
   deviceNames?: Map<string, string>
@@ -452,14 +462,23 @@ function pluginChoiceId(id: string, version: string, remoteChecksum: string): st
   return `${id}.${tag}`
 }
 
-function conflictTitleOf(conflict: SyncConflictCopy): string {
-  const candidate =
-    (conflict.localValue && typeof conflict.localValue === 'object'
-      ? (conflict.localValue as Record<string, unknown>).name
-      : undefined) ??
-    (conflict.remoteValue && typeof conflict.remoteValue === 'object'
-      ? (conflict.remoteValue as Record<string, unknown>).name
-      : undefined)
+/** The name of an item, the title of a memory, or the alias of an SSH server. */
+function nameIn(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return undefined
+  const { kind, name, title, alias } = value as Record<string, unknown>
+  return name ?? title ?? (kind === 'ssh_bookmark' ? alias : undefined)
+}
+
+function hostKeysOf(conflict: SyncConflictCopy): Pick<ConfigSyncConflictItem, 'hostKeys'> {
+  const keys = differingHostKeys(conflict.localValue, conflict.remoteValue)
+  if (!keys) return {}
+  return { hostKeys: { local: keys.local.fingerprint, remote: keys.remote.fingerprint } }
+}
+
+function conflictTitleOf(
+  conflict: Pick<SyncConflictCopy, 'domain' | 'itemId' | 'localValue' | 'remoteValue'>,
+): string {
+  const candidate = nameIn(conflict.localValue) ?? nameIn(conflict.remoteValue)
   if (typeof candidate === 'string' && candidate.trim().length > 0) {
     if (conflict.domain === 'commands-roles') {
       return conflict.itemId.startsWith('command:') ? `/${candidate}.md` : `${candidate}.md`
@@ -467,6 +486,17 @@ function conflictTitleOf(conflict: SyncConflictCopy): string {
     return candidate
   }
   return conflict.itemId
+}
+
+/** What automatic sync does after a sync that ended this way. */
+function outcomeOf(
+  { status, needsUser }: SyncRunResult,
+  errorCode?: string | null,
+): AutoSyncOutcome {
+  if (status === 'ok') return 'ok'
+  if (status === 'disabled') return 'skipped'
+  if (errorCode === 'network') return 'retry'
+  return status === 'error' && !needsUser ? 'trouble' : 'blocked'
 }
 
 export type ConfigSyncServiceErrorCode =
@@ -534,6 +564,11 @@ function withErrorCode(error: unknown): unknown {
 
 function rethrowWithCode(error: unknown): never {
   throw withErrorCode(error)
+}
+
+/** Leaves out the message, which may quote what was read, before the timing layer logs it. */
+function rethrowForLog(error: unknown): never {
+  throw new Error(syncErrorKind(error))
 }
 
 /** An account ID as a folder name; one that could leave the sync folder or clash is hashed. */
@@ -606,11 +641,17 @@ export class ConfigSyncService {
   private managerKey: string | null = null
   private pendingIncoming: PendingIncomingConfirm | null = null
   private enableFreshInFlight = false
-  private cancelAutoSync: (() => void) | null = null
   private autoSyncAccount: string | null = null
-  private autoSyncFailures = 0
   /** The error automatic sync stopped for, until the account changes or a sync succeeds. */
   private autoSyncStoppedBy: string | null = null
+  /** The sync that runs found no access token to be had, although still signed in. */
+  private lacksToken = false
+  /** The sync that runs by itself, which one the user asks for follows. */
+  private automaticSync: Promise<void> | null = null
+  /** When it does; null until this process is told to sync by itself. */
+  private auto: AutoSync | null = null
+  /** The plugin backend and its settings, as last seen. */
+  private seenPlugin: string | null = null
   private saveQueue: Promise<void> = Promise.resolve()
   private reconcileQueue: Promise<void> = Promise.resolve()
 
@@ -646,19 +687,58 @@ export class ConfigSyncService {
 
   /** 启动时加载持久化配置并初始化当前账号上下文的同步管理器（未登录/Free 均安全降级）。 */
   async start(): Promise<void> {
-    const acct = await this.current()
+    const acct = await this.readableAccount()
+    if (!acct) return
     await this.resumeReset(acct)
     await this.reconcileManager()
     this.autoSyncAccount = acct.accountId
-    this.planAutoSync(AUTO_SYNC_FIRST_MS)
+    this.auto?.startOver()
     await this.emitChanged(acct)
+  }
+
+  /**
+   * Syncs by itself from now on, while sync is on. Each data folder has one process that calls
+   * this: the app for its own, the daemon for the one it keeps apart from the app's.
+   */
+  startAutomatic(environment: AutoSyncEnvironment): void {
+    if (this.stopped || this.auto) return
+    this.auto = new AutoSync({
+      ...environment,
+      folders: [USER_COMMANDS_DIR, USER_ROLES_DIR, 'workflows'].map((folder) =>
+        join(this.deps.userDataPath, folder),
+      ),
+      enabled: () => {
+        // Settings that did not read say nothing of the switch: `ready` reads them again.
+        const acct = this.loadedAccount()
+        return acct === null || this.maySync(acct)
+      },
+      ready: () => this.canAutoSync().catch(rethrowForLog),
+      changes: () => this.pendingChanges().catch(rethrowForLog),
+      sync: () => this.autoSync().catch(rethrowForLog),
+      warn: (message) => this.deps.log?.warn(message),
+    })
+    this.auto.startOver()
+  }
+
+  /** The computer woke up, so what others changed meanwhile is fetched. */
+  resumed(): void {
+    this.auto?.request()
+  }
+
+  /** Something in the workspace may have changed; whether it did is looked up once it is quiet. */
+  localChanged(): void {
+    this.auto?.localChanged()
+  }
+
+  /** Before a quit: uploads what still waits, for a few seconds at most, and ends automatic sync. */
+  async flushAutomatic(): Promise<void> {
+    await this.auto?.flush()
   }
 
   /** 退出应用时停止监听、拒绝未决密钥转交并清理定时器。 */
   stop(): void {
     this.stopped = true
-    this.cancelAutoSync?.()
-    this.cancelAutoSync = null
+    this.auto?.stop()
     const prev = this.manager
     this.manager = null
     this.managerKey = null
@@ -684,53 +764,108 @@ export class ConfigSyncService {
     if (this.pendingIncoming && this.pendingIncoming.accountId !== accountId) {
       this.rejectPendingIncoming()
     }
-    const acct = await this.current()
+    const acct = await this.readableAccount()
+    if (!acct) return
     await this.resumeReset(acct)
     await this.reconcileManager()
     if (this.autoSyncAccount !== null && this.autoSyncAccount !== accountId) {
       this.autoSyncAccount = accountId
-      this.autoSyncFailures = 0
       // A service without sync has none for the next account either.
       if (this.autoSyncStoppedBy !== 'sync_disabled') this.autoSyncStoppedBy = null
-      this.planAutoSync(AUTO_SYNC_FIRST_MS)
+      this.auto?.startOver()
+    } else {
+      this.auto?.accountChanged()
     }
     await this.emitChanged(acct)
   }
 
-  private planAutoSync(delayMs: number): void {
-    this.cancelAutoSync?.()
-    this.cancelAutoSync = null
-    if (this.stopped || this.autoSyncStoppedBy !== null) return
-    const run = (): Promise<void> => this.autoSync()
-    if (this.deps.schedule) {
-      this.cancelAutoSync = this.deps.schedule(run, delayMs)
-      return
+  /** The account signed in now, or null while a file of its sync does not read. */
+  private async readableAccount(): Promise<AccountSync | null> {
+    try {
+      return await this.current()
+    } catch (error) {
+      if (!(error instanceof UnreadFileError)) throw error
+      this.deps.log?.warn(`Config sync waits for its settings: ${syncErrorKind(error)}`)
+      // What another account stopped for does not keep this one from trying again.
+      if (this.autoSyncStoppedBy !== 'sync_disabled') this.autoSyncStoppedBy = null
+      this.auto?.startOver()
+      return null
     }
-    const timer = setTimeout(() => void run(), delayMs)
-    timer.unref?.()
-    this.cancelAutoSync = () => clearTimeout(timer)
+  }
+
+  /** Makes up for a start or a change of account that had to wait for a file to read. */
+  private async catchUp(): Promise<void> {
+    await this.current()
+    await (this.autoSyncAccount === null ? this.start() : this.onAccountChanged())
+  }
+
+  /** Throws for a file that is there but does not read: nothing may go on as if it said nothing. */
+  private async readSyncFile(path: string): Promise<SyncFileRead> {
+    const read = await readJsonFile(path)
+    if (read.kind !== 'failed') {
+      forgetUnread(path)
+      return read
+    }
+    noteUnread(path, async () => {
+      await this.catchUp()
+      return true
+    })
+    throw new UnreadFileError(path, read.reason)
+  }
+
+  /** Whether a sync could run by itself now; without it only the user or a sign-in can help. */
+  private async canAutoSync(): Promise<boolean> {
+    const { accountId } = await this.current()
+    if (this.autoSyncAccount !== accountId) {
+      // Its first sync has its own time.
+      await this.catchUp()
+      return false
+    }
+    const acct = this.loadedAccount()
+    if (!acct || !this.maySync(acct) || this.autoSyncStoppedBy !== null) return false
+    if (acct.config.backendId === OFFICIAL_BACKEND_ID && this.activeAccountId() === null) {
+      return false
+    }
+    if (this.activeManagerOf(acct)?.waitsForUser) return false
+    return this.keyStore.hasKey(acct.accountId)
+  }
+
+  private async pendingChanges(): Promise<string | null> {
+    const acct = this.loadedAccount()
+    const manager = acct && this.activeManagerOf(acct)
+    return manager ? manager.pendingLocalChanges() : null
+  }
+
+  private autoSync(): Promise<void> {
+    this.automaticSync ??= this.runAutoSync().finally(() => {
+      this.automaticSync = null
+    })
+    return this.automaticSync
   }
 
   /** Syncs on its own, only while sync is on and nothing waits for the user. */
-  private async autoSync(): Promise<void> {
-    let failed = false
+  private async runAutoSync(): Promise<void> {
+    const acct = this.loadedAccount()
+    // A sync the user asked for may have been refused since `canAutoSync` was asked.
+    if (!acct || !this.maySync(acct) || this.autoSyncStoppedBy !== null) return
+    let manager: ConfigSyncManager | null
     try {
-      const acct = await this.current()
-      const ready = this.maySync(acct) && (await this.keyStore.hasKey(acct.accountId))
-      const manager = ready ? await this.managerOf(acct) : null
-      if (manager && !manager.waitsForUser) {
-        await this.runSyncInternal(acct, manager)
-        failed = (await manager.getStatus()).state === 'error'
-        await this.emitChanged(acct)
+      if (isOwnRelaySyncBackendId(acct.config.backendId)) {
+        await this.ensureOwnRelayCapabilitiesIfNeeded()
       }
+      manager = await this.managerOf(acct)
     } catch (error) {
-      failed = true
-      this.deps.log?.warn(`Automatic sync failed: ${syncErrorKind(error)}`)
+      // No sync began that would report this; one the user asked for reports itself.
+      if (!acct.syncing) this.auto?.ended('retry')
+      throw error
     }
-    this.autoSyncFailures = failed ? this.autoSyncFailures + 1 : 0
-    this.planAutoSync(
-      Math.min(AUTO_SYNC_INTERVAL_MS * 2 ** this.autoSyncFailures, AUTO_SYNC_MAX_INTERVAL_MS),
-    )
+    if (!manager) {
+      // Its relay or plugin is not there yet, which the state already says.
+      this.auto?.ended('retry')
+    } else if (!manager.waitsForUser) {
+      await this.runSyncInternal(acct, manager, { automatic: true })
+      await this.emitChanged(acct)
+    }
   }
 
   private rejectPendingIncoming(): void {
@@ -743,15 +878,28 @@ export class ConfigSyncService {
   /** 在线已配对主机列表变更时刷新 UI 中可选的密钥转交源主机列表。 */
   onOnlinePeersChanged(): void {
     if (this.stopped || this.listeners.size === 0) return
-    void this.current().then((acct) => this.emitChanged(acct))
+    void this.current()
+      .then((acct) => this.emitChanged(acct))
+      .catch((error: unknown) => {
+        this.deps.log?.warn(`Config sync state is not available: ${syncErrorKind(error)}`)
+      })
   }
 
   /** 已安装或启停的第三方同步后端插件列表发生变化时，实时刷新并推送下拉列表状态。 */
   async onPluginBackendsChanged(): Promise<void> {
     if (this.stopped) return
-    const acct = await this.current()
+    const acct = await this.readableAccount()
+    if (!acct) return
     await this.reconcileManager()
     await this.emitChanged(acct)
+    const { backendId } = acct.config
+    const plugin = this.deps.listPluginBackends?.().find(({ id }) => id === backendId)
+    const seen = plugin && `${plugin.id} ${plugin.settingsRevision ?? 0}`
+    // Its settings may hold the right password now. Not there, it is being loaded again.
+    if (!seen || seen === this.seenPlugin) return
+    this.seenPlugin = seen
+    if (this.autoSyncStoppedBy === 'unauthorized') this.autoSyncStoppedBy = null
+    this.auto?.accountChanged()
   }
 
   /** 接收来自 remote-host 的在线热推变更通知并触发本地同步合并。 */
@@ -963,7 +1111,8 @@ export class ConfigSyncService {
       const plan = resolveConfigSyncPlan(this.deps.getAccountStatus(), this.deps.isCloudEnabled())
       if (acct.config.backendId === OFFICIAL_BACKEND_ID && plan === 'signedOut') {
         throw new Error(
-          `Sign in to your ${PRODUCT_NAME} account or choose a self-hosted / plugin sync backend`,
+          this.deps.officialUnavailable ??
+            `Sign in to your ${PRODUCT_NAME} account or choose a self-hosted / plugin sync backend`,
         )
       }
       if (await this.keyStore.hasKey(acct.accountId)) {
@@ -1000,6 +1149,7 @@ export class ConfigSyncService {
       }
       const state = await this.buildState(acct)
       this.broadcast(state)
+      this.auto?.update()
       return {
         state,
         recovery: {
@@ -1227,6 +1377,7 @@ export class ConfigSyncService {
       enabledDomainsFromConfig(acct.config),
       acct.config.optionalDomains,
     )
+    this.localChanged()
     return this.emitChanged(acct)
   }
 
@@ -1356,6 +1507,9 @@ export class ConfigSyncService {
     if (!target) {
       throw new Error(`Unknown sync storage backend: ${backendId}`)
     }
+    if (target.id === OFFICIAL_BACKEND_ID && this.deps.officialUnavailable !== undefined) {
+      throw new Error(this.deps.officialUnavailable)
+    }
     if (target.disabled) {
       throw new Error(unavailableBackendErrorMessage(target))
     }
@@ -1382,11 +1536,12 @@ export class ConfigSyncService {
     const manager = await this.requireManager(acct)
     if (input.approveIds.length > 0) {
       await manager.approveExecutables(input.approveIds)
-      this.planAutoSync(AUTO_SYNC_AFTER_CONFLICT_MS)
+      this.auto?.answered()
     }
     if (input.rejectIds.length > 0) {
       await manager.rejectExecutables(input.rejectIds)
     }
+    this.localChanged()
     return this.emitChanged(acct)
   }
 
@@ -1412,7 +1567,8 @@ export class ConfigSyncService {
       if (id !== input.id) await this.emitChanged(acct)
       throw error
     }
-    this.planAutoSync(AUTO_SYNC_AFTER_CONFLICT_MS)
+    this.auto?.answered()
+    this.localChanged()
     return this.emitChanged(acct)
   }
 
@@ -1425,9 +1581,11 @@ export class ConfigSyncService {
     } catch (error) {
       if (!(error instanceof SyncRollbackError)) throw error
       // Part of it may be in place, and the page says so in the user's language.
+      this.localChanged()
       await this.emitChanged(acct)
       throw new ConfigSyncServiceError(error.code, error.message)
     }
+    this.localChanged()
     return this.emitChanged(acct)
   }
 
@@ -1689,7 +1847,7 @@ export class ConfigSyncService {
     for (;;) {
       const accountId = this.storageAccountId()
       if (this.owner === undefined) {
-        const read = await readJsonFile(this.ownerPath)
+        const read = await this.readSyncFile(this.ownerPath)
         const value = read.kind === 'ok' ? (read.value as { accountId?: unknown } | null) : null
         // A damaged file leaves the owner unknown, which asks the user rather than assuming.
         this.owner ??=
@@ -1702,8 +1860,10 @@ export class ConfigSyncService {
       const known = this.accounts.get(accountId)
       if (known) return known
       const dir = join(this.syncDir, accountDirName(accountId))
-      const read = await readJsonFile(join(dir, 'config.json'))
-      const reset = await readReset(dir, this.pausePaths(accountId, dir))
+      const read = await this.readSyncFile(join(dir, 'config.json'))
+      const reset = await readReset(dir, this.pausePaths(accountId, dir), (path) =>
+        this.readSyncFile(path),
+      )
       if (!this.accounts.has(accountId)) {
         this.accounts.set(accountId, {
           accountId,
@@ -1795,6 +1955,7 @@ export class ConfigSyncService {
       name: `${PRODUCT_NAME} Cloud`,
       kind: 'official',
       requiresPro: false,
+      ...(this.deps.officialUnavailable !== undefined ? { disabled: true } : {}),
     }
     const out: ConfigSyncBackendOption[] = [official]
     const seen = new Set<string>([official.id])
@@ -1924,7 +2085,7 @@ export class ConfigSyncService {
     availableBackends?: readonly ConfigSyncBackendOption[],
   ): string | null {
     const backendId = acct.config.backendId
-    if (backendId === OFFICIAL_BACKEND_ID) return null
+    if (backendId === OFFICIAL_BACKEND_ID) return this.deps.officialUnavailable ?? null
     if (isOwnRelaySyncBackendId(backendId)) {
       if (!this.deps.listOwnRelaySyncConfigs && !this.deps.getOwnRelaySyncConfig) {
         return null
@@ -1971,6 +2132,7 @@ export class ConfigSyncService {
     check()
     const token = await this.deps.getAccessToken(refused)
     check()
+    if (token === null) this.lacksToken = true
     return token
   }
 
@@ -2097,6 +2259,7 @@ export class ConfigSyncService {
         isSyncEnabled: () => this.maySync(acct),
         maxBackups: SYNC_MAX_BACKUPS,
         now: this.now,
+        ...(this.deps.log ? { log: this.deps.log } : {}),
       })
 
       this.reconcilePeerListening(acct, nextManager)
@@ -2154,16 +2317,24 @@ export class ConfigSyncService {
     manager: ConfigSyncManager,
     options: SyncRunOptions = {},
   ): Promise<void> {
+    if (!options.automatic && this.automaticSync) await this.automaticSync.catch(() => {})
     if (!this.maySync(acct) || acct.syncing) return
     acct.syncing = true
-    await this.emitChanged(acct)
+    this.auto?.began()
+    // It throws only for what does not read here, before it asks the cloud for anything.
+    let outcome: AutoSyncOutcome = 'retry'
+    this.lacksToken = false
     try {
+      await this.emitChanged(acct)
       const result = await manager.sync(options)
+      outcome = outcomeOf(result)
       if (this.manager !== manager || this.stopped) return
-      const { errorCode } = await manager.getStatus()
-      const wasStopped = this.autoSyncStoppedBy !== null
+      const status = await manager.getStatus()
+      // No token to be had, as without the network, says nothing against the sign-in.
+      acct.isOffline = this.lacksToken && status.errorCode === 'unauthorized'
+      const errorCode = acct.isOffline ? 'network' : status.errorCode
+      outcome = outcomeOf(result, errorCode)
       this.autoSyncStoppedBy = errorCode && AUTO_SYNC_STOPS.has(errorCode) ? errorCode : null
-      if (wasStopped && this.autoSyncStoppedBy === null) this.planAutoSync(AUTO_SYNC_INTERVAL_MS)
       if (result.status === 'error') {
         acct.lastError = result.error ?? 'Config sync failed'
       } else if (result.status === 'pro_required') {
@@ -2177,6 +2348,7 @@ export class ConfigSyncService {
       }
     } finally {
       acct.syncing = false
+      this.auto?.ended(outcome)
     }
   }
 
@@ -2215,7 +2387,7 @@ export class ConfigSyncService {
       this.deps.getAccountClients &&
       !acct.syncing &&
       active &&
-      (await active.needsPeerNames()) &&
+      ((await active.needsPeerNames()) || (await active.listPendingApprovals()).length > 0) &&
       this.maySync(acct) &&
       this.activeAccountId() === acct.accountId
     ) {
@@ -2226,15 +2398,22 @@ export class ConfigSyncService {
     const cloudEnabled = this.deps.isCloudEnabled()
     const plan = resolveConfigSyncPlan(accountStatus, cloudEnabled)
     const blocked = acct.reset || acct.resetTask
-    const keyEntry = blocked ? null : await this.keyStore.loadKey(acct.accountId).catch(() => null)
-    const keyInitialized = keyEntry !== null
+    const key = blocked
+      ? null
+      : await this.keyStore
+          .loadKey(acct.accountId)
+          .catch((error: unknown) => (error instanceof UnreadFileError ? error : null))
+    const unreadKey = key instanceof UnreadFileError ? key : null
+    const keyEntry = key instanceof UnreadFileError ? null : key
+    // A key that does not read now is still there: asking for a new one would invite a reset.
+    const keyInitialized = key !== null
     const keyFingerprint = keyEntry ? masterKeyFingerprint(keyEntry.masterKey) : null
     const manager = blocked ? null : this.activeManagerOf(acct)
     const summary = manager ? await manager.getStatus() : null
     const stats = manager
       ? await manager.getObjectStats()
       : { objectCount: 0, syncedDomainCount: 0 }
-    const pendingApprovals = manager ? await manager.listPendingApprovals() : []
+    const approvals = manager ? await manager.listPendingApprovals() : []
     const rawConflicts = manager ? await manager.listConflicts() : []
     const copyable = await manager?.copyableConflictIds(rawConflicts)
     // The status says why they cannot be read.
@@ -2248,6 +2427,11 @@ export class ConfigSyncService {
         names.set(homeDeviceId, normalizeClientName(homeHostName) ?? '')
       }
     }
+    // The ID of a computer tells its user nothing.
+    const pendingApprovals = approvals.map((approval) => ({
+      ...approval,
+      sourceDevice: names.get(approval.sourceDevice ?? '') || null,
+    }))
 
     const conflicts = groupConflicts(rawConflicts).map((group): ConfigSyncConflictItem => {
       const { conflict: c, pair, halves } = group
@@ -2282,9 +2466,11 @@ export class ConfigSyncService {
           : conflictPreview(c.domain, c[side])
       }
       return {
+        ...hostKeysOf(c),
         id: plugin ? pluginChoiceId(c.id, plugin.version, c.remoteChecksum) : c.id,
         domain: c.domain,
         itemId: c.itemId,
+        ...(c.entry ? { entry: c.entry } : {}),
         title: maskName ? maskName(title) : title,
         detectedAt: c.detectedAt,
         localUpdatedAt: c.localUpdatedAt,
@@ -2306,6 +2492,18 @@ export class ConfigSyncService {
         ...(c.remoteChecksum === 'deleted' && !isKeyAlone ? { remoteDeleted: true } : {}),
       }
     })
+    // By item, since a bookmark is in two domains and a provider has its key beside it.
+    const pausedTitles = new Map<string, string>()
+    for (const { domain, itemId, value } of summary?.pausedItems ?? []) {
+      const pair = providerPairOf(domain, itemId)
+      if (manager && pair) {
+        const title = syncItemTitle(itemId, manager.knownItem(pair.provider))
+        pausedTitles.set(pair.provider.itemId, manager.providerNameMask(pair, value)(title))
+      } else {
+        const item = { domain, itemId, localValue: value, remoteValue: null }
+        pausedTitles.set(itemId, conflictTitleOf(item))
+      }
+    }
 
     const quotaBytes =
       acct.config.backendId !== OFFICIAL_BACKEND_ID
@@ -2326,6 +2524,8 @@ export class ConfigSyncService {
 
     const availableBackends = this.listAvailableBackends()
     const failure = acct.reset && !acct.resetTask ? resetError(acct) : null
+    const syncError = summary?.errorCode ?? null
+    const isOffline = acct.isOffline && syncError === 'unauthorized'
     // A stale settings page must not dismiss a different account's or a later reset.
     const pendingResetId =
       failure?.code === 'reset_unconfirmed'
@@ -2336,7 +2536,7 @@ export class ConfigSyncService {
         ? this.resolveConfiguredBackendUnavailableError(acct, availableBackends)
         : null
     const derivedStatus: SyncStateKind =
-      failure || unavailable
+      failure || unavailable || (unreadKey && acct.config.enabled)
         ? 'error'
         : acct.resetTask || acct.syncing
           ? 'syncing'
@@ -2382,14 +2582,22 @@ export class ConfigSyncService {
         slot,
         deviceName: names.get(sourceDeviceId) ?? '',
       })),
+      pausedItems: [...pausedTitles.values()],
       snapshots,
       maxSnapshots: SYNC_MAX_BACKUPS,
       handoff: acct.handoff ? { ...acct.handoff } : null,
       onlinePeers: this.deps.listOnlinePeers?.() ?? [],
       managePlanUrl,
       issues: summary?.issues ?? [],
-      error: failure?.message ?? unavailable ?? acct.lastError ?? summary?.error ?? null,
-      errorCode: failure?.code ?? summary?.errorCode ?? null,
+      error:
+        failure?.message ??
+        unavailable ??
+        (acct.config.backendId === OFFICIAL_BACKEND_ID ? this.deps.officialUnavailable : null) ??
+        unreadKey?.message ??
+        acct.lastError ??
+        summary?.error ??
+        null,
+      errorCode: failure?.code ?? (isOffline ? 'network' : syncError),
       ...(pendingResetId ? { pendingResetId } : {}),
       ...(keyInitialized && acct.config.resumeAfterReset ? { resumeAfterReset: true } : {}),
     }
@@ -2408,6 +2616,7 @@ export class ConfigSyncService {
   private async emitChanged(acct: AccountSync): Promise<ConfigSyncState> {
     const state = await this.buildState(acct)
     if (!this.stopped && this.storageAccountId() === acct.accountId) this.broadcast(state)
+    this.auto?.update()
     return state
   }
 }

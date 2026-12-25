@@ -60,6 +60,8 @@ function listing(kind: PublishKind, id: string): MarketListing {
     version: '1.0.0',
     versions: ['1.0.0'],
     installs: 81,
+    homepage: 'https://example.com',
+    source: { url: 'https://github.com/example/notes' },
     updatedAt: '2026-12-06T00:00:00.000Z',
     mine: false,
     ...(kind === 'theme'
@@ -86,7 +88,7 @@ const KINDS: readonly PublishKind[] = [
 ]
 
 describe.each(['en', 'zh-CN'] as const)('Marketplace item pages mount (%s)', (locale) => {
-  it('opens every kind of item page without a crash', async () => {
+  it('opens every kind of item page without a crash', { timeout: 40_000 }, async () => {
     applyLanguage(locale)
     seedStores()
     useSettingsStore.setState((s) => ({

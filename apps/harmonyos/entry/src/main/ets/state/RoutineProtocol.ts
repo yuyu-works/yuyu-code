@@ -528,6 +528,14 @@ function parseRoutineCardFields(value: unknown): RoutineChangeCardFields | undef
   const effort = optStr(raw.effort);
   const permissionMode = parseRoutinePermissionMode(raw.permissionMode);
   if (projectPath !== undefined) fields.projectPath = projectPath;
+  if (Array.isArray(raw.readRoots)) {
+    const roots: string[] = [];
+    for (let i = 0; i < raw.readRoots.length; i++) {
+      const r = raw.readRoots[i];
+      if (typeof r === 'string' && r.length > 0) roots.push(r);
+    }
+    if (roots.length > 0) fields.readRoots = roots;
+  }
   if (model !== undefined) fields.model = model;
   if (effort !== undefined) fields.effort = effort;
   if (permissionMode !== undefined) fields.permissionMode = permissionMode;
@@ -576,6 +584,11 @@ export function parseRoutineChangeEntry(value: unknown): RoutineChangeEntry | un
   if (before !== undefined) entry.before = before;
   const sessions = optNum(raw.sessions);
   if (sessions !== undefined) entry.sessions = Math.max(0, Math.round(sessions));
+  const holdObj = asObj(raw.hold);
+  if (holdObj !== undefined && typeof holdObj.outside === 'boolean') {
+    const level = optStr(holdObj.level);
+    entry.hold = level !== undefined ? { outside: holdObj.outside, level } : { outside: holdObj.outside };
+  }
   const outcome = parseRoutineChangeOutcome(raw.outcome, routineId);
   if (outcome !== undefined) entry.outcome = outcome;
   const device = parseFromDeviceLocal(raw.device);

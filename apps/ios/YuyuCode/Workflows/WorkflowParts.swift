@@ -11,21 +11,6 @@ enum WorkflowInk {
   static let tile = Palette.violet
 }
 
-/// A workflow's mark: the flowchart on its kind's tile.
-struct WorkflowTile: View {
-  var size: CGFloat = 32
-
-  var body: some View {
-    let shape = RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
-    Image(icon: .flowchart)
-      .font(.system(size: size * 0.5))
-      .foregroundStyle(WorkflowInk.tile)
-      .frame(width: size, height: size)
-      .background(Palette.violetTint, in: shape)
-      .accessibilityHidden(true)
-  }
-}
-
 /// A step's pick as option values, and back.
 enum StepPicks {
   /// The option values that start the agent with the pick's model and effort.

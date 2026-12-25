@@ -18,6 +18,7 @@ import {
   isMemoryLayerDegraded,
   isMemoryLayerExternal,
   resolveMemoryLayerStatus,
+  waitingOnBackgroundText,
 } from '@yuyu/kit';
 import type {
   BotChannelView,
@@ -58,6 +59,8 @@ import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 let botHubScreenSeq: number = 0;
 
@@ -303,6 +306,9 @@ export struct BotPage {
       }
       if (sess.phase === 'running') {
         return s.workingEllipsis;
+      }
+      if (sess.phase === 'background') {
+        return waitingOnBackgroundText(this.lang());
       }
       const preview: string = (sess.description ?? '').trim();
       if (preview.length > 0) return preview;
@@ -795,11 +801,7 @@ export struct BotPage {
   private RenameModal() {
     if (this.renamingChat !== null) {
       Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#55000000')
-          .onClick((): void => { this.renamingChat = null; });
+        Scrim({ tint: '#55000000', onBack: (): void => { this.renamingChat = null; } });
 
         Column({ space: 12 }) {
           Text(botV2Strings(this.lang()).renameChat)
@@ -905,7 +907,7 @@ export struct BotPage {
                   colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                   inactiveColor: this.palette.card,
                 });
-              YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+              BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
             }
             .width(38)
             .height(38)

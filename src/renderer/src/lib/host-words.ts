@@ -70,6 +70,17 @@ export function choiceWords(
   return choice ? nameWords(choice) : null
 }
 
+const GENERIC_REJECT_ALWAYS =
+  /^(?:always\s+(?:reject|deny|decline)|(?:reject|deny|decline)\s+always)$/i
+
+/** True when a `reject_always` option uses generic wording instead of naming a specific scope. */
+export function isGenericRejectAlwaysOption(
+  option: Pick<PermissionOption, 'kind' | 'name' | 'nameTemplate' | 'ruleMeta'>,
+): boolean {
+  if (option.kind !== 'reject_always' || option.ruleMeta) return false
+  return GENERIC_REJECT_ALWAYS.test(nameWords(option).trim())
+}
+
 /** What a permission's option is called: one that is remembered says what it covers. */
 export function optionName(
   option: Pick<PermissionOption, 'name' | 'nameTemplate' | 'ruleMeta'>,

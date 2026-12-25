@@ -571,7 +571,11 @@ public struct LiveActivitySoundState: Equatable, Hashable, Sendable {
         waitingCount: 0,
         dismissKey: nil,
         scenario: nil)
-    case .ended:
+    case .background where shown.facts.dismissKey == nil:
+      // The turn is still open, so nothing has ended yet.
+      self.init(kind: .running, host: host, sessionId: shown.sessionId, agentId: shown.facts.agentId)
+    case .background, .ended:
+      // One reply sounds once: it keeps its key while its tasks run and when the last one ends.
       self.init(
         kind: .ended,
         host: host,

@@ -218,7 +218,7 @@ struct ToolName: Equatable {
   /// A call's arguments: the hosts keep its input as JSON, or as the command alone.
   private static func arguments(_ raw: String?) -> [String: Any] {
     guard let raw, let data = raw.data(using: .utf8),
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+      let object = try? JSONValue.object(parsing: data) as? [String: Any]
     else { return raw.map { ["command": $0] } ?? [:] }
     return object
   }

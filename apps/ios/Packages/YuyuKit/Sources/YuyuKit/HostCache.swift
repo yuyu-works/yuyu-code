@@ -38,8 +38,10 @@ public struct HostCache: Sendable {
   public private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// This connection's prepared session, which the host sends to this device alone.
   public private(set) var prepared: SessionSummary?
-  /// The lists have been read at least once, from the host or from what this device saved of it.
-  public private(set) var loaded = false
+  /// The lists read at least once, from the host or from what this device saved of it.
+  public internal(set) var known: Set<HostList> = []
+  /// The sessions are among them, without which the others say little.
+  public var loaded: Bool { known.contains(.sessions) }
   /// Host session-list delta revision cursor, updated from `session-list-delta` responses and live events once synced.
   public private(set) var sessionsRevision: Int?
   /// True until a live `sessions.list` sync completes after startup, disconnect, or global resync.
@@ -88,6 +90,9 @@ public struct HostCache: Sendable {
   /// The sessions each of the latest changes to `summaries` touched, by revision; nil for one that
   /// may have touched any of them.
   private var touches: [(revision: Int, ids: Set<String>?)] = []
+  /// Moves on with every change to how many requests a session waits with, one that is undone in
+  /// the same moment too, since another request may then wait in place of the one before.
+  public private(set) var requestRounds = RequestRounds()
 
   public init() {}
 
@@ -110,17 +115,25 @@ public struct HostCache: Sendable {
     if touches.count > 16 { touches.removeFirst(touches.count - 16) }
   }
 
+  /// The requests of `sessionId`, or of every session, may be others than those read before,
+  /// though nothing in the lists says so: the connection is new, or an answer came too late.
+  public mutating func requestsMayDiffer(_ sessionId: String? = nil) { requestRounds.next(sessionId) }
+
+  private mutating func countRequests(of id: String, now: SessionSummary?) {
+    if summaries[id]?.permissionCount ?? 0 != now?.permissionCount ?? 0 { requestRounds.next(id) }
+  }
+
   /// The lists as the host just read them out.
   public mutating func load(
     sessions: [SessionSummary], projects: [Project], agents: [AgentStatus], agentOptions: [AgentOptions]
   ) {
-    replaceSessions(sessions, clearPrepared: true)
+    replace(sessions: sessions, clearPrepared: true)
     sessionsRevision = nil
     needsSessionsBaselineSync = false
     self.projects = projects
     self.agents = agents
     self.agentOptions = agentOptions
-    loaded = true
+    known.formUnion([.sessions, .projects, .agents, .agentOptions])
   }
 
   /// 应用主机返回的 `SessionListDelta`（支持 `full == true` 全量基线替换与 `full == false` 增量 upsert/删除），
@@ -132,8 +145,35 @@ public struct HostCache: Sendable {
     self.projects = projects
     self.agents = agents
     self.agentOptions = agentOptions
-    prepared = nil
-    loaded = true
+    dropPrepared()
+    known.formUnion([.sessions, .projects, .agents, .agentOptions])
+  }
+
+  /// Takes what could be read of the lists: one that failed stays as it was, and so does an item
+  /// the host sent that this device could not read.
+  public mutating func load(_ reply: HostListsReply) {
+    if case .success(let sync) = reply.sessions {
+      if let delta = sync.delta {
+        apply(delta: delta, unread: sync.unread)
+      } else {
+        resetSessionsRevision()
+        replace(sessions: sync.sessions, keeping: sync.unread)
+        needsSessionsBaselineSync = false
+      }
+      known.insert(.sessions)
+    }
+    if case .success(let items) = reply.projects {
+      projects = items.filled { path in projects.first { $0.path == path } }
+      known.insert(.projects)
+    }
+    if case .success(let items) = reply.agents {
+      agents = items.filled { id in agents.first { $0.id == id } }
+      known.insert(.agents)
+    }
+    if case .success(let items) = reply.agentOptions {
+      agentOptions = items.filled { id in agentOptions.first { $0.agentId == id } }
+      known.insert(.agentOptions)
+    }
   }
 
   /// Updates the non-session base lists alongside a finished `sessions.list` sync.
@@ -141,7 +181,7 @@ public struct HostCache: Sendable {
     self.projects = projects
     self.agents = agents
     self.agentOptions = agentOptions
-    loaded = true
+    known.formUnion([.projects, .agents, .agentOptions])
   }
 
   /// Marks the cached session list as needing a sync before live events may advance `sessionsRevision`.
@@ -183,7 +223,7 @@ public struct HostCache: Sendable {
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
     if let delta = sync.delta {
-      apply(delta: delta, clearPreparedOnFull: clearPrepared)
+      apply(delta: delta, unread: sync.unread, clearPreparedOnFull: clearPrepared)
       for event in buffered {
         switch event {
         case .sessionSummary(let summary, let rev):
@@ -197,7 +237,7 @@ public struct HostCache: Sendable {
         }
       }
     } else {
-      replaceSessions(sync.sessions, clearPrepared: clearPrepared)
+      replace(sessions: sync.sessions, keeping: sync.unread, clearPrepared: clearPrepared)
       sessionsRevision = nil
       needsSessionsBaselineSync = false
       for event in buffered {
@@ -212,7 +252,7 @@ public struct HostCache: Sendable {
         }
       }
     }
-    loaded = true
+    known.insert(.sessions)
     return true
   }
 
@@ -223,30 +263,38 @@ public struct HostCache: Sendable {
     Set(before.values.filter { summaries[$0.id] == nil && $0.origin != .routine && $0.origin != .unknown }.map(\.id))
   }
 
-  private mutating func replaceSessions(_ sessions: [SessionSummary], clearPrepared: Bool) {
+  /// The host drops a connection's prepared session with the connection.
+  public mutating func dropPrepared() { prepared = nil }
+
+  /// The sessions as the host listed them all, with what was known of the `unread` ones.
+  private mutating func replace(sessions: [SessionSummary], keeping unread: [String] = [], clearPrepared: Bool = false) {
     // The host lists no step session, so a reload keeps the ones known, which their task's page
     // and its row read; they go with their task.
-    let steps = summaries.filter { $0.value.origin == .task && !isDeletingSession($0.key) }
+    let unread = Set(unread)
+    let kept = summaries.filter {
+      ($0.value.origin == .task || unread.contains($0.key)) && !isDeletingSession($0.key)
+    }
     let shown = sessions.compactMap { item -> SessionSummary? in
       guard !isDeletingSession(item.id) else { return nil }
       return listed(item)
     }
-    var next = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0) }).merging(steps) { listed, _ in listed }
+    var next = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0) }).merging(kept) { listed, _ in listed }
     reapplyHoldingSessions(into: &next)
+    for id in Set(summaries.keys).union(next.keys) { countRequests(of: id, now: next[id]) }
     summaries = next
     touched(nil)
     if clearPrepared { prepared = nil }
   }
 
-  /// 仅应用一条 `SessionListDelta` 会话列表增量或全量响应。
-  public mutating func apply(delta: SessionListDelta) {
-    apply(delta: delta, clearPreparedOnFull: false)
+  /// 仅应用一条 `SessionListDelta` 会话列表增量或全量响应；`unread` 中读不出来的会话保留本地已有的摘要。
+  public mutating func apply(delta: SessionListDelta, unread: [String] = []) {
+    apply(delta: delta, unread: unread, clearPreparedOnFull: false)
   }
 
-  private mutating func apply(delta: SessionListDelta, clearPreparedOnFull: Bool) {
+  private mutating func apply(delta: SessionListDelta, unread: [String] = [], clearPreparedOnFull: Bool) {
     if delta.full {
       // 全量替换时保留步骤会话（origin == .task），并直接采用主机新基线修订号（兼容主机重启后修订号重置）
-      replaceSessions(delta.changed, clearPrepared: clearPreparedOnFull)
+      replace(sessions: delta.changed, keeping: unread, clearPrepared: clearPreparedOnFull)
       sessionsRevision = delta.revision
     } else {
       var changedIds: Set<String> = []
@@ -255,6 +303,7 @@ public struct HostCache: Sendable {
         guard !isDeletingSession(item.id) else { continue }
         let shown = listed(item)
         updateHoldingSnapshot(shown)
+        countRequests(of: item.id, now: shown)
         summaries[item.id] = shown
         changedIds.insert(item.id)
       }
@@ -318,6 +367,7 @@ public struct HostCache: Sendable {
   /// The tasks as the host just listed them, read apart from the other lists since an older host
   /// has none.
   public mutating func load(tasks: [TaskSummary]) {
+    known.insert(.tasks)
     var next = Dictionary(
       tasks.filter { !isDeletingTask($0.id) }.map { ($0.id, $0) },
       uniquingKeysWith: { _, last in last }
@@ -328,6 +378,12 @@ public struct HostCache: Sendable {
     dropSteps { !live.contains($0) }
   }
 
+  /// The tasks that could be read, with what was known of the others.
+  public mutating func load(tasks items: HostItems<TaskSummary>) {
+    let known = tasks
+    load(tasks: items.filled { known[$0] })
+  }
+
   /// How often the chats of a Bot were taken from what the host sent, to note before asking for
   /// `bots.list` or `bots.get`.
   public var botChatsTaken: Int { botChatsOrder.taken }
@@ -335,6 +391,7 @@ public struct HostCache: Sendable {
   /// Bots, requests, and installed plugin Bot channels read from `bots.list`; `askedAt` is what
   /// `botChatsTaken` was when it was asked for, by default just now.
   public mutating func load(bots list: BotList, askedAt: Int? = nil) {
+    known.insert(.bots)
     let askedAt = askedAt ?? botChatsTaken
     bots = [:]
     for bot in list.bots { show(botChatsOrder.listed(bot, askedAt: askedAt)) }
@@ -446,6 +503,7 @@ public struct HostCache: Sendable {
   /// The projects as the host just listed them, in its order.
   public mutating func load(projects: [Project]) {
     self.projects = projects
+    known.insert(.projects)
   }
 
   public mutating func load(noProject: NoProject?) {
@@ -482,7 +540,6 @@ public struct HostCache: Sendable {
     } else {
       projects.append(project)
     }
-    loaded = true
   }
 
   /// Sessions read apart from the list, such as a task's steps, which the list leaves out.
@@ -526,7 +583,7 @@ public struct HostCache: Sendable {
         agentOptions.append(options)
       }
     case .projectsChanged(let projects, let noProject):
-      self.projects = projects
+      load(projects: projects)
       if let noProject { self.noProject = noProject }
     case .taskChanged(let task):
       guard !isDeletingTask(task.id) else { return }
@@ -611,6 +668,7 @@ public struct HostCache: Sendable {
       guard !isDeletingSession(summary.id) else { return }
       let shown = listed(summary)
       updateHoldingSnapshot(shown)
+      countRequests(of: summary.id, now: shown)
       summaries[summary.id] = shown
       touched([summary.id])
     }
@@ -850,8 +908,11 @@ public struct HostCache: Sendable {
   public mutating func closed(_ reason: ClosingReason) {
     guard reason.forgetsDevice else { return }
     let revision = summaryRevision
+    var rounds = requestRounds
+    rounds.next()
     self = HostCache()
     summaryRevision = revision
+    requestRounds = rounds
     touched(nil)
   }
 }

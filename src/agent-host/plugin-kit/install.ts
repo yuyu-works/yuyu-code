@@ -44,7 +44,7 @@ export async function localInstall(app = '0.0.0') {
       if (id) {
         await service.reload(id)
       } else {
-        const plan = await service.inspect(source, true)
+        const plan = await service.inspect(source, true, ['access'])
         if (plan.blocked) throw new KitError('Check platform and capability requirements.')
         id = (await service.install(plan.token)).id
       }

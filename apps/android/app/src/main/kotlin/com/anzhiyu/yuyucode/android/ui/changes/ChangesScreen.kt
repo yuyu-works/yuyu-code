@@ -70,6 +70,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
@@ -88,6 +89,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.filesText
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.files.GitStatusBadge
 import com.anzhiyu.yuyucode.android.ui.files.highlightSingleLine
@@ -509,7 +511,7 @@ fun ChangesPanelScreen(
                                         },
                                     )
                                     Text(
-                                        text = YuyuStrings.tf("%lld files", files.size),
+                                        text = filesText(files.size),
                                         style = YuyuType.rowTitle.copy(fontWeight = FontWeight.Medium),
                                         color = colors.ink,
                                     )
@@ -1008,7 +1010,7 @@ fun DiffViewerScreen(
     suspend fun loadDiff(path: String) {
         loading = true
         errorText = null
-        runCatching {
+        runCatchingActive {
             val raw = host.client.fileDiff(projectPath, path, oldPath = null)
             fileDiff = raw
             if (!raw.binary && !raw.tooLarge) {
@@ -1790,7 +1792,11 @@ private fun BranchCommitTreeCard(
             ) {
                 Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(colors.faint))
                 Text(
-                    text = YuyuStrings.tf("%lld new commits on %@", behind, remoteName),
+                    text = if (behind == 1) {
+                        YuyuStrings.tf("1 new commit on %@", remoteName)
+                    } else {
+                        YuyuStrings.tf("%lld new commits on %@", behind, remoteName)
+                    },
                     style = YuyuType.facts,
                     color = colors.ink3,
                     modifier = Modifier.weight(1f),
@@ -2831,7 +2837,7 @@ private fun journeyStepLabel(label: GitJourneyStep.Label): String = when (label)
 
 private fun journeyStepNote(note: GitJourneyStep.Note?): String = when (note) {
     null -> ""
-    is GitJourneyStep.Note.Files -> YuyuStrings.tf("%lld files", note.count)
+    is GitJourneyStep.Note.Files -> filesText(note.count)
     is GitJourneyStep.Note.Commits -> YuyuStrings.tf("%lld commits", note.count)
     GitJourneyStep.Note.Published -> YuyuStrings.t("Published")
     GitJourneyStep.Note.NotPublished -> YuyuStrings.t("Not published")
@@ -2859,7 +2865,11 @@ private fun nextStepWords(step: GitNextStep, status: GitStatus): Pair<String, St
     return when (step.kind) {
         GitNextStep.Kind.CONFLICTS -> {
             val title = if (step.operation != null) {
-                YuyuStrings.tf("%@ stopped on %lld conflicting files", opName, v.count)
+                if (v.count == 1) {
+                    YuyuStrings.tf("%@ stopped on 1 conflicting file", opName)
+                } else {
+                    YuyuStrings.tf("%@ stopped on %lld conflicting files", opName, v.count)
+                }
             } else {
                 YuyuStrings.tf("%lld files have conflicts", v.count)
             }
@@ -2911,9 +2921,18 @@ private fun nextStepWords(step: GitNextStep, status: GitStatus): Pair<String, St
             val note = when (step.variant) {
                 "pr" -> YuyuStrings.t("Push first, then open a pull request.")
                 "updatesPr" -> YuyuStrings.tf("Pull request #%lld updates with the push.", v.number)
-                else -> YuyuStrings.t("They are only on this computer.")
+                else -> if (v.count == 1) {
+                    YuyuStrings.t("It is only on this computer.")
+                } else {
+                    YuyuStrings.t("They are only on this computer.")
+                }
             }
-            YuyuStrings.tf("Push %lld commits to %@", v.count, v.remote) to note
+            val title = if (v.count == 1) {
+                YuyuStrings.tf("Push 1 commit to %@", v.remote)
+            } else {
+                YuyuStrings.tf("Push %lld commits to %@", v.count, v.remote)
+            }
+            title to note
         }
         GitNextStep.Kind.PUBLISH_BRANCH -> {
             YuyuStrings.tf("Publish the branch to %@", v.remote) to

@@ -16,7 +16,8 @@ import { revealWaiting } from './helpers'
 import { PermissionEntry } from './permission-card'
 import { PersonalAskCard, PersonalAsked } from './personal-ask-card'
 import { PlanCard, PlanSettled } from './plan-card'
-import { AnsweredAsk, QuestionCard } from './question-card'
+import { AnsweredAsk } from './question-card'
+import { AskCard } from './question-round'
 import { quickQuestion } from './question-state'
 
 /**
@@ -148,7 +149,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
       card = <ElicitationCard key={permission.requestId} {...common} />
     } else if (permission.questions) {
       card = (
-        <QuestionCard
+        <AskCard
           key={permission.requestId}
           {...common}
           agentIdOverride={entry.workAgentId}

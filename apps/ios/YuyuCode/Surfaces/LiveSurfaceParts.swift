@@ -325,19 +325,15 @@ struct LiveStatusPill: View {
   var label: LocalizedStringKey = "Live"
 
   var body: some View {
-    let color = blue ? Palette.control : Palette.paneAgent
     let tint = blue ? Palette.primaryBg : Palette.attTint
     let ink = blue ? Palette.primaryInk : Palette.paneAgentInk
-    HStack(spacing: 5) {
-      Circle().fill(color).frame(width: 6, height: 6)
-      Text(label)
-        .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-    }
-    .foregroundStyle(ink)
-    .padding(.horizontal, 9)
-    .frame(height: 24)
-    .background(tint, in: Capsule())
-    .fixedSize()
+    Text(label)
+      .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
+      .foregroundStyle(ink)
+      .padding(.horizontal, 9)
+      .frame(height: 24)
+      .background(tint, in: Capsule())
+      .fixedSize()
   }
 }
 

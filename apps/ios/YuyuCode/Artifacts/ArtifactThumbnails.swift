@@ -18,6 +18,8 @@ final class ArtifactThumbnails {
     case ready(UIImage)
     /// A type's content, which the card draws itself.
     case typed(TypedPreview)
+    /// A version this app has no viewer for, so there is nothing to picture.
+    case unknown
     case failed
   }
 
@@ -81,6 +83,13 @@ final class ArtifactThumbnails {
     waiting.removeAll { $0.key == key }
     inFlight.removeValue(forKey: key)?.cancel()
     if case .failed = made[key] { made[key] = nil }
+  }
+
+  /// Whether its card found that this app has no viewer for it, which the host's list does not say.
+  func isUnknown(hostId: String, _ summary: ArtifactSummary) -> Bool {
+    [false, true].contains { dark in
+      if case .unknown = made[Self.key(hostId: hostId, summary, dark: dark)] { true } else { false }
+    }
   }
 
   func drop(hostId: String, summary: ArtifactSummary, dark: Bool) {
@@ -153,6 +162,7 @@ final class ArtifactThumbnails {
   private func render(client: HostClient, summary: ArtifactSummary, dark: Bool) async -> (Thumbnail, [PageBox]?) {
     let handler = ArtifactSchemeHandler(client: client, artifactId: summary.id)
     guard let content = try? await handler.content(summary.version) else { return (.failed, nil) }
+    if content.isUnknown { return (.unknown, nil) }
     if let type = content.type {
       return (
         await TypedPreview.read(type, version: content.version, files: handler).map(Thumbnail.typed) ?? .failed, nil

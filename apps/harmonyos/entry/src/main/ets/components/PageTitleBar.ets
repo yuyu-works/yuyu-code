@@ -6,6 +6,7 @@ import {
   DividerShowType, HdsNavigation, HdsNavigationMenuContentOptions, HdsNavigationTitleMode,
   SystemMaterialParams, hdsMaterial,
 } from '@kit.UIDesignKit';
+import { backSteps } from '../state/BackSteps';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
 
@@ -28,7 +29,7 @@ export struct PageTitleBar {
   @Prop isDark: boolean;
   @Prop textStep: number;
   @Prop menu: HdsNavigationMenuContentOptions | undefined = undefined;
-  @Prop showBackButton: boolean = true;
+  @Prop @Watch('followArrow') showBackButton: boolean = true;
   @Prop leadingIcon: PageTitleLeadingKind = 'back';
   @Prop showDivider: boolean = false;
   /** Optional top safe-area inset when mounted outside an already top-padded root container. */
@@ -36,6 +37,21 @@ export struct PageTitleBar {
   /** What is behind it, or '' for the ground of the app. */
   @Prop ground: string = '';
   onBack: () => void = () => {};
+  private step: number = 0;
+
+  aboutToAppear(): void {
+    this.followArrow();
+  }
+
+  aboutToDisappear(): void {
+    backSteps.close(this.step);
+  }
+
+  /** While there is an arrow, the system's back does what a tap on it does. */
+  followArrow(): void {
+    backSteps.close(this.step);
+    this.step = this.showBackButton ? backSteps.open((): void => this.onBack()) : 0;
+  }
 
   private resolvedBackSymbol(): Resource {
     if (this.leadingIcon === 'close') {

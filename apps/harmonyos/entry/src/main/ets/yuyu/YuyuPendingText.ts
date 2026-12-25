@@ -38,6 +38,13 @@ export function pendingActionFailedText(language: string): string {
     : 'Action failed. Please try again.';
 }
 
+/** Toast shown when an in-flight button action fails because the connection dropped. */
+export function pendingActionDisconnectedText(language: string): string {
+  return isChinese(language)
+    ? '连接已断开，恢复后再试。'
+    : 'The connection dropped. Try again once it reconnects.';
+}
+
 /** Status text shown on a card whose answer is still on its way to the host. */
 export function pendingSendingText(language: string): string {
   return isChinese(language) ? '正在发送…' : 'Sending…';
@@ -49,7 +56,11 @@ export function pendingErrorMessage(error: Error | undefined, timedOut: boolean,
     return pendingActionTimeoutText(language);
   }
   const msg = error !== undefined ? error.message.trim() : '';
-  if (msg.length === 0 || msg === 'offline' || msg === 'action_failed') {
+  const lower = msg.toLowerCase();
+  if (lower === 'host_restarted' || lower === 'transport') {
+    return pendingActionDisconnectedText(language);
+  }
+  if (msg.length === 0 || lower === 'offline' || lower === 'action_failed') {
     return pendingActionFailedText(language);
   }
   return msg;

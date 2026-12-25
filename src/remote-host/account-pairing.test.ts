@@ -18,7 +18,7 @@ import type { PortDevice } from '@shared/remote/device'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import { hostDisplayName, type HostPairingState } from '@shared/remote/hosts'
 import { generateKeyPair } from '@shared/remote/noise'
-import { BROWSER_FEATURE } from '@shared/remote/protocol'
+import { BROWSER_FEATURE, COMMAND_REFS_FEATURE } from '@shared/remote/protocol'
 import {
   encodeRelayBytes,
   hostProfile,
@@ -71,6 +71,7 @@ async function setup(
     laptopRelay?: { urls: string[]; pin?: string }
     hostName?: string
     systemName?: string
+    hostDeviceId?: string
     hostClientId?: string | null
     relayClientId?: string
   } = {},
@@ -119,6 +120,7 @@ async function setup(
       platform: 'darwin',
       version: '0.0.0-test',
       ...(options.systemName ? { systemName: options.systemName } : {}),
+      ...(options.hostDeviceId ? { deviceId: options.hostDeviceId } : {}),
     },
     uploads: path.join(hostDir, 'uploads'),
     openAgentPort: async () => {
@@ -438,6 +440,7 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
     const t = await setup('laptop-token', {
       hostName: 'AmigoerdeMac-Mini.local',
       systemName: 'AmigoerdeMac-Mini.local',
+      hostDeviceId: 'ab'.repeat(16),
     })
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
@@ -448,6 +451,7 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
 
     const hostId = t.client.list()[0].id
     expect(t.client.list()[0].systemName).toBe('AmigoerdeMac-Mini.local')
+    expect(t.client.list()[0].deviceId).toBe('ab'.repeat(16))
 
     // Simulate a legacy desktop-only local alias, then receive a canonical host.renamed broadcast.
     expect(t.client.setDisplayName(hostId, 'Old Local Alias')).toBe(true)
@@ -682,6 +686,7 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
     })
     cleanups.push(() => desktopClient.stop())
     expect(desktopClient.hello().features).toContain(BROWSER_FEATURE)
+    expect(desktopClient.hello().features).toContain(COMMAND_REFS_FEATURE)
 
     desktopClient.pairDiscovered(1, daemonRelayId, null, 'MacBook Pro')
     await expect.poll(() => desktopStates.at(-1)?.state, POLL).toBe('compare')

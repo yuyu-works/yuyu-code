@@ -73,6 +73,7 @@ vi.mock('@renderer/lib/i18n', () => ({
 vi.mock('@renderer/lib/platform', () => ({
   hostPlatform: () => 'darwin',
   isWeb: false,
+  TITLE_ROW: 44,
 }))
 
 vi.mock('@renderer/lib/host', () => ({

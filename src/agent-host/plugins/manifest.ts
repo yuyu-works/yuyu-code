@@ -6,7 +6,6 @@ import satisfies from 'semver/functions/satisfies'
 import validVersion from 'semver/functions/valid'
 import gtr from 'semver/ranges/gtr'
 import validRange from 'semver/ranges/valid'
-import { entryNameProblem } from '@shared/plugin-pages'
 import {
   EXTERNAL_QUOTA_LIMITS,
   PLUGIN_QUOTA_SOURCE_ID,
@@ -17,11 +16,8 @@ import {
   PLUGIN_FORMAT,
   PLUGIN_METADATA_LIMITS,
   PLUGIN_NAME,
-  PLUGIN_HOOK_EVENTS,
   PLUGIN_NAMESPACE,
-  PLUGIN_SETTING_KEY,
-  PLUGIN_TOOL_LIMITS,
-  PLUGIN_TOOL_NAME,
+  hookPermissions,
   isPluginHookEvent,
   appRelease,
   hasPermission,
@@ -33,8 +29,10 @@ import {
   type PluginSetting,
   type PluginTexts,
   type PluginTool,
-  type PluginToolArgument,
 } from '@shared/plugins'
+import type { PluginBackgroundDecl } from '@shared/plugin-background'
+import type { PluginProvide } from '@shared/plugin-names'
+import type { PluginSettingSection } from '@shared/plugin-settings'
 import {
   isPluginViewIcon,
   isPluginViewKind,
@@ -45,6 +43,7 @@ import {
   type PluginActionDecl,
   type PluginViewDecl,
 } from '@shared/plugin-views'
+import { PLUGIN_FRAME_FOLDER } from '@shared/plugin-frame/policy'
 import {
   parseLinkPattern,
   patternHostAllowed,
@@ -68,6 +67,7 @@ import {
   type PluginBotChannelConnectionDecl,
   type PluginBotChannelDecl,
 } from '@shared/plugin-bot-channels'
+import { parseBotChannelRoles } from '@shared/bot-channel-roles'
 import {
   isMemoryLayer,
   PLUGIN_MEMORY_BACKEND_ID,
@@ -82,22 +82,15 @@ import {
   type PluginSyncBackendDecl,
 } from '@shared/plugin-sync'
 import type { PluginPlatform } from '@shared/plugin-platform'
+import { NATIVE_PERMISSION, type PluginNative } from '@shared/plugin-native'
 import { t } from '../i18n'
 import {
-  LANGUAGE,
   MAX_LIST,
-  MAX_TEXT,
   PERMISSION_SHAPE,
   TOOL_ARGUMENT_TYPES,
   UNPRINTABLE_LINE,
   UNPRINTABLE_TEXT,
-  badField,
-  isRecord,
   optionalText,
-  refusal,
-  shortTexts,
-  texts,
-  toolArgument,
   unknownValue,
 } from './platform-fields'
 import {
@@ -107,8 +100,25 @@ import {
   checkPlatformEntry,
   YUYU_FIELDS,
 } from './platform'
+import {
+  badField,
+  checkEntryName,
+  isRecord,
+  LANGUAGE,
+  MAX_TEXT,
+  packagePath,
+  refusal,
+  shortTexts,
+  texts,
+} from './manifest-fields'
+import { PLUGIN_SETTING_TYPES } from '@shared/plugin-settings'
+import { parseBackground, parseRequires } from './manifest-background'
+import { parseSettings } from './manifest-settings'
+import { parseProvides, parseTools } from './manifest-tools'
+import { parsePrograms } from './native-manifest'
+import { parseSlots, type ManifestSlot } from './slots'
 
-export { refusal } from './platform-fields'
+export { packagePath, refusal } from './manifest-fields'
 
 /** The format versions Kettu reads, by the `$schema` each manifest names. */
 const SCHEMAS: Readonly<Record<string, string>> = {
@@ -144,6 +154,7 @@ const KETTU_FIELDS = new Set([
   'tools',
   'views',
   'actions',
+  'slots',
   'script',
   'api',
   'permissions',
@@ -155,9 +166,12 @@ const KETTU_FIELDS = new Set([
   'syncBackend',
   'memoryBackend',
   'quotaSource',
+  'background',
+  'provides',
+  'requires',
 ])
 const MAX_ABOUT = 4_000
-const SETTING_TYPES = ['boolean', 'string', 'select', 'secret', 'url'] as const
+const SETTING_TYPES = PLUGIN_SETTING_TYPES
 const SETTING_FIELDS = new Set([
   'key',
   'type',
@@ -166,8 +180,15 @@ const SETTING_FIELDS = new Set([
   'default',
   'options',
   'required',
+  'min',
+  'max',
+  'step',
+  'unit',
+  'showWhen',
 ])
 const VIEW_FIELDS = new Set(['id', 'kind', 'title', 'description', 'icon', 'pane', 'page'])
+/** What only a `custom` view has. */
+const CUSTOM_VIEW_FIELDS = new Set(['entry', 'fallback'])
 const ACTION_FIELDS = new Set(['id', 'title', 'description', 'icon'])
 const MENTION_FIELDS = new Set(['id', 'title', 'icon'])
 const LINK_FIELDS = new Set(['id', 'patterns', 'icon'])
@@ -191,6 +212,8 @@ const BOT_CHANNEL_FIELDS = new Set([
   'capabilities',
   'howToAsk',
   'connection',
+  'roles',
+  'replyReview',
 ])
 const BOT_CONNECTION_FIELDS = new Set(['noun', 'help', 'fields', 'ownerIdentity'])
 
@@ -206,13 +229,25 @@ export interface YuyuEntry {
   locales: PluginLocales
   /** Tier 3 native plugin declaration (boolean or non-empty object); null when undeclared. */
   native: PluginNativeDecl | null
+  /** The programs of its own it brings; omitted when undeclared to keep v1 manifest digests stable. */
+  programs?: PluginNative | null
   titles: PluginTexts
   descriptions: PluginTexts
   settings: PluginSetting[]
+  /** Setting section groupings; omitted when undeclared to keep v1 manifest digests stable. */
+  sections?: PluginSettingSection[]
   /** The tools it gives agents; left out unless the entry asks for the `tools` permission. */
   tools: PluginTool[]
+  /** Background schedule declaration; omitted when undeclared to keep v1 manifest digests stable. */
+  background?: PluginBackgroundDecl | null
+  /** Cross-plugin exported functions; omitted when undeclared to keep v1 manifest digests stable. */
+  provides?: PluginProvide[]
+  /** Required companion plugins; omitted when undeclared to keep v1 manifest digests stable. */
+  requires?: string[]
   views: PluginViewDecl[]
   actions: PluginActionDecl[]
+  /** What it puts into content slots; omitted when undeclared to keep v1 manifest digests stable. */
+  slots?: ManifestSlot[]
   /** The mention sources of the composer's `@` menu; left out unless the entry holds `prompt.attach`. */
   mentions: PluginMentionDecl[]
   /** The kinds of link in replies that the plugin draws as references. */
@@ -360,131 +395,6 @@ export function parseNative(value: unknown, where: string): PluginNativeDecl | n
   return { ...value }
 }
 
-const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
-
-/**
- * A path a manifest names inside the package: `./` and parts with `/` between them, none of them
- * empty, `.` or `..`. Returns it without the `./`, or null when it could leave the package.
- */
-export function packagePath(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.startsWith('./') || value.length > 512) return null
-  const inner = value.slice(2)
-  if (inner === '' || /[\\:*?"<>|]/.test(inner) || /\p{Cc}/u.test(inner)) return null
-  const parts = inner.split('/')
-  return parts.every(
-    (part) =>
-      part !== '' &&
-      part !== '.' &&
-      part !== '..' &&
-      !/[. ]$/.test(part) &&
-      !WINDOWS_RESERVED.test(part),
-  )
-    ? inner
-    : null
-}
-
-/**
- * A text written once or by language: the English text (or the only one written) and, when given
- * by language, every language. Null when left out.
- */
-function textOrTexts(
-  value: unknown,
-  field: string,
-  byLanguage: boolean,
-): { text: string; texts?: PluginTexts } | null {
-  if (value === undefined) return null
-  if (typeof value === 'string' || !byLanguage) {
-    if (typeof value !== 'string' || value.length > MAX_TEXT) throw badField(field)
-    return { text: value }
-  }
-  const all = texts(value, field)
-  const text = all.en ?? Object.values(all).find((item) => item.trim() !== '')
-  if (text === undefined) throw badField(field)
-  return { text, texts: all }
-}
-
-/**
- * The settings a manifest declares. A field a later Kettu may add is passed over with a warning;
- * `required` is taken only by a text or a secret, the kinds that can be left empty. With
- * `byLanguage`, titles and descriptions may also be written by language.
- */
-function settings(
-  value: unknown,
-  field: string,
-  warnings: string[],
-  byLanguage = false,
-): PluginSetting[] {
-  if (value === undefined) return []
-  if (!Array.isArray(value) || value.length > MAX_LIST) throw badField(field)
-  const keys = new Set<string>()
-  return value.map((raw: unknown, index): PluginSetting => {
-    const at = `${field}[${index}]`
-    if (!isRecord(raw)) throw badField(at)
-    const { key, type, options } = raw
-    // A script can always read a v1 secret. Never pretend it is host-only.
-    if (raw.access === 'inject') throw badField(`${at}.access`)
-    if (typeof key !== 'string' || !PLUGIN_SETTING_KEY.test(key) || keys.has(key)) {
-      throw badField(`${at}.key`)
-    }
-    keys.add(key)
-    if (!(SETTING_TYPES as readonly unknown[]).includes(type)) {
-      throw unknownValue(`${at}.type`, type)
-    }
-    for (const name of Object.keys(raw)) {
-      if (!SETTING_FIELDS.has(name)) {
-        warnings.push(t('plugins.warn.settingField', { setting: key, field: name.slice(0, 100) }))
-      }
-    }
-    const title = textOrTexts(raw.title, `${at}.title`, byLanguage)
-    if (title === null || title.text.trim() === '') throw badField(`${at}.title`)
-    const description = textOrTexts(raw.description, `${at}.description`, byLanguage)
-    const fallback = raw.default
-    const wanted = type === 'boolean' ? 'boolean' : 'string'
-    // A secret has no default: its value only ever lives in the key store.
-    if (fallback !== undefined && (typeof fallback !== wanted || type === 'secret')) {
-      throw badField(`${at}.default`)
-    }
-    const setting: PluginSetting = { key, type: type as PluginSetting['type'], title: title.text }
-    if (title.texts) setting.titles = title.texts
-    if (description !== null) setting.description = description.text
-    if (description?.texts) setting.descriptions = description.texts
-    if (fallback !== undefined) setting.default = fallback as string | boolean
-    if (type === 'select') {
-      if (!Array.isArray(options) || options.length === 0 || options.length > MAX_LIST) {
-        throw badField(`${at}.options`)
-      }
-      setting.options = options.map((option: unknown, n) => {
-        if (
-          !isRecord(option) ||
-          typeof option.value !== 'string' ||
-          option.value.length > MAX_TEXT
-        ) {
-          throw badField(`${at}.options[${n}]`)
-        }
-        const optionTitle = textOrTexts(option.title, `${at}.options[${n}]`, byLanguage)
-        if (optionTitle === null) throw badField(`${at}.options[${n}]`)
-        return {
-          value: option.value,
-          title: optionTitle.text,
-          ...(optionTitle.texts ? { titles: optionTitle.texts } : {}),
-        }
-      })
-    } else if (options !== undefined) {
-      throw badField(`${at}.options`)
-    }
-    if (raw.required !== undefined) {
-      if (typeof raw.required !== 'boolean') throw badField(`${at}.required`)
-      if (raw.required) {
-        if (type !== 'string' && type !== 'secret' && type !== 'url') {
-          throw badField(`${at}.required`)
-        }
-        setting.required = true
-      }
-    }
-    return setting
-  })
-}
-
 /**
  * The views a manifest declares. An unknown kind is refused, since the script's data would not be
  * drawn; a field or an icon a later Kettu may add is passed over with a warning.
@@ -493,7 +403,7 @@ export function parseViews(value: unknown, where: string, warnings: string[]): P
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > PLUGIN_VIEW_LIMITS.views) throw badField(where)
   const ids = new Set<string>()
-  return value.map((raw: unknown, index): PluginViewDecl => {
+  const views = value.map((raw: unknown, index): PluginViewDecl => {
     const at = `${where}[${index}]`
     if (!isRecord(raw)) throw badField(at)
     const { id, kind } = raw
@@ -512,7 +422,7 @@ export function parseViews(value: unknown, where: string, warnings: string[]): P
       )
     }
     for (const key of Object.keys(raw)) {
-      if (!VIEW_FIELDS.has(key)) {
+      if (!VIEW_FIELDS.has(key) && !(kind === 'custom' && CUSTOM_VIEW_FIELDS.has(key))) {
         warnings.push(t('plugins.warn.viewField', { view: id, field: key.slice(0, 100) }))
       }
     }
@@ -534,8 +444,25 @@ export function parseViews(value: unknown, where: string, warnings: string[]): P
       if (typeof raw.page !== 'boolean' || (raw.page && decl.pane)) throw badField(`${at}.page`)
       if (raw.page) decl.page = true
     }
+    if (kind === 'custom') {
+      const entry = packagePath(raw.entry)
+      if (!entry?.startsWith(PLUGIN_FRAME_FOLDER) || !/\.html?$/i.test(entry)) {
+        throw refusal(t('plugins.viewEntry', { view: id, folder: PLUGIN_FRAME_FOLDER }))
+      }
+      decl.entry = `./${entry}`
+      if (typeof raw.fallback !== 'string') throw refusal(t('plugins.viewFallback', { view: id }))
+      decl.fallback = raw.fallback
+    }
     return decl
   })
+  // Not every app draws a page of the plugin's own, so each names a view that all of them draw.
+  for (const { id, fallback } of views) {
+    if (fallback === undefined) continue
+    if (!views.some((view) => view.id === fallback && view.kind !== 'custom')) {
+      throw refusal(t('plugins.viewFallback', { view: id }))
+    }
+  }
+  return views
 }
 
 /**
@@ -898,6 +825,7 @@ export function parseBotChannels(
         'scopes',
         'sharedApp',
         'proactiveSend',
+        'outboundFiles',
       ] as const) {
         if (raw.capabilities[flag] !== undefined) {
           if (typeof raw.capabilities[flag] !== 'boolean') {
@@ -918,6 +846,15 @@ export function parseBotChannels(
     }
     if (raw.connection !== undefined) {
       decl.connection = parseBotChannelConnection(raw.connection, `${at}.connection`, id, warnings)
+    }
+    if (raw.roles !== undefined) {
+      const roles = parseBotChannelRoles(raw.roles)
+      if (!roles.ok) throw badField(`${at}.roles${roles.field}`)
+      if (roles.roles.length > 0) decl.roles = roles.roles
+    }
+    if (raw.replyReview !== undefined) {
+      if (typeof raw.replyReview !== 'boolean') throw badField(`${at}.replyReview`)
+      decl.replyReview = raw.replyReview
     }
     return decl
   })
@@ -943,7 +880,7 @@ function parseBotChannelConnection(
     throw badField(`${at}.fields`)
   }
   // Connection fields may be written by language, as its noun and help are.
-  const fields = settings(raw.fields, `${at}.fields`, warnings, true)
+  const fields = parseSettings(raw.fields, `${at}.fields`, warnings, true).settings
   if (fields.length === 0) throw badField(`${at}.fields`)
   fields.forEach((field, index) => {
     if (!(PLUGIN_BOT_CONNECTION_FIELD_TYPES as readonly string[]).includes(field.type)) {
@@ -959,77 +896,6 @@ function parseBotChannelConnection(
   const help = shortTexts(raw.help, `${at}.help`, PLUGIN_BOT_CHANNEL_LIMITS.help)
   if (Object.keys(help).length > 0) decl.help = help
   return decl
-}
-
-/** The tools a plugin gives agents: a name, a description and the arguments each takes. */
-function tools(value: unknown, field: string): PluginTool[] {
-  if (value === undefined) return []
-  if (!Array.isArray(value) || value.length > PLUGIN_TOOL_LIMITS.tools) throw badField(field)
-  const names = new Set<string>()
-  return value.map((raw: unknown, index): PluginTool => {
-    const at = `${field}[${index}]`
-    if (!isRecord(raw)) throw badField(at)
-    const { name, inputSchema } = raw
-    if (typeof name !== 'string' || !PLUGIN_TOOL_NAME.test(name) || names.has(name)) {
-      throw badField(`${at}.name`)
-    }
-    names.add(name)
-    const description = optionalText(raw, 'description', `${at}.description`)
-    if (
-      description === null ||
-      description.trim() === '' ||
-      description.length > PLUGIN_TOOL_LIMITS.description
-    ) {
-      throw badField(`${at}.description`)
-    }
-    const properties: Record<string, PluginToolArgument> = {}
-    let required: string[] = []
-    if (inputSchema !== undefined) {
-      if (!isRecord(inputSchema) || inputSchema.type !== 'object') {
-        throw badField(`${at}.inputSchema`)
-      }
-      for (const key of Object.keys(inputSchema)) {
-        if (!['type', 'properties', 'required', 'additionalProperties'].includes(key)) {
-          throw badField(`${at}.inputSchema.${key.slice(0, 100)}`)
-        }
-      }
-      if (
-        inputSchema.additionalProperties !== undefined &&
-        inputSchema.additionalProperties !== false
-      ) {
-        throw badField(`${at}.inputSchema.additionalProperties`)
-      }
-      const declared = inputSchema.properties ?? {}
-      if (!isRecord(declared) || Object.keys(declared).length > PLUGIN_TOOL_LIMITS.arguments) {
-        throw badField(`${at}.inputSchema.properties`)
-      }
-      for (const [key, argument] of Object.entries(declared)) {
-        if (!PLUGIN_SETTING_KEY.test(key))
-          throw badField(`${at}.inputSchema.properties.${key.slice(0, 100)}`)
-        properties[key] = toolArgument(argument, `${at}.inputSchema.properties.${key}`)
-      }
-      if (inputSchema.required !== undefined) {
-        const list = inputSchema.required
-        if (
-          !Array.isArray(list) ||
-          !list.every((key) => typeof key === 'string' && Object.hasOwn(properties, key))
-        ) {
-          throw badField(`${at}.inputSchema.required`)
-        }
-        required = [...new Set(list as string[])]
-      }
-    }
-    return {
-      name,
-      description,
-      inputSchema: {
-        type: 'object',
-        properties,
-        ...(required.length > 0 ? { required } : {}),
-        additionalProperties: false,
-      },
-    }
-  })
 }
 
 function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: string[]) {
@@ -1093,6 +959,16 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
       if (!permissions.includes(permission)) permissions.push(permission)
     }
   }
+  const programs = parsePrograms(raw.native, `${where}.native`, warnings)
+  if (programs !== null && !hasPermission(permissions, NATIVE_PERMISSION)) {
+    throw refusal(t('plugins.nativePermission'))
+  }
+  if (programs === null && hasPermission(permissions, NATIVE_PERMISSION)) {
+    throw refusal(t('plugins.nativeMissing'))
+  }
+  if (programs?.start === 'demand' && script === null) {
+    warnings.push(t('plugins.warn.nativeNeverStarts'))
+  }
   const events: string[] = []
   if (raw.events !== undefined) {
     if (!Array.isArray(raw.events) || raw.events.length > MAX_LIST) {
@@ -1103,10 +979,9 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
       // A later Kettu may know more events; this one passes over them.
       if (!isPluginHookEvent(event)) {
         warnings.push(t('plugins.warn.event', { event: event.slice(0, 100) }))
-      } else if (!hasPermission(permissions, PLUGIN_HOOK_EVENTS[event])) {
-        warnings.push(
-          t('plugins.warn.eventPermission', { event, permission: PLUGIN_HOOK_EVENTS[event] }),
-        )
+      } else if (!hookPermissions(event).some((needed) => hasPermission(permissions, needed))) {
+        const permission = hookPermissions(event).join(' / ')
+        warnings.push(t('plugins.warn.eventPermission', { event, permission }))
       } else if (!events.includes(event)) {
         events.push(event)
       }
@@ -1116,13 +991,26 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   if (views.length > 0 && script === null) {
     throw refusal(t('plugins.viewsNeedScript', { view: views[0]!.id }))
   }
-  let toolList = tools(raw.tools, `${where}.tools`)
+  let toolList = parseTools(raw.tools, `${where}.tools`)
   if (toolList.length > 0 && !hasPermission(permissions, 'tools')) {
     warnings.push(t('plugins.warn.toolsPermission'))
     toolList = []
   }
-  if (toolList.length > 0 && script === null) throw badField(`${where}.script`)
+  let background = parseBackground(raw.background, `${where}.background`)
+  if (background && !hasPermission(permissions, 'background')) {
+    warnings.push(t('plugins.warn.backgroundPermission'))
+    background = null
+  }
+  const provides = parseProvides(raw.provides, `${where}.provides`)
+  if ((toolList.length > 0 || background || provides.length > 0) && script === null) {
+    throw badField(`${where}.script`)
+  }
   const actions = parseActions(raw.actions, `${where}.actions`, warnings)
+  const own = { views, tools: toolList.map((tool) => tool.name), permissions }
+  const slots = parseSlots(raw.slots, `${where}.slots`, own, warnings)
+  if (slots.length > 0 && script === null) {
+    throw refusal(t('plugins.slotsNeedScript', { entry: slots[0]!.id }))
+  }
   let mentionList = parseMentions(raw.mentions, `${where}.mentions`, warnings)
   if (mentionList.length > 0 && !hasPermission(permissions, 'prompt.attach')) {
     warnings.push(t('plugins.warn.mentionsPermission'))
@@ -1161,18 +1049,26 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   if (quotaSource !== null && script === null) {
     throw refusal(t('plugins.quotaSourceNeedsScript', { id: quotaSource.id }))
   }
+  const { settings, sections } = parseSettings(raw.settings, `${where}.settings`, warnings, true)
+  const requires = parseRequires(raw.requires, `${where}.requires`)
   const entry: YuyuEntry = {
     kettu: range,
     category,
     tags,
     locales,
     native,
+    ...(programs !== null ? { programs } : {}),
     titles: texts(raw.title, `${where}.title`),
     descriptions: texts(raw.description, `${where}.description`),
-    settings: settings(raw.settings, `${where}.settings`, warnings, true),
+    settings,
+    ...(sections.length > 0 ? { sections } : {}),
     tools: toolList,
+    ...(background !== null ? { background } : {}),
+    ...(provides.length > 0 ? { provides } : {}),
+    ...(requires.length > 0 ? { requires } : {}),
     views,
     actions,
+    ...(slots.length > 0 ? { slots } : {}),
     mentions: mentionList,
     links: linkList,
     script,
@@ -1236,6 +1132,15 @@ export type PluginAppVersion = string | { kettu: string; app: string; profiles?:
  * Reads a `plugin.json`. Throws with the reason when the manifest, or Kettu's entry in it, is
  * not one this app installs. A preview may show platform version gaps without granting anything.
  */
+/** Whether a manifest's own title shows on app surfaces and must not impersonate the app. */
+export function checksPluginTitle(manifest: Pick<PluginManifest, 'platform' | 'kettu'>): boolean {
+  return (
+    Boolean(manifest.platform?.pages.length) ||
+    Boolean(manifest.kettu?.slots?.some((entry) => entry.slot === 'sidebar.page')) ||
+    Boolean(manifest.kettu?.views?.some((view) => view.kind === 'custom'))
+  )
+}
+
 export function parseManifest(
   text: string,
   appVersion: PluginAppVersion,
@@ -1310,12 +1215,12 @@ export function parseManifest(
     }
   }
   if (platform) checkPlatformEntry(platform, kettu)
-  if (platform?.pages.length) {
+  if (checksPluginTitle({ platform, kettu })) {
     // These are all the sources of a localized package title, including legacy aliases.
-    if (entryNameProblem(displayName?.trim() || name))
-      throw badField(displayName ? 'displayName' : 'name')
-    if (Object.values(kettu?.titles ?? {}).some(entryNameProblem))
-      throw badField(`extensions["${PLUGIN_NAMESPACE}"].title`)
+    checkEntryName(displayName?.trim() || name, displayName ? 'displayName' : 'name', 'plugin')
+    for (const label of Object.values(kettu?.titles ?? {})) {
+      checkEntryName(label, `extensions["${PLUGIN_NAMESPACE}"].title`, 'plugin')
+    }
     for (const [path, texts] of [
       ['locales', locales],
       ['i18n', i18n],
@@ -1324,7 +1229,7 @@ export function parseManifest(
       for (const [lang, entry] of Object.entries(texts ?? {})) {
         for (const key of ['title', 'name'] as const) {
           const label = entry[key]
-          if (label && entryNameProblem(label)) throw badField(`${path}.${lang}.${key}`)
+          if (label) checkEntryName(label, `${path}.${lang}.${key}`, 'plugin')
         }
       }
     }

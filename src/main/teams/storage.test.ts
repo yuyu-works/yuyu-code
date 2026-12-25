@@ -220,12 +220,48 @@ describe('main team vault storage isolation and keyring guard', () => {
     rmSync(join(folder(), 'secrets.enc.json'))
     mkdirSync(join(folder(), 'secrets.enc.json'))
     await expect(secretsAt()).rejects.toBeInstanceOf(TeamFileUnreadableError)
+    expect(readdirSync(folder()).filter((name) => name.startsWith('secrets.enc'))).toEqual([
+      'secrets.enc.json',
+    ])
     const newer = JSON.stringify({ version: 2 })
     writeFileSync(join(folder(), 'state.json'), newer)
     await expect(readTeamState(tmpDir, storageKeyA, accountId, team1)).rejects.toBeInstanceOf(
       TeamFileUnreadableError,
     )
     expect(readFileSync(join(folder(), 'state.json'), 'utf8')).toBe(newer)
+  })
+
+  it('throws on unreadable repo bindings without touching the file, and quarantines damaged JSON', async () => {
+    const bindings = {
+      '55555555-5555-4555-8555-555555555555': {
+        projectId: '55555555-5555-4555-8555-555555555555',
+        repoId: '66666666-6666-4666-8666-666666666666',
+        localPath: '/Users/dev/code/app',
+        remoteName: 'origin',
+        detectedRemoteUrl: 'https://git.shanque.example/mobile/app',
+        detectedBranch: 'main',
+        baselineCommit: null,
+        status: 'bound' as const,
+        checkedAt: 1000,
+      },
+    }
+    await writeTeamRepoBindings(tmpDir, storageKeyA, accountId, team1, bindings)
+    const file = join(folder(), 'repo-bindings.json')
+    rmSync(file)
+    mkdirSync(file)
+    await expect(
+      readTeamRepoBindings(tmpDir, storageKeyA, accountId, team1),
+    ).rejects.toBeInstanceOf(TeamFileUnreadableError)
+    expect(readdirSync(folder()).filter((name) => name.startsWith('repo-bindings'))).toEqual([
+      'repo-bindings.json',
+    ])
+
+    rmSync(file, { recursive: true, force: true })
+    writeFileSync(file, '{broken')
+    expect(await readTeamRepoBindings(tmpDir, storageKeyA, accountId, team1)).toEqual({})
+    expect(readdirSync(folder()).some((name) => name.startsWith('repo-bindings.corrupt-'))).toBe(
+      true,
+    )
   })
 
   it('pauses a team whose record is damaged until it is read again', async () => {

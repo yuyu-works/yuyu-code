@@ -47,6 +47,8 @@ import { RoutineScopeRows, RoutineTimeLimitRow, RoutineWhereRows } from '../comp
 import type { RoutineWhereSelection } from '../components/RoutineForm';
 import { ScheduleEditor } from '../components/ScheduleEditor';
 import { TurnDots } from '../components/TurnDots';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 /** Liquid-glass banner shown at the top of SessionDetailPage when viewing a routine run. */
 @Component
@@ -144,6 +146,8 @@ export struct RoutinePage {
   @State savingScope: boolean = false;
   @State errorText: string = '';
   private unsubEvents: HostEventUnsubscribe | null = null;
+  /** A run changed while the runs were being read, so the answer may be from before it. */
+  private runsChanged: boolean = false;
 
   aboutToAppear(): void {
     const rt = this.routine();
@@ -209,7 +213,11 @@ export struct RoutinePage {
   private async loadRuns(reset: boolean): Promise<void> {
     if (!this.hostOnline()) return;
     if (reset) {
-      if (this.loadingRuns) return;
+      if (this.loadingRuns) {
+        this.runsChanged = true;
+        return;
+      }
+      this.runsChanged = false;
       this.loadingRuns = true;
       try {
         const raw = await this.store.requestHost(this.hostId, 'routines.runs', buildRoutineRunsParams(this.routineId));
@@ -231,6 +239,7 @@ export struct RoutinePage {
       } finally {
         this.loadingRuns = false;
       }
+      if (this.runsChanged) await this.loadRuns(true);
       return;
     }
     if (this.loadingEarlierRuns || this.olderCursor === undefined) return;
@@ -471,13 +480,18 @@ export struct RoutinePage {
     return JSON.stringify(this.draftSchedule) !== JSON.stringify(rt.trigger.schedule);
   }
 
+  private goBack(): void {
+    void this.flushPromptIfNeeded();
+    this.onBack();
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       Column() {
         // Navigation header with Liquid Glass buttons
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+            BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.goBack() });
           }
           .width(36)
           .height(36)
@@ -489,10 +503,7 @@ export struct RoutinePage {
           })
           .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
           .clip(true)
-          .onClick((): void => {
-            void this.flushPromptIfNeeded();
-            this.onBack();
-          });
+          .onClick((): void => this.goBack());
 
           Text(this.routine()?.name ?? routineCopy(this.lang).routinesTitle)
             .fontSize(17)
@@ -1067,6 +1078,7 @@ export struct RoutinePage {
         .padding({ left: 16, right: 16, top: 14, bottom: this.bottomInset + 32 })
         .alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .width('100%')
       .height('100%')
       .scrollBar(BarState.Off)
@@ -1080,11 +1092,7 @@ export struct RoutinePage {
   @Builder
   private ScheduleModal(rt: Routine) {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => { this.showScheduleModal = false; });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.showScheduleModal = false; } });
 
       Column({ space: 14 }) {
         Row() {
@@ -1135,11 +1143,7 @@ export struct RoutinePage {
   @Builder
   private RenameModal() {
     Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => { this.renaming = false; });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.renaming = false; } });
 
       Column({ space: 14 }) {
         Text(routineCopy(this.lang).renameRoutineTitle)
@@ -1194,11 +1198,7 @@ export struct RoutinePage {
   @Builder
   private DeleteConfirmModal(rt: Routine) {
     Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => { this.confirmDelete = false; });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.confirmDelete = false; } });
 
       Column({ space: 12 }) {
         Text(routineDeleteTitle(rt.name, this.lang))

@@ -601,6 +601,25 @@ public struct RoutineChangeEntry: Decodable, Hashable, Sendable {
     }
   }
 
+  /// The turn that made, changed, or ran a routine when it was not the owner's own.
+  public struct Hold: Codable, Hashable, Sendable {
+    /// Someone else's text set it off, not the owner in their private chat.
+    public var outside: Bool
+    /// The turn's level, which the routine's runs do not go beyond.
+    public var level: BotGrantLevel?
+
+    public init(outside: Bool, level: BotGrantLevel? = nil) {
+      self.outside = outside
+      self.level = level
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      outside = try c.decodeIfPresent(Bool.self, forKey: .outside) ?? false
+      level = try? c.decodeIfPresent(BotGrantLevel.self, forKey: .level)
+    }
+  }
+
   /// A routine's settings as its confirmation card shows them.
   public struct CardFields: Codable, Hashable, Sendable {
     public var name: String
@@ -608,6 +627,8 @@ public struct RoutineChangeEntry: Decodable, Hashable, Sendable {
     public var schedule: Schedule
     /// Nil for the routine's own scratch folder.
     public var projectPath: String?
+    /// Extra local folders outside the project that the routine may read and search.
+    public var readRoots: [String]?
     public var agentId: String
     /// The model's and effort's display names; nil for the agent's own default.
     public var model: String?
@@ -618,16 +639,25 @@ public struct RoutineChangeEntry: Decodable, Hashable, Sendable {
     public var timeLimitMinutes: Int
     public var enabled: Bool
 
+    /// Non-empty trimmed extra read-only folder paths.
+    public var normalizedReadRoots: [String] {
+      (readRoots ?? [])
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+    }
+
     public init(
       name: String, prompt: String = "", schedule: Schedule = .standard, projectPath: String? = nil,
       agentId: String = "claude-code", model: String? = nil, effort: String? = nil,
       scope: PermissionScope = .standard, permissionMode: PermissionMode? = nil,
-      allowSubsessions: Bool? = nil, timeLimitMinutes: Int = 60, enabled: Bool = true
+      allowSubsessions: Bool? = nil, timeLimitMinutes: Int = 60, enabled: Bool = true,
+      readRoots: [String]? = nil
     ) {
       self.name = name
       self.prompt = prompt
       self.schedule = schedule
       self.projectPath = projectPath
+      self.readRoots = readRoots
       self.agentId = agentId
       self.model = model
       self.effort = effort
@@ -644,6 +674,7 @@ public struct RoutineChangeEntry: Decodable, Hashable, Sendable {
       prompt = try c.decodeIfPresent(String.self, forKey: .prompt) ?? ""
       schedule = try c.decode(Schedule.self, forKey: .schedule)
       projectPath = try c.decodeIfPresent(String.self, forKey: .projectPath)
+      readRoots = try c.decodeIfPresent([String].self, forKey: .readRoots)
       agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? "claude-code"
       model = try c.decodeIfPresent(String.self, forKey: .model)
       effort = try c.decodeIfPresent(String.self, forKey: .effort)
@@ -674,6 +705,8 @@ public struct RoutineChangeEntry: Decodable, Hashable, Sendable {
   public var before: CardFields?
   /// Number of run sessions deleted with the routine (delete action only); else nil.
   public var sessions: Int?
+  /// Set when the routine change was initiated outside the owner's private chat.
+  public var hold: Hold?
   /// Expiry timestamp (ms) after which an unanswered card counts as declined.
   public var expiresAt: Double
   public var outcome: Outcome?
@@ -681,14 +714,29 @@ public struct RoutineChangeEntry: Decodable, Hashable, Sendable {
   public var device: FromDevice?
   public var after: String?
 
+  /// Whether confirming this change creates, updates, or runs a routine with Full access.
+  public var grantsFullAccess: Bool {
+    guard action != .delete else { return false }
+    return routine.permissionMode == .fullAccess
+  }
+
+  /// Whether this routine change was triggered by an outside message.
+  public var isOutsideHold: Bool { hold?.outside == true }
+
+  /// Risk level shown on approval cards: destructive for deletion, risky for Full access.
+  public var approvalRisk: PermissionRisk {
+    if action == .delete { return .destructive }
+    return grantsFullAccess ? .risky : .safe
+  }
+
   enum CodingKeys: String, CodingKey {
-    case id, action, routineId, routine, before, sessions, expiresAt, outcome, device, after
+    case id, action, routineId, routine, before, sessions, hold, expiresAt, outcome, device, after
   }
 
   public init(
     id: String, action: Action, routineId: String? = nil, routine: CardFields, before: CardFields? = nil,
     sessions: Int? = nil, expiresAt: Double = 0, outcome: Outcome? = nil, device: FromDevice? = nil,
-    after: String? = nil
+    after: String? = nil, hold: Hold? = nil
   ) {
     self.id = id
     self.action = action
@@ -696,6 +744,7 @@ public struct RoutineChangeEntry: Decodable, Hashable, Sendable {
     self.routine = routine
     self.before = before
     self.sessions = sessions
+    self.hold = hold
     self.expiresAt = expiresAt
     self.outcome = outcome
     self.device = device
@@ -710,6 +759,7 @@ public struct RoutineChangeEntry: Decodable, Hashable, Sendable {
     routine = try c.decode(CardFields.self, forKey: .routine)
     before = try c.decodeIfPresent(CardFields.self, forKey: .before)
     sessions = try c.decodeIfPresent(Int.self, forKey: .sessions)
+    hold = try c.decodeIfPresent(Hold.self, forKey: .hold)
     expiresAt = try c.decodeIfPresent(Double.self, forKey: .expiresAt) ?? 0
     device = try c.decodeIfPresent(FromDevice.self, forKey: .device)
     after = try c.decodeIfPresent(String.self, forKey: .after)

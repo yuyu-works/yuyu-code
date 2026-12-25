@@ -32,13 +32,14 @@ import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
 import { useBotsStore } from '@renderer/stores/bots'
+import { scopeOfHost } from '@renderer/stores/host-scope'
 import { useResolveHostLabel } from '@renderer/stores/hosts'
 import {
   closeImportBotDialog,
   useImportBotStore,
   type InitialOfflineBotPackage,
 } from '@renderer/stores/import-bot'
-import { detectMigration, migrationHostKey, useMigrationStore } from '@renderer/stores/migration'
+import { migrationHostKey, useMigrationStore } from '@renderer/stores/migration'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import { openBot } from '@renderer/stores/view'
 import {
@@ -56,6 +57,7 @@ import {
   type BotAccessChoice,
   type ImportBotCandidate,
 } from './import-bot-model'
+import { useMigrationAvailability } from './use-migration-availability'
 
 const NO_DETECTED_SOURCES: DetectedSource[] = []
 
@@ -193,18 +195,22 @@ export function ImportBotDialog({
     }
   }, [hostId])
 
-  // Trigger millisecond directory check once opened.
-  useEffect(() => {
-    if (!open || disableAutoScan || !WORKBENCH_MIGRATION) return
-    void detectMigration(hostId)
-  }, [disableAutoScan, hostId, open])
+  const availability = useMigrationAvailability(
+    hostId,
+    WORKBENCH_MIGRATION && open && !disableAutoScan,
+  )
 
   const orcaDetected = useMemo(
     () => WORKBENCH_MIGRATION && detectedSources.some((s) => s.source === 'orca' && s.detected),
     [detectedSources],
   )
 
-  const shouldAutoScan = open && !disableAutoScan && orcaDetected && !initialDetectedPreview
+  const shouldAutoScan =
+    open &&
+    !disableAutoScan &&
+    orcaDetected &&
+    availability === 'available' &&
+    !initialDetectedPreview
   const activeScanError = scanError?.attempt === scanAttempt ? scanError.message : null
   const scanLoading = shouldAutoScan && resolvedAttempt !== scanAttempt && activeScanError === null
 
@@ -306,7 +312,7 @@ export function ImportBotDialog({
       setImportError(null)
       try {
         const mode = kind === 'zip' ? 'file' : 'folder'
-        const targetPath = await window.kettu.dialogs.chooseMigrationPackage(mode)
+        const targetPath = await scopeOfHost(hostId).api.dialogs.chooseMigrationPackage(mode)
         if (!targetPath) return
         const preview = await hostAt(hostId, 'migration.inspectOffline', {
           scanId: newScanId(kind),
@@ -453,10 +459,18 @@ export function ImportBotDialog({
               <div className="k-bi-rail__group">
                 <div className="k-bi-rail__label">
                   <span>{t('bots:importDialog.detectedHeading')}</span>
-                  <span className="k-bi-rail__label-meta">
-                    {t('bots:importDialog.onDemandTag')}
-                  </span>
+                  {availability === 'available' && (
+                    <span className="k-bi-rail__label-meta">
+                      {t('bots:importDialog.onDemandTag')}
+                    </span>
+                  )}
                 </div>
+
+                {availability === 'unavailable' && detectedCandidates.length === 0 && (
+                  <div className="k-bi-rail__status">
+                    <span>{t('bots:importDialog.orcaUnavailable')}</span>
+                  </div>
+                )}
 
                 {scanLoading && (
                   <div className="k-bi-rail__status">

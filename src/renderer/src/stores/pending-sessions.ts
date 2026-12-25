@@ -31,6 +31,11 @@ export interface SubmittedNewSessionDraft {
 export interface PendingSession {
   /** 本次创建请求的唯一标识，用于并发创建时精确匹配，避免不同请求互相覆盖。 */
   id: string
+  /**
+   * The first message's own id, the same over every retry: the host creates one session for it,
+   * and a draft it was put back in loses what is this message's once it is on its way again.
+   */
+  messageId: string
   /** 当前展示该启动态的 pane ID；用户切去其他会话或重新打开新建会话后为 null，改为后台静默创建。 */
   paneId: string | null
   agentId: AgentId

@@ -362,6 +362,7 @@ describe('renderer i18n regressions', () => {
         phase: 'error',
         attached: true,
         routeKind: null,
+        ownLane: false,
         viewerId: null,
         mode: 'control',
         quality: 'auto',
@@ -375,6 +376,9 @@ describe('renderer i18n regressions', () => {
         cursorIncluded: false,
         cursor: { x: 0, y: 0, visible: false, shape: 'arrow' },
         notice: null,
+        sharesClipboard: false,
+        clipboardNotice: null,
+        locked: null,
         closedReason: null,
         viewerError: {
           code: errorReason === 'connect_timeout' ? 'timeout' : 'forbidden',
@@ -399,7 +403,9 @@ describe('renderer i18n regressions', () => {
         byKey: { [key]: snapshot },
       })
 
-      const html = render(createElement(RemoteDesktopViewer, { hostId, hostName: 'Mac Studio' }))
+      const html = render(
+        createElement(RemoteDesktopViewer, { hostId, name: 'Mac Studio', routeKind: 'relay' }),
+      )
       expect(html).not.toMatch(/{{[^{}]+}}/)
       expect(html).toContain(expected)
       expect(html).not.toContain('Raw English host error')

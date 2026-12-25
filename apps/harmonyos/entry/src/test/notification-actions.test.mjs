@@ -1,18 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { openRequestFromEntry } from '../../../yuyu_kit/src/main/ets/index.ts';
-import { NotificationButtons, resolveNotificationPermission } from '../main/ets/state/NotificationActions.ts';
+import { openRequestFromEntry, parseExternalDeepLink } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { notificationPermissionOption } from '../main/ets/state/NotificationActions.ts';
+import { NoticeSubjects, noticedRequest } from '../main/ets/state/NotificationAnswers.ts';
 
 const sessionId = 'mac-pro/sess-9';
 const policy = { showDetails: true, requireAuthBeforeAllow: false };
-
-function button(action = 'allow') {
-  return {
-    kind: 'notification_action', action, hostId: 'mac-pro', sessionId,
-    notificationId: 1007, requestId: 'req-42',
-  };
-}
 
 function waiting(requestId = 'req-42', risk = 'safe') {
   const permission = {
@@ -23,75 +17,69 @@ function waiting(requestId = 'req-42', risk = 'safe') {
       { optionId: 'no', kind: 'reject_once', tone: 'danger' },
     ],
   };
-  return { sessionId, hostId: 'mac-pro', request: { id: 'row-id', kind: 'permission', entry: { permission } } };
+  return { sessionId, hostId: 'mac-pro', hostOnline: true, request: { id: 'row-id', kind: 'permission', entry: { permission } } };
 }
 
-async function resolutions(link, items = [waiting()], prefs = policy) {
-  const calls = [];
-  const resolvePermission = async (...args) => { calls.push(args); };
-  const handled = await resolveNotificationPermission(link, items, prefs, resolvePermission);
-  assert.equal(handled, calls.length === 1);
-  return calls;
+function resolveOption(subject, action, items = [waiting()], prefs = policy) {
+  if (subject === null) return undefined;
+  const item = noticedRequest(items, subject.sessionId, subject.requestId);
+  const req = item?.request?.asks ?? item?.request;
+  if (req?.kind !== 'permission') return undefined;
+  const permission = req.entry?.permission;
+  if (permission === undefined) return undefined;
+  return notificationPermissionOption(permission, action, prefs)?.optionId;
 }
 
-test('external allow and deny links never resolve a permission, even with button extras', async () => {
+test('external allow and deny links never produce a notification_action', () => {
   for (const action of ['allow', 'deny']) {
-    const buttons = new NotificationButtons();
-    const extras = buttons.register('button', button(action));
     for (const route of ['notification-action', 'session']) {
       const uri = 'com.anzhiyu.yuyucode.harmonyos://' + route +
         '?hostId=mac-pro&sessionId=mac-pro%2Fsess-9&action=' + action + '&requestId=req-42';
-      const navigation = buttons.receive(uri, extras);
+      const navigation = parseExternalDeepLink(uri);
       assert.equal(navigation.kind, 'session');
       assert.equal(navigation.sessionId, sessionId);
-      assert.deepEqual(await resolutions(navigation), []);
     }
-    const valid = buttons.receive(undefined, extras);
-    assert.deepEqual(await resolutions(valid), [[sessionId, 'req-42', action === 'allow' ? 'once' : 'no']]);
-    assert.deepEqual(await resolutions(buttons.receive(undefined, extras)), []);
   }
 });
 
-test('only a registered notification button can resolve its exact pending request', async () => {
+test('only a kept NoticeSubjects token can resolve its exact pending request, once', () => {
+  let seq = 0;
   for (const action of ['allow', 'deny']) {
-    const buttons = new NotificationButtons();
-    const extras = buttons.register('button', button(action));
-    assert.deepEqual(await resolutions(new NotificationButtons().receive(undefined, extras)), []);
-    for (const change of [
-      { kettuRequestId: undefined }, { kettuRequestId: '' }, { kettuRequestId: 'req-43' },
-      { kettuNotifAction: action === 'allow' ? 'deny' : 'allow' },
-      { kettuHostId: 'another' }, { kettuSessionId: 'mac-pro/other' },
-    ]) {
-      assert.deepEqual(await resolutions(buttons.receive(undefined, { ...extras, ...change })), []);
-    }
-    const valid = buttons.receive(undefined, extras);
-    assert.deepEqual(await resolutions({ ...valid, rawUri: 'yuyu://session' }), []);
-    assert.deepEqual(await resolutions(valid, [waiting('other')]), []);
-    assert.deepEqual(await resolutions(valid, [{ ...waiting(), sessionId: 'mac-pro/other' }]), []);
-    assert.deepEqual(await resolutions(valid, [{ ...waiting(), hostId: 'another' }]), []);
-    for (const requestId of [undefined, '', ' ', 'row-id']) {
-      assert.deepEqual(await resolutions({ ...valid, requestId }), []);
-    }
-    assert.deepEqual(await resolutions(valid, [waiting('other'), waiting()]),
-      [[sessionId, 'req-42', action === 'allow' ? 'once' : 'no']]);
+    const subjects = new NoticeSubjects(() => {}, () => `k-${++seq}`);
+    const key = subjects.keep({ id: 1007, sessionId, requestId: 'req-42', entryId: 'e1', actions: [action] });
+    // Wrong action or unknown key fails
+    assert.equal(new NoticeSubjects(() => {}, () => 'x').take(key, action), null);
+    assert.equal(subjects.take(key, action === 'allow' ? 'deny' : 'allow'), null);
+    // Token was consumed even on wrong action
+    assert.equal(subjects.take(key, action), null);
+
+    const key2 = subjects.keep({ id: 1007, sessionId, requestId: 'req-42', entryId: 'e1', actions: [action] });
+    const subject = subjects.take(key2, action);
+    assert.equal(resolveOption(subject, action, [waiting('other')]), undefined);
+    assert.equal(resolveOption(subject, action, [{ ...waiting(), sessionId: 'mac-pro/other' }]), undefined);
+    assert.equal(resolveOption(subject, action, [waiting('other'), waiting()]), action === 'allow' ? 'once' : 'no');
+    // Second take returns null
+    assert.equal(subjects.take(key2, action), null);
   }
 });
 
-test('notification approval rechecks the current request and preferences', async () => {
-  const buttons = new NotificationButtons();
-  const valid = buttons.receive('', buttons.register('button', button()));
-  assert.deepEqual(await resolutions(valid, [waiting('req-42', 'destructive')]), []);
-  assert.deepEqual(await resolutions(valid, [waiting()], { ...policy, showDetails: false }), []);
-  assert.deepEqual(await resolutions(valid, [waiting()], { ...policy, requireAuthBeforeAllow: true }), []);
+test('notification approval rechecks the current request and preferences', () => {
+  const subjects = new NoticeSubjects(() => {}, () => 'k-1');
+  const key = subjects.keep({ id: 1007, sessionId, requestId: 'req-42', entryId: 'e1', actions: ['allow'] });
+  const allowSubject = subjects.take(key, 'allow');
+  assert.equal(resolveOption(allowSubject, 'allow', [waiting('req-42', 'destructive')]), undefined);
+  assert.equal(resolveOption(allowSubject, 'allow', [waiting()], { ...policy, showDetails: false }), undefined);
+  assert.equal(resolveOption(allowSubject, 'allow', [waiting()], { ...policy, requireAuthBeforeAllow: true }), undefined);
   const persistent = waiting();
   persistent.request.entry.permission.options.splice(1, 1);
-  assert.deepEqual(await resolutions(valid, [persistent]), []);
-  const deny = buttons.receive('', buttons.register('deny', button('deny')));
-  assert.deepEqual(await resolutions(deny, [waiting('req-42', 'destructive')]),
-    [[sessionId, 'req-42', 'no']]);
+  assert.equal(resolveOption(allowSubject, 'allow', [persistent]), undefined);
+
+  const denyKey = subjects.keep({ id: 1008, sessionId, requestId: 'req-42', entryId: 'e1', actions: ['deny'] });
+  const denySubject = subjects.take(denyKey, 'deny');
+  assert.equal(resolveOption(denySubject, 'deny', [waiting('req-42', 'destructive')]), 'no');
 });
 
-test('a notification allows what a Bot asks in its chat, but no plan it has not shown', async () => {
+test('a notification allows what a Bot asks in its chat, but no plan it has not shown', () => {
   const asks = change => {
     const item = waiting();
     const permission = { ...item.request.entry.permission, ...change };
@@ -99,20 +87,16 @@ test('a notification allows what a Bot asks in its chat, but no plan it has not 
     const entry = { id: 'row-id', kind: 'bot_work_request', botWorkRequest: { permission, step } };
     return [{ ...item, request: openRequestFromEntry(entry) }];
   };
-  const buttons = new NotificationButtons();
-  const press = () => buttons.receive(undefined, buttons.register('button', button()));
-  assert.deepEqual(await resolutions(press(), asks({})), [[sessionId, 'req-42', 'once']]);
-  assert.deepEqual(await resolutions(press(), asks({ plan: { markdown: '# Plan' } })), []);
+  const subjects = new NoticeSubjects(() => {}, () => 'k-bot');
+  const key = subjects.keep({ id: 1009, sessionId, requestId: 'req-42', entryId: 'e1', actions: ['allow'] });
+  const subject = subjects.take(key, 'allow');
+  assert.equal(resolveOption(subject, 'allow', asks({})), 'once');
+  assert.equal(resolveOption(subject, 'allow', asks({ plan: { markdown: '# Plan' } })), undefined);
 });
 
-test('withdrawn buttons only navigate and inline replies require a live button', async () => {
-  const buttons = new NotificationButtons();
-  const old = buttons.register('old', button());
-  buttons.cancel(1007);
-  assert.deepEqual(await resolutions(buttons.receive(undefined, old)), []);
-  const extras = buttons.register('reply', button('reply'));
-  const reply = buttons.receive(undefined, { ...extras, kettuReplyText: 'Use Monday morning' });
-  assert.equal(reply.action, 'reply');
-  assert.equal(reply.replyText, 'Use Monday morning');
-  assert.equal(reply.requestId, 'req-42');
+test('withdrawn notifications forget their NoticeSubjects tokens', () => {
+  const subjects = new NoticeSubjects(() => {}, () => 'k-old');
+  const old = subjects.keep({ id: 1007, sessionId, requestId: 'req-42', entryId: 'e1', actions: ['allow'] });
+  subjects.forget(1007);
+  assert.equal(subjects.take(old, 'allow'), null);
 });

@@ -24,9 +24,10 @@ import {
 } from './MediaReferences';
 import type { MarkdownAlertKind, MathFenceMarker, MediaReference } from './MediaReferences';
 import { sanitizeSessionText } from './SessionSanitizer';
+import type { ThreadRefPart } from './ThreadRefs';
 
 export type MarkdownStyle = 'plain' | 'code' | 'strong' | 'emphasis' | 'strike' | 'link';
-export type MarkdownLinkKind = 'web' | 'mailto' | 'file' | 'image' | 'artifact';
+export type MarkdownLinkKind = 'web' | 'mailto' | 'file' | 'image' | 'artifact' | 'thread';
 export type TableAlign = 'left' | 'center' | 'right';
 
 export interface MarkdownSpan {
@@ -41,6 +42,8 @@ export interface MarkdownSpan {
   code?: boolean;
   image?: boolean;
   inlineMath?: boolean;
+  /** Set by `placeThreadRefs` on the parts of a session or request reference. */
+  threadRef?: ThreadRefPart;
 }
 
 export interface MarkdownBlock {
@@ -542,9 +545,10 @@ function parseSpansInternal(text: string, refs: Map<string, string>, allowLinks:
         const inner = text.slice(i + 1, close);
         if (!/[\s<>]/.test(inner) &&
           (/^https?:\/\//i.test(inner) || /^mailto:/i.test(inner) ||
-            artifactLinkPrefixLength(inner) > 0)) {
+            artifactLinkPrefixLength(inner) > 0 || /^(?:kettu|yuyu):/.test(inner))) {
           const classified = classifyMarkdownLink(inner);
-          if (classified.kind === 'web' || classified.kind === 'mailto' || classified.kind === 'artifact') {
+          if (classified.kind === 'web' || classified.kind === 'mailto' ||
+            classified.kind === 'artifact' || classified.kind === 'thread') {
             flushPlain(i);
             const label = classified.kind === 'mailto' ? inner.slice(7) : inner;
             tokens.push({
@@ -620,7 +624,12 @@ function parseSpansInternal(text: string, refs: Map<string, string>, allowLinks:
             }
           } else {
             const parsedLabel = parseSpansInternal(label, refs, false);
-            if ((classified.kind === 'web' || classified.kind === 'mailto' ||
+            if (classified.kind === 'thread' && classified.url !== undefined) {
+              // A link without words is named by its id until it is looked up.
+              const id = classified.url.slice(classified.url.lastIndexOf('/') + 1);
+              const named = parsedLabel.some((s: MarkdownSpan): boolean => s.text.trim().length > 0);
+              linkSpans = applyLinkToSpans(named ? parsedLabel : [{ text: id, style: 'plain' }], classified.url, 'thread');
+            } else if ((classified.kind === 'web' || classified.kind === 'mailto' ||
               classified.kind === 'file' || classified.kind === 'image' ||
               classified.kind === 'artifact') && classified.url !== undefined) {
               linkSpans = applyLinkToSpans(

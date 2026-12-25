@@ -39,7 +39,7 @@ export function asksForAccess(permission: PermissionRequest): boolean {
  */
 export function askedAccess(permission: PermissionRequest, shown: string): string[] {
   const waits = permission.resolvedOptionId === undefined;
-  if (!waits || (!asksForAccess(permission) && permission.toolKind !== 'execute')) return [];
+  if (!waits) return [];
   const rows: string[] = [];
   for (const item of permission.texts ?? []) {
     const worded: string[] = [];
@@ -67,7 +67,8 @@ function asksForAccessAlone(permission: PermissionRequest): boolean {
 function repeatsCommand(raw: string, permission: PermissionRequest): boolean {
   const text = raw.trim();
   return text.startsWith('`') || text.startsWith('$ ') || text === permission.command ||
-    text === permission.rawInput || text === permission.title || text === permission.description;
+    text === permission.rawInput || text === permission.title || text === permission.description ||
+    text === permission.filePath;
 }
 
 function linesOf(raw: string): string[] {

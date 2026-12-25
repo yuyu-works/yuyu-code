@@ -7,7 +7,6 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import { deduplicateBotGrants } from '@shared/bot-grants'
 import {
-  BOT_DESCRIPTION_CHARS,
   type BotChannelView,
   type BotGrant,
   type BotGrantLevel,
@@ -133,12 +132,4 @@ export function useBotAgentChoices(hostId: string | null): AgentStatus[] {
       )
     }),
   )
-}
-
-/** A role's first sentence, which is the Bot's summary. */
-export function summaryOf(role: string): string {
-  const text = role.trim().replace(/^#+\s*/, '')
-  const end = text.search(/[。．.!?！？\n]/)
-  const first = (end === -1 ? text : text.slice(0, end + (text[end] === '\n' ? 0 : 1))).trim()
-  return first.slice(0, BOT_DESCRIPTION_CHARS)
 }

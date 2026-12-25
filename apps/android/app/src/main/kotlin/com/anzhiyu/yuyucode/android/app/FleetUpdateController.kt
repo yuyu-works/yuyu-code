@@ -91,7 +91,7 @@ class FleetUpdateController internal constructor(
                 isConnected = isConnected,
                 supportsUpdates = hostUi.hostDetails?.updates,
                 tracker = hostUi.updateTracker,
-                runningSessions = hostUi.runningCount,
+                runningSessions = hostUi.openTurnCount,
                 localError = controllerState.localErrors[host.id],
                 inBatch = controllerState.batchActive &&
                     host.id in controllerState.batchHostIds &&

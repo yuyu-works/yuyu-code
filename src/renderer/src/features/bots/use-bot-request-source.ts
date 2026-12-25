@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BotRequest, BotView } from '@shared/bots'
+import { useBotChatOfSession } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -12,11 +13,13 @@ import { resolveBotRequestSource, type ResolvedBotRequestSource } from './bot-ta
  */
 export function useBotRequestSource(
   bot: BotView,
-  request: BotRequest,
+  request: Pick<BotRequest, 'source'>,
   variant: 'record' | 'detail' = 'detail',
 ): ResolvedBotRequestSource {
   const { t } = useTranslation('bots')
   const source = request.source
+  // The chat it came from may be one the view leaves out; `bot` has it once it is loaded.
+  useBotChatOfSession(bot, source.kind === 'main' ? source.sessionId : null)
   const sourceSession = useSessionsStore((s) =>
     source.sessionId ? s.byId[source.sessionId] : undefined,
   )

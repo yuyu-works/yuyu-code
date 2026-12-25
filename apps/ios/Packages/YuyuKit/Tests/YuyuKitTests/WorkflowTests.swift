@@ -541,6 +541,29 @@ private enum WorkflowFixtureError: Error { case missingRound }
     return try JSONValue.object(view).decode()
   }
 
+  @Test func readsTheWorktreesAnEndedTaskKept() throws {
+    guard case .object(var fields) = taskView() else { return }
+    #expect(try JSONValue.object(fields).decode(as: TaskView.self).keptWorktrees == nil)
+    let holds: JSONValue = [
+      ["repo": "/p", "path": "/w/2", "why": "uncommitted", "count": 3],
+      ["repo": "/q", "path": "/w/2/q", "why": "failed", "message": "locked"],
+    ]
+    fields["keptWorktrees"] = [
+      ["lane": "l2", "path": "/w/2", "branch": "kettu/x-2", "holds": holds],
+      [
+        "lane": "l3", "path": "/w/3", "branch": "kettu/x-3", "holds": [["repo": "/p", "path": "/w/3", "why": "later"]],
+      ],
+      ["lane": "l4"],
+    ]
+    let kept = try JSONValue.object(fields).decode(as: TaskView.self).keptWorktrees
+    // One it cannot read is left out rather than failing the page, and a reason it does not know
+    // counts as one that could not be checked.
+    #expect(kept?.map(\.lane) == ["l2", "l3"])
+    #expect(kept?.first?.holds.map(\.why) == [.uncommitted, .failed])
+    #expect(kept?.first?.holds.first?.count == 3 && kept?.first?.isUnchecked == false)
+    #expect(kept?.last?.isUnchecked == true)
+  }
+
   @Test func readsANoteOnlyRoundWaitingForReview() throws {
     let withNote = try noteOnlyReview(note: "Shipped the shortcut; nothing else to attach.")
     #expect(withNote.needs == [.review(stepId: "build", roundId: "r2")])

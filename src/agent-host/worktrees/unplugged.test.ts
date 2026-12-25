@@ -444,7 +444,10 @@ describe('worktrees on a drive that comes and goes (#1323)', { timeout: 60_000 }
       })
       expect((await failure(settled)).code).toBe('conflict')
       expect(await filesIn(one.path)).toEqual(before)
-      await worktrees.remove(repo, one, { branch: 'keep', expected: state })
+      expect(
+        (await failure(worktrees.remove(repo, one, { branch: 'keep', expected: state }))).code,
+      ).toBe('conflict')
+      await worktrees.remove(repo, one, { branch: 'keep', expected: state, confirmed: true })
       expect(await isThere(one.path)).toBe(false)
     })
 
@@ -873,7 +876,14 @@ describe('worktrees on a drive that comes and goes (#1323)', { timeout: 60_000 }
       expect(state).toMatchObject({ exists: true, uncommitted: 3, unlisted: true })
       expect(worktreeUnsettled(state)).toBe('unknown')
       const before = await filesIn(first)
-      const removed = await worktrees.remove(project, one, { branch: 'delete', expected: state })
+      expect(
+        (await failure(worktrees.remove(project, one, { branch: 'delete', expected: state }))).code,
+      ).toBe('conflict')
+      const removed = await worktrees.remove(project, one, {
+        branch: 'delete',
+        expected: state,
+        confirmed: true,
+      })
       expect(removed.kept).toMatchObject([{ path: first }])
       expect(await filesIn(first)).toEqual(before)
       expect(await isThere(second)).toBe(false)

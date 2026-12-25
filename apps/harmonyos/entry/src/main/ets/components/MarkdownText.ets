@@ -5,12 +5,21 @@ import { image } from '@kit.ImageKit';
 import {
   basenameOfPath,
   hasUnnamedArtifact,
+  placeThreadRefs,
   splitFileLineSuffix,
   splitMathErrorSource,
+  threadRefTargetOf,
   tokenizeCodeLine,
   unnamedArtifactId,
 } from '@yuyu/kit';
-import type { MarkdownAlertKind, MarkdownBlock, MarkdownSpan, SyntaxToken, TableAlign } from '@yuyu/kit';
+import type {
+  MarkdownAlertKind,
+  MarkdownBlock,
+  MarkdownSpan,
+  SyntaxToken,
+  TableAlign,
+  ThreadRefPart,
+} from '@yuyu/kit';
 import { ARTIFACT_TITLES_REVISION_KEY, artifactTitles } from '../state/ArtifactTitles';
 import {
   argbHexToCssColor,
@@ -20,6 +29,7 @@ import {
   inlineMathStore,
 } from '../state/InlineMathStore';
 import type { InlineMathCacheEntry } from '../state/InlineMathStore';
+import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import type { ThemePalette } from '../theme/Palette';
 import {
   YUYU_READING_FONT_KEY,
@@ -35,6 +45,8 @@ import { sessionStrings } from '../theme/SessionStrings';
 import { YuyuIcon } from './YuyuIcon';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
 import { RichBlockWebView } from './RichBlockWebView';
+import { NO_THREAD_REF_PRESS, ThreadRefPress, threadRefMarkImage } from './ThreadRefViews';
+import type { ThreadRefRange } from './ThreadRefViews';
 
 const CODE_COLLAPSE_THRESHOLD = 20;
 const CODE_PREVIEW_LINES = 7;
@@ -209,6 +221,9 @@ struct MarkdownCode {
   }
 }
 
+// How many characters ArkUI counts for a symbol in a text.
+const SYMBOL_SPAN_LENGTH = 2;
+
 @Component
 export struct MarkdownText {
   @Prop @Watch('onBlocks') blocks: MarkdownBlock[] = [];
@@ -228,6 +243,124 @@ export struct MarkdownText {
   onOpenLocalLink?: (rawTarget: string) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
   onAnchorPosition?: (yOffsetVp: number) => void;
+  /** Finds the sessions and Bot requests a reply names; absent where the text is in no thread. */
+  threadRefs?: ThreadRefDirectory;
+  @State private threadRefTick: number = 0;
+  private namesThreadRefs: boolean = false;
+  private threadRefToken: string = '';
+  private threadRefPresses: Map<string, ThreadRefPress> = new Map();
+  private onThreadRefsChanged: () => void = (): void => {
+    const next = this.blocksRefToken();
+    if (next === this.threadRefToken) return;
+    this.threadRefToken = next;
+    this.threadRefTick++;
+  };
+
+  /** Follows the records the text names, and nothing when it names none. */
+  private syncThreadRefs(): void {
+    const refs = this.threadRefs;
+    if (refs === undefined) return;
+    const names = this.blocks.some((block: MarkdownBlock): boolean => this.blockNamesRef(block));
+    if (names && !this.namesThreadRefs) refs.subscribe(this.onThreadRefsChanged);
+    if (!names && this.namesThreadRefs) refs.unsubscribe(this.onThreadRefsChanged);
+    this.namesThreadRefs = names;
+    this.threadRefToken = names ? this.blocksRefToken() : '';
+  }
+
+  private blockNamesRef(block: MarkdownBlock): boolean {
+    const names = (span: MarkdownSpan): boolean => threadRefTargetOf(span) !== null;
+    return block.spans.some(names) ||
+      (block.rows ?? []).some((row: MarkdownSpan[][]): boolean =>
+        row.some((cell: MarkdownSpan[]): boolean => cell.some(names)));
+  }
+
+  private blocksRefToken(): string {
+    return this.blocks.map((block: MarkdownBlock): string => this.blockRefToken(block)).join('\n');
+  }
+
+  /** What the references of a block show now; a change of it makes that block again. */
+  private blockRefToken(block: MarkdownBlock): string {
+    if (this.threadRefs === undefined) return '';
+    let token = this.spansRefToken(block.spans);
+    for (const row of block.rows ?? []) {
+      for (const cell of row) token += this.spansRefToken(cell);
+    }
+    return token;
+  }
+
+  private spansRefToken(spans: MarkdownSpan[]): string {
+    let token = '';
+    for (const span of this.placed(spans)) {
+      if (span.threadRef !== undefined) token += this.refPartKey(span.threadRef, span.text);
+    }
+    return token;
+  }
+
+  private refPartKey(part: ThreadRefPart, text: string): string {
+    const view = part.view;
+    return `|${part.role}:${part.target.id}:${view?.mark ?? ''}:${view?.spoken ?? ''}:${view?.dim === true ? 'd' : ''}:${view?.title ?? ''}:${text}`;
+  }
+
+  private placed(spans: MarkdownSpan[]): MarkdownSpan[] {
+    return placeThreadRefs(spans, this.threadRefs);
+  }
+
+  private namesListedRef(spans: MarkdownSpan[]): boolean {
+    return this.threadRefs !== undefined &&
+      this.placed(spans).some((span: MarkdownSpan): boolean => span.threadRef?.view !== undefined);
+  }
+
+  /** A paragraph's words with each reference's status before its title, in reading order. */
+  private spokenText(spans: MarkdownSpan[]): string {
+    if (!this.namesListedRef(spans)) return '';
+    return this.placed(spans).map((span: MarkdownSpan): string =>
+      span.threadRef?.role === 'mark' ? `${span.threadRef.view?.spoken ?? ''}, ` : span.text).join('');
+  }
+
+  private refPress(key: string, spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean): ThreadRefPress {
+    let press = this.threadRefPresses.get(key);
+    if (press === undefined) {
+      press = new ThreadRefPress();
+      this.threadRefPresses.set(key, press);
+    }
+    press.toPx = (vp: number): number => this.getUIContext().vp2px(vp);
+    press.onDetails = (target): void => this.threadRefs?.onDetails(target);
+    press.ranges = (): ThreadRefRange[] => this.refRanges(spans, font, bold, muted);
+    return press;
+  }
+
+  /** Where the references are in the text `Inline` draws, counted as it draws each span. */
+  private refRanges(spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean): ThreadRefRange[] {
+    const ranges: ThreadRefRange[] = [];
+    let at = 0;
+    for (const span of this.placed(spans)) {
+      const part = span.threadRef;
+      let length = span.style === 'link' ? this.linkText(span).length : span.text.length;
+      if (part?.role === 'mark') length = 1; // The image.
+      else if (span.style === 'code' && span.inlineMath === true) {
+        if (this.inlineMathPixelMap(span, font, bold, muted) !== undefined) length = 1;
+        else if (!this.inlineMathIsParseError(span, font, bold, muted)) length += 2;
+      } else if (span.style === 'code') length += 2;
+      else if (span.style === 'link') length += SYMBOL_SPAN_LENGTH + 1;
+      if (part?.view !== undefined) {
+        const last = ranges[ranges.length - 1];
+        if (part.role !== 'mark' && last !== undefined && last.end === at) last.end = at + length;
+        else ranges.push({ start: at, end: at + length, target: part.target });
+      }
+      at += length;
+    }
+    return ranges;
+  }
+
+  private refMarkSize(font: number): number {
+    return Math.round(scaledFont(font, this.textSizeIndex) * 0.92);
+  }
+
+  private refInk(part: ThreadRefPart): string {
+    if (part.role !== 'title') return this.palette.ink3;
+    return part.view?.dim === true ? this.palette.ink2 : this.palette.ink;
+  }
+
 
   private onInlineMathRevision(): void {
     this.mathRenderTick = this.inlineMathRev;
@@ -246,6 +379,7 @@ export struct MarkdownText {
 
   aboutToDisappear(): void {
     this.setNeedsArtifactTitles(false);
+    if (this.namesThreadRefs) this.threadRefs?.unsubscribe(this.onThreadRefsChanged);
     if (this.retainedMathKeys.length > 0) {
       inlineMathStore.release(this.retainedMathKeys);
       this.retainedMathKeys = [];
@@ -255,6 +389,7 @@ export struct MarkdownText {
   private onBlocks(): void {
     this.syncInlineMath();
     this.setNeedsArtifactTitles(hasUnnamedArtifact(this.blocks));
+    this.syncThreadRefs();
   }
 
   private setNeedsArtifactTitles(needed: boolean): void {
@@ -519,7 +654,7 @@ export struct MarkdownText {
   private blockRenderKey(block: MarkdownBlock, index: number): string {
     const prevKind = index > 0 ? this.blocks[index - 1].kind : 'none';
     const base = block.renderKey ?? `${index}:${block.kind}`;
-    const mathTok = this.blockMathStatusToken(block);
+    const mathTok = this.blockMathStatusToken(block) + this.blockRefToken(block);
     return `${prevKind}|${this.user ? 'u' : this.readingFont}|${base}${mathTok}`;
   }
 
@@ -531,6 +666,7 @@ export struct MarkdownText {
     muted: boolean,
   ): string {
     const flags = `${span.bold ? 'b' : ''}${span.italic ? 'i' : ''}${span.strike ? 's' : ''}${span.code ? 'c' : ''}${span.inlineMath ? 'm' : ''}`;
+    if (span.threadRef !== undefined) return `${index}:${flags}${this.refPartKey(span.threadRef, span.text)}`;
     if (span.style === 'code' && span.inlineMath === true) {
       const entry = this.lookupInlineMath(span, font, bold, muted);
       const status = entry !== undefined ? `${entry.status}:${entry.widthVp}x${entry.heightVp}:${entry.isParseError ? 'e' : 'n'}` : 'none';
@@ -549,8 +685,13 @@ export struct MarkdownText {
   private estimateCellWidth(cell: MarkdownSpan[], colIndex: number, isHeader: boolean): number {
     const charPx = scaledFont(7.6, this.textSizeIndex);
     let units = 0;
-    for (let i = 0; i < cell.length; i++) {
-      const span = cell[i];
+    const placed = this.placed(cell);
+    for (let i = 0; i < placed.length; i++) {
+      const span = placed[i];
+      if (span.threadRef?.role === 'mark') {
+        units += 2.2;
+        continue;
+      }
       if (span.style === 'code' && span.inlineMath === true) {
         const entry = this.lookupInlineMath(span, 13.5, isHeader, isHeader);
         if (entry !== undefined && entry.status === 'ready') {
@@ -593,10 +734,32 @@ export struct MarkdownText {
     muted: boolean = false,
     struck: boolean = false,
     maxMathWidthVp: number = 300,
+    textKey: string = '',
   ) {
-    Text() {
-      ForEach(spans, (span: MarkdownSpan) => {
-        if (span.style === 'code' && span.inlineMath === true) {
+    Text(undefined, this.namesListedRef(spans)
+      ? { controller: this.refPress(textKey, spans, font, bold, muted).controller } : undefined) {
+      ForEach(this.placed(spans), (span: MarkdownSpan) => {
+        if (span.threadRef?.role === 'mark') {
+          ImageSpan(threadRefMarkImage(span.threadRef.view?.mark ?? 'idle',
+            this.getUIContext().fp2px(this.refMarkSize(font)), this.palette))
+            .width(`${this.refMarkSize(font)}fp`)
+            .height(`${this.refMarkSize(font)}fp`)
+            .objectFit(ImageFit.Contain)
+            .verticalAlign(ImageSpanAlignment.CENTER)
+            // The middle of a line is above the middle of its letters.
+            .margin({ top: `${this.refMarkSize(font) * 0.2}fp`, right: `${this.refMarkSize(font) * 0.26}fp` })
+            .onClick((): void => this.threadRefs?.onOpen(span.threadRef!.target));
+        } else if (span.threadRef?.role === 'unlisted') {
+          Span(span.text).fontColor(this.palette.ink3);
+        } else if (span.threadRef !== undefined) {
+          Span(span.text)
+            .fontWeight(bold || span.bold === true ? 600 : FontWeight.Normal)
+            .fontStyle(span.italic === true ? FontStyle.Italic : FontStyle.Normal)
+            .decoration({ type: TextDecorationType.Underline, color: this.palette.lineStrong })
+            .fontColor(this.refInk(span.threadRef))
+            .accessibilityText(`${span.threadRef.view?.spoken ?? ''}, ${span.text}`)
+            .onClick((): void => this.threadRefs?.onOpen(span.threadRef!.target));
+        } else if (span.style === 'code' && span.inlineMath === true) {
           if (this.inlineMathPixelMap(span, font, bold, muted) !== undefined) {
             ImageSpan(this.inlineMathPixelMap(span, font, bold, muted)!)
               .width(this.inlineMathDisplayWidth(span, font, bold, muted, maxMathWidthVp))
@@ -691,7 +854,13 @@ export struct MarkdownText {
     .fontFamily(this.proseFontFamily())
     .fontSize(scaledFont(font, this.textSizeIndex))
     .lineHeight(scaledFont(this.user ? 21 : Math.round(font * 1.65), this.textSizeIndex))
-    .copyOption(CopyOptions.LocalDevice);
+    .copyOption(CopyOptions.LocalDevice)
+    .accessibilityText(this.spokenText(spans))
+    .gestureModifier(this.namesListedRef(spans)
+      ? this.refPress(textKey, spans, font, bold, muted) : NO_THREAD_REF_PRESS)
+    .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent): GestureJudgeResult =>
+      this.namesListedRef(spans)
+        ? this.refPress(textKey, spans, font, bold, muted).judge(info, event) : GestureJudgeResult.CONTINUE);
   }
 
   private alertAccentColor(kind: MarkdownAlertKind | undefined): string {
@@ -787,7 +956,8 @@ export struct MarkdownText {
               Row() {
                 ForEach(this.mathRenderTick >= 0 ? row : row, (cell: MarkdownSpan[], colIndex: number) => {
                   Column() {
-                    this.Inline(cell, 13.5, rowIndex === 0, rowIndex === 0, false, 216);
+                    this.Inline(cell, 13.5, rowIndex === 0, rowIndex === 0, false, 216,
+                      `${this.blockRenderKey(block, blockIndex)}/${rowIndex}/${colIndex}`);
                   }
                   .width(this.tableColumnWidth(block.rows ?? [], colIndex))
                   .alignItems(this.cellAlign(block.alignments, colIndex))
@@ -841,7 +1011,8 @@ export struct MarkdownText {
             .opacity(block.continued === true ? 0 : 1);
         }
         Column() {
-          this.Inline(block.spans, 16, false, block.task === true, block.task === true);
+          this.Inline(block.spans, 16, false, block.task === true, block.task === true, 300,
+            this.blockRenderKey(block, blockIndex));
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start);
@@ -866,7 +1037,7 @@ export struct MarkdownText {
         .alignItems(VerticalAlign.Center);
 
         if (block.spans.length > 0) {
-          this.Inline(block.spans, 16, false, false);
+          this.Inline(block.spans, 16, false, false, false, 300, this.blockRenderKey(block, blockIndex));
         }
       }
       .width('100%')
@@ -875,7 +1046,7 @@ export struct MarkdownText {
       .border({ width: { left: 2 }, color: this.alertAccentColor(block.alertKind) });
     } else if (block.kind === 'quote') {
       Column() {
-        this.Inline(block.spans, 16, false, true);
+        this.Inline(block.spans, 16, false, true, false, 300, this.blockRenderKey(block, blockIndex));
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -888,13 +1059,17 @@ export struct MarkdownText {
         block.spans,
         block.kind === 'heading' && (block.level ?? 0) <= 2 ? 17 : 16,
         block.kind === 'heading',
+        false,
+        false,
+        300,
+        this.blockRenderKey(block, blockIndex),
       );
     }
   }
 
   build() {
     Column({ space: 0 }) {
-      ForEach(this.mathRenderTick >= 0 ? this.blocks : this.blocks, (block: MarkdownBlock, index: number) => {
+      ForEach(this.mathRenderTick >= 0 && this.threadRefTick >= 0 ? this.blocks : this.blocks, (block: MarkdownBlock, index: number) => {
         Column() {
           this.Block(block, index);
         }

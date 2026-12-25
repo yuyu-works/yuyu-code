@@ -53,6 +53,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { BackArrow } from '../components/BackStep';
 
 type InspectorTab = 'overview' | 'tools' | 'calls' | 'logs' | 'settings';
 type ToolFilter = 'all' | 'on' | 'off' | 'held';
@@ -1967,24 +1968,23 @@ export struct McpServerPage {
     .width('100%');
   }
 
+  private goBack(): void {
+    if (this.tab === 'overview') this.onBack();
+    else this.tab = 'overview';
+  }
+
   build() {
     Column({ space: 0 }) {
       // Top navigation bar
       // Top bar (40vp Back + overflow menu; secondary advanced tabs return to Summary)
       Row({ space: 10 }) {
         Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+          BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.goBack() });
         }
         .width(40)
         .height(40)
         .backgroundColor(this.palette.card)
-        .onClick((): void => {
-          if (this.tab !== 'overview') {
-            this.tab = 'overview';
-          } else {
-            this.onBack();
-          }
-        });
+        .onClick((): void => this.goBack());
 
         if (this.tab !== 'overview') {
           Text(this.tabLabel(this.tab))
@@ -2044,6 +2044,7 @@ export struct McpServerPage {
           .width('100%')
           .padding({ left: 16, right: 16, top: 4, bottom: 32 + this.bottomInset });
         }
+        .align(Alignment.Top)
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Off);

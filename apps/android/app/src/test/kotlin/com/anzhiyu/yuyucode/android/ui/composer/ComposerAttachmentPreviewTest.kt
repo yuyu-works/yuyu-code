@@ -241,13 +241,13 @@ class ComposerAttachmentPreviewTest {
         val storage = object : NewSessionAttachmentStorage {
             override fun readShared(file: SharedFile): Pair<ByteArray, String> = error("unused")
             override fun discardShared(file: SharedFile) {}
-            override fun saveTemp(bytes: ByteArray, mimeType: String, name: String): NewSessionPendingAttachment.Source.LocalTemp {
+            override fun saveTemp(bytes: ByteArray, mimeType: String, name: String): NewSessionPendingAttachment.LocalFile {
                 val path = "/fake/$name"
                 saved[path] = bytes
-                return NewSessionPendingAttachment.Source.LocalTemp(path = path, mimeType = mimeType, name = name)
+                return NewSessionPendingAttachment.LocalFile(path = path, mimeType = mimeType, name = name)
             }
-            override fun readTemp(source: NewSessionPendingAttachment.Source.LocalTemp): ByteArray = saved.getValue(source.path)
-            override fun discardTemp(source: NewSessionPendingAttachment.Source.LocalTemp) {
+            override fun readTemp(source: NewSessionPendingAttachment.LocalFile): ByteArray = saved.getValue(source.path)
+            override fun discardTemp(source: NewSessionPendingAttachment.LocalFile) {
                 saved.remove(source.path)
             }
             override fun createThumbnail(bytes: ByteArray, mimeType: String): String = sampleThumbUrl

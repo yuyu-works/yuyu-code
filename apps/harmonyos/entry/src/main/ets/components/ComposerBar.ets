@@ -22,6 +22,7 @@ import {
   composerControls,
   extractComposerLinkChips,
   filterSlashCommands,
+  hasOpenTurn,
   isBooleanOption,
   mentionQueryAt,
   previewSuggestionText,
@@ -56,6 +57,7 @@ import type {
   SuggestionHoldToken,
 } from '@yuyu/kit';
 import type { ActiveDraft } from '../state/AppStore';
+import { refKey, withRefs } from '../state/ComposerDrafts';
 import { attachmentsReady } from '../state/AttachmentDraft';
 import type { DraftTile } from '../state/AttachmentDraft';
 import { visibleHeldCards } from '../state/DraftTypes';
@@ -222,7 +224,6 @@ export struct ComposerBar {
   @Prop slowHost: boolean = false;
   @State submitting: boolean = false;
   @State editorFocused: boolean = false;
-  @State pendingRefs: ContentRefItem[] = [];
   @State suggestionRevision: number = 0;
   @State cacheNow: number = Date.now();
   @State dismissedCacheExpiry: number = -1;
@@ -230,6 +231,9 @@ export struct ComposerBar {
   @State private pendingRev: number = 0;
 
   onDraft: (text: string) => void = () => {};
+  /** The text area changed. It also does when the page shown changes, so this is not always typing. */
+  onTyped: (text: string) => void = () => {};
+  onRefs: (refs: ContentRefItem[]) => void = () => {};
   onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft?: boolean) => Promise<boolean> = async () => false;
   onSwitchAgentSend: (text: string, refs: ContentRefItem[]) => Promise<boolean> = async () => false;
   onCancelSwitchAgent: () => void = () => {};
@@ -324,7 +328,6 @@ export struct ComposerBar {
       this.lastSessionId = this.session.id;
       this.suggestionState.reset();
       this.pending.reset();
-      this.pendingRefs = [];
       this.activeMentionQuery = null;
       this.dismissedCacheExpiry = -1;
       this.summarizeBeforeColdSend = false;
@@ -332,7 +335,7 @@ export struct ComposerBar {
   }
 
   private status(): SessionStatus {
-    return this.thread.status ?? (this.session.phase === 'running' ? 'running' :
+    return this.thread.status ?? (hasOpenTurn(this.session) ? 'running' :
       this.session.phase === 'needs_you' ? 'awaiting_permission' : 'ready');
   }
 
@@ -341,7 +344,7 @@ export struct ComposerBar {
   }
 
   private hasContent(): boolean {
-    return this.draft.text.trim().length > 0 || this.items.length > 0 || this.pendingRefs.length > 0;
+    return this.draft.text.trim().length > 0 || this.items.length > 0 || this.draft.refs.length > 0;
   }
 
   private switchAgentId(): string {
@@ -390,7 +393,7 @@ export struct ComposerBar {
       isSwitchingAgent: this.switchAgentId().length > 0,
       isRewound: this.thread.rewound !== undefined,
       hasDraftText: this.draft.text.length > 0,
-      hasAttachments: this.items.length > 0 || this.pendingRefs.length > 0,
+      hasAttachments: this.items.length > 0 || this.draft.refs.length > 0,
       isPickerOpen: this.openCard !== 'none',
     };
     if (this.thread.heldOutside === true || this.isPrimaryBusy()) return undefined;
@@ -495,7 +498,7 @@ export struct ComposerBar {
   // MARK: Mentions, Slash Commands & Link Chips
 
   private updateDraft(nextText: string): void {
-    this.onDraft(nextText);
+    this.onTyped(nextText);
     const mq = mentionQueryAt(nextText, Math.min(this.caret, nextText.length));
     const prevQuery = this.activeMentionQuery?.query ?? null;
     const nextQuery = mq !== null ? mq.query : null;
@@ -520,19 +523,12 @@ export struct ComposerBar {
     }
     if (payload.ref !== undefined) {
       const ref = payload.ref;
-      const key = this.refKey(ref);
-      if (!this.pendingRefs.some((existing: ContentRefItem): boolean => this.refKey(existing) === key)) {
-        this.pendingRefs = this.pendingRefs.concat(ref);
-      }
+      this.onRefs(withRefs(this.draft.refs, [ref]));
     }
   }
 
-  private refKey(ref: ContentRefItem): string {
-    return `${ref.kind}:${ref.id}:${ref.pluginId ?? ''}:${ref.source ?? ''}`;
-  }
-
   private removePendingRef(key: string): void {
-    this.pendingRefs = this.pendingRefs.filter((r: ContentRefItem): boolean => this.refKey(r) !== key);
+    this.onRefs(this.draft.refs.filter((ref: ContentRefItem): boolean => refKey(ref) !== key));
   }
 
   private matchingSlashCommands(): SessionCommand[] {
@@ -689,10 +685,7 @@ export struct ComposerBar {
   }
 
   private async sendTrackedDraft(action: 'send' | 'now' | 'deny' | 'switch', compact: boolean = false): Promise<void> {
-    const hadText = this.draft.text.trim().length > 0;
-    const prevHeld = this.draft.held.length;
-    const refsToSend = this.pendingRefs.slice();
-    this.pendingRefs = [];
+    const refsToSend = this.draft.refs.slice();
     await this.pending.run(
       'primary',
       async (): Promise<void> => {
@@ -706,10 +699,6 @@ export struct ComposerBar {
           ? await this.onSwitchAgentSend(this.draft.text, refsToSend)
           : await this.onSend(this.draft.text, action, refsToSend, true);
         if (!ok) {
-          if (refsToSend.length > 0 && this.draft.held.length <= prevHeld &&
-            (!hadText || this.draft.text.trim().length > 0)) {
-            this.pendingRefs = refsToSend.concat(this.pendingRefs);
-          }
           throw new Error('action_failed');
         }
       },
@@ -1260,10 +1249,10 @@ export struct ComposerBar {
           }
 
           // Pending ContentRef chips (@page:, @terminal, @device, @plugin) & inline GitHub PR/Issue chips
-          if (this.pendingRefs.length > 0 || this.composerLinkChips().length > 0) {
+          if (this.draft.refs.length > 0 || this.composerLinkChips().length > 0) {
             Scroll() {
               Row({ space: 6 }) {
-                ForEach(this.pendingRefs, (ref: ContentRefItem) => {
+                ForEach(this.draft.refs, (ref: ContentRefItem) => {
                   Row({ space: 5 }) {
                     YuyuIcon({
                       icon: ref.kind === 'page' ? 'browser' : ref.kind === 'terminal' ? 'terminal' :
@@ -1278,12 +1267,12 @@ export struct ComposerBar {
                       .constraintSize({ maxWidth: 140 })
                       .textOverflow({ overflow: TextOverflow.Ellipsis });
                     YuyuIcon({ icon: 'close', iconSize: 10, tint: this.palette.ink3 })
-                      .onClick((): void => this.removePendingRef(this.refKey(ref)));
+                      .onClick((): void => this.removePendingRef(refKey(ref)));
                   }
                   .padding({ left: 8, right: 7, top: 4, bottom: 4 })
                   .borderRadius(9)
                   .backgroundColor(this.palette.controlTint);
-                }, (ref: ContentRefItem): string => this.refKey(ref));
+                }, (ref: ContentRefItem): string => refKey(ref));
 
                 ForEach(this.composerLinkChips(), (chip: ComposerLinkChip) => {
                   Row({ space: 4 }) {

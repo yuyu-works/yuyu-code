@@ -285,7 +285,24 @@ final class SwarmSessionModel {
       onFallbackOpenSession?(approval.sessionId)
       return
     }
-    if approve, !(await AppLock.mayAllow()) { return }
+    if approve {
+      guard await AppLock.mayAllow() else { return }
+      let stillOpen = requestBuckets[approval.sessionId]?.entries.contains { entry in
+        switch entry {
+        case .tool(let tool):
+          return tool.id == approval.entryId
+            && tool.permission?.requestId == requestId
+            && AskedSubject(tool) == approval.subject
+        case .botWorkRequest(let work):
+          return work.id == approval.entryId
+            && work.permission?.requestId == requestId
+            && AskedSubject(work.syntheticToolEntry) == approval.subject
+        default:
+          return false
+        }
+      } ?? false
+      guard stillOpen else { return }
+    }
     let answerKey = "\(approval.sessionId):\(approval.entryId)"
     optimisticallyAnswered.insert(answerKey)
     do {
@@ -417,14 +434,6 @@ final class SwarmSessionModel {
     return !req.calm
   }
 
-  private static func pickAllowOption(_ options: [PendingPermission.Option]) -> PendingPermission.Option? {
-    options.first { $0.kind == .allowOnce } ?? options.first { $0.kind == .allowAlways }
-  }
-
-  private static func pickRejectOption(_ options: [PendingPermission.Option]) -> PendingPermission.Option? {
-    options.first { $0.kind == .rejectOnce } ?? options.first { $0.kind == .rejectAlways }
-  }
-
   private static func extractApproval(
     entry: ThreadEntry,
     binding: MemberBinding,
@@ -434,55 +443,13 @@ final class SwarmSessionModel {
     guard isWaitingEntry(entry) else { return nil }
     let requestedAt = askedAtMs ?? binding.summary.updatedAt
 
-    // A request for more access is answered in the member's session, which lists it.
-    if case .tool(let tool) = entry,
-      !tool.asksForAccess,
-      let permission = tool.permission,
-      permission.plan == nil,
-      permission.elicitation == nil,
-      permission.questions == nil,
-      tool.question == nil
+    // Plain permissions (including requests asking for extra access, which strip approveOptionId)
+    // keep subject and rejectOptionId so the popover offers only Open request and Reject.
+    if let plain = SwarmPendingApproval(
+      entry: entry, memberName: binding.memberName, sessionId: binding.sessionId, requestedAt: requestedAt,
+      fallbackTitle: fallbackTitle)
     {
-      let trimmedTitle = tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-      let title = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle
-      let words = tool.approvalWords(title: title)
-      return SwarmPendingApproval(
-        memberName: binding.memberName,
-        sessionId: binding.sessionId,
-        entryId: tool.id,
-        requestId: permission.requestId,
-        title: title,
-        heading: words.heading,
-        command: words.command,
-        ask: words.reason,
-        requestedAt: requestedAt,
-        approveOptionId: pickAllowOption(permission.options)?.id,
-        rejectOptionId: pickRejectOption(permission.options)?.id)
-    }
-
-    if case .botWorkRequest(let work) = entry,
-      work.waits,
-      let permission = work.permission,
-      !work.syntheticToolEntry.asksForAccess,
-      permission.plan == nil,
-      permission.elicitation == nil,
-      permission.questions == nil
-    {
-      let trimmedTitle = work.shownToolTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-      let title = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle
-      let words = work.approvalWords(title: title)
-      return SwarmPendingApproval(
-        memberName: binding.memberName,
-        sessionId: binding.sessionId,
-        entryId: work.id,
-        requestId: permission.requestId,
-        title: title,
-        heading: words.heading,
-        command: words.command,
-        ask: words.reason,
-        requestedAt: requestedAt,
-        approveOptionId: pickAllowOption(permission.options)?.id,
-        rejectOptionId: pickRejectOption(permission.options)?.id)
+      return plain
     }
 
     let genericTitle: String
@@ -543,21 +510,6 @@ extension HostModel {
       ?? SwarmSessionModel.cached(hostId: id, sessionId: coordinator.id)?.snapshot
     let swarmId = snapshot?.swarmId ?? coordinator.id
     return "\(id)\n\(swarmId)"
-  }
-
-  /// Direct sub-agents of `summary` that are NOT already rendered as Swarm member rows.
-  @MainActor
-  func nonSwarmSubagents(of summary: SessionSummary, from subagents: [SessionSummary]) -> [SessionSummary] {
-    let members = swarmSidebarMembers(for: summary)
-    guard !members.isEmpty else { return subagents }
-    let memberSessionIds = Set(members.compactMap(\.sessionId))
-    let memberNames = Set(members.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
-    return subagents.filter { sub in
-      if memberSessionIds.contains(sub.id) { return false }
-      var title = sub.title?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-      while title.hasPrefix("@") { title.removeFirst() }
-      return !memberNames.contains(title)
-    }
   }
 }
 

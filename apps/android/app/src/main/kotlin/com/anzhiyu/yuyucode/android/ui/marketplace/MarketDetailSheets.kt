@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
+
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -106,6 +108,7 @@ import com.anzhiyu.yuyucode.kit.model.McpTerminalDrift
 import com.anzhiyu.yuyucode.kit.model.McpTerminalOffPlan
 import com.anzhiyu.yuyucode.kit.model.McpTerminalPlan
 import com.anzhiyu.yuyucode.kit.model.McpTerminalRow
+import com.anzhiyu.yuyucode.kit.model.PluginAllowance
 import com.anzhiyu.yuyucode.kit.model.PluginPermission
 import com.anzhiyu.yuyucode.kit.model.PluginPlan
 import com.anzhiyu.yuyucode.kit.model.PluginRisk
@@ -236,7 +239,7 @@ internal fun MarketDetailSheet(
                         Text(text = desc, style = YuyuType.body, color = colors.ink2)
                     }
                     YuyuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.codeBlock) {
-                        Text(text = srv.spec.runs, style = YuyuType.code, color = colors.ink2)
+                        Text(text = visibleRequestText(srv.spec.runs), style = YuyuType.code, color = colors.ink2)
                     }
                     if (srv.spec.inputs.isNotEmpty() && installed == null) {
                         Text(text = YuyuStrings.t("Required configuration"), style = YuyuType.section, color = colors.ink3)
@@ -807,10 +810,10 @@ internal fun BundleConfigSheet(
         ) {
             Text(text = YuyuStrings.tf("Configure %@", plan.name), style = YuyuType.navTitle, color = colors.ink)
             Text(text = "${plan.type} · v${plan.version}", style = YuyuType.facts, color = colors.ink3)
-            if (!plan.blocked.isNullOrBlank()) MarketBanner(text = plan.blocked!!, tone = "danger")
+            if (!plan.blocked.isNullOrBlank()) MarketBanner(text = visibleRequestText(plan.blocked!!), tone = "danger")
             if (plan.runs.isNotBlank()) {
                 YuyuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.codeBlock) {
-                    Text(text = plan.runs, style = YuyuType.code, color = colors.ink2)
+                    Text(text = visibleRequestText(plan.runs), style = YuyuType.code, color = colors.ink2)
                 }
             }
             plan.inputs.forEach { inp ->
@@ -893,6 +896,7 @@ internal fun PluginInstallPlanSheet(
     val scope = rememberCoroutineScope()
     val locale = if (YuyuStrings.isChinese()) "zh-CN" else "en"
     val permissions = remember(plan.contents.permissions) { PluginPermission.listed(plan.contents.permissions) }
+    val allowances = remember(plan.contents.allows) { PluginAllowance.listed(plan.contents.allows) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -941,7 +945,7 @@ internal fun PluginInstallPlanSheet(
                 val desc = plan.contents.shownDescription(locale)
                 if (desc.isNotBlank()) Text(text = desc, style = YuyuType.facts, color = colors.ink2)
 
-                if (!plan.blocked.isNullOrBlank()) MarketBanner(text = plan.blocked!!, tone = "danger")
+                if (!plan.blocked.isNullOrBlank()) MarketBanner(text = visibleRequestText(plan.blocked!!), tone = "danger")
                 if (plan.contents.hooks) {
                     MarketBanner(text = YuyuStrings.t("This plugin's portable hooks do not run in Kettu."), tone = "info")
                 }
@@ -1014,6 +1018,92 @@ internal fun PluginInstallPlanSheet(
                     }
                 }
 
+                if (plan.contents.servers.isNotEmpty()) {
+                    Text(text = YuyuStrings.t("MCP servers"), style = YuyuType.section, color = colors.ink3)
+                    YuyuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
+                        plan.contents.servers.forEach { srv ->
+                            Column(modifier = Modifier.padding(vertical = 2.dp)) {
+                                Text(
+                                    text = "• ${visibleRequestText(srv.name)} (${visibleRequestText(srv.type)})",
+                                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                )
+                                if (srv.runs.isNotBlank()) {
+                                    Text(
+                                        text = visibleRequestText(srv.runs),
+                                        style = YuyuType.code,
+                                        color = colors.ink3,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (plan.hasNativeProgram) {
+                    Text(text = YuyuStrings.t("Bundled native program"), style = YuyuType.section, color = colors.dangerStrong)
+                    YuyuCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        backgroundColor = colors.dangerTint,
+                        borderColor = colors.dangerBorder,
+                    ) {
+                        Text(
+                            text = YuyuStrings.t("Includes a native program that runs directly on the computer."),
+                            style = YuyuType.facts,
+                            color = colors.dangerStrong,
+                        )
+                        val own = plan.program?.own
+                        if (own != null) {
+                            Spacer(Modifier.height(4.dp))
+                            val targetMeta = listOf(own.platform, own.arch).filter { it.isNotBlank() }.joinToString(" ")
+                            val line = if (targetMeta.isNotBlank()) "${own.displayName} ($targetMeta)" else own.displayName
+                            Text(text = visibleRequestText(line), style = YuyuType.code, color = colors.dangerStrong)
+                        } else {
+                            val names = plan.contents.programs?.programs.orEmpty()
+                                .map { it.displayName }
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                            names.forEach { progName ->
+                                Spacer(Modifier.height(2.dp))
+                                Text(text = "• ${visibleRequestText(progName)}", style = YuyuType.code, color = colors.dangerStrong)
+                            }
+                        }
+                        val repo = plan.contents.programs?.source?.takeIf { it.isNotBlank() }
+                        if (repo != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = YuyuStrings.tf("Source: %@", visibleRequestText(repo)),
+                                style = YuyuType.tag,
+                                color = colors.ink2,
+                            )
+                        }
+                    }
+                }
+
+                if (allowances.isNotEmpty()) {
+                    Text(text = YuyuStrings.t("Allowed without asking"), style = YuyuType.section, color = colors.ink3)
+                    YuyuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
+                        allowances.forEach { row ->
+                            val fg = if (row.high) colors.dangerStrong else colors.warning
+                            val itemsLabel = row.items.joinToString(", ")
+                            Column(modifier = Modifier.padding(vertical = 2.dp)) {
+                                Text(
+                                    text = "• ${visibleRequestText(row.displayText)}",
+                                    style = YuyuType.code,
+                                    color = fg,
+                                )
+                                if (itemsLabel.isNotBlank()) {
+                                    Text(
+                                        text = visibleRequestText(itemsLabel),
+                                        style = YuyuType.tag,
+                                        color = colors.ink3,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (permissions.isNotEmpty()) {
                     Text(text = YuyuStrings.t("Requested permissions"), style = YuyuType.section, color = colors.ink3)
                     YuyuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
@@ -1024,7 +1114,7 @@ internal fun PluginInstallPlanSheet(
                                 PluginRisk.NORMAL -> colors.ink2
                             }
                             Text(
-                                text = "• ${perm.raw}",
+                                text = "• ${visibleRequestText(perm.raw)}",
                                 style = YuyuType.code,
                                 color = riskColor,
                                 modifier = Modifier.padding(vertical = 2.dp),
@@ -1049,6 +1139,10 @@ internal fun PluginInstallPlanSheet(
                     onClick = {
                         busy = true
                         scope.launch {
+                            if (!host.answers.verifyAllow(allows = true, grantsFullAccess = false)) {
+                                busy = false
+                                return@launch
+                            }
                             runCatching { host.client.installPlugin(plan.token) }
                                 .onSuccess { onInstalled(it) }
                                 .onFailure { error = it.message }
@@ -1398,9 +1492,9 @@ internal fun McpImportSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(text = row.name, style = YuyuType.rowTitle, color = colors.ink)
+                            Text(text = visibleRequestText(row.name), style = YuyuType.rowTitle, color = colors.ink)
                             Text(
-                                text = row.spec.runs,
+                                text = visibleRequestText(row.spec.runs),
                                 style = YuyuType.code.copy(fontSize = 11.sp),
                                 color = colors.ink3,
                                 maxLines = 2,
