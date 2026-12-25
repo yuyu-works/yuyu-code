@@ -608,48 +608,153 @@ export function parseMarketplaceLocales(raw: Object | null | undefined): Record<
   return out;
 }
 
-function pickLocaleEntry(
-  locales: Record<string, MarketplaceLocalizedCopy> | null | undefined,
-  language: string,
-): MarketplaceLocalizedCopy | null {
-  if (locales === null || locales === undefined) return null;
+interface LocaleTagParts {
+  normalized: string;
+  language: string;
+  script: string | null;
+  region: string | null;
+}
+
+interface LocaleCandidate<T> {
+  rawKey: string;
+  parts: LocaleTagParts;
+  value: T;
+}
+
+function isAsciiLetters(value: string): boolean {
+  if (value.length === 0) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (!((code >= 65 && code <= 90) || (code >= 97 && code <= 122))) return false;
+  }
+  return true;
+}
+
+function isAsciiDigits(value: string): boolean {
+  if (value.length === 0) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
+function parseLocaleTag(raw: string | null | undefined): LocaleTagParts | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim().replace(/_/g, '-');
+  if (trimmed.length === 0) return null;
+  const rawSegments = trimmed.split('-');
+  const segments: string[] = [];
+  for (let i = 0; i < rawSegments.length; i++) {
+    const seg = rawSegments[i].trim().toLowerCase();
+    if (seg.length > 0) segments.push(seg);
+  }
+  if (segments.length === 0 || !isAsciiLetters(segments[0])) return null;
+  const language = segments[0];
+  let script: string | null = null;
+  let region: string | null = null;
+  for (let i = 1; i < segments.length; i++) {
+    const seg = segments[i];
+    if (script === null && seg.length === 4 && isAsciiLetters(seg)) {
+      script = seg;
+    } else if (
+      region === null &&
+      ((seg.length === 2 && isAsciiLetters(seg)) || (seg.length === 3 && isAsciiDigits(seg)))
+    ) {
+      region = seg;
+    }
+  }
+  if (script === null) {
+    if (language === 'zh') {
+      script = (region === 'tw' || region === 'hk' || region === 'mo') ? 'hant' : 'hans';
+    } else if (language === 'en') {
+      script = 'latn';
+    }
+  }
+  return {
+    normalized: segments.join('-'),
+    language,
+    script,
+    region,
+  };
+}
+
+function closestLocaleCandidate<T>(
+  candidates: ReadonlyArray<LocaleCandidate<T>>,
+  wanted: LocaleTagParts,
+): LocaleCandidate<T> | null {
+  let best: LocaleCandidate<T> | null = null;
+  let bestRank = 999;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    if (candidate.parts.language !== wanted.language) continue;
+    const scriptPenalty = candidate.parts.script === wanted.script ? 0 : 4;
+    const regionPenalty = candidate.parts.region === null ? 0 : (candidate.parts.region === 'us' ? 1 : 2);
+    const rank = scriptPenalty + regionPenalty;
+    if (
+      best === null ||
+      rank < bestRank ||
+      (rank === bestRank && (
+        candidate.parts.normalized < best.parts.normalized ||
+        (candidate.parts.normalized === best.parts.normalized && candidate.rawKey < best.rawKey)
+      ))
+    ) {
+      best = candidate;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
+/**
+ * Picks a locale entry in the desktop `pickLocalized` fallback order:
+ * exact tag (case/underscore-insensitive) -> same language (same script first) -> optional English -> null.
+ */
+export function pickLocaleEntry<T>(
+  locales: Record<string, T> | null | undefined,
+  language: string | undefined,
+  fallbackToEnglish: boolean = true,
+): T | null {
+  if (locales === null || locales === undefined || language === undefined) return null;
+  const wanted = parseLocaleTag(language);
+  if (wanted === null) return null;
   const keys = Object.keys(locales);
   if (keys.length === 0) return null;
 
-  const normalized = language.trim();
-  if (normalized.length > 0 && locales[normalized] !== undefined) {
-    return locales[normalized];
-  }
-
-  const lower = normalized.toLowerCase();
+  const trimmed = language.trim();
+  const candidates: LocaleCandidate<T>[] = [];
   for (let i = 0; i < keys.length; i++) {
-    if (keys[i].toLowerCase() === lower) {
-      return locales[keys[i]];
+    const rawKey = keys[i];
+    const value = locales[rawKey];
+    if (value === undefined || value === null) continue;
+    const parts = parseLocaleTag(rawKey);
+    if (parts === null) continue;
+    candidates.push({ rawKey, parts, value });
+  }
+  if (candidates.length === 0) return null;
+
+  let exact: LocaleCandidate<T> | null = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    if (candidate.parts.normalized !== wanted.normalized) continue;
+    if (candidate.rawKey === trimmed) return candidate.value;
+    if (exact === null || candidate.rawKey < exact.rawKey) {
+      exact = candidate;
     }
   }
+  if (exact !== null) return exact.value;
 
-  if (lower.startsWith('zh')) {
-    const zhCandidates: ReadonlyArray<string> = ['zh-CN', 'zh-Hans', 'zh-hans', 'zh_CN', 'zh'];
-    for (let i = 0; i < zhCandidates.length; i++) {
-      const candidate = locales[zhCandidates[i]];
-      if (candidate !== undefined) return candidate;
-    }
-    for (let i = 0; i < keys.length; i++) {
-      if (keys[i].toLowerCase().startsWith('zh')) return locales[keys[i]];
-    }
-  }
+  const sameLanguage = closestLocaleCandidate<T>(candidates, wanted);
+  if (sameLanguage !== null) return sameLanguage.value;
 
-  const dashIndex = lower.indexOf('-');
-  const shortLang = dashIndex > 0 ? lower.substring(0, dashIndex) : lower;
-  if (shortLang.length > 0) {
-    if (locales[shortLang] !== undefined) return locales[shortLang];
-    for (let i = 0; i < keys.length; i++) {
-      if (keys[i].toLowerCase() === shortLang) return locales[keys[i]];
-    }
-  }
-
-  if (lower.startsWith('en') && locales['en'] !== undefined) {
-    return locales['en'];
+  if (fallbackToEnglish && wanted.language !== 'en') {
+    const english = closestLocaleCandidate<T>(candidates, {
+      normalized: 'en',
+      language: 'en',
+      script: 'latn',
+      region: null,
+    });
+    if (english !== null) return english.value;
   }
   return null;
 }
@@ -660,7 +765,7 @@ export function resolveMarketplaceLocalizedText(
   locales: Record<string, MarketplaceLocalizedCopy>,
   language: string,
 ): MarketplaceLocalizedText {
-  const picked = pickLocaleEntry(locales, language);
+  const picked = pickLocaleEntry(locales, language, false);
   const localizedName = picked !== null && picked.name !== undefined && picked.name.trim().length > 0
     ? picked.name.trim()
     : name;

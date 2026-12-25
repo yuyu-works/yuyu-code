@@ -40,6 +40,8 @@ interface Outgoing {
   wire: number | null
   /** Counts its posts, so an upload for one that was posted again stops. */
   attempt: number
+  /** Nobody waits for the answer any more: its streams are given up once it names them. */
+  cancelled?: true
 }
 
 interface Upload {
@@ -167,6 +169,32 @@ export class LinkRequests {
   }
 
   /**
+   * Gives up a request main no longer waits for: one not sent yet never goes, and the host stops
+   * sending an answer that comes as a stream. An answer in one message cannot be stopped.
+   */
+  cancel(id: number): void {
+    const outgoing = this.outgoing.get(id)
+    if (outgoing) {
+      this.outgoing.delete(id)
+      outgoing.attempt++
+      outgoing.cancelled = true
+    }
+    const awaited = [...this.downloads.values()].find(
+      (download) => download.awaited.message.id === id,
+    )?.awaited
+    if (awaited) this.giveUp(awaited.streams)
+    this.syncWaiting()
+  }
+
+  /** Has the host stop sending these streams. */
+  private giveUp(streams: readonly number[]): void {
+    for (const stream of streams) {
+      this.downloads.delete(stream)
+      this.wire?.send({ type: 'stream.cancel', stream })
+    }
+  }
+
+  /**
    * A session to send on. A resumed one names the last request the host read, whose answers still
    * come; the rest go again.
    */
@@ -174,6 +202,9 @@ export class LinkRequests {
     this.once?.finish({ error: 'closed' })
     this.wire = wire
     this.syncWaiting()
+    for (const [id, outgoing] of this.byWire) {
+      if (outgoing.cancelled && id > read) this.byWire.delete(id)
+    }
     for (const outgoing of this.outgoing.values()) {
       if (outgoing.wire !== null && outgoing.wire <= read) continue
       this.post(wire, outgoing)
@@ -320,6 +351,11 @@ export class LinkRequests {
     this.outgoing.delete(outgoing.id)
     const message = { ...value, id: outgoing.id }
     const places = value.type === 'response' ? findPlaces(message, 'result', isStreamRef) : []
+    if (outgoing.cancelled) {
+      return this.giveUp(
+        places.map(({ holder, key }) => (holder[key] as { $stream: number }).$stream),
+      )
+    }
     if (places.length === 0) {
       this.syncWaiting()
       return this.toMain(message)
@@ -341,6 +377,7 @@ export class LinkRequests {
     this.byWire.delete(outgoing.wire!)
     this.outgoing.delete(outgoing.id)
     const { stream, size, encoding } = value
+    if (outgoing.cancelled) return this.giveUp(typeof stream === 'number' ? [stream] : [])
     const validEncoding = encoding === undefined || encoding === 'deflate'
     if (
       typeof stream !== 'number' ||

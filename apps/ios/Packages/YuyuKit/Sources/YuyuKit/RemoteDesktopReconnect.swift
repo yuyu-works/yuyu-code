@@ -1,11 +1,12 @@
 import Foundation
 
-/// Opens a remote desktop again after its connection went, while the last picture stays on screen.
+/// Opens a remote desktop again after its connection went, while the last picture stays on screen,
+/// for as long as somebody watches.
 ///
-/// As on HarmonyOS it waits for the computer first, since the same outage usually takes the
-/// session's connection down too. It gives up a minute after the picture went, or after three tries
-/// that brought none though the computer was there. Every picture starts over. A first picture that
-/// never came is only tried again when a connection went under it.
+/// It waits for the computer first, since the same outage usually takes the session's connection
+/// down too, and then tries at once and less and less often, as the desktop app does
+/// (`src/shared/remote-desktop-comeback.ts`). A first picture that never came is only tried again
+/// when a connection went under it.
 @MainActor
 public final class RemoteDesktopReconnect {
   /// How a picture, or a try at the next one, ended.
@@ -18,12 +19,16 @@ public final class RemoteDesktopReconnect {
     case full
     /// No way to the computer got through.
     case missed
+    /// What the computer shows its desktop with stopped, and starts again with the next picture.
+    case stopped
     /// Somebody ended it, or it takes the user to open it again.
     case over
   }
 
-  static let window: Duration = .seconds(60)
-  static let maxTries = 3
+  /// The wait before each try. The last one goes on for good.
+  static let waits: [Duration] = [.zero, .seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(10)]
+  /// A picture that ran this long has the waits start over.
+  static let proven: Duration = .seconds(30)
   /// How often it looks for the computer.
   static let step: Duration = .milliseconds(1500)
   /// How long a node gets to notice that a connection went.
@@ -34,16 +39,23 @@ public final class RemoteDesktopReconnect {
   private let isAllowed: @MainActor () -> Bool
   private let open: @MainActor () -> Void
   private let giveUp: @MainActor () -> Void
-  /// When the picture went; nil while none is to be brought back.
-  private var since: Duration?
+  /// Whether a picture is to be brought back.
+  public private(set) var isActive = false
+  /// Whether there was one since the user opened the desktop.
+  private var hadPicture = false
+  /// When the one there is came.
+  private var shownAt: Duration?
+  /// The tries since one last did well.
   private var tries = 0
   /// Until when a node without room is left alone.
   private var fullUntil: Duration = .zero
   private var waiting: Task<Void, Never>?
 
   /// - Parameters:
+  ///   - readiness: whether the session's connection to the computer works.
   ///   - isAllowed: whether what the picture came by still holds, such as the account.
-  ///   - open: tries once; `ended(_:hadPicture:)` or `stop()` says how that went.
+  ///   - open: tries once, in the place of a try that may still be under way; `ended(_:)`,
+  ///     `pictureCame()` or `stop()` says how that went.
   ///   - giveUp: a wait ended with no picture, and no other try follows.
   public init(
     clock: RemoteDesktopWatchdogClock = .continuous,
@@ -59,32 +71,52 @@ public final class RemoteDesktopReconnect {
     self.giveUp = giveUp
   }
 
-  public var isActive: Bool { since != nil }
+  /// A picture is there.
+  public func pictureCame() {
+    waiting?.cancel()
+    waiting = nil
+    isActive = false
+    hadPicture = true
+    shownAt = clock.now()
+    fullUntil = .zero
+  }
 
   /// Says whether another try follows. When none does, how it ended is for the user to see.
-  public func ended(_ ending: Ending, hadPicture: Bool) -> Bool {
+  public func ended(_ ending: Ending) -> Bool {
     let now = clock.now()
-    if hadPicture {
-      since = nil
-      tries = 0
-    } else if ending == .lost || ending == .missed {
-      tries += 1
-    }
-    if ending == .lost || ending == .cut { since = since ?? now }
-    guard ending != .over, tries < Self.maxTries, let since, now - since < Self.window, isAllowed() else {
+    let wasShown = shownAt.map { now - $0 }
+    shownAt = nil
+    if let wasShown, wasShown >= Self.proven { tries = 0 }
+    let follows =
+      switch ending {
+      case .lost, .cut: true
+      case .stopped: hadPicture
+      // No way there is what a picture that is on its way back goes on against.
+      case .full, .missed: hadPicture && wasShown == nil
+      case .over: false
+      }
+    guard follows, isAllowed() else {
       stop()
       return false
     }
-    if ending == .full { fullUntil = now + Self.room }
-    look(after: ending == .full ? Self.room : Self.step)
+    isActive = true
+    switch ending {
+    case .full:
+      fullUntil = now + Self.room
+      look(after: Self.room)
+    case .cut: look(after: Self.step)
+    default: tryAgain()
+    }
     return true
   }
 
   /// Brings back a picture the app let go of, as in the background.
   public func resume() {
-    since = clock.now()
+    isActive = true
+    hadPicture = true
+    shownAt = nil
     tries = 0
-    look(after: .zero)
+    tryAgain()
   }
 
   /// The session is on a connection again.
@@ -93,13 +125,29 @@ public final class RemoteDesktopReconnect {
     look(after: .zero)
   }
 
-  /// A picture came, or none is wanted any more.
+  /// This device is on another network, where a way may do that did not before. A try that is under
+  /// way began on the one before, and is not waited for.
+  public func networkChanged() {
+    guard isActive else { return }
+    tries = 0
+    fullUntil = .zero
+    tryAgain()
+  }
+
+  /// None is wanted any more.
   public func stop() {
     waiting?.cancel()
     waiting = nil
-    since = nil
+    isActive = false
+    hadPicture = false
+    shownAt = nil
     tries = 0
     fullUntil = .zero
+  }
+
+  private func tryAgain() {
+    look(after: Self.waits[min(tries, Self.waits.count - 1)])
+    tries += 1
   }
 
   private func look(after delay: Duration) {
@@ -115,8 +163,8 @@ public final class RemoteDesktopReconnect {
   /// Opens the picture if the computer is there. Returns when to look again, if it does.
   private func look() async -> Duration? {
     let readiness = await readiness()
-    guard !Task.isCancelled, let since else { return nil }
-    guard readiness != .over, clock.now() - since < Self.window, isAllowed() else {
+    guard !Task.isCancelled, isActive else { return nil }
+    guard readiness != .over, isAllowed() else {
       stop()
       giveUp()
       return nil
@@ -130,40 +178,59 @@ public final class RemoteDesktopReconnect {
 
 extension RemoteDesktopReconnect.Ending {
   /// How a picture, or a try at one, ended with `error`. What takes somebody to change it on this
-  /// device, the computer or the node would only be refused again.
+  /// device, the computer or the node would only be refused again. A no to the node leaves the
+  /// other ways.
   public init(_ error: HostRequestError) {
     self =
       switch error.dataLaneFailure?.relay {
       case .streams: .full
-      case .bandwidth, .declined, .approvalTimeout, .hostSignedOut, .accountMismatch, .disabledByHost, .updateHost:
-        .over
-      case .nodeFailed, .unavailable, .failed, nil: error.code == "forbidden" ? .over : .missed
+      case .bandwidth, .approvalTimeout, .hostSignedOut, .accountMismatch, .disabledByHost, .updateHost: .over
+      case .declined, .nodeFailed, .unavailable, .failed, nil: error.code == "forbidden" ? .over : .missed
       }
   }
 
-  /// How one ended whose stream closed.
-  public init(transportDropped: Bool, routeKind: RemoteDesktopRouteKind?) {
-    self = !transportDropped ? .over : routeKind == nil ? .cut : .lost
+  /// How one ended that the computer closed for `reason`.
+  public init(_ reason: RemoteDesktopCloseReason) { self = reason == .pluginStopped ? .stopped : .over }
+
+  /// How one ended whose streams closed, with the computer's reason when it gave one.
+  public init(reason: RemoteDesktopCloseReason? = nil, transportDropped: Bool, routeKind: RemoteDesktopRouteKind?) {
+    self = reason.map { Self($0) } ?? (!transportDropped ? .over : routeKind == nil ? .cut : .lost)
   }
 }
 
-/// The mode a remote desktop asks for as it opens, from one picture to the next. Control that the
-/// computer's owner or another device took is only asked for again once the user wants it back.
+/// What a remote desktop asks the computer for as it opens, from one picture to the next. Control
+/// that the computer's owner or another device took is only asked for again once the user wants it
+/// back.
 public struct RemoteDesktopControlClaim: Sendable {
   public private(set) var mode: RemoteDesktopMode = .control
+  /// The viewer the next one takes the place of, so that the computer holds it to what its owner did
+  /// to that one: a picture they ended does not come back, and one they made read-only is only
+  /// watched. Nil once the user has the desktop opened, whatever became of the last picture.
+  public private(set) var replaces: String?
 
   public init() {}
 
   /// The user asked for `mode`.
   public mutating func asked(for mode: RemoteDesktopMode) { self.mode = mode }
 
+  /// The user has the desktop opened, which they may after somebody ended it.
+  public mutating func openedByUser() { replaces = nil }
+
+  /// The picture went, and the next one takes the place of `viewerId`.
+  public mutating func left(_ viewerId: String?) { replaces = viewerId ?? replaces }
+
   /// The computer gave this device `mode`, and says who is in control. Returns whether that is still
   /// one of `viewerIds`, its own: the last picture was in control, and the new one goes on with it.
+  /// A computer that was told which viewer `isReplacing` another did all of that itself, and is not
+  /// asked for more.
   @discardableResult
   public mutating func granted(
-    _ mode: RemoteDesktopMode, controller: RemoteDesktopControllerInfo?, own viewerIds: Set<String>
+    _ mode: RemoteDesktopMode, controller: RemoteDesktopControllerInfo?, own viewerIds: Set<String>,
+    isReplacing: Bool
   ) -> Bool {
-    if self.mode == .control, mode == .view, let controller, viewerIds.contains(controller.viewerId) { return true }
+    if self.mode == .control, mode == .view, !isReplacing, let controller, viewerIds.contains(controller.viewerId) {
+      return true
+    }
     self.mode = mode
     return false
   }

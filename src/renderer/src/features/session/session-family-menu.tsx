@@ -33,6 +33,7 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { setFamilyFinishedExpanded, useViewStore } from '@renderer/stores/view'
 import { SUBAGENT_ICON } from './subagent/icon'
 import { BackgroundDots, TurnDots } from './turn-dots'
@@ -228,6 +229,7 @@ export function SessionFamilyPopoverContent({
   initialFilterQuery?: string
 }) {
   const { t } = useTranslation('session')
+  const keptPage = useKeptPage(family.current.id)
   const tokenUnit = useTokenUnit()
   const finishedPanelId = useId()
   const parentId = family.root.id
@@ -277,7 +279,7 @@ export function SessionFamilyPopoverContent({
   }
 
   const handleArchiveAll = async () => {
-    if (archiving) return
+    if (pageIsKept(family.current.id) || archiving) return
     setArchiving(true)
     try {
       const excludeIds = currentAndAncestorIds(family)
@@ -516,7 +518,7 @@ export function SessionFamilyPopoverContent({
                 <button
                   type="button"
                   className="ks-family__finished-archive"
-                  disabled={archiving}
+                  disabled={keptPage || archiving}
                   data-testid="session-family-archive-all"
                   onClick={() => void handleArchiveAll()}
                 >

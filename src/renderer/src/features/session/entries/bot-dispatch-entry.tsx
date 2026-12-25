@@ -32,6 +32,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useNamesHosts } from '@renderer/stores/window-host'
 import { openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -48,6 +49,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   const { t } = useTranslation('bots')
   const entry = useEntry(sessionId, entryId, 'bot_dispatch')
   const animation = useEntryAnimation(sessionId, entryId)
+  const kept = useKeptPage(sessionId)
   const retryPending = useBotsStore((s) => s.retryPending)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
   const bot = useBotsStore((s) => (entry ? s.byId[entry.botId] : undefined))
@@ -95,6 +97,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   const hasActions = Boolean(entry.sessionId) || canRetry || canStop
 
   const handleRetry = async () => {
+    if (pageIsKept(sessionId)) return
     setBusy(true)
     try {
       await retryPending(entry.requestId)
@@ -106,6 +109,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   }
 
   const handleCancel = async () => {
+    if (pageIsKept(sessionId)) return
     setBusy(true)
     try {
       await cancelRequest(entry.requestId)
@@ -235,7 +239,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
               type="button"
               variant="default"
               size="dialog"
-              disabled={busy}
+              disabled={kept || busy}
               onClick={() => void handleRetry()}
             >
               <Glyph icon={PlayIcon} size={13} />
@@ -247,7 +251,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
               type="button"
               variant="default"
               size="dialog"
-              disabled={busy}
+              disabled={kept || busy}
               onClick={() => void handleRetry()}
             >
               <Glyph icon={PlayIcon} size={13} />
@@ -261,7 +265,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
                 type="button"
                 variant="destructive-tint"
                 size="dialog"
-                disabled={busy}
+                disabled={kept || busy}
                 onClick={() => void handleCancel()}
               >
                 <Glyph icon={StopIcon} size={13} />

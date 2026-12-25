@@ -13,6 +13,7 @@ import {
   useState,
 } from 'react'
 import { isPublishedReadyForAccount, reviewVersions } from '@shared/market-publish'
+import { marketplaceCatalogEnabled } from '@shared/settings'
 import { css as integrationsCss } from '@renderer/components/affect/integrations'
 import { useTranslation } from 'react-i18next'
 import { css as generalCss } from '@renderer/components/affect/settings-general'
@@ -210,7 +211,10 @@ function MarketplaceShell({
         if (!target.online) continue
         const targetScope = target.id === null ? LOCAL_SCOPE : scopeOfHost(target.id)
         const store = targetScope.useMarketplaceStore.getState()
-        store.visit()
+        const targetCatalogOff = !marketplaceCatalogEnabled(
+          targetScope.useSettingsStore.getState().settings.cloud,
+        )
+        store.visit({ catalogOff: targetCatalogOff })
         store.visitAuxiliary({ installed: true, item: isListing })
         if (!store.discovery && !store.discoveryLoading) void store.loadDiscovery()
         if (!store.terminal) void store.loadTerminal()
@@ -222,7 +226,10 @@ function MarketplaceShell({
     }
     if (chosenOffline) return
     const store = useMarketplaceStore.getState()
-    store.visit()
+    const scopeCatalogOff = !marketplaceCatalogEnabled(
+      scope.useSettingsStore.getState().settings.cloud,
+    )
+    store.visit({ catalogOff: scopeCatalogOff })
     store.visitAuxiliary({ installed: true, item: isListing })
     if (!store.discovery && !store.discoveryLoading) void store.loadDiscovery()
     if (!store.terminal) void store.loadTerminal()
@@ -285,8 +292,9 @@ function MarketplaceShell({
 
   const handleSelectTab = useCallback(
     (nextTab: MarketplaceTab) => {
-      if (useMarketplaceStore.getState().query) {
-        useMarketplaceStore.setState({ query: '' })
+      const state = useMarketplaceStore.getState()
+      if (state.query || state.pluginFilter !== 'all') {
+        useMarketplaceStore.setState({ query: '', pluginFilter: 'all' })
       }
       setMarketplaceTab(nextTab)
     },
@@ -323,8 +331,9 @@ function MarketplaceShell({
       skillPublisher,
       pluginRuntime,
       pluginSort,
+      pluginFilter,
     } = useMarketplaceStore.getState()
-    return `${scope.hostId ?? ''}|dir|${tab}|${subtab ?? ''}|${currentQuery}|${skillPublisher}|${pluginRuntime}|${pluginSort}`
+    return `${scope.hostId ?? ''}|dir|${tab}|${subtab ?? ''}|${currentQuery}|${skillPublisher}|${pluginRuntime}|${pluginSort}|${pluginFilter}`
   }
 
   // Restore saved scroll position on history back, or reset to top when opening a new page.

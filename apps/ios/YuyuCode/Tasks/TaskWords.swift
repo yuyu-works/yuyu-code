@@ -14,6 +14,10 @@ enum TaskWords {
     view.workflow.stepName(stepId, locale: locale)
   }
 
+  static func outcome(_ view: TaskView, _ stepId: String, _ outcome: String) -> String {
+    view.workflow.outcomeName(stepId, outcome, locale: locale)
+  }
+
   static func workflow(_ view: TaskView?, _ task: TaskSummary) -> String {
     view.map { $0.workflow.text(locale: locale).name } ?? task.workflowName
   }

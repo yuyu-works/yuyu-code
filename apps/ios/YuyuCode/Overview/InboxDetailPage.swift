@@ -1,5 +1,13 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
+
+private struct PendingOverviewPermissionNote {
+  let permissionRequestId: String
+  let host: HostModel
+  let client: HostClient
+  let sender: OverviewPermissionNoteSender
+  var failureReason: String?
+}
 
 /// Pushed reading & answering detail page for any Inbox item (`g15-inbox-perm`, `m-pick`, `m-handoff`),
 /// with centered section position (`1 of 3 · Needs you`), prev/next navigation chevrons, kind-specific
@@ -19,6 +27,8 @@ struct InboxDetailPage: View {
   @State private var selectedOptionId: String?
   @State private var busy = false
   @State private var inlineError: String?
+  @State private var pendingPermissionNote: PendingOverviewPermissionNote?
+  @State private var toast: MarketToast?
   @State private var bottomInset: CGFloat = 0
   @State private var dockHeight: CGFloat = 132
 
@@ -129,6 +139,50 @@ struct InboxDetailPage: View {
     .task(id: current) {
       await loadContext(for: current)
     }
+    .overlay(alignment: .top) {
+      if let pending = pendingPermissionNote {
+        Banner(tone: .bad, icon: .alert) {
+          HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("The decision was saved, but the note wasn't sent.")
+                .fixedSize(horizontal: false, vertical: true)
+              if let reason = pending.failureReason, !reason.isEmpty {
+                Text(verbatim: reason)
+                  .font(Typography.facts)
+                  .foregroundStyle(Palette.ink2)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
+            Spacer(minLength: 4)
+            Button("Retry") { retryPendingPermissionNote() }
+              .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
+              .disabled(busy)
+            Button {
+              dismissPendingPermissionNote()
+            } label: {
+              Image(icon: .close)
+                .font(Typography.icon(14))
+                .foregroundStyle(Palette.ink3)
+                .padding(4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+      }
+    }
+    .overlay(alignment: .bottom) {
+      if let toast {
+        MarketToastView(toast: toast) { self.toast = nil }
+          .padding(.bottom, 12)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+    }
+    .animation(.easeOut(duration: 0.2), value: toast)
+    .animation(.easeOut(duration: 0.2), value: pendingPermissionNote != nil)
   }
 
   // MARK: - Navigation & Draft Lifecycle
@@ -152,7 +206,13 @@ struct InboxDetailPage: View {
   private func advanceAfterAction(from routes: [InboxDetailRoute], index: Int?) {
     let remaining = routes.filter { $0 != current }
     guard !remaining.isEmpty else {
-      if !embedded { dismiss() }
+      if shouldDismissOverviewDetail(
+        hasRemainingItems: false,
+        hasPendingPermissionNote: pendingPermissionNote != nil,
+        embedded: embedded
+      ) {
+        dismiss()
+      }
       return
     }
     let nextIdx = min(index ?? 0, remaining.count - 1)
@@ -287,11 +347,24 @@ struct InboxDetailPage: View {
     let lastMsg = item.sessionId.flatMap {
       asks.lastAgentMessage(item.host, $0) ?? app.overview.reply(hostId: item.host.id, sessionId: $0)
     }
-    let prose = (lastMsg?.isEmpty == false ? lastMsg : nil) ?? tool.description
+    let lastMessage: String? = lastMsg.flatMap { raw in
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? nil : trimmed
+    }
+    let reason = tool.permissionReason
+    let showSeparateReason = lastMessage != nil && reason != nil && lastMessage != reason
     let destructive = tool.effectivePermissionRisk == .destructive
     let words = Group {
-      if let prose, !prose.isEmpty {
-        reportText(prose, host: item.host)
+      if let lastMessage {
+        reportText(lastMessage, host: item.host)
+          .foregroundStyle(Palette.ink)
+          .lineSpacing(4)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 20)
+          .padding(.top, 14)
+      } else if let reason {
+        Text(verbatim: reason)
+          .font(Typography.scaled(16, relativeTo: .body))
           .foregroundStyle(Palette.ink)
           .lineSpacing(4)
           .fixedSize(horizontal: false, vertical: true)
@@ -328,11 +401,14 @@ struct InboxDetailPage: View {
           .background(Palette.card)
           .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
           .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+        if showSeparateReason, let reason {
+          RequestWhy(text: Text(verbatim: reason), lines: nil)
+        }
       }
       .padding(.horizontal, 16)
     } else {
       let rows = permissionFacts(
-        tool: tool, folder: item.folder, destructive: destructive, proseUsedDescription: lastMsg == nil)
+        tool: tool, folder: item.folder, destructive: destructive, proseUsedDescription: !showSeparateReason)
       InboxFactsCard(rows: rows)
         .padding(.horizontal, 16)
     }
@@ -391,7 +467,7 @@ struct InboxDetailPage: View {
       )
     }
     if destructive {
-      if !proseUsedDescription, let impact = tool.description, !impact.isEmpty {
+      if !proseUsedDescription, let impact = tool.permissionReason {
         rows.append(
           InboxFactRowData(
             id: "loses",
@@ -402,7 +478,7 @@ struct InboxDetailPage: View {
           )
         )
       }
-    } else if !proseUsedDescription, let desc = tool.description, !desc.isEmpty {
+    } else if !proseUsedDescription, let desc = tool.permissionReason {
       rows.append(
         InboxFactRowData(
           id: "why",
@@ -860,8 +936,15 @@ struct InboxDetailPage: View {
       if option.kind.allows, !(await AppLock.mayAllow()) { return }
       asks.answered(item.host, sessionId, entryId: entryId)
       do {
+        let answerPlan = OverviewPermissionAnswerPlan(option: option, note: note)
         try await item.host.client.respondToPermission(
-          sessionId, requestId: requestId, optionId: option.id, note: note)
+          sessionId, requestId: requestId, optionId: option.id, note: answerPlan.responseNote)
+        if shouldClearPendingOverviewPermissionNote(
+          pendingPermissionRequestId: pendingPermissionNote?.permissionRequestId,
+          resolvedPermissionRequestId: requestId
+        ) {
+          pendingPermissionNote = nil
+        }
         app.agentInbox.recordDoneBlocking(
           DoneBlockingRecord(
             id: item.id,
@@ -875,7 +958,7 @@ struct InboxDetailPage: View {
             taskTitle: item.name(in: app),
             projectName: projectName,
             branch: summary?.branch,
-            context: tool.description,
+            context: tool.permissionReason,
             tagLabel: tag.label,
             tagTone: tag.tone,
             outcomeLabel: outcomeLabel,
@@ -883,6 +966,21 @@ struct InboxDetailPage: View {
             answeredAt: Date.now.timeIntervalSince1970 * 1000
           )
         )
+        if let followUpNote = answerPlan.followUpNote, let action = answerPlan.followUpAction {
+          let sender = OverviewPermissionNoteSender(
+            sessionId: sessionId, text: followUpNote, action: action, requestId: UUID().uuidString)
+          do {
+            try await sender.send(using: item.host.client)
+          } catch {
+            pendingPermissionNote = PendingOverviewPermissionNote(
+              permissionRequestId: requestId,
+              host: item.host,
+              client: item.host.client,
+              sender: sender,
+              failureReason: item.host.words(for: error)
+            )
+          }
+        }
         advanceAfterAction(from: routes, index: index)
       } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
         advanceAfterAction(from: routes, index: index)
@@ -890,6 +988,39 @@ struct InboxDetailPage: View {
         let message = item.host.words(for: error)
         asks.answerFailed(item.host, sessionId, entryId: entryId, message)
         inlineError = message
+      }
+    }
+  }
+
+  private func dismissPendingPermissionNote() {
+    pendingPermissionNote = nil
+    if shouldDismissOverviewDetail(
+      hasRemainingItems: !sectionRoutes().routes.isEmpty,
+      hasPendingPermissionNote: false,
+      embedded: embedded
+    ) {
+      dismiss()
+    }
+  }
+
+  private func retryPendingPermissionNote() {
+    guard !busy, let pending = pendingPermissionNote else { return }
+    busy = true
+    Task { @MainActor in
+      defer { busy = false }
+      do {
+        try await pending.sender.send(using: pending.client)
+        if pendingPermissionNote?.sender.requestId == pending.sender.requestId {
+          pendingPermissionNote = nil
+        }
+        toast = MarketToast(text: String(localized: "The note was sent."), ok: true)
+      } catch {
+        if let message = pending.host.words(for: error), !message.isEmpty {
+          if pendingPermissionNote?.sender.requestId == pending.sender.requestId {
+            pendingPermissionNote?.failureReason = message
+          }
+          toast = MarketToast(text: message, ok: false)
+        }
       }
     }
   }
@@ -1810,7 +1941,8 @@ struct InboxDetailPage: View {
             )
 
             if let context = record.context, !context.isEmpty {
-              reportText(context, host: host)
+              Text(verbatim: context)
+                .font(Typography.scaled(16, relativeTo: .body))
                 .foregroundStyle(Palette.ink)
                 .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)

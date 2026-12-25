@@ -339,6 +339,7 @@ describe('YUYU_STRINGS', () => {
       const path = [at(settings, 'sections.hosts'), at(settings, 'hosts.add.title')].join(' › ')
       expect(at(settings, 'remote.devices.emptyHint')).toContain(path)
       expect(at(settings, 'remote.pair.otherComputer')).toContain(path)
+      expect(at(settings, 'remote.pair.otherComputerLocal')).toContain(path)
     }
   })
 

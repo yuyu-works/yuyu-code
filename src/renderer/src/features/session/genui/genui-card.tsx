@@ -23,9 +23,11 @@ import {
 } from '@shared/genui-state-saver'
 import type { GenUiEntry as Entry } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
+import { observeOverviewAnswer, useOverviewAnswerObserver } from '../entries/answer-observer'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
+import { pageIsKept } from '@renderer/stores/kept-page'
 import { hasSessionSidePanel, openArtifact, openArtifactTab } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from '../entries/helpers'
@@ -62,33 +64,50 @@ export const GenUiEntry = memo(function GenUiEntry({
   const entry = useEntry(sessionId, entryId, 'genui')
   const animation = useEntryAnimation(sessionId, entryId)
   const revealNonce = useFindRevealNonce(sessionId, entryId)
+  const overviewAnswer = useOverviewAnswerObserver()
 
   const callbacks = useMemo<GenUiCardCallbacks>(
     () => ({
-      onSaveState: (state) => host('genui.saveState', { sessionId, entryId, state }),
-      onSubmit: ({ action, label, summary, state, payload }) =>
-        host('genui.submit', {
-          sessionId,
-          entryId,
-          action,
-          ...(label ? { label } : {}),
-          ...(summary ? { summary } : {}),
-          state,
-          ...(payload ? { payload } : {}),
-        }),
-      onDismiss: () => host('genui.dismiss', { sessionId, entryId }),
-      onPromote: async (state) => {
-        const result = await host('genui.promote', { sessionId, entryId, state })
-        if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, result.artifactId)
-        else openArtifact(result.artifactId)
-        return result
+      onSaveState: (state) => {
+        if (pageIsKept(sessionId)) return
+        return host('genui.saveState', { sessionId, entryId, state })
+      },
+      onSubmit: ({ action, label, summary, state, payload }) => {
+        if (pageIsKept(sessionId)) return
+        return observeOverviewAnswer(overviewAnswer, () =>
+          host('genui.submit', {
+            sessionId,
+            entryId,
+            action,
+            ...(label ? { label } : {}),
+            ...(summary ? { summary } : {}),
+            state,
+            ...(payload ? { payload } : {}),
+          }),
+        )
+      },
+      onDismiss: () => {
+        if (pageIsKept(sessionId)) return
+        return observeOverviewAnswer(
+          overviewAnswer,
+          () => host('genui.dismiss', { sessionId, entryId }),
+          { hint: 'denied' },
+        )
+      },
+      onPromote: (state) => {
+        if (pageIsKept(sessionId)) return
+        return host('genui.promote', { sessionId, entryId, state }).then((result) => {
+          if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, result.artifactId)
+          else openArtifact(result.artifactId)
+          return result
+        })
       },
       onOpenArtifact: (artifactId) => {
         if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, artifactId)
         else openArtifact(artifactId)
       },
     }),
-    [sessionId, entryId],
+    [sessionId, entryId, overviewAnswer],
   )
 
   if (!entry) return null

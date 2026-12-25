@@ -418,6 +418,7 @@ export function startRemoteHost(
   const dataLaneRouter = new DataLaneRouter()
   const windowEvents = new DirectWindowEvents({
     forwardRequest: (hostId, message) => client?.sendDirectRequest(hostId, message) ?? false,
+    cancelRequest: (hostId, id) => client?.cancelDirectRequest(hostId, id),
   })
   let hostName = ''
   let systemName = ''
