@@ -406,4 +406,92 @@ class HomeNeedsYouAggregationTest {
         assertEquals(YuyuStrings.t("Needs your answer"), summary(1, request("r1", waitingTitle = "Run pnpm test")))
         assertEquals(YuyuStrings.tf("%lld waiting", 2), summary(2, request("r1"), request("r2", waitingTitle = "Run pnpm test")))
     }
+
+    @Test
+    fun `cross-host bot_work resolves sender computer and never confuses duplicate Bot IDs or unrecognized senders`() {
+        val hostA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        val hostB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        val deviceA = "11111111111111111111111111111111"
+        val deviceUnknown = "99999999999999999999999999999999"
+        val sharedBotId = "bot-shared"
+
+        val alphaBot = botView(id = sharedBotId, name = "Alpha Bot", status = BotStatus.RUNNING, needsYouCount = 0)
+        val betaBot = botView(id = sharedBotId, name = "Beta Bot", status = BotStatus.RUNNING, needsYouCount = 0)
+
+        val fromA = SessionSummary(
+            id = "s-work-a",
+            agentId = "claude-code",
+            projectPath = "/work/repo",
+            title = "Fix CI",
+            status = SessionStatus.AWAITING_PERMISSION,
+            permissionCount = 1,
+            attention = SessionAttention.PERMISSION,
+            createdAt = 1_000.0,
+            updatedAt = 9_000.0,
+            origin = SessionOrigin.BOT_WORK,
+            bot = BotSessionRef(
+                botId = sharedBotId,
+                botName = "Snapshot A",
+                role = BotSessionRef.Role.WORK,
+                homeHostId = deviceA,
+                requestId = "req-a",
+            ),
+        )
+        val fromUnknown = fromA.copy(
+            id = "s-work-unknown",
+            updatedAt = 8_000.0,
+            bot = BotSessionRef(
+                botId = sharedBotId,
+                botName = "Third Bot",
+                role = BotSessionRef.Role.WORK,
+                homeHostId = deviceUnknown,
+                requestId = "req-unknown",
+            ),
+        )
+
+        // Resolves via A's Bot + request even before remote.status pairedDeviceHostIds arrives.
+        val viaRequest = HomeNeedsYouAggregator.aggregate(
+            hosts = listOf(
+                HomeNeedsYouHostData(
+                    hostId = hostA,
+                    hostName = "Studio A",
+                    bots = listOf(alphaBot),
+                    botRequests = listOf(BotRequest(id = "req-a", botId = sharedBotId, sessionId = "s-work-a")),
+                ),
+                HomeNeedsYouHostData(
+                    hostId = hostB,
+                    hostName = "Laptop B",
+                    bots = listOf(betaBot),
+                    sessions = listOf(fromA, fromUnknown),
+                ),
+            ),
+        )
+        val rowA = viaRequest.first { (it.kind as? HomeNeedsYouItem.Kind.Session)?.sessionId == "s-work-a" }
+        assertEquals("Alpha Bot", rowA.title)
+        assertEquals(AppRoute.BotPage(hostA, sharedBotId), rowA.destination)
+        assertEquals(hostA, (rowA.kind as HomeNeedsYouItem.Kind.Session).botHomeHostId)
+
+        // Unrecognized sender does NOT fall back to hostB's duplicate Beta Bot.
+        val rowUnknown = viaRequest.first { (it.kind as? HomeNeedsYouItem.Kind.Session)?.sessionId == "s-work-unknown" }
+        assertEquals("Third Bot", rowUnknown.title)
+        assertEquals(null, (rowUnknown.kind as HomeNeedsYouItem.Kind.Session).bot)
+        assertEquals(AppRoute.Session(SessionRef(hostB, "s-work-unknown")), rowUnknown.destination)
+
+        // Without requests, confirmed two-way pairing on hostB still resolves deviceA -> hostA.
+        val viaPairing = HomeNeedsYouAggregator.aggregate(
+            hosts = listOf(
+                HomeNeedsYouHostData(hostId = hostA, hostName = "Studio A", bots = listOf(alphaBot)),
+                HomeNeedsYouHostData(
+                    hostId = hostB,
+                    hostName = "Laptop B",
+                    bots = listOf(betaBot),
+                    sessions = listOf(fromA.copy(bot = fromA.bot!!.copy(requestId = null))),
+                    pairedDeviceHostIds = mapOf(deviceA to hostA),
+                ),
+            ),
+        )
+        val pairedRow = viaPairing.single()
+        assertEquals("Alpha Bot", pairedRow.title)
+        assertEquals(AppRoute.BotPage(hostA, sharedBotId), pairedRow.destination)
+    }
 }

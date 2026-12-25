@@ -313,7 +313,7 @@ internal fun OverviewDecisionStage(
                 val label = when (item.entry.needItem.kind) {
                     is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
                     is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
-                    else -> if (item.entry.needItem.bot(allHostStates) != null) {
+                    else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates.containsKey(it.hostId) } == true) {
                         YuyuStrings.t("Open Bot")
                     } else {
                         YuyuStrings.t("Open session")
@@ -1302,7 +1302,7 @@ private fun BlockingStageBody(
                     val botHomeState = botHomeHost?.state?.collectAsState()?.value
                     val matchingWorkReq = if (isBotWorkSession) {
                         findBotWorkRequest(
-                            requests = botHomeState?.botRequests ?: item.hostState.botRequests,
+                            requests = botHomeState?.botRequests.orEmpty(),
                             workSessionId = sid,
                             explicitRequestId = sessionSummary?.bot?.requestId,
                         )
@@ -1479,7 +1479,7 @@ private fun BlockingStageBody(
 private fun openSourceLabel(needItem: NeedItem, allHostStates: Map<String, HostUiState>): String = when (needItem.kind) {
     is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
     is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
-    else -> if (needItem.bot(allHostStates) != null) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
+    else -> if (needItem.bot(allHostStates)?.let { allHostStates.containsKey(it.hostId) } == true) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
 }
 
 @Composable

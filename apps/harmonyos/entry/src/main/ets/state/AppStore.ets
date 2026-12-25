@@ -141,6 +141,9 @@ import {
   primaryDeliverableOf,
   PrimaryDeliverable,
   QueuedBotShare,
+  BotHomeHostSnapshot,
+  buildBotHomeHostSnapshots,
+  resolveBotHomeHost,
   resolveBotWorkApprovalRoute,
   selectTurnCompletionRequest,
   ShareAccount,
@@ -1996,6 +1999,7 @@ export class AppStore {
       routines: this.routines,
       pendingAsks: this.pendingAsksBySession,
       hostIds,
+      botHomeHostSnapshots: this.botHomeHostSnapshots(),
     });
   }
 
@@ -4511,8 +4515,41 @@ export class AppStore {
     return bot.activeCount + this.botHandoffTasks(bot).running.length;
   }
 
+  hasPairedHost(hostId: string): boolean {
+    for (let i = 0; i < this.hosts.length; i++) {
+      if (this.hosts[i].id === hostId) return true;
+    }
+    return false;
+  }
+
+  botHomeHostSnapshots(): BotHomeHostSnapshot[] {
+    return buildBotHomeHostSnapshots(
+      this.hosts,
+      this.bots,
+      this.botRequests,
+      this.botSessions.concat(this.sessions),
+      this.remoteAccessStatusByHost,
+    );
+  }
+
+  resolveBotHomeHost(sessionHostId: string, botRef: BotSessionRef | undefined): string {
+    return resolveBotHomeHost(sessionHostId, botRef, this.botHomeHostSnapshots());
+  }
+
+  resolveBotForSession(sessionHostId: string, botRef: BotSessionRef | undefined): BotView | undefined {
+    if (botRef === undefined || botRef.botId.length === 0) return undefined;
+    return this.botById(this.resolveBotHomeHost(sessionHostId, botRef), botRef.botId);
+  }
+
   waitingBotWorkItems(bots: BotView[]): WaitingBotWorkItem[] {
-    return collectWaitingBotWork(bots, this.botRequests, this.botSessions, this.hosts, this.bots);
+    return collectWaitingBotWork(
+      bots,
+      this.botRequests,
+      this.botSessions,
+      this.hosts,
+      this.bots,
+      this.botHomeHostSnapshots(),
+    );
   }
 
   discoveredTargetsForHost(host: HostSummary): BotHostTarget[] {
@@ -6739,8 +6776,7 @@ export class AppStore {
     const thread = this.getThread(fullSessionId);
     const isBotWork = summary?.origin === 'bot_work' || thread.origin === 'bot_work' || summary?.bot?.role === 'work';
     const botRef = summary?.bot;
-    const botHomeHostId = botRef?.homeHostId !== undefined && botRef.homeHostId.length > 0
-      ? botRef.homeHostId : workHostId;
+    const botHomeHostId = this.resolveBotHomeHost(workHostId, botRef);
     const bot = botRef?.botId !== undefined && botRef.botId.length > 0
       ? this.botById(botHomeHostId, botRef.botId)
       : undefined;
@@ -9088,7 +9124,8 @@ export class AppStore {
         next.origin === 'bot_work' || (next.parentId !== undefined && next.parentId.length > 0);
       const isBot = next.origin === 'bot_main' || next.bot !== undefined;
       const botId = next.bot?.botId;
-      const botView = botId !== undefined ? this.botById(hostId, botId) : undefined;
+      const botHomeHostId = this.resolveBotHomeHost(hostId, next.bot);
+      const botView = botId !== undefined ? this.botById(botHomeHostId, botId) : undefined;
       const chatSessionId = rawSessionIdOf(next.id, hostId);
       const latestReq = selectTurnCompletionRequest(
         chatSessionId,
@@ -9112,7 +9149,7 @@ export class AppStore {
       const reqDeliverables = deliverablesOfRequest(latestReq);
       // Work reports to the chat that asked for it, which is where its notification leads.
       const work = next.origin === 'bot_work' ? this.botRequests.find((r: BotRequest): boolean =>
-        r.hostId === hostId && r.id === next.bot?.requestId) : undefined;
+        r.hostId === botHomeHostId && r.id === next.bot?.requestId) : undefined;
       const place = work !== undefined ? botReportPlace(work, this.bots) : undefined;
       const chatId = place?.chatId ??
         (botView !== undefined ? botChatForSessionId(botView, chatSessionId)?.id : undefined);
@@ -10523,6 +10560,18 @@ export class AppStore {
     }
   }
 
+  private async refreshHostRemoteStatus(hostId: string): Promise<void> {
+    if (!this.hostOnline(hostId)) return;
+    try {
+      const val = await this.requestHost(hostId, 'remote.status', null);
+      if (val !== null) {
+        this.applyRemoteStatusRaw(hostId, val);
+      }
+    } catch {
+      // Older hosts or transient disconnects may not return remote.status; retry on next connect or remote.changed.
+    }
+  }
+
   async loadHostRemoteAccess(hostId: string): Promise<void> {
     if (!this.hostOnline(hostId)) {
       throw new Error('offline');
@@ -11104,6 +11153,7 @@ export class AppStore {
     }
     void this.refreshPendingDiscovery(host.id);
     void this.refreshHostSettings(host.id);
+    void this.refreshHostRemoteStatus(host.id);
     void this.refreshStarState(host.id);
     void this.reconcileHostUpdateOnConnect(host.id, host.version);
     if ((this.hostLoadWatchCounts.get(host.id) ?? 0) > 0 && this.connections.get(host.id)?.loadSupported === true) {

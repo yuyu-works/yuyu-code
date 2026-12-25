@@ -286,8 +286,8 @@ extension AppModel {
 
   private func resolvedBot(for summary: SessionSummary, on host: HostModel) -> BotView? {
     guard let ref = summary.bot else { return nil }
-    let homeId = ref.homeHostId ?? host.id
-    return self.host(homeId)?.bot(ref.botId) ?? host.bot(ref.botId)
+    let homeId = resolveBotHomeHost(for: ref, on: host.id)
+    return self.host(homeId)?.bot(ref.botId)
   }
 
   private func botDisplayName(for summary: SessionSummary, on host: HostModel) -> String? {

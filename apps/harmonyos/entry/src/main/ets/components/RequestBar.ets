@@ -31,8 +31,7 @@ export struct NeedSourceMark {
   private matchedBot(): BotView | undefined {
     if (this.item.botId === undefined) return undefined;
     const homeId = this.item.botHomeHostId ?? this.item.hostId;
-    return this.store.botById(homeId, this.item.botId) ??
-      this.store.bots.find((b: BotView): boolean => b.id === this.item.botId);
+    return this.store.botById(homeId, this.item.botId);
   }
 
   private taskStatesKey(): string {

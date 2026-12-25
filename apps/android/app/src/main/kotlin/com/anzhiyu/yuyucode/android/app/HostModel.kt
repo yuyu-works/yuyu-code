@@ -57,6 +57,7 @@ import com.anzhiyu.yuyucode.kit.client.RemoteDesktopClient
 import com.anzhiyu.yuyucode.kit.client.SessionListDelta
 import com.anzhiyu.yuyucode.kit.client.SessionWatchCoordinator
 import com.anzhiyu.yuyucode.kit.client.TerminalClient
+import com.anzhiyu.yuyucode.kit.client.remoteStatus
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelGroup
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelReply
 import com.anzhiyu.yuyucode.kit.client.answerBotMemoryProposal
@@ -220,6 +221,8 @@ import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.FieldPatch
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.HostAdminEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteAccessStatus
+import com.anzhiyu.yuyucode.kit.model.extractPairedDeviceHostIds
 import com.anzhiyu.yuyucode.kit.model.HostCache
 import com.anzhiyu.yuyucode.kit.model.HostDetails
 import com.anzhiyu.yuyucode.kit.model.HostDiagnosticsStatus
@@ -401,6 +404,8 @@ data class HostUiState(
     val browserTabsBySession: Map<String, List<SessionBrowserTab>> = emptyMap(),
     /** Other connected windows/devices currently viewing each session (from `session.viewers` events). */
     val sessionViewers: Map<String, List<SessionViewer>> = emptyMap(),
+    /** Confirmed two-way pairing map (`device.id -> device.twoWayHostId`) reported via `remote.status`. */
+    val pairedDeviceHostIds: Map<String, String> = emptyMap(),
     val loaded: Boolean = false,
     val actionError: String? = null,
     private val answersSlowly: Boolean = false,
@@ -2082,6 +2087,7 @@ class HostModel(
                     when (adminEvent) {
                         is HostAdminEvent.UpdatesChanged -> applyUpdateStatus(adminEvent.status)
                         is HostAdminEvent.SettingsChanged -> applyHostSettings(adminEvent.settings)
+                        is HostAdminEvent.RemoteChanged -> applyRemoteStatus(adminEvent.status)
                         is HostAdminEvent.DiagnosticsChanged -> applyDiagnosticsStatus(adminEvent.status)
                         is HostAdminEvent.ThemesChanged -> app?.onHostThemesChanged(this@HostModel, adminEvent.themes)
                         is HostAdminEvent.Discovery,
@@ -3746,6 +3752,14 @@ class HostModel(
         _state.update { cur -> if (cur.cloudEnabled == enabled) cur else cur.copy(cloudEnabled = enabled) }
     }
 
+    /** Updates confirmed two-way paired device -> host ID links from `remote.status` / `remote.changed`. */
+    fun applyRemoteStatus(status: RemoteAccessStatus) {
+        val links = extractPairedDeviceHostIds(status.devices)
+        _state.update { cur ->
+            if (cur.pairedDeviceHostIds == links) cur else cur.copy(pairedDeviceHostIds = links)
+        }
+    }
+
     /** Updates cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`) in [HostUiState]. */
     fun applyHostSettings(settings: HostSettings) {
         val normalizedDefault = settings.general.defaultAgent?.trim()?.takeIf { it.isNotEmpty() }
@@ -3854,10 +3868,14 @@ class HostModel(
 
     /** 并发读取 `host.info` 与 `updates.status`，并对跨断连重启会话执行版本升级和解。 */
     suspend fun refreshUpdateAdminState() {
-        val (details, settings) = coroutineScope {
+        val (details, settings, remoteStatus) = coroutineScope {
             val detailsDeferred = async { runCatching { client.hostDetails() }.getOrNull() }
             val settingsDeferred = async { runCatching { client.hostSettings() }.getOrNull() }
-            detailsDeferred.await() to settingsDeferred.await()
+            val remoteStatusDeferred = async { runCatching { client.remoteStatus() }.getOrNull() }
+            Triple(detailsDeferred.await(), settingsDeferred.await(), remoteStatusDeferred.await())
+        }
+        if (remoteStatus != null) {
+            applyRemoteStatus(remoteStatus)
         }
         if (details != null) {
             _state.update { cur ->

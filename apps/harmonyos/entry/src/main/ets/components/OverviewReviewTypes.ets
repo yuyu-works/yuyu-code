@@ -512,10 +512,6 @@ export function buildPanoramaLiveJobs(
 
   // 2. Active sessions & Bot sessions
   const allSessions: SessionSummary[] = store.sessions.concat(store.botSessions);
-  const botMap = new Map<string, BotView>();
-  for (let i = 0; i < store.bots.length; i++) {
-    botMap.set(store.bots[i].id, store.bots[i]);
-  }
   for (let i = 0; i < allSessions.length; i++) {
     const sess = allSessions[i];
     if (sess.archivedAt !== undefined) continue;
@@ -529,7 +525,8 @@ export function buildPanoramaLiveJobs(
 
     const isBot = sess.origin === 'bot_work' || sess.origin === 'bot_main' || sess.bot !== undefined;
     const botId = sess.bot?.botId ?? '';
-    const botName = (botId.length > 0 ? botMap.get(botId)?.name : undefined) ?? sess.bot?.botName ?? '';
+    const resolvedBot = sess.bot !== undefined ? store.resolveBotForSession(sess.hostId, sess.bot) : undefined;
+    const botName = resolvedBot?.name ?? sess.bot?.botName ?? '';
     const baseTitle = sess.title.trim().length > 0 ? sess.title.trim() : sess.agentName;
     const title = isBot && botName.length > 0 && !baseTitle.startsWith(botName)
       ? `${botName} · ${baseTitle}`

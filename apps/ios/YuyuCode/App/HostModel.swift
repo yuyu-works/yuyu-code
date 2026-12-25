@@ -82,6 +82,8 @@ final class HostModel: Identifiable {
   private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// 跨机目标主机与托管项目快照缓存（来自 `bots.listTargets`）。
   private(set) var botTargets: [BotHostTarget] = []
+  /// Confirmed two-way pairing map (`device.id -> device.twoWayHostId`) from `remote.status` / `remote.changed`.
+  private(set) var pairedDeviceHostIds: [String: String] = [:]
   /// 宿主机上托管的 SSH 服务器列表缓存（来自 `sshVault.get`）。
   private(set) var sshServers: [ManagedSshServer] = []
   /// 宿主机当前活跃的托管 SSH 会话租约列表与 ID 集合（来自 `ssh.leases` 事件与 `ssh.listLeases` 按需拉取）。
@@ -2278,7 +2280,11 @@ final class HostModel: Identifiable {
           }
         }
         if let event = HostAdminEvent(json: json) {
-          if case .settingsChanged(let settings) = event { setCloudEnabled(settings.cloudEnabled) }
+          switch event {
+          case .settingsChanged(let settings): setCloudEnabled(settings.cloudEnabled)
+          case .remoteChanged(let status): applyRemoteStatus(status)
+          default: break
+          }
           app?.pairingRequests.receive(event, from: self)
         }
         if let (sessionId, list) = SessionViewer.event(json) { viewers[sessionId] = list.isEmpty ? nil : list }
@@ -2350,6 +2356,12 @@ final class HostModel: Identifiable {
       Task { @MainActor in self?.followers[id] = nil }
     }
     return stream
+  }
+
+  /// Updates confirmed two-way paired device -> host ID links from `remote.status` / `remote.changed`.
+  func applyRemoteStatus(_ status: RemoteAccessStatus) {
+    let links = BotHomeHost.pairedDeviceHostIds(from: status.devices)
+    if pairedDeviceHostIds != links { pairedDeviceHostIds = links }
   }
 
   /// Updates cached host cloud availability from a settings read or live `settings.changed` event.
@@ -2613,10 +2625,11 @@ final class HostModel: Identifiable {
       async let inboxList = try? client.agentInboxList(status: .all)
       async let providersList = try? client.listProviders()
       async let agentProvidersMap = try? client.listAllAgentProviders()
+      async let remoteStatusRead = try? client.remoteStatus()
       async let rdStatusTask: Void = refreshRemoteDesktopStatus()
-      let (tasks, bots, targets, cloud, noProject, inbox, loadedProviders, loadedAgentProviders, _) = await (
+      let (tasks, bots, targets, cloud, noProject, inbox, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
         tasksList, botsList, targetsList, hostCloud, noProjectRead, inboxList, providersList, agentProvidersMap,
-        rdStatusTask
+        remoteStatusRead, rdStatusTask
       )
       guard !Task.isCancelled, connectionRecovery.reloadSucceeded(generation: generation) else {
         await screensBack
@@ -2638,6 +2651,7 @@ final class HostModel: Identifiable {
       if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox) }
       if let loadedProviders { providers = loadedProviders }
       if let loadedAgentProviders { agentProviders = loadedAgentProviders }
+      if let remoteStatus { applyRemoteStatus(remoteStatus) }
       cachedAt = nil
       listsDropped = false
       saveLists()

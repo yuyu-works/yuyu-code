@@ -227,8 +227,8 @@ extension NeedItem {
       summary.origin == .botMain || summary.origin == .botWork,
       let ref = summary.bot
     else { return nil }
-    let homeId = ref.homeHostId ?? host.id
-    let bot = app.host(homeId)?.bot(ref.botId) ?? host.bot(ref.botId)
+    let homeId = app.resolveBotHomeHost(for: ref, on: host.id)
+    let bot = app.host(homeId)?.bot(ref.botId)
     let name = bot?.name ?? ref.botName ?? String(localized: "Bot")
     let chatId = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id)?.id : nil
     return NeedBot(ref: BotRef(hostId: homeId, botId: ref.botId), bot: bot, name: name, chatId: chatId)

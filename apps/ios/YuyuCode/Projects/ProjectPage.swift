@@ -546,13 +546,9 @@ struct ProjectPage: View {
       .sorted { $0.updatedAt > $1.updatedAt }
     return activeSummaries.compactMap { summary -> ProjectBotWorkItem? in
       guard let ref = summary.bot else { return nil }
-      let homes = ([ref.homeHostId.flatMap(app.host)].compactMap { $0 }) + [host] + app.hosts
-      for home in homes {
-        if let bot = home.bot(ref.botId) {
-          return ProjectBotWorkItem(bot: bot, home: home, summary: summary)
-        }
-      }
-      return nil
+      let homeId = app.resolveBotHomeHost(for: ref, on: host.id)
+      guard let home = app.host(homeId), let bot = home.bot(ref.botId) else { return nil }
+      return ProjectBotWorkItem(bot: bot, home: home, summary: summary)
     }
   }
 

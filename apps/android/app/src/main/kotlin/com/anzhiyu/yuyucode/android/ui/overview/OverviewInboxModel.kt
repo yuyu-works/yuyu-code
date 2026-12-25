@@ -9,6 +9,7 @@ import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
@@ -789,6 +790,7 @@ internal fun buildOverviewLiveJobs(
 ): List<OverviewLiveJob> {
     val out = mutableListOf<OverviewLiveJob>()
     val seenSessions = HashSet<String>()
+    val hostStatesById = scopedHosts.associate { (h, st) -> h.id to st }
 
     for ((host, state) in scopedHosts) {
         // 1. Active Bot dispatches
@@ -889,7 +891,10 @@ internal fun buildOverviewLiveJobs(
             if (!waiting && !running && !paused) continue
             seenSessions.add(composite)
             val isBot = summary.isBotMain || summary.isBotWork
-            val bot = summary.bot?.botId?.let { state.bot(it) }
+            val bot = summary.bot?.let { ref ->
+                val homeId = resolveBotHomeHostId(host.id, ref, hostStatesById)
+                hostStatesById[homeId]?.bot(ref.botId)
+            }
             val jobState = when {
                 waiting -> OverviewLiveJobState.NeedsYou
                 running -> OverviewLiveJobState.Running
@@ -909,7 +914,7 @@ internal fun buildOverviewLiveJobs(
                     taskId = summary.task?.taskId,
                     projectPath = summary.projectPath,
                     projectLabel = if (summary.scratch) YuyuStrings.t("No project") else state.projectName(summary.projectPath),
-                    title = bot?.name?.let { bName ->
+                    title = (bot?.name ?: summary.bot?.botName)?.let { bName ->
                         val base = summary.displayTitle
                         if (base.startsWith(bName)) base else "$bName · $base"
                     } ?: summary.displayTitle,

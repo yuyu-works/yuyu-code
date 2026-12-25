@@ -319,19 +319,22 @@ struct SessionScreen: View {
   private var botWorkHeaderPillView: AnyView? {
     guard showsBotWorkPill else { return nil }
     let botRef = summary?.bot
-    let homeHost = botRef?.homeHostId.flatMap { app.host($0) } ?? model.host
-    let bot = botRef.flatMap { homeHost.bot($0.botId) }
+    let homeHost = botRef.flatMap { app.host(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
+    let bot = botRef.flatMap { homeHost?.bot($0.botId) }
     let botName = bot?.name ?? botRef?.botName ?? String(localized: "Bot")
-    let openChat: (() -> Void)? = botRef.map { ref in
-      let target = BotRef(hostId: homeHost.id, botId: ref.botId)
-      return {
-        if hasBackButton, app.isDirectlyBelowCurrent(.bot(target)) {
-          dismiss()
-        } else {
-          app.open(target)
+    let openChat: (() -> Void)? =
+      if let ref = botRef, let homeHost {
+        {
+          let target = BotRef(hostId: homeHost.id, botId: ref.botId)
+          if hasBackButton, app.isDirectlyBelowCurrent(.bot(target)) {
+            dismiss()
+          } else {
+            app.open(target)
+          }
         }
+      } else {
+        nil
       }
-    }
     return AnyView(
       BotWorkHeaderPill(bot: bot, botName: botName, homeHost: homeHost, openBotChat: openChat)
         .transition(.opacity)
@@ -1789,10 +1792,10 @@ struct SessionScreen: View {
     // A step's session goes with its task: no pin, archive or delete of its own.
     let task = step?.summary
     let botTarget: BotRef? = {
-      guard summary.isBotWork, let botId = summary.bot?.botId else { return nil }
-      let homeId = summary.bot?.homeHostId ?? model.host.id
-      guard app.host(homeId)?.bot(botId) != nil else { return nil }
-      return BotRef(hostId: homeId, botId: botId)
+      guard summary.isBotWork, let ref = summary.bot else { return nil }
+      let homeId = app.resolveBotHomeHost(for: ref, on: model.host.id)
+      guard app.host(homeId)?.bot(ref.botId) != nil else { return nil }
+      return BotRef(hostId: homeId, botId: ref.botId)
     }()
     let projectTarget =
       (task == nil && !summary.isBotWork && summary.origin != .botMain && summary.origin != .routine)

@@ -1,0 +1,151 @@
+import Foundation
+import Testing
+
+@testable import YuyuKit
+
+@Suite("Bot home host resolution")
+struct BotHomeHostTests {
+  private let hostA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  private let hostB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  private let deviceA = "11111111111111111111111111111111"
+  private let deviceUnknown = "99999999999999999999999999999999"
+  private let botId = "bot-shared-01"
+
+  @Test func decodesConfirmedTwoWayHostIdOnPairedDevice() throws {
+    let json = """
+      {
+        "state": "on",
+        "hostName": "Laptop B",
+        "systemName": "Laptop B",
+        "devices": [
+          {
+            "id": "\(deviceA)",
+            "name": "Studio A",
+            "kind": "desktop",
+            "platform": "macOS 26",
+            "model": "",
+            "addedAt": 1000,
+            "lastConnectedAt": 2000,
+            "twoWayHostId": "\(hostA)"
+          },
+          {
+            "id": "22222222222222222222222222222222",
+            "name": "iPhone",
+            "kind": "ios",
+            "platform": "iOS 26",
+            "model": "iPhone",
+            "addedAt": 1000,
+            "lastConnectedAt": null
+          }
+        ],
+        "online": ["\(deviceA)"],
+        "direct": { "state": "off" },
+        "relay": { "state": "off" }
+      }
+      """
+    let status = try JSONDecoder().decode(RemoteAccessStatus.self, from: Data(json.utf8))
+    #expect(status.devices.count == 2)
+    #expect(status.devices[0].twoWayHostId == hostA)
+    #expect(status.devices[1].twoWayHostId == nil)
+    #expect(BotHomeHost.pairedDeviceHostIds(from: status.devices) == [deviceA: hostA])
+  }
+
+  @Test func resolvesCrossHostSenderWithoutConfusingDuplicateBotsOrMisroutingUnknownApprovals() {
+    let workRef = BotSessionRef(botId: botId, role: .work, requestId: "req-a1", homeHostId: deviceA)
+    let workRefNoReq = BotSessionRef(botId: botId, role: .work, homeHostId: deviceA)
+
+    // 1. Same-host work (nil homeHostId) resolves to sessionHostId.
+    #expect(
+      BotHomeHost.resolve(
+        sessionHostId: hostB,
+        bot: BotSessionRef(botId: botId, role: .work, homeHostId: nil),
+        hosts: [
+          BotHomeHostSnapshot(hostId: hostA, botIds: [botId]),
+          BotHomeHostSnapshot(hostId: hostB, botIds: [botId]),
+        ]
+      ) == hostB
+    )
+
+    // 2. Both hosts connected with confirmed twoWayHostId on B -> resolves even without requestId,
+    //    and even when both A and B own a synced Bot with the same botId.
+    let viaPairing = [
+      BotHomeHostSnapshot(hostId: hostA, botIds: [botId]),
+      BotHomeHostSnapshot(
+        hostId: hostB,
+        pairedDeviceHostIds: [deviceA: hostA],
+        botIds: [botId]
+      ),
+    ]
+    #expect(BotHomeHost.resolve(sessionHostId: hostB, bot: workRefNoReq, hosts: viaPairing) == hostA)
+    #expect(BotHomeHost.resolve(sessionHostId: hostB, bot: workRef, hosts: viaPairing) == hostA)
+
+    // 3. No twoWayHostId yet -> resolves from A's own Bot + request record, and learns for sibling sessions.
+    let viaRequests = [
+      BotHomeHostSnapshot(hostId: hostA, botIds: [botId], botRequestIds: ["req-a1"]),
+      BotHomeHostSnapshot(hostId: hostB, botIds: [botId], botRequestIds: ["req-b1"], workBotRefs: [workRef]),
+    ]
+    #expect(BotHomeHost.resolve(sessionHostId: hostB, bot: workRef, hosts: viaRequests) == hostA)
+    #expect(BotHomeHost.resolve(sessionHostId: hostB, bot: workRefNoReq, hosts: viaRequests) == hostA)
+
+    // 4. Bot ID alone without pairing or request is never enough.
+    #expect(
+      BotHomeHost.resolve(
+        sessionHostId: hostB,
+        bot: workRefNoReq,
+        hosts: [
+          BotHomeHostSnapshot(hostId: hostA, botIds: [botId]),
+          BotHomeHostSnapshot(hostId: hostB, botIds: [botId]),
+        ]
+      ) == deviceA
+    )
+
+    // 5. Pairing pointing to an unpaired/removed computer is not resolved.
+    #expect(
+      BotHomeHost.resolve(
+        sessionHostId: hostB,
+        bot: workRefNoReq,
+        hosts: [
+          BotHomeHostSnapshot(hostId: hostB, pairedDeviceHostIds: [deviceA: hostA], botIds: [botId])
+        ]
+      ) == deviceA
+    )
+
+    // 6. Unrecognized deviceId stays as-is (never becomes hostB) and approval routing never targets
+    //    or falls back to hostB's same-ID Bot main session.
+    let unknownRef = BotSessionRef(botId: botId, role: .work, requestId: "req-other", homeHostId: deviceUnknown)
+    let unknownHome = BotHomeHost.resolve(sessionHostId: hostB, bot: unknownRef, hosts: viaRequests)
+    #expect(unknownHome == deviceUnknown)
+    let route = BotWorkApprovalRouting.resolveRoute(
+      workHostId: hostB,
+      workSessionId: "s-work-unknown",
+      workRequest: nil,
+      botHomeHostId: unknownHome,
+      botHomeHostOnline: false,
+      botMainSessionId: nil,
+      botsLoaded: true,
+      directRestrictedByHost: false
+    )
+    #expect(
+      route
+        == .direct(
+          targetHostId: hostB,
+          targetSessionId: "s-work-unknown",
+          fallbackHostId: nil,
+          fallbackSessionId: nil
+        )
+    )
+
+    // 7. Moved bot_main chat does not teach device->host mapping.
+    let movedMain = BotSessionRef(botId: botId, role: .main, requestId: "req-a1", homeHostId: deviceA)
+    #expect(
+      BotHomeHost.resolve(
+        sessionHostId: hostB,
+        bot: movedMain,
+        hosts: [
+          BotHomeHostSnapshot(hostId: hostA, botIds: [botId], botRequestIds: ["req-a1"]),
+          BotHomeHostSnapshot(hostId: hostB, botIds: [botId], workBotRefs: [movedMain]),
+        ]
+      ) == deviceA
+    )
+  }
+}

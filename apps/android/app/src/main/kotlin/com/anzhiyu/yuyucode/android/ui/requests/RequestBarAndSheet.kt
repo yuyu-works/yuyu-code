@@ -862,7 +862,7 @@ private fun RequestSheetPage(
                         val botHomeState = botHomeHost?.state?.collectAsState()?.value
                         val matchingWorkReq = if (isBotWorkSession) {
                             findBotWorkRequest(
-                                requests = botHomeState?.botRequests ?: item.hostState.botRequests,
+                                requests = botHomeState?.botRequests.orEmpty(),
                                 workSessionId = item.sessionId!!,
                                 explicitRequestId = sessionSummary?.bot?.requestId,
                             )
@@ -1253,12 +1253,15 @@ internal fun NeedItemMark(
     size: Dp = 30.dp,
 ) {
     val colors = Palette.colors
-    if (bot != null && bot.bot != null) {
+    val avatarHost = bot?.let {
+        if (it.hostId == item.host.id) item.host else item.host.app?.hostById(it.hostId)
+    }
+    if (bot != null && bot.bot != null && avatarHost != null) {
         BotAvatarView(
             avatar = bot.bot.avatar,
             name = bot.name,
             size = size,
-            host = item.host,
+            host = avatarHost,
             botId = bot.botId,
         )
     } else {

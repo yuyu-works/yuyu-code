@@ -475,7 +475,7 @@ struct SessionNodeRow: View, Equatable {
               ref: botRef,
               bot: resolvedBot?.bot,
               botHost: resolvedBot?.host,
-              sourceLabel: host.botSourceLabel(for: summary)
+              sourceLabel: resolvedBot?.host.botSourceLabel(for: summary)
             )
           } else {
             Image(icon: .bot)

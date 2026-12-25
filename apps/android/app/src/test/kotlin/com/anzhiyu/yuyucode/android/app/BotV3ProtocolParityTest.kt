@@ -19,7 +19,16 @@ import com.anzhiyu.yuyucode.android.ui.bots.BotSettingsTab
 import com.anzhiyu.yuyucode.android.ui.bots.BotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkExecutionLevel
+import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkMainAnswerSession
 import com.anzhiyu.yuyucode.android.ui.bots.shouldFallbackFromBotWorkDirectError
+import com.anzhiyu.yuyucode.kit.model.BotSessionRef
+import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.SessionAttention
+import com.anzhiyu.yuyucode.kit.model.SessionOrigin
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import org.junit.jupiter.api.Assertions.assertNull
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -296,5 +305,144 @@ class BotV3ProtocolParityTest {
         assertEquals("allow_permanent", sent.params["decision"]!!.jsonPrimitive.content)
         assertEquals(true, sent.params["registerProject"]!!.jsonPrimitive.booleanOrNull)
         assertTrue(answerer.of("s-bot").hides(ask))
+    }
+
+    @Test
+    fun `cross-host bot_work resolves home host in NeedItem, external context, and approval routing without misrouting unknown senders`() {
+        val hostAId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        val hostBKnown = KnownHost(name = "Laptop B", publicKey = ByteArray(32) { 7 })
+        val hostBId = hostBKnown.id
+        val deviceA = "11111111111111111111111111111111"
+        val deviceUnknown = "99999999999999999999999999999999"
+        val sharedBotId = "bot-shared"
+
+        val alphaBot = BotView(id = sharedBotId, name = "Alpha Bot", mainSessionId = "s-main-a")
+        val betaBot = BotView(id = sharedBotId, name = "Beta Bot", mainSessionId = "s-main-b")
+        val fromA = SessionSummary(
+            id = "s-work-a",
+            agentId = "claude-code",
+            projectPath = "/repo",
+            title = "Run checks",
+            status = SessionStatus.AWAITING_PERMISSION,
+            permissionCount = 1,
+            attention = SessionAttention.PERMISSION,
+            createdAt = 1_000.0,
+            updatedAt = 2_000.0,
+            origin = SessionOrigin.BOT_WORK,
+            bot = BotSessionRef(
+                botId = sharedBotId,
+                role = BotSessionRef.Role.WORK,
+                homeHostId = deviceA,
+                requestId = "req-a",
+                botName = "Snapshot A",
+            ),
+        )
+        val fromUnknown = fromA.copy(
+            id = "s-work-unknown",
+            bot = BotSessionRef(
+                botId = sharedBotId,
+                role = BotSessionRef.Role.WORK,
+                homeHostId = deviceUnknown,
+                requestId = "req-unknown",
+                botName = "Third Bot",
+            ),
+        )
+
+        val stateA = HostUiState(
+            id = hostAId,
+            name = "Studio A",
+            bots = listOf(alphaBot),
+            botRequests = listOf(
+                BotRequest(
+                    id = "req-a",
+                    botId = sharedBotId,
+                    sessionId = "s-work-a",
+                    status = BotRequestStatus.WaitingUser,
+                    escalatedSessionId = "s-main-a",
+                ),
+            ),
+        )
+        val stateB = HostUiState(
+            id = hostBId,
+            name = "Laptop B",
+            bots = listOf(betaBot),
+            sessions = listOf(fromA, fromUnknown),
+            pairedDeviceHostIds = mapOf(deviceA to hostAId),
+        )
+        val hostStatesById = mapOf(hostAId to stateA, hostBId to stateB)
+
+        val hostBModel = HostModel(
+            knownHost = hostBKnown,
+            channel = FixtureChannel(),
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            // 1. NeedItem.bot & openRoute resolve deviceA -> hostA (Alpha Bot), never hostB's Beta Bot.
+            val itemA = NeedItem(
+                host = hostBModel,
+                hostState = stateB,
+                node = null,
+                kind = NeedItem.Kind.Session(fromA),
+                parentTitle = null,
+                askedAt = 2_000.0,
+            )
+            val needBotA = itemA.bot(hostStatesById)
+            assertEquals(hostAId, needBotA?.hostId)
+            assertEquals("Alpha Bot", needBotA?.name)
+            assertEquals(AppRoute.BotPage(hostAId, sharedBotId), itemA.openRoute(hostStatesById))
+
+            // 2. Unrecognized sender stays as deviceUnknown, bot is null, openRoute falls back to session,
+            //    and approval routing never targets or falls back to hostB's duplicate Beta Bot.
+            val itemUnknown = NeedItem(
+                host = hostBModel,
+                hostState = stateB,
+                node = null,
+                kind = NeedItem.Kind.Session(fromUnknown),
+                parentTitle = null,
+                askedAt = 2_000.0,
+            )
+            val needBotUnknown = itemUnknown.bot(hostStatesById)
+            assertEquals(deviceUnknown, needBotUnknown?.hostId)
+            assertNull(needBotUnknown?.bot)
+            assertEquals("Third Bot", needBotUnknown?.name)
+            assertEquals(AppRoute.Session(SessionRef(hostBId, "s-work-unknown")), itemUnknown.openRoute(hostStatesById))
+            assertNull(
+                resolveBotWorkMainAnswerSession(
+                    isBotWorkSession = true,
+                    request = workPermissionRequest,
+                    needBot = needBotUnknown,
+                ),
+            )
+            assertEquals(
+                BotWorkApprovalRoute.Direct(
+                    targetHostId = hostBId,
+                    targetSessionId = "s-work-unknown",
+                    fallbackHostId = null,
+                    fallbackSessionId = null,
+                ),
+                resolveBotWorkApprovalRoute(
+                    isBotWorkSession = true,
+                    request = workPermissionRequest,
+                    workHostId = hostBId,
+                    workSessionId = "s-work-unknown",
+                    workRequest = null,
+                    botHomeHostId = needBotUnknown?.hostId,
+                    botHomeHostOnline = false,
+                    botMainSessionId = needBotUnknown?.bot?.mainSessionId,
+                ),
+            )
+
+            // 3. External session context resolves deviceA -> hostA and does not claim Beta Bot for unknown.
+            val ctxA = resolveExternalSessionContext(hostBId, "s-work-a", hostStatesById)
+            assertEquals(hostAId, ctxA?.botHomeHostId)
+            assertEquals(true, ctxA?.botKnown)
+
+            val ctxUnknown = resolveExternalSessionContext(hostBId, "s-work-unknown", hostStatesById)
+            assertEquals(deviceUnknown, ctxUnknown?.botHomeHostId)
+            assertEquals(false, ctxUnknown?.botKnown)
+        } finally {
+            hostBModel.stop()
+        }
     }
 }

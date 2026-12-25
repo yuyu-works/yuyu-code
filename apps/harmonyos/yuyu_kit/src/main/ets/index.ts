@@ -98,6 +98,7 @@ export * from './model/PersonalAgentJobs';
 export * from './model/BotPrompt';
 export * from './model/BotScreens';
 export * from './model/BotTaskHelpers';
+export * from './model/BotHomeHost';
 export * from './model/BotWorkApproval';
 export * from './model/MemoryModels';
 export * from './model/SessionSubagents';

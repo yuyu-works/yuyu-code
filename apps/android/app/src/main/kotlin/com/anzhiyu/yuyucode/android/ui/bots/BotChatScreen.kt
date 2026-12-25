@@ -203,6 +203,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ProjectFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
+import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.createRemoteMediaViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
@@ -492,9 +493,11 @@ fun BotChatScreen(
             )
         }
         // 同时收集已配对主机上存在未决权限的活跃 bot_work 会话
+        val hostStatesById = allHostPairs.associate { (h, st) -> h.id to st }
         for ((h, st) in allHostPairs) {
             for (s in st.sessions) {
                 if (!s.isBotWork || s.bot?.botId != bot.id) continue
+                if (resolveBotHomeHostId(h.id, s.bot, hostStatesById) != host.id) continue
                 if (s.prepared != null || st.isSessionArchived(s.id)) continue
                 if (s.permissionCount <= 0) continue
                 val key = "${h.id}/${s.id}"

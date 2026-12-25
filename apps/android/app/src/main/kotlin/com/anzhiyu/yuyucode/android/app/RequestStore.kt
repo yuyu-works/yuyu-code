@@ -131,8 +131,13 @@ internal data class NeedItem(
         if (!summary.isBotWork && !summary.isBotMain) return null
         val ref = summary.bot
         if (ref != null) {
-            val homeId = ref.homeHostId ?: host.id
-            val bot = hostStatesById[homeId]?.bot(ref.botId) ?: hostState.bot(ref.botId)
+            val effectiveStates = if (host.id in hostStatesById) {
+                hostStatesById
+            } else {
+                hostStatesById + (host.id to hostState)
+            }
+            val homeId = resolveBotHomeHostId(host.id, ref, effectiveStates)
+            val bot = effectiveStates[homeId]?.bot(ref.botId)
             val displayName = bot?.name ?: ref.botName ?: YuyuStrings.t("Bot")
             val chatId = if (summary.isBotMain) {
                 bot?.chatForSessionId(summary.id)?.id ?: bot?.defaultChat?.id

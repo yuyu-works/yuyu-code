@@ -1457,12 +1457,19 @@ export struct SessionDetailPage {
       this.otherViewers().length > 0;
   }
 
+  private activeBotHomeHostId(): string {
+    return this.store.resolveBotHomeHost(this.resolvedHostId(), this.store.activeSummary?.bot);
+  }
+
+  private canOpenActiveBot(): boolean {
+    const botRef = this.store.activeSummary?.bot;
+    return botRef !== undefined && botRef.botId.length > 0 && this.store.hasPairedHost(this.activeBotHomeHostId());
+  }
+
   private activeBotName(): string {
     const botRef = this.store.activeSummary?.bot;
     if (botRef === undefined || botRef.botId.length === 0) return '';
-    const homeHostId = botRef.homeHostId !== undefined && botRef.homeHostId.length > 0
-      ? botRef.homeHostId : this.resolvedHostId();
-    return this.store.botById(homeHostId, botRef.botId)?.name ?? '';
+    return this.store.botById(this.activeBotHomeHostId(), botRef.botId)?.name ?? botRef.botName ?? '';
   }
 
   private hasAnotherOnlineHost(): boolean {
@@ -1695,8 +1702,8 @@ export struct SessionDetailPage {
   private openBotWorkFallbackChat(): void {
     const botRef = this.store.activeSummary?.bot;
     if (botRef === undefined || botRef.botId.length === 0) return;
-    const homeHostId = botRef.homeHostId !== undefined && botRef.homeHostId.length > 0
-      ? botRef.homeHostId : this.resolvedHostId();
+    const homeHostId = this.activeBotHomeHostId();
+    if (!this.store.hasPairedHost(homeHostId)) return;
     const bot = this.store.botById(homeHostId, botRef.botId);
     let chatId = 'main';
     if (bot !== undefined) {
@@ -2215,6 +2222,7 @@ export struct SessionDetailPage {
             if (this.showsBotWorkHeaderPill()) {
               BotWorkHeaderPill({
                 botName: this.activeBotName(),
+                canTap: this.canOpenActiveBot(),
                 palette: this.palette,
                 lang: this.strings.language,
                 textSizeIndex: this.store.textSizeIndex,
@@ -2733,8 +2741,7 @@ export struct SessionDetailPage {
                     .fontColor(this.palette.ink)
                     .layoutWeight(1)
                     .maxLines(2);
-                  if (this.store.activeSummary?.bot?.botId !== undefined &&
-                    this.store.activeSummary.bot.botId.length > 0) {
+                  if (this.canOpenActiveBot()) {
                     Button(botV2Strings(this.strings.language).answerInBotChat, { type: ButtonType.Normal })
                       .height(32)
                       .padding({ left: 10, right: 10 })
@@ -2944,7 +2951,7 @@ export struct SessionDetailPage {
           canMute: this.store.canMuteHost(this.resolvedHostId()),
           isMuted: this.store.isSessionMuted(this.sessionId),
           hasBot: this.store.activeSummary?.bot?.botId !== undefined &&
-            this.store.botById(this.resolvedHostId(), this.store.activeSummary.bot.botId) !== undefined,
+            this.store.botById(this.activeBotHomeHostId(), this.store.activeSummary.bot.botId) !== undefined,
           outlineCount: this.outlineEntries.length,
           supportsBranches: this.supportsNativeBranches(),
           palette: this.palette,
@@ -2993,7 +3000,12 @@ export struct SessionDetailPage {
             this.onBack();
           },
           onDelete: (): void => this.confirmDeleteSession(),
-          onOpenBotChat: (botId: string): void => this.onOpenBot(this.resolvedHostId(), botId),
+          onOpenBotChat: (botId: string): void => {
+            const homeHostId = this.activeBotHomeHostId();
+            if (this.store.hasPairedHost(homeHostId)) {
+              this.onOpenBot(homeHostId, botId);
+            }
+          },
           onDetachBotSession: (): void => { void this.handleDetachBotSession(); },
           onOpenParentSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
           onSwitchAgent: (agentId: string): void => {

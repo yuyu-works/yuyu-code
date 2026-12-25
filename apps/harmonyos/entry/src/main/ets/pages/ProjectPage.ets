@@ -280,11 +280,12 @@ export struct ProjectPage {
     const out: BotView[] = [];
     const seen = new Set<string>();
     for (let i = 0; i < work.length; i++) {
-      const botId = work[i].bot?.botId;
-      if (botId === undefined || seen.has(botId)) continue;
-      seen.add(botId);
-      const found = this.store.bots.find((b: BotView): boolean => b.id === botId);
-      if (found !== undefined) out.push(found);
+      const found = this.store.resolveBotForSession(work[i].hostId, work[i].bot);
+      if (found === undefined) continue;
+      const key = `${found.hostId}/${found.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(found);
     }
     return out;
   }

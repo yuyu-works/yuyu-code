@@ -1962,8 +1962,11 @@ export struct BotWorkReadOnlyBar {
   }
 
   private homeHostId(): string {
-    const raw = this.botRef()?.homeHostId;
-    return (raw !== undefined && raw.length > 0) ? raw : this.sessionHostId();
+    return this.store.resolveBotHomeHost(this.sessionHostId(), this.botRef());
+  }
+
+  private canOpenBot(): boolean {
+    return this.store.hasPairedHost(this.homeHostId());
   }
 
   private bot(): BotView | undefined {
@@ -2136,7 +2139,7 @@ export struct BotWorkReadOnlyBar {
             .onClick((): void => { if (this.online && !this.isStopping()) void this.performStop(); });
           }
 
-          if (this.botRef()?.botId !== undefined && this.botRef()!.botId.length > 0) {
+          if (this.botRef()?.botId !== undefined && this.botRef()!.botId.length > 0 && this.canOpenBot()) {
             Row({ space: 6 }) {
               YuyuIcon({ icon: 'chat', iconSize: 14, tint: this.palette.primaryInk });
               Text(botV2Strings(this.lang).tellBot.replace('{name}', this.botName()))

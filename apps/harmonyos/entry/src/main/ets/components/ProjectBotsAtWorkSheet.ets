@@ -28,18 +28,12 @@ export struct ProjectBotsAtWorkSheet {
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
 
-  private resolveBot(session: SessionSummary): BotView | undefined {
-    const botId = session.bot?.botId;
-    if (botId === undefined || botId.length === 0) return undefined;
-    const homeHostId = (session.bot?.homeHostId !== undefined && session.bot.homeHostId.length > 0)
-      ? session.bot.homeHostId : session.hostId;
-    return this.store.botById(homeHostId, botId) ??
-      this.store.bots.find((b: BotView): boolean => b.id === botId);
+  private resolveHomeHostId(session: SessionSummary): string {
+    return this.store.resolveBotHomeHost(session.hostId, session.bot);
   }
 
-  private resolveHomeHostId(session: SessionSummary): string {
-    const h = session.bot?.homeHostId;
-    return (h !== undefined && h.length > 0) ? h : session.hostId;
+  private resolveBot(session: SessionSummary): BotView | undefined {
+    return this.store.resolveBotForSession(session.hostId, session.bot);
   }
 
   build() {
@@ -151,7 +145,8 @@ export struct ProjectBotsAtWorkSheet {
                       this.onOpenSession(s.id);
                     });
 
-                  if (s.bot?.botId !== undefined && s.bot.botId.length > 0) {
+                  if (s.bot?.botId !== undefined && s.bot.botId.length > 0 &&
+                    this.store.hasPairedHost(this.resolveHomeHostId(s))) {
                     Button(
                       botV2Strings(this.lang).openNamedBotAction.replace('{name}', this.resolveBot(s)?.name ?? s.bot.botName ?? 'Bot'),
                       { type: ButtonType.Normal },

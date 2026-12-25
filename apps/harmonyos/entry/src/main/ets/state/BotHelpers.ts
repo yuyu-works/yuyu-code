@@ -7,6 +7,8 @@ import {
   botChatForSessionId,
   botDeliveryAwaitsAction,
   botWorkRequestWaits,
+  buildBotHomeHostSnapshots,
+  resolveBotHomeHost,
   handoffJobState,
   isBotRequestAwaitingApproval,
   isBotRequestCutOff,
@@ -21,6 +23,7 @@ import type {
   BotChat,
   BotDeliveryEntry,
   BotHandoffView,
+  BotHomeHostSnapshot,
   BotHostAgent,
   BotHostProject,
   BotHostTarget,
@@ -373,11 +376,18 @@ export function collectWaitingBotWork(
   allBotSessions: SessionSummary[],
   hosts: HostSummary[],
   allBots: BotView[] = [],
+  hostSnapshots?: ReadonlyArray<BotHomeHostSnapshot>,
 ): WaitingBotWorkItem[] {
   const hostById = new Map<string, HostSummary>();
   for (const h of hosts) hostById.set(h.id, h);
   const summaryByFullId = new Map<string, SessionSummary>();
   for (const s of allBotSessions) summaryByFullId.set(s.id, s);
+  const snapshots = hostSnapshots ?? buildBotHomeHostSnapshots(
+    hosts,
+    allBots.length > 0 ? allBots : bots,
+    allRequests,
+    allBotSessions,
+  );
 
   const seen = askedElsewhere(
     (bot: BotView): boolean => bots.some((b: BotView): boolean => b.hostId === bot.hostId && b.id === bot.id),
@@ -423,6 +433,9 @@ export function collectWaitingBotWork(
 
     for (const summary of allBotSessions) {
       if (summary.archivedAt !== undefined || summary.origin !== 'bot_work' || summary.bot?.botId !== bot.id) {
+        continue;
+      }
+      if (resolveBotHomeHost(summary.hostId, summary.bot, snapshots) !== bot.hostId) {
         continue;
       }
       if (summary.phase !== 'needs_you' && summary.pendingRequestCount <= 0) continue;

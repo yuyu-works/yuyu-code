@@ -1348,21 +1348,30 @@ final class AppModel {
     return ids
   }
 
-  /// Resolves the owning Bot and its home host for a session's Bot metadata, checking `homeHostId`
-  /// first and falling back to `fallbackHost` or any paired host.
+  /// Builds per-host ownership snapshots for `BotHomeHost.resolve`.
+  func botHomeHostSnapshots() -> [BotHomeHostSnapshot] {
+    hosts.map { h in
+      BotHomeHostSnapshot(
+        hostId: h.id,
+        pairedDeviceHostIds: h.pairedDeviceHostIds,
+        botIds: Set(h.bots.map(\.id)),
+        botRequestIds: Set(h.botRequests.map(\.id)),
+        workBotRefs: h.summaries.values.compactMap { $0.origin == .botWork ? $0.bot : nil }
+      )
+    }
+  }
+
+  /// Resolves the owning computer host ID for a Bot session running on `sessionHostId`.
+  func resolveBotHomeHost(for ref: BotSessionRef, on sessionHostId: String) -> String {
+    BotHomeHost.resolve(sessionHostId: sessionHostId, bot: ref, hosts: botHomeHostSnapshots())
+  }
+
+  /// Resolves the owning Bot and its home host for a session's Bot metadata without ever falling
+  /// back to a synced Bot with the same ID on another computer when the sender is unrecognized.
   func resolveBot(for ref: BotSessionRef, fallbackHost: HostModel) -> (bot: BotView, host: HostModel)? {
-    if let homeId = ref.homeHostId, let home = host(homeId), let bot = home.bot(ref.botId) {
-      return (bot, home)
-    }
-    if let bot = fallbackHost.bot(ref.botId) {
-      return (bot, fallbackHost)
-    }
-    for candidate in hosts {
-      if let bot = candidate.bot(ref.botId) {
-        return (bot, candidate)
-      }
-    }
-    return nil
+    let homeId = resolveBotHomeHost(for: ref, on: fallbackHost.id)
+    guard let home = host(homeId), let bot = home.bot(ref.botId) else { return nil }
+    return (bot, home)
   }
 
   /// 在首页编辑电脑顺序时重排当前可见主机，同时保留其他账号主机的原槽位。
@@ -1948,8 +1957,8 @@ final class AppModel {
     }
     let botRef = summary?.bot ?? sessionView?.bot
     let botId = botRef?.botId
-    let botHomeHostId = botRef?.homeHostId
-    let resolvedBotHomeId = botHomeHostId ?? host.id
+    let resolvedBotHomeId = botRef.map { resolveBotHomeHost(for: $0, on: host.id) } ?? host.id
+    let botHomeHostId = botRef != nil ? resolvedBotHomeId : nil
     let resolvedBot = botId.flatMap { self.host(resolvedBotHomeId)?.bot($0) }
     let botKnown = resolvedBot != nil
     let botChatId = origin == .botMain ? resolvedBot?.chat(forSessionId: sessionId)?.id : nil

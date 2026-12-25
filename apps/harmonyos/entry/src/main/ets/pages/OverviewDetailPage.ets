@@ -805,8 +805,11 @@ export struct OverviewDetailPage {
         return;
       }
       if (n.kind === 'bot_work' && n.botId !== undefined && this.onOpenBot !== undefined) {
-        this.onOpenBot(n.botHomeHostId ?? n.hostId, n.botId);
-        return;
+        const homeId = n.botHomeHostId ?? n.hostId;
+        if (this.store.hasPairedHost(homeId)) {
+          this.onOpenBot(homeId, n.botId);
+          return;
+        }
       }
     }
     if (item.kind === 'bot_delivery' && item.botRequest !== undefined) {

@@ -1341,6 +1341,9 @@ struct Index {
     const stacks: Record<string, ExternalNavRoute[]> = {};
     stacks[tab] = this.currentExternalStack();
     const hostId = summary?.hostId ?? fullSessionId.split('/')[0];
+    const resolvedBotHomeHostId = summary?.bot !== undefined
+      ? this.store.resolveBotHomeHost(summary.hostId, summary.bot)
+      : undefined;
     const ctx: ExternalSessionContext | undefined = summary !== undefined ? {
       hostId: summary.hostId,
       sessionId: fullSessionId,
@@ -1349,8 +1352,10 @@ struct Index {
       scratch: summary.scratch === true,
       parentId: summary.parentId,
       botId: summary.bot?.botId,
+      botHomeHostId: resolvedBotHomeHostId,
       projectKnown: summary.projectPath.length > 0 && this.store.projectFor(summary.hostId, summary.projectPath) !== undefined,
-      botKnown: summary.bot?.botId !== undefined && this.store.bots.some((b): boolean => b.id === summary.bot?.botId),
+      botKnown: summary.bot?.botId !== undefined && resolvedBotHomeHostId !== undefined &&
+        this.store.botById(resolvedBotHomeHostId, summary.bot.botId) !== undefined,
     } : undefined;
     const action = planExternalSession(
       tab,
@@ -1380,7 +1385,10 @@ struct Index {
       return;
     }
     if (item.kind === 'bot_work' && item.botId !== undefined) {
-      this.openBot(item.botHomeHostId ?? item.hostId, item.botId);
+      const homeId = item.botHomeHostId ?? item.hostId;
+      if (this.store.hasPairedHost(homeId)) {
+        this.openBot(homeId, item.botId);
+      }
       return;
     }
     if (item.kind === 'task' && item.task !== undefined) {

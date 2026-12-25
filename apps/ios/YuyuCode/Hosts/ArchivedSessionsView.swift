@@ -607,6 +607,7 @@ struct ArchivedSessionsView: View {
 /// 单条归档会话行（方案 B1）：左侧 `Bubble(30) + summary.mark`，中间标题与轻事实行，
 /// 右侧无底静默恢复/删除双图标按钮。
 private struct ArchivedSessionRow: View {
+  @Environment(AppModel.self) private var app
   let host: HostModel
   let summary: SessionSummary
   let showProject: Bool
@@ -635,8 +636,13 @@ private struct ArchivedSessionRow: View {
                 .foregroundStyle(Palette.ink)
                 .lineLimit(1)
               if let botRef = summary.bot {
+                let resolved = app.resolveBot(for: botRef, fallbackHost: host)
                 BotOriginBadge(
-                  ref: botRef, bot: host.bot(botRef.botId), sourceLabel: host.botSourceLabel(for: summary))
+                  ref: botRef,
+                  bot: resolved?.bot,
+                  botHost: resolved?.host,
+                  sourceLabel: resolved?.host.botSourceLabel(for: summary)
+                )
               }
             }
             factsLine

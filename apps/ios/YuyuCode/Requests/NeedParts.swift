@@ -87,8 +87,14 @@ struct NeedHead: View {
       .font(.footnote)
     case .session(let summary) where item.parentTitle == nil:
       if let botRef = summary.bot {
+        let resolved = app.resolveBot(for: botRef, fallbackHost: host)
         HStack(spacing: 0) {
-          BotOriginBadge(ref: botRef, bot: host.bot(botRef.botId), sourceLabel: host.botSourceLabel(for: summary))
+          BotOriginBadge(
+            ref: botRef,
+            bot: resolved?.bot,
+            botHost: resolved?.host,
+            sourceLabel: resolved?.host.botSourceLabel(for: summary)
+          )
             .layoutPriority(1)
           ProjectHomeFact(icon: host.projectIcon(summary.projectPath), name: host.projectName(summary.projectPath))
             .padding(.leading, gap)
@@ -161,10 +167,11 @@ struct NeedMark: View {
   let item: NeedItem
   let bot: NeedBot?
   var size: CGFloat = 30
+  @Environment(AppModel.self) private var app
 
   var body: some View {
-    if let bot, let shown = bot.bot {
-      BotAvatarView(avatar: shown.avatar, size: size, host: item.host, botId: shown.id, fallbackName: bot.name)
+    if let bot, let shown = bot.bot, let homeHost = app.host(bot.ref.hostId) {
+      BotAvatarView(avatar: shown.avatar, size: size, host: homeHost, botId: shown.id, fallbackName: bot.name)
     } else {
       switch item.kind {
       case .session(let summary): Bubble(size: size) { summary.mark.scaleEffect(size / 30) }

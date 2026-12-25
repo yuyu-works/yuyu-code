@@ -563,9 +563,12 @@ fun BotWorkAttributionChip(
     ref: BotSessionRef,
     sourceBadgeLabel: String? = null,
     modifier: Modifier = Modifier,
+    bot: BotView? = null,
 ) {
     val colors = Palette.colors
-    val handleText = ref.botHandle?.takeIf { it.isNotBlank() }?.let { "@$it" }
+    val handleText = bot?.handle?.takeIf { it.isNotBlank() }?.let { "@$it" }
+        ?: bot?.name?.takeIf { it.isNotBlank() }
+        ?: ref.botHandle?.takeIf { it.isNotBlank() }?.let { "@$it" }
         ?: ref.botName?.takeIf { it.isNotBlank() }
         ?: YuyuStrings.t("Bot")
 
