@@ -1578,6 +1578,9 @@ extension RDRegionTests {
     for claim in [claim, RemoteDesktopControlClaim()] {
       let viewer = bench.watch(claim: claim, takeOver: true)
       try await waitFor { viewer.pictures == 1 }
+      // It knows which one the computer was told about, for what that lets it do later.
+      let id = try #require(viewer.viewerId)
+      #expect(viewer.session.isReplacing(id) == (readsReplaces && claim.replaces != nil))
     }
     let openings = bench.desktop.openings
     #expect(openings.map { $0["replaces"] } == [readsReplaces ? "rd_0123456789abcdef" : nil, nil])
@@ -1656,7 +1659,11 @@ extension RDRegionTests {
   /// and none that reads whose place the next one takes is asked.
   @Test(arguments: FakeNode.goneCodes) func comesBackOnceTheComputersLineWent(_ code: Int) async throws {
     let bench = try await NodeBench(gone: code, readsReplaces: true)
+    // The first time, it goes before the picture is there.
+    bench.desktop.endViewers(at: .connected, justOne: true)
     let screen = await Screen(bench)
+    try await waitFor { await bench.host.desktopCancels.count == 1 }
+    try await bench.time.pass(RDViewerRace.nodeAgain)
     try await waitFor { await screen.pictures == 1 }
     bench.desktop.endAll()
     try await waitFor { await screen.pictures == 2 }
