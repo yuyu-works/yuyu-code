@@ -25,6 +25,12 @@ import {
   type ThreadState,
   type UserContent,
 } from '@shared/thread'
+import {
+  bufferPendingBatch,
+  clonePatchBatch,
+  firstSeq,
+  planPendingBatches,
+} from '@shared/thread-sync'
 import { finishedThought, type ThoughtEntry } from '@shared/thought-auto-translate'
 import {
   advanceWritingActivity,
@@ -521,11 +527,6 @@ function refreshFailed(sessionId: string, error: unknown): void {
   })
 }
 
-/** The first seq a batch covers: its own, or the first of those it merges. */
-function firstSeq(batch: PatchBatch): number {
-  return batch.from ?? batch.seq
-}
-
 // A smaller gap is the request's own delay or ordinary drift; correcting for it would only make the
 // turn's clocks step each time a session is opened.
 const CLOCK_SKEW_MS = 2000
@@ -554,14 +555,12 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
   const now = performance.now()
   let activity = syncWritingActivitySnapshot(writingActivities.get(sessionId), state, now)
   let overflowed = pendingOverflow.delete(sessionId)
-  const buffered = (pending.get(sessionId) ?? [])
-    .filter((batch) => sameEpoch(batch, snapshot))
-    .sort((a, b) => a.seq - b.seq)
+  const buffered = (pending.get(sessionId) ?? []).filter((batch) => sameEpoch(batch, snapshot))
   pending.delete(sessionId)
+  const pendingPlan = planPendingBatches(seq, buffered)
+  if (pendingPlan.refetch) overflowed = true
   const partial = older !== null || gap !== null
-  for (const batch of buffered) {
-    if (batch.seq <= seq) continue
-    if (firstSeq(batch) !== seq + 1) break
+  for (const batch of pendingPlan.apply) {
     const prevState = state
     try {
       state = applyPatches(state, batch.patches, { partial })
@@ -787,15 +786,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
     // The snapshot that waits its turn holds what this batch changes.
     if (!replica || awaitingTurn.has(batch.sessionId)) continue
     if (!replica.state || replica.kept || currentSnapshotInFlight(batch.sessionId)) {
-      if (pendingOverflow.has(batch.sessionId)) continue
-      const list = pending.get(batch.sessionId) ?? []
-      if (list.length >= MAX_PENDING_BATCHES) {
-        pending.delete(batch.sessionId)
-        pendingOverflow.add(batch.sessionId)
-        continue
-      }
-      list.push(batch)
-      pending.set(batch.sessionId, list)
+      bufferPendingBatch(pending, pendingOverflow, batch.sessionId, batch, MAX_PENDING_BATCHES)
       continue
     }
     if (isEndedEpoch(batch)) continue
@@ -1055,6 +1046,22 @@ export function receiveBatch(batch: PatchBatch): void {
     if (urgent) scheduleFlushFor(sessionId, true)
     return
   }
+  // Keep batches separate while a snapshot is in flight so they do not merge across its seq.
+  if (currentSnapshotInFlight(sessionId)) {
+    const prior = queuedLast.get(sessionId)
+    if (prior) {
+      dropQueuedFor(sessionId)
+      bufferPendingBatch(pending, pendingOverflow, sessionId, prior, MAX_PENDING_BATCHES)
+    }
+    bufferPendingBatch(
+      pending,
+      pendingOverflow,
+      sessionId,
+      clonePatchBatch(batch),
+      MAX_PENDING_BATCHES,
+    )
+    return
+  }
   const last = queuedLast.get(sessionId)
   if (last) {
     const same = sameEpoch(batch, last)
@@ -1082,13 +1089,7 @@ export function receiveBatch(batch: PatchBatch): void {
     scheduleFlushFor(sessionId, urgent)
     return
   }
-  const own: PatchBatch = {
-    sessionId,
-    seq: batch.seq,
-    from: firstSeq(batch),
-    epoch: batch.epoch,
-    patches: [...batch.patches],
-  }
+  const own = clonePatchBatch(batch)
   queue.push(own)
   queuedLast.set(sessionId, own)
   scheduleFlushFor(sessionId, urgent)

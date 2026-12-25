@@ -8849,6 +8849,205 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(view.held()).toEqual(host.entries('S'))
       })
     })
+
+    describe('pending batches across a slow reconnect snapshot (#1213)', () => {
+      it('keeps the reply tail when batches arriving during a snapshot span its seq', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'start-',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 10), reply])
+        const view = await shown('S', 1)
+        const frames: FrameRequestCallback[] = []
+        vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+        vi.stubGlobal('cancelAnimationFrame', () => {})
+
+        // Host advances one step right before the slow snapshot is taken.
+        reply.markdown += 'mid-'
+        host.set('S', { ...reply })
+        const snapSeq = host.seq('S')
+        host.line.bytesPerSecond = 2 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+
+        // While the snapshot is in flight, seq=snapSeq and seq=snapSeq+1 arrive in the same frame.
+        reply.markdown += 'tail-end'
+        reply.streaming = false
+        host.set('S', { ...reply })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq,
+          patches: [{ op: 'entry.appendText', id: 'reply', text: 'mid-' }],
+        })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq + 1,
+          patches: [
+            { op: 'entry.appendText', id: 'reply', text: 'tail-end' },
+            { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+          ],
+        })
+        for (const frame of frames.splice(0)) frame(16)
+
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(1)
+      })
+
+      it('refetches once when a host-merged batch straddles the returning snapshot seq', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'start-',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 10), reply])
+        const view = await shown('S', 1)
+
+        reply.markdown += 'mid-'
+        host.set('S', { ...reply })
+        const snapSeq = host.seq('S')
+        host.line.bytesPerSecond = 2 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+
+        // Host itself sends one pre-merged batch that starts before and ends after snapSeq.
+        reply.markdown += 'final-sentence'
+        reply.streaming = false
+        host.set('S', { ...reply })
+        view.receive(snapSeq - 1, snapSeq + 1, [
+          { op: 'entry.appendText', id: 'reply', text: 'mid-final-sentence' },
+          { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+        ])
+
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(2)
+      })
+
+      it('fetches at most once on a slow line while a reply keeps streaming across frames', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'head:',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 30, 300), reply])
+        const view = await shown('S', 1)
+        const frames: FrameRequestCallback[] = []
+        vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+        vi.stubGlobal('cancelAnimationFrame', () => {})
+
+        // First chunk lands at snapSeq; snapshot takes ~1s on the slow link.
+        reply.markdown += '0,'
+        host.set('S', { ...reply })
+        const snapSeq = host.seq('S')
+        host.line.bytesPerSecond = 10 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+
+        // Deliver snapSeq and snapSeq+1 together in the first frame while the snapshot is in flight,
+        // then continue streaming chunks across subsequent frames past when the snapshot lands.
+        reply.markdown += '1,'
+        host.set('S', { ...reply })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq,
+          patches: [{ op: 'entry.appendText', id: 'reply', text: '0,' }],
+        })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq + 1,
+          patches: [{ op: 'entry.appendText', id: 'reply', text: '1,' }],
+        })
+        for (const frame of frames.splice(0)) frame(16)
+
+        for (let step = 2; step <= 30; step++) {
+          await vi.advanceTimersByTimeAsync(100)
+          const chunk = `${step},`
+          reply.markdown += chunk
+          if (step === 30) reply.streaming = false
+          host.set('S', { ...reply })
+          const seq = host.seq('S')
+          view.threads.receiveBatch({
+            sessionId: 'S',
+            seq,
+            patches:
+              step === 30
+                ? [
+                    { op: 'entry.appendText', id: 'reply', text: chunk },
+                    { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+                  ]
+                : [{ op: 'entry.appendText', id: 'reply', text: chunk }],
+          })
+          for (const frame of frames.splice(0)) frame(16)
+        }
+
+        await vi.advanceTimersByTimeAsync(10_000)
+        for (const frame of frames.splice(0)) frame(16)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(1)
+      })
+
+      it('skips batches at or before the snapshot without refetching and refetches once on a true gap', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'v0',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 10), reply])
+        const view = await shown('S', 1)
+
+        // Part A: batches entirely at or before snapSeq are skipped without another snapshot.
+        reply.markdown += '-a'
+        host.set('S', { ...reply })
+        const seqA = host.seq('S')
+        reply.markdown += '-b'
+        host.set('S', { ...reply })
+        const snapSeqA = host.seq('S')
+        host.line.bytesPerSecond = 2 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+        view.receive(seqA, seqA, [{ op: 'entry.appendText', id: 'reply', text: '-a' }])
+        view.receive(snapSeqA, snapSeqA, [{ op: 'entry.appendText', id: 'reply', text: '-b' }])
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(1)
+
+        // Part B: a true missing sequence after snapSeq triggers exactly one refetch.
+        const snapSeqB = host.seq('S')
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+        reply.markdown += '-missed'
+        host.set('S', { ...reply })
+        reply.markdown += '-after-gap'
+        reply.streaming = false
+        host.set('S', { ...reply })
+        view.receive(snapSeqB + 2, snapSeqB + 2, [
+          { op: 'entry.appendText', id: 'reply', text: '-after-gap' },
+          { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+        ])
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(2)
+      })
+    })
   })
 
   describe('routines draft saver and editingDrafts races (#6337)', () => {
