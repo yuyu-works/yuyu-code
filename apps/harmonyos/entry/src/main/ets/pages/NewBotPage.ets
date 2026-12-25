@@ -218,6 +218,46 @@ export struct NewBotPage {
     this.presentNextFullAccessConfirm();
   }
 
+  private dismissPendingFullChatLevel(): void {
+    this.pendingFullChatLevel = false;
+    this.fullConfirmDialogOpen = false;
+    this.presentNextFullAccessConfirm();
+  }
+
+  private async confirmPendingFullChatLevel(expectedHostId: string): Promise<void> {
+    this.pendingFullChatLevel = false;
+    try {
+      const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
+      if (ok && this.hostId === expectedHostId) {
+        this.chatLevel = 'full';
+        this.verifiedFullChatLevel = true;
+      }
+    } finally {
+      this.fullConfirmDialogOpen = false;
+      this.presentNextFullAccessConfirm();
+    }
+  }
+
+  private dismissPendingFullGrant(): void {
+    this.pendingFullGrants = this.pendingFullGrants.slice(1);
+    this.fullConfirmDialogOpen = false;
+    this.presentNextFullAccessConfirm();
+  }
+
+  private async confirmPendingFullGrant(target: BotGrant, expectedHostId: string): Promise<void> {
+    this.pendingFullGrants = this.pendingFullGrants.slice(1);
+    try {
+      const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
+      if (ok && this.hostId === expectedHostId) {
+        this.grants = mergeBotGrants(this.grants, [target]);
+        this.verifiedFullGrantIds.add(botGrantId(target));
+      }
+    } finally {
+      this.fullConfirmDialogOpen = false;
+      this.presentNextFullAccessConfirm();
+    }
+  }
+
   private presentNextFullAccessConfirm(): void {
     if (this.fullConfirmDialogOpen) return;
     const s = botV2Strings(this.lang());
@@ -228,27 +268,15 @@ export struct NewBotPage {
       this.getUIContext().showAlertDialog({
         title: s.fullAccessConfirmTitle,
         message: reconfirmFullChatLevelMessage(this.lang(), this.name, computerName),
+        cancel: (): void => this.dismissPendingFullChatLevel(),
         primaryButton: {
           value: s.cancel,
-          action: (): void => {
-            this.pendingFullChatLevel = false;
-            this.fullConfirmDialogOpen = false;
-            this.presentNextFullAccessConfirm();
-          },
+          action: (): void => this.dismissPendingFullChatLevel(),
         },
         secondaryButton: {
           value: s.grantFullAccessAction,
           fontColor: this.palette.dangerStrong,
-          action: async (): Promise<void> => {
-            this.pendingFullChatLevel = false;
-            const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
-            if (ok && this.hostId === expectedHostId) {
-              this.chatLevel = 'full';
-              this.verifiedFullChatLevel = true;
-            }
-            this.fullConfirmDialogOpen = false;
-            this.presentNextFullAccessConfirm();
-          },
+          action: (): void => { void this.confirmPendingFullChatLevel(expectedHostId); },
         },
       });
       return;
@@ -260,27 +288,15 @@ export struct NewBotPage {
     this.getUIContext().showAlertDialog({
       title: s.fullAccessConfirmTitle,
       message: reconfirmFullAccessGrantMessage(this.lang(), this.name, targetLabel),
+      cancel: (): void => this.dismissPendingFullGrant(),
       primaryButton: {
         value: s.cancel,
-        action: (): void => {
-          this.pendingFullGrants = this.pendingFullGrants.slice(1);
-          this.fullConfirmDialogOpen = false;
-          this.presentNextFullAccessConfirm();
-        },
+        action: (): void => this.dismissPendingFullGrant(),
       },
       secondaryButton: {
         value: s.grantFullAccessAction,
         fontColor: this.palette.dangerStrong,
-        action: async (): Promise<void> => {
-          this.pendingFullGrants = this.pendingFullGrants.slice(1);
-          const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
-          if (ok && this.hostId === expectedHostId) {
-            this.grants = mergeBotGrants(this.grants, [target]);
-            this.verifiedFullGrantIds.add(botGrantId(target));
-          }
-          this.fullConfirmDialogOpen = false;
-          this.presentNextFullAccessConfirm();
-        },
+        action: (): void => { void this.confirmPendingFullGrant(target, expectedHostId); },
       },
     });
   }

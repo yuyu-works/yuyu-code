@@ -295,8 +295,9 @@ test('HarmonyOS NewBotPage re-confirms local full-access grants naming new compu
   const shown = textOn(page);
   assert.match(shown, /Linux Box · \/work\/app/);
 
-  // Cancelling the dialog keeps the local full grant out.
-  dialogs[0].primaryButton.action();
+  // Dismissing the dialog via Back/outside tap keeps the local full grant out and unlocks queue.
+  assert.equal(typeof dialogs[0].cancel, 'function');
+  dialogs[0].cancel();
   assert.equal(
     page.grants.some((g) => g.kind === 'computer' && g.hostId === null && g.level === 'full'),
     false,
@@ -308,7 +309,8 @@ test('HarmonyOS NewBotPage re-confirms local full-access grants naming new compu
   controls(page).find((c) => c.label.includes('Office Mac')).press();
   assert.equal(dialogs.length, 1);
   assert.match(dialogs[0].message, /Office Mac/);
-  await dialogs[0].secondaryButton.action();
+  dialogs[0].secondaryButton.action();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(
     page.grants.some((g) => g.kind === 'computer' && g.hostId === null && g.level === 'full'),
     true,
