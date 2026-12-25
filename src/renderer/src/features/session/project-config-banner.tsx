@@ -12,6 +12,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
 import { clearProjectConfigSkipped } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 
 const MESSAGE = {
   both: 'projectMcp.skippedBanner.messageBoth',
@@ -41,6 +42,7 @@ export const ProjectConfigSkippedBanner = memo(function ProjectConfigSkippedBann
   skipped: ProjectConfigSkippedView | null | undefined
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const [dismissed, setDismissed] = useState(() => dismissedSessions.has(sessionId))
   const [busy, setBusy] = useState(false)
 
@@ -64,6 +66,7 @@ export const ProjectConfigSkippedBanner = memo(function ProjectConfigSkippedBann
       : message
 
   const allow = async (): Promise<void> => {
+    if (pageIsKept(sessionId)) return
     setBusy(true)
     try {
       const result = await host('sessions.allowProjectConfig', { sessionId })
@@ -108,7 +111,7 @@ export const ProjectConfigSkippedBanner = memo(function ProjectConfigSkippedBann
           <button
             type="button"
             className="ks-project-config-banner__action"
-            disabled={busy}
+            disabled={busy || kept}
             onClick={() => void allow()}
           >
             {busy

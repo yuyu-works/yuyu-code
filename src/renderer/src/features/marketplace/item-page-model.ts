@@ -14,7 +14,12 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import type { TFunction } from 'i18next'
 import type { McpSpec } from '@shared/marketplace'
-import { classifyMcpSignIn, curatedMcpPromptKey, urlHost } from '@shared/marketplace-item'
+import {
+  classifyMcpSignIn,
+  curatedMcpPromptKey,
+  pluginSandboxDetail,
+  urlHost,
+} from '@shared/marketplace-item'
 import type { MarketplaceTab } from '@renderer/stores/view'
 import { asksFirst, oauthFlow } from './model'
 
@@ -210,16 +215,26 @@ export function pluginSandboxNeeds(
       tone: 'ok',
     })
   } else {
-    const domains = permissions
-      .filter((p) => p.startsWith('network:'))
-      .map((p) => p.slice('network:'.length))
+    const sandbox = pluginSandboxDetail(permissions)
+    let detail: string
+    switch (sandbox.key) {
+      case 'redesign.needs.sandboxDomainsAndCustom':
+        detail = t('redesign.needs.sandboxDomainsAndCustom', { domains: sandbox.domains })
+        break
+      case 'redesign.needs.sandboxDomains':
+        detail = t('redesign.needs.sandboxDomains', { domains: sandbox.domains })
+        break
+      case 'redesign.needs.sandboxCustomOnly':
+        detail = t('redesign.needs.sandboxCustomOnly')
+        break
+      case 'plugin.script.runsNote':
+        detail = t('plugin.script.runsNote')
+        break
+    }
     items.push({
       icon: Shield01Icon,
       title: t('redesign.needs.runsInSandbox'),
-      detail:
-        domains.length > 0
-          ? t('redesign.needs.sandboxDomains', { domains: domains.join(', ') })
-          : t('plugin.script.runsNote'),
+      detail,
     })
   }
   if (extra?.hasBotChannels) {

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import i18next, { type Resource } from 'i18next'
 import { describe, expect, it } from 'vitest'
 import { addLocaleFormats, i18nOptions } from './locale'
+import { brandResources } from './yuyu/brand-text'
 
 const LOCALES_DIR = fileURLToPath(new URL('./locales', import.meta.url))
 
@@ -628,6 +629,111 @@ describe('locale catalogs (en vs zh-CN)', () => {
       }
     }
 
+    expect(issues).toEqual([])
+  })
+
+  it('keeps Settings page names in copy aligned with current section titles', () => {
+    const REMOTE_CONTROL_ACTION_ALLOWLIST = new Set([
+      'marketplace:nativePlugins.remoteDesktop.autoLockDesc',
+      'control:label.remoteDesktop.controlling',
+      'control:label.remoteDesktop.tuckedControlling',
+    ])
+    const NON_APP_SETTINGS_PREFIXES = new Set([
+      // Device iOS/Android OS Settings paths, not Yuyu Code settings.
+      'devices:problem.developer-mode-off',
+      'devices:problem.runner-untrusted',
+      'devices:problem.ui-automation-off',
+      'devices:setup.check.developer-mode-off.todo',
+      'devices:setup.check.runner-untrusted.todo',
+      'devices:setup.check.ui-automation-off.todo',
+      // Bot-local settings pages.
+      'bots:create.footNote',
+      'bots:chats.modeNoteLink',
+      'bots:chats.modeNoteGroupLink',
+      'bots:chats.levelNoteLink',
+      'routines:rows.filter.noBot',
+      // Placeholder path templates.
+      'shell:history.places.settings',
+      'shell:history.places.settingsItem',
+      'shell:history.places.botSettings',
+      // Existing shorthand/non-section labels outside Settings page renames.
+      'marketplace:themes.tweaks.density.motionNote',
+      'sidebar:project.archive.sessions_one',
+      'sidebar:project.archive.sessions_other',
+      'sidebar:project.archive.noSessions',
+      'usage:quota.empty.openSettings',
+    ])
+    const rawByLocale = {
+      en: Object.fromEntries(pairs.map(({ ns }) => [ns, readCatalog('en', ns)])),
+      'zh-CN': Object.fromEntries(pairs.map(({ ns }) => [ns, readCatalog('zh-CN', ns)])),
+    }
+    const brandedByLocale = brandResources(rawByLocale as Parameters<typeof brandResources>[0])
+    const issues: string[] = []
+
+    const checkCatalogSet = (
+      variant: 'raw' | 'branded',
+      catalogsByLocale: Record<'en' | 'zh-CN', Record<string, Record<string, unknown>>>,
+    ): void => {
+      for (const locale of ['en', 'zh-CN'] as const) {
+        const settingsCatalog = catalogsByLocale[locale].settings as {
+          sections?: Record<string, string>
+        }
+        const sections = settingsCatalog.sections ?? {}
+        const validSections = Object.values(sections)
+        const remoteTitle = sections.remote
+        const accountTitle = sections.account
+        const oldRemoteRe = locale === 'en' ? /\bRemote control\b/i : /远程控制/
+        const cloudInGeneralRe =
+          locale === 'en'
+            ? /(?:Kettu|Yuyu Code)\s+(?:services|cloud)[\s\S]*(?:in General|Settings\s*[›>]\s*General)|(?:in General|Settings\s*[›>]\s*General)[\s\S]*(?:Kettu|Yuyu Code)\s+(?:services|cloud)/i
+            : /(?:云服务|Kettu\s*云)[\s\S]*(?:「通用」|设置\s*[›>]\s*通用)|(?:「通用」|设置\s*[›>]\s*通用)[\s\S]*(?:云服务|Kettu\s*云)/
+        const settingsPathRe =
+          locale === 'en'
+            ? /Settings\s*[›>]\s*([^›>.,;:\n”"')<]+)/g
+            : /设置\s*[›>]\s*([^›>。，、；：\n」”"')<]+)/g
+
+        for (const [ns, catalog] of Object.entries(catalogsByLocale[locale])) {
+          const { entries } = flattenCatalog(locale, ns, catalog)
+          for (const [key, rawValue] of entries) {
+            const values = Array.isArray(rawValue) ? rawValue : [rawValue]
+            const ref = `${ns}:${key}`
+            for (const text of values) {
+              if (!REMOTE_CONTROL_ACTION_ALLOWLIST.has(ref) && oldRemoteRe.test(text)) {
+                issues.push(
+                  `${variant}:${locale}:${ref} references old Remote control name (expected "${remoteTitle}")`,
+                )
+              }
+              if (cloudInGeneralRe.test(text)) {
+                issues.push(
+                  `${variant}:${locale}:${ref} points cloud services switch to General (expected "${accountTitle}")`,
+                )
+              }
+              if (NON_APP_SETTINGS_PREFIXES.has(ref)) continue
+              for (const match of text.matchAll(settingsPathRe)) {
+                const seg = match[1]!.trim()
+                if (!seg || seg.startsWith('{{')) continue
+                const matchesSection = validSections.some((title) =>
+                  locale === 'en'
+                    ? seg === title || seg.startsWith(`${title} `)
+                    : seg === title || seg.startsWith(title),
+                )
+                if (!matchesSection) {
+                  issues.push(
+                    `${variant}:${locale}:${ref} points to unknown Settings page "${seg}"`,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    checkCatalogSet('raw', rawByLocale)
+    checkCatalogSet(
+      'branded',
+      brandedByLocale as unknown as Record<'en' | 'zh-CN', Record<string, Record<string, unknown>>>,
+    )
     expect(issues).toEqual([])
   })
 })

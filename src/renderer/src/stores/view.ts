@@ -24,7 +24,12 @@ import {
   reconcileFloatingBoardSidePanelMapTransition,
   reconcileFloatingBoardSidePanelTransition,
 } from '@shared/floating-board-auto-hide'
-import { reconcileActiveWorkspaceFilter, type HostWorkspace } from '@shared/host-workspaces'
+import {
+  isWorkspaceFilter,
+  reconcileActiveWorkspaceFilter,
+  type HostWorkspace,
+} from '@shared/host-workspaces'
+import type { MarketplacePluginFilter } from '@shared/marketplace-sync'
 import {
   matchesSubmittedNewSessionDraft,
   resetNewSessionDraftOnDefaultAgentChange,
@@ -113,6 +118,7 @@ import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeRaw } from '@renderer/lib/storage'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
+import { setMarketplacePluginFilter } from '@renderer/stores/marketplace'
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { guardNavigation, guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
@@ -3189,6 +3195,8 @@ export function openMarketplace(options?: {
   from?: SessionView
   /** 返回目录页时是否恢复离开前的滚动位置。 */
   restoreScroll?: boolean
+  /** 仅云同步后端插件入口传 `'sync'`；其他带明确目标的入口复位为 `'all'`。 */
+  pluginFilter?: MarketplacePluginFilter
 }): void {
   const before = useViewStore.getState()
   guardViewChange(
@@ -3199,14 +3207,32 @@ export function openMarketplace(options?: {
           options.tab !== undefined ||
           options.subtab !== undefined ||
           options.hostId !== undefined ||
-          options.from !== undefined)
+          options.from !== undefined ||
+          options.pluginFilter !== undefined)
 
       let scrollRestoreView: MarketplaceView | null = null
+      const pluginFilterUpdates: {
+        hostId: string | null | undefined
+        filter: MarketplacePluginFilter
+        clearQuery?: boolean
+      }[] = []
+      const activeHostFilter = useViewStore.getState().hostFilter
+      const fallbackHostId =
+        activeHostFilter &&
+        activeHostFilter !== THIS_COMPUTER &&
+        activeHostFilter !== ONLINE_HOSTS &&
+        !isWorkspaceFilter(activeHostFilter)
+          ? activeHostFilter
+          : null
 
       useViewStore.setState((s) => {
         if (!hasExplicitTarget) {
           // 当前已经在市场页且未被设置浮层遮挡时，再次点击市场入口回到市场首页。
           if (s.main.kind === 'marketplace' && !s.settings.open) {
+            pluginFilterUpdates.push(
+              { hostId: s.main.hostId, filter: 'all' },
+              { hostId: undefined, filter: 'all' },
+            )
             const alreadyHome =
               !s.main.item &&
               (!s.main.tab || s.main.tab === 'all') &&
@@ -3235,7 +3261,7 @@ export function openMarketplace(options?: {
           }
         }
 
-        const { hostId, from, restoreScroll } = options
+        const { hostId, from, restoreScroll, pluginFilter } = options
         // 在 Installed 某个页签下点进详情页时，自动继承当前页签，便于返回原分类。
         const inheritedSubtab =
           options.subtab === undefined &&
@@ -3255,12 +3281,29 @@ export function openMarketplace(options?: {
         const keptHost =
           hostId !== undefined
             ? hostId
-            : item && s.main.kind === 'marketplace'
+            : (item || restoreScroll) && s.main.kind === 'marketplace'
               ? s.main.hostId
               : undefined
         const next: MarketplaceView = {
           ...marketplaceView(item, route.tab, keptHost, route.subtab),
           ...(item && from ? { from } : {}),
+        }
+        if (pluginFilter !== undefined) {
+          pluginFilterUpdates.push({
+            hostId: next.hostId,
+            filter: pluginFilter,
+            clearQuery: pluginFilter === 'sync',
+          })
+        } else {
+          const openingItemInPlace =
+            Boolean(item) &&
+            hostId === undefined &&
+            !from &&
+            s.main.kind === 'marketplace' &&
+            !s.settings.open
+          if (!restoreScroll && !openingItemInPlace) {
+            pluginFilterUpdates.push({ hostId: next.hostId, filter: 'all' })
+          }
         }
         if (restoreScroll) scrollRestoreView = next
         return {
@@ -3270,6 +3313,13 @@ export function openMarketplace(options?: {
           ...(route.subtab ? { marketplaceInstalledTab: route.subtab } : {}),
         }
       })
+
+      for (const update of pluginFilterUpdates) {
+        setMarketplacePluginFilter(update.hostId, update.filter, {
+          clearQuery: update.clearQuery,
+          fallbackHostId,
+        })
+      }
 
       // 在历史订阅执行完后登记恢复标记，让目录页与详情页能够恢复离开前的滚动位置并跳过入场动画。
       if (scrollRestoreView) {

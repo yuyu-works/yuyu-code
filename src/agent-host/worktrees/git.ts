@@ -2457,7 +2457,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
 
     if (state.exists) {
-      if (options.onlySettled) await assertNothingHidden(record, state)
+      if (options.onlySettled || options.checkHiddenWork) await assertNothingHidden(record, state)
       const listed = await listWorktrees(projectPath)
       const own = listed.slice(1).some((entry) => samePath(entry.path, record.path, platform))
       if (own && !samePath(record.path, projectPath, platform)) {
@@ -2523,7 +2523,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           throw new HostError('git_error', `The worktree ${folder} has submodules.`)
         }
       }
-      if (state.exists) await assertNothingHidden(record, state)
+    }
+    if ((options.onlySettled || options.checkHiddenWork) && state.exists) {
+      await assertNothingHidden(record, state)
     }
     const kept: WorktreeKeptRepository[] = []
     const branchesToDelete: Array<{

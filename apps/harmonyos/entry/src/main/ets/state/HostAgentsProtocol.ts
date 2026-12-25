@@ -96,19 +96,17 @@ function parseProvider(v: unknown): AgentProviderInfo | undefined {
       });
     }
   }
-  const methods: AgentProviderMethod[] = [];
+  let methods: AgentProviderMethod[] | undefined = undefined;
   if (Array.isArray(o.methods)) {
+    methods = [];
     for (let i = 0; i < o.methods.length; i++) {
       const m = obj(o.methods[i]);
       if (m === undefined) continue;
-      const mid = optStr(m.id);
-      if (mid === undefined) continue;
+      const mtype = optStr(m.type);
+      if (mtype === undefined) continue;
       methods.push({
-        id: mid,
-        label: str(m.label) || mid,
-        kind: str(m.kind) || 'action',
-        url: optStr(m.url),
-        hint: optStr(m.hint),
+        type: mtype,
+        label: str(m.label) || mtype,
       });
     }
   }
@@ -150,6 +148,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     installed: pkgObj.installed === true,
     version: pkgObj.installed === true ? optStr(pkgObj.version) : undefined,
   } : undefined;
+  const releaseVersion = optStr(obj(o.release)?.version);
 
   const installMethods: AgentInstallMethod[] = [];
   if (Array.isArray(o.installMethods)) {
@@ -253,6 +252,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     takesBinary: o.program !== null,
     cli,
     pkg,
+    releaseVersion,
     apiKey: parseApiKey(o.apiKey),
     account: parseAccount(o.account),
     signIn,

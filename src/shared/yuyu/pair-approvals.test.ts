@@ -18,7 +18,14 @@ import {
   type PairApprovals,
   type PairingBridge,
 } from './pair-approvals'
-import { addByLink, pairInput, type LinkRun, type LinkStep } from './pair-link'
+import {
+  addByLink,
+  addHostCopyKeys,
+  pairDeviceOtherComputerKey,
+  pairInput,
+  type LinkRun,
+  type LinkStep,
+} from './pair-link'
 
 const KEY = new Uint8Array(32).fill(7)
 const LINK = `${PAIRING_URL}#${encodePairing({
@@ -419,5 +426,30 @@ describe('signing in again', () => {
     expect(await taken).toBe(false)
     expect(main.again).toEqual([{ pairId: 1, approvalId: 'approval-2', approve: false }])
     expect(main.closed).toEqual([1])
+  })
+})
+
+describe('Local mode pairing input and copy selection', () => {
+  it('rejects 8-character short codes when allowShortCode is false and keeps full links', () => {
+    expect(pairInput('K7M9-P4X2')).toEqual({ code: 'K7M9-P4X2' })
+    expect(pairInput('K7M9-P4X2', { allowShortCode: false })).toBeNull()
+    expect(pairInput(LINK, { allowShortCode: false })).toEqual({ link: LINK })
+  })
+
+  it('switches Add device and Add computer copy keys when cloud services are off', () => {
+    expect(pairDeviceOtherComputerKey(false)).toBe('remote.pair.otherComputer')
+    expect(pairDeviceOtherComputerKey(true)).toBe('remote.pair.otherComputerLocal')
+    expect(addHostCopyKeys(false)).toEqual({
+      hint: 'hosts.add.hint',
+      label: 'hosts.add.label',
+      placeholder: 'hosts.add.placeholder',
+      invalid: 'hosts.add.invalid',
+    })
+    expect(addHostCopyKeys(true)).toEqual({
+      hint: 'hosts.add.hintLocal',
+      label: 'hosts.add.labelLocal',
+      placeholder: 'hosts.add.placeholderLocal',
+      invalid: 'hosts.add.invalidLocal',
+    })
   })
 })

@@ -326,23 +326,47 @@ private struct TaskFlowLabel: View {
 
   private var labelled: Bool { edge.back || several }
 
-  private var name: String { edge.outcomes.formatted(.list(type: .or).locale(ShownLanguage.locale)) }
+  private var name: String {
+    edge.outcomes.map { TaskWords.outcome(view, edge.from, $0) }
+      .formatted(.list(type: .or).locale(ShownLanguage.locale))
+  }
 
   var body: some View {
     if labelled {
       if edge.back {
         let uses = TaskFlowTaken.uses(view, edge)
         let hot = uses.taken >= uses.limit
-        VStack(alignment: edge.rightLane ? .leading : .trailing, spacing: 1) {
-          Text(name).lineLimit(1)
-          Group {
-            if uses.taken == 0 {
-              Text("up to \(uses.limit)")
-            } else {
-              Text("\(uses.taken) of \(uses.limit) used")
+        let width = TaskFlowLayout.backLabelWidth
+        let offset = TaskFlowLayout.backLabelGap + width / 2
+        Group {
+          if edge.labelCompact {
+            let compact =
+              name.isEmpty
+              ? "\(uses.taken)/\(uses.limit)"
+              : (uses.taken > 0 ? "\(name) (\(uses.taken)/\(uses.limit))" : name)
+            Text(verbatim: compact)
+              .monospacedDigit()
+              .lineLimit(1)
+              .truncationMode(.tail)
+          } else {
+            VStack(alignment: edge.rightLane ? .leading : .trailing, spacing: 1) {
+              if !name.isEmpty {
+                Text(verbatim: name)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+              }
+              Group {
+                if uses.taken == 0 {
+                  Text("up to \(uses.limit)")
+                } else {
+                  Text("\(uses.taken) of \(uses.limit) used")
+                }
+              }
+              .monospacedDigit()
+              .lineLimit(1)
+              .truncationMode(.tail)
             }
           }
-          .monospacedDigit()
         }
         .font(.system(size: 11.5))
         .foregroundStyle(hot ? Palette.warning : Palette.ink3)
@@ -351,9 +375,9 @@ private struct TaskFlowLabel: View {
         .background {
           if hot { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.warningTint) }
         }
-        .fixedSize()
-        .frame(width: 140, alignment: edge.rightLane ? .leading : .trailing)
-        .position(x: edge.label.x + (edge.rightLane ? 77 : -77), y: edge.label.y)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: width, alignment: edge.rightLane ? .leading : .trailing)
+        .position(x: edge.label.x + (edge.rightLane ? offset : -offset), y: edge.label.y)
       } else {
         let color: Color = TaskFlowTaken.taken(view, edge) ? Palette.ink2 : Palette.ink3
         Text(name)
@@ -418,7 +442,9 @@ private struct TaskFlowOut: View {
   var body: some View {
     let size = TaskFlowLayout.endSize
     ZStack(alignment: .topLeading) {
-      Text(out.outcomes.formatted(.list(type: .or).locale(ShownLanguage.locale)))
+      Text(
+        out.outcomes.map { TaskWords.outcome(view, out.from, $0) }
+          .formatted(.list(type: .or).locale(ShownLanguage.locale)))
         .font(.system(size: 11.5))
         .foregroundStyle(Palette.ink3)
         .lineLimit(1)
@@ -664,7 +690,7 @@ private struct TaskFlowNode: View {
           Text("Round \(round)")
         }
         if let back = facts.reportedBack {
-          Text("Reported \(back)")
+          Text("Reported \(TaskWords.outcome(view, stepId, back))")
         }
       }
       .font(.system(size: 12.5))

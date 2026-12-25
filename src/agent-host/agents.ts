@@ -6,6 +6,7 @@ import { lstat, mkdir, readFile, readlink, realpath, rm, stat } from 'node:fs/pr
 import os from 'node:os'
 import path from 'node:path'
 import { supportsDiskDiscovery } from './session-import/config-dirs'
+import { isWrongCliProgram } from '@shared/agent-host'
 import type {
   AgentAccount,
   AgentAuthMethod,
@@ -1221,10 +1222,12 @@ class Slot {
   /** True after an Antigravity account switch or sign-in until the new plan tier is probed. */
   agyPlanNeedsRefresh = false
   /**
-   * Why Antigravity's `/usage` has no numbers for this account: only an administrator-managed
-   * Workspace summary, or a refusal for its region. Background reads stop until it is cleared.
+   * A region refusal applies only to the standalone command. Keep it alongside session
+   * readings so background refreshes can use ACP without repeatedly starting the CLI.
    */
   agyLimitsReason: 'administrator-managed' | 'region-unavailable' | null = null
+  /** When `agy usage` last refused this account for its region. */
+  agyRegionRefusedAt = 0
   /** Monotonic epoch incremented on account transitions to drop stale in-flight log/token reads. */
   agyStateEpoch = 0
   /** It refused its account as one of its `movedAccounts`, until a sign-in or session succeeds. */
@@ -1282,6 +1285,7 @@ function rememberedEntry(
   const init = slot.initRecord
   const signIn = slot.answeredSignIn
   const acceptedEmail = slot.agyAcceptedEmail
+  const refused = limits.length > 0 && slot.agyLimitsReason === 'region-unavailable'
   return account ||
     limits.length > 0 ||
     balances.length > 0 ||
@@ -1297,6 +1301,7 @@ function rememberedEntry(
         ...(slot.apiKey ? { apiKey: true } : {}),
         ...(signIn ? { signIn } : {}),
         ...(acceptedEmail ? { acceptedEmail } : {}),
+        ...(refused ? { usageRefusedAt: slot.agyRegionRefusedAt } : {}),
       }
     : null
 }
@@ -2137,7 +2142,7 @@ export class AgentManager {
         this.deps.diagnostics.log(level, message)
       ;[installedCli, plans, route] = await Promise.all([
         running ? readCliVersion(h.def.id, running.dir, log) : null,
-        installable
+        installable && !isWrongCliProgram(detection.cli)
           ? installPlans(installable, {
               platform,
               archive: this.archiveToInstall(h),
@@ -2250,7 +2255,7 @@ export class AgentManager {
     externallyManaged: boolean
   }> {
     const none = { method: null, global: null, brewCask: null, externallyManaged: false }
-    if (detection.cliCustomLauncher) return none
+    if (detection.cliCustomLauncher || isWrongCliProgram(detection.cli)) return none
     const { platform } = this.deps
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
@@ -2380,7 +2385,12 @@ export class AgentManager {
   ): Promise<void> {
     let answer: CliVersion
     try {
-      answer = await this.askVersion(probeCommand, env, words)
+      const probeOptions = h.def.cli?.versionProbe
+        ? { strategy: h.def.cli.versionProbe }
+        : undefined
+      answer = probeOptions
+        ? await this.askVersion(probeCommand, env, words, probeOptions)
+        : await this.askVersion(probeCommand, env, words)
     } catch (error) {
       answer = { error: (error as Error).message }
     }
@@ -4354,7 +4364,11 @@ export class AgentManager {
    */
   private userProgram(h: Harness): { path: string; version: string | null } | null {
     const detection = h.detection
-    if (detection?.cli) return { path: detection.cli.path, version: detection.cli.version }
+    if (detection?.cli) {
+      return isWrongCliProgram(detection.cli)
+        ? null
+        : { path: detection.cli.path, version: detection.cli.version }
+    }
     if (h.def.launch.kind !== 'binary' || detection?.state !== 'available' || !detection.spec) {
       return null
     }
@@ -4568,7 +4582,7 @@ export class AgentManager {
           this.antigravityHasNoPlan(slot) ||
           claudeWithoutSubscription(slot) ||
           codexWithoutChatGptAuth(slot) ||
-          slot.limitsUnsupported ||
+          this.limitsReadStopped(slot, now) ||
           this.isLimitsInBackoff(slot, now, expired)
         ) {
           continue
@@ -5592,6 +5606,7 @@ export class AgentManager {
     const { cli } = detection
     // Without one, what stops the harness may be its own, such as a Node.js that is missing.
     if (!cli) return detection.state === 'not-installed' ? detection.detail : null
+    if (isWrongCliProgram(cli)) return null
     const { problem } = cli
     return problem?.kind === 'failed' && !problem.inconclusive ? problem.reason : null
   }
@@ -5712,7 +5727,13 @@ export class AgentManager {
    */
   private async cliUpdatePlan(h: Harness, exact?: string): Promise<UpdatePlan | null> {
     // Custom launchers/wrappers and store/desktop-app-bundled CLIs must never run CLI self-updates.
-    if (h.detection?.cliCustomLauncher || h.cliExternallyManaged) return null
+    if (
+      h.detection?.cliCustomLauncher ||
+      h.cliExternallyManaged ||
+      isWrongCliProgram(h.detection?.cli)
+    ) {
+      return null
+    }
     const mine = this.userProgram(h)
     if (!mine) return null
     const installs = { ...h.def.installs }
@@ -6094,6 +6115,10 @@ export class AgentManager {
     const installs = h.def.installs
     const agent = h.def.name
     if (!installs) throw invalidParams(t('detect.notInstalledByKettu', { agent }))
+    const detection = h.detection
+    if (detection && detection.state !== 'available' && isWrongCliProgram(detection.cli)) {
+      throw invalidParams(detection.detail)
+    }
     if (this.programRuns(h)) {
       throw invalidParams(t('agent.alreadyInstalled', { agent }))
     }
@@ -6978,18 +7003,7 @@ export class AgentManager {
               this.resetLimitsBackoff(slot)
               this.limitsReadEnded(slot, null)
             },
-            limitsAdminManaged: (now: number) => {
-              if (throughGateway(slot) || this.isOfficialDisabled(agentId)) return
-              slot.limitsFailures = 0
-              slot.limitsNextReadAt = 0
-              slot.limitsFailedAt = 0
-              slot.agyLimitsReason = 'administrator-managed'
-              slot.limitsUnsupported = true
-              this.applyVendorUsage(slot, { limits: [], balances: [] }, now, {
-                skipOptionsRefresh: true,
-                dropLimits: true,
-              })
-            },
+            limitsAdminManaged: (now: number) => this.markAntigravityManaged(slot, now),
           }
         : {}),
     }
@@ -7852,7 +7866,7 @@ export class AgentManager {
         : this.timings.limitsMs
     const inCooldown =
       !force &&
-      (slot.limitsUnsupported ||
+      (this.limitsReadStopped(slot, now) ||
         this.isLimitsInBackoff(slot, now, expired || skipCooldown) ||
         now - slot.limitsReadAt < minGapOf(expired))
     if (inCooldown && slot.def.id === 'antigravity') {
@@ -7869,7 +7883,8 @@ export class AgentManager {
     }
     if (
       !force &&
-      (slot.limitsUnsupported || this.isLimitsInBackoff(slot, now, expired || skipCooldown))
+      (this.limitsReadStopped(slot, now) ||
+        this.isLimitsInBackoff(slot, now, expired || skipCooldown))
     ) {
       return
     }
@@ -7927,7 +7942,20 @@ export class AgentManager {
     slot.limitsNextReadAt = 0
     slot.limitsFailedAt = 0
     slot.limitsUnsupported = false
-    slot.agyLimitsReason = null
+    // A successful session read does not mean the CLI can read usage again.
+    if (
+      slot.agyLimitsReason !== 'region-unavailable' ||
+      (!slot.limits.size && !slot.balances.length)
+    ) {
+      slot.agyLimitsReason = null
+    }
+  }
+
+  /** A recent region refusal pauses only the CLI, leaving live sessions available. */
+  private limitsReadStopped(slot: Slot, now: number): boolean {
+    if (slot.agyLimitsReason !== 'region-unavailable') return slot.limitsUnsupported
+    if (this.canReadAntigravityOverAcp(slot)) return now < slot.limitsDeferredAfterAcpUntil
+    return slot.limitsUnsupported || now - slot.agyRegionRefusedAt < AGY_REGION_RETRY_MS
   }
 
   private noteLimitsFailure(slot: Slot, error: unknown): void {
@@ -8848,16 +8876,11 @@ export class AgentManager {
       let triedAcp = false
       if ((!force || !probePlan) && this.canReadAntigravityOverAcp(slot)) {
         triedAcp = true
-        const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
-        if (liveLimits) {
-          if (liveLimits.length > 0) {
-            this.applyVendorUsage(slot, { limits: liveLimits, balances: slot.balances }, Date.now())
-            return
-          }
-          if (!force || slot.agyLimitsReason === 'administrator-managed') {
-            this.noteAntigravityEmptyLiveLimits(slot)
-            return
-          }
+        const result = await this.readAntigravityInSession(slot)
+        if (result === 'handled') return
+        if (result === 'empty' && !force) {
+          this.noteAntigravityEmptyLiveLimits(slot)
+          return
         }
       }
       if (!force) {
@@ -8883,6 +8906,16 @@ export class AgentManager {
         if (!force) return
         throw new HostError('agent_error', t('agent.antigravityNoPlan', { agent: slot.name }))
       }
+    }
+    if (
+      !force &&
+      slot.agyLimitsReason === 'region-unavailable' &&
+      this.canReadAntigravityOverAcp(slot)
+    ) {
+      if ((await this.readAntigravityInSession(slot)) !== 'handled') {
+        slot.limitsDeferredAfterAcpUntil = Date.now() + AGY_ACP_DEFER_COOLDOWN_MS
+      }
+      return
     }
 
     const command = this.display(slot)
@@ -8915,12 +8948,9 @@ export class AgentManager {
       let triedAcp = false
       if (this.canReadAntigravityOverAcp(slot)) {
         triedAcp = true
-        const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
-        if (liveLimits) {
-          if (liveLimits.length > 0) {
-            this.applyVendorUsage(slot, { limits: liveLimits, balances: slot.balances }, Date.now())
-            return
-          }
+        const result = await this.readAntigravityInSession(slot)
+        if (result === 'handled') return
+        if (result === 'empty') {
           this.noteAntigravityEmptyLiveLimits(slot)
           return
         }
@@ -8966,22 +8996,33 @@ export class AgentManager {
       usage = await reading
     } catch (error) {
       if (abort.signal.aborted) return
-      // Numbers read before stay with the error beside them, and the backoff reads again.
-      if (
-        error instanceof AntigravityRegionError &&
-        slot.limits.size === 0 &&
-        slot.balances.length === 0
-      ) {
-        slot.limitsReadAt = now
-        slot.agyLimitsReason = 'region-unavailable'
-        slot.limitsUnsupported = true
-        this.limitsReadEnded(slot, error.message)
-        this.emit(slot)
-        return
+      if (error instanceof AntigravityRegionError) {
+        const refusedBefore = slot.agyLimitsReason === 'region-unavailable'
+        slot.agyRegionRefusedAt = now
+        if (
+          this.canReadAntigravityOverAcp(slot) &&
+          (await this.readAntigravityInSession(slot, true)) === 'handled'
+        ) {
+          return
+        }
+        if (slot.limits.size === 0 && slot.balances.length === 0) {
+          slot.limitsReadAt = now
+          slot.agyLimitsReason = 'region-unavailable'
+          slot.limitsUnsupported = true
+          this.limitsReadEnded(slot, error.message)
+          this.emit(slot)
+          return
+        }
+        // Save the new retry deadline without advancing the last successful reading.
+        if (refusedBefore && !force) {
+          this.emit(slot)
+          return
+        }
       }
       throw await this.antigravityLimitsError(slot, error, { force, ownHome })
     }
     if (abort.signal.aborted) return
+    slot.agyLimitsReason = null
     // `agy -p "/usage"` authenticates with the active keyring/file token and writes the observed
     // email into a fresh CLI log; sync identity before merging limits so an external account switch
     // clears stale limits and plan labels immediately.
@@ -9053,6 +9094,58 @@ export class AgentManager {
         })
       }
     }
+  }
+
+  /** A busy session can outlive an account switch. Check identity before publishing any of its reply. */
+  private async readAntigravityInSession(
+    slot: Slot,
+    regionRefused = false,
+  ): Promise<'handled' | 'empty' | 'unavailable'> {
+    if (slot.agyPlanNeedsRefresh) return 'unavailable'
+    const epoch = slot.agyStateEpoch
+    const runtime = slot.runtime
+    if (!runtime?.connection.readLiveLimits) return 'unavailable'
+    const usage = await runtime.connection.readLiveLimits([...slot.limits.values()])
+    if (this.stopped || !this.has(slot.id) || this.isDisabled(slot.id)) return 'handled'
+    const { accountSwitched } = await this.syncAntigravityIdentity(slot)
+    if (accountSwitched) await this.releaseAfterAntigravitySwitch(slot)
+    if (
+      accountSwitched ||
+      slot.agyStateEpoch !== epoch ||
+      slot.agyPlanNeedsRefresh ||
+      slot.runtime !== runtime ||
+      slot.signIn === 'required' ||
+      throughGateway(slot)
+    ) {
+      return 'handled'
+    }
+    if (!usage) return 'unavailable'
+    if (usage.adminManaged) {
+      this.markAntigravityManaged(slot, Date.now())
+      return 'handled'
+    }
+    if (!usage.limits.length && !usage.balances.length) return 'empty'
+    if (regionRefused) slot.agyLimitsReason = 'region-unavailable'
+    this.applyVendorUsage(
+      slot,
+      {
+        limits: usage.limits,
+        balances: usage.balances.length ? usage.balances : slot.balances,
+      },
+      Date.now(),
+    )
+    return 'handled'
+  }
+
+  private markAntigravityManaged(slot: Slot, now: number): void {
+    if (throughGateway(slot) || this.isOfficialDisabled(slot.id)) return
+    this.resetLimitsBackoff(slot)
+    slot.agyLimitsReason = 'administrator-managed'
+    slot.limitsUnsupported = true
+    this.applyVendorUsage(slot, { limits: [], balances: [] }, now, {
+      skipOptionsRefresh: true,
+      dropLimits: true,
+    })
   }
 
   /**
@@ -9372,7 +9465,7 @@ export class AgentManager {
         if (
           throughGateway(peer) ||
           this.antigravityHasNoPlan(peer) ||
-          peer.limitsUnsupported ||
+          this.limitsReadStopped(peer, now) ||
           peer.signIn === 'required' ||
           this.isLimitsInBackoff(peer, now, expired)
         ) {
@@ -9679,6 +9772,7 @@ export class AgentManager {
         if (switched && email) {
           accountSwitched = true
           slot.account = { kind: 'account', label, email, ...(tier ? { tier } : {}) }
+          slot.balances = []
           slot.limits.clear()
           slot.limitsReadAt = 0
           this.clearLimitsError(slot)
@@ -9760,6 +9854,7 @@ export class AgentManager {
                 email: observed.email,
                 ...(tier ? { tier } : {}),
               }
+              slot.balances = []
               slot.limits.clear()
               slot.limitsReadAt = 0
               this.clearLimitsError(slot)
@@ -10244,7 +10339,8 @@ export class AgentManager {
       slot.balances = usage.balances
     }
     if (usage.limits.length > 0 || usage.balances.length > 0) {
-      slot.agyLimitsReason = null
+      if (slot.agyLimitsReason === 'region-unavailable') slot.limitsUnsupported = false
+      else slot.agyLimitsReason = null
     }
     const gateway = throughGateway(slot)
     // Another account's sign-in: the name and email known are those of the one before.
@@ -12177,6 +12273,10 @@ export class AgentManager {
       if (slot.def.id === 'antigravity' && kept.length > 0) {
         // Carry over the latest persisted reading timestamp so app restarts honor the cooldown.
         slot.limitsReadAt = Math.max(0, ...kept.map((limit) => limit.observedAt))
+        if (entry.usageRefusedAt !== undefined) {
+          slot.agyLimitsReason = 'region-unavailable'
+          slot.agyRegionRefusedAt = entry.usageRefusedAt
+        }
       }
       const keptBalances =
         !officialDisabled && this.hasLimits(agentId) ? (entry.balances ?? []) : []
@@ -13701,6 +13801,7 @@ export class AgentManager {
     slot.agyPlanNeedsRefresh = true
     slot.agyOptionsAllowShrink = false
     slot.agyStaleCatalogProbedSignature = null
+    slot.balances = []
     slot.limits.clear()
     slot.limitsReadAt = 0
     this.clearAntigravityLimitsDeferred(slot)
@@ -14964,12 +15065,14 @@ export class AgentManager {
         (!cliVersion || cliVersion === h.cliSkipped) &&
         (!!update || !!cliVersion),
       task: h.task ? { ...h.task, progress: h.taskOutput.lastLines(5) } : null,
-      installMethods: h.installPlans.map(({ id, label, command, available }) => ({
-        id,
-        label,
-        command,
-        available,
-      })),
+      installMethods: isWrongCliProgram(detection?.cli)
+        ? []
+        : h.installPlans.map(({ id, label, command, available }) => ({
+            id,
+            label,
+            command,
+            available,
+          })),
       cli: cliCommandName
         ? {
             command: cliCommandName,
@@ -15413,6 +15516,8 @@ const IDLE_ANTIGRAVITY_STALE_MS = 15 * 60_000
 const DEFERRED_LIMITS_LOG_INTERVAL_MS = 15 * 60_000
 /** Retry cooldown after a busy-period ACP `/usage` attempt yields no usable limits (#7227). */
 const AGY_ACP_DEFER_COOLDOWN_MS = 5 * 60_000
+/** Retry the standalone command periodically when only cached session readings remain. */
+const AGY_REGION_RETRY_MS = 6 * 60 * 60_000
 
 /** Waits for `promise`, which never rejects, for at most `ms`. */
 function settledWithin(promise: Promise<void>, ms: number): Promise<void> {

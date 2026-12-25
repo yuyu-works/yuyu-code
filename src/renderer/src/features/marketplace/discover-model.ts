@@ -10,6 +10,11 @@ import {
   workflowLocalesToMarket,
   type CommunityItem,
 } from '@shared/market-community'
+import {
+  filterPluginsForPage,
+  pluginsCommunityScope,
+  type MarketplacePluginFilter,
+} from '@shared/marketplace-sync'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { problemText } from '@renderer/lib/host-words'
@@ -709,19 +714,34 @@ export function buildMcpPageModel(
 export interface SimpleKindPageModel extends KindPaginationMeta {
   entries: DiscoverEntry[]
   pending: boolean
-  communityScope: { kind: 'agent-plugin' | 'workflow' }
+  communityScope: { kind: 'agent-plugin' | 'workflow'; q?: string }
+  showCatalogGate?: boolean
 }
 
 /** Builds the Plugins kind page: one unified list mixing native and marketplace plugins. */
 export function buildPluginsPageModel(
   src: DiscoverSources,
-  opts: { sort: CatalogSort },
+  opts: { sort: CatalogSort; filter?: MarketplacePluginFilter },
   locale: string = currentLocale(),
 ): SimpleKindPageModel {
-  const scope = { kind: 'agent-plugin' as const }
+  const filter: MarketplacePluginFilter = opts.filter ?? 'all'
+  const scope = pluginsCommunityScope(filter)
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
   const comm = communityTotalOf(pages)
-  const nativeEntries = src.nativePlugins.map((plugin) => nativePluginEntry(plugin, locale))
+  const rawCommunityItems: CommunityItem[] = []
+  const seenIds = new Set<string>()
+  for (const item of [...(pages?.yours ?? []), ...(pages?.items ?? [])]) {
+    if (seenIds.has(item.id)) continue
+    seenIds.add(item.id)
+    rawCommunityItems.push(item)
+  }
+  const filtered = filterPluginsForPage({
+    filter,
+    catalogOff: Boolean(src.catalogOff),
+    nativePlugins: src.nativePlugins,
+    communityItems: rawCommunityItems,
+  })
+  const nativeEntries = filtered.nativePlugins.map((plugin) => nativePluginEntry(plugin, locale))
   const pending =
     !src.catalogOff && (!pages || (pages.at === 0 && pages.loading)) && nativeEntries.length === 0
 
@@ -735,7 +755,7 @@ export function buildPluginsPageModel(
   for (const entry of nativeEntries) {
     all.push({ entry, installs: 0, order: idx++ })
   }
-  for (const item of pages?.items ?? []) {
+  for (const item of filtered.communityItems) {
     all.push({ entry: communityEntry(item, locale), installs: item.installs ?? 0, order: idx++ })
   }
 
@@ -745,19 +765,23 @@ export function buildPluginsPageModel(
     return a.order - b.order
   })
 
+  const filteredTotal =
+    filter === 'sync' ? all.length : Math.max(all.length, nativeEntries.length + comm.count)
+
   return {
     entries: sorted.map((row) => row.entry),
     pending,
-    totalCount: Math.max(all.length, nativeEntries.length + comm.count),
-    totalIsOpen: comm.isOpen,
+    totalCount: filteredTotal,
+    totalIsOpen: filter === 'sync' ? comm.hasMorePages : comm.isOpen,
     hasMorePages: comm.hasMorePages,
     nextCursor: comm.nextCursor,
-    needsFullBuffer: opts.sort === 'az',
+    needsFullBuffer: filter === 'sync' || opts.sort === 'az',
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     localCount: nativeEntries.length,
     loadedCommunityCount: comm.loaded,
     communityScope: scope,
+    showCatalogGate: filtered.showCatalogGate,
   }
 }
 

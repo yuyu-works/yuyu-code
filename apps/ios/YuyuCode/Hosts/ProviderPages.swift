@@ -133,7 +133,7 @@ struct ProvidersSection: View {
     if let shown { parts.append(shown.label.isEmpty ? ProviderText.method(shown.method) : shown.label) }
     parts.append(String(localized: "Connected"))
     if let balance = provider.usage?.balances.first {
-      let money = balance.amount.formatted(.currency(code: balance.currency))
+      let money = balance.formattedAmount()
       parts.append(String(localized: "\(money) left"))
     }
     return Text(verbatim: parts.joined(separator: " · ")).foregroundStyle(.secondary)

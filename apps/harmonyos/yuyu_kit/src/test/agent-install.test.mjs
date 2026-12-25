@@ -320,6 +320,91 @@ test('the agent page shows the plan and which providers are signed in, and takes
   assert.doesNotMatch(textOn(page), /API key/i);
 });
 
+test('a provider offers Set API key only when its methods include key or are absent on an older host', () => {
+  const provider = sampleOf('AgentProvider', shared);
+  const older = { ...provider, id: 'old', name: 'OlderHost', accounts: [] };
+  delete older.methods;
+  const status = {
+    ...installed,
+    apiKey: null,
+    providers: [
+      { ...provider, id: 'k', name: 'KeyOnly', methods: [{ type: 'key', label: 'API key' }], accounts: [] },
+      { ...provider, id: 'o', name: 'OAuthOnly', methods: [{ type: 'oauth', label: 'Sign in' }], accounts: [] },
+      { ...provider, id: 'oc', name: 'OAuthDone', methods: [{ type: 'oauth', label: 'Sign in' }] },
+      { ...provider, id: 'empty', name: 'NoMethods', methods: [], accounts: [] },
+      older,
+    ],
+  };
+
+  const parsed = parseRichAgentStatus(status);
+  assert.deepEqual(parsed.providers[0].methods, [{ type: 'key', label: 'API key' }]);
+  assert.deepEqual(parsed.providers[1].methods, [{ type: 'oauth', label: 'Sign in' }]);
+  assert.deepEqual(parsed.providers[3].methods, []);
+  assert.equal(parsed.providers[4].methods, undefined);
+
+  const store = paired(status);
+  const enPage = show(HostAgentDetailPage, store);
+  const enText = textOn(enPage);
+  assert.ok(enText.includes('KeyOnly Not set Set API key'), enText);
+  assert.ok(enText.includes('OAuthOnly Not signed in OAuthDone Connected NoMethods Not signed in OlderHost Not set Set API key'), enText);
+  assert.equal(controls(enPage).filter((c) => c.label === 'Set API key').length, 2);
+
+  const zhPage = open(HostAgentDetailPage, {
+    store, hostId: 'mac', agentId: 'claude-code', palette: {}, strings: { language: 'zh-CN' },
+  });
+  const zhText = textOn(zhPage);
+  assert.ok(zhText.includes('KeyOnly 未设置 设置 API 密钥'), zhText);
+  assert.ok(zhText.includes('OAuthOnly 未登录 OAuthDone 已连接 NoMethods 未登录 OlderHost 未设置 设置 API 密钥'), zhText);
+  assert.equal(controls(zhPage).filter((c) => c.label === '设置 API 密钥').length, 2);
+
+  // Updating a provider in place to take a key redraws its row with the button.
+  store.report({
+    ...status,
+    providers: [
+      { ...provider, id: 'o', name: 'OAuthOnly', methods: [{ type: 'oauth', label: 'Sign in' }, { type: 'key', label: 'API key' }], accounts: [] },
+    ],
+  });
+  assert.ok(textOn(enPage).includes('OAuthOnly Not set Set API key'), textOn(enPage));
+  assert.equal(controls(enPage).filter((c) => c.label === 'Set API key').length, 1);
+});
+
+test('a harness installed from a release archive or uvx shows its current version beside an update', () => {
+  const base = { ...installed, cli: null, package: null, update: { adapterVersion: '1.3.0' } };
+  const withRelease = { ...base, release: { version: '1.2.3', registry: true } };
+  assert.equal(parseRichAgentStatus(withRelease).releaseVersion, '1.2.3');
+
+  const store = paired(withRelease);
+  const list = show(HostHarnessesPage, store);
+  assert.ok(textOn(list).includes('name Pkg 1.2.3 → 1.3.0'), textOn(list));
+
+  store.report({ ...withRelease, update: null });
+  assert.ok(textOn(list).includes('name Pkg 1.2.3 Reinstall'), textOn(list));
+
+  // When both package and release are reported, only one current version is shown.
+  store.report({
+    ...withRelease,
+    package: { name: '@acme/agent', version: '2.0.0', installed: true },
+  });
+  assert.ok(textOn(list).includes('name Pkg 2.0.0 → 1.3.0'), textOn(list));
+  assert.ok(!textOn(list).includes('1.2.3'), textOn(list));
+
+  // An uninstalled package carries the version it would install, so release.version still wins.
+  store.report({
+    ...withRelease,
+    package: { name: '@acme/agent', version: '2.0.0', installed: false },
+  });
+  assert.ok(textOn(list).includes('name Pkg 1.2.3 → 1.3.0'), textOn(list));
+
+  // Older hosts omit release, and user-program installs send release: null.
+  const older = { ...base };
+  delete older.release;
+  assert.equal(parseRichAgentStatus(older).releaseVersion, undefined);
+  assert.equal(parseRichAgentStatus({ ...base, release: null }).releaseVersion, undefined);
+  store.report(older);
+  assert.ok(textOn(list).includes('name → 1.3.0'), textOn(list));
+  assert.ok(!textOn(list).includes('undefined'), textOn(list));
+});
+
 // Where a log opens from.
 const LOGS = [[HostHarnessesPage, 'View install log'], [HostAgentDetailPage, 'View install log chevron-right']];
 
@@ -471,4 +556,58 @@ test('only a sheet that leaves room for it has the close button of the system', 
   ];
   assert.deepEqual(sheetsIn().filter(({ options }) => !/showClose: false\b/.test(options))
     .map(({ file, content }) => `${file} ${content}`).sort(), roomy);
+});
+
+test('does not mark a wrongProgram CLI override as cliInstalled in LiveSessions', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const req = wire.listAgents();
+  const update = wire.receive({
+    type: 'response',
+    id: req.id,
+    result: [
+      {
+        id: 'pi',
+        name: 'Pi',
+        harnessId: 'pi',
+        harnessName: 'Pi',
+        state: 'not-installed',
+        cli: {
+          command: 'pi',
+          installed: {
+            path: '/opt/other/bin/pi',
+            version: null,
+            variable: null,
+            problem: { kind: 'failed', reason: "Unknown option '--mode'", wrongProgram: true },
+          },
+          method: null,
+          update: null,
+        },
+        installMethods: [],
+      },
+      {
+        id: 'codex',
+        name: 'Codex',
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        state: 'not-installed',
+        cli: {
+          command: 'codex',
+          installed: {
+            path: '/usr/local/bin/codex',
+            version: '0.100.0',
+            variable: null,
+            problem: { kind: 'too-old', minimum: '0.166.0' },
+          },
+          method: 'npm',
+          update: null,
+        },
+        installMethods: [],
+      },
+    ],
+  });
+  const byId = new Map((update?.allAgents ?? []).map((a) => [a.id, a]));
+  assert.equal(byId.get('pi')?.cliInstalled, false);
+  assert.equal(byId.get('pi')?.hasInstallMethods, false);
+  assert.equal(byId.get('codex')?.cliInstalled, true);
+  assert.equal(byId.get('codex')?.cliTooOld, true);
 });

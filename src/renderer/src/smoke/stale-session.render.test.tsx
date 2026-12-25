@@ -5,7 +5,7 @@ import type { AgentId, SessionSnapshot, SessionStatus } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { SessionView } from '@renderer/features/session/session-view'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { forgetSession, rewatchAll } from '@renderer/stores/threads'
+import { forgetSession, rewatchAll, useThreadsStore, type Replica } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
 
 const SESSION = 'running'
@@ -110,5 +110,28 @@ describe.each([
     await settle()
     expect(notice()).toBeNull()
     expect(screen.queryByText('Second')).not.toBeNull()
+  })
+
+  it('says nothing of what this computer kept until the host fails to answer', async () => {
+    applyLanguage(locale)
+    render(
+      <TooltipProvider>
+        <SessionView sessionId={SESSION} />
+      </TooltipProvider>,
+    )
+    await settle()
+    const notice = () => document.querySelector<HTMLElement>('[data-state="stale"]')
+    const show = (change: Partial<Replica>): void =>
+      act(() =>
+        useThreadsStore.setState(({ replicas }) => ({
+          replicas: { [SESSION]: { ...replicas[SESSION]!, ...change } },
+        })),
+      )
+    show({ kept: true, status: 'loading' })
+    expect(screen.queryByText('First')).not.toBeNull()
+    expect(notice()).toBeNull()
+    show({ status: 'error', error: 'offline' })
+    expect(screen.queryByText('First')).not.toBeNull()
+    expect(notice()?.textContent).toContain(title)
   })
 })

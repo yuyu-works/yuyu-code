@@ -878,11 +878,7 @@ private struct AddModelProviderSheet: View {
   @State private var failure: String?
 
   private var filteredPresets: [ProviderPreset] {
-    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return presets }
-    return presets.filter {
-      $0.name.localizedCaseInsensitiveContains(trimmed) || $0.id.localizedCaseInsensitiveContains(trimmed)
-    }
+    presets.filter { $0.matchesSearch(query) }
   }
 
   private var builtEndpoints: ProviderEndpoints {

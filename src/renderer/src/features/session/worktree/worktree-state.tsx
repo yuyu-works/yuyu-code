@@ -14,6 +14,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { askRemoveWorktree } from '@renderer/features/worktrees/remove-worktree-model'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostWords } from '@renderer/lib/host-words'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { StateDetailText, StateRow, TrayButton } from '../tray-state'
 import { TurnDots } from '../turn-dots'
@@ -96,6 +97,7 @@ export function WorktreeState({
 
 function PreparingRow({ sessionId, creating }: { sessionId: string; creating: boolean }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const [open, setOpen] = useState(false)
   const { log, error } = useSetupLog(sessionId, !creating, !creating)
   const last = log ? lastLines(log, 1).trim() : ''
@@ -103,6 +105,7 @@ function PreparingRow({ sessionId, creating }: { sessionId: string; creating: bo
   const [skipError, setSkipError] = useState<string | null>(null)
   // Stops the setup and goes on in the worktree as it is, as Skip does after a failure.
   const skip = () => {
+    if (pageIsKept(sessionId)) return
     setSkipping(true)
     setSkipError(null)
     host('worktrees.skipSetup', { sessionId })
@@ -124,7 +127,7 @@ function PreparingRow({ sessionId, creating }: { sessionId: string; creating: bo
         actions={
           !creating && (
             <>
-              <TrayButton variant="ghost" disabled={skipping} onClick={skip}>
+              <TrayButton variant="ghost" disabled={skipping || kept} onClick={skip}>
                 {t('worktree.skip')}
               </TrayButton>
               <TrayButton variant="quiet" onClick={() => setOpen(true)}>
@@ -159,6 +162,7 @@ function SetupFailedRow({
 }) {
   const { t } = useTranslation('session')
   const { t: sidebar } = useTranslation('sidebar')
+  const kept = useKeptPage(sessionId)
   const summary = useSessionsStore((s) => s.byId[sessionId])
   const [busy, setBusy] = useState<'retry' | 'skip' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -171,6 +175,7 @@ function SetupFailedRow({
   const note = failure ? failureText(t, failure) : t('worktree.failedWaits')
 
   const run = (action: 'retry' | 'skip') => {
+    if (pageIsKept(sessionId)) return
     setBusy(action)
     setError(null)
     const request =
@@ -192,10 +197,14 @@ function SetupFailedRow({
         hint={`${title} · ${error ?? note}`}
         actions={
           <>
-            <TrayButton variant="ghost" disabled={busy !== null} onClick={() => run('skip')}>
+            <TrayButton
+              variant="ghost"
+              disabled={busy !== null || kept}
+              onClick={() => run('skip')}
+            >
               {t('worktree.skip')}
             </TrayButton>
-            <TrayButton variant="ink" disabled={busy !== null} onClick={() => run('retry')}>
+            <TrayButton variant="ink" disabled={busy !== null || kept} onClick={() => run('retry')}>
               {busy === 'retry' && <TurnDots phase="working" className="ks-row__dots" />}
               {t('worktree.retry')}
             </TrayButton>
@@ -212,8 +221,11 @@ function SetupFailedRow({
               {summary && (
                 <TrayButton
                   variant="ghost"
-                  disabled={busy !== null}
-                  onClick={() => void askRemoveWorktree(summary)}
+                  disabled={busy !== null || kept}
+                  onClick={() => {
+                    if (pageIsKept(sessionId)) return
+                    void askRemoveWorktree(summary)
+                  }}
                 >
                   <Glyph icon={FolderRemoveIcon} size={13} />
                   {sidebar('worktree.menu')}

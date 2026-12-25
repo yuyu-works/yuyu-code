@@ -420,4 +420,25 @@ describe('the plugin API contract', () => {
       sorted(contract.platforms['2']!.required!),
     )
   })
+
+  it('dates every accepted value whose capability has shipped', () => {
+    const valueCapability: readonly (readonly [string, string])[] = [
+      ['page.', 'yuyu.pages@1'],
+      ['job.', 'yuyu.jobs@1'],
+      ['files.', 'yuyu.files@1'],
+      ['yuyu.profiles.', 'yuyu.profiles@1'],
+      ['yuyu.settings.', 'yuyu.profiles@1'],
+    ]
+    const unreleased: string[] = []
+    for (const [group, values] of Object.entries(contract.values)) {
+      const match = valueCapability.find(([prefix]) => group.startsWith(prefix))
+      if (!match) continue
+      const capability = contract.capabilities[match[1]]
+      if (!capability || capability.since === 'unreleased') continue
+      for (const [value, since] of Object.entries(values)) {
+        if (since === 'unreleased') unreleased.push(`${group}.${value}`)
+      }
+    }
+    expect(unreleased).toEqual([])
+  })
 })

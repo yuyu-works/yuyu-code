@@ -743,6 +743,10 @@ function readsThread(request: LiveSessionRequest): boolean {
     (request.method === 'sessions.snapshot' && request.params?.from !== STATE_ONLY);
 }
 
+function isWrongCliProgram(problem: Record<string, unknown> | undefined): boolean {
+  return text(problem?.kind) === 'failed' && problem?.wrongProgram === true;
+}
+
 function optionalObject(value: unknown): WireObject | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as WireObject : undefined;
 }
@@ -3534,8 +3538,9 @@ export class LiveSessions {
     message: string,
     attachments: AttachmentRecord[] = [],
     refs: ContentRefItem[] = [],
+    requestId?: string,
   ): LiveSessionRequest {
-    return this.textRequest('sessions.queue', sessionId, message, attachments, refs);
+    return this.textRequest('sessions.queue', sessionId, message, attachments, refs, requestId);
   }
 
   rewindSession(
@@ -4291,11 +4296,12 @@ export class LiveSessions {
     message: string,
     attachments: AttachmentRecord[],
     refs: ContentRefItem[] = [],
+    requestId?: string,
   ): LiveSessionRequest {
     identifier(sessionId);
     const content = messageContent(message, attachments, refs);
     if (content.length === 0) throw new Error('Message text is empty');
-    return this.request(method, { sessionId, content });
+    return this.request(method, requestId === undefined ? { sessionId, content } : { sessionId, content, requestId });
   }
 
   // Clear pending requests on transport loss. Request IDs stay monotonic to reject late replies.
@@ -5438,6 +5444,7 @@ export class LiveSessions {
         const accountEmail = text(accountObj?.email) || undefined;
         const cliInstalledObj = optionalObject(cli?.installed);
         const cliProblemObj = optionalObject(cliInstalledObj?.problem);
+        const cliWrongProgram = isWrongCliProgram(cliProblemObj);
         const statusEntry: LiveAgentStatus = {
           id,
           name,
@@ -5450,7 +5457,8 @@ export class LiveSessions {
           hidden: agent.hidden === true ? true : undefined,
           signIn: text(agent.signIn) || undefined,
           credentialExpired: agent.credentialExpired === true ? true : undefined,
-          cliInstalled: cli !== undefined && cli.installed !== undefined && cli.installed !== null,
+          cliInstalled:
+            cli !== undefined && cli.installed !== undefined && cli.installed !== null && !cliWrongProgram,
           cliTooOld: text(cliProblemObj?.kind) === 'too-old' ? true : undefined,
           packageInstalled: typeof pkg.installed === 'boolean' ? pkg.installed : undefined,
           packageIsSdk: typeof pkg.isSdk === 'boolean' ? pkg.isSdk : undefined,
