@@ -7,12 +7,14 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.kit.model.HandedDocument
 import com.anzhiyu.yuyucode.kit.model.Pace
 import com.anzhiyu.yuyucode.kit.model.RoundState
 import com.anzhiyu.yuyucode.kit.model.RoundView
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.StuckReason
 import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
+import com.anzhiyu.yuyucode.kit.model.TaskKeptWorktree
 import com.anzhiyu.yuyucode.kit.model.TaskEnd
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.TaskNote
@@ -465,6 +467,12 @@ class TaskScreenStateTest {
         val keysWithDeliv = TaskTimelineKeys.allKeysFor(withDeliverables)
         assertEquals("step:design", keysWithDeliv[targetWithDeliv.index])
 
+        val withKept = withDeliverables.copy(
+            keptWorktrees = listOf(TaskKeptWorktree(lane = "l2", path = "/w/2", branch = "kettu/x-2")),
+        )
+        val targetWithKept = resolveInitialTimelineScrollTarget(withKept) as TimelineInitialScrollTarget.Item
+        assertEquals("step:design", TaskTimelineKeys.allKeysFor(withKept)[targetWithKept.index])
+
         val briefRunning = buildTaskView(
             status = TaskStatus.RUNNING,
             stepIds = listOf("brief", "build"),
@@ -476,5 +484,46 @@ class TaskScreenStateTest {
         val targetBrief = resolveInitialTimelineScrollTarget(briefRunning) as TimelineInitialScrollTarget.Item
         val keysBrief = TaskTimelineKeys.allKeysFor(briefRunning)
         assertEquals("step:brief", keysBrief[targetBrief.index])
+    }
+
+    // ------------------------------------------------------------------------
+    // Review dock: which waiting step it shows, and whether a document opens
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun `dock stays on its step while other steps are answered or start waiting`() {
+        val build = TaskNeed.Review("build", "r-build-1")
+        val guide = TaskNeed.Review("guide", "r-guide-1")
+        val ship = TaskNeed.Person("ship", "r-ship-1")
+
+        // Nothing shown yet: the first one that waits.
+        assertEquals(build, shownTaskNeed(listOf(build, guide), null))
+        // An earlier step answered elsewhere, or a new one ahead of it, does not move the dock.
+        assertEquals(guide, shownTaskNeed(listOf(build, guide), taskNeedKey(guide)))
+        assertEquals(guide, shownTaskNeed(listOf(guide, ship), taskNeedKey(guide)))
+        assertEquals(guide, shownTaskNeed(listOf(build, guide, ship), taskNeedKey(guide)))
+        // Once the shown step is answered: the first one that still waits, or none.
+        assertEquals(build, shownTaskNeed(listOf(build, ship), taskNeedKey(guide)))
+        assertNull(shownTaskNeed(emptyList(), taskNeedKey(guide)))
+        // A later round of the same step is a new review, not the one that was shown.
+        val guideAgain = TaskNeed.Review("guide", "r-guide-2")
+        assertEquals(build, shownTaskNeed(listOf(build, guideAgain), taskNeedKey(guide)))
+    }
+
+    @Test
+    fun `review offers a document only when its own round handed one in`() {
+        val noteOnly = RoundView(id = "r-1", stepId = "plan", n = 1, state = RoundState.REVIEWING, note = "Done")
+        val withDocument = RoundView(
+            id = "r-2",
+            stepId = "plan",
+            n = 2,
+            state = RoundState.REVIEWING,
+            document = HandedDocument(artifactId = "doc-1", version = 1, title = "Plan"),
+        )
+        val rounds = listOf(noteOnly, withDocument)
+
+        assertFalse(taskReviewHasDocument(TaskNeed.Review("plan", "r-1"), rounds))
+        assertTrue(taskReviewHasDocument(TaskNeed.Review("plan", "r-2"), rounds))
+        assertFalse(taskReviewHasDocument(TaskNeed.Review("plan", "r-gone"), rounds))
     }
 }

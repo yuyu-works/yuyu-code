@@ -626,11 +626,7 @@ private fun UpdatesSummaryRow(
     onUpdateAll: () -> Unit,
 ) {
     val colors = Palette.colors
-    val title = if (updates.size == 1) {
-        YuyuStrings.t("1 update")
-    } else {
-        YuyuStrings.tf("%lld updates", updates.size)
-    }
+    val title = YuyuStrings.tf("%lld updates", updates.size)
     val names = updates.map { it.name }.take(4).joinToString(", ")
     Row(
         modifier = Modifier
@@ -891,11 +887,7 @@ private fun InstalledMcpCardRow(
         } else {
             YuyuStrings.t("Needs sign-in")
         }
-        changeCount > 0 -> if (changeCount == 1) {
-            YuyuStrings.t("1 tool changed")
-        } else {
-            YuyuStrings.tf("%lld tools changed", changeCount)
-        }
+        changeCount > 0 -> YuyuStrings.tf("%lld tools changed", changeCount)
         else -> null
     }
     val subText = when {

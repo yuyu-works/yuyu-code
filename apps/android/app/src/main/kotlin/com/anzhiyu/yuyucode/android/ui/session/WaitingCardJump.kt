@@ -18,7 +18,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import com.anzhiyu.yuyucode.android.app.RequestAnswerer
+import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseScope
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseView
+import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
+import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ThreadScrollSettlePlan
 
@@ -77,6 +83,15 @@ internal fun timelineItemMatchesEntryId(
     is SessionTimelineItem.WorkflowCard -> item.suggestion.id == entryId
     is SessionTimelineItem.Changes -> item.id == entryId
     is SessionTimelineItem.TurnFooter -> item.id == entryId || item.reply.id == entryId
+}
+
+/** The waiting cards of a session as the page that can answer them sees them. */
+internal fun answerableCards(
+    requests: List<ThreadRequest>,
+    answers: RequestAnswerer,
+    sessionId: String,
+): List<AnswerableItem> = requests.map { request ->
+    AnswerableItem(request.answerKey) { answers.answeredHere(sessionId, request) }
 }
 
 /**
@@ -329,6 +344,8 @@ internal suspend fun LazyListState.scrollToWaitingCard(
 internal fun WaitingCardHighlightFrame(
     highlighted: Boolean,
     modifier: Modifier = Modifier,
+    /** Set while the card waits for an answer. */
+    pauseView: AnswerPauseView? = null,
     content: @Composable () -> Unit,
 ) {
     val colors = Palette.colors
@@ -340,6 +357,7 @@ internal fun WaitingCardHighlightFrame(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .dropsPausedTaps(pauseView?.pause)
             .drawWithContent {
                 drawContent()
                 if (alpha > 0.005f) {
@@ -368,6 +386,6 @@ internal fun WaitingCardHighlightFrame(
                 }
             },
     ) {
-        content()
+        AnswerPauseScope(pauseView, content)
     }
 }

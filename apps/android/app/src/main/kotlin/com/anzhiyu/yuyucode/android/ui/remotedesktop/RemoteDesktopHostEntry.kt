@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -35,6 +36,12 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.hosts.HostNavRow
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostStatus
+
+/** How Remote Desktop reaches the computer, or null while that computer does not allow remote control. */
+internal fun remoteDesktopPathText(
+    route: RelayDisplay.HostDetailRouteStatus,
+    status: RemoteDesktopHostStatus?,
+): String? = route.rdStatusText.takeIf { status?.isOffered == true }
 
 /**
  * Queries `remoteDesktop.status` when the host is online and stays subscribed to live
@@ -70,14 +77,6 @@ internal fun remoteDesktopSetupExplanation(
     status: RemoteDesktopHostStatus,
     hostName: String,
 ): String = when {
-    !status.installed -> YuyuStrings.tf(
-        "Install and turn on Remote Desktop in Settings on %@. For security, it can only be enabled on the computer.",
-        hostName,
-    )
-    !status.enabled -> YuyuStrings.tf(
-        "Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.",
-        hostName,
-    )
     !status.permissionsReady -> {
         val missing = buildList {
             if (!status.permissions.screenRecording) add(YuyuStrings.t("Mac screen permission"))
@@ -107,7 +106,7 @@ internal fun RemoteDesktopHostNavEntry(
     online: Boolean,
     onOpenViewer: () -> Unit,
 ) {
-    if (!status.supported) return
+    if (!status.isOffered) return
     val colors = Palette.colors
     var showHint by remember(status.isReady) { mutableStateOf(!status.isReady) }
 
@@ -133,7 +132,7 @@ internal fun RemoteDesktopHostNavEntry(
             tagText = if (status.isReady) {
                 if (status.viewerCount > 0) YuyuStrings.t("Live") else null
             } else {
-                YuyuStrings.t("Enable on computer")
+                YuyuStrings.t("Allow at the computer")
             },
             tagColor = if (status.isReady) colors.success else colors.warning,
             tagBg = if (status.isReady) colors.successTint else colors.warningTint,
@@ -178,7 +177,7 @@ internal fun RemoteDesktopSettingsSection(
     online: Boolean,
     onOpenViewer: () -> Unit,
 ) {
-    if (!status.supported) return
+    if (!status.isOffered) return
     val colors = Palette.colors
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -210,7 +209,7 @@ internal fun RemoteDesktopSettingsSection(
                                 YuyuStrings.t("View and control this computer’s screen")
                             }
                         } else {
-                            YuyuStrings.t("Must be turned on locally on this computer")
+                            YuyuStrings.t("Its system has to allow this first")
                         },
                         style = YuyuType.facts,
                         color = colors.ink3,
@@ -220,7 +219,7 @@ internal fun RemoteDesktopSettingsSection(
                     text = if (status.isReady) {
                         YuyuStrings.t("Ready")
                     } else {
-                        YuyuStrings.t("Enable on computer")
+                        YuyuStrings.t("Allow at the computer")
                     },
                     color = if (status.isReady) colors.success else colors.warning,
                     background = if (status.isReady) colors.successTint else colors.warningTint,

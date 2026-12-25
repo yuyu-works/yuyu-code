@@ -5,7 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.material3.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,6 +69,7 @@ import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -80,7 +81,7 @@ import com.anzhiyu.yuyucode.android.ui.bots.BotWorkAttributionChip
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotSessionSourceLabel
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.AttentionCountBadge
-import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
+import com.anzhiyu.yuyucode.android.ui.common.BackgroundTasksMark
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -96,6 +97,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconPickerSheet
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopHostNavEntry
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.rememberRemoteDesktopStatus
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.remoteDesktopPathText
 import com.anzhiyu.yuyucode.kit.client.addProject
 import com.anzhiyu.yuyucode.kit.client.completePath
 import com.anzhiyu.yuyucode.kit.client.diagnosticsStatus
@@ -121,7 +123,10 @@ import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.ProjectWorktreeSettings
 import com.anzhiyu.yuyucode.kit.model.RemoteAccessStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.SessionWork
 import com.anzhiyu.yuyucode.kit.model.UsageTotal
+import com.anzhiyu.yuyucode.kit.model.waitsForTasks
+import com.anzhiyu.yuyucode.kit.model.work
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.HostRelayPreference
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
@@ -152,7 +157,6 @@ fun HostDashboardScreen(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val online = hostUi.linkVisual == HostLinkVisual.Online
-    val visualLink = hostUi.effectiveLinkVisual()
     val details = hostUi.hostDetails
     val updates = hostUi.updateStatus
     val updateBadge = hostUi.updateBadge()
@@ -350,28 +354,22 @@ fun HostDashboardScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                ConnectionStatusDot(state = visualLink, size = 7.dp)
-                                Text(
-                                    text = when {
-                                        !online && hostUi.isActivelyRestartingForUpdate() ->
-                                            YuyuStrings.t("Restarting to install update…")
-                                        hostUi.linkVisual == HostLinkVisual.Online ->
-                                            hostUi.displayReachLabel(regionSnapshot, app.regions.main).ifBlank { YuyuStrings.t("Online") }
-                                        hostUi.linkVisual == HostLinkVisual.Connecting -> YuyuStrings.t("Connecting…")
-                                        hostUi.linkVisual == HostLinkVisual.Reconnecting -> YuyuStrings.t("Reconnecting…")
-                                        hostUi.linkVisual == HostLinkVisual.Failed -> hostUi.displayNotice() ?: YuyuStrings.t("Couldn't connect")
-                                        else -> hostUi.displayNotice() ?: YuyuStrings.t("Offline")
-                                    },
-                                    style = YuyuType.facts,
-                                    color = if (online) colors.ink2 else colors.ink3,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                            Text(
+                                text = when {
+                                    !online && hostUi.isActivelyRestartingForUpdate() ->
+                                        YuyuStrings.t("Restarting to install update…")
+                                    hostUi.linkVisual == HostLinkVisual.Online ->
+                                        hostUi.displayReachLabel(regionSnapshot, app.regions.main).ifBlank { YuyuStrings.t("Online") }
+                                    hostUi.linkVisual == HostLinkVisual.Connecting -> YuyuStrings.t("Connecting…")
+                                    hostUi.linkVisual == HostLinkVisual.Reconnecting -> YuyuStrings.t("Reconnecting…")
+                                    hostUi.linkVisual == HostLinkVisual.Failed -> hostUi.displayNotice() ?: YuyuStrings.t("Couldn't connect")
+                                    else -> hostUi.displayNotice() ?: YuyuStrings.t("Offline")
+                                },
+                                style = YuyuType.facts,
+                                color = if (online) colors.ink2 else colors.ink3,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         if (hostUi.canRetry && host.remote != null && !hostUi.isActivelyRestartingForUpdate()) {
                             YuyuButton(
@@ -624,12 +622,14 @@ fun HostDashboardScreen(
                                 value = routeStatus.normalPreviewText,
                             )
                         }
-                        HostCardDivider()
-                        HostConnectionDetailRow(
-                            label = YuyuStrings.t("Remote Desktop path"),
-                            value = routeStatus.rdStatusText,
-                            muted = !routeStatus.rdAllowed,
-                        )
+                        remoteDesktopPathText(routeStatus, remoteDesktopStatus)?.let { path ->
+                            HostCardDivider()
+                            HostConnectionDetailRow(
+                                label = YuyuStrings.t("Remote Desktop path"),
+                                value = path,
+                                muted = !routeStatus.rdAllowed,
+                            )
+                        }
                         if (directAddr != null) {
                             HostCardDivider()
                             HostConnectionDetailRow(
@@ -901,7 +901,7 @@ fun HostDashboardScreen(
                         title = YuyuStrings.t("Routines"),
                         icon = YuyuIcon.Routines,
                         value = activeRoutinesCount?.let {
-                            if (it == 0) YuyuStrings.t("None") else YuyuStrings.tf("%lld on", it)
+                            if (it == 0) YuyuStrings.t("None (value)") else YuyuStrings.tf("%lld on", it)
                         },
                         enabled = online,
                         onClick = { onNavigate(AppRoute.Routines(host.id)) },
@@ -963,7 +963,7 @@ fun HostDashboardScreen(
                         enabled = online,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Memory)) },
                     )
-                    if (remoteDesktopStatus?.supported == true) {
+                    if (remoteDesktopStatus?.isOffered == true) {
                         HostCardDivider()
                         RemoteDesktopHostNavEntry(
                             status = remoteDesktopStatus,
@@ -1342,14 +1342,7 @@ fun HostLoadScreen(
                             .background(colors.successTint)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(colors.online),
-                        )
                         Text(text = YuyuStrings.t("Live"), style = YuyuType.tag, color = colors.success)
                     }
                 }
@@ -2013,7 +2006,7 @@ private fun AddProjectPathBrowserSheet(
     LaunchedEffect(typed) {
         delay(180)
         loading = true
-        runCatching { host.client.completePath(typed.ifBlank { "~/" }) }
+        runCatchingActive { host.client.completePath(typed.ifBlank { "~/" }) }
             .onSuccess {
                 completion = it
                 errorText = null
@@ -2701,7 +2694,7 @@ fun HostSessionsScreen(
     val filtered = remember(hostUi.sessions, currentFilter) {
         val visible = hostUi.visibleSessions
         val list = when (currentFilter) {
-            "running" -> visible.filter { it.status.isRunning }
+            "running" -> visible.filter { it.work == SessionWork.Running }
             "waiting" -> visible.filter { it.permissionCount > 0 }
             else -> visible
         }
@@ -2859,8 +2852,10 @@ private fun HostSessionRow(
         }
         if (session.permissionCount > 0) {
             AttentionCountBadge(count = session.permissionCount)
-        } else if (session.status.isRunning) {
+        } else if (session.work == SessionWork.Running) {
             DotMatrix(size = 13.dp, color = colors.fox)
+        } else if (session.waitsForTasks) {
+            BackgroundTasksMark(session = session, size = 13.dp)
         }
         if (onTogglePin != null) {
             Box(
