@@ -17,6 +17,8 @@ export interface World {
   write: (text: string) => void
 }
 
+export const EXTRA_SOURCES: readonly UpdateSources.UpdateSource[]
+export function listSources(client: Client): UpdateSources.UpdateSource[]
 export function change(
   rollout: ReleaseChannelsPolicy | null,
   action: string,

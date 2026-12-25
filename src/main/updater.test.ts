@@ -15,6 +15,10 @@ const KETTU_SOURCE: UpdateSource = {
   id: 'kettu',
   url: 'https://download.kettu.sh',
 }
+const CN_MIRROR_SOURCE: UpdateSource = {
+  id: 'cn-mirror',
+  url: 'https://yuyu-code-download.anzhiyu.site',
+}
 
 class FakeAutoUpdater extends EventEmitter {
   logger: { info(m?: unknown): void; warn(m?: unknown): void; error(m?: unknown): void } | null =
@@ -168,11 +172,21 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
   function createUpdater(options?: {
     platform?: 'win32' | 'darwin' | 'linux'
     requestRestart?: () => boolean
+    source?: 'auto' | 'github'
   }) {
     const requestRestart = vi.fn(options?.requestRestart ?? (() => true))
     const updater = new Updater({
       appState: makeAppState(),
-      settings: () => makeSettings(),
+      settings: () => {
+        const base = makeSettings()
+        return {
+          ...base,
+          updates: {
+            ...base.updates,
+            ...(options?.source ? { source: options.source } : {}),
+          },
+        }
+      },
       platform: options?.platform ?? 'win32',
       requestRestart,
       waitableSessions: async () => 0,
@@ -227,6 +241,125 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     expect(sourcesTried).toEqual(['kettu', 'github'])
     expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
     expect(requestRestart).toHaveBeenCalledTimes(1)
+  })
+
+  it('moves to second mirror after 15 s stall without hitting GitHub, and jumps to GitHub if second mirror drops immediately', async () => {
+    const { updater } = createUpdater()
+    const auto = mockState.autoUpdater!
+
+    // 1) Primary stalls 15 s -> second mirror completes; GitHub is never tried.
+    auto.checkForUpdates.mockImplementationOnce(async () => {
+      mockState.checkedCallback?.(
+        new SourceRun([KETTU_SOURCE, CN_MIRROR_SOURCE, GITHUB_SOURCE], 0, 15_000),
+      )
+      auto.emit('update-available', {
+        version: '0.1.82',
+        files: [{ url: 'Kettu-0.1.82-x64-setup.exe', sha512: 'abc', size: 1000 }],
+        releaseNotes: null,
+      })
+      return { isUpdateAvailable: true, updateInfo: { version: '0.1.82', files: [] } }
+    })
+
+    const firstRunSources: string[] = []
+    auto.downloadUpdate
+      .mockImplementationOnce((token?: CancellationToken) => {
+        firstRunSources.push(mockState.downloadSourceCallback?.()?.id ?? 'none')
+        return new Promise<string[]>((_resolve, reject) => {
+          token?.once('cancel', () => reject(new CancellationError()))
+        })
+      })
+      .mockImplementationOnce(async () => {
+        firstRunSources.push(mockState.downloadSourceCallback?.()?.id ?? 'none')
+        auto.emit('download-progress', {
+          total: 1000,
+          transferred: 1000,
+          delta: 1000,
+          percent: 100,
+        })
+        auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+        return ['pending/Kettu-0.1.82-x64-setup.exe']
+      })
+
+    await updater.check()
+    const firstDownload = updater.download()
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(15_100)
+    await firstDownload
+    expect(firstRunSources).toEqual(['kettu', 'cn-mirror'])
+
+    // 2) Primary stalls 15 s -> second mirror drops on connect -> moves immediately to GitHub.
+    const { updater: secondUpdater } = createUpdater()
+    auto.checkForUpdates.mockImplementationOnce(async () => {
+      mockState.checkedCallback?.(
+        new SourceRun([KETTU_SOURCE, CN_MIRROR_SOURCE, GITHUB_SOURCE], 0, 15_000),
+      )
+      auto.emit('update-available', {
+        version: '0.1.83',
+        files: [{ url: 'Kettu-0.1.83-x64-setup.exe', sha512: 'abc', size: 1000 }],
+        releaseNotes: null,
+      })
+      return { isUpdateAvailable: true, updateInfo: { version: '0.1.83', files: [] } }
+    })
+
+    const secondRunSources: string[] = []
+    auto.downloadUpdate
+      .mockImplementationOnce((token?: CancellationToken) => {
+        secondRunSources.push(mockState.downloadSourceCallback?.()?.id ?? 'none')
+        return new Promise<string[]>((_resolve, reject) => {
+          token?.once('cancel', () => reject(new CancellationError()))
+        })
+      })
+      .mockImplementationOnce(async () => {
+        secondRunSources.push(mockState.downloadSourceCallback?.()?.id ?? 'none')
+        throw new Error('net::ERR_CONNECTION_RESET')
+      })
+      .mockImplementationOnce(async () => {
+        secondRunSources.push(mockState.downloadSourceCallback?.()?.id ?? 'none')
+        auto.emit('download-progress', {
+          total: 1000,
+          transferred: 1000,
+          delta: 1000,
+          percent: 100,
+        })
+        auto.emit('update-downloaded', { version: '0.1.83', releaseNotes: null })
+        return ['pending/Kettu-0.1.83-x64-setup.exe']
+      })
+
+    await secondUpdater.check()
+    const secondDownload = secondUpdater.download()
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(15_100)
+    await secondDownload
+    expect(secondRunSources).toEqual(['kettu', 'cn-mirror', 'github'])
+  })
+
+  it('never uses primary or second mirror when updates.source is github', async () => {
+    const { updater } = createUpdater({ source: 'github' })
+    const auto = mockState.autoUpdater!
+
+    auto.checkForUpdates.mockImplementationOnce(async () => {
+      mockState.checkedCallback?.(
+        new SourceRun([KETTU_SOURCE, CN_MIRROR_SOURCE, GITHUB_SOURCE], 0, 15_000),
+      )
+      auto.emit('update-available', {
+        version: '0.1.84',
+        files: [{ url: 'Kettu-0.1.84-x64-setup.exe', sha512: 'abc', size: 1000 }],
+        releaseNotes: null,
+      })
+      return { isUpdateAvailable: true, updateInfo: { version: '0.1.84', files: [] } }
+    })
+
+    const sourcesTried: string[] = []
+    auto.downloadUpdate.mockImplementationOnce(async () => {
+      sourcesTried.push(mockState.downloadSourceCallback?.()?.id ?? 'none')
+      auto.emit('download-progress', { total: 1000, transferred: 1000, delta: 1000, percent: 100 })
+      auto.emit('update-downloaded', { version: '0.1.84', releaseNotes: null })
+      return ['pending/Kettu-0.1.84-x64-setup.exe']
+    })
+
+    await updater.check()
+    await updater.download()
+    expect(sourcesTried).toEqual(['github'])
   })
 
   it('ignores late errors and late update-downloaded from an abandoned attempt after fallback source completes', async () => {
