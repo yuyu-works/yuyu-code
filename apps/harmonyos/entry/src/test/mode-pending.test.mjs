@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { cancelPendingConfigValue } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { cancelPendingConfigValue, modeMenuPickAction } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import {
   cancelModeSwitchText,
@@ -212,10 +212,11 @@ test('AppStore cancel sends current active mode, deduplicates pending pick, and 
   await store.setConfig(fullId, 'mode', 'dangerously-skip-permissions');
   assert.equal(app.calls.length, 1);
 
-  // Cancelling sends the current active value ('default') through sessions.setConfigOption.
+  // Cancelling sends the current active value ('default') through sessions.setConfigOption
+  // and immediately clears the displayed pending marker while waiting for host confirmation.
   const cancelValue = cancelPendingConfigValue(store.activeThread.config[0]);
   assert.equal(cancelValue, 'default');
-  await store.setConfig(fullId, 'mode', cancelValue);
+  await store.cancelPendingConfig(fullId, 'mode');
   assert.equal(app.calls.length, 2);
   assert.equal(app.calls[1].method, 'sessions.setConfigOption');
   assert.deepEqual(app.calls[1].params, {
@@ -223,6 +224,8 @@ test('AppStore cancel sends current active mode, deduplicates pending pick, and 
     optionId: 'mode',
     value: 'default',
   });
+  assert.equal(store.activeThread.config[0].value, 'default');
+  assert.equal(store.activeThread.config[0].pending, undefined);
 
   // Reverse direction: currently in Full access, pending switch back to Ask -> cancel sends Full access.
   store.installThread(fullId, {
@@ -244,7 +247,7 @@ test('AppStore cancel sends current active mode, deduplicates pending pick, and 
   });
   const cancelFromFull = cancelPendingConfigValue(store.activeThread.config[0]);
   assert.equal(cancelFromFull, 'dangerously-skip-permissions');
-  await store.setConfig(fullId, 'mode', cancelFromFull);
+  await store.cancelPendingConfig(fullId, 'mode');
   assert.equal(app.calls.length, 3);
   assert.deepEqual(app.calls[2].params, {
     sessionId: 's-agy',
@@ -314,4 +317,185 @@ test('HarmonyOS pending mode copy matches desktop EN and zh-CN composer locales'
   assert.equal(modePendingShortHintText('zh-Hans', 'background'), zh.modePendingBackgroundShort);
   assert.equal(modePendingShortHintText('zh-Hans', 'restarting'), zh.modeSwitchingShort);
   assert.equal(cancelModeSwitchText('zh-Hans'), zh.cancelModeSwitch);
+});
+
+test('AppStore cancels to host active mode even after another optimistic pick and clears stale pending in view', async () => {
+  const app = openApp();
+  const { store } = app;
+  const fullId = 'h1/s-agy';
+  store.sessions = [{
+    id: fullId,
+    hostId: 'h1',
+    hostName: 'Mac',
+    title: 'AGY Session',
+    project: 'demo',
+    projectPath: '/work/demo',
+    agentId: 'antigravity',
+    agentName: 'Antigravity',
+    status: 'running',
+    updatedAt: 1000,
+  }];
+  store.activeSessionId = fullId;
+  store.readySession = fullId;
+  store.installThread(fullId, {
+    sessionId: fullId,
+    entries: [],
+    queuedMessages: [],
+    status: 'running',
+    config: [
+      {
+        id: 'mode',
+        category: 'mode',
+        name: 'Permission mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'dangerously-skip-permissions', name: 'Full access' },
+        ],
+        pending: { value: 'dangerously-skip-permissions', wait: 'background' },
+      },
+    ],
+  });
+
+  // Picking another mode ('auto') before the host answers hides stale pending in activeThread
+  // so the banner, menu clock, and chip stay consistent.
+  await store.setConfig(fullId, 'mode', 'auto');
+  assert.equal(app.calls.length, 1);
+  assert.equal(store.activeThread.config[0].value, 'auto');
+  assert.equal(store.activeThread.config[0].pending, undefined);
+
+  // Cancelling while the optimistic 'auto' override is still held still sends the host's active mode ('default').
+  await store.cancelPendingConfig(fullId, 'mode');
+  assert.equal(app.calls.length, 2);
+  assert.deepEqual(app.calls[1].params, {
+    sessionId: 's-agy',
+    optionId: 'mode',
+    value: 'default',
+  });
+});
+
+test('AppStore setConfig while running allows idleOnly only for cancelling a non-restarting pending switch', async () => {
+  const app = openApp();
+  const { store } = app;
+  const fullId = 'h1/s-idle';
+  store.sessions = [{
+    id: fullId,
+    hostId: 'h1',
+    hostName: 'Mac',
+    title: 'IdleOnly Session',
+    project: 'demo',
+    projectPath: '/work/demo',
+    agentId: 'cline',
+    agentName: 'Cline',
+    status: 'running',
+    updatedAt: 1000,
+  }];
+  store.activeSessionId = fullId;
+  store.readySession = fullId;
+  store.installThread(fullId, {
+    sessionId: fullId,
+    entries: [],
+    queuedMessages: [],
+    status: 'running',
+    config: [
+      {
+        id: 'mode',
+        category: 'mode',
+        name: 'Permission mode',
+        type: 'select',
+        value: 'default',
+        idleOnly: true,
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'dangerously-skip-permissions', name: 'Full access' },
+        ],
+        pending: { value: 'dangerously-skip-permissions', wait: 'turn' },
+      },
+    ],
+  });
+
+  // Selecting a third mode ('auto') on an idleOnly option while a turn runs must stay blocked.
+  await store.setConfig(fullId, 'mode', 'auto');
+  assert.equal(app.calls.length, 0);
+  assert.equal(store.activeThread.config[0].value, 'default');
+
+  // Re-sending the current active mode ('default') to cancel the pending switch is allowed.
+  await store.cancelPendingConfig(fullId, 'mode');
+  assert.equal(app.calls.length, 1);
+  assert.deepEqual(app.calls[0].params, {
+    sessionId: 's-idle',
+    optionId: 'mode',
+    value: 'default',
+  });
+
+  // While restarting, cancelling an idleOnly option is not sent either.
+  store.installThread(fullId, {
+    ...store.getThread(fullId),
+    config: [
+      {
+        id: 'mode',
+        category: 'mode',
+        name: 'Permission mode',
+        type: 'select',
+        value: 'default',
+        idleOnly: true,
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'dangerously-skip-permissions', name: 'Full access' },
+        ],
+        pending: { value: 'dangerously-skip-permissions', wait: 'restarting' },
+      },
+    ],
+  });
+  await store.cancelPendingConfig(fullId, 'mode');
+  await store.setConfig(fullId, 'mode', 'default');
+  assert.equal(app.calls.length, 1);
+});
+
+test('HarmonyOS mode menu dismisses pending choice without sending and ComposerBar cancels via store', () => {
+  const option = {
+    id: 'mode',
+    category: 'mode',
+    name: 'Permission mode',
+    type: 'select',
+    value: 'default',
+    choices: [
+      { value: 'default', name: 'Ask' },
+      { value: 'dangerously-skip-permissions', name: 'Full access' },
+    ],
+    pending: { value: 'dangerously-skip-permissions', wait: 'background' },
+  };
+  let picked = [];
+  let closed = 0;
+  const onMenuPick = (value) => {
+    if (modeMenuPickAction(option, value) === 'pick') picked.push(value);
+    closed += 1;
+  };
+
+  // Tapping the pending row closes the menu without sending anything.
+  onMenuPick('dangerously-skip-permissions');
+  assert.deepEqual(picked, []);
+  assert.equal(closed, 1);
+
+  // Tapping the active row picks it (cancels pending) and closes the menu.
+  onMenuPick('default');
+  assert.deepEqual(picked, ['default']);
+  assert.equal(closed, 2);
+
+  // Verify the HarmonyOS UI wiring uses modeMenuPickAction and AppStore.cancelPendingConfig.
+  const menuLayerSrc = readFileSync(
+    new URL('../main/ets/components/NewSessionComposer.ets', import.meta.url),
+    'utf8',
+  );
+  assert.match(menuLayerSrc, /modeMenuPickAction\(option,\s*value\)\s*===\s*'pick'/);
+
+  const sessionPageSrc = readFileSync(
+    new URL('../main/ets/pages/SessionDetailPage.ets', import.meta.url),
+    'utf8',
+  );
+  assert.match(sessionPageSrc, /cancelPendingConfig\(this\.sessionId,\s*optionId\)/);
 });

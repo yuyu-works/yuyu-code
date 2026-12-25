@@ -245,7 +245,7 @@ export struct ComposerBar {
   onMentionQueryChange: (query: string | null) => void = () => {};
   onPasteAttachment: (text: string) => boolean = () => false;
   onResume: () => Promise<boolean> = async () => false;
-  onCancelModeSwitch: (optionId: string, value: string | boolean) => void = () => {};
+  onCancelModeSwitch: (optionId: string) => void = () => {};
   onCardToggle: (kind: ComposerCardKind) => void = () => {};
   onOpenInfo: () => void = () => {};
   @Prop suppressLimitTab: boolean = false;
@@ -778,10 +778,8 @@ export struct ComposerBar {
 
   private handleCancelModeSwitch(): void {
     const option = this.pendingModeOption();
-    if (option === undefined) return;
-    const cancelValue = cancelPendingConfigValue(option);
-    if (cancelValue === undefined) return;
-    this.onCancelModeSwitch(option.id, cancelValue);
+    if (option === undefined || cancelPendingConfigValue(option) === undefined) return;
+    this.onCancelModeSwitch(option.id);
   }
 
   private modelOption(): SessionConfig | undefined {

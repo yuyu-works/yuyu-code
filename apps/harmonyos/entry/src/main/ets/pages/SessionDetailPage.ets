@@ -2903,8 +2903,8 @@ export struct SessionDetailPage {
               this.store.moveQueued(this.sessionId, itemId, beforeItemId),
             onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
             onResume: (): Promise<boolean> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
-            onCancelModeSwitch: (optionId: string, value: string | boolean): void => {
-              void this.store.setConfig(this.sessionId, optionId, value);
+            onCancelModeSwitch: (optionId: string): void => {
+              void this.store.cancelPendingConfig(this.sessionId, optionId);
             },
             onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
             onOpenInfo: (): void => this.openSheet('info'),

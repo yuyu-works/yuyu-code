@@ -432,6 +432,8 @@ import {
   parseSkillTerminalRows,
   parseSkillUpdatesResult,
   parseVersionFilesResult,
+  applyOptimisticConfigPick,
+  cancelPendingConfigValue,
   classifyExtensionChangeError,
   extensionChangeWaits,
   matchesPendingConfig,
@@ -6634,7 +6636,7 @@ export class AppStore {
         overrides.delete(item.id);
         return item;
       }
-      return withSessionChanges(item, { value: override.value });
+      return applyOptimisticConfigPick(item, override.value);
     });
     this.activeThread = queuedMessages === thread.queuedMessages
       ? withSessionChanges(thread, { config })
@@ -8004,10 +8006,21 @@ export class AppStore {
     return this.sendCoordinator.canAcceptSend(id);
   }
 
+  async cancelPendingConfig(id: string, optionId: string): Promise<void> {
+    const thread = this.getThread(id);
+    const option = thread.config?.find((item: SessionConfig): boolean => item.id === optionId);
+    if (option === undefined) return;
+    const cancelValue = cancelPendingConfigValue(option);
+    if (cancelValue === undefined) return;
+    await this.setConfig(id, option.id, cancelValue);
+  }
+
   async setConfig(id: string, optionId: string, value: string | boolean): Promise<void> {
     const thread = this.getThread(id);
     const option = thread.config?.find((item: SessionConfig): boolean => item.id === optionId);
-    if (option === undefined || (option.idleOnly === true && this.running(id) && option.pending === undefined)) return;
+    const cancellingPending = option !== undefined && option.pending !== undefined &&
+      option.pending.wait !== 'restarting' && value === option.value;
+    if (option === undefined || (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
     if (matchesPendingConfig(option, value)) return;
     const target = this.target(id);
     if (target === undefined || !this.isLive(id)) return;

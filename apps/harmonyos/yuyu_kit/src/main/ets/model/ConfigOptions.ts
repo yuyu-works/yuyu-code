@@ -160,6 +160,13 @@ export function matchesPendingConfig(option: SessionConfig, value: string | bool
   return option.pending !== undefined && typeof value === 'string' && option.pending.value === value;
 }
 
+export type ModeMenuPickAction = 'dismiss_pending' | 'pick';
+
+/** Resolves whether tapping `choiceValue` in the permission mode menu sends a pick or only closes the menu. */
+export function modeMenuPickAction(option: SessionConfig, choiceValue: string): ModeMenuPickAction {
+  return matchesPendingConfig(option, choiceValue) ? 'dismiss_pending' : 'pick';
+}
+
 /** Value to send when cancelling a pending switch (re-sending the current active value), or undefined during restart. */
 export function cancelPendingConfigValue(option: SessionConfig): string | boolean | undefined {
   if (option.pending === undefined || option.pending.wait === 'restarting') return undefined;
@@ -222,7 +229,7 @@ export function optionTakes(option: SessionConfig, pick: string | boolean): bool
 }
 
 function cloneConfigWithValue(option: SessionConfig, value: string | boolean): SessionConfig {
-  const cloned: SessionConfig = {
+  return {
     id: option.id,
     category: option.category,
     name: option.name,
@@ -233,8 +240,12 @@ function cloneConfigWithValue(option: SessionConfig, value: string | boolean): S
     idleOnly: option.idleOnly,
     defaultValue: option.defaultValue,
   };
-  if (option.pending !== undefined) cloned.pending = option.pending;
-  return cloned;
+}
+
+/** Applies an optimistic local pick: keeps host state when matching `pending`, otherwise overrides value and clears stale `pending`. */
+export function applyOptimisticConfigPick(option: SessionConfig, pick: string | boolean): SessionConfig {
+  if (matchesPendingConfig(option, pick)) return option;
+  return cloneConfigWithValue(option, pick);
 }
 
 /**
@@ -274,8 +285,8 @@ export function showingConfigOptions(
       }
     }
     const pick = picks.get(option.id);
-    if (pick !== undefined && optionTakes(option, pick) && !matchesPendingConfig(option, pick)) {
-      resolved.push(cloneConfigWithValue(option, pick));
+    if (pick !== undefined && optionTakes(option, pick)) {
+      resolved.push(applyOptimisticConfigPick(option, pick));
     } else {
       resolved.push(option);
     }

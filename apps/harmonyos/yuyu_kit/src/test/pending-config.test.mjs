@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  applyOptimisticConfigPick,
   cancelPendingConfigValue,
   choiceForValue,
   choiceNameForValue,
   matchesPendingConfig,
+  modeMenuPickAction,
   normalizePendingConfigWait,
   parsePendingConfig,
   showingConfigOptions,
@@ -91,7 +93,7 @@ test('pending config helpers resolve choice names, match targets, and compute ca
   assert.equal(cancelPendingConfigValue(plain), undefined);
 });
 
-test('showingConfigOptions keeps pending metadata and does not overwrite value with matching pending pick', () => {
+test('showingConfigOptions and applyOptimisticConfigPick keep matching pending and clear stale pending on other picks', () => {
   const option = modeOption('default', {
     value: 'dangerously-skip-permissions',
     wait: 'background',
@@ -99,8 +101,23 @@ test('showingConfigOptions keeps pending metadata and does not overwrite value w
   const samePick = showingConfigOptions([option], new Map([['mode', 'dangerously-skip-permissions']]));
   assert.equal(samePick[0].value, 'default');
   assert.deepEqual(samePick[0].pending, option.pending);
+  assert.equal(applyOptimisticConfigPick(option, 'dangerously-skip-permissions'), option);
 
   const otherPick = showingConfigOptions([option], new Map([['mode', 'auto']]));
   assert.equal(otherPick[0].value, 'auto');
-  assert.deepEqual(otherPick[0].pending, option.pending);
+  assert.equal(otherPick[0].pending, undefined);
+
+  const cancelPick = applyOptimisticConfigPick(option, 'default');
+  assert.equal(cancelPick.value, 'default');
+  assert.equal(cancelPick.pending, undefined);
+});
+
+test('modeMenuPickAction dismisses pending choice without sending and picks selected or other choices', () => {
+  const option = modeOption('default', {
+    value: 'dangerously-skip-permissions',
+    wait: 'background',
+  });
+  assert.equal(modeMenuPickAction(option, 'dangerously-skip-permissions'), 'dismiss_pending');
+  assert.equal(modeMenuPickAction(option, 'default'), 'pick');
+  assert.equal(modeMenuPickAction(option, 'auto'), 'pick');
 });
