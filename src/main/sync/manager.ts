@@ -89,7 +89,7 @@ import {
   syncKeyId,
   type SyncKeyStore,
 } from './crypto'
-import { mayStillExist } from './deletions'
+import { isPluginLost, mayStillExist, PLUGINS_LOST } from './deletions'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
   noteLocalChoices,
@@ -1234,6 +1234,7 @@ export class ConfigSyncManager {
   private writeAbort: AbortController | null = null
   /** What a failed round left of each setting it was to replace, and the clock it had seen. */
   private readonly notWritten = new Map<string, { checksum: string | null; lamport: number }>()
+  private saidPluginsLost = false
   private readonly backend: SyncStorageBackend
   private pendingPeerSync: {
     promise: Promise<SyncRunResult | null>
@@ -5518,6 +5519,11 @@ export class ConfigSyncManager {
             entry.pendingLocalChecksum = null
             continue
           }
+        }
+        if (domain === 'plugins' && isPluginLost(itemId, local.exported)) {
+          if (!this.saidPluginsLost) this.options.log?.warn(PLUGINS_LOST)
+          this.saidPluginsLost = true
+          continue
         }
         this.markDeleted(round, entry)
       }

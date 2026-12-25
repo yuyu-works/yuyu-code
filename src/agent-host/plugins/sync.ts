@@ -21,6 +21,7 @@ import { ProgramNeeded } from './program-shelf'
 import type { PluginsDeps } from './service'
 import { keepValue } from './setting-targets'
 import type { PluginRecord, PluginsFile } from './store'
+import { stablePluginSyncId } from './uninstalled'
 
 /** 递归检测插件解包目录是否包含原生二进制文件（跳过符号链接）。 */
 async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolean> {
@@ -44,20 +45,6 @@ async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolea
     if (isNativeBinaryPackagePath(entry.name)) return true
   }
   return false
-}
-
-/** 计算与主进程 `provider.ts` 对齐的非开发插件稳定同步标识。 */
-function stablePluginSyncId(source: PluginSource): string | null {
-  if (source.kind === 'local') return null
-  if (source.kind === 'kettu') return `kettu:${source.id}`
-  try {
-    const parsed = new URL(source.url)
-    parsed.username = ''
-    parsed.password = ''
-    return `github:${parsed.toString()}`
-  } catch {
-    return `github:${source.url}`
-  }
 }
 
 export interface PluginSyncResult {

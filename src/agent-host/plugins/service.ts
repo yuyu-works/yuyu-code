@@ -163,6 +163,7 @@ import {
 } from './store'
 import { updateSends, updateSendsOf } from './update-channels'
 import { PluginSync, type PluginSyncResult } from './sync'
+import { forgetReinstalled, noteUninstalled } from './uninstalled'
 
 export { addedAccess, pluginId }
 
@@ -1658,6 +1659,7 @@ export class PluginsService {
     // Remove the persisted record and stop/clean up the runtime before touching the folder on
     // disk so a file lock (such as EBUSY/EPERM on Windows) never leaves the plugin half-uninstalled.
     delete file.plugins[id]
+    noteUninstalled(file, record.source)
     if (was) {
       this.dropTrash(id)
       this.trash.set(id, { record, was, timer: this.purgeLater(id) })
@@ -2019,6 +2021,11 @@ export class PluginsService {
   /** The plugins as the sync of the user's settings carries them to other computers. */
   listForSync(): Promise<HostSyncInstalledPlugin[]> {
     return this.synced.list()
+  }
+
+  /** The plugins uninstalled here, by the ids sync has for them. */
+  async uninstalledForSync(): Promise<string[]> {
+    return [...((await this.load()).uninstalled ?? [])]
   }
 
   /** Installs or changes a plugin as another computer of the user's has it. */
@@ -2930,7 +2937,7 @@ export class PluginsService {
   }
 
   private save(): void {
-    if (this.data) this.deps.file.save(this.data)
+    if (this.data) this.deps.file.save(forgetReinstalled(this.data))
     this.deps.changed()
   }
 

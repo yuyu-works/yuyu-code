@@ -222,6 +222,11 @@ export interface PluginsFile {
    * failed (e.g. due to a file lock) and awaits retry cleanup.
    */
   pendingRemovals?: string[]
+  /**
+   * The plugins uninstalled here, by the ids `uninstalled.ts` gives them. Any other that is gone
+   * may have been lost, so the user's other computers keep theirs.
+   */
+  uninstalled?: string[]
 }
 
 export type PendingRemovalTarget =
@@ -970,9 +975,15 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
   const pendingRemovals = Array.isArray(data.pendingRemovals)
     ? sanitizePendingRemovals(data.pendingRemovals, plugins)
     : []
-  return pendingRemovals.length > 0
-    ? { version: 1, plugins, pendingRemovals }
-    : { version: 1, plugins }
+  const uninstalled = Array.isArray(data.uninstalled)
+    ? data.uninstalled.filter((item): item is string => typeof item === 'string')
+    : []
+  return {
+    version: 1,
+    plugins,
+    ...(pendingRemovals.length > 0 ? { pendingRemovals } : {}),
+    ...(uninstalled.length > 0 ? { uninstalled } : {}),
+  }
 }
 
 export function emptyPluginsFile(): PluginsFile {

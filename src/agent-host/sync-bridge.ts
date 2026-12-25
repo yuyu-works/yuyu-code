@@ -48,7 +48,8 @@ import { SnapshotParts } from './config-sync/snapshot-parts'
 import type { WorkflowLibrary } from './workflow/library'
 
 export interface AgentHostSyncBridgeDeps {
-  plugins: Pick<PluginsService, 'listForSync' | 'syncUpsert' | 'syncRemove'>
+  plugins: Pick<PluginsService, 'listForSync' | 'syncUpsert' | 'syncRemove'> &
+    Partial<Pick<PluginsService, 'uninstalledForSync'>>
   marketSkills: Pick<
     MarketSkillsService,
     'exportCustomSkillsForSync' | 'syncUpsertCustomSkill' | 'syncDeleteCustomSkill' | 'sync'
@@ -259,7 +260,10 @@ export class AgentHostSyncBridge {
       botMemories,
       projects,
     ] = await Promise.all([
-      readPart('plugins', 'plugins', () => this.deps.plugins.listForSync()),
+      readPart('plugins', 'plugins', async () => ({
+        installed: await this.deps.plugins.listForSync(),
+        uninstalled: await this.deps.plugins.uninstalledForSync?.(),
+      })),
       readPart('skills.custom', 'custom skills', async () => {
         const unreadable: SyncUnavailableItem[] = []
         const skills = await this.deps.marketSkills.exportCustomSkillsForSync(unreadable)
@@ -340,7 +344,8 @@ export class AgentHostSyncBridge {
     parts.report()
     await this.settle()
     return {
-      plugins: plugins ?? [],
+      plugins: plugins?.installed ?? [],
+      ...(plugins?.uninstalled ? { uninstalledPlugins: plugins.uninstalled } : {}),
       customSkills: customSkills?.skills ?? [],
       botPersonas: botPersonas?.personas ?? [],
       routines: routines ?? [],

@@ -376,6 +376,8 @@ export interface HostSyncMemoryProject {
 /** agent-host 返回给主进程的真实状态快照。 */
 export interface HostSyncSnapshot {
   plugins: HostSyncInstalledPlugin[]
+  /** The plugins the user uninstalled here, by their synced IDs; any other may have been lost. */
+  uninstalledPlugins?: string[]
   customSkills: HostSyncCustomSkillInput[]
   botPersonas: HostSyncBotPersonaSnapshot[]
   routines: Routine[]

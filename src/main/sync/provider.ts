@@ -860,6 +860,8 @@ export interface LocalSyncInput {
   memories?: HostSyncMemoryEntry[]
   /** The memories that are gone because they were deleted. */
   deletedMemories?: HostSyncDeletedMemory[]
+  /** The plugins that are gone because the user uninstalled them, by their synced IDs. */
+  uninstalledPlugins?: string[]
   /** The open projects, by which a memory from another computer finds its own. */
   memoryProjects?: HostSyncMemoryProject[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`), exported under `settings`. */
@@ -941,6 +943,8 @@ export interface ExportedSyncItems {
   failedThemeIds?: string[]
   /** The memories that are gone because they were deleted. */
   deletedMemories?: HostSyncDeletedMemory[]
+  /** The plugins that are gone because the user uninstalled them, by their synced IDs. */
+  uninstalledPlugins?: string[]
   /** Only in a snapshot on this computer: the items that export without their keys, as they were. */
   originals?: LocalOriginals
 }
@@ -2601,6 +2605,7 @@ export function exportPortableWorkspace(
     ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
     ...(input.readRanges ? { readRanges: input.readRanges } : {}),
     ...(input.deletedMemories ? { deletedMemories: input.deletedMemories } : {}),
+    ...(input.uninstalledPlugins ? { uninstalledPlugins: input.uninstalledPlugins } : {}),
   }
 
   // Second line of defense: nothing that looks like a secret leaves in a plain domain, and no
