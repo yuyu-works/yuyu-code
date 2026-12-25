@@ -1171,8 +1171,17 @@ export class HostLink {
         this.nextWire = 1;
       } else {
         for (const id of this.legacyOpens) if (id > read) this.legacyOpens.delete(id);
-        for (const request of this.requests.values()) {
-          if (request.sentOn !== null) request.sentOn = request.wire <= read ? link : null;
+        for (const [id, request] of this.requests.entries()) {
+          if (request.sentOn === null) continue;
+          const previous = request.sentOn;
+          if (request.wire <= read) {
+            if (previous !== link) previous.clearRawResponse(request.wire);
+            request.sentOn = link;
+            this.bindRawResponse(link, id, request);
+          } else {
+            previous.clearRawResponse(request.wire);
+            request.sentOn = null;
+          }
         }
       }
       this.resume = link.resumeCursor;
@@ -1891,6 +1900,20 @@ export class HostLink {
     }
   }
 
+  private bindRawResponse(link: HostConnection, id: number, request: LinkRequest): void {
+    const onRaw = request.onRawResponse;
+    if (onRaw === undefined) return;
+    const wireId = request.wire;
+    link.expectRawResponse(wireId, (bytes: Uint8Array): void => {
+      if (this.connection !== link || this.inFlight.get(wireId) !== id) return;
+      this.inFlight.delete(wireId);
+      this.requests.delete(id);
+      request.resolve();
+      this.connection?.setWaiting(this.requests.size > 0);
+      onRaw(bytes);
+    });
+  }
+
   private async flush(): Promise<void> {
     const link = this.connection;
     if (!this.welcomed || link === null || this.sending === link || this.moving) return;
@@ -1904,19 +1927,7 @@ export class HostLink {
         request.wire = this.nextWire++;
         request.sentOn = link;
         this.inFlight.set(request.wire, id);
-        if (request.onRawResponse !== undefined) {
-          const wireId = request.wire;
-          const reqId = id;
-          const onRaw = request.onRawResponse;
-          link.expectRawResponse(wireId, (bytes: Uint8Array): void => {
-            if (this.connection !== link || this.inFlight.get(wireId) !== reqId) return;
-            this.inFlight.delete(wireId);
-            this.requests.delete(reqId);
-            request.resolve();
-            this.connection?.setWaiting(this.requests.size > 0);
-            onRaw(bytes);
-          });
-        }
+        this.bindRawResponse(link, id, request);
         const message: Record<string, unknown> = { ...request.message, id: request.wire };
         try {
           await link.send(JSON.stringify(message), request.upload);

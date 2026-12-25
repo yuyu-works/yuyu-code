@@ -339,7 +339,7 @@ export class ThreadReadAhead {
 
   /** Deletes the saved threads of sessions that are archived. */
   tidy(): void {
-    void this.tidyAsync();
+    void this.tidyAsync().catch((): void => {});
   }
 
   private async tidyAsync(): Promise<void> {
@@ -377,6 +377,7 @@ export class ThreadReadAhead {
     this.reading = task;
     task.promise = Promise.resolve()
       .then((): Promise<void> => (ctrl.signal.aborted ? Promise.resolve() : this.readDue(ctrl.signal)))
+      .catch((): void => {})
       .finally((): void => {
         if (!ctrl.signal.aborted && this.reading === task) {
           this.reading = null;

@@ -2084,3 +2084,123 @@ test('background and event-driven RPCs do not make read-ahead yield', async (t) 
   await ahead.finishReading();
   assert.notEqual(cache.thread('h1', 's1'), undefined);
 });
+
+
+// 28. Background writeReadAhead cancellation/error skips that session and keeps reading the rest
+test('background writeReadAhead failure skips that session and reads subsequent sessions without unhandled rejection', async (t) => {
+  const folder = makeFolder(t);
+  const files = diskFiles();
+  const clock = new HandClock();
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  const bgOps = {
+    async loadNotes(_h, tf, nf, hid) {
+      const { loadNotesFromFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return loadNotesFromFiles(files, tf, nf, hid);
+    },
+    async writeReadAhead(input) {
+      if (input.sessionId === 's1') {
+        throw new Error('TaskPool task cancelled by system');
+      }
+      const { writeReadAheadToFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return writeReadAheadToFiles(files, input);
+    },
+    async removeSessions(_h, tf, nf, hid, keys, known) {
+      const { removeSessionsFromFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return removeSessionsFromFiles(files, tf, nf, hid, keys, known);
+    },
+  };
+
+  const cache = new DeviceCache(folder, files, undefined, 2000, 10000, bgOps);
+  t.after(() => cache.close());
+  const asked = [];
+  const readAheadIds = [];
+  const summaries = new Map([
+    ['s1', listedSummary('s1', { updatedAt: 20 })],
+    ['s2', listedSummary('s2', { updatedAt: 10 })],
+  ]);
+  const ahead = new ThreadReadAhead(
+    'mac',
+    cache,
+    {
+      summaries: () => summaries,
+      isInFront: () => true,
+      isAwaited: () => false,
+      network: () => ({ isExpensive: false, isConstrained: false }),
+      follows: () => false,
+      didReadAhead: (id) => readAheadIds.push(id),
+    },
+    (sid) => {
+      asked.push(sid);
+      return {
+        promise: Promise.resolve(makeThread(sid, { updatedAt: summaries.get(sid).updatedAt, text: `body-${sid}` })),
+        cancel: () => {},
+      };
+    },
+    DEFAULT_READ_AHEAD_LIMITS,
+    clock,
+  );
+  t.after(() => ahead.stop());
+
+  ahead.connected();
+  ahead.synced();
+  await clock.pass(DEFAULT_READ_AHEAD_LIMITS.idleMs);
+  await ahead.finishReading();
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(asked, ['s1', 's2']);
+  assert.deepEqual(readAheadIds, ['s2']);
+  assert.equal(cache.thread('mac', 's1'), undefined);
+  assert.equal(cache.thread('mac', 's2')?.thread?.entries?.[0]?.text, 'body-s2');
+});
+
+// 29. Cancelling or closing during async inflate drops the raw response instead of falling back to UI thread
+test('HostDownloads drops inflated raw response when cancelled or closed mid-inflate', async () => {
+  const { HostDownloads } = await import('../../../yuyu_kit/src/main/ets/protocol/HostDownloads.ts');
+  const delivered = [];
+  const rawSeen = [];
+  let releaseInflate = null;
+  let inflateStarted = null;
+  const resetGate = () => new Promise((resolve) => { inflateStarted = resolve; });
+  const downloads = new HostDownloads(
+    (msg) => delivered.push(JSON.parse(msg)),
+    () => {},
+    {
+      async inflate() {
+        inflateStarted?.();
+        return await new Promise((resolve) => { releaseInflate = resolve; });
+      },
+    },
+  );
+
+  // Case 1: cancelRequest while inflate is suspended.
+  const payload = new Uint8Array(Buffer.from(JSON.stringify({ session: { id: 's1' }, entries: [] }), 'utf8'));
+  let started = resetGate();
+  downloads.expectRawResponse(1, (b) => rawSeen.push([1, b]));
+  downloads.beginResponse(1, 2, 4, true);
+  downloads.append(2, Uint8Array.of(1, 2, 3, 4));
+  const ending1 = downloads.end(2, true);
+  await started;
+  downloads.cancelRequest(1);
+  releaseInflate(payload);
+  await ending1;
+  assert.deepEqual(rawSeen, []);
+  assert.deepEqual(delivered, []);
+
+  // Case 2: close() while inflate is suspended.
+  started = resetGate();
+  downloads.expectRawResponse(2, (b) => rawSeen.push([2, b]));
+  downloads.beginResponse(2, 4, 4, true);
+  downloads.append(4, Uint8Array.of(5, 6, 7, 8));
+  const ending2 = downloads.end(4, true);
+  await started;
+  downloads.close();
+  releaseInflate(payload);
+  await ending2;
+  assert.deepEqual(rawSeen, []);
+  assert.deepEqual(delivered, []);
+});

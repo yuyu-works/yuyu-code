@@ -279,6 +279,7 @@ export class HostDownloads {
       this.deliver(JSON.stringify({ type: 'response', id: item.request, result: resultObj }));
       return;
     }
+    const expectedRaw = this.rawResponseHandlers.has(item.request);
     try {
       let payload = finalBytes;
       if (item.deflated) {
@@ -288,6 +289,7 @@ export class HostDownloads {
         }
         const inflated = await this.compression.inflate(finalBytes, MAX_CHANNEL_MESSAGE);
         if (inflated === null) {
+          if (expectedRaw && !this.rawResponseHandlers.has(item.request)) return;
           this.fail(item.request, { code: 'stream', message: 'Response stream inflates past limit' });
           return;
         }
@@ -299,9 +301,13 @@ export class HostDownloads {
         rawHandler(payload);
         return;
       }
+      if (expectedRaw) {
+        return;
+      }
       const parsed: unknown = JSON.parse(await decodeChannelText(payload));
       this.deliver(JSON.stringify({ type: 'response', id: item.request, result: parsed }));
     } catch {
+      if (expectedRaw && !this.rawResponseHandlers.has(item.request)) return;
       this.fail(item.request, { code: 'stream', message: 'Malformed streamed response' });
     }
   }

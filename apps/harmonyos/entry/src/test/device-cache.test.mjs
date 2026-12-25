@@ -665,3 +665,277 @@ test('removing a host during a background write and reconnecting immediately kee
   assert.equal(threadText(reloaded, HOST, 'new-s'), 'reconnected-data');
   assert.equal(reloaded.thread(HOST, 'old-s'), undefined);
 });
+
+
+// 18. Flush freezes snapshots before instance switch, writes non-conflicting saves synchronously, and drains via flushAsync
+test('flush freezes pending snapshots before instance switch, writes non-conflicting saves synchronously, and flushAsync drains queued writes', async (t) => {
+  const folder = makeFolder(t);
+  const files = diskFiles();
+  const ctrl = controllableBg(files);
+  const cache = new DeviceCache(folder, files, undefined, 2000, 10000, ctrl.bg);
+  t.after(() => cache.close());
+
+  // Seed existing old-server lists on disk.
+  cache.saveLists(HOST, () => ({ savedAt: 1000, sessions: [listedSummary('old-1', { updatedAt: 1 })] }));
+  cache.flush();
+
+  // Pause a background read-ahead on HOST.
+  const reading = cache.reading(HOST, 'ahead-bg');
+  const bgWrite = cache.saveReadAhead(
+    HOST, 'ahead-bg', makeThread('ahead-bg', { updatedAt: 2, text: 'ahead' }), reading, listedSummary('ahead-bg', { updatedAt: 2 }),
+  );
+  await ctrl.started();
+
+  // Mutable AppStore-like in-memory state.
+  let liveSessions = [listedSummary('old-1', { updatedAt: 1 }), listedSummary('old-2', { updatedAt: 5 })];
+  let liveThreads = { s2: makeThread('s2', { updatedAt: 9, text: 'just-opened' }) };
+
+  cache.saveLists(HOST, () => ({ savedAt: 5000, sessions: liveSessions.slice() }));
+  cache.saveThread(HOST, 's2', () => (liveThreads.s2 ? { savedAt: 5000, thread: liveThreads.s2 } : undefined));
+  cache.saveThread('other-host', 'o1', () => ({ savedAt: 5000, thread: makeThread('o1', { updatedAt: 3, text: 'other-host-sync' }) }));
+  cache.flush();
+
+  // Non-conflicting saves (HOST lists.json and another host's thread) are already on disk synchronously right after flush().
+  const rightAfterFlush = new DeviceCache(folder, files);
+  t.after(() => rightAfterFlush.close());
+  assert.deepEqual(rightAfterFlush.lists(HOST)?.sessions?.map((s) => s.id), ['old-1', 'old-2']);
+  assert.equal(threadText(rightAfterFlush, 'other-host', 'o1'), 'other-host-sync');
+
+  // Simulate handleInstanceSwitched immediately clearing AppStore memory right after flush().
+  liveSessions = [];
+  liveThreads = {};
+
+  const drained = cache.flushAsync();
+  ctrl.release();
+  await bgWrite;
+  await drained;
+
+  const reloaded = new DeviceCache(folder, files);
+  t.after(() => reloaded.close());
+  assert.deepEqual(reloaded.lists(HOST)?.sessions?.map((s) => s.id), ['old-1', 'old-2']);
+  assert.equal(threadText(reloaded, HOST, 's2'), 'just-opened');
+});
+
+// 19. flushAsync waits for deferred removeAll and resaved writes before measuring storage size
+test('flushAsync waits for deferred removeAll and resaved writes before measuring storage size', async (t) => {
+  const folder = makeFolder(t);
+  const files = diskFiles();
+  const ctrl = controllableBg(files);
+  const cache = new DeviceCache(folder, files, undefined, 2000, 10000, ctrl.bg);
+  t.after(() => cache.close());
+
+  const reading = cache.reading(HOST, 'ahead-old');
+  const bgWrite = cache.saveReadAhead(
+    HOST, 'ahead-old', makeThread('ahead-old', { updatedAt: 1, text: 'stale' }), reading, listedSummary('ahead-old', { updatedAt: 1 }),
+  );
+  await ctrl.started();
+
+  let resavedSessions = [listedSummary('resaved-1', { updatedAt: 6 })];
+  cache.removeAll();
+  cache.saveLists(HOST, () => ({ savedAt: 6000, sessions: resavedSessions.slice() }));
+  cache.saveThread(HOST, 'resaved-1', () => ({ savedAt: 6000, thread: makeThread('resaved-1', { updatedAt: 6, text: 'resaved-body' }) }));
+
+  let flushed = false;
+  const flushing = cache.flushAsync().then(() => { flushed = true; });
+  // Even clearing mutable memory right after flushAsync() must preserve the deferred lists snapshot.
+  resavedSessions = [];
+  await Promise.resolve();
+  assert.equal(flushed, false);
+
+  ctrl.release();
+  await flushing;
+  await bgWrite;
+
+  assert.ok(cache.size() > 0);
+  const reloaded = new DeviceCache(folder, files);
+  t.after(() => reloaded.close());
+  assert.deepEqual(reloaded.lists(HOST)?.sessions?.map((s) => s.id), ['resaved-1']);
+  assert.equal(threadText(reloaded, HOST, 'resaved-1'), 'resaved-body');
+});
+
+// 20. Background task failures and cancellations resolve safely without unhandled rejections
+test('background task failures and cancellations return safe fallbacks without unhandled rejections', async (t) => {
+  const folder = makeFolder(t);
+  const files = diskFiles();
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  const failingBg = {
+    async loadNotes() { throw new Error('TaskPool task cancelled by system'); },
+    async writeReadAhead() { throw new Error('TaskPool task cancelled by system'); },
+    async removeSessions() { throw new Error('TaskPool task cancelled by system'); },
+  };
+  const cache = new DeviceCache(folder, files, undefined, 2000, 10000, failingBg);
+  t.after(() => cache.close());
+
+  assert.equal(await cache.notes(HOST), undefined);
+  const reading = cache.reading(HOST, 's1');
+  assert.equal(
+    await cache.saveReadAhead(HOST, 's1', makeThread('s1', { updatedAt: 1 }), reading, listedSummary('s1', { updatedAt: 1 })),
+    false,
+  );
+  cache.removeSessions(HOST, ['s1']);
+  await cache.notes(HOST);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(unhandled, []);
+});
+
+// 21. Stale read-ahead cleanup after evicting an older session must not resurrect the evicted session
+test('stale read-ahead cleanup after evicting an older thread does not resurrect the evicted session', async (t) => {
+  const folder = makeFolder(t);
+  const files = diskFiles();
+  const limits = { threadsPerHost: 1, threadsAheadPerHost: 1, entriesPerThread: 500, bytesPerThread: 512 * 1024 };
+  let pauseNext = false;
+  let releaseWrite = null;
+  let notifyStarted = null;
+  const startedPromise = new Promise((resolve) => { notifyStarted = resolve; });
+  const bg = {
+    async loadNotes(_h, tf, nf, hid) {
+      const { loadNotesFromFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return loadNotesFromFiles(files, tf, nf, hid);
+    },
+    async writeReadAhead(input) {
+      if (pauseNext) {
+        pauseNext = false;
+        notifyStarted?.();
+        await new Promise((resolve) => { releaseWrite = resolve; });
+      }
+      const { writeReadAheadToFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return writeReadAheadToFiles(files, input);
+    },
+    async removeSessions(_h, tf, nf, hid, keys, known) {
+      const { removeSessionsFromFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return removeSessionsFromFiles(files, tf, nf, hid, keys, known);
+    },
+  };
+  const cache = new DeviceCache(folder, files, limits, 2000, 10000, bg);
+  t.after(() => cache.close());
+
+  // Seed s1 via read-ahead and warm notesCache.
+  assert.equal(await readAhead(cache, HOST, 's1', { updatedAt: 1, text: 'ahead-s1' }), true);
+  assert.equal((await cache.notes(HOST)).has('s1'), true);
+
+  // Expect only s2 so writing s2 evicts 0-<s1>.json on disk.
+  cache.expect(HOST, ['s2']);
+  pauseNext = true;
+  const reading = cache.reading(HOST, 's2');
+  const bgWrite = cache.saveReadAhead(
+    HOST, 's2', makeThread('s2', { updatedAt: 2, text: 'ahead-s2' }), reading, listedSummary('s2', { updatedAt: 2 }),
+  );
+  await startedPromise;
+
+  // User opens s2 and flushes while background write for s2 is running.
+  cache.saveThread(HOST, 's2', () => ({ savedAt: 5000, thread: makeThread('s2', { updatedAt: 5, text: 'opened-s2' }) }));
+  cache.flush();
+
+  releaseWrite();
+  assert.equal(await bgWrite, false);
+  const memNotes = await cache.notes(HOST);
+
+  // s1 was evicted from disk and must NOT resurrect in notesCache or threads.json.
+  assert.equal(cache.thread(HOST, 's1'), undefined);
+  assert.equal(memNotes.has('s1'), false);
+  assert.equal(memNotes.get('s2')?.updatedAt, 5);
+
+  const reloaded = new DeviceCache(folder, files, limits);
+  t.after(() => reloaded.close());
+  const diskNotes = await reloaded.notes(HOST);
+  assert.equal(diskNotes.has('s1'), false);
+  assert.equal(diskNotes.get('s2')?.updatedAt, 5);
+  assert.equal(threadText(reloaded, HOST, 's2'), 'opened-s2');
+});
+
+// 22. Stale read-ahead preserves a previously opened cache file on saveThread conflict and deletes it on removeSessions
+test('stale read-ahead preserves a previously opened cache file on saveThread conflict and deletes it on removeSessions', async (t) => {
+  // Subcase A: saveThread conflict keeps the opened file on disk even if saveThread has not flushed / returns undefined.
+  {
+    const folder = makeFolder(t);
+    const files = diskFiles();
+    const ctrl = controllableBg(files);
+    const cache = new DeviceCache(folder, files, undefined, 2000, 10000, ctrl.bg);
+    t.after(() => cache.close());
+
+    cache.saveThread(HOST, 's1', () => ({ savedAt: 1000, thread: makeThread('s1', { updatedAt: 1, text: 'opened-v1' }) }));
+    cache.flush();
+    await cache.notes(HOST);
+
+    const reading = cache.reading(HOST, 's1');
+    const bgWrite = cache.saveReadAhead(
+      HOST, 's1', makeThread('s1', { updatedAt: 2, text: 'ahead-v2' }), reading, listedSummary('s1', { updatedAt: 2 }),
+    );
+    await ctrl.started();
+
+    // Foreground opens s1 (bumps change) but returns undefined / fails to persist.
+    cache.saveThread(HOST, 's1', () => undefined);
+    ctrl.release();
+    assert.equal(await bgWrite, false);
+
+    const reloaded = new DeviceCache(folder, files);
+    t.after(() => reloaded.close());
+    assert.notEqual(reloaded.thread(HOST, 's1'), undefined);
+  }
+
+  // Subcase B: removeSessions conflict MUST delete the file even if it was previously opened.
+  {
+    const folder = makeFolder(t);
+    const files = diskFiles();
+    const ctrl = controllableBg(files);
+    const cache = new DeviceCache(folder, files, undefined, 2000, 10000, ctrl.bg);
+    t.after(() => cache.close());
+
+    cache.saveThread(HOST, 's2', () => ({ savedAt: 1000, thread: makeThread('s2', { updatedAt: 1, text: 'opened-s2' }) }));
+    cache.flush();
+    await cache.notes(HOST);
+
+    const reading = cache.reading(HOST, 's2');
+    const bgWrite = cache.saveReadAhead(
+      HOST, 's2', makeThread('s2', { updatedAt: 2, text: 'ahead-s2' }), reading, listedSummary('s2', { updatedAt: 2 }),
+    );
+    await ctrl.started();
+
+    cache.removeSessions(HOST, ['s2']);
+    ctrl.release();
+    assert.equal(await bgWrite, false);
+    await cache.notes(HOST);
+
+    const reloaded = new DeviceCache(folder, files);
+    t.after(() => reloaded.close());
+    assert.equal(reloaded.thread(HOST, 's2'), undefined);
+    assert.equal((await reloaded.notes(HOST)).has('s2'), false);
+  }
+});
+
+// 23. Debounce timer does not spin at 0ms when background queue runs past longestWait
+test('debounce timer does not spin at 0ms when background queue holds past longestWait', async (t) => {
+  const folder = makeFolder(t);
+  const files = diskFiles();
+  const ctrl = controllableBg(files);
+  const cache = new DeviceCache(folder, files, undefined, 10, 20, ctrl.bg);
+  t.after(() => cache.close());
+
+  const reading = cache.reading(HOST, 'slow-bg');
+  const bgWrite = cache.saveReadAhead(
+    HOST, 'slow-bg', makeThread('slow-bg', { updatedAt: 1, text: 'bg' }), reading, listedSummary('slow-bg', { updatedAt: 1 }),
+  );
+  await ctrl.started();
+
+  const realSetTimeout = globalThis.setTimeout;
+  let scheduledCount = 0;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    scheduledCount++;
+    return realSetTimeout(fn, ms, ...args);
+  });
+
+  cache.saveThread(HOST, 's1', () => ({ savedAt: 5000, thread: makeThread('s1', { updatedAt: 5, text: 'pending-s1' }) }));
+
+  // Wait 80ms (> longestWait = 20ms) while background work still holds the queue.
+  await new Promise((resolve) => realSetTimeout(resolve, 80));
+  assert.equal(scheduledCount, 1, 'debounce timer must not re-arm in a 0ms spin loop');
+
+  ctrl.release();
+  await bgWrite;
+  await cache.notes(HOST);
+  assert.equal(threadText(cache, HOST, 's1'), 'pending-s1');
+});

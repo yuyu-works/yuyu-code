@@ -58,7 +58,13 @@ class HarmonyCacheFiles implements CacheFileOps {
       if (slash <= 0) break;
       current = current.substring(0, slash);
     }
-    for (const segment of segments) fileIo.mkdirSync(segment);
+    for (const segment of segments) {
+      try {
+        fileIo.mkdirSync(segment);
+      } catch (err) {
+        if (!exists(segment)) throw err as Error;
+      }
+    }
   }
 
   write(path: string, text: string): void {
@@ -218,7 +224,13 @@ function runLoadNotesTask(threadsFolder: string, notesFile: string, hostId: stri
       if (slash <= 0) break;
       current = current.substring(0, slash);
     }
-    for (let i = 0; i < segments.length; i++) fileIo.mkdirSync(segments[i]);
+    for (let i = 0; i < segments.length; i++) {
+      try {
+        fileIo.mkdirSync(segments[i]);
+      } catch (err) {
+        if (!pathExists(segments[i])) throw err as Error;
+      }
+    }
   };
   const listDir = (dir: string): string[] => {
     if (!pathExists(dir)) return [];
@@ -280,7 +292,13 @@ function runWriteReadAheadTask(input: ReadAheadWriteInput): ReadAheadWriteResult
       if (slash <= 0) break;
       current = current.substring(0, slash);
     }
-    for (let i = 0; i < segments.length; i++) fileIo.mkdirSync(segments[i]);
+    for (let i = 0; i < segments.length; i++) {
+      try {
+        fileIo.mkdirSync(segments[i]);
+      } catch (err) {
+        if (!pathExists(segments[i])) throw err as Error;
+      }
+    }
   };
   const listDir = (dir: string): string[] => {
     if (!pathExists(dir)) return [];
@@ -348,7 +366,13 @@ function runRemoveSessionsTask(
       if (slash <= 0) break;
       current = current.substring(0, slash);
     }
-    for (let i = 0; i < segments.length; i++) fileIo.mkdirSync(segments[i]);
+    for (let i = 0; i < segments.length; i++) {
+      try {
+        fileIo.mkdirSync(segments[i]);
+      } catch (err) {
+        if (!pathExists(segments[i])) throw err as Error;
+      }
+    }
   };
   const listDir = (dir: string): string[] => {
     if (!pathExists(dir)) return [];
