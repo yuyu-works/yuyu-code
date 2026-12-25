@@ -72,6 +72,7 @@ export interface YuyuUiCopy {
   pluginSubmit: string;
   thirdPartyNotices: string;
   noticeLoadFailed: string;
+  searchPresets: string;
   // Large-file & unified diff notices
   diffBinaryNotice: string;
   diffSameNotice: string;
@@ -145,6 +146,7 @@ const EN: YuyuUiCopy = {
   pluginSubmit: 'Submit',
   thirdPartyNotices: 'Third-party notices',
   noticeLoadFailed: 'Couldn’t load {name}',
+  searchPresets: 'Search presets',
   diffBinaryNotice: 'A binary file’s change is not shown.',
   diffSameNotice: 'Both sides of this file are the same now.',
   diffPartialPatchNotice: 'File exceeds 1 MB — showing changed hunks only.',
@@ -217,6 +219,7 @@ const ZH: YuyuUiCopy = {
   pluginSubmit: '提交',
   thirdPartyNotices: '第三方许可声明',
   noticeLoadFailed: '无法加载 {name}',
+  searchPresets: '搜索预设',
   diffBinaryNotice: '不显示二进制文件的更改。',
   diffSameNotice: '此文件两侧的内容现在相同。',
   diffPartialPatchNotice: '文件超过 1 MB，仅展示变更片段。',

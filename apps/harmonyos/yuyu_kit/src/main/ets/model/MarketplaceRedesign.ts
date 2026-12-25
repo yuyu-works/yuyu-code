@@ -828,18 +828,40 @@ export function buildBeforeYouInstallFacts(
     const hasScript = pluginPlan !== null && pluginPlan.hasScript;
     if (hasScript) {
       const domains: string[] = [];
+      let hasCustomNetwork = false;
       for (let i = 0; i < perms.length; i++) {
         if (perms[i].startsWith('network:')) {
-          domains.push(perms[i].substring(8));
+          const domain = perms[i].substring(8);
+          if (domain.length > 0) {
+            domains.push(domain);
+          }
+        } else if (perms[i] === 'network.custom') {
+          hasCustomNetwork = true;
         }
+      }
+      let subtitle: string;
+      if (domains.length > 0 && hasCustomNetwork) {
+        subtitle = zh
+          ? `仅可访问 ${domains.join(', ')}，以及你给它填的地址。`
+          : `It can reach ${domains.join(', ')}, and the addresses you enter for it.`;
+      } else if (domains.length > 0) {
+        subtitle = zh
+          ? `仅可访问 ${domains.join(', ')}。`
+          : `It can reach ${domains.join(', ')} and nothing else.`;
+      } else if (hasCustomNetwork) {
+        subtitle = zh
+          ? '仅可访问你给它填的地址。'
+          : 'It can reach only the addresses you enter for it.';
+      } else {
+        subtitle = zh
+          ? '仅能访问声明的权限范围。'
+          : 'Reaches only what its declared permissions allow.';
       }
       facts.push({
         id: 'sandbox',
         icon: 'shield-check',
         title: zh ? `运行在${YUYU_CHINESE_NAME} 沙箱中` : `Runs in ${YUYU_NAME}'s sandbox`,
-        subtitle: domains.length > 0
-          ? (zh ? `仅可访问 ${domains.join(', ')}。` : `It can reach ${domains.join(', ')} and nothing else.`)
-          : (zh ? '仅能访问声明的权限范围。' : 'Reaches only what its declared permissions allow.'),
+        subtitle,
       });
     } else {
       facts.push({
