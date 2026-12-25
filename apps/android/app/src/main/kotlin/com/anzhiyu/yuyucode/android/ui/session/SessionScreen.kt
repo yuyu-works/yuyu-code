@@ -204,6 +204,7 @@ import com.anzhiyu.yuyucode.kit.client.cancelContinue
 import com.anzhiyu.yuyucode.kit.client.dismissFileAccessFallback
 import com.anzhiyu.yuyucode.kit.client.downloadMediaToDir
 import com.anzhiyu.yuyucode.kit.client.find
+import com.anzhiyu.yuyucode.kit.client.gitSwitchBranch
 import com.anzhiyu.yuyucode.kit.client.inspectWorktree
 import com.anzhiyu.yuyucode.kit.client.outline
 import com.anzhiyu.yuyucode.kit.client.removeWorktree
@@ -243,6 +244,7 @@ import com.anzhiyu.yuyucode.kit.model.SshExecPhase
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.model.LooseWorktreeCommits
 import com.anzhiyu.yuyucode.kit.model.WorktreeInspection
 import com.anzhiyu.yuyucode.kit.model.botPrompt
 import com.anzhiyu.yuyucode.kit.model.computeEditFromFacts
@@ -252,6 +254,7 @@ import com.anzhiyu.yuyucode.kit.model.lastUserEntryId
 import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.sessionTitle
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuWorktreeText
 import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
 import java.io.File
 import kotlin.math.roundToInt
@@ -3768,8 +3771,12 @@ private fun WorktreeInspectRemoveSheet(
     var loading by remember { mutableStateOf(true) }
     var removing by remember { mutableStateOf(false) }
     var deleteBranch by remember { mutableStateOf(false) }
+    var inspectTick by remember { mutableIntStateOf(0) }
+    var branchTarget by remember { mutableStateOf<LooseWorktreeCommits?>(null) }
+    var newBranchName by remember { mutableStateOf("") }
+    var creatingBranch by remember { mutableStateOf(false) }
 
-    LaunchedEffect(sessionId) {
+    LaunchedEffect(sessionId, inspectTick) {
         loading = true
         runCatching { host.client.inspectWorktree(sessionId) }
             .onSuccess { res ->
@@ -3823,6 +3830,10 @@ private fun WorktreeInspectRemoveSheet(
             } else {
                 val info = inspection
                 if (info != null) {
+                    val chinese = YuyuStrings.isChinese()
+                    val looseEntries = info.looseEntries(worktree.path)
+                    val hasLoose = info.hasLoose
+                    val onBranch = info.onBranchUnpushed
                     val atStake = info.choice == WorktreeInspection.Choice.AT_STAKE
                     SelectionContainer {
                         Column(
@@ -3833,25 +3844,54 @@ private fun WorktreeInspectRemoveSheet(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(
-                                text = if (atStake) YuyuStrings.t("Uncommitted or unpushed work") else YuyuStrings.t("Clean to remove"),
-                                style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (atStake) colors.dangerStrong else colors.success,
-                            )
-                            Text(
-                                text = YuyuStrings.tf(
-                                    "Uncommitted: %lld · Unpushed: %lld · Merged: %@",
-                                    info.uncommitted,
-                                    info.unpushed,
-                                    if (info.merged) YuyuStrings.t("Yes") else YuyuStrings.t("No"),
-                                ),
-                                style = YuyuType.tag,
-                                color = colors.ink2,
-                            )
+                            if (hasLoose) {
+                                looseEntries.forEach { entry ->
+                                    Text(
+                                        text = YuyuWorktreeText.looseLine(chinese, entry),
+                                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.dangerStrong,
+                                    )
+                                }
+                                if (info.uncommitted > 0) {
+                                    val filesLabel = if (info.uncommitted == 1) {
+                                        YuyuStrings.t("1 uncommitted file")
+                                    } else {
+                                        YuyuStrings.tf("%lld uncommitted files", info.uncommitted)
+                                    }
+                                    Text(
+                                        text = YuyuStrings.tf("%@ will be lost.", filesLabel),
+                                        style = YuyuType.tag,
+                                        color = colors.ink2,
+                                    )
+                                }
+                                if (onBranch > 0 && !info.merged) {
+                                    Text(
+                                        text = YuyuWorktreeText.unpushedLine(chinese, onBranch),
+                                        style = YuyuType.tag,
+                                        color = colors.ink2,
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = if (atStake) YuyuStrings.t("Uncommitted or unpushed work") else YuyuStrings.t("Clean to remove"),
+                                    style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (atStake) colors.dangerStrong else colors.success,
+                                )
+                                Text(
+                                    text = YuyuStrings.tf(
+                                        "Uncommitted: %lld · Unpushed: %lld · Merged: %@",
+                                        info.uncommitted,
+                                        info.unpushed,
+                                        if (info.merged) YuyuStrings.t("Yes") else YuyuStrings.t("No"),
+                                    ),
+                                    style = YuyuType.tag,
+                                    color = colors.ink2,
+                                )
+                            }
                         }
                     }
 
-                    if (info.branchExists) {
+                    if (info.branchExists && !hasLoose) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -3866,35 +3906,113 @@ private fun WorktreeInspectRemoveSheet(
                         }
                     }
 
-                    if (worktree.canRemove) {
+                    val firstLoose = looseEntries.firstOrNull()
+                    if (firstLoose != null) {
+                        YuyuButton(
+                            text = YuyuWorktreeText.newBranchAction(chinese),
+                            onClick = {
+                                branchTarget = firstLoose
+                                newBranchName = ""
+                            },
+                            style = YuyuButtonStyle.Primary,
+                            icon = YuyuIcon.Plus,
+                            enabled = !creatingBranch,
+                            loading = creatingBranch,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else if (info.canRemove(worktreeCanRemove = worktree.canRemove, removing = false)) {
                         YuyuButton(
                             text = if (removing) YuyuStrings.t("Removing…") else YuyuStrings.t("Remove worktree"),
                             onClick = {
-                                removing = true
-                                scope.launch {
-                                    runCatching {
-                                        host.client.removeWorktree(
-                                            sessionId = sessionId,
-                                            deleteBranch = deleteBranch,
-                                            inspected = info,
-                                        )
-                                    }.onSuccess {
-                                        onRemoved()
-                                    }.onFailure { err ->
-                                        onError(err.message ?: YuyuStrings.t("Failed to remove worktree"))
+                                if (info.canRemove(worktreeCanRemove = worktree.canRemove, removing = removing)) {
+                                    removing = true
+                                    scope.launch {
+                                        runCatching {
+                                            host.client.removeWorktree(
+                                                sessionId = sessionId,
+                                                deleteBranch = deleteBranch,
+                                                inspected = info,
+                                            )
+                                        }.onSuccess {
+                                            onRemoved()
+                                        }.onFailure { err ->
+                                            onError(err.message ?: YuyuStrings.t("Failed to remove worktree"))
+                                        }
+                                        removing = false
                                     }
-                                    removing = false
                                 }
                             },
                             style = YuyuButtonStyle.Danger,
                             icon = YuyuIcon.Trash,
-                            enabled = !removing,
+                            enabled = info.canRemove(worktreeCanRemove = worktree.canRemove, removing = removing),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
             }
         }
+    }
+
+    val target = branchTarget
+    if (target != null) {
+        val candidate = newBranchName.trim()
+        AlertDialog(
+            onDismissRequest = { if (!creatingBranch) branchTarget = null },
+            containerColor = colors.card,
+            title = { Text(YuyuStrings.t("New branch"), style = YuyuType.navTitle, color = colors.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = YuyuStrings.tf(
+                            "Starts from %@ and switches to it; uncommitted changes come along.",
+                            target.shortHead,
+                        ),
+                        style = YuyuType.facts,
+                        color = colors.ink2,
+                    )
+                    YuyuDialogTextField(
+                        value = newBranchName,
+                        onValueChange = { newBranchName = it },
+                        placeholder = YuyuStrings.t("Name"),
+                        singleLine = true,
+                        enabled = !creatingBranch,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = candidate.isNotEmpty() && !creatingBranch,
+                    onClick = {
+                        creatingBranch = true
+                        scope.launch {
+                            runCatching {
+                                host.client.gitSwitchBranch(target.path, candidate, create = true)
+                            }.onSuccess {
+                                branchTarget = null
+                                newBranchName = ""
+                                inspectTick++
+                            }.onFailure { err ->
+                                onError(err.message ?: YuyuStrings.t("Couldn't do that"))
+                            }
+                            creatingBranch = false
+                        }
+                    },
+                ) {
+                    Text(
+                        YuyuStrings.t("Create branch"),
+                        color = if (candidate.isNotEmpty() && !creatingBranch) colors.control else colors.disabled,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !creatingBranch,
+                    onClick = { branchTarget = null },
+                ) {
+                    Text(YuyuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+        )
     }
 }
 

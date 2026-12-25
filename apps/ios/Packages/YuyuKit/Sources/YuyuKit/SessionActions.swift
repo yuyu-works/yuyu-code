@@ -103,10 +103,14 @@ public struct WorktreeInspection: Codable, Hashable, Sendable {
   public var merged: Bool
   /// The other sessions still working in it.
   public var others: [String]
+  /// Commits checked out on no branch, tag or remote branch; a task folder's repositories each say their own.
+  public var loose: LooseCommits?
+  /// Per-repository inspection entries for a task-folder worktree.
+  public var repositories: [WorktreeRepositoryInspection]?
 
   public init(
     exists: Bool, branchExists: Bool, head: String?, uncommitted: Int, unpushed: Int, merged: Bool,
-    others: [String] = []
+    others: [String] = [], loose: LooseCommits? = nil, repositories: [WorktreeRepositoryInspection]? = nil
   ) {
     self.exists = exists
     self.branchExists = branchExists
@@ -115,6 +119,8 @@ public struct WorktreeInspection: Codable, Hashable, Sendable {
     self.unpushed = unpushed
     self.merged = merged
     self.others = others
+    self.loose = loose
+    self.repositories = repositories
   }
 
   public enum Choice: Sendable {
@@ -130,7 +136,7 @@ public struct WorktreeInspection: Codable, Hashable, Sendable {
   /// safe once the branch is merged, since its changes are in the base then.
   public var choice: Choice {
     let clean = uncommitted == 0 && (unpushed == 0 || merged)
-    if !clean { return .atStake }
+    if !clean || hasLoose { return .atStake }
     return merged && branchExists ? .branch : .worktree
   }
 

@@ -8,6 +8,7 @@ import type {
   SessionThread,
   SessionWorktree,
   ThreadEntry,
+  LooseWorktreeCommits,
   WorktreeInspection,
   WorktreeRemoveChoice,
 } from './DomainModels';
@@ -178,10 +179,95 @@ export function canRemoveWorktree(worktree?: SessionWorktree): boolean {
   return worktree.state === 'ready' || worktree.state === 'setup-failed' || worktree.state === 'missing';
 }
 
+function looseFolderName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return slash >= 0 ? trimmed.substring(slash + 1) : trimmed;
+}
+
+/** True when any repository in the worktree has commits checked out on no branch. */
+export function hasLooseWorktreeCommits(inspected: WorktreeInspection): boolean {
+  if (inspected.repositories !== undefined) {
+    for (const part of inspected.repositories) {
+      if (part.loose !== undefined && part.loose.count > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return inspected.loose !== undefined && inspected.loose.count > 0;
+}
+
+/** Loose commits per repository for a task folder, or for the single worktree folder. */
+export function looseWorktreeEntries(inspected: WorktreeInspection, worktreePath: string): LooseWorktreeCommits[] {
+  const out: LooseWorktreeCommits[] = [];
+  if (inspected.repositories !== undefined) {
+    for (const part of inspected.repositories) {
+      if (part.loose !== undefined && part.loose.count > 0) {
+        const folder = looseFolderName(part.path.length > 0 ? part.path : part.repo);
+        const item: LooseWorktreeCommits = {
+          path: part.path,
+          count: part.loose.count,
+          head: part.loose.head,
+        };
+        if (folder.length > 0) {
+          item.repoName = folder;
+        }
+        out.push(item);
+      }
+    }
+    return out;
+  }
+  if (inspected.loose !== undefined && inspected.loose.count > 0) {
+    out.push({
+      path: worktreePath,
+      count: inspected.loose.count,
+      head: inspected.loose.head,
+    });
+  }
+  return out;
+}
+
+/** Unpushed commits that stay on a branch, excluding loose commits that have no branch. */
+export function onBranchUnpushedCommits(inspected: WorktreeInspection): number {
+  let looseCount = 0;
+  if (inspected.repositories !== undefined) {
+    for (const part of inspected.repositories) {
+      if (part.loose !== undefined && part.loose.count > 0) {
+        looseCount += part.loose.count;
+      }
+    }
+  } else if (inspected.loose !== undefined && inspected.loose.count > 0) {
+    looseCount = inspected.loose.count;
+  }
+  return Math.max(0, inspected.unpushed - looseCount);
+}
+
+/** Short commit hash for the new-branch prompt, falling back to `HEAD`. */
+export function shortLooseCommitHead(head: string): string {
+  return head.length === 0 ? 'HEAD' : head.slice(0, 7);
+}
+
+/** Whether removal can proceed now: never while loose commits exist. */
+export function canRemoveWorktreeNow(
+  inspected: WorktreeInspection | undefined,
+  conflict: boolean,
+  busy: boolean,
+  stopOthers: boolean,
+): boolean {
+  if (inspected === undefined || conflict || busy || hasLooseWorktreeCommits(inspected)) {
+    return false;
+  }
+  return inspected.others.length === 0 || stopOthers;
+}
+
 /** Mirrors iOS `WorktreeInspection.choice`. */
 export function worktreeRemoveChoice(inspected: WorktreeInspection): WorktreeRemoveChoice {
   const clean = inspected.uncommitted === 0 && (inspected.unpushed === 0 || inspected.merged);
-  if (!clean) {
+  if (!clean || hasLooseWorktreeCommits(inspected)) {
     return 'atStake';
   }
   return inspected.merged && inspected.branchExists ? 'branch' : 'worktree';
