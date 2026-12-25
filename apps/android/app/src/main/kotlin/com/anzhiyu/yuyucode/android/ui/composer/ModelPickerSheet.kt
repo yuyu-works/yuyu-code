@@ -126,6 +126,7 @@ import com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard
 import com.anzhiyu.yuyucode.android.ui.common.yuyuShadow
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.newsession.shouldShowCodexSpeedUnavailableNotice
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.android.ui.session.SessionMcpSection
 import com.anzhiyu.yuyucode.kit.client.autoCompact
 import com.anzhiyu.yuyucode.kit.client.context
@@ -142,6 +143,7 @@ import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ContextBreakdown
 import com.anzhiyu.yuyucode.kit.model.ContextEstimates
 import com.anzhiyu.yuyucode.kit.model.ContextList
+import com.anzhiyu.yuyucode.kit.model.HarnessSearch
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.ModelRating
 import com.anzhiyu.yuyucode.kit.model.ModelRequestsOverview
@@ -1805,7 +1807,13 @@ fun ModelPickerSheet(
                         val filteredAgents = remember(availableAgents, searchQuery) {
                             val q = searchQuery.trim()
                             if (q.isEmpty()) availableAgents
-                            else availableAgents.filter { it.name.contains(q, ignoreCase = true) }
+                            else availableAgents.filter {
+                                HarnessSearch.matches(
+                                    harnessId = it.harnessId ?: it.id,
+                                    name = it.name,
+                                    query = q,
+                                )
+                            }
                         }
 
                         Column(
@@ -2684,6 +2692,7 @@ fun SessionInfoSheet(
                 ) {
                     listDetail.items.forEachIndexed { idx, item ->
                         if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                        val row = formatContextListItem(item)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2691,9 +2700,9 @@ fun SessionInfoSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(item.name, style = YuyuType.code, color = colors.ink, maxLines = 2)
-                                if (!item.detail.isNullOrBlank()) {
-                                    Text(item.detail!!, style = YuyuType.facts, color = colors.ink3)
+                                Text(row.name, style = YuyuType.code, color = colors.ink, maxLines = 2)
+                                row.detail?.let { detail ->
+                                    Text(detail, style = YuyuType.facts, color = colors.ink3)
                                 }
                             }
                             Text(item.tokens, style = YuyuType.facts, color = colors.ink2)
@@ -3909,4 +3918,19 @@ private fun SessionPlanLimitWindowRow(
             },
         )
     }
+}
+
+internal data class ContextListItemDisplay(
+    val name: String,
+    val detail: String?,
+)
+
+/** Display text for a context breakdown list row: built-in Yuyu Code tools use brand names and omit `kettu`. */
+internal fun formatContextListItem(item: ContextList.Item): ContextListItemDisplay {
+    val shown = McpCall.displayTitle(item.name)
+    val isBuiltin = shown != item.name
+    return ContextListItemDisplay(
+        name = shown,
+        detail = if (isBuiltin) null else item.detail?.takeIf { it.isNotBlank() },
+    )
 }
