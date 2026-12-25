@@ -364,20 +364,16 @@ public final class ClientDataLane: Sendable {
     idleTimeout: Duration = DataLaneConstants.idleTimeout, keepalive: Keepalive = .standard,
     onEnded: (@Sendable () -> Void)? = nil
   ) async throws -> ClientDataLane {
-    try await withTaskCancellationHandler {
-      try await open(
-        transport: transport, client: client, routeKind: routeKind, p2pFeature: p2pFeature,
-        welcomeTimeout: welcomeTimeout, clock: clock, idleTimeout: idleTimeout, keepalive: keepalive,
-        onEnded: onEnded, rd: rd, computerLive: computerLive || rd?.purpose == .computerLive
-      ) {
-        var handshake = try NoiseHandshake(
-          pattern: .ik, role: .initiator(remoteStaticKey: hostKey), staticKey: deviceKey)
-        try transport.send(try handshake.writeMessage())
-        _ = try handshake.readMessage(try await transport.receive())
-        return try handshake.split()
-      }
-    } onCancel: {
-      transport.close()
+    try await open(
+      transport: transport, client: client, routeKind: routeKind, p2pFeature: p2pFeature,
+      welcomeTimeout: welcomeTimeout, clock: clock, idleTimeout: idleTimeout, keepalive: keepalive, onEnded: onEnded,
+      rd: rd, computerLive: computerLive || rd?.purpose == .computerLive
+    ) {
+      var handshake = try NoiseHandshake(
+        pattern: .ik, role: .initiator(remoteStaticKey: hostKey), staticKey: deviceKey)
+      try transport.send(try handshake.writeMessage())
+      _ = try handshake.readMessage(try await transport.receive())
+      return try handshake.split()
     }
   }
 
@@ -1188,14 +1184,10 @@ extension ClientDataLane {
       do {
         let (transport, address, ciphers) = try await RemoteChannel.openDirectDataPath(
           context, key: key, timeout: isInDoubt ? min(timeout, DataLaneConstants.officialRelayDirectTimeout) : timeout)
-        return try await withTaskCancellationHandler {
-          try await ClientDataLane.open(
-            transport: transport, client: context.client, routeKind: address.isPrivateLAN ? .lanDirect : .direct,
-            p2pFeature: context.hasLocalPeers, keepalive: keepalive, onEnded: onEnded, computerLive: computerLive
-          ) { ciphers }
-        } onCancel: {
-          transport.close()
-        }
+        return try await ClientDataLane.open(
+          transport: transport, client: context.client, routeKind: address.isPrivateLAN ? .lanDirect : .direct,
+          p2pFeature: context.hasLocalPeers, keepalive: keepalive, onEnded: onEnded, computerLive: computerLive
+        ) { ciphers }
       } catch let error as HostRequestError where error.endsDial {
         throw error
       } catch {
