@@ -1147,12 +1147,6 @@ object YuyuStrings {
             fillChunk44(this)
             fillChunk45(this)
             fillChunk46(this)
-            this["Allowed, but the note wasn't sent"] = "已允许，但说明没送到"
-            this["Changes requested, but the note wasn't sent"] = "已要求修改，但说明没送到"
-            this["Denied, but the note wasn't sent"] = "已拒绝，但说明没送到"
-            this["Note sent"] = "说明已发送"
-            this["Plan approved, but the note wasn't sent"] = "计划已批准，但说明没送到"
-            this["Send note"] = "发送说明"
         }
     }
 
@@ -2860,6 +2854,7 @@ object YuyuStrings {
         m["Allowed this session"] = "已对当前会话允许"
         m["Allowed tools"] = "已允许工具"
         m["Allowed tools without asking"] = "免确认允许的工具"
+        m["Allowed, but the note wasn't sent"] = "已允许，但说明没送到"
         m["Allowing asks for biometric verification each time, and notifications offer only Deny: to allow, open Kettu. Denying never asks."] = "每次允许都要先验证身份。开启后通知上只有“拒绝”，要允许请打开鱼鱼 Code。拒绝从不需要验证。"
         m["Allowing asks for Face ID each time, here and on a notification, where only Deny shows until you unlock. Denying never asks."] = "每次允许都要面容 ID，在这里和通知上都是；解锁前通知上只显示“拒绝”。拒绝从不需要验证。"
         m["Allowing asks for Touch ID each time, here and on a notification, where only Deny shows until you unlock. Denying never asks."] = "每次允许都要触控 ID，在这里和通知上都是；解锁前通知上只显示“拒绝”。拒绝从不需要验证。"
@@ -3608,6 +3603,7 @@ object YuyuStrings {
         m["Changes discarded"] = "改动已放弃"
         m["Changes made to the file since then are lost."] = "这之后对文件做的改动会丢掉。"
         m["Changes requested"] = "需要修改"
+        m["Changes requested, but the note wasn't sent"] = "已要求修改，但说明没送到"
         m["Changes resolved"] = "变更已解决"
         m["Changes scale"] = "改动规模"
         m["Changes show once the computer is online."] = "电脑上线后就会显示更改。"
@@ -4783,6 +4779,7 @@ object YuyuStrings {
         m["Denied SSH access to %@"] = "已拒绝访问 SSH %@"
         m["Denied SSH access to %lld servers"] = "已拒绝 %lld 台服务器的 SSH 访问"
         m["Denied SSH access to ^[%lld server](inflect: true)"] = "已拒绝 %lld 台服务器的 SSH 访问"
+        m["Denied, but the note wasn't sent"] = "已拒绝，但说明没送到"
         m["Density"] = "间距密度"
         m["Deny"] = "拒绝"
         m["Deny all"] = "全部拒绝"
@@ -7796,6 +7793,7 @@ object YuyuStrings {
         m["Note (optional)"] = "备注（可选）"
         m["Note added"] = "已添加备注"
         m["Note for retry (optional)…"] = "重试说明（可选）…"
+        m["Note sent"] = "说明已发送"
         m["Note: %@"] = "附言：%@"
         m["Notes"] = "笔记"
         m["notes / inbox"] = "笔记 / 收件箱"
@@ -8602,6 +8600,7 @@ object YuyuStrings {
         m["Plan"] = "计划"
         m["Plan %lld"] = "计划 %lld"
         m["Plan approved"] = "已批准计划"
+        m["Plan approved, but the note wasn't sent"] = "计划已批准，但说明没送到"
         m["Plan complete"] = "计划已完成"
         m["Plan limit"] = "套餐限额"
         m["Plan limit · %@"] = "套餐限额 · %@"
@@ -10051,6 +10050,7 @@ object YuyuStrings {
         m["Send into this turn…"] = "立即插入本轮发送…"
         m["Send me a chat, screenshot, or file"] = "把要办的事丢给我：聊天、截图、文件都行"
         m["Send message"] = "发送消息"
+        m["Send note"] = "发送说明"
         m["Send now"] = "立即发送"
         m["Send now while running"] = "运行时立即发送"
         m["Send plain-text summary to another app"] = "把纯文本总结发到其他应用"

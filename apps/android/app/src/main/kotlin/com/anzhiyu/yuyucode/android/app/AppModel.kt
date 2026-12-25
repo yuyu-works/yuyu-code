@@ -60,6 +60,7 @@ import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
+import com.anzhiyu.yuyucode.kit.model.ThreadReadAhead
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.system.ApkInstallController
@@ -304,6 +305,61 @@ data class ExternalNavCommand(
 /** The account's computers with their state, and what the relay said of them. */
 data class AccountComputerList(val rows: List<AccountComputer>, val relay: AccountHosts)
 
+internal fun readAheadNetworkState(
+    hasNotMetered: Boolean?,
+    hasNotRoaming: Boolean = true,
+    restrictBackgroundStatus: Int = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+    networkHandle: Long,
+): ThreadReadAhead.Network? {
+    if (hasNotMetered == null) return null
+    val isExpensive = !hasNotMetered || !hasNotRoaming
+    val isConstrained = isExpensive &&
+        restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+    return ThreadReadAhead.Network(
+        isExpensive = isExpensive,
+        isConstrained = isConstrained,
+        identity = networkHandle.toString(),
+    )
+}
+
+/**
+ * Caches the computed read-ahead network policy and deduplicates noisy capability callbacks
+ * (such as Wi-Fi RSSI or bandwidth fluctuations) so hosts are notified only when the policy
+ * actually changes or a real network transition occurs.
+ */
+internal class ReadAheadNetworkTracker(initial: ThreadReadAhead.Network? = null) {
+    @Volatile
+    var current: ThreadReadAhead.Network? = initial
+        private set
+
+    enum class Action {
+        NONE,
+        UPDATE_ELIGIBILITY,
+        NETWORK_CHANGED,
+    }
+
+    @Synchronized
+    fun onNetworkTransition(
+        next: ThreadReadAhead.Network?,
+        transition: NetworkTransitionFilter.Transition,
+    ): Action {
+        val changed = next != current
+        current = next
+        return when {
+            transition != NetworkTransitionFilter.Transition.NONE -> Action.NETWORK_CHANGED
+            changed -> Action.UPDATE_ELIGIBILITY
+            else -> Action.NONE
+        }
+    }
+
+    @Synchronized
+    fun onDataSaverChanged(next: ThreadReadAhead.Network?): Action {
+        if (next == current) return Action.NONE
+        current = next
+        return Action.UPDATE_ELIGIBILITY
+    }
+}
+
 /**
  * Kettu Android 全局根状态管理器（1:1 复刻 iOS AppModel.swift）。
  * 统一管理多台主机连接、账号与中继、本地离线缓存、生物识别锁、通知/小组件联动与所有持久化设置。
@@ -383,6 +439,23 @@ class AppModel(val context: Context) {
     val ownRelayDiscoveryStore: OwnRelayDiscoveryStore get() = activeScope.ownRelayDiscoveryStore
     val deviceKeyStore: DeviceKeyStore get() = activeScope.deviceKeyStore
     val knownHostStore: KnownHostStore get() = activeScope.knownHostStore
+    private val readAheadNetworkTracker = ReadAheadNetworkTracker()
+
+    internal val readAheadNetwork: ThreadReadAhead.Network?
+        get() = readAheadNetworkTracker.current
+
+    internal fun hasAwaitedHostRequest(): Boolean = hostModels.values.any { it.hasAwaitedUserRequest() }
+
+    internal fun isAppInForegroundForReadAhead(): Boolean = foregroundState.isInForeground()
+
+    internal fun updateReadAheadEligibility() {
+        hostModels.values.toList().forEach { it.updateReadAheadEligibility() }
+    }
+
+    internal fun notifyReadAheadNetworkChanged() {
+        hostModels.values.toList().forEach { it.onNetworkChanged() }
+    }
+
     val deviceCache: DeviceCache get() = activeScope.deviceCache
     val drafts: DraftStore get() = activeScope.drafts
     /** What waits for a Bot on the server in use. It stays with that server when another takes its place. */
@@ -1416,7 +1489,43 @@ class AppModel(val context: Context) {
         return "$iface|$addrs|$dns"
     }
 
-    private fun handleNetworkTransition(decision: NetworkTransitionFilter.Decision) {
+    private fun snapshotReadAheadNetwork(
+        cm: ConnectivityManager,
+        network: Network?,
+        capabilities: NetworkCapabilities?,
+    ): ThreadReadAhead.Network? {
+        if (network == null || capabilities == null) return null
+        return runCatching {
+            val hasNotMetered = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val hasNotRoaming = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
+            } else {
+                true
+            }
+            readAheadNetworkState(
+                hasNotMetered = hasNotMetered,
+                hasNotRoaming = hasNotRoaming,
+                restrictBackgroundStatus = cm.restrictBackgroundStatus,
+                networkHandle = network.networkHandle,
+            )
+        }.getOrNull()
+    }
+
+    private fun queryReadAheadNetwork(cm: ConnectivityManager): ThreadReadAhead.Network? {
+        val active = runCatching { cm.activeNetwork }.getOrNull() ?: return null
+        val capabilities = runCatching { cm.getNetworkCapabilities(active) }.getOrNull() ?: return null
+        return snapshotReadAheadNetwork(cm, active, capabilities)
+    }
+
+    private fun handleNetworkTransition(
+        decision: NetworkTransitionFilter.Decision,
+        nextReadAheadNetwork: ThreadReadAhead.Network?,
+    ) {
+        when (readAheadNetworkTracker.onNetworkTransition(nextReadAheadNetwork, decision.transition)) {
+            ReadAheadNetworkTracker.Action.NONE -> Unit
+            ReadAheadNetworkTracker.Action.UPDATE_ELIGIBILITY -> scope.launch { updateReadAheadEligibility() }
+            ReadAheadNetworkTracker.Action.NETWORK_CHANGED -> scope.launch { notifyReadAheadNetworkChanged() }
+        }
         if (decision.transition == NetworkTransitionFilter.Transition.NONE) return
         lastCellularOnly = decision.cellularOnly
         val recoveredOrChanged = decision.transition == NetworkTransitionFilter.Transition.RECOVERED ||
@@ -1449,10 +1558,34 @@ class AppModel(val context: Context) {
     private fun observeNetworkChanges() {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
         val initialNetwork = runCatching { cm.activeNetwork }.getOrNull()
+        val initialCapabilities = runCatching {
+            initialNetwork?.let { cm.getNetworkCapabilities(it) }
+        }.getOrNull()
         val initialCellular = runCatching {
-            initialNetwork?.let { isCellularOnlyCapabilities(cm.getNetworkCapabilities(it)) } ?: false
+            initialCapabilities?.let { isCellularOnlyCapabilities(it) } ?: false
         }.getOrDefault(false)
         lastCellularOnly = initialCellular
+        readAheadNetworkTracker.onNetworkTransition(
+            next = snapshotReadAheadNetwork(cm, initialNetwork, initialCapabilities),
+            transition = NetworkTransitionFilter.Transition.NONE,
+        )
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        val next = queryReadAheadNetwork(cm)
+                        if (readAheadNetworkTracker.onDataSaverChanged(next) ==
+                            ReadAheadNetworkTracker.Action.UPDATE_ELIGIBILITY
+                        ) {
+                            scope.launch { updateReadAheadEligibility() }
+                        }
+                    }
+                },
+                IntentFilter(ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
         val filter = NetworkTransitionFilter(
             initialNetworkHandle = initialNetwork?.networkHandle,
             initialCellularOnly = initialCellular,
@@ -1461,8 +1594,9 @@ class AppModel(val context: Context) {
             cm.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
+                        val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
                         val cellular = runCatching {
-                            isCellularOnlyCapabilities(cm.getNetworkCapabilities(network))
+                            isCellularOnlyCapabilities(caps)
                         }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
                         val decision = filter.onAvailable(
                             networkHandle = network.networkHandle,
@@ -1470,7 +1604,7 @@ class AppModel(val context: Context) {
                             nowMs = SystemClock.elapsedRealtime(),
                         )
                         lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
+                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps))
                     }
 
                     override fun onLost(network: Network) {
@@ -1481,7 +1615,22 @@ class AppModel(val context: Context) {
                             nowMs = SystemClock.elapsedRealtime(),
                         )
                         lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
+                        val nextReadAhead = if (decision.transition == NetworkTransitionFilter.Transition.LOST) {
+                            null
+                        } else {
+                            val active = runCatching { cm.activeNetwork }.getOrNull()
+                                ?.takeUnless { it.networkHandle == network.networkHandle }
+                            if (active != null) {
+                                snapshotReadAheadNetwork(
+                                    cm,
+                                    active,
+                                    runCatching { cm.getNetworkCapabilities(active) }.getOrNull(),
+                                )
+                            } else {
+                                readAheadNetworkTracker.current
+                            }
+                        }
+                        handleNetworkTransition(decision, nextReadAhead)
                     }
 
                     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -1493,12 +1642,13 @@ class AppModel(val context: Context) {
                             nowMs = SystemClock.elapsedRealtime(),
                         )
                         lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
+                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, networkCapabilities))
                     }
 
                     override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                        val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
                         val cellular = runCatching {
-                            isCellularOnlyCapabilities(cm.getNetworkCapabilities(network))
+                            isCellularOnlyCapabilities(caps)
                         }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
                         val fingerprint = runCatching { linkPropertiesFingerprint(linkProperties) }.getOrNull()
                         val decision = filter.onLinkPropertiesChanged(
@@ -1508,7 +1658,7 @@ class AppModel(val context: Context) {
                             nowMs = SystemClock.elapsedRealtime(),
                         )
                         lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
+                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps))
                     }
                 },
             )
@@ -2987,6 +3137,7 @@ class AppModel(val context: Context) {
         keepAliveGraceTimerJob?.cancel()
         keepAliveGraceTimerJob = null
         foregroundState.onActivityStarted()
+        updateReadAheadEligibility()
         onSystemLocaleChanged()
         YuyuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
@@ -2999,6 +3150,7 @@ class AppModel(val context: Context) {
         keepAliveGraceTimerJob?.cancel()
         keepAliveGraceTimerJob = null
         foregroundState.onActivityResumed()
+        updateReadAheadEligibility()
         YuyuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
         updater.onActivityResumed()
@@ -3026,6 +3178,7 @@ class AppModel(val context: Context) {
     fun onActivityLeavingForeground() {
         pausePairing()
         foregroundState.onActivityLeavingForeground()
+        updateReadAheadEligibility()
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = true)
     }
 
@@ -3460,9 +3613,11 @@ class AppModel(val context: Context) {
         pendingBotShareDispatcher.removeHost(hostId)
         clearLiveUpdateStateForHost(hostId)
         hostModels.remove(hostId)?.let {
+            it.stopSavingCache()
             it.stopSavingDrafts()
             it.stop()
         }
+        updateReadAheadEligibility()
         knownHostStore.remove(hostId)
         deviceCache.remove(hostId)
         activeScope.pictures.remove(hostId)
@@ -4194,7 +4349,10 @@ class AppModel(val context: Context) {
     fun clearCache(kind: String) {
         val layout = activeScope.layout
         when (kind) {
-            "sessions" -> deviceCache.removeAll()
+            "sessions" -> {
+                deviceCache.removeAll()
+                updateReadAheadEligibility()
+            }
             "artifacts" -> layout.artifactsCacheDir.deleteRecursively()
             "favicons" -> {
                 if (activeScope.instance.isOfficial) {

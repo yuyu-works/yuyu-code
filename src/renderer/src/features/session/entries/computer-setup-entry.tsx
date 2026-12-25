@@ -25,6 +25,7 @@ import { openSession } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { linuxLine } from '../../settings/computer-section'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { observeOverviewAnswer, useOverviewAnswerObserver } from './answer-observer'
 import { revealWaiting } from './helpers'
 
 /** A switch as the pictures draw it, on or off. */
@@ -163,6 +164,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
   const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
   const other = useOtherHost(hostId)
   const served = useWebHostStore((s) => s.host?.name ?? null)
+  const overviewAnswer = useOverviewAnswerObserver()
   const here = !isWeb && hostId === null
   const [asked, setAsked] = useState<ReadonlySet<ComputerSetupStep>>(new Set())
   const [busy, setBusy] = useState<'step' | 'decline' | null>(null)
@@ -228,13 +230,16 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
     setError(null)
     try {
       if (step === 'enable') {
-        if (!isWeb && hostId !== null) {
-          await window.kettu.hosts.request(hostId, 'settings.update', {
-            patch: { computerUse: { enabled: true } },
-          })
-        } else {
-          await useSettingsStore.getState().update({ computerUse: { enabled: true } })
-        }
+        await observeOverviewAnswer(
+          overviewAnswer,
+          () =>
+            !isWeb && hostId !== null
+              ? window.kettu.hosts.request(hostId, 'settings.update', {
+                  patch: { computerUse: { enabled: true } },
+                })
+              : useSettingsStore.getState().update({ computerUse: { enabled: true } }),
+          { hint: 'allowed' },
+        )
       } else {
         await window.kettu.computer.requestPermission(step)
         setAsked((was) => new Set(was).add(step))
@@ -251,7 +256,11 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
     setBusy('decline')
     setError(null)
     try {
-      await host('computer.declineSetup', { sessionId, entryId: entry.id })
+      await observeOverviewAnswer(
+        overviewAnswer,
+        () => host('computer.declineSetup', { sessionId, entryId: entry.id }),
+        { hint: 'denied' },
+      )
     } catch (caught) {
       setError(errorMessage(caught))
     } finally {
