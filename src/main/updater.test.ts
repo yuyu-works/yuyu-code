@@ -1,5 +1,8 @@
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CancellationToken } from 'electron-updater'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
@@ -175,6 +178,7 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     platform?: 'win32' | 'darwin' | 'linux'
     requestRestart?: () => boolean
     source?: 'auto' | 'github'
+    cacheDir?: string
   }) {
     const requestRestart = vi.fn(options?.requestRestart ?? (() => true))
     const updater = new Updater({
@@ -190,6 +194,7 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
         }
       },
       platform: options?.platform ?? 'win32',
+      cacheDir: options?.cacheDir,
       requestRestart,
       waitableSessions: async () => 0,
       requestMove: () => false,
@@ -275,6 +280,28 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     expect(sourcesTried).toEqual(['github'])
   })
 
+  it('starts without the block map of the last download, which installer.exe need not match', async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), 'yuyu-updater-cache-'))
+    try {
+      for (const name of ['installer.exe', 'current.blockmap']) {
+        writeFileSync(join(cacheDir, name), name)
+      }
+      const { updater } = createUpdater({ cacheDir })
+      const auto = mockState.autoUpdater!
+      let found: string[] = []
+      auto.downloadUpdate.mockImplementationOnce(async () => {
+        found = readdirSync(cacheDir)
+        auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+        return ['pending/Kettu-0.1.82-x64-setup.exe']
+      })
+      await updater.check()
+      await updater.download()
+      expect(found).toEqual(['installer.exe'])
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true })
+    }
+  })
+
   describe('moving between the sources of a download', () => {
     const MB = 1024 * 1024
     const TOTAL = 200 * MB
@@ -326,12 +353,14 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
       })
 
       const tried: string[] = []
+      const whole: boolean[] = []
       // Kept between attempts, as the half-written file is.
       let have = 0
       let started = 0
       auto.downloadUpdate.mockImplementation((token) => {
         const { id } = mockState.downloadSourceCallback!()!
         tried.push(id)
+        whole.push(auto.disableDifferentialDownload)
         return new Promise<string[]>((resolve, reject) => {
           const timer = setInterval(() => {
             const given = lines[id]!((Date.now() - started) / 1000)
@@ -378,6 +407,7 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
       return {
         updater,
         tried,
+        whole,
         asked,
         states,
         download,
@@ -434,6 +464,19 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
         'github',
       ])
       expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
+    })
+
+    it('asks each source for the changed parts once, and after that for the whole installer', async () => {
+      // A download of the parts starts over each time, and one of the whole goes on where it stopped.
+      const { tried, whole, toTheEnd } = await play({
+        kettu: hangs,
+        github: (second) => (second > 80 && second < 100 ? down : 2 * MB),
+      })
+      await toTheEnd()
+
+      expect(tried.slice(0, 6)).toEqual([...Array<string>(4).fill('kettu'), 'github', 'github'])
+      expect(whole.slice(0, 6)).toEqual([false, true, true, true, false, true])
+      expect(whole.slice(6)).not.toContain(false)
     })
 
     it('goes back from a slow source once an earlier one answers for the same package', async () => {

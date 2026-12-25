@@ -406,6 +406,10 @@ no rollout is live—and prints the sources in both the preview and `show`, noti
 - The run must be a successful one of `release.yml` on `main`, at the commit checked out, which is
   still on `main`, for a version that is not out. Every artifact has the digest GitHub took of it,
   and every file the SHA-256 the run recorded. Jobs of a run that failed may be run again.
+- The block map beside each Windows installer must be that installer's: its blocks add up to the
+  installer's size, and each has its hash. With another map, the updater would download the changed
+  blocks for nothing and then the whole installer. [`block-map.mjs`](./block-map.mjs) checks it, in
+  the run's last job too.
 - The Mac apps go through the steps of [Signed macOS builds](#signed-macos-builds). The daemon's
   Mac package and the protocol bridge's Mac builds are signed and notarized too. Node.js's own
   build lets a debugger attach, which Apple refuses, so it loses that entitlement and no other.
@@ -430,6 +434,7 @@ checks. `<v>` is the app's version, which the daemon and the relay share. "Updat
 | `Yuyu-Code-<v>-{arm64,x64}.dmg`                                                                          | people, from the site                                                    | `desktop` jobs, again on the Mac  | Developer ID, notarized                    |
 | `Yuyu-Code-<v>-{arm64,x64}-mac.zip{,.blockmap}`                                                          | the app's updater on macOS                                               | `release.mjs`                     | Developer ID, notarized                    |
 | `Yuyu-Code-<v>-{x64,arm64}-setup.exe`                                                                    | people, and the updater on Windows                                       | `desktop` jobs                    | nobody; its hash is in `latest.yml`        |
+| `Yuyu-Code-<v>-{x64,arm64}-setup.exe.blockmap`                                                           | the updater on Windows, to download only what changed                    | `desktop` jobs                    | nobody; its hash is in `SHA256SUMS`        |
 | `Yuyu-Code-{x86_64,arm64}.AppImage`                                                                      | people, and the updater on Linux                                         | `desktop` jobs                    | nobody; its hash is in `latest-linux*.yml` |
 | `install.sh`                                                                                             | `yuyu update`, and the app for a computer over SSH                       | `tools/daemon/install.sh`         | update key, in the `.sig`                  |
 | `yuyu-daemon-sha256sums.txt`                                                                             | `install.sh`, `yuyu update`, the app over SSH                            | `release.mjs`                     | update key, in the `.sig`                  |

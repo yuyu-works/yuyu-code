@@ -262,8 +262,8 @@ export async function gather(
     for (const name of [zip, `${zip}.blockmap`, dmgName(version, arch)]) await take(mac[arch], name)
   }
   for (const name of ['win-x64', 'win-arm64', 'linux-x64', 'linux-arm64']) {
-    const [installer] = buildParts(versions)[name]
-    await take(part(name), installer)
+    const files = buildParts(versions)[name].filter((file) => !file.endsWith('.yml'))
+    for (const file of files) await take(part(name), file)
   }
   for (const name of Object.keys(FEEDS(version))) {
     await checkFeed(folder, name, version, feeds[name])

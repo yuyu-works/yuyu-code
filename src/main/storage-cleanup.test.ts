@@ -252,8 +252,9 @@ describe('storage-cleanup', () => {
     writeSized(cacheFile, 'C'.repeat(4096))
     const cookiesFile = path.join(userDataPath, 'Partitions', 'kettu-browser', 'Cookies')
     writeSized(cookiesFile, 'cookies-must-survive')
-    const staleWinInstaller = path.join(updaterCache, 'installer.exe')
-    writeSized(staleWinInstaller, 'I'.repeat(4096))
+    // The installed version's installer, which the next update is put together from
+    const winInstaller = path.join(updaterCache, 'installer.exe')
+    writeSized(winInstaller, 'I'.repeat(4096))
     const staleDmg = path.join(dmgFolder, 'Kettu-0.1.50-arm64.dmg')
     writeSized(staleDmg, 'D'.repeat(4096))
     const newerDmg = path.join(dmgFolder, 'Kettu-0.2.0-arm64.dmg')
@@ -279,16 +280,16 @@ describe('storage-cleanup', () => {
 
     expect(runtimeClearSpy).toHaveBeenCalledTimes(1)
     expect(result.items.every((item) => item.ok)).toBe(true)
-    expect(result.freedBytes).toBeGreaterThanOrEqual(obsoleteBytes + 4096 * 4)
+    expect(result.freedBytes).toBeGreaterThanOrEqual(obsoleteBytes + 4096 * 3)
 
     // Cleanable artifacts were removed
     expect(existsSync(rotatedPath)).toBe(false)
     expect(existsSync(cacheFile)).toBe(false)
-    expect(existsSync(staleWinInstaller)).toBe(false)
     expect(existsSync(staleDmg)).toBe(false)
     expect(existsSync(obsoleteSearchPath)).toBe(false)
 
-    // Active logs, cookies, and newer update installers remain intact
+    // Active logs, cookies, the installed version's installer, and newer ones remain intact
+    expect(readFileSync(winInstaller, 'utf8')).toBe('I'.repeat(4096))
     expect(readFileSync(path.join(logsDir, 'main.log'), 'utf8')).toBe('active-log')
     expect(readFileSync(cookiesFile, 'utf8')).toBe('cookies-must-survive')
     expect(readFileSync(newerDmg, 'utf8')).toBe('N'.repeat(2048))
