@@ -6115,8 +6115,9 @@ export class AgentManager {
     const installs = h.def.installs
     const agent = h.def.name
     if (!installs) throw invalidParams(t('detect.notInstalledByKettu', { agent }))
-    if (h.detection?.state !== 'available' && isWrongCliProgram(h.detection?.cli)) {
-      throw invalidParams(h.detection.detail)
+    const detection = h.detection
+    if (detection && detection.state !== 'available' && isWrongCliProgram(detection.cli)) {
+      throw invalidParams(detection.detail)
     }
     if (this.programRuns(h)) {
       throw invalidParams(t('agent.alreadyInstalled', { agent }))
