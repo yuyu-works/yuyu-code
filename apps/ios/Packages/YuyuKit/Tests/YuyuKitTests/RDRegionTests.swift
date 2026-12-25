@@ -1910,6 +1910,30 @@ extension RDRegionTests {
     await bench.control.stop()
   }
 
+  /// When the grant or permission goes while the punch has its time, nobody is asked once that is up.
+  @Test(arguments: ["official-only", "off-the-list", "expired", "relay-off", "signed-out"])
+  func asksNobodyWhenTheGrantGoesWhilePunching(_ change: String) async throws {
+    let bench = try await NodeBench(p2p: .hanging)
+    let viewer = try await bench.punching()
+    switch change {
+    case "official-only", "off-the-list":
+      await bench.withdraw(change)
+    case "expired":
+      bench.cloud.state.withLock { $0.now += 3601 }
+    case "relay-off":
+      bench.phone.relayOn.withLock { $0 = false }
+    default:
+      bench.phone.account.withLock { $0 = nil }
+    }
+    try await bench.time.pass(RDViewerRace.punchFirst)
+    bench.peers.closeAll()
+    try await waitFor { viewer.ending != nil }
+    #expect(viewer.error?.dataLaneFailure?.relay == .unavailable)
+    #expect(bench.phone.asked.withLock { $0.isEmpty })
+    #expect(await bench.nodeContacts == 0)
+    await bench.control.stop()
+  }
+
   /// A node the user agreed to before is made ready while the punch has its time, and used after.
   /// The next desktop in the same network does not wait for a punch again.
   @Test func usesAnAgreedNodeOnceThePunchHadItsTime() async throws {
@@ -1965,7 +1989,9 @@ extension RDRegionTests {
       try await waitFor { first.pictures == 1 && bench.peers.open == 0 }
     case "session":
       try await bench.dropSession()
-      try await waitFor { bench.phone.asked.withLock { $0.count } == 1 }
+      try await waitFor { first.ending != nil }
+      #expect(first.ending == .cut)
+      #expect(bench.phone.asked.withLock { $0.isEmpty })
     default:
       try await fails()
       try await bench.time.pass(RDViewerRace.punchAgain)

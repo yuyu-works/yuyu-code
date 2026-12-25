@@ -284,7 +284,7 @@ extension ClientDataLane {
     via remote: RemoteChannel, context: RemoteChannel.DataLaneContext, viewerId: String,
     purpose: RDViewerPurpose? = nil, last: RDNode? = nil, keepalive: Keepalive = .standard,
     welcomeTimeout: Duration = DataLaneConstants.welcomeTimeout,
-    approve: (RDNode) async throws -> ApprovalOutcome, onAttempt: @Sendable () -> Void,
+    approve: (RDNode, @Sendable () async -> Bool) async throws -> ApprovalOutcome, onAttempt: @Sendable () -> Void,
     onStep: @Sendable (TraceLine) -> Void = { _ in }, onClose: @escaping @Sendable (RDViewerFailure) -> Void
   ) async throws -> (ClientDataLane, RDNode) {
     try Task.checkCancellation()
@@ -324,7 +324,7 @@ extension ClientDataLane {
     guard await valid(grant) else { throw RDViewerFailure() }
     await remote.openRD(pending)
     do {
-      switch try await approve(node) {
+      switch try await approve(node, { await valid(grant) }) {
       case .timedOut:
         throw RDViewerFailure(relay: .approvalTimeout)
       case .answered(let approved):
@@ -465,7 +465,7 @@ final class RDNodeWay: Sendable {
       let (lane, node) = try await ClientDataLane.dialNode(
         via: remote, context: context, viewerId: attempt.viewerId, last: state.withLock { $0.node },
         keepalive: keepalive, welcomeTimeout: Self.answer,
-        approve: { try await self.approve($0, for: attempt, of: dial) },
+        approve: { try await self.approve($0, valid: $1, for: attempt, of: dial) },
         onAttempt: onAttempt, onStep: { dial.reached($0, by: attempt) },
         onClose: { failure in ended.withLock { $0 = $0 ?? failure } })
       return .through(
@@ -496,7 +496,7 @@ final class RDNodeWay: Sendable {
 
   /// Whether the desktop may go through `node`. Nobody is asked before the other ways had their time.
   private func approve(
-    _ node: RDNode, for attempt: RDViewerDial.Attempt, of dial: RDViewerDial
+    _ node: RDNode, valid: @Sendable () async -> Bool, for attempt: RDViewerDial.Attempt, of dial: RDViewerDial
   ) async throws -> ClientDataLane.ApprovalOutcome {
     let agreed = state.withLock { state in
       state.node = node
@@ -505,6 +505,7 @@ final class RDNodeWay: Sendable {
     if agreed?.sameRoute(as: node) == true { return .answered(true) }
     if await consent.isGiven(node) { return .answered(true) }
     try await dial.relaysTurn()
+    guard await valid() else { throw RDViewerFailure() }
     dial.reached("asked", by: attempt)
     let outcome = try await dial.whileAsking { [consent] in
       try await ClientDataLane.awaitApproval(node, timeout: consent.timeout, approve: consent.ask)

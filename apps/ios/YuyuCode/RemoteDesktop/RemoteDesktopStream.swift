@@ -412,7 +412,10 @@ final class RemoteDesktopStream {
   }
 
   /// This iPhone is on another network, where a picture that is on its way back may come at once.
-  func networkChanged() { reconnection.networkChanged() }
+  func networkChanged() {
+    lastRoute = nil
+    reconnection.networkChanged()
+  }
 
   /// Lets go of what is held and drops what has not gone out, as when something covers the app.
   func releaseInput() {

@@ -306,7 +306,7 @@ public final class ClientDataLane: Sendable {
       do {
         lane = try await dialNode(
           via: remote, context: context, viewerId: viewerId, purpose: .computerLive,
-          approve: { try await awaitApproval($0, timeout: approvalTimeout, approve: approveNode) },
+          approve: { node, _ in try await awaitApproval(node, timeout: approvalTimeout, approve: approveNode) },
           onAttempt: { onStage?(.dialingRelay) },
           onClose: { if $0.ending != .withdrawn { onClose(error.afterNode($0)) } }
         ).0
