@@ -60,6 +60,7 @@ export interface WorkflowLocale {
   name?: string;
   description?: string;
   steps?: Record<string, string>;
+  outcomes?: Record<string, Record<string, string>>;
 }
 
 export interface WorkflowStepLite {
@@ -453,20 +454,57 @@ export function isWorkflowBackArrow(workflow: WorkflowDefinition, fromStepId: st
   return false;
 }
 
+function ownLocaleEntry(
+  locales: Record<string, WorkflowLocale> | undefined,
+  locale: string | undefined,
+): WorkflowLocale | undefined {
+  if (locales === undefined || locale === undefined || locale.length === 0) return undefined;
+  if (!Object.keys(locales).includes(locale)) return undefined;
+  return locales[locale];
+}
+
+function ownOutcomeStepMap(
+  outcomes: Record<string, Record<string, string>> | undefined,
+  stepId: string,
+): Record<string, string> | undefined {
+  if (outcomes === undefined || !Object.keys(outcomes).includes(stepId)) return undefined;
+  return outcomes[stepId];
+}
+
+function ownLocalizedString(
+  map: Record<string, string> | undefined,
+  key: string,
+): string | undefined {
+  if (map === undefined || !Object.keys(map).includes(key)) return undefined;
+  const value = map[key];
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
 export function workflowStepDisplayName(workflow: WorkflowDefinition, stepId: string, locale?: string): string {
-  if (locale !== undefined && locale.length > 0) {
-    const loc = workflow.locales[locale];
-    if (loc !== undefined && loc.steps !== undefined) {
-      const localized = loc.steps[stepId];
-      if (localized !== undefined && localized.length > 0) return localized;
-    }
-  }
+  const loc = ownLocaleEntry(workflow.locales, locale);
+  const localized = ownLocalizedString(loc?.steps, stepId);
+  if (localized !== undefined) return localized;
   for (let i = 0; i < workflow.steps.length; i++) {
     if (workflow.steps[i].id === stepId && workflow.steps[i].name.length > 0) {
       return workflow.steps[i].name;
     }
   }
   return stepId;
+}
+
+/**
+ * An outcome's display name in `locale`, falling back to the workflow's own name.
+ * Only for display: comparisons, keys and answers sent back to the host keep the raw name.
+ */
+export function workflowOutcomeDisplayName(
+  workflow: WorkflowDefinition,
+  stepId: string,
+  outcome: string,
+  locale?: string,
+): string {
+  const loc = ownLocaleEntry(workflow.locales, locale);
+  const stepOutcomes = ownOutcomeStepMap(loc?.outcomes, stepId);
+  return ownLocalizedString(stepOutcomes, outcome) ?? outcome;
 }
 
 export interface WorkflowLocalizedText {
@@ -663,6 +701,24 @@ export function workflowStepName(
     }
   }
   return step.name.length > 0 ? step.name : step.id;
+}
+
+/** Outcome display name in the active locale when TaskView carries locales, falling back to the raw name. */
+export function workflowOutcomeName(
+  view: TaskViewSummary | undefined,
+  stepId: string,
+  outcome: string,
+  locale?: string,
+): string {
+  if (view !== undefined && view.fullWorkflow !== undefined) {
+    return workflowOutcomeDisplayName(view.fullWorkflow, stepId, outcome, locale);
+  }
+  if (view !== undefined && view.workflow !== undefined) {
+    const loc = ownLocaleEntry(view.workflow.locales, locale);
+    const stepOutcomes = ownOutcomeStepMap(loc?.outcomes, stepId);
+    return ownLocalizedString(stepOutcomes, outcome) ?? outcome;
+  }
+  return outcome;
 }
 
 /** Sum of round durations for a completed step when TaskView is available, else step.endedAt - step.startedAt. */
