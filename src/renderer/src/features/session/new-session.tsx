@@ -1278,19 +1278,18 @@ function DraftComposer({
     ) {
       return
     }
-    void loadCommandRef(hostId, preparedSummary.id, commandsHash, { retry: true }).then((result) => {
-      if (result) {
-        setFetchedCommandRef({ sessionId: preparedSummary.id, requestedHash: commandsHash, result })
-      }
-    })
-  }, [
-    hostId,
-    preparedSummary,
-    commandsHash,
-    inlineCommands,
-    commandRef.loaded,
-    fetchedForCurrent,
-  ])
+    void loadCommandRef(hostId, preparedSummary.id, commandsHash, { retry: true }).then(
+      (result) => {
+        if (result) {
+          setFetchedCommandRef({
+            sessionId: preparedSummary.id,
+            requestedHash: commandsHash,
+            result,
+          })
+        }
+      },
+    )
+  }, [hostId, preparedSummary, commandsHash, inlineCommands, commandRef.loaded, fetchedForCurrent])
   const task = startingTask
   // Kettu's `/btw` asks about a conversation, and there is none yet; a task's message is its
   // requirement, never a command.
