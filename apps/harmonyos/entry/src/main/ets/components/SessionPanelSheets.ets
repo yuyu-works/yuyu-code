@@ -89,6 +89,7 @@ export struct SessionPanelSheet {
   // Changes state
   @State private changedFiles: GitChangedFile[] = [];
   @State private selectedDiff: GitFileDiffResult | undefined = undefined;
+  @State private selectedDiffView: GitFileDiffView | null = null;
   @State private diffBusy: boolean = false;
 
   // Artifacts state
@@ -233,7 +234,7 @@ export struct SessionPanelSheet {
     this.diffBusy = true;
     this.errorText = '';
     try {
-      this.selectedDiff = await this.store.gitFileDiff(this.hostId(), this.folder(), file.path, file.oldPath ?? null);
+      this.setSelectedDiff(await this.store.gitFileDiff(this.hostId(), this.folder(), file.path, file.oldPath ?? null));
     } catch (error) {
       this.errorText = error instanceof Error ? error.message : String(error);
     } finally {
@@ -335,7 +336,7 @@ export struct SessionPanelSheet {
 
   private closeSubView(): void {
     this.selectedFile = undefined;
-    this.selectedDiff = undefined;
+    this.setSelectedDiff(undefined);
     this.detailArtifact = undefined;
     this.taskOutputTitle = '';
     this.taskOutputText = '';
@@ -564,17 +565,17 @@ export struct SessionPanelSheet {
 
   // MARK: Changes
 
-  private selectedDiffView(): GitFileDiffView | null {
-    return this.selectedDiff !== undefined ? resolveGitFileDiffView(this.selectedDiff) : null;
+  private setSelectedDiff(diff: GitFileDiffResult | undefined): void {
+    this.selectedDiff = diff;
+    this.selectedDiffView = diff !== undefined ? resolveGitFileDiffView(diff) : null;
   }
 
   private selectedDiffKind(): string {
-    const view = this.selectedDiffView();
-    return view !== null ? view.kind : '';
+    return this.selectedDiffView !== null ? this.selectedDiffView.kind : '';
   }
 
   private selectedDiffFile(): DiffFile {
-    const view = this.selectedDiffView();
+    const view = this.selectedDiffView;
     if (view !== null && (view.kind === 'patch' || view.kind === 'full')) {
       return view.diff;
     }
@@ -582,7 +583,7 @@ export struct SessionPanelSheet {
   }
 
   private selectedDiffNotice(): string {
-    const view = this.selectedDiffView();
+    const view = this.selectedDiffView;
     return view !== null ? gitFileDiffNoticeText(view, this.strings.language) : '';
   }
 

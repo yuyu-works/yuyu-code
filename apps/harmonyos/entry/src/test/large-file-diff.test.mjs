@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import * as kit from '@yuyu/kit';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
@@ -242,4 +244,111 @@ test('gitFileDiffNoticeText returns localized reason copy in EN and ZH', () => {
   );
   assert.equal(gitFileDiffNoticeText(legacy, 'en'), 'Diff is too large to display.');
   assert.equal(gitFileDiffNoticeText(legacy, 'zh-CN'), '差异过大，无法完整显示。');
+});
+
+test('diffContentSignature detects same-path same-length diffs with different content and computes gutter width', () => {
+  assert.equal(typeof kit.diffContentSignature, 'function', 'diffContentSignature must be exported from @yuyu/kit');
+  assert.equal(typeof kit.diffLineNumColumnWidth, 'function', 'diffLineNumColumnWidth must be exported from @yuyu/kit');
+
+  const base = {
+    path: 'big.json',
+    added: 1,
+    removed: 1,
+    lines: [
+      { kind: 'hunk', text: '@@ -10,2 +10,2 @@' },
+      { kind: 'remove', oldLine: 10, text: '"a": 1' },
+      { kind: 'add', newLine: 10, text: '"a": 2' },
+    ],
+  };
+  const identical = {
+    path: 'big.json',
+    added: 1,
+    removed: 1,
+    lines: [
+      { kind: 'hunk', text: '@@ -10,2 +10,2 @@' },
+      { kind: 'remove', oldLine: 10, text: '"a": 1' },
+      { kind: 'add', newLine: 10, text: '"a": 2' },
+    ],
+  };
+  const changedText = {
+    path: 'big.json',
+    added: 1,
+    removed: 1,
+    lines: [
+      { kind: 'hunk', text: '@@ -10,2 +10,2 @@' },
+      { kind: 'remove', oldLine: 10, text: '"a": 1' },
+      { kind: 'add', newLine: 10, text: '"a": 3' },
+    ],
+  };
+  const changedLineNum = {
+    path: 'big.json',
+    added: 1,
+    removed: 1,
+    lines: [
+      { kind: 'hunk', text: '@@ -10,2 +10,2 @@' },
+      { kind: 'remove', oldLine: 11, text: '"a": 1' },
+      { kind: 'add', newLine: 11, text: '"a": 2' },
+    ],
+  };
+  const changedNoNewline = {
+    path: 'big.json',
+    added: 1,
+    removed: 1,
+    lines: [
+      { kind: 'hunk', text: '@@ -10,2 +10,2 @@' },
+      { kind: 'remove', oldLine: 10, text: '"a": 1' },
+      { kind: 'add', newLine: 10, text: '"a": 2', noNewline: true },
+    ],
+  };
+
+  assert.equal(kit.diffContentSignature(base), kit.diffContentSignature(identical));
+  assert.notEqual(kit.diffContentSignature(base), kit.diffContentSignature(changedText));
+  assert.notEqual(kit.diffContentSignature(base), kit.diffContentSignature(changedLineNum));
+  assert.notEqual(kit.diffContentSignature(base), kit.diffContentSignature(changedNoNewline));
+
+  assert.equal(kit.diffLineNumColumnWidth([{ kind: 'hunk', text: '@@ -1 +1 @@' }]), 0);
+  assert.equal(kit.diffLineNumColumnWidth([{ kind: 'add', newLine: 5, text: 'x' }]), 20);
+  assert.equal(kit.diffLineNumColumnWidth([{ kind: 'add', newLine: 50000, text: 'x' }]), 41);
+});
+
+test('DiffBlock and diff pages cache gutter width, current batch, and resolved GitFileDiffView outside build()', () => {
+  const diffBlockSrc = readFileSync(
+    fileURLToPath(new URL('../main/ets/components/DiffBlock.ets', import.meta.url)),
+    'utf8',
+  );
+  const buildIdx = diffBlockSrc.indexOf('build()');
+  assert.ok(buildIdx > 0, 'DiffBlock.ets must define build()');
+  const diffBlockBuild = diffBlockSrc.slice(buildIdx);
+  assert.doesNotMatch(diffBlockBuild, /\blineNumColumnWidth\s*\(/, 'DiffBlock.build() must read cached gutter width');
+  assert.doesNotMatch(diffBlockBuild, /\bdiffMaxLineNumber\s*\(/, 'DiffBlock.build() must not scan diffMaxLineNumber');
+  assert.doesNotMatch(diffBlockBuild, /\bcurrentBatch\s*\(/, 'DiffBlock.build() must read cached batch');
+  assert.doesNotMatch(diffBlockBuild, /\bsliceDiffLineBatch\s*\(/, 'DiffBlock.build() must not slice batches per render');
+  assert.match(diffBlockSrc, /\bdiffContentSignature\s*\(/, 'DiffBlock must detect content changes beyond path and line count');
+
+  const pages = [
+    '../main/ets/components/ChangesPage.ets',
+    '../main/ets/components/SessionPanelSheets.ets',
+    '../main/ets/pages/FileEditorPage.ets',
+  ];
+  for (const rel of pages) {
+    const pageSrc = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+    const calls = [...pageSrc.matchAll(/\bresolveGitFileDiffView\s*\(/g)];
+    assert.equal(
+      calls.length,
+      1,
+      `${rel} should call resolveGitFileDiffView exactly once in its diff setter, found ${calls.length}`,
+    );
+    const pageBuildIdx = pageSrc.lastIndexOf('build()');
+    assert.ok(pageBuildIdx > 0, `${rel} must define build()`);
+    assert.doesNotMatch(
+      pageSrc.slice(pageBuildIdx),
+      /\bresolveGitFileDiffView\s*\(/,
+      `${rel} must not call resolveGitFileDiffView inside build()`,
+    );
+    assert.doesNotMatch(
+      pageSrc,
+      /private\s+(?:selectedDiffView|resolvedDiffView)\s*\(\s*\)\s*:\s*GitFileDiffView\s*\|\s*null\s*\{[\s\S]*?resolveGitFileDiffView\s*\(/,
+      `${rel} must cache resolved GitFileDiffView in @State instead of recomputing in a getter`,
+    );
+  }
 });

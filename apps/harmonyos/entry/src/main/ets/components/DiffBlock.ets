@@ -3,7 +3,8 @@
 import type { DiffFile, DiffLine, DiffLineBatch, SyntaxToken } from '@yuyu/kit';
 import {
   DIFF_BATCH_LINES,
-  diffMaxLineNumber,
+  diffContentSignature,
+  diffLineNumColumnWidth,
   sliceDiffLineBatch,
   tokenizeCodeLine,
 } from '@yuyu/kit';
@@ -19,32 +20,38 @@ export struct DiffBlock {
   @Prop textSizeIndex: number = 2;
   @Prop language: AppLanguage = 'en';
   @State private visibleLimit: number = DIFF_BATCH_LINES;
-  private lastDiffPath: string = '';
-  private lastDiffCount: number = -1;
+  @State private cachedLineNumWidth: number = 0;
+  @State private cachedBatch: DiffLineBatch = { visible: [], remaining: 0, total: 0 };
+  @State private diffRenderKey: string = '';
+  private lastDiffSignature: string = '';
+
+  private syncDiffCache(resetLimit: boolean): void {
+    if (resetLimit) {
+      this.visibleLimit = DIFF_BATCH_LINES;
+    }
+    this.cachedLineNumWidth = diffLineNumColumnWidth(this.diff.lines);
+    this.cachedBatch = sliceDiffLineBatch(this.diff.lines, this.visibleLimit);
+  }
 
   aboutToAppear(): void {
-    this.lastDiffPath = this.diff.path;
-    this.lastDiffCount = this.diff.lines.length;
-    this.visibleLimit = DIFF_BATCH_LINES;
+    const signature = diffContentSignature(this.diff);
+    this.lastDiffSignature = signature;
+    this.diffRenderKey = signature;
+    this.syncDiffCache(true);
   }
 
   private onDiffChanged(): void {
-    if (this.diff.path !== this.lastDiffPath || this.diff.lines.length !== this.lastDiffCount) {
-      this.lastDiffPath = this.diff.path;
-      this.lastDiffCount = this.diff.lines.length;
-      this.visibleLimit = DIFF_BATCH_LINES;
+    const signature = diffContentSignature(this.diff);
+    if (signature !== this.lastDiffSignature) {
+      this.lastDiffSignature = signature;
+      this.diffRenderKey = signature;
+      this.syncDiffCache(true);
     }
   }
 
-  private currentBatch(): DiffLineBatch {
-    return sliceDiffLineBatch(this.diff.lines, this.visibleLimit);
-  }
-
-  private lineNumColumnWidth(): number {
-    const maxNum = diffMaxLineNumber(this.diff.lines);
-    if (maxNum <= 0) return 0;
-    const digits = Math.max(2, String(maxNum).length);
-    return digits * 7 + 6;
+  private showMoreLines(): void {
+    this.visibleLimit += DIFF_BATCH_LINES;
+    this.cachedBatch = sliceDiffLineBatch(this.diff.lines, this.visibleLimit);
   }
 
   private lineBackground(kind: string): string {
@@ -118,22 +125,22 @@ export struct DiffBlock {
 
       Scroll() {
         Column({ space: 0 }) {
-          ForEach(this.currentBatch().visible, (line: DiffLine, idx: number) => {
+          ForEach(this.cachedBatch.visible, (line: DiffLine, idx: number) => {
             Column({ space: 0 }) {
               Row({ space: 6 }) {
-                if (this.lineNumColumnWidth() > 0 && line.kind !== 'hunk') {
+                if (this.cachedLineNumWidth > 0 && line.kind !== 'hunk') {
                   Text(line.oldLine !== undefined ? `${line.oldLine}` : '')
                     .fontSize(scaledFont(10.5, this.textSizeIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontColor(this.palette.faint)
                     .textAlign(TextAlign.End)
-                    .width(this.lineNumColumnWidth());
+                    .width(this.cachedLineNumWidth);
                   Text(line.newLine !== undefined ? `${line.newLine}` : '')
                     .fontSize(scaledFont(10.5, this.textSizeIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontColor(this.palette.faint)
                     .textAlign(TextAlign.End)
-                    .width(this.lineNumColumnWidth());
+                    .width(this.cachedLineNumWidth);
                 }
 
                 Text(this.prefixChar(line.kind))
@@ -177,7 +184,7 @@ export struct DiffBlock {
                 }
                 .width('100%')
                 .padding({
-                  left: this.lineNumColumnWidth() > 0 ? (this.lineNumColumnWidth() * 2 + 38) : 26,
+                  left: this.cachedLineNumWidth > 0 ? (this.cachedLineNumWidth * 2 + 38) : 26,
                   right: 10,
                   top: 1,
                   bottom: 2,
@@ -186,19 +193,19 @@ export struct DiffBlock {
               }
             }
             .alignItems(HorizontalAlign.Start);
-          }, (_line: DiffLine, idx: number) => `${this.diff.path}-${idx}`);
+          }, (_line: DiffLine, idx: number) => `${this.diffRenderKey}-${idx}`);
         }
         .alignItems(HorizontalAlign.Start);
       }
       .scrollable(ScrollDirection.Horizontal)
       .width('100%');
 
-      if (this.currentBatch().remaining > 0) {
+      if (this.cachedBatch.remaining > 0) {
         Row() {
           Text(
             yuyuUiCopy(this.language).diffShowMoreLines.replace(
               '{n}',
-              String(this.currentBatch().remaining),
+              String(this.cachedBatch.remaining),
             ),
           )
             .fontSize(scaledFont(12, this.textSizeIndex))
@@ -211,7 +218,7 @@ export struct DiffBlock {
         .backgroundColor(this.palette.subtle)
         .border({ width: { top: 1 }, color: this.palette.lineSubtle })
         .onClick((): void => {
-          this.visibleLimit += DIFF_BATCH_LINES;
+          this.showMoreLines();
         });
       }
     }

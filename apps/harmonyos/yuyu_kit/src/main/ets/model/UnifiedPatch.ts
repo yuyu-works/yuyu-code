@@ -256,3 +256,41 @@ export function diffMaxLineNumber(lines: DiffLine[]): number {
   }
   return maxNum;
 }
+/** Returns the pixel width of each line-number gutter column for `lines`, or `0` when none apply. */
+export function diffLineNumColumnWidth(lines: DiffLine[]): number {
+  const maxNum = diffMaxLineNumber(lines);
+  if (maxNum <= 0) return 0;
+  const digits = Math.max(2, String(maxNum).length);
+  return digits * 7 + 6;
+}
+
+/**
+ * Computes a deterministic content signature over a `DiffFile` so callers can tell when a diff
+ * actually changed even if its path and line count stayed identical.
+ */
+export function diffContentSignature(diff: DiffFile): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < diff.lines.length; i++) {
+    const line = diff.lines[i];
+    const kindCode = line.kind === 'add' ? 1 : line.kind === 'remove' ? 2 : line.kind === 'hunk' ? 3 : 4;
+    const oldNum = line.oldLine !== undefined ? line.oldLine : -1;
+    const newNum = line.newLine !== undefined ? line.newLine : -1;
+    const noNl = line.noNewline === true ? 1 : 0;
+    h1 = Math.imul(h1 ^ kindCode, 0x01000193) >>> 0;
+    h1 = Math.imul(h1 ^ oldNum, 0x01000193) >>> 0;
+    h1 = Math.imul(h1 ^ newNum, 0x01000193) >>> 0;
+    h1 = Math.imul(h1 ^ noNl, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (kindCode + i * 31), 0x85ebca6b) >>> 0;
+    h2 = Math.imul(h2 ^ ((oldNum << 1) ^ newNum ^ (noNl << 24)), 0xc2b2ae35) >>> 0;
+    const text = line.text;
+    h1 = Math.imul(h1 ^ text.length, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ text.length, 0x85ebca6b) >>> 0;
+    for (let j = 0; j < text.length; j++) {
+      const c = text.charCodeAt(j);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (c + j), 0x85ebca6b) >>> 0;
+    }
+  }
+  return `${diff.path}\0${diff.added}:${diff.removed}:${diff.lines.length}:${h1.toString(16)}:${h2.toString(16)}`;
+}

@@ -801,6 +801,7 @@ export struct FilePreviewPage {
   @State private errorText: string = '';
   @State private content: HostFileContent | null = null;
   @State private diffResult: GitFileDiffResult | null = null;
+  @State private diffView: GitFileDiffView | null = null;
   @State private markdownReading: boolean = true;
   @State private showingDiff: boolean = false;
   @State private editing: boolean = false;
@@ -833,7 +834,7 @@ export struct FilePreviewPage {
           .catch((): GitFileDiffResult | null => null),
       ]);
       this.content = results[0];
-      this.diffResult = results[1];
+      this.setDiffResult(results[1]);
       if (this.editOnOpen && !this.autoEditTriggered && this.canEdit()) {
         this.autoEditTriggered = true;
         this.editing = true;
@@ -877,17 +878,17 @@ export struct FilePreviewPage {
     return '';
   }
 
-  private resolvedDiffView(): GitFileDiffView | null {
-    return this.diffResult !== null ? resolveGitFileDiffView(this.diffResult) : null;
+  private setDiffResult(diff: GitFileDiffResult | null): void {
+    this.diffResult = diff;
+    this.diffView = diff !== null ? resolveGitFileDiffView(diff) : null;
   }
 
   private resolvedDiffKind(): string {
-    const view = this.resolvedDiffView();
-    return view !== null ? view.kind : '';
+    return this.diffView !== null ? this.diffView.kind : '';
   }
 
   private resolvedDiffFile(): DiffFile {
-    const view = this.resolvedDiffView();
+    const view = this.diffView;
     if (view !== null && (view.kind === 'patch' || view.kind === 'full')) {
       return view.diff;
     }
@@ -895,15 +896,14 @@ export struct FilePreviewPage {
   }
 
   private resolvedDiffNotice(): string {
-    const view = this.resolvedDiffView();
+    const view = this.diffView;
     return view !== null ? gitFileDiffNoticeText(view, this.language) : '';
   }
 
   private hasUncommittedDiff(): boolean {
     if (this.gitStatus.length > 0) return true;
     if (this.diffResult === null || this.diffResult.binary) return false;
-    const view = resolveGitFileDiffView(this.diffResult);
-    if (view.kind === 'patch') return true;
+    if (this.diffView !== null && this.diffView.kind === 'patch') return true;
     if (this.diffResult.tooLarge) return false;
     const oldText = this.diffResult.oldText ?? '';
     const newText = this.diffResult.newText ?? this.fileText();
@@ -984,13 +984,13 @@ export struct FilePreviewPage {
             this.content = updated;
           }
           if (this.diffResult !== null) {
-            this.diffResult = {
+            this.setDiffResult({
               path: this.diffResult.path,
               oldText: this.diffResult.oldText,
               newText: nextText,
               binary: this.diffResult.binary,
               tooLarge: this.diffResult.tooLarge,
-            };
+            });
           }
           this.onSaved?.();
         },

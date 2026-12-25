@@ -60,6 +60,7 @@ export struct ChangesPage {
   @State private files: GitChangedFileItem[] = [];
   @State private unticked: string[] = [];
   @State private selectedDiff: GitFileDiffResult | null = null;
+  @State private selectedDiffView: GitFileDiffView | null = null;
   @State private selectedDiffIndex: number = -1;
   @State private selectedDiffList: GitChangedFileItem[] = [];
   @State private selectedDiffRef: string | null = null;
@@ -163,7 +164,7 @@ export struct ChangesPage {
     const f = list[index];
     this.busy = true;
     try {
-      this.selectedDiff = await this.store.gitFileDiff(this.hostId, this.projectPath, f.path, f.oldPath ?? null, ref);
+      this.setSelectedDiff(await this.store.gitFileDiff(this.hostId, this.projectPath, f.path, f.oldPath ?? null, ref));
       this.selectedDiffIndex = index;
       this.selectedDiffList = list;
       this.selectedDiffRef = ref;
@@ -529,17 +530,17 @@ export struct ChangesPage {
     }
   }
 
-  private selectedDiffView(): GitFileDiffView | null {
-    return this.selectedDiff !== null ? resolveGitFileDiffView(this.selectedDiff) : null;
+  private setSelectedDiff(diff: GitFileDiffResult | null): void {
+    this.selectedDiff = diff;
+    this.selectedDiffView = diff !== null ? resolveGitFileDiffView(diff) : null;
   }
 
   private selectedDiffKind(): string {
-    const view = this.selectedDiffView();
-    return view !== null ? view.kind : '';
+    return this.selectedDiffView !== null ? this.selectedDiffView.kind : '';
   }
 
   private selectedDiffFile(): DiffFile {
-    const view = this.selectedDiffView();
+    const view = this.selectedDiffView;
     if (view !== null && (view.kind === 'patch' || view.kind === 'full')) {
       return view.diff;
     }
@@ -547,7 +548,7 @@ export struct ChangesPage {
   }
 
   private selectedDiffNotice(): string {
-    const view = this.selectedDiffView();
+    const view = this.selectedDiffView;
     return view !== null ? gitFileDiffNoticeText(view, this.language) : '';
   }
 
@@ -562,7 +563,7 @@ export struct ChangesPage {
             Row() { YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink }); }
               .width(30).height(30).borderRadius(15).backgroundColor(this.palette.subtle)
               .justifyContent(FlexAlign.Center)
-              .onClick((): void => { this.selectedDiff = null; });
+              .onClick((): void => { this.setSelectedDiff(null); });
             Text(this.selectedDiff.path)
               .fontSize(13.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
