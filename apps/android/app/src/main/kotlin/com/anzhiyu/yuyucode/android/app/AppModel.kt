@@ -57,6 +57,7 @@ import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
 import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.addAttachment
 import com.anzhiyu.yuyucode.kit.model.ContentRef
+import com.anzhiyu.yuyucode.kit.model.ThreadReadAhead
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.system.ApkInstallController
@@ -301,6 +302,19 @@ data class ExternalNavCommand(
 /** The account's computers with their state, and what the relay said of them. */
 data class AccountComputerList(val rows: List<AccountComputer>, val relay: AccountHosts)
 
+internal fun readAheadNetworkState(
+    isMetered: Boolean?,
+    isDataSaverEnabled: Boolean,
+    networkHandle: Long,
+): ThreadReadAhead.Network? {
+    isMetered ?: return null
+    return ThreadReadAhead.Network(
+        isExpensive = isMetered,
+        isConstrained = isDataSaverEnabled,
+        identity = networkHandle.toString(),
+    )
+}
+
 /**
  * Kettu Android 全局根状态管理器（1:1 复刻 iOS AppModel.swift）。
  * 统一管理多台主机连接、账号与中继、本地离线缓存、生物识别锁、通知/小组件联动与所有持久化设置。
@@ -380,6 +394,29 @@ class AppModel(val context: Context) {
     val ownRelayDiscoveryStore: OwnRelayDiscoveryStore get() = activeScope.ownRelayDiscoveryStore
     val deviceKeyStore: DeviceKeyStore get() = activeScope.deviceKeyStore
     val knownHostStore: KnownHostStore get() = activeScope.knownHostStore
+    internal val readAheadNetwork: ThreadReadAhead.Network?
+        get() {
+            val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
+            return runCatching {
+                val current = manager.activeNetwork ?: return null
+                val capabilities = manager.getNetworkCapabilities(current) ?: return null
+                readAheadNetworkState(
+                    isMetered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                    isDataSaverEnabled = manager.restrictBackgroundStatus !=
+                        ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+                    networkHandle = current.networkHandle,
+                )
+            }.getOrNull()
+        }
+
+    internal fun hasAwaitedHostRequest(): Boolean = hostModels.values.any { it.hasAwaitedUserRequest() }
+
+    internal fun isAppInForegroundForReadAhead(): Boolean = foregroundState.isInForeground()
+
+    internal fun updateReadAheadEligibility() {
+        hostModels.values.toList().forEach { it.updateReadAheadEligibility() }
+    }
+
     val deviceCache: DeviceCache get() = activeScope.deviceCache
     val drafts: DraftStore get() = activeScope.drafts
     /** What waits for a Bot on the server in use. It stays with that server when another takes its place. */
@@ -1414,6 +1451,7 @@ class AppModel(val context: Context) {
     }
 
     private fun handleNetworkTransition(decision: NetworkTransitionFilter.Decision) {
+        scope.launch { updateReadAheadEligibility() }
         if (decision.transition == NetworkTransitionFilter.Transition.NONE) return
         lastCellularOnly = decision.cellularOnly
         val recoveredOrChanged = decision.transition == NetworkTransitionFilter.Transition.RECOVERED ||
@@ -1445,6 +1483,14 @@ class AppModel(val context: Context) {
 
     private fun observeNetworkChanges() {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        ContextCompat.registerReceiver(
+            context,
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) = updateReadAheadEligibility()
+            },
+            IntentFilter(ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         val initialNetwork = runCatching { cm.activeNetwork }.getOrNull()
         val initialCellular = runCatching {
             initialNetwork?.let { isCellularOnlyCapabilities(cm.getNetworkCapabilities(it)) } ?: false
@@ -4191,7 +4237,10 @@ class AppModel(val context: Context) {
     fun clearCache(kind: String) {
         val layout = activeScope.layout
         when (kind) {
-            "sessions" -> deviceCache.removeAll()
+            "sessions" -> {
+                deviceCache.removeAll()
+                updateReadAheadEligibility()
+            }
             "artifacts" -> layout.artifactsCacheDir.deleteRecursively()
             "favicons" -> {
                 if (activeScope.instance.isOfficial) {

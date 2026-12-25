@@ -4,9 +4,11 @@ How to build, test, benchmark, and sign Yuyu Code for Android. What the app does
 
 ## Modules
 
-- `:yuyu-kit`: Pure Kotlin JVM core library implementing Noise_IK / IKpsk1 encryption (`BouncyCastle`), direct TCP (2-byte length header) + WebSocket relay + self-hosted pinned relay (`OkHttp`), multi-region RTT discovery, pairing codes (`v1`–`v3`), same-account discovery, end-to-end push decryption, incremental `ThreadState` patches, full RPC clients (`HostClient`, `TerminalClient`, `MobileDeviceClient`), offline `DeviceCache`, and 18-language syntax highlighting. Verified against all shared protocol test vectors.
+- `:yuyu-kit`: Pure Kotlin JVM core library implementing Noise_IK / IKpsk1 encryption (`BouncyCastle`), direct TCP (2-byte length header) + WebSocket relay + self-hosted pinned relay (`OkHttp`), multi-region RTT discovery, pairing codes (`v1`–`v3`), same-account discovery, end-to-end push decryption, incremental `ThreadState` patches, read-ahead of likely-to-open sessions over `sessions.snapshot`, full RPC clients (`HostClient`, `TerminalClient`, `MobileDeviceClient`), offline `DeviceCache`, and 18-language syntax highlighting. Verified against all shared protocol test vectors.
 - `:app`: Native Jetpack Compose + Material 3 UI (`com.anzhiyu.yuyucode.android`, `minSdk = 26`, `targetSdk = 36`) covering Welcome onboarding, Home session tree & Needs You inline approvals, streaming Session view with desktop-style Model Picker & request cards, Bots tab & workbench, Workflow Tasks (Timeline + interactive Flowchart canvas), Files / Changes / VT100 Terminal / Remote Devices / Board / Sub-sessions / Model Requests panels, sandboxed Artifacts gallery & viewer (`page-runtime.js`), in-session GenUI renderer, Routines, Usage & Plan Limits charts/heatmap, Computers / Live Load / CameraX+ZXing QR pairing, Marketplace, You & Settings (6 app icons, instant EN/ZH switching, 7 text sizes, biometric lock), Share target, Notifications + Live Updates, and Jetpack Glance widgets.
 - `:macrobenchmark`: Macrobenchmarks of startup and of a long session, and the generator of the app's Baseline Profile and Startup Profile ([docs/performance.md](./performance.md)).
+
+While the app is in the foreground on a known network with Data Saver off, it caches the 30 highest-ranked eligible sessions on unmetered networks or 10 on metered networks using only `sessions.snapshot`.
 
 ## Building & Testing
 

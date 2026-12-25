@@ -47,6 +47,22 @@ import java.nio.file.Files
 
 class RelayColdStartAndNetworkTransitionAppTest {
 
+    @Test
+    fun `read ahead network classification uses metering and data saver state`() {
+        val metered = readAheadNetworkState(isMetered = true, isDataSaverEnabled = false, networkHandle = 101L)
+        assertTrue(metered?.isExpensive == true)
+        assertFalse(metered?.isConstrained == true)
+        assertEquals("101", metered?.identity)
+
+        val unmetered = readAheadNetworkState(isMetered = false, isDataSaverEnabled = false, networkHandle = 202L)
+        assertFalse(unmetered?.isExpensive == true)
+        assertFalse(unmetered?.isConstrained == true)
+
+        val dataSaver = readAheadNetworkState(isMetered = false, isDataSaverEnabled = true, networkHandle = 303L)
+        assertTrue(dataSaver?.isConstrained == true)
+        assertNull(readAheadNetworkState(isMetered = null, isDataSaverEnabled = false, networkHandle = 404L))
+    }
+
     private class FakeHostChannel : HostChannel {
         private val _events = MutableSharedFlow<HostEvent>(replay = 0, extraBufferCapacity = 16)
         override val events: Flow<HostEvent> = _events
