@@ -2,13 +2,8 @@ import YuyuKit
 import SwiftUI
 import UIKit
 
-/// Bot panel · Memory detail view:
-/// - Lightweight clickable external provider source pill when Bot memory routes to a plugin;
-/// - Non-silent degraded guide card when the backing provider needs setup, is disabled, missing, or errored;
-/// - Search prompt `"Search <Bot>’s memory"` (with semantic search query/badge for external providers);
-/// - `"Waiting for your OK N"` proposals with `Remember` / `Don’t`;
-/// - `"Remembered N"` entries with capability/`readOnly` pruning and `Load more` pagination;
-/// - Footer `"Shared by every chat · Project › <Bot> › Global"`.
+/// What a Bot remembers, shared by every chat with it: what waits for the user's word first, then
+/// the entries. Memory kept by another provider is searched there, and says when it is not ready.
 struct BotMemoryView: View {
   let host: HostModel
   let bot: BotView
@@ -17,6 +12,7 @@ struct BotMemoryView: View {
   @State private var query = ""
   @State private var externalSearch = MemorySearchPage()
   @State private var editingEntryId: String?
+  @State private var openedEntryId: String?
   @State private var pendingDelete: MemoryEntry?
   @State private var busyProposalId: String?
   @State private var failure: String?
@@ -27,7 +23,6 @@ struct BotMemoryView: View {
   private var online: Bool { host.state.isConnected }
   private var botStatus: MemoryLayerBackendStatus { memory.layerStatus(.bot) }
   private var canWrite: Bool { memory.canWrite(.bot) }
-  private var semanticSearch: Bool { memory.hasSemanticSearch(for: .bot) }
 
   private var proposals: [BotMemoryProposal] {
     host.botMemoryProposals[bot.id] ?? []
@@ -63,121 +58,47 @@ struct BotMemoryView: View {
   }
 
   var body: some View {
-    Form {
-      if botStatus.isExternal {
-        externalSourceSection
-      }
-
+    List {
+      if botStatus.isExternal { externalSource }
       if botStatus.isDegraded {
-        Section {
-          MemoryDegradedCard(host: host, layer: .bot, status: botStatus)
-        }
+        MemoryDegradedCard(host: host, layer: .bot, status: botStatus).botRow()
         proposalsSection
-        manageSettingsSection
       } else if isCompletelyEmpty {
-        Section {
-          BotDetailEmptyStage(
-            icon: .brain,
-            title: Text("No memories yet"),
-            description: Text("Notes you save here are shared by every chat with \(bot.name)."),
-            footnote: Text("Shared by every chat · Project › \(bot.name) › Global")
-          ) {
-            if canWrite {
-              Button {
-                addingMemory = true
-              } label: {
-                Label("Add memory", image: .plus)
-              }
+        BotDetailEmptyStage(
+          icon: .idea,
+          title: Text("Nothing remembered yet"),
+          description: Text("What \(bot.name) learns here is shared by every chat with it.")
+        ) {
+          if canWrite {
+            Button("Add memory", image: .plus) { addingMemory = true }
               .buttonStyle(.primary(.regular, pill: true))
               .disabled(!online)
-            }
           }
-          .formBareRow()
         }
-        if botStatus.isExternal {
-          manageSettingsSection
-        }
+        .botRow()
       } else {
         if !(rawEntries ?? []).isEmpty || !trimmedQuery.isEmpty {
-          Section {
-            VStack(alignment: .leading, spacing: 6) {
-              SearchField(
-                prompt: semanticSearch
-                  ? Text("Search \(bot.name)\u{2019}s memory semantically\u{2026}")
-                  : Text("Search \(bot.name)\u{2019}s memory"),
-                text: $query,
-                raised: true
-              )
-              if semanticSearch {
-                KindTag(Text("Semantic"), icon: .sparkles)
-                  .padding(.leading, 4)
-              }
-            }
-            .formBareRow()
-          }
+          SearchField(prompt: Text("Search \(bot.name)’s memory"), text: $query).botRow(top: 6, bottom: 2)
         }
-
         proposalsSection
-
-        // Bot's remembered entries.
-        Section {
-          if botStatus.isExternal && !trimmedQuery.isEmpty {
-            externalSearchBody
-          } else if rawEntries == nil {
-            MemoryStatusRow(host: host, error: memory.layerError(scope)) {
-              Task { await memory.readLayer(scope) }
-            }
-          } else {
-            if let error = memory.layerError(scope) {
-              MemoryStatusRow(host: host, error: error) {
-                Task { await memory.readLayer(scope) }
-              }
-            }
-            if entries.isEmpty {
-              emptyListState
-            } else {
-              ForEach(entries) { entry in
-                entryRow(entry)
-              }
-              if trimmedQuery.isEmpty && memory.hasMore(scope) {
-                loadMoreButton(loading: memory.isLoadingMore(scope)) {
-                  Task { await memory.loadMore(scope) }
-                }
-              }
-            }
-          }
-        } header: {
-          HStack(spacing: 8) {
-            let count =
-              (botStatus.isExternal && !trimmedQuery.isEmpty)
-              ? (externalSearch.total ?? entries.count)
-              : (trimmedQuery.isEmpty ? (memory.totalCount(scope) ?? entries.count) : entries.count)
-            if count > 0 {
-              CountedHeader(title: Text("Remembered"), count: count)
-            } else {
-              Text("Remembered")
-            }
-            if botStatus.isExternal && !trimmedQuery.isEmpty && externalSearch.mode == "semantic" {
-              KindTag(Text("Semantic"), icon: .sparkles).textCase(nil)
-            }
-          }
-        } footer: {
-          if botStatus.isExternal {
-            let providerName = memory.backendDisplayName(botStatus.backendId)
-            Text(
-              "Shared by every chat · Project › \(bot.name) › Global\nManaged by \(providerName); excluded from Kettu E2EE Cloud Sync."
-            )
-          } else {
-            Text("Shared by every chat · Project › \(bot.name) › Global")
-          }
+        remembered
+      }
+      BotListFooter(text: Text("Shared by every chat")) {
+        NavigationLink {
+          HostMemoryPage(host: host)
+        } label: {
+          Text("Project › \(bot.name) › Global")
         }
-
-        manageSettingsSection
+        .buttonStyle(.plain)
+        .fixedSize()
       }
     }
-    .deskForm()
+    .botList()
     .navigationDestination(item: $editingEntryId) { entryId in
       MemoryEntryPage(host: host, scope: scope, id: entryId, startEditing: true)
+    }
+    .navigationDestination(item: $openedEntryId) { entryId in
+      BotMemoryEntryView(host: host, bot: bot, entryId: entryId)
     }
     .sheet(isPresented: $addingMemory) {
       NavigationStack {
@@ -214,87 +135,100 @@ struct BotMemoryView: View {
 
   // MARK: Subsections
 
-  private var externalSourceSection: some View {
-    Section {
-      HStack(spacing: 8) {
-        MemoryProviderSourcePill(
-          host: host,
-          backendId: botStatus.backendId,
-          name: memory.backendDisplayName(botStatus.backendId),
-          state: botStatus.state,
-          fallbackToMemorySettings: true
-        )
-        Spacer(minLength: 4)
-        NavigationLink {
-          HostMemoryPage(host: host)
-        } label: {
-          Text("Settings")
-            .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-        }
-        .buttonStyle(.plain)
+  /// The provider that keeps it, when that is not the computer itself.
+  private var externalSource: some View {
+    HStack(spacing: 8) {
+      MemoryProviderSourcePill(
+        host: host,
+        backendId: botStatus.backendId,
+        name: memory.backendDisplayName(botStatus.backendId),
+        state: botStatus.state,
+        fallbackToMemorySettings: true
+      )
+      Text("Kept there, not in Kettu’s sync").font(Typography.scaled(12.5, relativeTo: .caption))
+        .foregroundStyle(Palette.ink3)
+      Spacer(minLength: 0)
+    }
+    .botRow()
+  }
+
+  @ViewBuilder private var remembered: some View {
+    let external = botStatus.isExternal && !trimmedQuery.isEmpty
+    let entries = entries
+    let count =
+      external
+      ? (externalSearch.total ?? entries.count)
+      : trimmedQuery.isEmpty ? (memory.totalCount(scope) ?? entries.count) : entries.count
+    BotListHeader(title: Text("Remembered"), count: count) {
+      if external && externalSearch.mode == "semantic" { KindTag(Text("Semantic"), icon: .sparkles) }
+    }
+    if external {
+      externalSearchBody
+    } else if rawEntries == nil {
+      MemoryStatusRow(host: host, error: memory.layerError(scope)) {
+        Task { await memory.readLayer(scope) }
       }
-      .formBareRow()
+      .botRow()
+    } else {
+      if let error = memory.layerError(scope) {
+        MemoryStatusRow(host: host, error: error) {
+          Task { await memory.readLayer(scope) }
+        }
+        .botRow()
+      }
+      if entries.isEmpty {
+        noMatch
+      } else {
+        ForEach(entries) { entryRow($0) }
+        if trimmedQuery.isEmpty && memory.hasMore(scope) {
+          loadMoreButton(loading: memory.isLoadingMore(scope)) {
+            Task { await memory.loadMore(scope) }
+          }
+        }
+      }
     }
   }
 
   @ViewBuilder private var proposalsSection: some View {
     if !proposals.isEmpty {
-      Section {
-        ForEach(proposals) { proposal in
-          VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: proposal.title)
-              .font(Typography.scaled(15, .semibold, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-            if !proposal.description.isEmpty {
-              Text(verbatim: proposal.description)
-                .font(Typography.scaled(13, relativeTo: .footnote))
-                .foregroundStyle(Palette.ink2)
-            }
-            HStack(spacing: 8) {
-              Button("Remember") {
-                answer(proposal, remember: true)
-              }
-              .buttonStyle(.primary(.regular, fill: true))
-              .disabled(!online || busyProposalId == proposal.id)
-
-              Button("Don’t") {
-                answer(proposal, remember: false)
-              }
-              .buttonStyle(.quiet(.regular, fill: true))
-              .disabled(!online || busyProposalId == proposal.id)
-            }
-            .padding(.top, 4)
+      BotListHeader(title: Text("Waiting for your OK"), count: proposals.count, warm: true)
+      ForEach(proposals) { proposal in
+        BotWaitCard {
+          BotRowTile(raised: true) { source(sessionId: proposal.sessionId, agentId: nil, size: 18) }
+        } content: {
+          Text(verbatim: proposal.title)
+            .font(Typography.scaled(15.5, .semibold, relativeTo: .body))
+            .foregroundStyle(Palette.ink)
+          Text(
+            verbatim: proposal.description.isEmpty
+              ? String(localized: "It came from someone else, so it waits for you.") : proposal.description
+          )
+          .foregroundStyle(Palette.ink2)
+          .fixedSize(horizontal: false, vertical: true)
+          HStack(spacing: 8) {
+            Button("Remember") { answer(proposal, remember: true) }.buttonStyle(.primary(.small))
+            Button("Don’t") { answer(proposal, remember: false) }.buttonStyle(.ghost(.small))
           }
-          .padding(.vertical, 3)
+          .disabled(!online || busyProposalId == proposal.id)
+          .padding(.top, 5)
         }
-      } header: {
-        HStack(spacing: 6) {
-          Circle().fill(Palette.attDot).frame(width: 6.5, height: 6.5)
-          CountedHeader(title: Text("Waiting for your OK"), count: proposals.count)
-            .foregroundStyle(Palette.att)
-        }
-      } footer: {
-        Text(
-          "Proposed by external channel or group chats. Nothing enters \(bot.name)\u{2019}s memory until you approve."
-        )
+        .font(Typography.scaled(13.5, relativeTo: .footnote))
       }
     }
   }
 
   @ViewBuilder private var externalSearchBody: some View {
     if externalSearch.loading && externalSearch.items.isEmpty {
-      FormLoadingRow()
+      FormLoadingRow().botRow()
     } else if let error = externalSearch.error {
       MemoryStatusRow(host: host, error: error) {
         Task { await runExternalSearch(immediate: true) }
       }
+      .botRow()
     } else if externalSearch.items.isEmpty {
-      emptyListState
+      noMatch
     } else {
-      ForEach(externalSearch.items) { entry in
-        entryRow(entry)
-      }
+      ForEach(externalSearch.items) { entryRow($0) }
       if externalSearch.hasMore {
         loadMoreButton(loading: externalSearch.loadingMore) {
           Task { await loadMoreExternalSearch() }
@@ -303,20 +237,35 @@ struct BotMemoryView: View {
     }
   }
 
-  private var emptyListState: some View {
-    VStack(spacing: 8) {
-      Text(trimmedQuery.isEmpty ? "No memories yet" : "No matching memories")
-        .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
-        .foregroundStyle(Palette.ink2)
-      if !trimmedQuery.isEmpty {
-        Button("Clear search") {
-          query = ""
-        }
-        .buttonStyle(.quiet(.small))
+  private var noMatch: some View {
+    Text(trimmedQuery.isEmpty ? "Nothing remembered yet" : "Nothing matches")
+      .font(Typography.scaled(14.5, relativeTo: .subheadline))
+      .foregroundStyle(Palette.ink3)
+      .frame(maxWidth: .infinity)
+      .botRow(top: 28, bottom: 28)
+  }
+
+  /// Where an entry came from: the user, a chat, a channel's chat or an agent.
+  @ViewBuilder private func source(sessionId: String?, agentId: String?, size: CGFloat) -> some View {
+    if let sessionId, let chat = bot.chat(forSessionId: sessionId) {
+      if let channel = chat.channel {
+        BotChannelMark(key: channel.channelKey, size: size)
+      } else {
+        Image(icon: .chat).font(Typography.icon(17))
       }
+    } else if let agentId {
+      AgentMark(agentId, size: size - 1)
+    } else {
+      Image(icon: sessionId == nil ? .user : .chat).font(Typography.icon(17))
     }
-    .frame(maxWidth: .infinity)
-    .padding(.vertical, 14)
+  }
+
+  private func sourceName(_ entry: MemoryEntry) -> String {
+    if let id = entry.source.sessionId, let chat = bot.chat(forSessionId: id) {
+      return BotDisplay.chatTitle(chat, bot: bot, on: host)
+    }
+    return entry.source.agentId == nil && entry.source.sessionId == nil
+      ? String(localized: "You wrote it") : MemoryText.writer(entry, on: host)
   }
 
   private func entryRow(_ entry: MemoryEntry) -> some View {
@@ -324,39 +273,24 @@ struct BotMemoryView: View {
     let canDelete = memory.canDelete(.bot, entry: entry)
     let externalURL = entry.validExternalURL
 
-    return NavigationLink {
-      BotMemoryEntryView(host: host, bot: bot, entryId: entry.id)
+    return Button {
+      openedEntryId = entry.id
     } label: {
-      VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 6) {
-          Text(verbatim: entry.title)
-            .font(Typography.scaled(15, .medium, relativeTo: .body))
-            .foregroundStyle(Palette.ink)
-            .lineLimit(1)
-          if entry.isReadOnly {
-            Image(icon: .lock)
-              .font(Typography.icon(11))
-              .foregroundStyle(Palette.faint)
-              .accessibilityLabel("Read-only")
-          }
-        }
+      BotListRow(title: entry.title) {
+        BotRowTile { source(sessionId: entry.source.sessionId, agentId: entry.source.agentId, size: 18) }
+      } lines: {
         if !entry.description.isEmpty {
-          Text(verbatim: entry.description)
-            .font(Typography.scaled(13, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink2)
-            .lineLimit(2)
+          Text(verbatim: entry.description).foregroundStyle(Palette.ink2).lineLimit(2)
         }
         HStack(spacing: 5) {
-          MemoryWriterMark(agentId: entry.source.agentId, size: 11)
-          Text(verbatim: MemoryText.writer(entry, on: host))
-          Text(verbatim: "·")
-          Text(verbatim: BotV2Labels.relativeTime(entry.updatedAt))
+          if entry.isReadOnly { Image(icon: .lock).font(Typography.icon(11)).accessibilityLabel("Read-only") }
+          Text(verbatim: "\(sourceName(entry)) · \(Self.day(entry.updatedAt))").lineLimit(1)
         }
-        .font(Typography.scaled(11.5, relativeTo: .caption2))
-        .foregroundStyle(Palette.ink3)
+        .font(Typography.scaled(12.5, relativeTo: .caption))
       }
-      .padding(.vertical, 2)
     }
+    .buttonStyle(.plain)
+    .botRow()
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
       if canDelete {
         SwipeButton(title: Text("Delete"), icon: .trash, color: Palette.dangerStrong) {
@@ -364,7 +298,6 @@ struct BotMemoryView: View {
         }
         .disabled(!online)
       }
-
       if canEdit {
         SwipeButton(title: Text("Edit"), icon: .edit, color: Palette.primaryInk) {
           editingEntryId = entry.id
@@ -373,56 +306,36 @@ struct BotMemoryView: View {
       }
     }
     .contextMenu {
-      if canEdit {
-        Button("Edit", image: .edit) {
-          editingEntryId = entry.id
-        }
-        .disabled(!online)
-      }
-
-      Button("Copy Markdown", image: .copy) {
-        copyMarkdown(entry)
-      }
-
+      if canEdit { Button("Edit", image: .edit) { editingEntryId = entry.id }.disabled(!online) }
+      Button("Copy Markdown", image: .copy) { copyMarkdown(entry) }
       if let externalURL {
-        Link(destination: externalURL) {
-          Label("Open externally", image: .external)
-        }
+        Link(destination: externalURL) { Label("Open externally", image: .external) }
       }
-
       if canDelete {
         Divider()
-
-        Button("Delete\u{2026}", image: .trash, role: .destructive) {
-          pendingDelete = entry
-        }
-        .destructiveMenuIcon()
-        .disabled(!online)
+        Button("Delete\u{2026}", image: .trash, role: .destructive) { pendingDelete = entry }
+          .destructiveMenuIcon()
+          .disabled(!online)
       }
     }
+  }
+
+  /// "Dec 6".
+  static func day(_ ms: Double) -> String {
+    Date(timeIntervalSince1970: ms / 1000).formatted(.dateTime.month(.abbreviated).day())
   }
 
   private func loadMoreButton(loading: Bool, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       HStack(spacing: 8) {
-        if loading {
-          DotMatrix(phase: .chase, size: 13, tint: Palette.ink3)
-        }
+        if loading { DotMatrix(phase: .chase, size: 13, tint: Palette.ink3) }
         Text("Load more")
       }
       .frame(maxWidth: .infinity)
     }
+    .buttonStyle(.ghost(.regular))
     .disabled(!online || loading)
-  }
-
-  private var manageSettingsSection: some View {
-    Section {
-      NavigationLink {
-        HostMemoryPage(host: host)
-      } label: {
-        Label("Manage all in Settings › Memory", image: .layers)
-      }
-    }
+    .botRow()
   }
 
   // MARK: External Search & Actions
@@ -666,7 +579,7 @@ struct BotMemoryEntryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.desk.ignoresSafeArea())
       } else {
-        ContentUnavailableView("This memory entry is no longer here.", image: .brain)
+        ContentUnavailableView("This memory entry is no longer here.", image: .idea)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(Palette.desk.ignoresSafeArea())
       }

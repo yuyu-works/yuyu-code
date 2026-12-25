@@ -454,13 +454,13 @@ export async function syncReleaseToCnb(options) {
   const ghHeaders = {
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
-    'User-Agent': 'kettu-cnb-mirror',
+    'User-Agent': 'yuyu-cnb-mirror',
     ...(githubToken ? { Authorization: `Bearer ${githubToken}` } : {}),
   }
   const cnbHeaders = {
     Accept: 'application/json',
     Authorization: `Bearer ${cnbToken}`,
-    'User-Agent': 'kettu-cnb-mirror',
+    'User-Agent': 'yuyu-cnb-mirror',
   }
 
   // 1. 拉取 GitHub Release 元数据并筛选待同步资产
@@ -967,7 +967,7 @@ if (import.meta.main) {
   const version = (process.env.RELEASE_VERSION || process.argv[2] || '').replace(/^v/, '')
   // 优先读取 SOURCE_GITHUB_REPO，避免 GitHub Actions 强行将只读内置变量 GITHUB_REPOSITORY 覆盖为当前仓库
   const githubRepo =
-    process.env.SOURCE_GITHUB_REPO || process.env.GITHUB_REPOSITORY || 'KettuAI/Kettu'
+    process.env.SOURCE_GITHUB_REPO || process.env.GITHUB_REPOSITORY || 'yuyu-works/yuyu-code'
   const githubToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || ''
   const cnbRepo = process.env.CNB_REPO || ''
   const cnbToken = process.env.CNB_TOKEN || ''

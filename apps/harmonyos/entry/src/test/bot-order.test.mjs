@@ -8,7 +8,9 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { parseBotList } from '../main/ets/state/BotProtocol.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import * as sends from '../main/ets/state/PendingSend.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 
@@ -33,7 +35,9 @@ function harness(list, saved = {}) {
   const sent = [];
   const toasts = [];
   const Store = loadStoreClass({
-    ...kit, HostCallError, HostSessions, SessionSendCoordinator, rpcFailureWords,
+    ...kit, ...drafts, ...sends, HostCallError, HostSessions, SessionSendCoordinator, rpcFailureWords,
+    PreferencesDraftStorage: class { read() { return ''; } async write() {} },
+    currentHostStorageScope: () => 'official',
     accountSession: { state: { status: 'signedOut' } },
     askLinkConfirmation: () => true,
     effectiveAppLanguageTag: () => 'en',

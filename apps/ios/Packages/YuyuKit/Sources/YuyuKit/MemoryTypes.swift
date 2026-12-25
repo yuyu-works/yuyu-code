@@ -570,6 +570,8 @@ public struct MemoryProject: Codable, Hashable, Sendable, Identifiable {
 public struct MemoryOverview: Decodable, Hashable, Sendable {
   /// Off: no index and no memory tools, and each harness keeps its own memory as it had it.
   public var enabled: Bool
+  /// Whether each Bot keeps its own memory; nil on hosts that only switch both.
+  public var botEnabled: Bool?
   /// Global memory's entries, newest updated first.
   public var global: [MemoryEntry]
   public var projects: [MemoryProject]
@@ -605,6 +607,7 @@ public struct MemoryOverview: Decodable, Hashable, Sendable {
     providers = try c.decodeIfPresent(MemoryProvidersConfig.self, forKey: .providers)
     availableBackends = try c.decodeIfPresent([PluginMemoryBackendInfo].self, forKey: .availableBackends)
     layers = try c.decodeIfPresent([String: MemoryLayerBackendStatus].self, forKey: .layers)
+    botEnabled = try c.decodeIfPresent(Bool.self, forKey: .botEnabled)
   }
 
   /// Active routing config, defaulting to built-in Markdown with no overrides on older hosts.
@@ -619,7 +622,7 @@ public struct MemoryOverview: Decodable, Hashable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case enabled, global, projects, importable, providers, availableBackends, layers
+    case enabled, botEnabled, global, projects, importable, providers, availableBackends, layers
   }
 }
 

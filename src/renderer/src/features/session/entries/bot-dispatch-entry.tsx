@@ -3,7 +3,6 @@
 // external reply delivery status, live status, retry/cancel, open session, and detach-to-normal-session.
 
 import { memo, useEffect, useState } from 'react'
-import { resolveSessionEffectiveEffortLabel } from '@shared/effort'
 import {
   ArrowRight01Icon,
   ComputerIcon,
@@ -26,21 +25,21 @@ import { SourceKindBadge } from '@renderer/features/bots/source-kind-badge'
 import { botHost, errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
-import { formatModelChoiceLabel } from '@shared/model-choice-label'
-import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useThreadsStore } from '@renderer/stores/threads'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useNamesHosts } from '@renderer/stores/window-host'
 import { openSession } from '@renderer/stores/view'
+import { useRequestWorker, type RequestWorkerRef } from '@renderer/features/bots/request-worker'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { RequestStatusBadge } from './bot-job'
 import './bot-cards.css'
+
+/** Stands in while the card's entry is not there. */
+const NO_WORK: RequestWorkerRef = { agentId: 'claude-code', sessionId: null }
 
 export const BotDispatchEntry = memo(function BotDispatchEntry({
   sessionId,
@@ -63,14 +62,8 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   const namesHosts = useNamesHosts()
   const workSessionId = entry?.sessionId ?? null
   const workHostId = entry ? (entry.targetHostId ?? botHome) : null
-  const workOptions = useAgentOptionsStore((s) =>
-    entry ? optionsOn(s, workHostId)[entry.agentId] : undefined,
-  )
-  const { providers: workProviders } = useHostModelProviders(workHostId)
   const workSummary = useSessionsStore((s) => (workSessionId ? s.byId[workSessionId] : undefined))
-  const workConfig = useThreadsStore((s) =>
-    workSessionId ? s.replicas[workSessionId]?.state?.session.config : undefined,
-  )
+  const worker = useRequestWorker(entry ?? NO_WORK, workHostId)
   const [busy, setBusy] = useState(false)
   const [copyOpen, setCopyOpen] = useState(false)
 
@@ -82,16 +75,6 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   if (!entry) return null
   const showHost = namesHosts || entry.targetHostId !== null
   const botName = bot?.name ?? t('work.botFallback')
-  const modelLabel = formatModelChoiceLabel({
-    agentId: entry.agentId,
-    model: entry.model,
-    options: workOptions,
-    providers: workProviders,
-  })
-  const effectiveEffort = resolveSessionEffectiveEffortLabel({
-    summaryEffort: workSummary?.effort,
-    config: workConfig,
-  })
   const canRetry =
     entry.status === 'waiting_host' ||
     entry.status === 'failed' ||
@@ -141,7 +124,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
     >
       <div className="ks-botrow">
         <span className="ks-botrow__mk">
-          <AgentMark agent={entry.agentId} size={16} hostId={entry.targetHostId} />
+          <AgentMark agent={worker.agentId} size={16} hostId={entry.targetHostId} />
         </span>
         <div className="ks-botrow__main">
           <span className="ks-botrow__title">{entry.title}</span>
@@ -166,9 +149,9 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
             <span className="ks-botrow__shrink">{entry.projectName}</span>
             <span className="ks-botsep">·</span>
             <span className="ks-botrow__shrink">
-              {agentName(entry.agentId, entry.targetHostId)}
-              {modelLabel ? ` · ${modelLabel}` : ''}
-              {effectiveEffort ? ` · ${effectiveEffort}` : ''}
+              {[agentName(worker.agentId, entry.targetHostId), worker.model, worker.effort]
+                .filter(Boolean)
+                .join(' · ')}
             </span>
             {entry.branch && (
               <>

@@ -8,7 +8,7 @@ import { sponsoredPresetHidden } from '@shared/yuyu/sponsored-presets'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostProviders } from '@renderer/stores/providers'
 import type { RowDef } from '../model'
-import { GeneralSwitch } from '../sections'
+import { GeneralSwitch } from '../general-controls'
 
 /** Settings > Model providers > Show sponsored providers, for the host the page shows. */
 export function useSponsoredProvidersRow(): RowDef {

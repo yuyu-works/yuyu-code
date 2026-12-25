@@ -435,6 +435,7 @@ export interface NotificationDeepLinkParams {
 
 const CUSTOM_SCHEME_PREFIX: string = `${YUYU_BUNDLE_NAME}://`;
 const ALT_SCHEME_PREFIX: string = `${YUYU_URL_SCHEME}://`;
+const KETTU_SCHEME_PREFIX: string = 'kettu://';
 
 function decodeUriPart(raw: string): string {
   try {
@@ -597,7 +598,10 @@ function artifactPageLink(uri: string): string {
 
 // A URI can restore a destination, including for old notification links. Only
 // the app's notification button registry can supply an action.
-export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepLink | null {
+export function parseExternalDeepLink(
+  rawUri: string | undefined,
+  _extraParams?: Record<string, string>,
+): ExternalDeepLink | null {
   const uri = (rawUri ?? '').trim();
 
   const httpTeamTarget = classifyHttpTeamInvite(uri);
@@ -624,7 +628,9 @@ export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepL
   const lowerUri = uri.toLowerCase();
   const matchedPrefix = lowerUri.startsWith(CUSTOM_SCHEME_PREFIX)
     ? CUSTOM_SCHEME_PREFIX
-    : (lowerUri.startsWith(ALT_SCHEME_PREFIX) ? ALT_SCHEME_PREFIX : '');
+    : (lowerUri.startsWith(ALT_SCHEME_PREFIX)
+      ? ALT_SCHEME_PREFIX
+      : (lowerUri.startsWith(KETTU_SCHEME_PREFIX) ? KETTU_SCHEME_PREFIX : ''));
   if (matchedPrefix.length > 0) {
     const rest = uri.substring(matchedPrefix.length);
     const hashIdx = rest.indexOf('#');
@@ -712,7 +718,7 @@ export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepL
     return link;
   }
   // Malformed. The app says so instead of doing nothing, except for a notification of its own, which names the host.
-  if (routeHost === 'artifact' && hostId === undefined) return { kind: 'artifact', rawUri: artifactUri };
+  if (routeHost === 'artifact' && hostId === undefined && matchedPrefix !== KETTU_SCHEME_PREFIX) return { kind: 'artifact', rawUri: artifactUri };
   if (routeHost === 'routine' && (routineId !== undefined || sessionId !== undefined)) {
     const link: ExternalDeepLink = { kind: 'routine' };
     if (hostId !== undefined) link.hostId = hostId;

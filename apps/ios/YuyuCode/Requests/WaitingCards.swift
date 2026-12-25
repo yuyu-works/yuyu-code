@@ -133,7 +133,8 @@ struct SurfaceAccessCard: View {
             }
             .padding(10)
             .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.lineSubtle, lineWidth: 0.5))
+            .overlay(
+              RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.lineSubtle, lineWidth: 0.5))
           }
         }
       } else {

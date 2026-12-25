@@ -7,6 +7,7 @@ struct ConversationItemView: View, Equatable {
   /// The last item of a thread whose turn still runs.
   var latest = false
   @Environment(AppModel.self) private var app
+  @Environment(\.dockedAsks) private var dockedAsks
 
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.item == rhs.item
@@ -23,6 +24,14 @@ struct ConversationItemView: View, Equatable {
   }
 
   var body: some View {
+    if let request = dockedAsks[item.id] {
+      DockedAskLine(request: request, model: model) { drawn }
+    } else {
+      drawn
+    }
+  }
+
+  @ViewBuilder private var drawn: some View {
     switch item {
     case .user(let entry):
       if let event = entry.kettuEvent, event.isKettuDivider {
@@ -66,7 +75,12 @@ struct ConversationItemView: View, Equatable {
       } else {
         PermissionCard(tool: tool, model: model)
       }
-    case .answered(let tool): AnsweredStep(tool: tool, model: model)
+    case .answered(let tool):
+      if let end = tool.unanswered {
+        UnansweredQuestion(end: end, question: tool.askedLine)
+      } else {
+        AnsweredStep(tool: tool, model: model)
+      }
     case .workflowSuggestion(let tool): WorkflowSuggestionCard(tool: tool, model: model)
     case .workflowCreated(let tool): WorkflowCreatedCard(tool: tool, model: model)
     case .subagent(let entry): ThreadSessionCard(entry: entry, host: model.host)
@@ -89,12 +103,17 @@ struct ConversationItemView: View, Equatable {
       } else {
         ProjectMcpLine(entry: entry, model: model)
       }
-    case .extensionChange(let entry): ExtensionChangeCard(entry: entry, model: model)
     case .mcpChange(let entry):
       if entry.outcome == nil {
         McpChangeCard(entry: entry, model: model)
       } else {
         McpChangeLine(entry: entry, model: model)
+      }
+    case .extensionChange(let entry):
+      if entry.waits {
+        ExtensionChangeCard(entry: entry, model: model)
+      } else {
+        ExtensionChangeLine(entry: entry, model: model)
       }
     case .botDispatch(let entry):
       BotDispatchCard(entry: entry, model: model)
@@ -301,7 +320,9 @@ struct UserMessage: View {
       if entry.steered == true { note(icon: .subsession, Text("Steered")) }
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
-    .sheet(isPresented: $full) { FullMessage(text: text, projectPath: model.folder) }
+    .drawer(isPresented: $full) {
+      FullMessage(text: text, projectPath: model.folder, sessionProject: model.summary?.projectPath)
+    }
   }
 
   /// The message carries content other than its text and attachments.
@@ -366,12 +387,18 @@ struct UserMessage: View {
     if let botPrompt { return botPrompt.text }
     return entry.content.displayContent.compactMap { content -> String? in
       switch content {
-      case .text(let text), .command(let text, _): text
+      case .text(let text), .command(let text, _): SessionMentions.visibleText(text)
       case .ref(.link(let uri, _)): uri
       default: nil
       }
     }
     .joined(separator: "\n")
+  }
+
+  /// The message's words as a reply to it quotes them.
+  private var quotable: String {
+    Self.split(SessionMentions.visibleText(entry.content.plainText)).body.trimmingCharacters(
+      in: .whitespacesAndNewlines)
   }
 
   private var canEdit: Bool { model.canEditFrom(entry.id) }
@@ -408,9 +435,20 @@ struct UserMessage: View {
           full = true
         } label: {
           Label {
-            Text("Show full message")
+            Text("Select text")
           } icon: {
-            Image(icon: .chat)
+            Image(icon: .text)
+          }
+        }
+        if model.origin != .subagent, !quotable.isEmpty {
+          Button {
+            model.replyQuote = quotable
+          } label: {
+            Label {
+              Text("Quote")
+            } icon: {
+              Image(icon: .quote)
+            }
           }
         }
       }
@@ -433,9 +471,10 @@ struct UserMessage: View {
           case .text(let raw):
             let text = index == firstTextIndex ? BotContextPreamble.strip(from: raw) : raw
             if !text.isEmpty {
+              let (shown, sent) = SentSessions.read(text, in: model.summary?.projectPath)
               MarkdownText(
-                markdown: text, font: .system(size: size), tallAt: size, projectPath: model.folder, selectsText: false,
-                chips: true
+                markdown: shown, font: .system(size: size), tallAt: size, projectPath: model.folder,
+                selectsText: false, chips: true, sent: sent
               )
               .fixedSize(horizontal: false, vertical: true)
             }
@@ -455,7 +494,7 @@ struct UserMessage: View {
       .padding(.horizontal, 14)
       .padding(.vertical, 9)
       .background(Palette.subtle, in: shape)
-      .contentShape(.contextMenuPreview, shape)
+      .contentShape(.contextMenuPreview, BubbleLift())
       .optionalContextMenu(optionalMenu)
     }
   }
@@ -466,14 +505,15 @@ struct UserMessage: View {
   }
 
   private func bubble(_ text: String) -> some View {
-    let (quote, body) = Self.split(text)
+    let (shown, sent) = SentSessions.read(text, in: model.summary?.projectPath)
+    let (quote, body) = Self.split(shown)
     let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
     let folded = !expanded && whole > foldHeight + 2
     return HStack(spacing: 0) {
       Spacer(minLength: 0)
       VStack(alignment: .leading, spacing: 6) {
         if let quote {
-          Text(quote)
+          Text(sent?.mentions.restored(quote) ?? quote)
             .threadFont(14, relativeTo: .subheadline)
             .foregroundStyle(Palette.ink2)
             .lineLimit(3)
@@ -485,7 +525,7 @@ struct UserMessage: View {
         } else {
           MarkdownText(
             markdown: body, font: .system(size: size), tallAt: size,
-            projectPath: model.folder, selectsText: false, chips: true
+            projectPath: model.folder, selectsText: false, chips: true, sent: sent
           )
           // Only the agent's replies get the command bar.
           .environment(\.replyRuns, nil)
@@ -525,7 +565,7 @@ struct UserMessage: View {
       .padding(.horizontal, 14)
       .padding(.vertical, 9)
       .background(Palette.subtle, in: shape)
-      .contentShape(.contextMenuPreview, shape)
+      .contentShape(.contextMenuPreview, BubbleLift())
       .optionalContextMenu(optionalMenu)
     }
   }
@@ -538,6 +578,15 @@ struct UserMessage: View {
     let quote = quoted.map { $0.dropFirst().trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
     let rest = lines.dropFirst(quoted.count).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     return rest.isEmpty ? (nil, text) : (quote, rest)
+  }
+}
+
+/// What of a bubble lifts when it is held: its top part, since the system shrinks the whole of a
+/// tall one to the screen's height until nobody can read it.
+private nonisolated struct BubbleLift: Shape {
+  func path(in rect: CGRect) -> Path {
+    let top = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: min(rect.height, 360))
+    return Path(roundedRect: top, cornerRadius: 20, style: .continuous)
   }
 }
 
@@ -559,23 +608,20 @@ struct SubagentInstructions: View {
 private struct FullMessage: View {
   let text: String
   var projectPath: String?
-  @Environment(\.dismiss) private var dismiss
+  /// The project its sessions' own are told apart from.
+  var sessionProject: String?
 
   var body: some View {
-    NavigationStack {
-      ScrollView {
-        MarkdownText(markdown: text, projectPath: projectPath)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(16)
-      }
-      .background(Palette.app)
-      .navigationTitle("Your message")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-      }
+    VStack(spacing: 0) {
+      DrawerBar(title: Text("Your message"))
+      let (shown, sent) = SentSessions.read(text, in: sessionProject)
+      MarkdownText(markdown: shown, projectPath: projectPath, sent: sent)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
+        .padding(.bottom, 24)
     }
-    .presentationDetents([.medium, .large])
+    .drawerHeight(.fit, fill: Palette.card)
   }
 }
 
@@ -831,7 +877,7 @@ struct NoticeCard: View {
   let entry: NoticeEntry
   let model: SessionModel
   @Environment(AppModel.self) private var app
-  @State private var copied = false
+  @State private var opened = false
   @State private var choosingAgent = false
 
   /// A notice that ended the last turn offers to run it again; one for want of credit also leads
@@ -911,30 +957,42 @@ struct NoticeCard: View {
 
   var body: some View {
     if failure {
-      NoticeFrame(failure: true) {
-        Image(icon: .alertCircle).font(Typography.icon(20)).foregroundStyle(Palette.dangerStrong)
-          .padding(.top, 1)
-          .accessibilityHidden(true)
-      } content: {
-        Text(localizedTitle)
-          .threadFont(15.5, .medium, relativeTo: .callout)
-          .foregroundStyle(Palette.threadInk)
-          .fixedSize(horizontal: false, vertical: true)
+      VStack(alignment: .leading, spacing: 0) {
+        // One line says why, with what to do about it next to it, or under it where both do not fit.
+        ViewThatFits(in: .horizontal) {
+          HStack(alignment: .firstTextBaseline, spacing: 10) {
+            failureTitle.lineLimit(1)
+            Spacer(minLength: 8)
+            actions
+          }
+          VStack(alignment: .leading, spacing: 8) {
+            failureTitle.fixedSize(horizontal: false, vertical: true)
+            actions
+          }
+        }
+        .contextMenu {
+          Button {
+            UIPasteboard.general.string = details
+          } label: {
+            Label("Copy details", image: .copy)
+          }
+        }
         if let description = entry.shownDescription {
           Text(linked(description))
-            .threadFont(14, relativeTo: .subheadline)
-            .foregroundStyle(Palette.threadText)
-            .lineSpacing(2)
+            .threadFont(13.5, relativeTo: .footnote)
+            .foregroundStyle(Palette.threadMuted)
+            .lineSpacing(1.5)
+            .lineLimit(opened ? nil : 2)
             .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 26)
             .padding(.top, 3)
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.easeOut(duration: 0.18)) { opened.toggle() } }
             .environment(\.openURL, OpenURLAction { LinkConfirmation.shared.ask($0) ? .handled : .discarded })
         }
         if model.botWorkFailure == .notice(entry.id) {
           BotWorkRetryActions(model: model, failure: .notice(entry.id), allowsRetry: !agentStopped)
             .padding(.top, 11)
-          details.padding(.top, 6)
-        } else if agentStopped ? resumable : endsLastTurn {
-          actions.padding(.top, 11)
         }
       }
     } else {
@@ -966,57 +1024,48 @@ struct NoticeCard: View {
     }
   }
 
-  private var actions: some View {
-    WrapLayout(spacing: 8, lineSpacing: 8) {
-      if agentStopped {
-        Button {
-          model.resume()
-        } label: {
-          Label("Resume", image: .play).wrapsLargeText()
-        }
-        .buttonStyle(.asking(.secondary(.small)))
-      } else {
-        Button {
-          model.retry()
-        } label: {
-          Label("Retry", image: .refresh).wrapsLargeText()
-        }
-        .buttonStyle(.asking(.secondary(.small)))
-      }
-      if offersAgentSwitch {
-        Button {
-          choosingAgent = true
-        } label: {
-          Label("Switch agent", image: .swap).wrapsLargeText()
-        }
-        .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
-        .disabled(model.retrying)
-      }
-      details
-    }
-    .sheet(isPresented: $choosingAgent) {
-      RetryAgentMenu(model: model, retry: { model.retry(switchingTo: $0) }, close: { choosingAgent = false })
+  private var failureTitle: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 9) {
+      Image(icon: .alertCircle).font(Typography.icon(17)).foregroundStyle(Palette.dangerStrong)
+        .accessibilityHidden(true)
+      Text(localizedTitle).threadFont(15.5, .medium, relativeTo: .callout).foregroundStyle(Palette.threadInk)
     }
   }
 
-  private var details: some View {
-    WrapLayout(spacing: 8, lineSpacing: 8) {
-      Button {
-        UIPasteboard.general.string =
-          [localizedTitle, entry.shownDescription].compactMap(\.self).joined(separator: "\n")
-        copied = true
-      } label: {
-        Label(copied ? "Copied" : "Copy details", image: copied ? .check : .copy).wrapsLargeText()
-      }
-      .buttonStyle(YuyuButtonStyle(kind: .ghost, size: .small))
-      .sensoryFeedback(.selection, trigger: copied)
-      if entry.cause == "out_of_credit" {
-        Button {
-          app.open(.usage(hostId: model.host.id))
-        } label: {
-          Label("View usage", image: .usage).wrapsLargeText()
+  private var details: String {
+    [localizedTitle, entry.shownDescription].compactMap(\.self).joined(separator: "\n")
+  }
+
+  @ViewBuilder private var actions: some View {
+    if model.botWorkFailure != .notice(entry.id), agentStopped ? resumable : endsLastTurn {
+      WrapLayout(spacing: 8, lineSpacing: 8) {
+        if entry.cause == "out_of_credit" {
+          Button("View usage") { app.open(.usage(hostId: model.host.id, agent: model.summary?.agentId)) }
+            .buttonStyle(.secondary(.small))
         }
-        .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
+        if agentStopped {
+          Button("Continue") {
+            model.resume()
+          }
+          .buttonStyle(.asking(.secondary(.small)))
+        } else {
+          Button("Retry") { model.retry() }
+            .buttonStyle(.asking(.secondary(.small)))
+            .disabled(model.retrying)
+        }
+        if offersAgentSwitch {
+          Button {
+            choosingAgent = true
+          } label: {
+            Label("Switch agent", image: .swap).wrapsLargeText()
+          }
+          .buttonStyle(.asking(.secondary(.small)))
+          .disabled(model.retrying)
+        }
+      }
+      .fixedSize()
+      .drawer(isPresented: $choosingAgent) {
+        RetryAgentMenu(model: model, retry: { model.retry(switchingTo: $0) }, close: { choosingAgent = false })
       }
     }
   }
@@ -1028,19 +1077,62 @@ private struct RetryAgentMenu: View {
   let model: SessionModel
   let retry: (String) -> Void
   let close: () -> Void
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var planLimitDisplayMode = PlanLimitDisplayMode.used
+
+  private var agents: [AgentStatus] {
+    model.host.agents.menuAgents.filter { $0.disabled != true }
+  }
 
   var body: some View {
-    if let agentId = model.agentId {
-      ModelMenu(
-        agentId: agentId, host: model.host, options: model.config, running: false, set: { _, _ in },
-        switchTo: retry, canPickAgent: { model.botWorkProvider(for: $0) != nil },
-        agentNoteText: Text("Retries the failed turn immediately", tableName: "Yuyu"),
-        startsOnAgents: true, close: close, sheetMode: true
-      )
-      .presentationDetents([.medium, .large])
-      .presentationDragIndicator(.visible)
-      .yuyuSheet()
+    VStack(alignment: .leading, spacing: 0) {
+      DrawerHead(
+        title: Text("Switch agent"),
+        note: Text("Retries the failed turn immediately", tableName: "Yuyu"))
+      DrawerScroll {
+        VStack(spacing: 2) {
+          ForEach(agents) { item in
+            let current = item.id == model.agentId
+            let disabled = model.botWorkProvider(for: item) == nil
+            let tag = AgentStatus.tag(item, host: model.host, displayMode: planLimitDisplayMode)
+            Button {
+              retry(item.id)
+              close()
+            } label: {
+              HStack(spacing: 10) {
+                AgentMark(item.id, size: 18)
+                Text(model.host.agentName(item.id))
+                  .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
+                  .foregroundStyle(Palette.ink)
+                  .multilineTextAlignment(.leading)
+                Spacer(minLength: 8)
+                if let tag {
+                  Text(tag.text)
+                    .font(Typography.scaled(12.5, relativeTo: .caption))
+                    .foregroundStyle(tag.bad ? Palette.dangerStrong : Palette.ink3)
+                }
+                if current {
+                  Image(icon: .check)
+                    .font(Typography.icon(15, .semibold))
+                    .foregroundStyle(Palette.control)
+                }
+              }
+              .padding(.horizontal, 14)
+              .padding(.vertical, 10)
+              .frame(minHeight: 44)
+              .background(current ? Palette.hover : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .opacity(disabled && !current ? 0.45 : 1)
+            .accessibilityAddTraits(current ? .isSelected : [])
+          }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 16)
+      }
     }
+    .drawerHeight(.half(420, tall: 640), fill: Palette.card)
   }
 }
 
@@ -1076,41 +1168,52 @@ struct BotWorkRetryActions: View {
       }
     }
     .disabled(model.retrying)
-    .sheet(isPresented: $choosing) {
+    .drawer(isPresented: $choosing) {
       RetryAgentMenu(model: model, retry: { model.retryBotWork(failure, with: $0) }, close: { choosing = false })
     }
   }
 }
 
 /// How a turn ended other than on its own: an icon, the reason and, for a stop or the length
-/// limit, how long it ran. For the latest cancelled turn when rewind is available, offers a quick
-/// Edit action matching desktop and Android.
+/// limit, how long it ran. The latest one cut short goes on from there with Continue, and a stopped
+/// one can go back to its message with Edit.
 struct TurnEndLine: View {
   let entry: TurnEndEntry
   let model: SessionModel
   /// Under the user's message, on the right.
   var trailing = false
+  @State private var continued = false
+
+  /// The latest turn, cut short with the agent free again.
+  private var continues: Bool {
+    guard !continued, entry.stopReason != .refusal, model.entries.last?.id == entry.id else { return false }
+    return model.origin == .user && model.status?.isRunning == false && model.host.state.isConnected
+  }
 
   var body: some View {
     if let (icon, text) = words {
       let editUserId = entry.stopReason == .cancelled ? model.canEditCancelledTurn(turnEndId: entry.id) : nil
-      HStack(spacing: 10) {
+      HStack(spacing: 8) {
         HStack(spacing: 6) {
           Image(icon: icon).font(Typography.icon(14)).accessibilityHidden(true)
           Text(verbatim: text).lineLimit(1)
         }
         .accessibilityElement(children: .combine)
+        .padding(.trailing, 2)
+        if continues {
+          Button("Continue") {
+            continued = true
+            model.resume()
+          }
+          .buttonStyle(.secondary(.small))
+        }
         if let editUserId {
           Button {
             model.requestEditFrom(editUserId)
           } label: {
-            Text(LocalizedStringResource("Edit from here: confirm", defaultValue: "Edit"))
-              .fontWeight(.medium)
-              .foregroundStyle(Palette.control)
-              .frame(minHeight: 24)
-              .contentShape(Rectangle())
+            Text(LocalizedStringResource("Edit from here: confirm", defaultValue: "Edit").shown)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(.ghost(.small))
         }
       }
       .threadFont(13, relativeTo: .footnote)
@@ -1127,7 +1230,7 @@ struct TurnEndLine: View {
     switch entry.stopReason {
     case .endTurn: nil
     case .cancelled:
-      (.stopCircle, time.map { String(localized: "Cancelled · \($0)") } ?? String(localized: "Cancelled"))
+      (.stopCircle, time.map { String(localized: "Stopped · \($0)") } ?? String(localized: "Stopped"))
     case .maxTokens:
       (
         .info,
@@ -1435,27 +1538,21 @@ struct CompactionMarker: View {
     .buttonStyle(.plain)
     .disabled(!summary)
     .accessibilityHint(summary ? Text("Shows the summary it kept") : Text(verbatim: ""))
-    .sheet(isPresented: $showing) { CompactionSummary(summary: entry.summary) }
+    .drawer(isPresented: $showing) { CompactionSummary(summary: entry.summary) }
   }
 }
 
 private struct CompactionSummary: View {
   let summary: String
-  @Environment(\.dismiss) private var dismiss
 
   var body: some View {
-    NavigationStack {
-      ScrollView {
-        MarkdownText(markdown: summary).padding(16)
-      }
-      .background(Palette.app)
-      .navigationTitle("Summary")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+    VStack(spacing: 0) {
+      DrawerHead(title: Text("Summary"))
+      DrawerScroll {
+        MarkdownText(markdown: summary).padding(.horizontal, 20).padding(.bottom, 20)
       }
     }
-    .presentationDetents([.medium, .large])
+    .drawerHeight(.half(440, tall: 760), fill: Palette.card)
   }
 }
 
@@ -1877,7 +1974,7 @@ struct RunStatusLine: View {
   }
 
   private func elapsed(at date: Date) -> String? {
-    session.turnStartedAt.map { Elapsed.text(date.timeIntervalSince1970 - $0 / 1000) }
+    session.turnStartedAt.map { Elapsed.text(date.timeIntervalSince1970 - host.clock.local($0) / 1000) }
   }
 
   /// The context the turn has added.
@@ -1954,8 +2051,8 @@ struct RunActivity: Equatable {
         if case .computerSetup = request.subject { return .you }
         return .answer
       case .deviceAccess(let access) where access.decision == nil: return .answer
-      case .extensionChange(let change) where change.waits: return .approval
       case .mcpChange(let change) where change.outcome == nil: return .approval
+      case .extensionChange(let change) where change.waits: return .approval
       case .botChange(let change) where change.outcome == nil: return .approval
       case .botTargetAccess(let ask) where ask.outcome == nil: return .approval
       case .botSshAccess(let ask) where ask.outcome == nil: return .approval

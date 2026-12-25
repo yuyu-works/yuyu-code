@@ -1,17 +1,11 @@
 // The single Marketplace card (D2): tile, name with one trust signal (verified badge OR community
 // installs, never both), publisher · kind, description, and one action (Install or ✓ Installed).
 
+import { useInstalledText, useListingText } from './use-item-text'
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
-import { CheckmarkBadge01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  communityDescription,
-  communityName,
-  kettuId,
-  mergeCommunityLocales,
-  pluginContentsLocales,
-  type CommunityItem,
-} from '@shared/market-community'
+import { kettuId, type CommunityItem } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/marketplace'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
@@ -52,32 +46,19 @@ import { nativePluginItemKey } from './native-plugin-hooks'
 import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
 import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-install'
+import { needsDesktopApp } from './plugin-model'
 import { communitySubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ThemeDiscoverCard, type ThemeCardVariant } from './theme-cards'
 import { ItemTile } from './tiles'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
+import { VerifiedBadge } from './verified-badge'
 import { useNativeInstall } from './native-install'
 import { useListingWorkflow, useWorkflowStanding } from './workflow-actions'
 import { WorkflowUpdateButton } from './workflows'
+import { MarketCardPart, type MarketCardKind } from './item-parts'
 import { catalogSkillGet, getSkill, listingSkillGet } from './skill-get'
-import {
-  communityWorkflowDescription,
-  communityWorkflowName,
-  kettuPublisher,
-  workflowName,
-} from './workflow-model'
+import { kettuPublisher } from './workflow-model'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-
-/** Blue verified check shown after a verified publisher's name. */
-export function VerifiedBadge({ size = 14 }: { size?: number }) {
-  const { t } = useTranslation('marketplace')
-  const label = t('itemPage.verifiedPublisher')
-  return (
-    <span className="mx-ok" title={label} aria-label={label}>
-      <Icon icon={CheckmarkBadge01Icon} size={size} />
-    </span>
-  )
-}
 
 /** Unified publisher field: publisher name followed by the blue verified check when verified. */
 export function PublisherField({
@@ -110,6 +91,7 @@ export function CardInstalled() {
 
 /** Shared 3-column card shell. */
 export function MarketCardFrame({
+  kind,
   tile,
   name,
   verified,
@@ -119,6 +101,7 @@ export function MarketCardFrame({
   action,
   onOpen,
 }: {
+  kind: MarketCardKind
   tile: ReactNode
   name: string
   verified: boolean
@@ -137,35 +120,47 @@ export function MarketCardFrame({
   }
 
   return (
-    <article
-      data-kettu-slot="marketplace-card"
-      className="mx-card"
-      tabIndex={0}
-      role="link"
-      onClick={onOpen}
-      onKeyDown={onKeyDown}
+    <MarketCardPart
+      kind={kind}
+      kindName={kindLabel}
+      name={name}
+      publisher={publisher}
+      verified={verified}
+      description={description}
+      icon={tile}
+      action={action}
+      onOpen={onOpen}
     >
-      <div className="mx-card__top">
-        {tile}
-        <div className="mx-id">
-          <span className="mx-id__name">
-            <span title={name}>{name}</span>
-          </span>
-          <span className="mx-id__by">
-            {publisher && <PublisherField name={publisher} verified={verified} size={12} />}
-            {kindLabel && <span>{kindLabel}</span>}
-          </span>
+      <article
+        data-kettu-slot="marketplace-card"
+        className="mx-card"
+        tabIndex={0}
+        role="link"
+        onClick={onOpen}
+        onKeyDown={onKeyDown}
+      >
+        <div className="mx-card__top">
+          {tile}
+          <div className="mx-id">
+            <span className="mx-id__name">
+              <span title={name}>{name}</span>
+            </span>
+            <span className="mx-id__by">
+              {publisher && <PublisherField name={publisher} verified={verified} size={12} />}
+              {kindLabel && <span>{kindLabel}</span>}
+            </span>
+          </div>
+          <div
+            className="mx-card__act"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            {action}
+          </div>
         </div>
-        <div
-          className="mx-card__act"
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          {action}
-        </div>
-      </div>
-      {description && <p className="mx-card__desc">{description}</p>}
-    </article>
+        {description && <p className="mx-card__desc">{description}</p>}
+      </article>
+    </MarketCardPart>
   )
 }
 
@@ -297,6 +292,7 @@ export function McpDiscoverCard({
   return (
     <>
       <MarketCardFrame
+        kind="mcp"
         tile={<ItemTile subject={serverSubject(server)} />}
         name={server.title}
         verified={server.official}
@@ -369,11 +365,12 @@ export function SkillDiscoverCard({
 
   return (
     <MarketCardFrame
+      kind="skill"
       tile={<ItemTile subject={skillSubject(skill.name)} />}
       name={title}
       verified={verified}
       publisher={formatCatalogPublisher(skill.publisher) || null}
-      kindLabel={hideKind ? null : t('kind.skill')}
+      kindLabel={skill.blocked ?? (hideKind ? null : t('kind.skill'))}
       description={skill.description || null}
       onOpen={open}
       action={
@@ -396,7 +393,7 @@ export function SkillDiscoverCard({
           <Button
             size="sm"
             variant="secondary"
-            disabled={offline}
+            disabled={offline || Boolean(skill.blocked)}
             loading={busy}
             aria-label={t('row.action', { action: t('row.install'), name: title })}
             onClick={handleInstall}
@@ -419,7 +416,7 @@ function WorkflowDiscoverCard({
   hideKind?: boolean
 }) {
   const { t, i18n } = useTranslation('marketplace')
-  const name = workflowName(entry, i18n.language)
+  const { name } = useInstalledText().workflow(entry)
   const kettu = kettuPublisher(entry)
   const publisher =
     entry.origin?.kind === 'community'
@@ -430,6 +427,7 @@ function WorkflowDiscoverCard({
 
   return (
     <MarketCardFrame
+      kind="workflow"
       tile={<ItemTile subject={workflowSubject(entry)} />}
       name={name}
       verified={kettu !== null}
@@ -496,28 +494,15 @@ function CommunityItemCard({
   tab: MarketplaceTab
   hideKind?: boolean
 }) {
-  const { t, i18n } = useTranslation('marketplace')
-  const locale = i18n.language
-  const addedWorkflow = useListingWorkflow(item.kind === 'workflow' ? item.id : null)
-  const installedPlugin = usePluginOfListing(item.kind === 'agent-plugin' ? item.id : null)
-  const localizedItem =
-    item.kind === 'agent-plugin'
-      ? mergeCommunityLocales(item, pluginContentsLocales(installedPlugin?.contents))
-      : item
-  const name =
-    item.kind === 'workflow'
-      ? communityWorkflowName(item, addedWorkflow?.workflow, locale)
-      : communityName(localizedItem, locale)
-  const description =
-    item.kind === 'workflow'
-      ? communityWorkflowDescription(item, addedWorkflow?.workflow, locale)
-      : communityDescription(localizedItem, locale)
+  const { t } = useTranslation('marketplace')
+  const { name, description } = useListingText(item)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
   const publisher = formatPublisherLabel(item.handle, item.official)
   const kindKey = COMMUNITY_KIND_KEY[item.kind]
 
   return (
     <MarketCardFrame
+      kind={kindKey}
       tile={<ItemTile subject={communitySubject(item)} />}
       name={name}
       verified={item.official}
@@ -644,7 +629,7 @@ function CommunityPluginAction({ item, name }: { item: CommunityItem; name: stri
   const reading = useSourceReading(source)
   const updating = useBusy(plugin ? pluginBusy(plugin.id) : '')
 
-  if (hasMultipleComputers && item.runtimeTier === 3 && chosen.desktop === false) {
+  if (hasMultipleComputers && needsDesktopApp(item) && chosen.desktop === false) {
     return (
       <span className="mk4-cant">
         {t('computers.notOnPlatform', { system: platformName(chosen.platform) })}
@@ -825,6 +810,7 @@ function NativePluginDiscoverCard({
   return (
     <>
       <MarketCardFrame
+        kind="plugin"
         tile={<NativePluginIcon id={plugin.id} size="row" />}
         name={text.title}
         verified={plugin.manifest.official}

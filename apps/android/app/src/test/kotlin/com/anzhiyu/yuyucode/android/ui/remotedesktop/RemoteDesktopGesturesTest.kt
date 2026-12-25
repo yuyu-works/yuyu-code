@@ -127,7 +127,7 @@ class RemoteDesktopGesturesTest {
                     event.action.rawValue,
                     event.clicks,
                     *event.modifiers.map { it.rawValue }.toTypedArray(),
-                    event.x?.let { "at ${(it * 400).roundToInt()}" },
+                    event.x?.takeIf { mode == DIRECT }?.let { "at ${(it * 400).roundToInt()}" },
                 ).joinToString(" ")
                 is RemoteDesktopInputEvent.Wheel -> "scroll"
                 else -> "move"
@@ -154,7 +154,6 @@ class RemoteDesktopGesturesTest {
                     getViewport = { viewport },
                     setViewport = { viewport = it },
                     getVideoRect = { VideoCanvasRect(0f, 200 * density, 400 * density, 250 * density) },
-                    getDesktopSize = { 1920 to 1200 },
                     getDisplay = { display },
                     isMac = { mac },
                     getActiveModifiers = { armed },
@@ -259,6 +258,33 @@ class RemoteDesktopGesturesTest {
             phone.rest(1_000)
             assertEquals(expected, phone.sent, "$what, for a computer that ${if (takesClicks) "takes" else "takes no"} clicks")
         }
+    }
+
+    @Test
+    fun `pointer mode sends the tracked cursor coordinates with clicks and drags`() = runTest {
+        val phone = Phone(this, TRACKPAD, takesClicks = true)
+        phone.tap()
+        val tapEvent = phone.events.filterIsInstance<RemoteDesktopInputEvent.MouseButton>().single()
+        assertEquals(0.5, tapEvent.x!!, 0.001)
+        assertEquals(0.5, tapEvent.y!!, 0.001)
+
+        phone.rest(500)
+        phone.down()
+        phone.slide(80f)
+        phone.up()
+        val movedX = phone.viewport.cursorX.toDouble()
+        val movedY = phone.viewport.cursorY.toDouble()
+        assertTrue(movedX > 0.5, "cursor should move right: $movedX")
+        val afterMove = phone.events.last() as RemoteDesktopInputEvent.MouseMove
+        assertEquals(movedX, afterMove.x, 0.001)
+        assertEquals(movedY, afterMove.y, 0.001)
+
+        phone.rest(500)
+        phone.twoFingerTap()
+        val rightClick = phone.events.last() as RemoteDesktopInputEvent.MouseButton
+        assertEquals(RemoteDesktopMouseButton.RIGHT, rightClick.button)
+        assertEquals(movedX, rightClick.x!!, 0.001)
+        assertEquals(movedY, rightClick.y!!, 0.001)
     }
 
     @Test

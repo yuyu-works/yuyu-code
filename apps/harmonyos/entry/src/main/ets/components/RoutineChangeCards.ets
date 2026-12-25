@@ -7,8 +7,16 @@
 //   delete session-count footer, and Confirm / Decline actions.
 
 import {
+  isRoutineChangeFullAccess,
   permissionScopesEqual,
+  routineChangeNeedsFullAccessAuth,
+  routineChangeOutside,
+  routineChangePromptHidden,
+  routineChangePromptKey,
+  routineChangeShowsPrompt,
+  routineReadRootsEqual,
   schedulesEqual,
+  visibleText,
 } from '@yuyu/kit';
 import type {
   RoutineChangeCardFields,
@@ -29,11 +37,15 @@ import {
   routinePermissionLabel,
 } from '../theme/RoutineStrings';
 import { YuyuIcon } from './YuyuIcon';
+import { ExpandableCode } from './PermissionTargetBox';
 import { RequestWaitingFooter } from './RequestCardParts';
 import { TurnDots } from './TurnDots';
 import { showAppToast } from './ToastOverlay';
+import { securityLock } from '../state/SecurityLockStore';
+import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 
 interface RoutineDiffRow {
   key: string;
@@ -44,7 +56,7 @@ interface RoutineDiffRow {
 }
 
 function isFullAccessRoutine(fields: RoutineChangeCardFields): boolean {
-  return fields.permissionMode === 'full-access' || fields.permissionMode === 'full' || fields.permissionMode === 'bypassPermissions';
+  return isRoutineChangeFullAccess(fields);
 }
 
 function projectTailName(path: string | undefined, noProjectLabel: string): string {
@@ -69,18 +81,18 @@ function buildRoutineDiffRows(
     rows.push({
       key: 'name',
       label: c.fieldName,
-      after: after.name.length > 0 ? after.name : (entry.routineId ?? '—'),
+      after: visibleText(after.name.length > 0 ? after.name : (entry.routineId ?? '—')),
     });
     rows.push({
       key: 'schedule',
       label: c.fieldSchedule,
-      after: formatRoutineSchedule(after.schedule, lang),
+      after: visibleText(formatRoutineSchedule(after.schedule, lang)),
     });
     if (after.projectPath !== undefined && after.projectPath.length > 0) {
       rows.push({
         key: 'project',
         label: c.fieldProject,
-        after: projectTailName(after.projectPath, c.fieldNoProject),
+        after: visibleText(projectTailName(after.projectPath, c.fieldNoProject)),
       });
     }
     return rows;
@@ -93,8 +105,8 @@ function buildRoutineDiffRows(
     rows.push({
       key: 'name',
       label: c.fieldName,
-      before: isUpdate ? before.name : undefined,
-      after: after.name,
+      before: isUpdate ? visibleText(before.name) : undefined,
+      after: visibleText(after.name),
     });
   }
 
@@ -103,15 +115,15 @@ function buildRoutineDiffRows(
     rows.push({
       key: 'schedule',
       label: c.fieldSchedule,
-      before: isUpdate ? formatRoutineSchedule(before.schedule, lang) : undefined,
-      after: formatRoutineSchedule(after.schedule, lang),
+      before: isUpdate ? visibleText(formatRoutineSchedule(before.schedule, lang)) : undefined,
+      after: visibleText(formatRoutineSchedule(after.schedule, lang)),
     });
   }
 
   // Agent & model
-  const afterAgent = formatAgentWithModel(hostId, after.agentId, after.model, after.effort, store);
+  const afterAgent = visibleText(formatAgentWithModel(hostId, after.agentId, after.model, after.effort, store));
   const beforeAgent = before !== undefined
-    ? formatAgentWithModel(hostId, before.agentId, before.model, before.effort, store)
+    ? visibleText(formatAgentWithModel(hostId, before.agentId, before.model, before.effort, store))
     : '';
   if (!isUpdate || beforeAgent !== afterAgent) {
     rows.push({
@@ -123,8 +135,8 @@ function buildRoutineDiffRows(
   }
 
   // Project
-  const afterProject = projectTailName(after.projectPath, c.fieldNoProject);
-  const beforeProject = before !== undefined ? projectTailName(before.projectPath, c.fieldNoProject) : '';
+  const afterProject = visibleText(projectTailName(after.projectPath, c.fieldNoProject));
+  const beforeProject = before !== undefined ? visibleText(projectTailName(before.projectPath, c.fieldNoProject)) : '';
   if (!isUpdate || beforeProject !== afterProject) {
     rows.push({
       key: 'project',
@@ -248,7 +260,7 @@ export struct RoutineChangeLine {
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.threadText);
       if (this.entry.routine.name.length > 0) {
-        Text(`· ${this.entry.routine.name}`)
+        Text(`· ${visibleText(this.entry.routine.name)}`)
           .fontSize(13)
           .fontColor(this.palette.threadMuted)
           .maxLines(1)
@@ -288,18 +300,47 @@ export struct RoutineChangeBody {
   @Prop hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
-  @State promptExpanded: boolean = false;
+  @Prop promptOpen: boolean = false;
+  onPromptOpenChange: (open: boolean) => void = () => {};
 
   private showPrompt(): boolean {
-    if (this.entry.action === 'delete' || this.entry.action === 'run') return false;
-    if (this.entry.action === 'update' && this.entry.before !== undefined) {
-      return this.entry.before.prompt !== this.entry.routine.prompt;
-    }
-    return this.entry.routine.prompt.trim().length > 0;
+    return routineChangeShowsPrompt(this.entry);
+  }
+
+  private afterReadRoots(): string[] {
+    return this.entry.routine.readRoots ?? [];
+  }
+
+  private beforeReadRoots(): string[] {
+    if (this.entry.action !== 'update' || this.entry.before === undefined) return [];
+    const before = this.entry.before.readRoots ?? [];
+    if (routineReadRootsEqual(before, this.afterReadRoots())) return [];
+    return before;
+  }
+
+  private showReadRoots(): boolean {
+    if (this.entry.action === 'delete') return false;
+    return this.afterReadRoots().length > 0 || this.beforeReadRoots().length > 0;
   }
 
   build() {
     Column({ space: 8 }) {
+      if (routineChangeOutside(this.entry)) {
+        Row({ space: 6 }) {
+          YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.warning });
+          Text(yuyuRoutineText(this.lang).outsideMessageNote)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.warning)
+            .layoutWeight(1);
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+        .borderRadius(9)
+        .backgroundColor(this.palette.warningTint)
+        .alignItems(VerticalAlign.Center);
+      }
+
       if (isFullAccessRoutine(this.entry.routine) && this.entry.action !== 'delete') {
         Row({ space: 6 }) {
           YuyuIcon({ icon: 'shield', iconSize: 14, tint: this.palette.danger });
@@ -353,27 +394,62 @@ export struct RoutineChangeBody {
       }
       .width('100%');
 
+      if (this.showReadRoots()) {
+        Column({ space: 5 }) {
+          Row({ space: 6 }) {
+            YuyuIcon({ icon: 'alert', iconSize: 13, tint: this.palette.warning });
+            Text(yuyuRoutineText(this.lang).extraReadFolders)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.warning)
+              .layoutWeight(1);
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
+
+          if (this.beforeReadRoots().length > 0) {
+            ForEach(this.beforeReadRoots(), (rootPath: string, idx: number) => {
+              Text(visibleText(rootPath))
+                .fontSize(12)
+                .fontFamily(MONO_FONT_FAMILY)
+                .fontColor(this.palette.ink3)
+                .decoration({ type: TextDecorationType.LineThrough, color: this.palette.ink3 })
+                .wordBreak(WordBreak.BREAK_ALL)
+                .width('100%');
+            }, (rootPath: string, idx: number): string => `before-root-${idx}-${rootPath}`);
+          }
+
+          ForEach(this.afterReadRoots(), (rootPath: string, idx: number) => {
+            Text(visibleText(rootPath))
+              .fontSize(12.5)
+              .fontFamily(MONO_FONT_FAMILY)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.warning)
+              .wordBreak(WordBreak.BREAK_ALL)
+              .width('100%');
+          }, (rootPath: string, idx: number): string => `after-root-${idx}-${rootPath}`);
+        }
+        .width('100%')
+        .padding(10)
+        .borderRadius(10)
+        .backgroundColor(this.palette.warningTint)
+        .alignItems(HorizontalAlign.Start);
+      }
+
       if (this.showPrompt()) {
         Column({ space: 4 }) {
           Text(routineCopy(this.lang).rcPromptLabel)
             .fontSize(11)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink3);
-          Text(this.entry.routine.prompt)
-            .fontSize(12.5)
-            .lineHeight(18)
-            .fontColor(this.palette.prose)
-            .maxLines(this.promptExpanded ? 40 : 3)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
-          if (this.entry.routine.prompt.length > 140 || this.entry.routine.prompt.includes('\n')) {
-            Text(this.promptExpanded ? routineCopy(this.lang).rcPromptShowLess : routineCopy(this.lang).rcPromptShowMore)
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
-              .onClick((): void => {
-                this.promptExpanded = !this.promptExpanded;
-              });
-          }
+          ExpandableCode({
+            content: this.entry.routine.prompt,
+            open: this.promptOpen,
+            palette: this.palette,
+            lang: this.lang,
+            textSizeIndex: this.store.textSizeIndex,
+            onOpenChange: (open: boolean): void => this.onPromptOpenChange(open),
+          });
         }
         .width('100%')
         .padding(10)
@@ -408,6 +484,7 @@ export struct RoutineChangeCard {
   @Prop lang: AppLanguage = 'en';
   @Prop answersInDock: boolean = false;
   @State errorText: string = '';
+  @State private openedPromptKey: string = '';
   @State private pendingRev: number = 0;
   private pending: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingRev++;
@@ -416,6 +493,18 @@ export struct RoutineChangeCard {
 
   aboutToDisappear(): void {
     this.pending.dispose();
+  }
+
+  private promptOpen(): boolean {
+    return this.openedPromptKey.length > 0 && this.openedPromptKey === routineChangePromptKey(this.entry);
+  }
+
+  private setPromptOpen(open: boolean): void {
+    this.openedPromptKey = open ? routineChangePromptKey(this.entry) : '';
+  }
+
+  private promptNeedsExpand(): boolean {
+    return routineChangePromptHidden(this.entry, this.promptOpen());
   }
 
   private isBusy(): boolean {
@@ -432,10 +521,19 @@ export struct RoutineChangeCard {
 
   private submit(decision: RoutineChangeDecision): void {
     if (this.isBusy()) return;
+    if (decision === 'confirm' && this.promptNeedsExpand()) {
+      this.setPromptOpen(true);
+      return;
+    }
     this.errorText = '';
+    const expectedKey = routineChangePromptKey(this.entry);
     void this.pending.run(
       decision,
       async (): Promise<void> => {
+        if (decision === 'confirm' && routineChangeNeedsFullAccessAuth(this.entry)) {
+          const ok = await securityLock.confirmRoutineFullAccess(yuyuRoutineText(this.lang).allowFullAccess);
+          if (!ok || routineChangePromptKey(this.entry) !== expectedKey) return;
+        }
         await this.store.answerRoutineChange(this.sessionId, this.entry.id, decision);
       },
       {
@@ -497,6 +595,8 @@ export struct RoutineChangeCard {
           hostId: this.hostId,
           palette: this.palette,
           lang: this.lang,
+          promptOpen: this.promptOpen(),
+          onPromptOpenChange: (open: boolean): void => this.setPromptOpen(open),
         });
 
         if (this.errorText.length > 0) {
@@ -579,13 +679,46 @@ export struct RoutineChangeDock {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop busy: boolean = false;
+  @State private openedPromptKey: string = '';
+  @State private verifying: boolean = false;
   onDecision?: (decision: RoutineChangeDecision) => void;
+
+  private promptOpen(): boolean {
+    return this.openedPromptKey.length > 0 && this.openedPromptKey === routineChangePromptKey(this.entry);
+  }
+
+  private setPromptOpen(open: boolean): void {
+    this.openedPromptKey = open ? routineChangePromptKey(this.entry) : '';
+  }
+
+  private promptNeedsExpand(): boolean {
+    return routineChangePromptHidden(this.entry, this.promptOpen());
+  }
 
   private confirmButtonColor(): string {
     if (this.entry.action === 'delete' || isFullAccessRoutine(this.entry.routine)) {
       return this.palette.danger;
     }
     return this.palette.control;
+  }
+
+  private async confirmDock(): Promise<void> {
+    if (this.busy || this.verifying) return;
+    if (this.promptNeedsExpand()) {
+      this.setPromptOpen(true);
+      return;
+    }
+    const expectedKey = routineChangePromptKey(this.entry);
+    if (routineChangeNeedsFullAccessAuth(this.entry)) {
+      this.verifying = true;
+      try {
+        const ok = await securityLock.confirmRoutineFullAccess(yuyuRoutineText(this.lang).allowFullAccess);
+        if (!ok || routineChangePromptKey(this.entry) !== expectedKey) return;
+      } finally {
+        this.verifying = false;
+      }
+    }
+    if (this.onDecision !== undefined) this.onDecision('confirm');
   }
 
   build() {
@@ -596,6 +729,8 @@ export struct RoutineChangeDock {
         hostId: this.hostId,
         palette: this.palette,
         lang: this.lang,
+        promptOpen: this.promptOpen(),
+        onPromptOpenChange: (open: boolean): void => this.setPromptOpen(open),
       });
 
       Row({ space: 8 }) {
@@ -616,7 +751,7 @@ export struct RoutineChangeDock {
 
         Button({ type: ButtonType.Normal }) {
           Row({ space: 6 }) {
-            if (this.busy) {
+            if (this.busy || this.verifying) {
               TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
             }
             Text(routineChangeConfirmLabel(this.entry.action, this.lang))
@@ -629,9 +764,9 @@ export struct RoutineChangeDock {
         .layoutWeight(1.5)
         .borderRadius(11)
         .backgroundColor(this.confirmButtonColor())
-        .enabled(!this.busy)
+        .enabled(!this.busy && !this.verifying)
         .onClick((): void => {
-          if (this.onDecision !== undefined) this.onDecision('confirm');
+          void this.confirmDock();
         });
       }
       .width('100%');

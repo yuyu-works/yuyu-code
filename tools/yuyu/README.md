@@ -105,6 +105,7 @@ Only stable `vX.Y.Z` tags, optionally followed by a numeric `+build`, participat
 ```sh
 node tools/yuyu/sync-upstream.mjs status
 node tools/yuyu/sync-upstream.mjs merge
+node tools/yuyu/sync-upstream.mjs merge main relay
 ```
 
 - `status` compares releases to the file on `origin/main`. It exits 0 when current, 4 when an
@@ -114,6 +115,12 @@ node tools/yuyu/sync-upstream.mjs merge
   only the latest stable release if it is newer than the recorded base. Missing commits, no
   stable tags or a diverged release stop the sync. Check the tag source and fetch the complete
   public release history before retrying.
+- A recorded base is a release commit, or a commit of the source's `dev` that a later release was
+  squashed from. The script reads that `dev` commit from the release's subject and checks that its
+  files are the release's. It merges only releases.
+- `merge` followed by names from the first column, such as `merge ios` or `merge main relay`, visits
+  only those sources, still in table order. An unknown name is an error. Give the same names when
+  you repeat `merge` after a conflict.
 - For each update, `rename-upstream.mjs` maps both public commits with the same rules in
   [`rename/`](./rename/) and places each tree at its destination. A three-way merge then applies
   what changed between the two as one commit and stages the updated commit ID. The public commits
@@ -479,9 +486,11 @@ checkout bundles, signs it and puts nothing online:
 )
 ```
 
-An app uses the list with the higher number, `sequence`: the one online or the one it bundles. So
-`<number>` has to be above both, and an app whose own list has a higher number than the one online
-reads nothing of that one, such as after a release that raised it, until there is a new one.
+An app uses whichever list has the later `updatedAt` timestamp (using the online list on a tie):
+served and bundled lists maintain independent `sequence` numbers, so `sequence` does not decide
+between them. `<number>` still has to be above the bundled `sequence` when generating a new file,
+and the script stamps `updatedAt` with the current UTC time so a freshly generated online list
+supersedes older bundled lists.
 
 `--letter`, which may be left out, names a file with a letter for people who have no key for YUYU.API
 yet. These fields of it, and no others, go into that preset's entry:

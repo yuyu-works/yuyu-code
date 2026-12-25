@@ -7,7 +7,9 @@ import {
   canSubmitExtensionChangeAnswer,
   classifyExtensionChangeError,
   createExtensionChangeAnswerState,
+  previewText,
   resolveExtensionChangeCardState,
+  visibleText,
 } from '@yuyu/kit';
 import type {
   ExtensionChangeAnswerState,
@@ -19,15 +21,19 @@ import type {
 import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { requestStrings } from '../theme/RequestStrings';
 import { scaledFont } from '../theme/Typography';
 import {
   extensionChangeAlreadyAnsweredText,
+  EXTENSION_DOCK_PREVIEW_LIMIT,
   extensionChangeConfirmLabel,
   extensionChangeDeclineLabel,
+  extensionChangeDockPreviewRows,
   extensionChangeErrorText,
   extensionChangeHeading,
   extensionChangeInFlightLabel,
   extensionChangePreviewRows,
+  extensionDockHasHidden,
   extensionChangeRetryLabel,
   extensionChangeSettledLineText,
   extensionChangeStatusLabel,
@@ -46,29 +52,53 @@ struct ExtensionChangePreviewBody {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop compact: boolean = false;
+  @Prop expanded: boolean = true;
+  onExpand: () => void = () => {};
 
   private rows(): ExtensionPreviewRow[] {
-    return extensionChangePreviewRows(this.entry, this.lang);
+    return this.compact
+      ? extensionChangeDockPreviewRows(this.entry, this.lang)
+      : extensionChangePreviewRows(this.entry, this.lang);
+  }
+
+  private visibleRows(): ExtensionPreviewRow[] {
+    const all = this.rows();
+    if (!this.compact || this.expanded) return all;
+    return all.slice(0, EXTENSION_DOCK_PREVIEW_LIMIT);
+  }
+
+  private rowValueText(value: string): string {
+    if (this.compact && !this.expanded) return previewText(value).text;
+    return visibleText(value);
   }
 
   build() {
     Column({ space: 6 }) {
-      ForEach(this.rows(), (row: ExtensionPreviewRow, idx: number) => {
+      ForEach(this.visibleRows(), (row: ExtensionPreviewRow, idx: number) => {
         Row({ space: 8 }) {
-          Text(row.label)
+          Text(visibleText(row.label))
             .fontSize(scaledFont(this.compact ? 11.5 : 12, this.textSizeIndex))
             .fontColor(this.palette.ink3)
             .width(84)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
-          Text(row.value)
+          Text(this.rowValueText(row.value))
             .fontSize(scaledFont(this.compact ? 12 : 12.5, this.textSizeIndex))
             .fontColor(this.palette.ink)
+            .wordBreak(WordBreak.BREAK_ALL)
             .layoutWeight(1);
         }
         .width('100%')
         .alignItems(VerticalAlign.Top);
       }, (row: ExtensionPreviewRow, idx: number): string => extensionPreviewRowKey(this.entry.id, this.lang, idx, row));
+      if (this.compact && extensionDockHasHidden(this.rows(), this.expanded)) {
+        Text(requestStrings(this.lang).targetOpen)
+          .fontSize(scaledFont(12, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.control)
+          .padding({ top: 2, bottom: 2 })
+          .onClick((): void => this.onExpand());
+      }
     }
     .width('100%')
     .padding({ left: 10, right: 10, top: 8, bottom: 8 })
@@ -366,7 +396,20 @@ export struct ExtensionChangeDock {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  @State expandedKey: string = '';
   onSubmit: (decision: ExtensionChangeDecision) => void = () => {};
+
+  private expandKey(): string {
+    return `${this.entry.id}\n${this.entry.action}\n${this.entry.install?.title ?? ''}\n${this.entry.items.length}`;
+  }
+
+  private isExpanded(): boolean {
+    return this.expandedKey === this.expandKey();
+  }
+
+  private hasHiddenPreview(): boolean {
+    return extensionDockHasHidden(extensionChangeDockPreviewRows(this.entry, this.lang), this.isExpanded());
+  }
 
   private cardState(): ExtensionChangeCardState {
     return resolveExtensionChangeCardState(this.entry, this.answerState);
@@ -406,11 +449,13 @@ export struct ExtensionChangeDock {
           lang: this.lang,
           textSizeIndex: this.textSizeIndex,
           compact: true,
+          expanded: this.isExpanded(),
+          onExpand: (): void => { this.expandedKey = this.expandKey(); },
         });
       }
       .width('100%')
-      .constraintSize({ maxHeight: 180 })
-      .scrollBar(BarState.Off);
+      .constraintSize({ maxHeight: this.isExpanded() ? 320 : 180 })
+      .scrollBar(BarState.On);
 
       if (this.cardState().kind === 'already_answered') {
         Row({ space: 6 }) {
@@ -464,26 +509,38 @@ export struct ExtensionChangeDock {
         }
 
         Column({ space: 7 }) {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 6 }) {
-              if (this.cardState().busy && this.cardState().decision === 'confirm') {
-                TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 13 });
-              } else {
-                YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.primaryInk });
+          if (this.hasHiddenPreview()) {
+            Button(requestStrings(this.lang).targetOpen)
+              .width('100%')
+              .height(44)
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryInk)
+              .backgroundColor(this.palette.primaryBg)
+              .borderRadius(13)
+              .onClick((): void => { this.expandedKey = this.expandKey(); });
+          } else {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.cardState().busy && this.cardState().decision === 'confirm') {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 13 });
+                } else {
+                  YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.primaryInk });
+                }
+                Text(this.confirmButtonText())
+                  .fontSize(scaledFont(14.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk)
+                  .maxLines(1);
               }
-              Text(this.confirmButtonText())
-                .fontSize(scaledFont(14.5, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
-                .maxLines(1);
             }
+            .width('100%')
+            .height(44)
+            .backgroundColor(this.palette.primaryBg)
+            .borderRadius(13)
+            .enabled(this.online && !this.dockBusy && this.cardState().interactive)
+            .onClick((): void => { this.onSubmit('confirm'); });
           }
-          .width('100%')
-          .height(44)
-          .backgroundColor(this.palette.primaryBg)
-          .borderRadius(13)
-          .enabled(this.online && !this.dockBusy && this.cardState().interactive)
-          .onClick((): void => { this.onSubmit('confirm'); });
 
           Button({ type: ButtonType.Normal }) {
             Row({ space: 5 }) {

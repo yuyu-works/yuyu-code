@@ -21,7 +21,8 @@ import {
   shouldMountFleetSidebarSurface,
 } from '@shared/fleet-harness-updates'
 import { DAEMON_UPDATE_COMMAND } from '@shared/fleet-updates'
-import { resolveFleetTargetReleaseNotesTarget } from '@shared/updates'
+import { resolveFleetTargetReleaseNotesTarget, skippableVersion } from '@shared/updates'
+import { harnessOf } from '@shared/thread'
 import { BrandIcon } from '@renderer/components/brand'
 import { CommandLine } from '@renderer/components/command-line'
 import { Button } from '@renderer/components/ui/button'
@@ -40,6 +41,8 @@ import {
   openFleetUpdatesSettings,
   openHostSettingsItem,
 } from '@renderer/features/settings/host-sections'
+import { openProxySettings } from '@renderer/features/settings/proxy-action'
+import { i18n } from '@renderer/lib/i18n'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -75,6 +78,7 @@ import {
   skipFailedFleetHarness,
   skipFleetHarnessUpdates,
 } from './harness-updates'
+import { skipVersionOn } from './skip-version'
 import { CARD_BUTTON } from './update-actions'
 import { BetaMiniPill } from './beta-verification-well'
 import { BrowserExtensionMark, UpdateMark } from './update-parts'
@@ -200,7 +204,7 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
         void window.kettu.updates.download()
         return
       case 'open-harness-settings':
-        openHostSettingsItem(action.hostId, 'harnesses', action.agentId)
+        openHostSettingsItem(action.hostId, 'harnesses', harnessOf(action.agentId))
         return
       default:
         openFleetUpdatesSettings({ focusRow: task.focusRow })
@@ -461,6 +465,12 @@ function FleetReviewPopover({
   const [expandedCommands, setExpandedCommands] = useState<Record<string, boolean>>({})
   const kettuProgram = view.programs.find((p) => p.id === 'kettu') ?? null
   const highestTargetVersion = kettuProgram?.version ?? fleet.summary.highestTargetVersion
+  // A computer whose Kettu is too old to skip is left as it is.
+  const skippable = fleet.summary.primaryNodes.filter(
+    (node) =>
+      (node.phase === 'available' || node.phase === 'ready') &&
+      skippableVersion(node.status) !== null,
+  )
   const sections = deriveFleetPopoverSections({
     viewState: view.state,
     tasks: view.tasks,
@@ -512,7 +522,7 @@ function FleetReviewPopover({
         return
       case 'open-harness-settings':
         onClose()
-        openHostSettingsItem(action.hostId, 'harnesses', action.agentId)
+        openHostSettingsItem(action.hostId, 'harnesses', harnessOf(action.agentId))
         return
     }
   }
@@ -604,6 +614,18 @@ function FleetReviewPopover({
                     >
                       {task.sub}
                     </div>
+                    {task.network && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose()
+                          openProxySettings(task.hostId)
+                        }}
+                        className="rounded-xs text-caption text-secondary underline decoration-border-strong underline-offset-2 outline-none hover:text-primary hover:decoration-current focus-visible:focus-ring"
+                      >
+                        {i18n.t('settings:agents.task.proxySettings')}
+                      </button>
+                    )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     {task.skipAction && (
@@ -700,9 +722,29 @@ function FleetReviewPopover({
                   </Button>
                 </div>
               ) : (
-                <span className="max-w-36 shrink-0 truncate text-small text-tertiary">
-                  {program.hosts.join(t('fleet.hostSeparator'))}
-                </span>
+                <>
+                  <span className="max-w-36 shrink-0 truncate text-small text-tertiary">
+                    {program.hosts.join(t('fleet.hostSeparator'))}
+                  </span>
+                  {program.id === 'kettu' && skippable.length > 0 && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      title={t('version.skipOn', {
+                        hosts: skippable
+                          .map((node) => (node.isSelf ? t('fleet.thisComputer') : node.name))
+                          .join(t('fleet.hostSeparator')),
+                      })}
+                      onClick={() => {
+                        onClose()
+                        void skipVersionOn(skippable.map((node) => node.id))
+                      }}
+                      className={CARD_BUTTON}
+                    >
+                      {t('review.skip')}
+                    </Button>
+                  )}
+                </>
               )}
             </li>
           ))}

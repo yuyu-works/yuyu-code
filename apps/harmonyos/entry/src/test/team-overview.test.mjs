@@ -33,6 +33,7 @@ async function overview({ isAsking = true, before = () => {}, ...props } = {}) {
   const seen = { menu: [], panorama: null };
   Object.assign(pages.parts, serverCopy, {
     yuyuUiCopy, botWorkAskedInChats, showsAskedAccess: () => false, stringsFor: () => ({}),
+    setTimeout: (fn) => { fn(); return 1; }, clearTimeout: () => {},
     wrapBuilder: (build) => build,
     ComponentContent: class { constructor(_, __, { items }) { seen.menu = items; } },
     OverviewPanoramaView: (given) => { seen.panorama = given; },

@@ -30,6 +30,7 @@ import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow } from '../components/BackStep';
 
 function copyPublisherUrl(text: string): void {
   try {
@@ -110,7 +111,7 @@ export struct MarketplacePublisherPage {
       // Top bar
       Row({ space: 10 }) {
         Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+          BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
         }
         .width(40)
         .height(40)
@@ -282,6 +283,7 @@ export struct MarketplacePublisherPage {
         .width('100%')
         .padding({ left: 16, right: 16, top: 4, bottom: 32 + this.bottomInset });
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
     }

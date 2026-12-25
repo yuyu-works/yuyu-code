@@ -30,6 +30,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent } from '../state/LiveSessions';
+import { BackgroundWait } from './BackgroundWait';
 import type { ThemePalette } from '../theme/Palette';
 import { formatRoutineDateTime } from '../theme/RoutineStrings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -468,7 +469,7 @@ export struct RemoteDelegationEntryCard {
     return sessionStrings(this.lang).remoteOpenSession;
   }
 
-  private startedStatus(): 'needsApproval' | 'failed' | 'stopped' | 'offline' | 'running' | 'done' {
+  private startedStatus(): 'needsApproval' | 'failed' | 'stopped' | 'offline' | 'running' | 'background' | 'done' {
     const reportOutcome = this.settledReport?.outcome;
     if (reportOutcome === 'failed') return 'failed';
     if (reportOutcome === 'stopped') return 'stopped';
@@ -478,6 +479,7 @@ export struct RemoteDelegationEntryCard {
       if (live.pendingRequestCount > 0 || live.phase === 'needs_you' || live.needsYouReason !== undefined) {
         return 'needsApproval';
       }
+      if (live.phase === 'background') return 'background';
       if (live.phase === 'running' || live.status === 'running') return 'running';
       if (live.lastTurnReason === 'error' || live.status === 'failed' || live.phase === 'error') return 'failed';
       if (live.lastTurnReason === 'cancelled' || live.lastTurnReason === 'stopped') return 'stopped';
@@ -524,16 +526,13 @@ export struct RemoteDelegationEntryCard {
   @Builder
   private StatusBadge() {
     if (this.startedStatus() === 'needsApproval') {
-      Row({ space: 4 }) {
-        Column().width(6).height(6).borderRadius(3).backgroundColor(this.palette.attDot);
-        Text(sessionStrings(this.lang).remoteStatusNeedsApproval)
-          .fontSize(scaledFont(11.5, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.att);
-      }
-      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-      .borderRadius(999)
-      .backgroundColor(this.palette.attTint);
+      Text(sessionStrings(this.lang).remoteStatusNeedsApproval)
+        .fontSize(scaledFont(11.5, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.att)
+        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+        .borderRadius(999)
+        .backgroundColor(this.palette.attTint);
     } else if (this.startedStatus() === 'failed') {
       Row({ space: 4 }) {
         YuyuIcon({ icon: 'alert-circle', iconSize: 12, tint: this.palette.dangerStrong });
@@ -581,6 +580,15 @@ export struct RemoteDelegationEntryCard {
       .padding({ left: 7, right: 7, top: 2, bottom: 2 })
       .borderRadius(999)
       .backgroundColor(this.palette.controlTint);
+    } else if (this.startedStatus() === 'background') {
+      BackgroundWait({
+        palette: this.palette,
+        language: this.lang,
+        textSize: scaledFont(11.5, this.textSizeIndex),
+      })
+        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+        .borderRadius(999)
+        .backgroundColor(this.palette.subtle);
     } else {
       Row({ space: 4 }) {
         YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.ok });
@@ -1129,11 +1137,6 @@ export struct AlsoOpenOnCapsule {
   build() {
     if (this.viewers.length > 0) {
       Row({ space: 6 }) {
-        Column()
-          .width(7)
-          .height(7)
-          .borderRadius(3.5)
-          .backgroundColor(this.palette.online);
         Text(this.label())
           .fontSize(scaledFont(12, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)

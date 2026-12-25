@@ -21,7 +21,8 @@ import type { OutsideReader } from '../outside-sessions'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import type { MapperEffect } from '../session-updates'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadStore } from '../threads/store'
@@ -153,13 +154,19 @@ async function setup(
     cancel: async () => {},
     closeSession: async () => {},
   }
-  const capabilities = {
+  const capabilitiesOf = (agentId: string) => ({
     loadSession: true,
     resumeSession: true,
     steering: true,
+    ...(agentId === 'claude-code' || agentId === 'codex' || agentId === 'opencode'
+      ? { stepSteering: true }
+      : {}),
     prompt: { image: false, audio: false, embeddedContext: false },
-  }
-  const runtime = { init: { capabilities }, connection }
+  })
+  const runtimeOf = (agentId: string) => ({
+    init: { capabilities: capabilitiesOf(agentId) },
+    connection,
+  })
   const file = sessionsFile(dir, () => {})
   const sessions = new SessionManager({
     platform: 'darwin',
@@ -170,10 +177,10 @@ async function setup(
       runningConfig: () => null,
       sessionsChanged: () => {},
       restoreConfig: (_agentId: string, config: unknown[]) => config,
-      status: () => ({ capabilities, limits: [] }),
+      status: (agentId: string) => ({ capabilities: capabilitiesOf(agentId), limits: [] }),
       whileOpening: (_agentId: string, start: Promise<unknown>) => start,
-      runtime: () => runtime,
-      ensureReady: async () => runtime,
+      runtime: (agentId: string) => runtimeOf(agentId),
+      ensureReady: async (agentId: string) => runtimeOf(agentId),
       name: () => 'Agent',
       signedIn: () => {},
       authRequired: () => {},
@@ -484,7 +491,10 @@ describe('what a session sends out', () => {
       // Nor once another session had a part in what it went on with.
       h.waits(true)
       h.waits(false, 'activity')
+      const beforeTell = h.got.length
       await h.tell('own', from('owner'))
+      h.waits(true)
+      await vi.waitFor(() => expect(h.got).toHaveLength(beforeTell + 1), PATIENT)
       h.waits(true)
       expect(await writes()).toEqual(['unattended', true])
       await h.ended('own')

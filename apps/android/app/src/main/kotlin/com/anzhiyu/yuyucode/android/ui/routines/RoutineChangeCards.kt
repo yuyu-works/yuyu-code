@@ -13,10 +13,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,6 +48,10 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.home.projectDisplayName
+import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
+import com.anzhiyu.yuyucode.android.ui.requests.LocalRequestFolds
+import com.anzhiyu.yuyucode.android.ui.requests.RegisterRequestFold
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineChangeEntry
@@ -61,6 +63,7 @@ internal enum class RoutineChangeField {
     ENABLED,
     SCHEDULE,
     PROJECT,
+    READ_ROOTS,
     AGENT,
     SCOPE,
     PERMISSION_MODE,
@@ -82,6 +85,7 @@ internal fun routineChangeFieldsFor(action: RoutineChangeEntry.Action): List<Rou
         RoutineChangeField.NAME,
         RoutineChangeField.SCHEDULE,
         RoutineChangeField.PROJECT,
+        RoutineChangeField.READ_ROOTS,
         RoutineChangeField.AGENT,
         RoutineChangeField.SCOPE,
         RoutineChangeField.PERMISSION_MODE,
@@ -93,6 +97,7 @@ internal fun routineChangeFieldsFor(action: RoutineChangeEntry.Action): List<Rou
         RoutineChangeField.ENABLED,
         RoutineChangeField.SCHEDULE,
         RoutineChangeField.PROJECT,
+        RoutineChangeField.READ_ROOTS,
         RoutineChangeField.AGENT,
         RoutineChangeField.SCOPE,
         RoutineChangeField.PERMISSION_MODE,
@@ -107,6 +112,7 @@ internal fun routineChangeFieldsFor(action: RoutineChangeEntry.Action): List<Rou
     )
     RoutineChangeEntry.Action.RUN -> listOf(
         RoutineChangeField.NAME,
+        RoutineChangeField.READ_ROOTS,
         RoutineChangeField.SCOPE,
         RoutineChangeField.PERMISSION_MODE,
         RoutineChangeField.ALLOW_SUBSESSIONS,
@@ -127,35 +133,42 @@ internal fun buildRoutineChangeRows(
         if (entry.before == null) {
             if (field == RoutineChangeField.PERMISSION_MODE && entry.routine.permissionMode == null) continue
             if (field == RoutineChangeField.ALLOW_SUBSESSIONS && entry.routine.allowSubsessions != true) continue
+            if (field == RoutineChangeField.READ_ROOTS && entry.routine.readRoots.isNullOrEmpty()) continue
         }
-        val to = formatRoutineFieldValue(
-            field = field,
-            routine = entry.routine,
-            resolveProjectName = resolveProjectName,
-            resolveAgentName = resolveAgentName,
-            isChinese = isChinese,
-            resolveModelName = resolveModelName,
-            resolveEffortName = resolveEffortName,
-        )
-        val from = entry.before?.let {
+        val to = visibleRequestText(
             formatRoutineFieldValue(
                 field = field,
-                routine = it,
+                routine = entry.routine,
                 resolveProjectName = resolveProjectName,
                 resolveAgentName = resolveAgentName,
                 isChinese = isChinese,
                 resolveModelName = resolveModelName,
                 resolveEffortName = resolveEffortName,
+            ),
+        )
+        val from = entry.before?.let {
+            visibleRequestText(
+                formatRoutineFieldValue(
+                    field = field,
+                    routine = it,
+                    resolveProjectName = resolveProjectName,
+                    resolveAgentName = resolveAgentName,
+                    isChinese = isChinese,
+                    resolveModelName = resolveModelName,
+                    resolveEffortName = resolveEffortName,
+                ),
             )
         }
         if (entry.before != null && field != RoutineChangeField.NAME && from == to) continue
+        val isDanger = (field == RoutineChangeField.PERMISSION_MODE &&
+            entry.routine.permissionMode == RoutineChangeEntry.PermissionMode.FullAccess) ||
+            (field == RoutineChangeField.READ_ROOTS && !entry.routine.readRoots.isNullOrEmpty())
         rows.add(
             RoutineChangeRow(
                 field = field,
                 from = if (from == to) null else from,
                 to = to,
-                danger = field == RoutineChangeField.PERMISSION_MODE &&
-                    entry.routine.permissionMode == RoutineChangeEntry.PermissionMode.FullAccess,
+                danger = isDanger,
             ),
         )
     }
@@ -167,6 +180,7 @@ internal fun routineChangeFieldLabel(field: RoutineChangeField): String = when (
     RoutineChangeField.ENABLED -> YuyuStrings.t("State")
     RoutineChangeField.SCHEDULE -> YuyuStrings.t("Schedule (routine)")
     RoutineChangeField.PROJECT -> YuyuStrings.t("Project")
+    RoutineChangeField.READ_ROOTS -> YuyuStrings.t("Extra readable folders")
     RoutineChangeField.AGENT -> YuyuStrings.t("Agent")
     RoutineChangeField.SCOPE -> YuyuStrings.t("Permissions")
     RoutineChangeField.PERMISSION_MODE -> YuyuStrings.t("Session permission mode")
@@ -189,6 +203,11 @@ internal fun formatRoutineFieldValue(
         if (isChinese) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH,
     )
     RoutineChangeField.PROJECT -> routine.projectPath?.let(resolveProjectName) ?: YuyuStrings.t("No project")
+    RoutineChangeField.READ_ROOTS -> routine.readRoots
+        ?.filter { it.isNotBlank() }
+        ?.takeIf { it.isNotEmpty() }
+        ?.joinToString("\n")
+        ?: YuyuStrings.t("None")
     RoutineChangeField.AGENT -> listOfNotNull(
         resolveAgentName(routine.agentId),
         resolveModelName(routine.agentId, routine.model),
@@ -236,11 +255,46 @@ internal fun shouldShowRoutinePrompt(entry: RoutineChangeEntry): Boolean {
     return entry.routine.prompt.isNotBlank() || !before?.prompt.isNullOrBlank()
 }
 
+internal fun routineChangeOutsideLabel(entry: RoutineChangeEntry): String? =
+    if (entry.hold?.outside == true) YuyuStrings.t("From an outside message") else null
+
+/** Session permission mode row shown on Home's compact routine card, matching the detailed card. */
+internal fun routineChangeCompactPermissionModeRow(entry: RoutineChangeEntry): RoutineChangeRow? {
+    if (entry.action == RoutineChangeEntry.Action.DELETE) return null
+    val toMode = entry.routine.permissionMode
+    val fromMode = entry.before?.permissionMode
+    val changed = entry.before != null && fromMode != toMode
+    if (!changed && toMode == null) return null
+    val toText = visibleRequestText(formatRoutinePermissionMode(toMode))
+    val fromText = if (changed) visibleRequestText(formatRoutinePermissionMode(fromMode)) else null
+    return RoutineChangeRow(
+        field = RoutineChangeField.PERMISSION_MODE,
+        from = fromText,
+        to = toText,
+        danger = toMode == RoutineChangeEntry.PermissionMode.FullAccess,
+    )
+}
+
+/** Label for the primary action button on a routine confirmation card. */
+internal fun routineChangeConfirmLabel(
+    action: RoutineChangeEntry.Action,
+    showingAll: Boolean,
+): String = if (showingAll) {
+    YuyuStrings.t("Show all")
+} else {
+    when (action) {
+        RoutineChangeEntry.Action.CREATE -> YuyuStrings.t("Create")
+        RoutineChangeEntry.Action.UPDATE -> YuyuStrings.t("Change")
+        RoutineChangeEntry.Action.DELETE -> YuyuStrings.t("Delete")
+        RoutineChangeEntry.Action.RUN -> YuyuStrings.t("Run")
+    }
+}
+
 internal fun isRoutinePromptLong(entry: RoutineChangeEntry): Boolean {
     val before = entry.before
     val promptChanged = before != null && before.prompt != entry.routine.prompt
-    val current = entry.routine.prompt
-    val prior = if (promptChanged) before.prompt else ""
+    val current = visibleRequestText(entry.routine.prompt)
+    val prior = if (promptChanged) visibleRequestText(before.prompt) else ""
     return current.length > 120 || '\n' in current || prior.length > 120 || '\n' in prior
 }
 
@@ -623,7 +677,16 @@ fun RoutineChangeRequestBody(
     val isZh = remember(langVersion) { YuyuStrings.isChinese() }
     val locale = if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
 
+    val outsideLabel = remember(entry.hold) { routineChangeOutsideLabel(entry) }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!outsideLabel.isNullOrBlank()) {
+            HostBanner(
+                text = outsideLabel,
+                icon = YuyuIcon.Alert,
+                tone = "warn",
+            )
+        }
         if (compact) {
             RoutineChangeCompactSummary(entry = entry, locale = locale)
         } else {
@@ -635,24 +698,26 @@ fun RoutineChangeRequestBody(
             )
         }
 
-        val confirmStyle = if (entry.action == RoutineChangeEntry.Action.DELETE) {
+        val showingAll = LocalRequestFolds.current?.any == true
+        val confirmStyle = if (showingAll) {
+            YuyuButtonStyle.Primary
+        } else if (entry.action == RoutineChangeEntry.Action.DELETE) {
             YuyuButtonStyle.Danger
         } else {
             YuyuButtonStyle.Primary
         }
-        val confirmIcon = when (entry.action) {
-            RoutineChangeEntry.Action.CREATE,
-            RoutineChangeEntry.Action.UPDATE,
-            -> YuyuIcon.Check
-            RoutineChangeEntry.Action.DELETE -> YuyuIcon.Trash
-            RoutineChangeEntry.Action.RUN -> YuyuIcon.Play
+        val confirmIcon = if (showingAll) {
+            YuyuIcon.ChevronDown
+        } else {
+            when (entry.action) {
+                RoutineChangeEntry.Action.CREATE,
+                RoutineChangeEntry.Action.UPDATE,
+                -> YuyuIcon.Check
+                RoutineChangeEntry.Action.DELETE -> YuyuIcon.Trash
+                RoutineChangeEntry.Action.RUN -> YuyuIcon.Play
+            }
         }
-        val confirmText = when (entry.action) {
-            RoutineChangeEntry.Action.CREATE -> YuyuStrings.t("Create")
-            RoutineChangeEntry.Action.UPDATE -> YuyuStrings.t("Change")
-            RoutineChangeEntry.Action.DELETE -> YuyuStrings.t("Delete")
-            RoutineChangeEntry.Action.RUN -> YuyuStrings.t("Run")
-        }
+        val confirmText = routineChangeConfirmLabel(entry.action, showingAll)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -706,14 +771,14 @@ private fun RoutineChangeCompactSummary(
         SelectionContainer(modifier = Modifier.weight(1f)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = entry.routine.name,
+                    text = visibleRequestText(entry.routine.name),
                     style = YuyuType.facts.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
                     color = colors.ink,
                     softWrap = true,
                 )
                 if (entry.action != RoutineChangeEntry.Action.RUN) {
                     Text(
-                        text = scheduleText,
+                        text = visibleRequestText(scheduleText),
                         style = YuyuType.tag,
                         color = colors.ink3,
                         softWrap = true,
@@ -723,38 +788,99 @@ private fun RoutineChangeCompactSummary(
         }
     }
 
+    val permissionModeRow = remember(entry) { routineChangeCompactPermissionModeRow(entry) }
+    if (permissionModeRow != null) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.subtle)
+                .padding(horizontal = 11.dp, vertical = 2.dp),
+        ) {
+            RoutineChangeFactRow(
+                label = routineChangeFieldLabel(permissionModeRow.field),
+                row = permissionModeRow,
+                agentId = entry.routine.agentId,
+            )
+        }
+    }
+
+    val readRoots = entry.routine.readRoots.orEmpty().filter { it.isNotBlank() }
+    if (readRoots.isNotEmpty() && entry.action != RoutineChangeEntry.Action.DELETE) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.subtle)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = YuyuStrings.t("Extra readable folders"),
+                style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.dangerStrong,
+            )
+            Text(
+                text = visibleRequestText(readRoots.joinToString("\n")),
+                style = YuyuType.facts,
+                color = colors.dangerStrong,
+                softWrap = true,
+            )
+        }
+    }
+
     val before = entry.before
+    val isPromptPreview = (entry.action == RoutineChangeEntry.Action.CREATE && entry.routine.prompt.isNotBlank()) ||
+        (entry.action == RoutineChangeEntry.Action.UPDATE && before != null && before.prompt != entry.routine.prompt && entry.routine.prompt.isNotBlank())
     val previewNote = when {
-        entry.action == RoutineChangeEntry.Action.CREATE && entry.routine.prompt.isNotBlank() ->
-            entry.routine.prompt.trim()
-        entry.action == RoutineChangeEntry.Action.UPDATE &&
-            before != null &&
-            before.prompt != entry.routine.prompt &&
-            entry.routine.prompt.isNotBlank() ->
-            entry.routine.prompt.trim()
+        isPromptPreview -> visibleRequestText(entry.routine.prompt.trim())
         entry.action == RoutineChangeEntry.Action.DELETE && (entry.sessions ?: 0) > 0 ->
             YuyuStrings.tf("Its %lld run sessions are deleted with it.", entry.sessions ?: 0)
         else -> null
     }
+    var previewExpanded by remember(entry.id) { mutableStateOf(false) }
+    var previewCut by remember(entry.id) { mutableStateOf(false) }
+    val previewLong = isPromptPreview && isRoutinePromptLong(entry)
+    RegisterRequestFold(folded = isPromptPreview && (previewLong || previewCut) && !previewExpanded) {
+        previewExpanded = true
+    }
     if (!previewNote.isNullOrBlank()) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .width(2.dp)
-                    .heightIn(min = 18.dp)
-                    .background(colors.lineStrong, RoundedCornerShape(1.dp)),
-            )
-            Text(
-                text = previewNote,
-                style = YuyuType.facts,
-                color = colors.threadMuted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .heightIn(min = 18.dp)
+                        .background(colors.lineStrong, RoundedCornerShape(1.dp)),
+                )
+                Text(
+                    text = previewNote,
+                    style = YuyuType.facts,
+                    color = colors.threadMuted,
+                    maxLines = if (!isPromptPreview || previewExpanded) Int.MAX_VALUE else 2,
+                    overflow = if (!isPromptPreview || previewExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    onTextLayout = { if (isPromptPreview && !previewExpanded && it.hasVisualOverflow) previewCut = true },
+                    softWrap = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (isPromptPreview && (previewLong || previewCut || previewExpanded)) {
+                Text(
+                    text = if (previewExpanded) YuyuStrings.t("Show less") else YuyuStrings.t("Show all"),
+                    style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
+                    color = colors.control,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { previewExpanded = !previewExpanded }
+                        .padding(vertical = 2.dp),
+                )
+            }
         }
     }
 }
@@ -768,6 +894,7 @@ private fun RoutineChangeDetailedBody(
 ) {
     val colors = Palette.colors
     var promptExpanded by remember(entry.id) { mutableStateOf(false) }
+    var promptCut by remember(entry.id) { mutableStateOf(false) }
 
     val rows = remember(entry, hostState, isChinese) {
         buildRoutineChangeRows(
@@ -789,13 +916,13 @@ private fun RoutineChangeDetailedBody(
     val before = entry.before
     val promptChanged = before != null && before.prompt != entry.routine.prompt
     val promptLong = remember(entry) { isRoutinePromptLong(entry) }
+    RegisterRequestFold(folded = showPrompt && (promptLong || promptCut) && !promptExpanded) {
+        promptExpanded = true
+    }
     val footerNote = routineChangeFooterNote(entry)
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 260.dp)
-            .verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Column(
@@ -819,7 +946,8 @@ private fun RoutineChangeDetailedBody(
                     priorPrompt = if (promptChanged) entry.before?.prompt else null,
                     currentPrompt = entry.routine.prompt,
                     expanded = promptExpanded,
-                    showToggle = promptLong || promptExpanded,
+                    showToggle = promptLong || promptCut || promptExpanded,
+                    onCut = { promptCut = true },
                     onToggle = { promptExpanded = !promptExpanded },
                 )
             }
@@ -937,9 +1065,12 @@ private fun RoutineChangePromptRow(
     currentPrompt: String,
     expanded: Boolean,
     showToggle: Boolean,
+    onCut: () -> Unit,
     onToggle: () -> Unit,
 ) {
     val colors = Palette.colors
+    val visiblePrior = remember(priorPrompt) { priorPrompt?.let { visibleRequestText(it) } }
+    val visibleCurrent = remember(currentPrompt) { visibleRequestText(currentPrompt) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -959,23 +1090,25 @@ private fun RoutineChangePromptRow(
         ) {
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (!priorPrompt.isNullOrBlank()) {
+                    if (!visiblePrior.isNullOrBlank()) {
                         Text(
-                            text = priorPrompt,
+                            text = visiblePrior,
                             style = YuyuType.facts.copy(textDecoration = TextDecoration.LineThrough),
                             color = colors.faint,
                             maxLines = if (expanded) Int.MAX_VALUE else 3,
                             overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                            onTextLayout = { if (!expanded && it.hasVisualOverflow) onCut() },
                             softWrap = true,
                         )
                     }
-                    if (currentPrompt.isNotBlank()) {
+                    if (visibleCurrent.isNotBlank()) {
                         Text(
-                            text = currentPrompt,
+                            text = visibleCurrent,
                             style = YuyuType.facts,
                             color = colors.ink,
                             maxLines = if (expanded) Int.MAX_VALUE else 3,
                             overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                            onTextLayout = { if (!expanded && it.hasVisualOverflow) onCut() },
                             softWrap = true,
                         )
                     }

@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.work
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -219,11 +220,7 @@ fun BotTasksView(
 
     val bottomDockPadding = if (sections.notDone.isNotEmpty()) 116.dp else 28.dp
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.app),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
@@ -469,7 +466,7 @@ fun BotTasksView(
                         onOpenedKeyChange = { openedSwipeKey = it },
                         trailingActions = actions,
                         contentBackground = colors.card,
-                        idleBackground = colors.app,
+                        idleBackground = Color.Transparent,
                         modifier = Modifier.clip(cardShape),
                     ) { isRevealed, close ->
                         BotTaskRequestRow(
@@ -1644,9 +1641,7 @@ fun BotTaskDetailScreen(
                         Box(modifier = Modifier.padding(14.dp)) {
                             BotDeliveryDetailBlock(
                                 delivery = delivery,
-                                requestId = req.id,
-                                branch = req.branch,
-                                host = host,
+                                work = req.work(host),
                             )
                         }
                     }

@@ -18,7 +18,7 @@ import {
   browserTabDisplayName,
   browserTabSubtitle,
   directSubagentsOf,
-  isSessionRunning,
+  isSessionAtWork,
   pullRequestIcon,
   pullRequestStateLabel,
   rawSessionIdOf,
@@ -63,6 +63,7 @@ import { SurfacesPage } from '../pages/SurfacesPage';
 import { TerminalPage } from '../pages/TerminalPage';
 import { modelRequestStatusLabel } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { BackArrow } from './BackStep';
 
 function buildUnifiedDiff(result: GitFileDiffResult): DiffFile {
   const oldLines = result.oldText !== undefined ? result.oldText.split('\n') : [];
@@ -381,7 +382,7 @@ export struct SessionPanelSheet {
         Row({ space: 10 }) {
           if (this.hasSubView()) {
             Row() {
-              YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+              BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.closeSubView() });
             }
             .width(34)
             .height(34)
@@ -531,6 +532,7 @@ export struct SessionPanelSheet {
         .alignItems(HorizontalAlign.Start)
         .padding(16);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
     } else {
@@ -621,6 +623,7 @@ export struct SessionPanelSheet {
         .width('100%')
         .padding(16);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
     } else if (this.changedFiles.length === 0) {
@@ -861,6 +864,7 @@ export struct SessionPanelSheet {
         .width('100%')
         .padding(16);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
     } else {
@@ -892,11 +896,6 @@ export struct SessionPanelSheet {
                   });
                 } else {
                   YuyuIcon({ icon: 'subagent', iconSize: 17, tint: this.palette.iconInk });
-                  Circle()
-                    .width(8)
-                    .height(8)
-                    .fill(sessionNeedsAnswer(sub) ? this.palette.attDot :
-                      isSessionRunning(sub) ? this.palette.fox : this.palette.ok);
                 }
                 Column({ space: 2 }) {
                   Text(this.swarmMemberForSubagent(sub)?.name ?? sub.title)
@@ -913,11 +912,13 @@ export struct SessionPanelSheet {
                 .layoutWeight(1);
                 if (this.swarmMemberForSubagent(sub) !== undefined) {
                   if (this.swarmMemberForSubagent(sub)!.needsYou) {
-                    Column()
-                      .width(7)
-                      .height(7)
-                      .borderRadius(3.5)
-                      .backgroundColor(this.palette.attDot);
+                    Text(this.zh() ? '等你处理' : 'Needs you')
+                      .fontSize(scaledFont(11, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.att)
+                      .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                      .borderRadius(999)
+                      .backgroundColor(this.palette.attTint);
                   } else if (this.swarmMemberForSubagent(sub)!.working) {
                     TurnDots({
                       phase: 'chase',
@@ -926,6 +927,27 @@ export struct SessionPanelSheet {
                       reduceMotion: this.store.reduceMotion,
                     });
                   }
+                } else {
+                  Text(sessionNeedsAnswer(sub)
+                    ? (this.zh() ? '等你处理' : 'Needs you')
+                    : sub.phase === 'background'
+                      ? (this.zh() ? '后台任务' : 'Background')
+                      : isSessionAtWork(sub)
+                        ? (this.zh() ? '运行中' : 'Running')
+                        : (this.zh() ? '已完成' : 'Done'))
+                    .fontSize(scaledFont(11, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(sessionNeedsAnswer(sub) ? this.palette.att
+                      : sub.phase === 'background' ? this.palette.ink2
+                      : isSessionAtWork(sub) ? this.palette.fox
+                      : this.palette.ok)
+                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                    .borderRadius(999)
+                    .backgroundColor(sessionNeedsAnswer(sub) || isSessionAtWork(sub)
+                      ? this.palette.attTint
+                      : sub.phase === 'background'
+                        ? this.palette.card
+                        : this.palette.successTint);
                 }
                 YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
               }
@@ -991,6 +1013,7 @@ export struct SessionPanelSheet {
         .alignItems(HorizontalAlign.Start)
         .padding(16);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
     }
@@ -1142,6 +1165,7 @@ export struct SessionPanelSheet {
       .alignItems(HorizontalAlign.Start)
       .padding(16);
     }
+    .align(Alignment.Top)
     .layoutWeight(1)
     .width('100%');
   }

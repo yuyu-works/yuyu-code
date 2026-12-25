@@ -464,6 +464,16 @@ describe('sidebar-activity-signals', () => {
       }),
     ).toEqual({ waitingCount: 1, hasError: false, hasUnread: true })
 
+    // One folder question counts once, however many sessions above its card show it.
+    const folder = (id: string, folderAsk: 'here' | 'below') =>
+      makeSession({ id, attention: 'permission', folderAsk })
+    const waitingOf = (...sessions: ActivitySessionSignalSummary[]) =>
+      aggregateActivitySessionsSignal({ sessions, bots: [] }).waitingCount
+    expect(waitingOf(folder('top', 'below'), folder('mid', 'below'), folder('low', 'here'))).toBe(1)
+    expect(waitingOf(folder('a', 'here'), folder('b', 'here'))).toBe(2)
+    expect(waitingOf(folder('top', 'below'))).toBe(1)
+    expect(waitingOf(folder('a', 'here'), makeSession({ id: 'b', permissionCount: 2 }))).toBe(3)
+
     // Regular session + Bot errors and unread both surface cleanly.
     expect(
       aggregateActivitySessionsSignal({
@@ -471,6 +481,16 @@ describe('sidebar-activity-signals', () => {
         bots: [makeBot({ id: 'b2', status: 'running', activeCount: 1, unread: true })],
       }),
     ).toEqual({ waitingCount: 0, hasError: true, hasUnread: true })
+
+    // The user's own mark on a Bot's session counts, since the Bot itself is not unread for it.
+    const marked = { attention: 'unread', manualUnread: true, bot: { botId: 'b3', role: 'main' } }
+    const signal = (mark: Partial<ActivitySessionSignalSummary>) =>
+      aggregateActivitySessionsSignal({
+        sessions: [makeSession({ id: 'bm3', origin: 'bot_main', ...mark })],
+        bots: [makeBot({ id: 'b3' })],
+      }).hasUnread
+    expect(signal(marked as Partial<ActivitySessionSignalSummary>)).toBe(true)
+    expect(signal({ attention: 'unread', bot: { botId: 'b3', role: 'main' } })).toBe(false)
   })
 
   it('resolves Sessions tooltip variants across collapsed, waiting, elsewhere, and fallback states', () => {

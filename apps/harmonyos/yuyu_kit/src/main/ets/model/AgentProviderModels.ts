@@ -55,36 +55,84 @@ export interface SessionProviderSwitchResult {
   pending?: boolean;
 }
 
-interface ConversionPreference {
-  agentProtocol: ProviderProtocol;
-  upstreams: ProviderProtocol[];
-}
-
 /** Strips profile suffix (`harness~profile` -> `harness`). */
 export function harnessIdOf(agentId: string): string {
   const tilde = agentId.indexOf('~');
   return tilde > 0 ? agentId.slice(0, tilde) : agentId;
 }
 
-/** Native direct-connection protocols supported by each built-in harness. */
+/** The protocols each built-in harness speaks on its own, the ones it prefers first. */
 export function supportedProtocolsForHarness(agentOrHarnessId: string): ProviderProtocol[] {
   const harness = harnessIdOf(agentOrHarnessId);
   switch (harness) {
     case 'claude-code':
       return ['anthropic'];
     case 'codex':
+    case 'muse':
       return ['responses'];
     case 'opencode':
-      return ['anthropic', 'chat', 'responses'];
     case 'pi':
+    case 'kilo':
       return ['anthropic', 'chat', 'responses'];
     case 'deepseek':
+    case 'fast-agent':
+    case 'codewhale':
+    case 'mistral-vibe':
+    case 'zcode':
+    case 'copilot':
+    case 'grok':
       return ['chat', 'responses', 'anthropic'];
     case 'gemini':
       return ['gemini'];
+    case 'goose':
+    case 'junie':
+    case 'vtcode':
+    case 'qoder':
+    case 'qoder-cn':
+    case 'dimcode':
+    case 'kimchi':
+    case 'trae':
+    case 'cline':
+    case 'qwen':
+      return ['chat', 'responses', 'anthropic', 'gemini'];
+    case 'deepagents':
+      return ['anthropic', 'responses'];
+    case 'poolside':
+    case 'dirac':
+    case 'sigit':
+    case 'glm':
+    case 'minion':
+    case 'crow-cli':
+      return ['chat'];
+    case 'codebuddy':
+    case 'hermes':
+      return ['chat', 'responses'];
+    case 'omp':
+    case 'minimax':
+    case 'kimi':
+      return ['anthropic', 'chat', 'responses', 'gemini'];
+    case 'antigravity':
+      return ['gemini', 'chat'];
+    case 'stakpak':
+      return ['anthropic', 'chat'];
+    case 'droid':
+      return ['anthropic', 'responses', 'chat'];
     default:
       return [];
   }
+}
+
+/** The protocols a harness takes a model on. Stakpak picks one by the model's name. */
+function supportedProtocolsForModel(harness: string, modelId?: string): ProviderProtocol[] {
+  if (harness !== 'stakpak' || modelId === undefined) return supportedProtocolsForHarness(harness);
+  if (modelId.startsWith('anthropic/') || modelId.includes('claude')) return ['anthropic'];
+  if (modelId.startsWith('openai/') || modelId.includes('gpt')) return ['chat'];
+  return [];
+}
+
+/** Whether the agent can run a model of this name at all. */
+export function agentTakesModel(agentId: string, modelId: string): boolean {
+  return supportedProtocolsForModel(harnessIdOf(agentId), modelId).length > 0;
 }
 
 /** Returns true when the agent/harness supports bound Model API providers. */
@@ -92,18 +140,25 @@ export function supportsModelProviders(agentOrHarnessId: string): boolean {
   return supportedProtocolsForHarness(agentOrHarnessId).length > 0;
 }
 
-function conversionPreferenceForHarness(harness: string): ConversionPreference | null {
-  switch (harness) {
-    case 'claude-code':
-      return { agentProtocol: 'anthropic', upstreams: ['gemini', 'chat', 'responses'] };
-    case 'codex':
-      return { agentProtocol: 'responses', upstreams: ['gemini', 'chat', 'anthropic'] };
+/** Which of a provider's protocols is converted when it lacks the one the agent speaks. */
+function conversionOrder(agentProtocol: ProviderProtocol): ProviderProtocol[] {
+  switch (agentProtocol) {
+    case 'anthropic':
+      return ['gemini', 'chat', 'responses'];
+    case 'responses':
+      return ['gemini', 'chat', 'anthropic'];
     case 'gemini':
-      return { agentProtocol: 'gemini', upstreams: ['chat', 'anthropic', 'responses'] };
+      return ['chat', 'anthropic', 'responses'];
     default:
-      return null;
+      return ['anthropic', 'responses', 'gemini'];
   }
 }
+
+/** Harnesses that never convert: a provider must offer one of their own protocols. */
+const DIRECT_ONLY_HARNESSES: string[] = ['opencode', 'pi', 'deepseek'];
+
+/** Harnesses that reach every provider through the converter. */
+const BRIDGED_HARNESSES: string[] = ['glm'];
 
 /** Whether protocol conversion is enabled for a binding (defaults to true when absent). */
 export function isProviderConversionEnabled(binding?: AgentProviderBindingConfig | null): boolean {
@@ -194,13 +249,13 @@ export function resolveProviderRoute(
   model?: ProviderModel | null,
 ): ProviderRoute {
   const harness = harnessIdOf(agentId);
-  const supported = supportedProtocolsForHarness(harness);
+  const supported = supportedProtocolsForModel(harness, model?.id);
   const available = providerAvailableProtocols(provider, model);
 
   if (supported.length === 0) {
     return {
       kind: 'unavailable',
-      reason: 'unsupported-agent',
+      reason: supportsModelProviders(harness) ? 'no-compatible-protocol' : 'unsupported-agent',
       availableProtocols: available,
       supportedProtocols: supported,
     };
@@ -209,6 +264,15 @@ export function resolveProviderRoute(
   for (let i = 0; i < supported.length; i++) {
     const proto = supported[i];
     if (available.includes(proto)) {
+      if (BRIDGED_HARNESSES.includes(harness)) {
+        return {
+          kind: 'convert',
+          agentProtocol: proto,
+          upstreamProtocol: proto,
+          availableProtocols: available,
+          supportedProtocols: supported,
+        };
+      }
       return {
         kind: 'direct',
         protocol: proto,
@@ -227,16 +291,17 @@ export function resolveProviderRoute(
     };
   }
 
-  const conversion = conversionPreferenceForHarness(harness);
-  if (conversion !== null) {
-    for (let i = 0; i < conversion.upstreams.length; i++) {
-      const upstream = conversion.upstreams[i];
+  if (!DIRECT_ONLY_HARNESSES.includes(harness)) {
+    const own = supported[0];
+    const upstreams = conversionOrder(own);
+    for (let i = 0; i < upstreams.length; i++) {
+      const upstream = upstreams[i];
       if (!available.includes(upstream)) continue;
       if (!isProviderConversionEnabled(binding)) {
         return {
           kind: 'unavailable',
           reason: 'conversion-disabled',
-          agentProtocol: conversion.agentProtocol,
+          agentProtocol: own,
           upstreamProtocol: upstream,
           availableProtocols: available,
           supportedProtocols: supported,
@@ -244,7 +309,7 @@ export function resolveProviderRoute(
       }
       return {
         kind: 'convert',
-        agentProtocol: conversion.agentProtocol,
+        agentProtocol: own,
         upstreamProtocol: upstream,
         availableProtocols: available,
         supportedProtocols: supported,
@@ -258,6 +323,20 @@ export function resolveProviderRoute(
     availableProtocols: available,
     supportedProtocols: supported,
   };
+}
+
+/** Whether the provider is on for the agent and can be reached. */
+export function isProviderOnFor(
+  agentId: string,
+  provider: HostModelProvider,
+  config: AgentProvidersConfig | undefined,
+): boolean {
+  const bindings = config?.bindings ?? [];
+  for (let i = 0; i < bindings.length; i++) {
+    if (bindings[i].providerId !== provider.id) continue;
+    return resolveProviderRoute(agentId, provider, bindings[i]).kind !== 'unavailable';
+  }
+  return false;
 }
 
 /** Upstream protocol selected by a route, or null when unavailable. */
@@ -300,6 +379,31 @@ export function sameSessionProvider(
   return left.providerId === right.providerId && left.model === right.model;
 }
 
+/** The provider with only the models the agent can run, which is all of them for most agents. */
+function withModelsFor(agentId: string, provider: HostModelProvider): HostModelProvider {
+  const models = provider.models.filter((m: ProviderModel): boolean => agentTakesModel(agentId, m.id));
+  if (models.length === provider.models.length) return provider;
+  const own: HostModelProvider = {
+    id: provider.id,
+    name: provider.name,
+    presetId: provider.presetId,
+    category: provider.category,
+    enabled: provider.enabled,
+    hasKey: provider.hasKey,
+    keyHint: provider.keyHint,
+    keyUnconfirmed: provider.keyUnconfirmed,
+    keyHeld: provider.keyHeld,
+    endpoints: provider.endpoints,
+    models,
+    followPresetUpdates: provider.followPresetUpdates,
+    status: provider.status,
+    balance: provider.balance,
+    createdAt: provider.createdAt,
+    updatedAt: provider.updatedAt,
+  };
+  return own;
+}
+
 /** Resolves the bound, routable Model API providers for an agent, preserving binding order. */
 export function boundProvidersFor(
   agentId: string,
@@ -322,7 +426,7 @@ export function boundProvidersFor(
     const proto = routeUpstreamProtocol(route);
     if (proto === null) continue;
     out.push({
-      provider,
+      provider: withModelsFor(agentId, provider),
       binding,
       protocol: proto,
       mainModel: (binding.mainModel ?? '').trim(),

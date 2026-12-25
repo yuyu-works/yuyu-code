@@ -141,12 +141,15 @@ export function classifyCodexSignInError(code: string, message?: string): CodexD
   ) {
     return { kind: 'unsupported', code: normCode };
   }
-  if (normCode === 'transport' || normCode === 'offline') {
+  if (normCode === 'transport' || normCode === 'offline' || normCode === 'host_restarted') {
     return { kind: 'offline', code: normCode };
   }
   const normMsg = (message ?? '').trim().toLowerCase();
   if (normMsg === 'offline' || normMsg === 'host is offline') {
     return { kind: 'offline', code: 'offline' };
+  }
+  if (normMsg === 'host_restarted' || normMsg === 'transport') {
+    return { kind: 'offline', code: normMsg };
   }
   if (
     normMsg.includes('unknown method') ||

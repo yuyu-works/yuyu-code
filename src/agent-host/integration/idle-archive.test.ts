@@ -466,6 +466,7 @@ it('archives nothing while the work sent to other computers cannot be read', asy
 
 it.each([
   'agent-inbox.json',
+  'bots.db',
   'bots-handoffs.json',
   'bots-requests.json',
   'returned.json',

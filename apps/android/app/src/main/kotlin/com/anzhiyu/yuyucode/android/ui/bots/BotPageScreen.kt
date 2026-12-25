@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.bots
+import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -75,6 +76,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.ThemeBackgroundLayer
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
@@ -113,6 +115,7 @@ import com.anzhiyu.yuyucode.kit.model.BotStatus
 import com.anzhiyu.yuyucode.kit.model.BotTaskSections
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.HostAdminEvent
+import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
 import com.anzhiyu.yuyucode.kit.model.MemoryEntry
 import com.anzhiyu.yuyucode.kit.model.MemoryLayer
 import com.anzhiyu.yuyucode.kit.model.MemoryOverview
@@ -358,334 +361,250 @@ fun BotPageScreen(
     val hazeState = rememberYuyuHazeState()
 
     CompositionLocalProvider(LocalYuyuHazeState provides hazeState) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.app),
         ) {
-            // Clean A·V top bar
-            BotPageTopBar(
-                bot = bot,
-                isOnline = isOnline,
-                hasMemoryProposals = pendingMemoryProposals.isNotEmpty(),
-                supportsPersonalAgent = hostState.supportsPersonalAgent,
-                isPersonalAgent = hostState.isPersonalBot(bot.id),
-                moreMenuOpen = moreMenuOpen,
-                onMoreMenuChange = { moreMenuOpen = it },
-                onBack = onBack,
-                onOpenSettings = { onNavigate(AppRoute.BotSettings(host.id, bot.id, BotSettingsTab.Brain)) },
-                onNewChat = ::startNewChat,
-                onQuickDispatch = { showQuickDispatch = true },
-                onOpenWorkRecord = { onNavigate(AppRoute.BotWorkRecord(host.id, bot.id)) },
-                onTogglePersonalAgent = {
-                    scope.launch {
-                        val nextId = if (hostState.isPersonalBot(bot.id)) null else bot.id
-                        host.setPersonalBot(nextId)
-                            .onSuccess {
-                                app.showToast(
-                                    if (nextId != null) {
-                                        YuyuStrings.t("Set as your Personal Assistant")
-                                    } else {
-                                        YuyuStrings.t("Removed Personal Assistant role")
-                                    },
-                                )
-                            }
-                            .onFailure { err ->
-                                app.showToast(localizePersonalAgentError(err, YuyuStrings.t("Action failed")))
-                            }
-                    }
-                },
-                onTogglePause = { host.setBotPaused(bot.id, !bot.paused) },
+            // Its own haze source below the list, so the New chat bar blurs the theme image too.
+            ThemeBackgroundLayer(
+                region = YuyuThemeBackgroundRegion.WINDOW,
+                modifier = Modifier.yuyuHazeSource(hazeState, zIndex = -1f),
             )
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Clean A·V top bar
+                BotPageTopBar(
+                    bot = bot,
+                    isOnline = isOnline,
+                    hasMemoryProposals = pendingMemoryProposals.isNotEmpty(),
+                    supportsPersonalAgent = hostState.supportsPersonalAgent,
+                    isPersonalAgent = hostState.isPersonalBot(bot.id),
+                    moreMenuOpen = moreMenuOpen,
+                    onMoreMenuChange = { moreMenuOpen = it },
+                    onBack = onBack,
+                    onOpenSettings = { onNavigate(AppRoute.BotSettings(host.id, bot.id, BotSettingsTab.Brain)) },
+                    onNewChat = ::startNewChat,
+                    onQuickDispatch = { showQuickDispatch = true },
+                    onOpenWorkRecord = { onNavigate(AppRoute.BotWorkRecord(host.id, bot.id)) },
+                    onTogglePersonalAgent = {
+                        scope.launch {
+                            val nextId = if (hostState.isPersonalBot(bot.id)) null else bot.id
+                            host.setPersonalBot(nextId)
+                                .onSuccess {
+                                    app.showToast(
+                                        if (nextId != null) {
+                                            YuyuStrings.t("Set as your Personal Assistant")
+                                        } else {
+                                            YuyuStrings.t("Removed Personal Assistant role")
+                                        },
+                                    )
+                                }
+                                .onFailure { err ->
+                                    app.showToast(localizePersonalAgentError(err, YuyuStrings.t("Action failed")))
+                                }
+                        }
+                    },
+                    onTogglePause = { host.setBotPaused(bot.id, !bot.paused) },
+                )
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                LazyColumn(
+                Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .yuyuHazeSource(hazeState),
-                    contentPadding = PaddingValues(top = 20.dp, bottom = 104.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .weight(1f)
+                        .fillMaxWidth(),
                 ) {
-                // Centered Desktop A·V Profile Header
-                item(key = "bot_av_profile") {
-                    BotAVProfileHeader(
-                        bot = bot,
-                        host = host,
-                        hostName = hostState.name,
-                        online = isOnline,
-                        waitingCount = waitingTasksCount,
-                        activeCount = runningTasksCount + taskSections.queued.size,
-                        isPersonalAgent = hostState.isPersonalBot(bot.id),
-                        waitingLabel = botWaitingLabel(bot, taskSections.needsYou, handedOff.needsYou, hostState.botRequests),
-                    )
-                }
-
-                // Offline banner
-                if (!isOnline) {
-                    item(key = "bot_offline") {
-                        BotStatusBannerCard(
-                            icon = YuyuIcon.WifiOff,
-                            title = YuyuStrings.tf("%@ is offline", hostState.name),
-                            subtitle = YuyuStrings.t("Showing cached chats and tasks until reconnected."),
-                            toneColor = colors.ink2,
-                            bgColor = colors.subtle,
-                            actionLabel = YuyuStrings.t("Retry"),
-                            onAction = { host.remote?.retry() },
-                        )
-                    }
-                }
-
-                // Paused banner
-                if (bot.paused) {
-                    item(key = "bot_paused") {
-                        val heldCalls = bot.pausedCalls.orEmpty()
-                        BotStatusBannerCard(
-                            icon = YuyuIcon.Pause,
-                            title = YuyuStrings.t("Bot is paused"),
-                            subtitle = if (heldCalls.isNotEmpty()) {
-                                YuyuStrings.tf("%lld incoming calls held while paused", heldCalls.size.toLong())
-                            } else {
-                                YuyuStrings.t("Scheduled triggers and incoming channel replies are paused.")
-                            },
-                            toneColor = colors.att,
-                            bgColor = colors.attTint,
-                            actionLabel = if (isOnline) YuyuStrings.t("Resume") else null,
-                            onAction = { host.setBotPaused(bot.id, false) },
-                            secondaryLabel = if (heldCalls.isNotEmpty()) YuyuStrings.t("Review") else null,
-                            onSecondary = { showPausedCalls = true },
-                        )
-                    }
-                }
-
-                // Desktop A·V Segmented Bar (Tasks | Memory | Files) + Compact Preview
-                item(key = "bot_av_segments") {
-                    Column(
+                    LazyColumn(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                            .fillMaxSize()
+                            .yuyuHazeSource(hazeState),
+                        contentPadding = PaddingValues(top = 20.dp, bottom = 104.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        BotAVSegmentedBar(
-                            selected = selectedSegment,
-                            onSelect = { selectedSegment = it },
-                            waitingTasksCount = waitingTasksCount,
-                            memoryProposalsCount = pendingMemoryProposals.size,
-                        )
-                        BotAVSegmentPreview(
-                            app = app,
-                            host = host,
+                    // Centered Desktop A·V Profile Header
+                    item(key = "bot_av_profile") {
+                        BotAVProfileHeader(
                             bot = bot,
-                            selected = selectedSegment,
-                            taskSections = taskSections,
-                            handedOff = handedOff,
-                            memoryEntries = memoryEntries,
-                            memoryProposals = pendingMemoryProposals,
-                            memoryOverview = memoryOverview,
-                            spaceList = spaceList,
-                            isOnline = isOnline,
-                            onNavigate = onNavigate,
-                            onOpenFull = { sec -> onNavigate(AppRoute.BotPanel(host.id, bot.id, sec)) },
-                            onOpenTask = { reqId -> onNavigate(AppRoute.BotTaskDetail(host.id, bot.id, reqId)) },
-                            onOpenChat = { cid -> onNavigate(AppRoute.BotChat(host.id, bot.id, cid)) },
-                            onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
-                            onOpenPausedCalls = { showPausedCalls = true },
-                            onMemoryChanged = ::reloadMemories,
+                            host = host,
+                            hostName = hostState.name,
+                            online = isOnline,
+                            waitingCount = waitingTasksCount,
+                            activeCount = runningTasksCount + taskSections.queued.size,
+                            isPersonalAgent = hostState.isPersonalBot(bot.id),
+                            waitingLabel = botWaitingLabel(bot, taskSections.needsYou, handedOff.needsYou, hostState.botRequests),
                         )
                     }
-                }
 
-                // Conversations header ("Chats · One shared memory" + "+ New")
-                item(key = "bot_chats_header") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = colors.lineSubtle,
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
-                        Row(
+                    // Offline banner
+                    if (!isOnline) {
+                        item(key = "bot_offline") {
+                            BotStatusBannerCard(
+                                icon = YuyuIcon.WifiOff,
+                                title = YuyuStrings.tf("%@ is offline", hostState.name),
+                                subtitle = YuyuStrings.t("Showing cached chats and tasks until reconnected."),
+                                toneColor = colors.ink2,
+                                bgColor = colors.subtle,
+                                actionLabel = YuyuStrings.t("Retry"),
+                                onAction = { host.remote?.retry() },
+                            )
+                        }
+                    }
+
+                    // Paused banner
+                    if (bot.paused) {
+                        item(key = "bot_paused") {
+                            val heldCalls = bot.pausedCalls.orEmpty()
+                            BotStatusBannerCard(
+                                icon = YuyuIcon.Pause,
+                                title = YuyuStrings.t("Bot is paused"),
+                                subtitle = if (heldCalls.isNotEmpty()) {
+                                    YuyuStrings.tf("%lld incoming calls held while paused", heldCalls.size.toLong())
+                                } else {
+                                    YuyuStrings.t("Scheduled triggers and incoming channel replies are paused.")
+                                },
+                                toneColor = colors.att,
+                                bgColor = colors.attTint,
+                                actionLabel = if (isOnline) YuyuStrings.t("Resume") else null,
+                                onAction = { host.setBotPaused(bot.id, false) },
+                                secondaryLabel = if (heldCalls.isNotEmpty()) YuyuStrings.t("Review") else null,
+                                onSecondary = { showPausedCalls = true },
+                            )
+                        }
+                    }
+
+                    // Desktop A·V Segmented Bar (Tasks | Memory | Files) + Compact Preview
+                    item(key = "bot_av_segments") {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = YuyuStrings.tf("Chats (%lld)", activeChats.size.toLong()),
-                                style = YuyuType.section.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                                color = colors.ink,
+                            BotAVSegmentedBar(
+                                selected = selectedSegment,
+                                onSelect = { selectedSegment = it },
+                                waitingTasksCount = waitingTasksCount,
+                                memoryProposalsCount = pendingMemoryProposals.size,
                             )
-                            Text(
-                                text = YuyuStrings.t("One shared memory"),
-                                style = YuyuType.tag,
-                                color = colors.ink3,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                            BotAVSegmentPreview(
+                                app = app,
+                                host = host,
+                                bot = bot,
+                                selected = selectedSegment,
+                                taskSections = taskSections,
+                                handedOff = handedOff,
+                                memoryEntries = memoryEntries,
+                                memoryProposals = pendingMemoryProposals,
+                                memoryOverview = memoryOverview,
+                                spaceList = spaceList,
+                                isOnline = isOnline,
+                                onNavigate = onNavigate,
+                                onOpenFull = { sec -> onNavigate(AppRoute.BotPanel(host.id, bot.id, sec)) },
+                                onOpenTask = { reqId -> onNavigate(AppRoute.BotTaskDetail(host.id, bot.id, reqId)) },
+                                onOpenChat = { cid -> onNavigate(AppRoute.BotChat(host.id, bot.id, cid)) },
+                                onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
+                                onOpenPausedCalls = { showPausedCalls = true },
+                                onMemoryChanged = ::reloadMemories,
                             )
-                            if (isOnline) {
+                        }
+                    }
+
+                    // Conversations header ("Chats · One shared memory" + "+ New")
+                    item(key = "bot_chats_header") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = colors.lineSubtle,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 Text(
-                                    text = YuyuStrings.t("+ New"),
-                                    style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.control,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = !creatingChat, onClick = ::startNewChat)
-                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    text = YuyuStrings.tf("Chats (%lld)", activeChats.size.toLong()),
+                                    style = YuyuType.section.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink,
                                 )
+                                Text(
+                                    text = YuyuStrings.t("One shared memory"),
+                                    style = YuyuType.tag,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isOnline) {
+                                    Text(
+                                        text = YuyuStrings.t("+ New"),
+                                        style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.control,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = !creatingChat, onClick = ::startNewChat)
+                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                // Search bar (when 2+ chats exist or query non-empty)
-                if (allChats.size >= 2 || searchQuery.isNotEmpty()) {
-                    item(key = "bot_chat_search") {
-                        BotPageSearchField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = YuyuStrings.tf("Search %lld chats", allChats.size.toLong()),
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
-                    }
-                }
-
-                // Default chat section
-                if (visibleDefault != null) {
-                    item(key = "section_default_hdr") {
-                        BotChatSectionHeader(YuyuStrings.t("Default"))
-                    }
-                    item(key = "default_chat_${visibleDefault.id}") {
-                        BotChatRowItem(
-                            bot = bot,
-                            host = host,
-                            hostState = hostState,
-                            chat = visibleDefault,
-                            isDefault = true,
-                            sessionsById = sessionsById,
-                            openedSwipeKey = openedSwipeKey,
-                            onOpenedSwipeKeyChange = { openedSwipeKey = it },
-                            canDismiss = isOnline && canDismissChat(visibleDefault),
-                            canDelete = isOnline && canDeleteChat(visibleDefault),
-                            isOnline = isOnline,
-                            onClick = { onNavigate(AppRoute.BotChat(host.id, bot.id, visibleDefault.id)) },
-                            onRename = {
-                                renameText = visibleDefault.title
-                                renamingChat = visibleDefault
-                            },
-                            onSetDefault = null,
-                            onArchive = { archiveWithUndo(visibleDefault) },
-                            onRestore = { scope.launch { host.restoreBotChat(bot.id, visibleDefault.id) } },
-                            onDelete = { deletingChat = visibleDefault },
-                        )
-                    }
-                }
-
-                // Your chats (parallel user chats)
-                if (visibleUserChats.isNotEmpty()) {
-                    item(key = "section_user_hdr") {
-                        BotChatSectionHeader(YuyuStrings.t("Your chats"), count = visibleUserChats.size)
-                    }
-                    val uniqueUserChats = LazyListKeyUtils.deduplicateByKey(visibleUserChats) { it.id }
-                    items(uniqueUserChats, key = { "user_chat_${it.id}" }) { chat ->
-                        BotChatRowItem(
-                            bot = bot,
-                            host = host,
-                            hostState = hostState,
-                            chat = chat,
-                            isDefault = false,
-                            sessionsById = sessionsById,
-                            openedSwipeKey = openedSwipeKey,
-                            onOpenedSwipeKeyChange = { openedSwipeKey = it },
-                            canDismiss = isOnline && canDismissChat(chat),
-                            canDelete = isOnline && canDeleteChat(chat),
-                            isOnline = isOnline,
-                            onClick = { onNavigate(AppRoute.BotChat(host.id, bot.id, chat.id)) },
-                            onRename = {
-                                renameText = chat.title
-                                renamingChat = chat
-                            },
-                            onSetDefault = if (isOnline && chat.isDefaultCandidate) {
-                                {
-                                    scope.launch {
-                                        host.setBotDefaultChat(bot.id, chat.id)
-                                            .onSuccess { app.showToast(YuyuStrings.t("Set as default chat")) }
-                                    }
-                                }
-                            } else null,
-                            onArchive = { archiveWithUndo(chat) },
-                            onRestore = { scope.launch { host.restoreBotChat(bot.id, chat.id) } },
-                            onDelete = { deletingChat = chat },
-                        )
-                    }
-                }
-
-                // Channel chats (1:1 DM & group chats)
-                if (visibleChannelChats.isNotEmpty()) {
-                    item(key = "section_channels_hdr") {
-                        BotChatSectionHeader(YuyuStrings.t("Channels"), count = visibleChannelChats.size)
-                    }
-                    val uniqueChannelChats = LazyListKeyUtils.deduplicateByKey(visibleChannelChats) { it.id }
-                    items(uniqueChannelChats, key = { "channel_chat_${it.id}" }) { chat ->
-                        BotChatRowItem(
-                            bot = bot,
-                            host = host,
-                            hostState = hostState,
-                            chat = chat,
-                            isDefault = false,
-                            sessionsById = sessionsById,
-                            openedSwipeKey = openedSwipeKey,
-                            onOpenedSwipeKeyChange = { openedSwipeKey = it },
-                            canDismiss = isOnline && canDismissChat(chat),
-                            canDelete = isOnline && canDeleteChat(chat),
-                            isOnline = isOnline,
-                            onClick = { onNavigate(AppRoute.BotChat(host.id, bot.id, chat.id)) },
-                            onRename = {
-                                renameText = chat.title
-                                renamingChat = chat
-                            },
-                            onSetDefault = null,
-                            onArchive = { archiveWithUndo(chat) },
-                            onRestore = { scope.launch { host.restoreBotChat(bot.id, chat.id) } },
-                            onDelete = { deletingChat = chat },
-                        )
-                    }
-                }
-
-                // Collapsible Archived chats section
-                if (visibleArchivedChats.isNotEmpty()) {
-                    item(key = "section_archived_toggle") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { archivedExpanded = !archivedExpanded }
-                                .padding(horizontal = 20.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            YuyuIconView(
-                                icon = if (archivedExpanded) YuyuIcon.ChevronDown else YuyuIcon.ChevronRight,
-                                size = 13.dp,
-                                tint = colors.ink3,
-                            )
-                            Text(
-                                text = YuyuStrings.tf("Archived chats (%lld)", visibleArchivedChats.size.toLong()),
-                                style = YuyuType.section.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
-                                color = colors.ink3,
+                    // Search bar (when 2+ chats exist or query non-empty)
+                    if (allChats.size >= 2 || searchQuery.isNotEmpty()) {
+                        item(key = "bot_chat_search") {
+                            BotPageSearchField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = YuyuStrings.tf("Search %lld chats", allChats.size.toLong()),
+                                modifier = Modifier.padding(horizontal = 16.dp),
                             )
                         }
                     }
-                    if (archivedExpanded || trimmedQuery.isNotEmpty()) {
-                        val uniqueArchivedChats = LazyListKeyUtils.deduplicateByKey(visibleArchivedChats) { it.id }
-                        items(uniqueArchivedChats, key = { "archived_chat_${it.id}" }) { chat ->
+
+                    // Default chat section
+                    if (visibleDefault != null) {
+                        item(key = "section_default_hdr") {
+                            BotChatSectionHeader(YuyuStrings.t("Default"))
+                        }
+                        item(key = "default_chat_${visibleDefault.id}") {
+                            BotChatRowItem(
+                                bot = bot,
+                                host = host,
+                                hostState = hostState,
+                                chat = visibleDefault,
+                                isDefault = true,
+                                sessionsById = sessionsById,
+                                openedSwipeKey = openedSwipeKey,
+                                onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                                canDismiss = isOnline && canDismissChat(visibleDefault),
+                                canDelete = isOnline && canDeleteChat(visibleDefault),
+                                isOnline = isOnline,
+                                onClick = { onNavigate(AppRoute.BotChat(host.id, bot.id, visibleDefault.id)) },
+                                onRename = {
+                                    renameText = visibleDefault.title
+                                    renamingChat = visibleDefault
+                                },
+                                onSetDefault = null,
+                                onArchive = { archiveWithUndo(visibleDefault) },
+                                onRestore = { scope.launch { host.restoreBotChat(bot.id, visibleDefault.id) } },
+                                onDelete = { deletingChat = visibleDefault },
+                            )
+                        }
+                    }
+
+                    // Your chats (parallel user chats)
+                    if (visibleUserChats.isNotEmpty()) {
+                        item(key = "section_user_hdr") {
+                            BotChatSectionHeader(YuyuStrings.t("Your chats"), count = visibleUserChats.size)
+                        }
+                        val uniqueUserChats = LazyListKeyUtils.deduplicateByKey(visibleUserChats) { it.id }
+                        items(uniqueUserChats, key = { "user_chat_${it.id}" }) { chat ->
                             BotChatRowItem(
                                 bot = bot,
                                 host = host,
@@ -695,108 +614,199 @@ fun BotPageScreen(
                                 sessionsById = sessionsById,
                                 openedSwipeKey = openedSwipeKey,
                                 onOpenedSwipeKeyChange = { openedSwipeKey = it },
-                                canDismiss = false,
-                                canDelete = isOnline,
+                                canDismiss = isOnline && canDismissChat(chat),
+                                canDelete = isOnline && canDeleteChat(chat),
                                 isOnline = isOnline,
                                 onClick = { onNavigate(AppRoute.BotChat(host.id, bot.id, chat.id)) },
-                                onRename = null,
-                                onSetDefault = null,
-                                onArchive = {},
-                                onRestore = {
-                                    scope.launch {
-                                        host.restoreBotChat(bot.id, chat.id)
-                                            .onSuccess { app.showToast(YuyuStrings.t("Chat restored")) }
-                                    }
+                                onRename = {
+                                    renameText = chat.title
+                                    renamingChat = chat
                                 },
+                                onSetDefault = if (isOnline && chat.isDefaultCandidate) {
+                                    {
+                                        scope.launch {
+                                            host.setBotDefaultChat(bot.id, chat.id)
+                                                .onSuccess { app.showToast(YuyuStrings.t("Set as default chat")) }
+                                        }
+                                    }
+                                } else null,
+                                onArchive = { archiveWithUndo(chat) },
+                                onRestore = { scope.launch { host.restoreBotChat(bot.id, chat.id) } },
                                 onDelete = { deletingChat = chat },
                             )
                         }
                     }
-                }
 
-                    if (trimmedQuery.isNotEmpty() &&
-                        visibleDefault == null &&
-                        visibleUserChats.isEmpty() &&
-                        visibleChannelChats.isEmpty() &&
-                        visibleArchivedChats.isEmpty()
-                    ) {
-                        item(key = "no_matches") {
-                            BotDetailEmptyStage(
-                                icon = YuyuIcon.Search,
-                                title = YuyuStrings.t("No matching chats"),
-                                subtitle = YuyuStrings.t("Try a different search term."),
+                    // Channel chats (1:1 DM & group chats)
+                    if (visibleChannelChats.isNotEmpty()) {
+                        item(key = "section_channels_hdr") {
+                            BotChatSectionHeader(YuyuStrings.t("Channels"), count = visibleChannelChats.size)
+                        }
+                        val uniqueChannelChats = LazyListKeyUtils.deduplicateByKey(visibleChannelChats) { it.id }
+                        items(uniqueChannelChats, key = { "channel_chat_${it.id}" }) { chat ->
+                            BotChatRowItem(
+                                bot = bot,
+                                host = host,
+                                hostState = hostState,
+                                chat = chat,
+                                isDefault = false,
+                                sessionsById = sessionsById,
+                                openedSwipeKey = openedSwipeKey,
+                                onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                                canDismiss = isOnline && canDismissChat(chat),
+                                canDelete = isOnline && canDeleteChat(chat),
+                                isOnline = isOnline,
+                                onClick = { onNavigate(AppRoute.BotChat(host.id, bot.id, chat.id)) },
+                                onRename = {
+                                    renameText = chat.title
+                                    renamingChat = chat
+                                },
+                                onSetDefault = null,
+                                onArchive = { archiveWithUndo(chat) },
+                                onRestore = { scope.launch { host.restoreBotChat(bot.id, chat.id) } },
+                                onDelete = { deletingChat = chat },
                             )
                         }
                     }
-                }
 
-                // Unified floating Liquid Glass bottom capsule matching ProjectNewSessionBar
-                val newChatEnabled = isOnline && !creatingChat
-                val newChatInteraction = remember { MutableInteractionSource() }
-                val indication = LocalIndication.current
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .fillMaxWidth()
-                        .alpha(if (isOnline) 1f else 0.5f)
-                        .yuyuPressScale(
-                            pressedScale = 0.97f,
-                            enabled = newChatEnabled,
-                            interactionSource = newChatInteraction,
-                        )
-                        .yuyuGlass(
-                            shape = CircleShape,
-                            style = YuyuGlassStyle.Tray,
-                        )
-                        .indication(interactionSource = newChatInteraction, indication = indication)
-                        .clickable(
-                            interactionSource = newChatInteraction,
-                            indication = null,
-                            enabled = newChatEnabled,
-                            onClick = ::startNewChat,
-                        ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .padding(start = 18.dp, end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (creatingChat) {
-                            DotMatrix(size = 16.dp, color = colors.fox, animated = true)
-                        } else {
-                            YuyuIconView(icon = YuyuIcon.NewSession, size = 19.dp, tint = colors.ink2)
+                    // Collapsible Archived chats section
+                    if (visibleArchivedChats.isNotEmpty()) {
+                        item(key = "section_archived_toggle") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { archivedExpanded = !archivedExpanded }
+                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                YuyuIconView(
+                                    icon = if (archivedExpanded) YuyuIcon.ChevronDown else YuyuIcon.ChevronRight,
+                                    size = 13.dp,
+                                    tint = colors.ink3,
+                                )
+                                Text(
+                                    text = YuyuStrings.tf("Archived chats (%lld)", visibleArchivedChats.size.toLong()),
+                                    style = YuyuType.section.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink3,
+                                )
+                            }
                         }
-                        Text(
-                            text = YuyuStrings.tf("New chat with %@", bot.name),
-                            style = YuyuType.rowTitle.copy(fontSize = 15.5.sp),
-                            color = colors.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                        if (archivedExpanded || trimmedQuery.isNotEmpty()) {
+                            val uniqueArchivedChats = LazyListKeyUtils.deduplicateByKey(visibleArchivedChats) { it.id }
+                            items(uniqueArchivedChats, key = { "archived_chat_${it.id}" }) { chat ->
+                                BotChatRowItem(
+                                    bot = bot,
+                                    host = host,
+                                    hostState = hostState,
+                                    chat = chat,
+                                    isDefault = false,
+                                    sessionsById = sessionsById,
+                                    openedSwipeKey = openedSwipeKey,
+                                    onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                                    canDismiss = false,
+                                    canDelete = isOnline,
+                                    isOnline = isOnline,
+                                    onClick = { onNavigate(AppRoute.BotChat(host.id, bot.id, chat.id)) },
+                                    onRename = null,
+                                    onSetDefault = null,
+                                    onArchive = {},
+                                    onRestore = {
+                                        scope.launch {
+                                            host.restoreBotChat(bot.id, chat.id)
+                                                .onSuccess { app.showToast(YuyuStrings.t("Chat restored")) }
+                                        }
+                                    },
+                                    onDelete = { deletingChat = chat },
+                                )
+                            }
+                        }
+                    }
+
+                        if (trimmedQuery.isNotEmpty() &&
+                            visibleDefault == null &&
+                            visibleUserChats.isEmpty() &&
+                            visibleChannelChats.isEmpty() &&
+                            visibleArchivedChats.isEmpty()
+                        ) {
+                            item(key = "no_matches") {
+                                BotDetailEmptyStage(
+                                    icon = YuyuIcon.Search,
+                                    title = YuyuStrings.t("No matching chats"),
+                                    subtitle = YuyuStrings.t("Try a different search term."),
+                                )
+                            }
+                        }
+                    }
+
+                    // Unified floating Liquid Glass bottom capsule matching ProjectNewSessionBar
+                    val newChatEnabled = isOnline && !creatingChat
+                    val newChatInteraction = remember { MutableInteractionSource() }
+                    val indication = LocalIndication.current
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .fillMaxWidth()
+                            .alpha(if (isOnline) 1f else 0.5f)
+                            .yuyuPressScale(
+                                pressedScale = 0.97f,
+                                enabled = newChatEnabled,
+                                interactionSource = newChatInteraction,
+                            )
+                            .yuyuGlass(
+                                shape = CircleShape,
+                                style = YuyuGlassStyle.Tray,
+                            )
+                            .indication(interactionSource = newChatInteraction, indication = indication)
+                            .clickable(
+                                interactionSource = newChatInteraction,
+                                indication = null,
+                                enabled = newChatEnabled,
+                                onClick = ::startNewChat,
+                            ),
+                    ) {
                         Row(
                             modifier = Modifier
-                                .height(38.dp)
-                                .clip(CircleShape)
-                                .background(colors.subtle)
-                                .padding(horizontal = 12.dp),
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .padding(start = 18.dp, end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AgentMark(agentId = bot.agentId, size = 15.dp)
+                            if (creatingChat) {
+                                DotMatrix(size = 16.dp, color = colors.fox, animated = true)
+                            } else {
+                                YuyuIconView(icon = YuyuIcon.NewSession, size = 19.dp, tint = colors.ink2)
+                            }
                             Text(
-                                text = defaultModelLabel,
-                                style = YuyuType.buttonSmall,
-                                color = colors.ink,
+                                text = YuyuStrings.tf("New chat with %@", bot.name),
+                                style = YuyuType.rowTitle.copy(fontSize = 15.5.sp),
+                                color = colors.ink3,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 120.dp),
+                                modifier = Modifier.weight(1f),
                             )
+                            Row(
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.subtle)
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                AgentMark(agentId = bot.agentId, size = 15.dp)
+                                Text(
+                                    text = defaultModelLabel,
+                                    style = YuyuType.buttonSmall,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 120.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -937,7 +947,6 @@ private fun BotPageTopBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.app)
             .topSafeInsetPadding(),
     ) {
         Row(
@@ -1236,7 +1245,7 @@ private fun BotChatRowItem(
             onOpenedKeyChange = onOpenedSwipeKeyChange,
             trailingActions = trailingActions,
             contentBackground = colors.card,
-            idleBackground = colors.app,
+            idleBackground = Color.Transparent,
             modifier = Modifier
                 .clip(rowShape)
                 .dustAnchor(key = dustKey, part = DustPart.Primary, background = colors.app),
@@ -1605,6 +1614,7 @@ internal fun chatPreviewText(
         if (session.attention == SessionAttention.PERMISSION || session.permissionCount > 0) {
             return YuyuStrings.t("Waiting for your approval")
         }
+        BackgroundWords.of(session)?.let { return it }
         if (session.status.isRunning) return YuyuStrings.t("Working…")
         val sessionTitle = session.title?.trim().orEmpty()
         if (sessionTitle.isNotEmpty() && sessionTitle != chat.title) return sessionTitle

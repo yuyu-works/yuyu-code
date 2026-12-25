@@ -846,8 +846,11 @@ it.each([
   const { second, window, routineId, below, internals, untilMode } = await closedBelow()
   const set = (optionId: string, value: string) =>
     window.request('sessions.setConfigOption', { sessionId: below, optionId, value })
+  // #10157 defers non-mode changes on closed sessions until the next message; open first when
+  // testing a live agent taking a thought-level change, and use a mode change to start a closed one.
+  if (started) await write(window, below, 'Go on')
   const narrowing = vi.spyOn(internals, 'narrowMode')
-  const effort = set('thought_level', 'high')
+  const other = started ? set('thought_level', 'high') : set('mode', 'agent-full-access')
   const deleted = deleteElsewhere(second, routineId)
   await vi.waitFor(
     () => expect(narrowing.mock.calls.map(([record]) => record.id)).toContain(below),
@@ -860,7 +863,7 @@ it.each([
     // By then it waits for that change, which the agent takes its time for.
     await new Promise((resolve) => setImmediate(resolve))
   }
-  await Promise.all([effort, set('mode', 'read-only'), deleted])
+  await Promise.all([other, set('mode', 'read-only'), deleted])
   await untilMode('read-only')
   // The agent answers with all it has set, its mode too.
   await set('thought_level', 'low')

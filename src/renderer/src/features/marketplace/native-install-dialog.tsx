@@ -21,6 +21,7 @@ import {
 import { currentLocale } from '@renderer/lib/i18n'
 import { platform } from '@renderer/lib/platform'
 import { Group, Line } from './plugin-install'
+import { RecallWarning } from './plugin-recall'
 
 export function NativeInstallDialog({
   plugin,
@@ -31,7 +32,8 @@ export function NativeInstallDialog({
   plugin: NativePluginRecord
   host: string
   onCancel: () => void
-  onInstall: () => void
+  /** With the recall the user read, when one names the plugin. */
+  onInstall: (acceptRecall?: string) => void
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const locale = currentLocale()
@@ -48,6 +50,7 @@ export function NativeInstallDialog({
       : t('get.nativeSheet.signed', { identity })
     : t('get.nativeSheet.unsigned')
   const system = permissions.tccPermissions
+  const recall = plugin.recall?.stopped ? plugin.recall : null
   return (
     <Dialog
       protected
@@ -57,7 +60,7 @@ export function NativeInstallDialog({
         if (!next) onCancel()
       }}
     >
-      <SettingsDialogContent className="mx-sheet-dialog">
+      <SettingsDialogContent className="mx-sheet-dialog mx-plugin-consent">
         <SettingsDialogHeader title={t('get.nativeSheet.title', { name: texts.title })}>
           {t('get.nativeSheet.byline', {
             publisher: manifest.official ? PRODUCT_NAME : manifest.publisher,
@@ -65,6 +68,7 @@ export function NativeInstallDialog({
           })}
         </SettingsDialogHeader>
         <div className="mx-sheet-body">
+          {recall && <RecallWarning recall={recall} />}
           <Group heading={t('get.nativeSheet.installsOn')}>
             <Line
               icon={ComputerIcon}
@@ -77,6 +81,7 @@ export function NativeInstallDialog({
             <Line
               icon={Alert02Icon}
               risk="high"
+              alarming
               title={permText?.title ?? t('nativePlugins.permissionsFallbackTitle')}
               tag={<span className="k-plug-high">{t('plugin.risk.high')}</span>}
               note={permText?.description ?? permissions.summary}
@@ -127,8 +132,12 @@ export function NativeInstallDialog({
             <SetButton size="md" variant="ghost" onClick={onCancel}>
               {t('common:actions.cancel')}
             </SetButton>
-            <SetButton size="md" variant="primary" onClick={onInstall}>
-              {t('get.verb.install')}
+            <SetButton
+              size="md"
+              variant={recall ? 'destructive' : 'primary'}
+              onClick={() => onInstall(recall?.id)}
+            >
+              {t(recall ? 'recall.installAnyway' : 'get.verb.install')}
             </SetButton>
           </div>
         </div>

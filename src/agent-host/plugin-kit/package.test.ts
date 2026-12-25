@@ -149,3 +149,21 @@ it('reports the same offline capability list in cli.ts as the offline test host 
     await testHost.close()
   }
 })
+
+it('resolves types imported from files.d.ts when compiling TypeScript scripts', async () => {
+  const okDir = await project()
+  await writeFile(
+    join(okDir, 'main.ts'),
+    "async function run() { const res = await kettu.call('network.download', 'https://example.com', { timeoutMs: 5000 }); return res.file?.handle ?? res.body }",
+  )
+  await expect(prepare(okDir, api)).resolves.toMatchObject({
+    source: expect.stringContaining('network.download'),
+  })
+
+  const badDir = await project()
+  await writeFile(
+    join(badDir, 'main.ts'),
+    "async function run() { const res = await kettu.call('network.download', 'https://example.com'); return res.notARealField }",
+  )
+  await expect(prepare(badDir, api)).rejects.toThrow(/TS2339/)
+})

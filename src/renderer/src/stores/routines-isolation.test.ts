@@ -8,6 +8,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isLinux: false,
   isMod: () => false,
   isWeb: false,
+  multiHost: true,
   platform: 'darwin',
   hasCaptionButtons: false,
   TITLE_ROW: 44,
@@ -249,5 +250,39 @@ describe('a synced routine with one id on two computers', () => {
     expect(fromHost(HOST_A, 'bots.get', { requests: [work] })).toMatchObject({
       requests: [{ source: { routineId: REMOTE } }],
     })
+  })
+
+  it('sends shown: [hold] when updating settings of a held routine, not on enabled-only or unheld routines', async () => {
+    here.routines = [
+      { ...routine('held', true), hold: { outside: true, level: 'read' }, startedOutside: true },
+    ]
+    await store().load(null)
+    here.calls = []
+
+    await store().update(ID, { name: 'Reviewed' })
+    await store().update(ID, { enabled: false })
+
+    expect(changesOf(here)).toEqual([
+      {
+        method: 'routines.update',
+        params: { routineId: ID, changes: { name: 'Reviewed' }, shown: ['hold'] },
+      },
+      {
+        method: 'routines.update',
+        params: { routineId: ID, changes: { enabled: false } },
+      },
+    ])
+
+    // Unheld routine omits shown on settings update.
+    here.routines = [routine('plain', true)]
+    await store().load(null)
+    here.calls = []
+    await store().update(ID, { name: 'Plain renamed' })
+    expect(changesOf(here)).toEqual([
+      {
+        method: 'routines.update',
+        params: { routineId: ID, changes: { name: 'Plain renamed' } },
+      },
+    ])
   })
 })

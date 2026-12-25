@@ -1,3 +1,4 @@
+import { extractSwarmPendingApprovals } from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -431,4 +432,113 @@ test('computeSwarmTimelineSpan returns 12m in panel mode and clamps 10m..2h when
   assert.equal(computeSwarmTimelineSpan({ startedAt: at(11, 41), now: at(12, 4) }, true), 23 * 60_000);
   assert.equal(computeSwarmTimelineSpan({ startedAt: at(12, 0), now: at(12, 3) }, true), SWARM_MAX_MIN_SPAN_MS);
   assert.equal(computeSwarmTimelineSpan({ startedAt: at(9, 0), now: at(12, 30) }, true), SWARM_MAX_MAX_SPAN_MS);
+});
+
+
+test('extractSwarmPendingApprovals blocks one-tap approval on destructive commands and keeps open-session fallback', () => {
+  const mkSource = (requestId, command, risk) => ({
+    memberName: 'worker-1',
+    sessionId: 'h1/s-w1',
+    summary: { id: 'h1/s-w1', hostId: 'h1', status: 'awaiting_permission', pendingRequestCount: 1, updatedAt: 100 },
+    requests: [{
+      id: requestId,
+      kind: 'permission',
+      entryId: `e-${requestId}`,
+      entry: {
+        id: `e-${requestId}`,
+        kind: 'permission',
+        createdAt: 100,
+        permission: {
+          requestId,
+          title: 'Run command',
+          toolKind: 'execute',
+          rawInput: command,
+          ...(risk !== undefined ? { risk } : {}),
+          options: [
+            { optionId: 'allow-once', label: 'Allow once', kind: 'allow_once' },
+            { optionId: 'deny-once', label: 'Deny', kind: 'reject_once' },
+          ],
+        },
+      },
+    }],
+  });
+
+  const destructive = extractSwarmPendingApprovals([mkSource('r-bad', 'git push --force origin main', 'destructive')], 'Approval', 'en');
+  assert.equal(destructive.length, 1);
+  assert.equal(destructive[0].approveOptionId, null);
+  assert.equal(destructive[0].rejectOptionId, 'deny-once');
+
+  const safe = extractSwarmPendingApprovals([mkSource('r-ok', 'npm test', 'safe')], 'Approval', 'en');
+  assert.equal(safe.length, 1);
+  assert.equal(safe[0].approveOptionId, 'allow-once');
+  assert.equal(safe[0].rejectOptionId, 'deny-once');
+});
+
+test('extractSwarmPendingApprovals rejects allow_always fallback, takesNote, diff edits, and plans', () => {
+  const mk = (requestId, permPatch) => ({
+    memberName: 'worker-1',
+    sessionId: 'h1/s-w1',
+    summary: { id: 'h1/s-w1', hostId: 'h1', status: 'awaiting_permission', pendingRequestCount: 1, updatedAt: 100 },
+    requests: [{
+      id: requestId,
+      kind: 'permission',
+      entryId: `e-${requestId}`,
+      entry: {
+        id: `e-${requestId}`,
+        kind: 'permission',
+        createdAt: 100,
+        permission: {
+          requestId,
+          title: 'Run command',
+          toolKind: 'execute',
+          rawInput: 'npm test',
+          options: [
+            { optionId: 'allow-once', label: 'Allow once', kind: 'allow_once' },
+            { optionId: 'deny-once', label: 'Deny', kind: 'reject_once' },
+          ],
+          ...permPatch,
+        },
+      },
+    }],
+  });
+
+  // Only allow_always -> must NOT fall back to allow_always.
+  const alwaysOnly = extractSwarmPendingApprovals([mk('r-always', {
+    options: [
+      { optionId: 'allow-always', label: 'Always allow', kind: 'allow_always' },
+      { optionId: 'deny-once', label: 'Deny', kind: 'reject_once' },
+    ],
+  })], 'Approval', 'en');
+  assert.equal(alwaysOnly[0].approveOptionId, null);
+
+  // allow_once with takesNote -> must NOT approve in one tap.
+  const noteOnly = extractSwarmPendingApprovals([mk('r-note', {
+    options: [
+      { optionId: 'once-note', label: 'Allow with note', kind: 'allow_once', takesNote: true },
+      { optionId: 'deny-once', label: 'Deny', kind: 'reject_once' },
+    ],
+  })], 'Approval', 'en');
+  assert.equal(noteOnly[0].approveOptionId, null);
+
+  // Single diff edit -> must open session instead of one-tap approve.
+  const singleDiff = extractSwarmPendingApprovals([mk('r-diff', {
+    toolKind: 'edit',
+    filePath: '/repo/a.ts',
+    diff: { path: '/repo/a.ts', patch: '@@ -1 +1 @@\n-a\n+b' },
+  })], 'Approval', 'en');
+  assert.equal(singleDiff[0].approveOptionId, null);
+
+  // Multi-file diffs edit -> must open session instead of one-tap approve.
+  const multiDiff = extractSwarmPendingApprovals([mk('r-diffs', {
+    toolKind: 'edit',
+    filePath: '/repo/a.ts',
+    diffs: [{ path: '/repo/a.ts', patch: '@@ -1 +1 @@\n-a\n+b' }],
+  })], 'Approval', 'en');
+  assert.equal(multiDiff[0].approveOptionId, null);
+
+  // Plan permission -> must open session instead of one-tap approve.
+  const planPerm = extractSwarmPendingApprovals([mk('r-plan', {
+    plan: { markdown: '# Plan' },
+  })], 'Approval', 'en');
+  assert.equal(planPerm[0].approveOptionId, null);
 });

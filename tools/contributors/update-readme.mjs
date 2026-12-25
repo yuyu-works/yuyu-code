@@ -84,7 +84,7 @@ function buildHeaders(token) {
   const headers = {
     accept: 'application/vnd.github+json',
     'x-github-api-version': '2022-11-28',
-    'user-agent': 'kettu-contributors',
+    'user-agent': 'yuyu-contributors',
   }
   if (token) headers.authorization = `Bearer ${token}`
   return headers

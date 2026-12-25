@@ -14,7 +14,8 @@ import {
   type RemoteComputerControlAction,
   type RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
-import type { HostBridgeAnswer, HostBridgeCall, HostBridgeTarget } from '@shared/host-dispatch'
+import type { HostBridgeAnswer, HostBridgeCall, HostBridgeRef } from '@shared/host-dispatch'
+import { hostReachable, unreachableText } from '@shared/host-reach'
 import type { ComputerUseView } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { LogFn } from '../storage'
@@ -25,7 +26,7 @@ export interface ComputerToolsRouterDeps {
   local: ComputerUse | null
   /** Whether Computer use is currently enabled in host settings (defaults to local service state). */
   enabled?(): boolean
-  resolveHost(hostRef: string): Promise<HostBridgeTarget>
+  resolveHost(hostRef: string): Promise<HostBridgeRef>
   bridge(call: HostBridgeCall): Promise<HostBridgeAnswer>
   localHostName(): string
   /** Same local turn-refusal policy (e.g. untrusted isolated Bot sessions cannot pivot remotely). */
@@ -134,7 +135,7 @@ export class ComputerToolsRouter {
     const refusal = this.deps.turnRefusal(sessionId)
     if (refusal) return failure('unavailable', refusal)
 
-    let target: HostBridgeTarget
+    let target: HostBridgeRef
     try {
       target = await this.deps.resolveHost(hostRef)
     } catch (error) {
@@ -155,8 +156,9 @@ export class ComputerToolsRouter {
       return this.deps.local.call(sessionId, name, rest)
     }
 
-    if (!target.online) {
-      return failure('unavailable', `Computer “${target.name}” is offline.`)
+    if (!hostReachable(target)) {
+      const offline = `Computer “${target.name}” is offline.`
+      return failure('unavailable', unreachableText(target, offline))
     }
 
     if (this.stoppedRemote.get(sessionId)?.has(target.hostId)) {

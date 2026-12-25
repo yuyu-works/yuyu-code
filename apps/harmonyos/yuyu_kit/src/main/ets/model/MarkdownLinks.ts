@@ -3,6 +3,7 @@
 // metadata, spaced local destinations, and safe web/mailto/artifact/local-file link classification.
 
 import { parseArtifactLink } from './ArtifactLink';
+import { YUYU_URL_SCHEME } from '../yuyu/YuyuBrand';
 
 export interface CodeFenceInfo {
   language?: string;
@@ -10,12 +11,20 @@ export interface CodeFenceInfo {
   header?: string;
 }
 
-export type ClassifiedLinkKind = 'web' | 'mailto' | 'file' | 'image' | 'artifact' | 'unopened';
+export type ClassifiedLinkKind = 'web' | 'mailto' | 'file' | 'image' | 'artifact' | 'thread' | 'unopened';
 
 export interface ClassifiedLink {
   kind: ClassifiedLinkKind;
   url?: string;
   displayPath?: string;
+}
+
+/** What a reference to a session or a Bot's request names, before it is looked up. */
+export interface ThreadRefTarget {
+  kind: 'session' | 'request';
+  id: string;
+  /** The computer the reference names; absent when it names none. */
+  hostId?: string;
 }
 
 export interface FileLabelParts {
@@ -274,6 +283,22 @@ export function isMediaImagePath(path: string): boolean {
   return IMAGE_EXTENSIONS.has(base.slice(dot + 1).toLowerCase());
 }
 
+const THREAD_REF_LINK_RE = new RegExp(
+  `^(?:kettu|${YUYU_URL_SCHEME}):\\/\\/(session|request)\\/(?:([A-Za-z0-9_-]{1,128})\\/)?([A-Za-z0-9_-]{1,200})$`,
+);
+const THREAD_REF_REQUEST_RE = /^req-[0-9a-f]{12}$/;
+
+/** The session or request a `kettu://` or `yuyu://` link in a reply names, else null. */
+export function parseThreadRefLink(href: string): ThreadRefTarget | null {
+  const match = THREAD_REF_LINK_RE.exec(href);
+  if (match === null) return null;
+  const id = match[3];
+  const target: ThreadRefTarget = { kind: match[1] === 'request' ? 'request' : 'session', id };
+  if (target.kind === 'request' && !THREAD_REF_REQUEST_RE.test(id)) return null;
+  if (match[2] !== undefined) target.hostId = match[2];
+  return target;
+}
+
 /**
  * Classifies a Markdown link destination identically to iOS `LocalFileLink` and `ReplyTextView.opens`.
  * Dangerous schemes (`javascript:`, `vbscript:`, `data:`, etc.) become `unopened` and never link.
@@ -284,6 +309,7 @@ export function classifyMarkdownLink(rawDestination: string): ClassifiedLink {
   if (WEB_URI_RE.test(trimmed)) return { kind: 'web', url: trimmed };
   if (MAILTO_URI_RE.test(trimmed)) return { kind: 'mailto', url: trimmed };
   if (parseArtifactLink(trimmed) !== null) return { kind: 'artifact', url: trimmed };
+  if (parseThreadRefLink(trimmed) !== null) return { kind: 'thread', url: trimmed };
   if (isLocalLinkTarget(trimmed)) {
     const displayPath = displayPathForLocalLink(trimmed);
     const kind: ClassifiedLinkKind = isMediaImagePath(displayPath) ? 'image' : 'file';

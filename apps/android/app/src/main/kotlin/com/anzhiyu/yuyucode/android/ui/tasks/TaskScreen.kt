@@ -98,6 +98,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -169,6 +170,7 @@ import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.StuckReason
 import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.TaskEnd
+import com.anzhiyu.yuyucode.kit.model.TaskKeptWorktree
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskView
@@ -238,6 +240,8 @@ fun TaskScreen(
         )
     }
     var dockExpandedOnChart by remember(taskRef) { mutableStateOf(false) }
+    // The step and round the dock shows, shared by Timeline and Flowchart (see taskNeedKey).
+    var dockNeedKey by rememberSaveable(taskRef.hostId, taskRef.taskId) { mutableStateOf<String?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf("") }
@@ -254,9 +258,9 @@ fun TaskScreen(
 
     suspend fun reload(silent: Boolean = false) {
         if (!silent && taskView == null) loading = true
-        runCatching {
+        runCatchingActive {
             val view = host.client.task(taskRef.taskId)
-            val list = runCatching { host.client.taskSessions(taskRef.taskId) }.getOrDefault(emptyList())
+            val list = runCatchingActive { host.client.taskSessions(taskRef.taskId) }.getOrDefault(emptyList())
             taskView = view
             sessions = list
             loadError = null
@@ -311,14 +315,12 @@ fun TaskScreen(
         }
     }
 
-    fun runTaskAction(
+    suspend fun applyTaskAction(
         successToast: String? = null,
         afterSuccess: (() -> Unit)? = null,
         block: suspend () -> TaskView?,
     ) {
-        if (busy) return
-        busy = true
-        scope.launch {
+        try {
             runCatching {
                 val updated = block()
                 if (updated != null) taskView = updated
@@ -334,7 +336,64 @@ fun TaskScreen(
             }.onFailure { err ->
                 actionError = err.message ?: YuyuStrings.t("Something went wrong")
             }
+        } finally {
             busy = false
+        }
+    }
+
+    fun runTaskAction(
+        successToast: String? = null,
+        afterSuccess: (() -> Unit)? = null,
+        block: suspend () -> TaskView?,
+    ) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            applyTaskAction(successToast = successToast, afterSuccess = afterSuccess, block = block)
+        }
+    }
+
+    fun submitReviewRound(
+        taskId: String,
+        roundId: String,
+        approve: Boolean,
+        note: String,
+        onVerified: (() -> Unit)? = null,
+    ) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            if (approve && !host.answers.verifyAllow(allows = true)) {
+                busy = false
+                return@launch
+            }
+            onVerified?.invoke()
+            applyTaskAction(
+                successToast = if (approve) YuyuStrings.t("Approved") else YuyuStrings.t("Sent back"),
+            ) {
+                host.client.reviewRound(taskId, roundId, approve, note.trim().ifEmpty { null })
+            }
+        }
+    }
+
+    fun submitAnswerStep(
+        taskId: String,
+        roundId: String,
+        outcome: String,
+        note: String,
+        onVerified: (() -> Unit)? = null,
+    ) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            if (!host.answers.verifyAllow(allows = true)) {
+                busy = false
+                return@launch
+            }
+            onVerified?.invoke()
+            applyTaskAction(successToast = YuyuStrings.t("Submitted")) {
+                host.client.answerStep(taskId, roundId, outcome, note.trim().ifEmpty { null })
+            }
         }
     }
 
@@ -465,6 +524,8 @@ fun TaskScreen(
                         },
                         localeKey = localeKey,
                         busy = busy,
+                        dockNeedKey = dockNeedKey,
+                        onDockNeedKeyChange = { dockNeedKey = it },
                         stepNotes = stepNotes,
                         noteDraft = noteDraft,
                         onNoteDraftChange = { noteDraft = it },
@@ -503,16 +564,24 @@ fun TaskScreen(
                             }
                         },
                         onReviewRound = { roundId, approve, note ->
-                            runTaskAction(
-                                successToast = if (approve) YuyuStrings.t("Approved") else YuyuStrings.t("Sent back"),
-                            ) {
-                                host.client.reviewRound(currentView.id, roundId, approve, note.trim().ifEmpty { null })
-                            }
+                            submitReviewRound(currentView.id, roundId, approve, note)
                         },
                         onAnswerStep = { roundId, outcome, note ->
-                            runTaskAction(successToast = YuyuStrings.t("Submitted")) {
-                                host.client.answerStep(currentView.id, roundId, outcome, note.trim().ifEmpty { null })
-                            }
+                            submitAnswerStep(currentView.id, roundId, outcome, note)
+                        },
+                        onRemoveWorktree = { kept ->
+                            app.worktreeQuestions.askAboutTask(
+                                host = host,
+                                task = currentView,
+                                kept = kept,
+                                updated = { updated ->
+                                    taskView = updated
+                                    if (!removed && !taskDeleted) {
+                                        app.taskScreenState.saveSnapshot(taskRef, updated, sessions)
+                                    }
+                                },
+                                done = { said -> said?.let { app.showToast(it) } },
+                            )
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -537,6 +606,8 @@ fun TaskScreen(
                         agents = hostUi.agents,
                         localeKey = localeKey,
                         busy = busy,
+                        dockNeedKey = dockNeedKey,
+                        onDockNeedKeyChange = { dockNeedKey = it },
                         selectedStepId = selectedFlowStepId,
                         dockExpanded = dockExpandedOnChart && chartNeeds.isNotEmpty(),
                         onSetDockExpanded = { dockExpandedOnChart = it },
@@ -549,21 +620,19 @@ fun TaskScreen(
                         },
                         onPickStep = { pickingStepId = it },
                         onReviewRound = { roundId, approve, note ->
-                            runTaskAction(
-                                successToast = if (approve) YuyuStrings.t("Approved") else YuyuStrings.t("Sent back"),
-                            ) {
-                                host.client.reviewRound(currentView.id, roundId, approve, note.trim().ifEmpty { null })
-                            }
+                            submitReviewRound(currentView.id, roundId, approve, note)
                         },
                         onAnswerStep = { roundId, outcome, note ->
-                            runTaskAction(successToast = YuyuStrings.t("Submitted")) {
-                                host.client.answerStep(currentView.id, roundId, outcome, note.trim().ifEmpty { null })
-                            }
+                            submitAnswerStep(currentView.id, roundId, outcome, note)
                         },
                         onRetryStep = { stepId, note ->
                             runTaskAction(successToast = YuyuStrings.t("Retrying step")) {
                                 host.client.retryStep(currentView.id, stepId, note.trim().ifEmpty { null })
                             }
+                        },
+                        onShowKept = {
+                            savedViewModeRaw = TaskViewMode.Timeline.rawValue
+                            app.taskScreenState.setViewMode(taskRef, TaskViewMode.Timeline)
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -609,17 +678,13 @@ fun TaskScreen(
                     }
                 },
                 onReview = { roundId, approve, note ->
-                    selectedFlowStepId = null
-                    runTaskAction(
-                        successToast = if (approve) YuyuStrings.t("Approved") else YuyuStrings.t("Sent back"),
-                    ) {
-                        host.client.reviewRound(currentView.id, roundId, approve, note.trim().ifEmpty { null })
+                    submitReviewRound(currentView.id, roundId, approve, note) {
+                        selectedFlowStepId = null
                     }
                 },
                 onAnswer = { roundId, outcome, note ->
-                    selectedFlowStepId = null
-                    runTaskAction(successToast = YuyuStrings.t("Submitted")) {
-                        host.client.answerStep(currentView.id, roundId, outcome, note.trim().ifEmpty { null })
+                    submitAnswerStep(currentView.id, roundId, outcome, note) {
+                        selectedFlowStepId = null
                     }
                 },
             )
@@ -876,14 +941,14 @@ fun TaskDocumentScreen(
     suspend fun loadDocument() {
         loading = true
         errorText = null
-        runCatching {
+        runCatchingActive {
             val view = host.client.task(taskRef.taskId)
             taskView = view
             val round = view.rounds.firstOrNull { it.id == roundId }
             val doc = round?.document
             if (doc != null) {
                 markdown = loadVersionMarkdown(doc.artifactId, doc.version)
-                comments = runCatching { host.client.artifactComments(doc.artifactId) }.getOrDefault(emptyList())
+                comments = runCatchingActive { host.client.artifactComments(doc.artifactId) }.getOrDefault(emptyList())
             } else {
                 errorText = YuyuStrings.t("No document")
             }
@@ -1223,6 +1288,10 @@ fun TaskDocumentScreen(
                                 onClick = {
                                     submitting = true
                                     scope.launch {
+                                        if (!host.answers.verifyAllow(allows = true)) {
+                                            submitting = false
+                                            return@launch
+                                        }
                                         runCatching {
                                             host.client.reviewRound(
                                                 taskId = taskRef.taskId,
@@ -1523,6 +1592,8 @@ private fun TaskTimelineContent(
     onScrollPositionChanged: (index: Int, offset: Int) -> Unit,
     localeKey: String,
     busy: Boolean,
+    dockNeedKey: String?,
+    onDockNeedKeyChange: (String) -> Unit,
     stepNotes: MutableMap<String, String>,
     noteDraft: String,
     onNoteDraftChange: (String) -> Unit,
@@ -1536,6 +1607,7 @@ private fun TaskTimelineContent(
     onRetryStep: (stepId: String, note: String) -> Unit,
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
+    onRemoveWorktree: (TaskKeptWorktree) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -1713,6 +1785,14 @@ private fun TaskTimelineContent(
                 }
             }
 
+            // Worktrees of parallel branches the ended task left on disk
+            val kept = view.keptWorktrees.orEmpty()
+            if (kept.isNotEmpty()) {
+                item(key = TaskTimelineKeys.KEPT_WORKTREES) {
+                    TaskKeptWorktrees(kept = kept, connected = host.isOnline, onRemove = onRemoveWorktree)
+                }
+            }
+
             // Deliverables card (when present)
             val deliverables = view.deliverables.orEmpty()
             if (deliverables.isNotEmpty()) {
@@ -1863,6 +1943,8 @@ private fun TaskTimelineContent(
                         agents = agents,
                         localeKey = localeKey,
                         busy = busy,
+                        shownKey = dockNeedKey,
+                        onShownKeyChange = onDockNeedKeyChange,
                         onFold = null,
                         onOpenDocument = onOpenDocument,
                         onOpenSession = onOpenSession,
@@ -2169,6 +2251,7 @@ private fun TaskStepCard(
                 TaskNeedActionBox(
                     need = need,
                     step = step,
+                    rounds = rounds,
                     workflow = view.workflow,
                     localeKey = localeKey,
                     busy = busy,
@@ -2252,6 +2335,7 @@ private fun TaskStepCard(
 private fun TaskNeedActionBox(
     need: TaskNeed,
     step: WorkflowStep,
+    rounds: List<RoundView>,
     workflow: Workflow,
     localeKey: String,
     busy: Boolean,
@@ -2330,16 +2414,18 @@ private fun TaskNeedActionBox(
                             .fillMaxWidth()
                             .heightIn(min = 44.dp),
                     )
-                    YuyuButton(
-                        text = YuyuStrings.t("Document"),
-                        icon = YuyuIcon.Doc,
-                        style = YuyuButtonStyle.Ghost,
-                        maxLines = Int.MAX_VALUE,
-                        onClick = { onOpenDocument(need.roundId) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp),
-                    )
+                    if (taskReviewHasDocument(need, rounds)) {
+                        YuyuButton(
+                            text = YuyuStrings.t("Document"),
+                            icon = YuyuIcon.Doc,
+                            style = YuyuButtonStyle.Ghost,
+                            maxLines = Int.MAX_VALUE,
+                            onClick = { onOpenDocument(need.roundId) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp),
+                        )
+                    }
                 }
             }
             is TaskNeed.Person -> {
@@ -3031,6 +3117,8 @@ private fun TaskFlowchartContent(
     agents: List<AgentStatus>,
     localeKey: String,
     busy: Boolean,
+    dockNeedKey: String?,
+    onDockNeedKeyChange: (String) -> Unit,
     selectedStepId: String?,
     dockExpanded: Boolean,
     onSetDockExpanded: (Boolean) -> Unit,
@@ -3041,6 +3129,7 @@ private fun TaskFlowchartContent(
     onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
     onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
     onRetryStep: (stepId: String, note: String) -> Unit,
+    onShowKept: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -3407,7 +3496,16 @@ private fun TaskFlowchartContent(
                 if (firstNeed != null) {
                     TaskWaitPill(
                         title = taskNeedTitle(firstNeed, view, agents, localeKey),
-                        onOpen = { onSetDockExpanded(true) },
+                        onOpen = {
+                            onDockNeedKeyChange(taskNeedKey(firstNeed))
+                            onSetDockExpanded(true)
+                        },
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                } else if (!view.keptWorktrees.isNullOrEmpty()) {
+                    TaskKeptPill(
+                        count = view.keptWorktrees!!.size,
+                        onOpen = onShowKept,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
@@ -3430,6 +3528,8 @@ private fun TaskFlowchartContent(
                     agents = agents,
                     localeKey = localeKey,
                     busy = busy,
+                    shownKey = dockNeedKey,
+                    onShownKeyChange = onDockNeedKeyChange,
                     onFold = { onSetDockExpanded(false) },
                     onOpenDocument = onOpenDocument,
                     onOpenSession = onOpenSession,
@@ -3518,6 +3618,7 @@ private fun FlowNodeDetailSheet(
             TaskNeedActionBox(
                 need = need,
                 step = step,
+                rounds = rounds,
                 workflow = view.workflow,
                 localeKey = localeKey,
                 busy = busy,

@@ -12,6 +12,8 @@ export interface YuyuRoutineStrings {
   routineChangedReconfirm: string;
   pauseAt: string;
   pauseAtDetail: string;
+  extraReadFolders: string;
+  outsideMessageNote: string;
 }
 
 const EN: YuyuRoutineStrings = {
@@ -30,6 +32,8 @@ const EN: YuyuRoutineStrings = {
   pauseAt: 'Pause routines at',
   pauseAtDetail:
     'Once an agent has used this much of a plan limit, its routines wait for the limit to reset. Change it in Settings on the computer.',
+  extraReadFolders: 'Extra readable folders',
+  outsideMessageNote: 'From an outside message',
 };
 
 const ZH: YuyuRoutineStrings = {
@@ -48,6 +52,8 @@ const ZH: YuyuRoutineStrings = {
   pauseAt: '定时任务用到多少就先停',
   pauseAtDetail:
     '智能体的套餐限额用到这个数，它的定时任务就先不开始，等限额重置。请在电脑的设置中更改。',
+  extraReadFolders: '额外可读的文件夹',
+  outsideMessageNote: '来自外面的消息',
 };
 
 export function yuyuRoutineText(language: string): YuyuRoutineStrings {

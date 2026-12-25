@@ -386,12 +386,12 @@ class FixtureChannel(
                           "title": "Run the integration suite",
                           "toolKind": "execute",
                           "status": "pending",
-                          "rawInput": "pnpm vitest --project acp-integration opens a local port on 4319.",
-                          "description": "pnpm vitest --project acp-integration opens a local port on 4319.",
+                          "rawInput": "# Integration suite\npnpm vitest --project acp-integration\npnpm run report --port 4319",
+                          "description": "Runs the integration suite and writes its report.",
                           "permission": {
                             "requestId": "req-swarm-verifier-1",
                             "risk": "safe",
-                            "reason": "pnpm vitest --project acp-integration opens a local port on 4319.",
+                            "reason": "The report opens a local port on 4319.",
                             "options": [
                               { "id": "opt-allow-once", "name": "Allow once", "kind": "allow_once" },
                               { "id": "opt-deny", "name": "Deny", "kind": "reject_once" }

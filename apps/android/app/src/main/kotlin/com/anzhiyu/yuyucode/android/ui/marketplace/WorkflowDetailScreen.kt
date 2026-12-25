@@ -25,7 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -432,6 +433,10 @@ fun WorkflowDetailScreen(
                                             busy = true
                                             error = null
                                             scope.launch {
+                                                if (!host.answers.verifyAllow(allows = true)) {
+                                                    busy = false
+                                                    return@launch
+                                                }
                                                 runCatching {
                                                     val approved = host.client.approveWorkflow(workflowId, entry.hash)
                                                     file = file?.copy(entry = approved, approved = null)
@@ -941,7 +946,7 @@ private fun WorkflowFileSheet(
         if (attempt == 0 && loaded != null) return@LaunchedEffect
         loading = true
         failure = null
-        runCatching { host.client.workflow(entry.id) }
+        runCatchingActive { host.client.workflow(entry.id) }
             .onSuccess { loaded = it }
             .onFailure { failure = it.message ?: YuyuStrings.t("Couldn't read the file") }
         loading = false

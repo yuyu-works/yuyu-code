@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
-import type { RoutineRun, RoutineView } from '@shared/routines'
+import type { RoutineChanges, RoutineRun, RoutineView } from '@shared/routines'
 import { mergeProviderToolOptions } from '../providers/tool-options'
 import { offered } from '../started-options'
 import {
@@ -753,7 +753,11 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
       permissionMode: 'full-access',
     })
     expect(wsRes.isError).toBeUndefined()
+    expect((wsRes.content[0] as { text: string }).text).toContain(
+      'permissionMode does not apply to Bot-assigned Routines',
+    )
     const wsId = (wsRes.structuredContent as { routine: string }).routine
+    expect(store.get(wsId)?.permissionMode).toBeUndefined()
     expect(asks[0]?.routine.permissionMode).toBeUndefined()
 
     // Locally opted-in Bot routine reports full-access; legacy/MCP preset alone reports null.
@@ -774,6 +778,104 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
       .routines
     expect(items.find((r) => r.id === wsId)?.permissionMode).toBeNull()
     expect(items.find((r) => r.id === 'r-694899999999')?.permissionMode).toBe('full-access')
+  })
+
+  it('explains ignored permissionMode on Bot updates and previews cleared vs explicit permissionMode when unassigning a Bot', async () => {
+    const legacy = makeRoutine({
+      id: 'r-694800000011',
+      name: 'Legacy Bot Routine',
+      botId: 'bot-ops',
+      projectPath: '/repo/app',
+      scope: { level: 'commands', web: false },
+      permissionMode: 'full-access',
+    })
+    const store = new Map<string, RoutineView>([[legacy.id, legacy]])
+    const asks: RoutineAsk[] = []
+    const updatedChanges: RoutineChanges[] = []
+    const tools = new RoutineTools({
+      list: async () => ({ routines: [...store.values()], problem: null }),
+      create: async () => legacy,
+      update: async (id, changes) => {
+        updatedChanges.push({ ...changes })
+        const cur = store.get(id)!
+        const next: RoutineView = { ...cur, ...changes }
+        if (changes.botId === null) delete next.botId
+        if (next.botId) delete next.permissionMode
+        else if (changes.permissionMode !== undefined) {
+          if (changes.permissionMode === null) delete next.permissionMode
+          else next.permissionMode = changes.permissionMode
+        } else if (cur.botId) delete next.permissionMode
+        store.set(id, next)
+        return next
+      },
+      delete: async () => {},
+      runNow: async () => ({ id: 'run-1', status: 'running' }) as RoutineRun,
+      agents: () => [makeAgent('claude-code')],
+      agentOptions: () => null,
+      optionsStale: async () => false,
+      readOptions: async () => {},
+      sessionAgent: () => 'claude-code',
+      sessionProject: () => '/repo/app',
+      listBots: () => [opsBot],
+      project: async (p) => p,
+      directApply: () => false,
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `card-${asks.length}`,
+          answer: Promise.resolve<RoutineAnswer>({ decision: 'confirm' }),
+        }
+      },
+      settle: () => {},
+      now: () => 1_700_000_000_000,
+    })
+
+    const caller = { sessionId: 'sess-1', project: '/repo/app' }
+
+    // 1. Updating only permissionMode on a Bot routine explains why nothing changed and opens no card.
+    const noop = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: legacy.id,
+      permissionMode: 'full-access',
+    })
+    expect(noop.isError).toBeUndefined()
+    expect((noop.content[0] as { text: string }).text).toContain(
+      'permissionMode does not apply to Bot-assigned Routines',
+    )
+    expect(asks).toHaveLength(0)
+
+    // 2. Updating name + permissionMode on a Bot routine drops permissionMode and explains it.
+    const renamed = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: legacy.id,
+      name: 'Renamed Legacy',
+      permissionMode: 'full-access',
+    })
+    expect(renamed.isError).toBeUndefined()
+    expect((renamed.content[0] as { text: string }).text).toContain(
+      'permissionMode does not apply to Bot-assigned Routines',
+    )
+    expect(updatedChanges.at(-1)?.permissionMode).toBeUndefined()
+
+    // 3. Unassigning a Bot with a hidden legacy permissionMode does not preview or retain full-access.
+    store.set(legacy.id, { ...legacy })
+    const removed = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: legacy.id,
+      bot: null,
+    })
+    expect(removed.isError).toBeUndefined()
+    expect(asks.at(-1)?.routine.permissionMode).toBeUndefined()
+    expect(store.get(legacy.id)?.permissionMode).toBeUndefined()
+
+    // 4. Unassigning a Bot while explicitly writing permissionMode: 'full-access' shows and saves it.
+    store.set(legacy.id, { ...legacy })
+    const explicit = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: legacy.id,
+      bot: null,
+      permissionMode: 'full-access',
+    })
+    expect(explicit.isError).toBeUndefined()
+    expect(asks.at(-1)?.routine.permissionMode).toBe('full-access')
+    expect(updatedChanges.at(-1)?.permissionMode).toBe('full-access')
+    expect(store.get(legacy.id)?.permissionMode).toBe('full-access')
   })
 })
 
@@ -1144,7 +1246,7 @@ describe('RoutineTools Model API kettu-provider:* model validation (#8363)', () 
     expect(listedRoutines.find((r) => r.id === piId)).toMatchObject({
       agent: 'pi',
       model: 'Magpie · DeepSeek V4.1 Flash',
-      effort: 'Thinking: high',
+      effort: 'High',
     })
   })
 

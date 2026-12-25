@@ -3,9 +3,10 @@
 // card with pace badge, round cards with outcomes & documents, user notes, and
 // deliverables summary.
 
-import { workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
+import { isKeptWorktreeUnchecked, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
 import type {
   RoundView,
+  TaskKeptWorktree,
   TaskNeedSummary,
   TaskNote,
   TaskViewSummary,
@@ -20,6 +21,8 @@ import {
   taskStatusLabel,
   workflowCopy,
 } from '../theme/WorkflowStrings';
+import { MONO_FONT_FAMILY } from '../theme/Typography';
+import { countedWords, worktreeHoldWords, worktreeStrings } from '../theme/WorktreeStrings';
 import { YuyuIcon } from './YuyuIcon';
 import { TaskDeliverablesList } from './TaskDeliverables';
 import { TurnDots } from './TurnDots';
@@ -35,6 +38,7 @@ export struct TaskTimeline {
   onOpenSession?: (sessionId: string) => void;
   onOpenDocument?: (artifactId: string, version: number, title: string, reviewRoundId?: string) => void;
   onOpenLink?: (url: string) => void;
+  onRemoveWorktree: (kept: TaskKeptWorktree) => void = () => {};
 
   @State reqExpanded: boolean = false;
 
@@ -93,9 +97,79 @@ export struct TaskTimeline {
     return undefined;
   }
 
+  /** The worktrees an ended task left on disk. */
+  private kept(): TaskKeptWorktree[] {
+    return this.taskView.summary.status === 'running' ? [] : (this.taskView.keptWorktrees ?? []);
+  }
+
+  /** A row each: its branch, what keeps it there, where it is, and Delete. */
+  @Builder
+  private KeptWorktrees() {
+    Column({ space: 8 }) {
+      Text(countedWords(this.kept().length, worktreeStrings(this.lang).taskKeptOne,
+        worktreeStrings(this.lang).taskKeptMany))
+        .fontSize(12.5)
+        .fontWeight(600)
+        .fontColor(this.palette.ink3)
+        .padding({ left: 4 });
+      Column() {
+        ForEach(this.kept(), (worktree: TaskKeptWorktree, index: number) => {
+          Row({ space: 12 }) {
+            Column({ space: 3 }) {
+              Text(worktree.branch)
+                .fontSize(14)
+                .fontFamily(MONO_FONT_FAMILY)
+                .fontColor(this.palette.ink)
+                .maxLines(1)
+                .ellipsisMode(EllipsisMode.CENTER)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+              Text(worktreeHoldWords(worktree.holds, this.lang).join(' · '))
+                .fontSize(13)
+                .fontColor(this.palette.ink2);
+              Text(worktree.path)
+                .fontSize(12)
+                .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .ellipsisMode(EllipsisMode.CENTER)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start);
+            // What could not be read is looked at again first; nothing there can be removed unseen.
+            Button(isKeptWorktreeUnchecked(worktree)
+              ? worktreeStrings(this.lang).checkAgain : worktreeStrings(this.lang).deleteAction)
+              .height(32)
+              .padding({ left: 12, right: 12 })
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(isKeptWorktreeUnchecked(worktree) ? this.palette.ink : this.palette.dangerStrong)
+              .backgroundColor(isKeptWorktreeUnchecked(worktree) ? this.palette.subtle : this.palette.dangerTint)
+              .borderRadius(10)
+              .enabled(this.store.isHostConnected(this.hostId))
+              .onClick((): void => this.onRemoveWorktree(worktree));
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+          .border({ width: { top: index === 0 ? 0 : 0.5 }, color: this.palette.lineSubtle })
+          .alignItems(VerticalAlign.Center);
+        }, (worktree: TaskKeptWorktree): string => JSON.stringify(worktree));
+      }
+      .width('100%')
+      .borderRadius(14)
+      .backgroundColor(this.palette.card)
+      .border({ width: 0.75, color: this.palette.lineSubtle });
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
   build() {
     Scroll() {
       Column({ space: 12 }) {
+        if (this.kept().length > 0) {
+          this.KeptWorktrees();
+        }
+
         // Origin conversation jump link
         if (this.taskView.from?.sessionId !== undefined && this.taskView.from.sessionId.length > 0) {
           Row({ space: 8 }) {
@@ -367,6 +441,7 @@ export struct TaskTimeline {
       .padding({ left: 16, right: 16, top: 12, bottom: this.bottomSpace })
       .alignItems(HorizontalAlign.Start);
     }
+    .align(Alignment.Top)
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Off)

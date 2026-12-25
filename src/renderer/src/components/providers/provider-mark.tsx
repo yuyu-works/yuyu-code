@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react'
 import { ComputerIcon, ServerStack01Icon } from '@hugeicons/core-free-icons'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { getBrandAsset } from './brand-icons'
+import { brandAgent, resolveBrandKey, useBrandAssets } from './brand-icons'
 
 const LOCAL_COMPUTER_IDS = new Set(['cliproxy', 'cliproxyapi', 'local'])
 const CUSTOM_SERVER_IDS = new Set(['custom', 'corp'])
@@ -22,6 +22,14 @@ function monogramOf(name: string): string {
     return `${letters[0]!.toUpperCase()}${letters[1]!.toLowerCase()}`
   }
   return letters[0]!.toUpperCase()
+}
+
+function firstBrand(candidates: readonly (string | null | undefined)[]): string | null {
+  for (const candidate of candidates) {
+    const key = resolveBrandKey(candidate)
+    if (key) return key
+  }
+  return null
 }
 
 export interface ProviderMarkProps {
@@ -54,20 +62,27 @@ export function ProviderMark({
   const candidates = [icon, id, presetId, name]
   const rawKey = (icon ?? id ?? presetId ?? '').trim().toLowerCase()
 
+  const brand = plain ? null : firstBrand(candidates)
+  const agent = brand && brandAgent(brand)
+  const assets = useBrandAssets(brand !== null && agent === null)
+
   if (!plain) {
-    for (const candidate of candidates) {
-      const asset = getBrandAsset(candidate)
-      if (!asset) continue
-      if (asset.kind === 'agent') {
+    if (brand) {
+      if (agent) {
         return (
           <span
             aria-hidden
             className="relative grid shrink-0 place-items-center text-primary"
             style={boxStyle}
           >
-            <AgentMark agent={asset.agent} size={size} dot={null} />
+            <AgentMark agent={agent} size={size} dot={null} />
           </span>
         )
+      }
+      const asset = assets?.[brand]
+      if (!asset) {
+        // Its place is kept while the icons are read, so nothing moves when it shows.
+        return <span aria-hidden className="relative grid shrink-0" style={boxStyle} />
       }
       if (asset.kind === 'img') {
         return (

@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.projects
+import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.animation.AnimatedVisibility
@@ -70,6 +71,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.AskTarget
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -78,6 +80,7 @@ import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -85,10 +88,12 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.ThemeBackgroundLayer
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
+import com.anzhiyu.yuyucode.android.ui.common.BackgroundTasksMark
 import com.anzhiyu.yuyucode.android.ui.common.ChildRowMenuKind
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
@@ -158,6 +163,7 @@ import com.anzhiyu.yuyucode.kit.client.setWorktreeSettings
 import com.anzhiyu.yuyucode.kit.client.worktreeSettings
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.GitStatus
+import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionGroup
@@ -327,11 +333,11 @@ fun ProjectPageScreen(
         if (!online) emptyList()
         else allNodes.mapNotNull { node ->
             val asker = node.askerSession() ?: return@mapNotNull null
-            Triple(host, asker.id, asker.updatedAt)
+            AskTarget(host, asker.id, asker.updatedAt, asker.permissionCount)
         }
     }
-    val waitingKey = waitingAskTargets.joinToString("|") { "${it.second}@${it.third}" }
-    LaunchedEffect(waitingKey) {
+    val waitingKey = waitingAskTargets.joinToString("|") { "${it.sessionId}@${it.updatedAt}*${it.waiting}" }
+    LaunchedEffect(waitingKey, hostState.onlineEpoch) {
         if (waitingAskTargets.isNotEmpty()) {
             app.requests.refreshSessionAsks(waitingAskTargets)
         }
@@ -386,293 +392,302 @@ fun ProjectPageScreen(
     val hazeState = rememberYuyuHazeState()
 
     CompositionLocalProvider(LocalYuyuHazeState provides hazeState) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.app),
         ) {
-            // Centered dual-line top bar with corner-badged Back button + in-place quick switcher
-            ProjectTopBar(
-                app = app,
-                hostId = host.id,
-                hostState = hostState,
-                project = project,
-                currentSessionSort = currentItem.currentSessionSort,
-                isRepo = isRepo,
-                sessionCount = allNodes.size,
-                hasTitleMenu = hasTitleMenu,
-                switcherChoices = switcherChoices,
-                activePath = activePath,
-                switcherMenuOpen = switcherMenuOpen,
-                onSwitcherMenuChange = { switcherMenuOpen = it },
-                onSwitchProject = ::switchInPlace,
-                onEditProject = { editingProjectOpen = true },
-                onPinProjectToggle = {
-                    val p = project ?: return@ProjectTopBar
-                    scope.launch {
-                        ProjectRpcActions.pinProject(host, p.path, p.pinnedAt == null)
-                            .onFailure { host.reportActionError(it.message) }
-                    }
-                },
-                onChangeSessionSort = { sort ->
-                    scope.launch {
-                        ProjectRpcActions.setProjectSessionSort(host, activePath, sort)
-                            .onFailure { host.reportActionError(it.message) }
-                    }
-                },
-                botsAtWork = botsAtWork,
-                onOpenActiveBots = { activeBotsOpen = true },
-                moreMenuOpen = moreMenuOpen,
-                onMoreMenuChange = { moreMenuOpen = it },
-                online = online,
-                hasPanelSession = currentItem.panelSession != null,
-                worktreesCount = worktreesByPath.size,
-                onBack = onBack,
-                onOpenPanel = { kind ->
-                    val sid = currentItem.panelSession?.id
-                    val path = activePath
-                    if (sid != null) {
-                        onNavigate(AppRoute.SessionPanel(SessionRef(host.id, sid), kind))
-                    } else if (path != null && (kind == SessionPanelKind.Files || kind == SessionPanelKind.Changes)) {
-                        onNavigate(AppRoute.ProjectPanel(host.id, path, kind))
-                    }
-                },
-                onImportSessions = { importingOpen = true },
-                onOpenTerminal = {
-                    val sid = currentItem.panelSession?.id
-                    if (sid != null) {
-                        onNavigate(AppRoute.SessionPanel(SessionRef(host.id, sid), SessionPanelKind.Terminal))
-                    }
-                },
-                onOpenWorktreeSettings = {
-                    activePath?.let { onNavigate(AppRoute.ProjectWorktreeSettings(host.id, it)) }
-                },
-                onOpenWorktrees = {
-                    activePath?.let { onNavigate(AppRoute.ProjectWorktrees(host.id, it)) }
-                },
-                onArchiveProject = { archivingProjectOpen = true },
-                onRemoveProject = { removingOpen = true },
+            // Its own haze source below the list, so the bottom capsule blurs the theme image too.
+            ThemeBackgroundLayer(
+                region = YuyuThemeBackgroundRegion.WINDOW,
+                modifier = Modifier.yuyuHazeSource(hazeState, zIndex = -1f),
             )
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+            Column(
+                modifier = Modifier.fillMaxSize(),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .yuyuHazeSource(hazeState),
-                ) {
-                    if (activePath != null && project == null) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                YuyuIconView(icon = YuyuIcon.Folder, size = 32.dp, tint = colors.ink3)
-                                Text(
-                                    text = YuyuStrings.t("This project is gone"),
-                                    style = YuyuType.rowTitle,
-                                    color = colors.ink2,
-                                )
-                            }
+                // Centered dual-line top bar with corner-badged Back button + in-place quick switcher
+                ProjectTopBar(
+                    app = app,
+                    hostId = host.id,
+                    hostState = hostState,
+                    project = project,
+                    currentSessionSort = currentItem.currentSessionSort,
+                    isRepo = isRepo,
+                    sessionCount = allNodes.size,
+                    hasTitleMenu = hasTitleMenu,
+                    switcherChoices = switcherChoices,
+                    activePath = activePath,
+                    switcherMenuOpen = switcherMenuOpen,
+                    onSwitcherMenuChange = { switcherMenuOpen = it },
+                    onSwitchProject = ::switchInPlace,
+                    onEditProject = { editingProjectOpen = true },
+                    onPinProjectToggle = {
+                        val p = project ?: return@ProjectTopBar
+                        scope.launch {
+                            ProjectRpcActions.pinProject(host, p.path, p.pinnedAt == null)
+                                .onFailure { host.reportActionError(it.message) }
                         }
-                    } else {
-                        // Live search bar
-                        ProjectSearchBar(
-                            query = query,
-                            onQueryChange = { query = it },
-                            placeholder = YuyuStrings.tf("Search %d sessions", allNodes.size),
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
+                    },
+                    onChangeSessionSort = { sort ->
+                        scope.launch {
+                            ProjectRpcActions.setProjectSessionSort(host, activePath, sort)
+                                .onFailure { host.reportActionError(it.message) }
+                        }
+                    },
+                    botsAtWork = botsAtWork,
+                    onOpenActiveBots = { activeBotsOpen = true },
+                    moreMenuOpen = moreMenuOpen,
+                    onMoreMenuChange = { moreMenuOpen = it },
+                    online = online,
+                    hasPanelSession = currentItem.panelSession != null,
+                    worktreesCount = worktreesByPath.size,
+                    onBack = onBack,
+                    onOpenPanel = { kind ->
+                        val sid = currentItem.panelSession?.id
+                        val path = activePath
+                        if (sid != null) {
+                            onNavigate(AppRoute.SessionPanel(SessionRef(host.id, sid), kind))
+                        } else if (path != null && (kind == SessionPanelKind.Files || kind == SessionPanelKind.Changes)) {
+                            onNavigate(AppRoute.ProjectPanel(host.id, path, kind))
+                        }
+                    },
+                    onImportSessions = { importingOpen = true },
+                    onOpenTerminal = {
+                        val sid = currentItem.panelSession?.id
+                        if (sid != null) {
+                            onNavigate(AppRoute.SessionPanel(SessionRef(host.id, sid), SessionPanelKind.Terminal))
+                        }
+                    },
+                    onOpenWorktreeSettings = {
+                        activePath?.let { onNavigate(AppRoute.ProjectWorktreeSettings(host.id, it)) }
+                    },
+                    onOpenWorktrees = {
+                        activePath?.let { onNavigate(AppRoute.ProjectWorktrees(host.id, it)) }
+                    },
+                    onArchiveProject = { archivingProjectOpen = true },
+                    onRemoveProject = { removingOpen = true },
+                )
 
-                        if (filteredNodes.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .yuyuHazeSource(hazeState),
+                    ) {
+                        if (activePath != null && project == null) {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp),
+                                    .fillMaxWidth(),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    YuyuIconView(
-                                        icon = if (trimmedQuery.isNotEmpty()) YuyuIcon.Search else YuyuIcon.Sessions,
-                                        size = 30.dp,
-                                        tint = colors.ink3,
-                                    )
+                                    YuyuIconView(icon = YuyuIcon.Folder, size = 32.dp, tint = colors.ink3)
                                     Text(
-                                        text = if (trimmedQuery.isNotEmpty()) {
-                                            YuyuStrings.tf("No results for \"%@\"", trimmedQuery)
-                                        } else {
-                                            YuyuStrings.t("No sessions yet")
-                                        },
+                                        text = YuyuStrings.t("This project is gone"),
                                         style = YuyuType.rowTitle,
-                                        color = colors.ink,
+                                        color = colors.ink2,
                                     )
-                                    if (trimmedQuery.isEmpty()) {
-                                        Text(
-                                            text = if (project == null) {
-                                                YuyuStrings.tf("No sessions outside a project on %@.", hostState.name)
-                                            } else {
-                                                YuyuStrings.tf("Sessions started in %@ show here.", project.name)
-                                            },
-                                            style = YuyuType.facts,
-                                            color = colors.ink3,
-                                        )
-                                    }
-                                    if (archivedCount > 0 && trimmedQuery.isEmpty()) {
-                                        Spacer(modifier = Modifier.height(10.dp))
-                                        ProjectArchivedFootRow(
-                                            count = archivedCount,
-                                            onClick = {
-                                                onNavigate(
-                                                    AppRoute.ArchivedSessions(
-                                                        hostId = host.id,
-                                                        projectPath = activePath,
-                                                        noProject = activePath == null,
-                                                    ),
-                                                )
-                                            },
-                                        )
-                                    }
                                 }
                             }
                         } else {
-                            val pinnedShown = groups.firstOrNull()?.kind is ProjectSessionGroup.Kind.Pinned
-                            LazyColumn(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                contentPadding = PaddingValues(bottom = 104.dp),
-                            ) {
-                                val deduplicatedGroups = LazyListKeyUtils.deduplicateAcrossSections(
-                                    sections = groups.map { it.kind to it.items },
-                                    keyOf = { it.stableListKey },
-                                )
-                                deduplicatedGroups.forEachIndexed { groupIdx, (groupKind, groupItems) ->
-                                    val headerTitle = projectGroupTitle(groupKind, pinnedShown)
-                                    if (headerTitle != null) {
-                                        item(key = "hdr_${groupIdx}_${groupKind}", contentType = "project_group_header") {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Text(
-                                                    text = headerTitle,
-                                                    style = YuyuType.section.copy(fontSize = 14.sp),
-                                                    color = colors.ink2,
-                                                )
-                                                Text(
-                                                    text = groupItems.size.toString(),
-                                                    style = YuyuType.facts,
-                                                    color = colors.ink3,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    items(
-                                        items = groupItems,
-                                        key = { "proj_${groupIdx}_${groupKind}_${it.stableListKey}" },
-                                        contentType = { node -> if (node.isTask) "project_task_row" else "project_session_row" },
-                                    ) { node ->
-                                        val isExpanded = remember(node.id, foldedParents, node.defaultOpen) {
-                                            val folded = node.id in foldedParents
-                                            if (node.defaultOpen) !folded else folded
-                                        }
-                                        ProjectTreeNodeItem(
-                                            app = app,
-                                            node = node,
-                                            online = online,
-                                            expanded = isExpanded,
-                                            nowMs = nowMs,
-                                            requestSnapshot = requestSnapshot,
-                                            openedSwipeKey = openedSwipeKey,
-                                            onOpenedSwipeKeyChange = { openedSwipeKey = it },
-                                            onToggleExpand = { app.toggleFoldParent(node.id) },
-                                            onNavigate = onNavigate,
-                                            onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
-                                            onOpenTask = { tid -> onNavigate(AppRoute.Task(TaskRef(host.id, tid))) },
-                                            onPinSession = { s -> host.togglePinSession(s.id, !s.isPinned) },
-                                            onMarkSessionReadToggle = { s -> host.markSessionUnread(s.id, !s.isUnread) },
-                                            onRenameSession = { s ->
-                                                renamingSession = s
-                                                renameText = s.title.orEmpty()
-                                            },
-                                            onArchiveSessionAll = { s ->
-                                                handleArchiveSessionRequest(app, host, s) { ask ->
-                                                    archiveSessionAsk = ask
-                                                }
-                                            },
-                                            onArchiveSessionOnly = { s ->
-                                                archiveSessionWithUndo(app, host, s, cascadeChildren = false)
-                                            },
-                                            onDeleteSession = { s -> pendingDeleteSession = s },
-                                            onPinTask = { t -> host.togglePinTask(t.id, t.pinnedAt == null) },
-                                            onArchiveTask = { t -> host.archiveTask(t.id, true) },
-                                            onDeleteTask = { t -> pendingDeleteTask = t },
+                            // Live search bar
+                            ProjectSearchBar(
+                                query = query,
+                                onQueryChange = { query = it },
+                                placeholder = YuyuStrings.tf("Search %d sessions", allNodes.size),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+
+                            if (filteredNodes.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        YuyuIconView(
+                                            icon = if (trimmedQuery.isNotEmpty()) YuyuIcon.Search else YuyuIcon.Sessions,
+                                            size = 30.dp,
+                                            tint = colors.ink3,
                                         )
+                                        Text(
+                                            text = if (trimmedQuery.isNotEmpty()) {
+                                                YuyuStrings.tf("No results for \"%@\"", trimmedQuery)
+                                            } else {
+                                                YuyuStrings.t("No sessions yet")
+                                            },
+                                            style = YuyuType.rowTitle,
+                                            color = colors.ink,
+                                        )
+                                        if (trimmedQuery.isEmpty()) {
+                                            Text(
+                                                text = if (project == null) {
+                                                    YuyuStrings.tf("No sessions outside a project on %@.", hostState.name)
+                                                } else {
+                                                    YuyuStrings.tf("Sessions started in %@ show here.", project.name)
+                                                },
+                                                style = YuyuType.facts,
+                                                color = colors.ink3,
+                                            )
+                                        }
+                                        if (archivedCount > 0 && trimmedQuery.isEmpty()) {
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            ProjectArchivedFootRow(
+                                                count = archivedCount,
+                                                onClick = {
+                                                    onNavigate(
+                                                        AppRoute.ArchivedSessions(
+                                                            hostId = host.id,
+                                                            projectPath = activePath,
+                                                            noProject = activePath == null,
+                                                        ),
+                                                    )
+                                                },
+                                            )
+                                        }
                                     }
                                 }
+                            } else {
+                                val pinnedShown = groups.firstOrNull()?.kind is ProjectSessionGroup.Kind.Pinned
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    contentPadding = PaddingValues(bottom = 104.dp),
+                                ) {
+                                    val deduplicatedGroups = LazyListKeyUtils.deduplicateAcrossSections(
+                                        sections = groups.map { it.kind to it.items },
+                                        keyOf = { it.stableListKey },
+                                    )
+                                    deduplicatedGroups.forEachIndexed { groupIdx, (groupKind, groupItems) ->
+                                        val headerTitle = projectGroupTitle(groupKind, pinnedShown)
+                                        if (headerTitle != null) {
+                                            item(key = "hdr_${groupIdx}_${groupKind}", contentType = "project_group_header") {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = headerTitle,
+                                                        style = YuyuType.section.copy(fontSize = 14.sp),
+                                                        color = colors.ink2,
+                                                    )
+                                                    Text(
+                                                        text = groupItems.size.toString(),
+                                                        style = YuyuType.facts,
+                                                        color = colors.ink3,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        items(
+                                            items = groupItems,
+                                            key = { "proj_${groupIdx}_${groupKind}_${it.stableListKey}" },
+                                            contentType = { node -> if (node.isTask) "project_task_row" else "project_session_row" },
+                                        ) { node ->
+                                            val isExpanded = remember(node.id, foldedParents, node.defaultOpen) {
+                                                val folded = node.id in foldedParents
+                                                if (node.defaultOpen) !folded else folded
+                                            }
+                                            ProjectTreeNodeItem(
+                                                app = app,
+                                                node = node,
+                                                online = online,
+                                                expanded = isExpanded,
+                                                nowMs = nowMs,
+                                                requestSnapshot = requestSnapshot,
+                                                openedSwipeKey = openedSwipeKey,
+                                                onOpenedSwipeKeyChange = { openedSwipeKey = it },
+                                                onToggleExpand = { app.toggleFoldParent(node.id) },
+                                                onNavigate = onNavigate,
+                                                onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
+                                                onOpenTask = { tid -> onNavigate(AppRoute.Task(TaskRef(host.id, tid))) },
+                                                onPinSession = { s -> host.togglePinSession(s.id, !s.isPinned) },
+                                                onMarkSessionReadToggle = { s -> host.markSessionUnread(s.id, !s.isUnread) },
+                                                onRenameSession = { s ->
+                                                    renamingSession = s
+                                                    renameText = s.title.orEmpty()
+                                                },
+                                                onArchiveSessionAll = { s ->
+                                                    handleArchiveSessionRequest(app, host, s) { ask ->
+                                                        archiveSessionAsk = ask
+                                                    }
+                                                },
+                                                onArchiveSessionOnly = { s ->
+                                                    archiveSessionWithUndo(app, host, s, cascadeChildren = false)
+                                                },
+                                                onDeleteSession = { s -> pendingDeleteSession = s },
+                                                onPinTask = { t -> host.togglePinTask(t.id, t.pinnedAt == null) },
+                                                onArchiveTask = { t -> host.archiveTask(t.id, true) },
+                                                onDeleteTask = { t -> pendingDeleteTask = t },
+                                            )
+                                        }
+                                    }
 
-                                if (archivedCount > 0 && trimmedQuery.isEmpty()) {
-                                    item(key = "archived_foot", contentType = "project_archived_foot") {
-                                        ProjectArchivedFootRow(
-                                            count = archivedCount,
-                                            onClick = {
-                                                onNavigate(
-                                                    AppRoute.ArchivedSessions(
-                                                        hostId = host.id,
-                                                        projectPath = activePath,
-                                                        noProject = activePath == null,
-                                                    ),
-                                                )
-                                            },
-                                        )
+                                    if (archivedCount > 0 && trimmedQuery.isEmpty()) {
+                                        item(key = "archived_foot", contentType = "project_archived_foot") {
+                                            ProjectArchivedFootRow(
+                                                count = archivedCount,
+                                                onClick = {
+                                                    onNavigate(
+                                                        AppRoute.ArchivedSessions(
+                                                            hostId = host.id,
+                                                            projectPath = activePath,
+                                                            noProject = activePath == null,
+                                                        ),
+                                                    )
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                // Floating Liquid Glass bottom capsule: "New session in <Project>" + default model pill
-                if (activePath == null || project != null) {
-                    ProjectNewSessionBar(
-                        title = if (project != null) {
-                            YuyuStrings.tf("New session in %@", project.name)
-                        } else {
-                            YuyuStrings.t("New session")
-                        },
-                        agentBadge = defaultAgentBadge,
-                        enabled = online && project?.missing != true,
-                        onClick = {
-                            onNavigate(
-                                AppRoute.NewSession(
-                                    NewSessionTarget(
-                                        hostId = host.id,
-                                        projectPath = activePath,
-                                        noProject = activePath == null,
+                    // Floating Liquid Glass bottom capsule: "New session in <Project>" + default model pill
+                    if (activePath == null || project != null) {
+                        ProjectNewSessionBar(
+                            title = if (project != null) {
+                                YuyuStrings.tf("New session in %@", project.name)
+                            } else {
+                                YuyuStrings.t("New session")
+                            },
+                            agentBadge = defaultAgentBadge,
+                            enabled = online && project?.missing != true,
+                            onClick = {
+                                onNavigate(
+                                    AppRoute.NewSession(
+                                        NewSessionTarget(
+                                            hostId = host.id,
+                                            projectPath = activePath,
+                                            noProject = activePath == null,
+                                        ),
                                     ),
-                                ),
-                            )
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
+                                )
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
                 }
             }
         }
@@ -938,7 +953,6 @@ private fun ProjectTopBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.app)
             .topSafeInsetPadding(),
     ) {
         Row(
@@ -1504,7 +1518,7 @@ private fun ProjectTreeNodeItem(
             leadingActions = leadingActions,
             trailingActions = trailingActions,
             contentBackground = colors.app,
-            idleBackground = colors.app,
+            idleBackground = Color.Transparent,
             modifier = Modifier.dustAnchor(key = dustKey, part = DustPart.Primary, background = colors.app),
         ) { isRevealed, close ->
             Box {
@@ -1662,6 +1676,16 @@ private fun ProjectTreeNodeItem(
                                         text = runningText,
                                         style = YuyuType.facts,
                                         color = colors.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                session != null && node.waitsOnBackground -> {
+                                    Text(
+                                        text = BackgroundWords.of(session).orEmpty(),
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
@@ -1921,6 +1945,8 @@ private fun ProjectTreeChildRow(
                 AttentionDot(size = 7.dp)
             } else if (child.running) {
                 DotMatrix(size = 11.dp, color = colors.fox)
+            } else if (child.waitsOnBackground) {
+                BackgroundTasksMark(session = child.session, size = 11.dp)
             } else if (showUnread) {
                 Box(
                     modifier = Modifier
@@ -2329,7 +2355,7 @@ fun ProjectWorktreeSettingsScreen(
 
     LaunchedEffect(projectPath, attempt) {
         loadError = null
-        runCatching { host.client.worktreeSettings(projectPath) }
+        runCatchingActive { host.client.worktreeSettings(projectPath) }
             .onSuccess { settings ->
                 loaded = settings
                 branchTemplate = settings.branchTemplate

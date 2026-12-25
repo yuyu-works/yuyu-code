@@ -1,3 +1,5 @@
+import { randomId } from './random-id'
+
 export type OverviewNoteAction = 'allowed' | 'denied'
 
 export interface OverviewNoteTransport {
@@ -14,7 +16,7 @@ export function createOverviewNoteSender(
   action: OverviewNoteAction,
   transport: OverviewNoteTransport,
 ): () => Promise<void> {
-  const requestId = crypto.randomUUID()
+  const requestId = randomId()
   let itemId: string | null = null
   let delivered = false
 

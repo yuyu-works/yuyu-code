@@ -61,6 +61,8 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -68,6 +70,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
+import com.anzhiyu.yuyucode.android.ui.common.BackgroundTasksMark
 import com.anzhiyu.yuyucode.android.ui.common.Dialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -79,6 +82,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.composer.pickMode
 import com.anzhiyu.yuyucode.android.ui.files.buildHighlightedLines
+import com.anzhiyu.yuyucode.android.ui.home.isWorking
 import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
@@ -111,6 +115,7 @@ import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.startValues
+import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.yuyu.shownName
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -196,10 +201,10 @@ fun BoardPanelScreen(
     }
     val waitingAgents = remember(subAgents) { subAgents.filter { it.permissionCount > 0 } }
     val runningAgents = remember(subAgents) {
-        subAgents.filter { it.permissionCount == 0 && (it.status.isRunning || it.status == SessionStatus.STARTING) }
+        subAgents.filter { it.permissionCount == 0 && (it.isWorking || it.waitsForTasks) }
     }
     val endedAgents = remember(subAgents) {
-        subAgents.filter { it.permissionCount == 0 && !it.status.isRunning && it.status != SessionStatus.STARTING }
+        subAgents.filter { it.permissionCount == 0 && !it.isWorking && !it.waitsForTasks }
             .sortedByDescending { it.updatedAt }
     }
     val runningTasks = remember(bgTasks) {
@@ -354,7 +359,7 @@ fun BoardPanelScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = formatElapsedSince(ag.turnStartedAt ?: ag.createdAt),
+                                            text = formatElapsedSince(hostUi.phoneTime(ag.turnStartedAt ?: ag.createdAt)),
                                             style = YuyuType.facts,
                                             color = colors.ink3,
                                         )
@@ -366,6 +371,7 @@ fun BoardPanelScreen(
                                 if (rowIndex++ > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                 BackgroundTaskBoardItem(
                                     task = task,
+                                    startedAtMs = hostUi.phoneTime(task.startedAt),
                                     expanded = expandedTaskId == task.id,
                                     output = taskOutputs[task.id],
                                     loadingOutput = loadingOutputs[task.id] == true,
@@ -419,6 +425,7 @@ fun BoardPanelScreen(
                                     if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                     BackgroundTaskBoardItem(
                                         task = task,
+                                        startedAtMs = hostUi.phoneTime(task.startedAt),
                                         expanded = expandedTaskId == task.id,
                                         output = taskOutputs[task.id],
                                         loadingOutput = loadingOutputs[task.id] == true,
@@ -533,6 +540,7 @@ fun BoardPanelScreen(
 @Composable
 private fun BackgroundTaskBoardItem(
     task: BackgroundTask,
+    startedAtMs: Double,
     expanded: Boolean,
     output: BackgroundTaskOutput?,
     loadingOutput: Boolean,
@@ -573,7 +581,7 @@ private fun BackgroundTaskBoardItem(
                 val meta = buildList {
                     add(
                         when (task.status) {
-                            BackgroundTask.Status.RUNNING -> YuyuStrings.tf("Running %@", formatElapsedSince(task.startedAt))
+                            BackgroundTask.Status.RUNNING -> YuyuStrings.tf("Running %@", formatElapsedSince(startedAtMs))
                             BackgroundTask.Status.COMPLETED -> YuyuStrings.t("Completed")
                             BackgroundTask.Status.FAILED -> YuyuStrings.t("Failed")
                             BackgroundTask.Status.STOPPED -> YuyuStrings.t("Stopped")
@@ -731,7 +739,7 @@ fun SubSessionsPanelScreen(
     }
     val waitingCount = remember(children) { children.count { it.permissionCount > 0 } }
     val runningCount = remember(children) {
-        children.count { it.permissionCount == 0 && (it.status.isRunning || it.status == SessionStatus.STARTING) }
+        children.count { it.permissionCount == 0 && it.isWorking }
     }
 
     val subtitle = buildList {
@@ -819,6 +827,7 @@ fun SubSessionsPanelScreen(
                                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                 SubSessionListRow(
                                     summary = s,
+                                    startedAtMs = hostUi.phoneTime(s.turnStartedAt ?: s.createdAt),
                                     isSubAgent = false,
                                     onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, s.id))) },
                                 )
@@ -842,6 +851,7 @@ fun SubSessionsPanelScreen(
                                 val swarmMember = swarmMemberBySessionId[s.id]
                                 SubSessionListRow(
                                     summary = s,
+                                    startedAtMs = hostUi.phoneTime(s.turnStartedAt ?: s.createdAt),
                                     isSubAgent = true,
                                     swarmMemberName = swarmMember?.name,
                                     swarmMemberColor = swarmMember?.colorKey,
@@ -859,6 +869,7 @@ fun SubSessionsPanelScreen(
 @Composable
 private fun SubSessionListRow(
     summary: SessionSummary,
+    startedAtMs: Double,
     isSubAgent: Boolean,
     swarmMemberName: String? = null,
     swarmMemberColor: SwarmMemberColorKey? = null,
@@ -866,7 +877,8 @@ private fun SubSessionListRow(
 ) {
     val colors = Palette.colors
     val waiting = summary.permissionCount > 0
-    val running = summary.status.isRunning || summary.status == SessionStatus.STARTING
+    val running = summary.isWorking
+    val background = BackgroundWords.of(summary)
 
     Row(
         modifier = Modifier
@@ -909,7 +921,9 @@ private fun SubSessionListRow(
                 if (waiting) {
                     add(YuyuStrings.t("Waiting for you (board)"))
                 } else if (running) {
-                    add(formatElapsedSince(summary.turnStartedAt ?: summary.createdAt))
+                    add(formatElapsedSince(startedAtMs))
+                } else if (background != null) {
+                    add(background)
                 } else {
                     add(formatShortClock(summary.updatedAt))
                 }
@@ -934,6 +948,7 @@ private fun SubSessionListRow(
             when {
                 waiting -> AttentionDot()
                 running -> DotMatrix(size = 14.dp, color = colors.fox)
+                background != null -> BackgroundTasksMark(session = summary, size = 14.dp)
                 summary.status == SessionStatus.FAILED -> YuyuIconView(icon = YuyuIcon.AlertCircle, size = 16.dp, tint = colors.dangerStrong)
                 else -> YuyuIconView(icon = YuyuIcon.CheckCircle, size = 16.dp, tint = colors.ok)
             }
@@ -987,7 +1002,17 @@ fun NewSubSessionScreen(
     val agentOptions = remember(hostUi.agentOptions, selectedAgentId) {
         hostUi.agentOptions.firstOrNull { it.agentId == selectedAgentId }
     }
-    val startConfig = remember(agentOptions) { agentOptions?.startConfig().orEmpty() }
+    val startProvider = remember(hostUi.providers, hostUi.agentProviders, selectedAgentId) {
+        hostUi.defaultProviderView(selectedAgentId)
+    }
+    val startConfig = remember(agentOptions, startProvider, hostUi.providers) {
+        hostUi.served(
+            options = agentOptions?.startConfig().orEmpty(),
+            provider = startProvider,
+            agentId = selectedAgentId,
+            picks = emptyMap(),
+        )
+    }
     val modeOption = remember(startConfig) {
         startConfig.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
     }
@@ -1240,7 +1265,6 @@ fun NewSubSessionScreen(
                         } else {
                             chosenProjectPath
                         }
-                        val defaultProv = host.defaultProviderView(selectedAgentId)?.let { SessionProviderArg.Provider(it) }
                         runCatching {
                             val created = host.client.createSession(
                                 agentId = selectedAgentId,
@@ -1248,7 +1272,7 @@ fun NewSubSessionScreen(
                                 options = options,
                                 prompt = listOf(UserContent.Text(promptText)),
                                 parentId = parentRef.sessionId,
-                                provider = defaultProv,
+                                provider = startProvider?.let { SessionProviderArg.Provider(it) },
                             )
                             host.refreshAll()
                             onNavigate(AppRoute.Session(SessionRef(host.id, created.id)))
@@ -1330,7 +1354,7 @@ fun ModelRequestsPanelScreen(
         val cursor = beforeCursor ?: return
         if (loadingOlder) return
         loadingOlder = true
-        runCatching {
+        runCatchingActive {
             val page = host.client.modelRequests(sessionRef.sessionId, before = cursor)
             if (page != null) {
                 val existingIds = turns.map { it.id }.toSet()

@@ -679,33 +679,28 @@ struct BotRoutingReceiptCard: View {
         .background(Palette.online.opacity(0.12), in: Capsule())
         .fixedSize()
       case .waitingUser, .approvalTimeout:
-        pill(words, ink: Palette.att, bg: Palette.att.opacity(0.12), dot: Palette.attDot)
+        pill(words, ink: Palette.att, bg: Palette.att.opacity(0.12))
       case .waitingHost:
-        pill(words, ink: Palette.warning, bg: Palette.warningTint, dot: Palette.warning)
+        pill(words, ink: Palette.warning, bg: Palette.warningTint)
       case .delivered:
-        pill(words, ink: Palette.primaryInk, bg: Palette.primaryBg, dot: nil)
+        pill(words, ink: Palette.primaryInk, bg: Palette.primaryBg)
       case .failed:
-        pill(words, ink: Palette.danger, bg: Palette.dangerTint, dot: Palette.dangerStrong)
+        pill(words, ink: Palette.danger, bg: Palette.dangerTint)
       case .queued, .expired, .cancelled, .other:
-        pill(words, ink: Palette.ink3, bg: Palette.subtle, dot: nil)
+        pill(words, ink: Palette.ink3, bg: Palette.subtle)
       }
     }
   }
 
-  private func pill(_ text: String, ink: Color, bg: Color, dot: Color?) -> some View {
-    HStack(spacing: 4) {
-      if let dot {
-        Circle().fill(dot).frame(width: 6, height: 6)
-      }
-      Text(verbatim: text)
-        .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
-        .foregroundStyle(ink)
-        .lineLimit(1)
-    }
-    .padding(.horizontal, 7.5)
-    .padding(.vertical, 3)
-    .background(bg, in: Capsule())
-    .fixedSize()
+  private func pill(_ text: String, ink: Color, bg: Color) -> some View {
+    Text(verbatim: text)
+      .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
+      .foregroundStyle(ink)
+      .lineLimit(1)
+      .padding(.horizontal, 7.5)
+      .padding(.vertical, 3)
+      .background(bg, in: Capsule())
+      .fixedSize()
   }
 
   // MARK: What holds the job up

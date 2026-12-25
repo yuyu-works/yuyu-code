@@ -5,9 +5,6 @@ import YuyuKit
 /// permissions and time limit. Create in the bar stays off until there is a prompt; nothing runs,
 /// and nothing is saved, before it.
 struct NewRoutinePage: View {
-  let store: RoutinesStore
-  /// Opens the routine once the host made it.
-  let created: (_ hostId: String, _ routineId: String) -> Void
   @Environment(AppModel.self) private var app
   @State private var hostId: String?
   @State private var draft: RoutineDraft
@@ -21,12 +18,7 @@ struct NewRoutinePage: View {
   private enum Field { case name, prompt }
 
   /// `hostId` is the computer it starts on, such as the one the tabs are filtered to.
-  init(
-    store: RoutinesStore, example: RoutineExample?, hostId: String? = nil,
-    created: @escaping (String, String) -> Void
-  ) {
-    self.store = store
-    self.created = created
+  init(hostId: String?, example: RoutineExample?) {
     var draft = RoutineDraft()
     if let example {
       draft.scope = example.scope
@@ -76,7 +68,7 @@ struct NewRoutinePage: View {
           Text("Sent as written each time the routine runs. Without a name, the routine is named from its prompt.")
         }
       }
-      Section("Where") {
+      Section("Runs as") {
         RoutineWhereRows(
           hosts: app.hosts, host: host, pickHost: { pickHost($0) }, projectPath: draft.projectPath,
           agentId: draft.agentId, options: draft.options,
@@ -90,7 +82,7 @@ struct NewRoutinePage: View {
         ScheduleEditor(schedule: $schedule)
           .formRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12))
       } header: {
-        Text("Schedule")
+        Text("When")
       } footer: {
         FormFootnoteMark {
           ScheduleNote(schedule: schedule, hostName: host?.displayName)
@@ -102,7 +94,7 @@ struct NewRoutinePage: View {
           timeLimitMinutes: draft.timeLimitMinutes,
           set: { scope, _ in draft.scope = scope }, setTimeLimit: { draft.timeLimitMinutes = $0 })
       } header: {
-        Text("Permissions")
+        Text("May do")
       } footer: {
         FormFootnoteMark {
           Text("What its runs may do without asking. Nothing runs until you create the routine.")
@@ -111,7 +103,6 @@ struct NewRoutinePage: View {
     }
     .scrollDismissesKeyboard(.interactively)
     .formPage(Text("New routine"))
-    .toolbarVisibility(.hidden, for: .tabBar)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         if creating {
@@ -162,9 +153,10 @@ struct NewRoutinePage: View {
       defer { creating = false }
       do {
         let routine = try await host.client.createRoutine(draft)
-        store.put(host.id, routine)
+        app.requests.routines.put(host.id, routine)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        created(host.id, routine.id)
+        // The routine's page takes this one's place.
+        app.replaceTop(.routine(hostId: host.id, routineId: routine.id))
       } catch {
         failure = host.words(for: error)
       }

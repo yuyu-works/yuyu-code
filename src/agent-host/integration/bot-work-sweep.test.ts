@@ -45,7 +45,8 @@ import type { GitServiceApi } from '../git/api'
 import { createExec } from '../git/exec'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from '../sessions/deps'
 import { projectsFile, returnedFile, sessionsFile } from '../storage'
 import { createWorktreeGit } from '../worktrees/git'
 import { WorktreeManager } from '../worktrees/manager'
@@ -397,7 +398,7 @@ async function startHost(
   cleanups.push(async () => void (await stop()))
 
   const internal = bots as unknown as {
-    sweepDeliveries(): Promise<void>
+    deliveryActions: { sweepDeliveries(): Promise<void> }
     deliveryCleaning: Set<string>
     finishingRequests: Set<string>
     autoArchivingWork: Set<string>
@@ -428,7 +429,7 @@ async function startHost(
     /** The round the host makes every 15 minutes, `later` than now. */
     async round(later = 15 * MINUTE): Promise<void> {
       clock += later
-      await internal.sweepDeliveries()
+      await internal.deliveryActions.sweepDeliveries()
       await quiet()
     },
     /** Lets time pass without a round. */

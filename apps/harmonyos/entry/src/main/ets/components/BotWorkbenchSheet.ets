@@ -795,7 +795,6 @@ export struct BotWorkbenchSheet {
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis });
       Row({ space: 5 }) {
-        Column().width(6.5).height(6.5).borderRadius(3.5).backgroundColor(this.palette.warning);
         Text(`${req.targetHostName.length > 0 ? req.targetHostName : this.hostName()} ${botStrings(this.strings.language).offline}`)
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontColor(this.palette.warning);
@@ -881,11 +880,6 @@ export struct BotWorkbenchSheet {
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           } else {
             Row({ space: 5 }) {
-              Column()
-                .width(6.5)
-                .height(6.5)
-                .borderRadius(3.5)
-                .backgroundColor(req.status === 'waiting_user' ? this.palette.attDot : this.palette.online);
               Text(req.status === 'waiting_user'
                 ? (isBotRequestInterrupted(req)
                   ? personalAgentCopy(this.strings.language).statusInterrupted
@@ -1598,7 +1592,7 @@ export struct BotWorkbenchSheet {
           botHostId: this.hostId,
           botId: this.liveBot().id,
           botUpdatedAt: this.liveBot().updatedAt,
-          customImageUrl: this.store.botAvatars[`${this.hostId}/${this.liveBot().id}`] ?? '',
+          customImageUrl: this.store.botAvatarUrl(this.hostId, this.liveBot().id),
           palette: this.palette,
           isDark: this.isDark,
           interactive: true,

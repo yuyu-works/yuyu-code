@@ -31,6 +31,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { ProjectTile, projectIconColorHex } from './ProjectIconMark';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from './Scrim';
 
 @Component
 export struct ProjectIconPickerSheet {
@@ -370,13 +371,9 @@ export struct ProjectIconPickerSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => {
+      Scrim({ tint: '#55000000', onBack: (): void => {
           if (!this.saving) this.onDismiss();
-        });
+        } });
 
       Column({ space: 0 }) {
         // Handle bar

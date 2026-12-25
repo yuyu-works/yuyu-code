@@ -41,6 +41,9 @@ class AskingChannel(
     override suspend fun request(method: String, params: JsonObject): JsonElement? =
         awaited(method) { channel.request(method, params) }
 
+    override suspend fun requestPlaced(method: String, params: JsonObject): PlacedAnswer =
+        awaited(method) { channel.requestPlaced(method, params) }
+
     override suspend fun requestNull(method: String): JsonElement? =
         awaited(method) { channel.requestNull(method) }
 

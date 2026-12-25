@@ -18,6 +18,10 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.android.system.ApprovalGate
+import com.anzhiyu.yuyucode.android.system.approvalGatePromptTitle
+import com.anzhiyu.yuyucode.android.system.authorizeApprovalGate
+import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
 import com.anzhiyu.yuyucode.kit.account.AccountNetworkException
 import com.anzhiyu.yuyucode.kit.account.AccountNotSignedInException
 import com.anzhiyu.yuyucode.kit.account.AccountServiceException
@@ -26,6 +30,19 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.PluginsUnavailable
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
+import com.anzhiyu.yuyucode.kit.model.BotGrant
+import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
+import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotTargetAccessDecision
+import com.anzhiyu.yuyucode.kit.model.BotTargetAccessEntry
+import com.anzhiyu.yuyucode.kit.model.DecisionAnswerKind
+import com.anzhiyu.yuyucode.kit.model.DecisionEntry
+import com.anzhiyu.yuyucode.kit.model.DecisionOption
+import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
+import com.anzhiyu.yuyucode.kit.model.Workflow
+import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PendingQuestion
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
@@ -76,6 +93,7 @@ class RequestAnswererTest {
         mayAllow: suspend () -> Boolean = { true },
         answered: MutableList<String> = mutableListOf(),
         changed: MutableList<SessionAnswers> = mutableListOf(),
+        gone: MutableList<String> = mutableListOf(),
     ) = RequestAnswerer(
         client = HostClient(channel),
         scope = scope,
@@ -83,6 +101,7 @@ class RequestAnswererTest {
         computerName = { "Studio" },
         answered = { answered += it },
         changed = { _, answers -> changed += answers },
+        gone = { gone += it },
     )
 
     @Test
@@ -174,14 +193,16 @@ class RequestAnswererTest {
     }
 
     @Test
-    fun `an answer another device gave first stays hidden without a word`() = runBlocking {
+    fun `a request another device answered first stays hidden, and is said to be gone`() = runBlocking {
         val channel = FixtureChannel().fail("permissions.respond", "not_found", "This request was answered already.")
         val failed = mutableListOf<String>()
         val answered = mutableListOf<String>()
-        val answers = answerer(channel, answered = answered)
+        val gone = mutableListOf<String>()
+        val answers = answerer(channel, answered = answered, gone = gone)
 
         answers.answer("s1", request, "allow_once", onFailed = { failed += it })
 
+        assertEquals(listOf("s1"), gone)
         assertTrue(answers.of("s1").hides(request))
         assertNull(answers.of("s1").failure(request))
         assertEquals(emptyList<String>(), failed)
@@ -860,5 +881,515 @@ class RequestAnswererTest {
         } finally {
             YuyuStrings.currentLocale = previousLocale
         }
+    }
+
+    @Test
+    fun `only an answer that went from here counts as given here`() = runBlocking {
+        var time = 0L
+        val answerer = RequestAnswerer(
+            client = HostClient(FixtureChannel().handle("permissions.respond") { JsonNull }),
+            scope = scope,
+            mayAllow = { true },
+            computerName = { "Studio" },
+            now = { time },
+        )
+        assertFalse(answerer.answeredHere("s", request))
+        answerer.answer("s", request, "allow_once", mapOf("optionId" to "allow-once"))
+        assertTrue(answerer.answeredHere("s", request))
+        assertFalse(answerer.answeredHere("other", request))
+
+        assertFalse(answerer.wasGivenHere("delivery"))
+        answerer.givenHere("delivery") {
+            assertTrue(answerer.wasGivenHere("delivery"))
+            Result.failure<Unit>(IllegalStateException("refused"))
+        }
+        assertFalse(answerer.wasGivenHere("delivery"))
+        answerer.givenHere("delivery") { Result.success(Unit) }
+        assertTrue(answerer.wasGivenHere("delivery"))
+        time += 60_000
+        assertFalse(answerer.wasGivenHere("delivery"))
+    }
+
+    @Test
+    fun `Bot access and channel reply helpers verify allowing answers and Full access, while declining never asks`() = runBlocking {
+        val answerMethods = setOf(
+            "sessions.answerBotTargetAccess",
+            "sessions.answerBotSshAccess",
+            "bots.channelReplyAnswer",
+            "bots.channelGroupAnswer",
+        )
+        val channel = FixtureChannel()
+            .respondOk("sessions.answerBotTargetAccess")
+            .respondOk("sessions.answerBotSshAccess")
+            .respondJson("bots.channelReplyAnswer", "{\"id\":\"b1\",\"name\":\"Bot\"}")
+            .respondOk("bots.channelGroupAnswer")
+        fun sentAnswers() = channel.recorded.filter { it.method in answerMethods }
+        var allowOk = false
+        var fullOk = false
+        var allowChecks = 0
+        var fullChecks = 0
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 9 }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+            mayAllowOverride = {
+                allowChecks += 1
+                allowOk
+            },
+            mayChooseFullAccessOverride = {
+                fullChecks += 1
+                fullOk
+            },
+        )
+        try {
+            // Cancelled mayAllow blocks all allowing Bot calls and sends nothing.
+            assertNull(
+                host.answerBotTargetAccess(
+                    sessionId = "s1",
+                    entryId = "e-target",
+                    decision = BotTargetAccessDecision.ALLOW_ONCE,
+                    level = BotGrantLevel.COMMANDS,
+                ),
+            )
+            assertNull(
+                host.answerBotSshAccess(
+                    sessionId = "s1",
+                    entryId = "e-ssh",
+                    decision = BotSshAccessDecision.ALLOW_ONCE,
+                    level = BotSshGrantLevel.READ,
+                ),
+            )
+            assertNull(host.answerBotChannelReply(botId = "b1", replyId = "rep-1", sendToChannel = true))
+            assertNull(host.answerBotChannelGroup(botId = "b1", channelKey = "tg", chatId = "c1", join = true))
+            assertEquals(4, allowChecks)
+            assertEquals(0, fullChecks)
+            assertTrue(sentAnswers().isEmpty())
+
+            // Declining never calls mayAllow or mayChooseFullAccess and sends immediately.
+            assertTrue(
+                host.answerBotTargetAccess(
+                    sessionId = "s1",
+                    entryId = "e-target-decline",
+                    decision = BotTargetAccessDecision.DECLINE,
+                    level = BotGrantLevel.FULL,
+                )!!.isSuccess,
+            )
+            assertTrue(
+                host.answerBotSshAccess(
+                    sessionId = "s1",
+                    entryId = "e-ssh-decline",
+                    decision = BotSshAccessDecision.DECLINE,
+                )!!.isSuccess,
+            )
+            assertTrue(host.answerBotChannelReply(botId = "b1", replyId = "rep-decline", sendToChannel = false)!!.isSuccess)
+            assertTrue(host.answerBotChannelGroup(botId = "b1", channelKey = "tg", chatId = "c1", join = false)!!.isSuccess)
+            assertEquals(4, allowChecks)
+            assertEquals(0, fullChecks)
+            assertEquals(4, sentAnswers().size)
+
+            // When both overrides are set, granting Full access collapses to the Full access gate once.
+            allowOk = true
+            fullOk = false
+            assertNull(
+                host.answerBotTargetAccess(
+                    sessionId = "s1",
+                    entryId = "e-full",
+                    decision = BotTargetAccessDecision.ALLOW_PERMANENT,
+                    level = BotGrantLevel.FULL,
+                ),
+            )
+            assertEquals(4, allowChecks)
+            assertEquals(1, fullChecks)
+            assertEquals(4, sentAnswers().size)
+
+            // RequestAnswerer.answer on BotTargetAccess with FULL also asks only the Full access gate once.
+            val fullReq = ThreadRequest.BotTargetAccess(
+                BotTargetAccessEntry(id = "e-dock-full", level = BotGrantLevel.FULL),
+            )
+            host.answers.answer("s1", fullReq, "allow_permanent", mapOf("level" to BotGrantLevel.FULL))
+            assertEquals(4, allowChecks)
+            assertEquals(2, fullChecks)
+            assertEquals(4, sentAnswers().size)
+
+            // Once Full access verification passes, Full access goes through without an extra allow prompt.
+            fullOk = true
+            assertTrue(
+                host.answerBotTargetAccess(
+                    sessionId = "s1",
+                    entryId = "e-full",
+                    decision = BotTargetAccessDecision.ALLOW_PERMANENT,
+                    level = BotGrantLevel.FULL,
+                )!!.isSuccess,
+            )
+            assertEquals(4, allowChecks)
+            assertEquals(3, fullChecks)
+            assertEquals(5, sentAnswers().size)
+        } finally {
+            host.stop()
+        }
+    }
+
+    private data class ApprovalGateCase(
+        val allows: Boolean,
+        val grantsFullAccess: Boolean,
+        val confirmApprovals: Boolean,
+        val confirmFullAccess: Boolean,
+        val expected: ApprovalGate,
+    )
+
+    @Test
+    fun `requiredApprovalGate covers all 16 combinations and collapses dual checks to full access`() {
+        val cases = listOf(
+            // Both toggles off (4)
+            ApprovalGateCase(allows = false, grantsFullAccess = false, confirmApprovals = false, confirmFullAccess = false, expected = ApprovalGate.NONE),
+            ApprovalGateCase(allows = false, grantsFullAccess = true, confirmApprovals = false, confirmFullAccess = false, expected = ApprovalGate.NONE),
+            ApprovalGateCase(allows = true, grantsFullAccess = false, confirmApprovals = false, confirmFullAccess = false, expected = ApprovalGate.NONE),
+            ApprovalGateCase(allows = true, grantsFullAccess = true, confirmApprovals = false, confirmFullAccess = false, expected = ApprovalGate.NONE),
+            // Only confirmApprovals on (4)
+            ApprovalGateCase(allows = false, grantsFullAccess = false, confirmApprovals = true, confirmFullAccess = false, expected = ApprovalGate.NONE),
+            ApprovalGateCase(allows = false, grantsFullAccess = true, confirmApprovals = true, confirmFullAccess = false, expected = ApprovalGate.NONE),
+            ApprovalGateCase(allows = true, grantsFullAccess = false, confirmApprovals = true, confirmFullAccess = false, expected = ApprovalGate.ALLOW),
+            ApprovalGateCase(allows = true, grantsFullAccess = true, confirmApprovals = true, confirmFullAccess = false, expected = ApprovalGate.ALLOW),
+            // Only confirmFullAccess on (4)
+            ApprovalGateCase(allows = false, grantsFullAccess = false, confirmApprovals = false, confirmFullAccess = true, expected = ApprovalGate.NONE),
+            ApprovalGateCase(allows = false, grantsFullAccess = true, confirmApprovals = false, confirmFullAccess = true, expected = ApprovalGate.FULL_ACCESS),
+            ApprovalGateCase(allows = true, grantsFullAccess = false, confirmApprovals = false, confirmFullAccess = true, expected = ApprovalGate.NONE),
+            ApprovalGateCase(allows = true, grantsFullAccess = true, confirmApprovals = false, confirmFullAccess = true, expected = ApprovalGate.FULL_ACCESS),
+            // Both toggles on (4)
+            ApprovalGateCase(allows = false, grantsFullAccess = false, confirmApprovals = true, confirmFullAccess = true, expected = ApprovalGate.NONE),
+            ApprovalGateCase(allows = false, grantsFullAccess = true, confirmApprovals = true, confirmFullAccess = true, expected = ApprovalGate.FULL_ACCESS),
+            ApprovalGateCase(allows = true, grantsFullAccess = false, confirmApprovals = true, confirmFullAccess = true, expected = ApprovalGate.ALLOW),
+            ApprovalGateCase(allows = true, grantsFullAccess = true, confirmApprovals = true, confirmFullAccess = true, expected = ApprovalGate.FULL_ACCESS),
+        )
+
+        assertEquals(16, cases.size)
+        assertEquals(
+            16,
+            cases.map { listOf(it.allows, it.grantsFullAccess, it.confirmApprovals, it.confirmFullAccess) }.toSet().size,
+        )
+        for (c in cases) {
+            val actual = requiredApprovalGate(
+                allows = c.allows,
+                grantsFullAccess = c.grantsFullAccess,
+                confirmApprovals = c.confirmApprovals,
+                confirmFullAccess = c.confirmFullAccess,
+            )
+            assertEquals(c.expected, actual, "Mismatch for $c")
+            val previouslyPrompted = (c.allows && c.confirmApprovals) || (c.grantsFullAccess && c.confirmFullAccess)
+            assertEquals(previouslyPrompted, actual != ApprovalGate.NONE, "Never weaken gate for $c")
+            if (!c.allows && !c.grantsFullAccess) {
+                assertEquals(ApprovalGate.NONE, actual, "Denying never prompts for $c")
+            }
+        }
+    }
+
+    @Test
+    fun `when both checks are enabled granting Full access prompts once for Full access and sends nothing when cancelled`() = runBlocking {
+        val channel = FixtureChannel()
+            .respondOk("sessions.answerBotTargetAccess")
+            .respondOk("permissions.respond")
+        val prompts = mutableListOf<String>()
+        var confirmApprovals = true
+        var confirmFullAccess = true
+        var confirmResult = false
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { allows, grantsFullAccess ->
+                authorizeApprovalGate(
+                    allows = allows,
+                    grantsFullAccess = grantsFullAccess,
+                    confirmApprovals = confirmApprovals,
+                    confirmFullAccess = confirmFullAccess,
+                    verify = { title ->
+                        prompts += title
+                        confirmResult
+                    },
+                )
+            },
+            computerName = { "Studio" },
+        )
+
+        val fullReq = ThreadRequest.BotTargetAccess(
+            BotTargetAccessEntry(id = "e-full-once", level = BotGrantLevel.FULL),
+        )
+        val allowTitle = approvalGatePromptTitle(ApprovalGate.ALLOW)!!
+        val fullTitle = approvalGatePromptTitle(ApprovalGate.FULL_ACCESS)!!
+        assertEquals("Allow the agent's request", allowTitle)
+        assertEquals("Choose Full access", fullTitle)
+
+        // 1. Both toggles on + Full access cancelled: prompts once with Full access wording, sends nothing, stays visible.
+        assertTrue(answers.answer("s1", fullReq, "allow_permanent", mapOf("level" to BotGrantLevel.FULL)))
+        assertEquals(listOf(fullTitle), prompts)
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s1").hides(fullReq))
+
+        // 2. Both toggles on + verifyAllow(allows=true, grantsFullAccess=true) cancelled: prompts once with Full access wording.
+        prompts.clear()
+        assertFalse(answers.verifyAllow(allows = true, grantsFullAccess = true))
+        assertEquals(listOf(fullTitle), prompts)
+        assertTrue(channel.recorded.isEmpty())
+
+        // 3. Both toggles on + Full access confirmed: prompts once with Full access wording and sends once.
+        prompts.clear()
+        confirmResult = true
+        assertTrue(answers.answer("s1", fullReq, "allow_permanent", mapOf("level" to BotGrantLevel.FULL)))
+        assertEquals(listOf(fullTitle), prompts)
+        assertEquals(1, channel.recorded.size)
+        assertEquals("sessions.answerBotTargetAccess", channel.recorded.single().method)
+        assertTrue(answers.of("s1").hides(fullReq))
+
+        // 4. skipVerification skips the Allow gate for normal permissions, but keeps the Full access gate for Full access.
+        prompts.clear()
+        assertTrue(answers.answer("s1", request, "allow_once", skipVerification = true))
+        assertTrue(prompts.isEmpty())
+        assertEquals(2, channel.recorded.size)
+
+        val fullSkipReq = ThreadRequest.BotTargetAccess(
+            BotTargetAccessEntry(id = "e-full-skip", level = BotGrantLevel.FULL),
+        )
+        confirmResult = false
+        assertTrue(answers.answer("s1", fullSkipReq, "allow_permanent", mapOf("level" to BotGrantLevel.FULL), skipVerification = true))
+        assertEquals(listOf(fullTitle), prompts)
+        assertEquals(2, channel.recorded.size)
+        assertFalse(answers.of("s1").hides(fullSkipReq))
+
+        // 5. Only confirmApprovals on + Full access: still prompts once with Allow wording (never weaker).
+        prompts.clear()
+        confirmApprovals = true
+        confirmFullAccess = false
+        confirmResult = false
+        val fullAllowOnlyReq = ThreadRequest.BotTargetAccess(
+            BotTargetAccessEntry(id = "e-full-allow-only", level = BotGrantLevel.FULL),
+        )
+        assertTrue(answers.answer("s1", fullAllowOnlyReq, "allow_permanent", mapOf("level" to BotGrantLevel.FULL)))
+        assertEquals(listOf(allowTitle), prompts)
+        assertEquals(2, channel.recorded.size)
+
+        // 6. Declining never prompts even when both toggles are on.
+        prompts.clear()
+        confirmApprovals = true
+        confirmFullAccess = true
+        confirmResult = false
+        val declineReq = ThreadRequest.BotTargetAccess(
+            BotTargetAccessEntry(id = "e-full-decline", level = BotGrantLevel.FULL),
+        )
+        assertTrue(answers.answer("s1", declineReq, "decline", mapOf("level" to BotGrantLevel.FULL)))
+        assertTrue(prompts.isEmpty())
+        assertEquals(3, channel.recorded.size)
+        assertTrue(answers.of("s1").hides(declineReq))
+    }
+
+    @Test
+    fun `workflow proposal start and save, market publish and unlist, and decision pick require verification`() = runBlocking {
+        val channel = FixtureChannel()
+            .respondJson("workflows.answerSuggestion", """{"id":"ws-1","sessionId":"s1","workflow":{"name":"Deploy"}}""")
+            .respondOk("market.answerPublish")
+            .respondJson("decisions.answer", """{"answeredAt":1000}""")
+        var mayAllowResult = false
+        var verifyCalls = 0
+        val answers = answerer(channel, mayAllow = {
+            verifyCalls += 1
+            mayAllowResult
+        })
+
+        // 1. WorkflowProposal: start and save verify; decline, not_save, and another never verify.
+        val wfStart = ThreadRequest.WorkflowProposal(
+            WorkflowSuggestion(id = "ws-start", sessionId = "s1", workflow = Workflow(name = "Deploy")),
+        )
+        answers.answer("s1", wfStart, WorkflowSuggestion.Reply.START.rawValue)
+        assertEquals(1, verifyCalls)
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s1").hides(wfStart))
+
+        val wfSave = ThreadRequest.WorkflowProposal(
+            WorkflowSuggestion(
+                id = "ws-save",
+                sessionId = "s1",
+                purpose = WorkflowSuggestion.Purpose.SAVE,
+                workflow = Workflow(name = "Deploy"),
+            ),
+        )
+        answers.answer("s1", wfSave, WorkflowSuggestion.Reply.SAVE.rawValue)
+        assertEquals(2, verifyCalls)
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s1").hides(wfSave))
+
+        assertTrue(answers.answer("s1", wfSave, WorkflowSuggestion.Reply.NOT_SAVE.rawValue))
+        assertEquals(2, verifyCalls)
+        assertEquals(1, channel.recorded.size)
+
+        mayAllowResult = true
+        assertTrue(answers.answer("s1", wfStart, WorkflowSuggestion.Reply.START.rawValue))
+        assertEquals(3, verifyCalls)
+        assertEquals(2, channel.recorded.size)
+        assertTrue(answers.of("s1").hides(wfStart))
+
+        // 2. MarketPublish: confirm/publish (for both publish and unlist) verify; later never verifies.
+        mayAllowResult = false
+        val pubReq = ThreadRequest.MarketPublish(
+            MarketPublishEntry(
+                id = "mp-pub",
+                action = MarketPublishEntry.Action.PUBLISH,
+                item = MarketPublishEntry.Item(name = "Lint"),
+            ),
+        )
+        answers.answer("s1", pubReq, "publish")
+        assertEquals(4, verifyCalls)
+        assertEquals(2, channel.recorded.size)
+        assertFalse(answers.of("s1").hides(pubReq))
+
+        val unlistReq = ThreadRequest.MarketPublish(
+            MarketPublishEntry(
+                id = "mp-unlist",
+                action = MarketPublishEntry.Action.UNLIST,
+                item = MarketPublishEntry.Item(name = "Lint"),
+            ),
+        )
+        answers.answer("s1", unlistReq, "confirm")
+        assertEquals(5, verifyCalls)
+        assertEquals(2, channel.recorded.size)
+        assertFalse(answers.of("s1").hides(unlistReq))
+
+        assertTrue(answers.answer("s1", unlistReq, "later"))
+        assertEquals(5, verifyCalls)
+        assertEquals(3, channel.recorded.size)
+
+        mayAllowResult = true
+        assertTrue(answers.answer("s1", pubReq, "confirm"))
+        assertEquals(6, verifyCalls)
+        assertEquals(4, channel.recorded.size)
+        assertTrue(answers.of("s1").hides(pubReq))
+
+        // 3. Decision: pick verifies; none and revise never verify.
+        mayAllowResult = false
+        val decisionReq = ThreadRequest.Decision(
+            DecisionEntry(
+                id = "dec-1",
+                title = "Choose layout",
+                options = listOf(DecisionOption(id = "opt-a", label = "Option A")),
+            ),
+        )
+        answers.answer("s1", decisionReq, DecisionAnswerKind.PICK.rawValue, mapOf("optionId" to "opt-a"))
+        assertEquals(7, verifyCalls)
+        assertEquals(4, channel.recorded.size)
+        assertFalse(answers.of("s1").hides(decisionReq))
+
+        assertTrue(answers.answer("s1", decisionReq, DecisionAnswerKind.NONE.rawValue))
+        assertEquals(7, verifyCalls)
+        assertEquals(5, channel.recorded.size)
+
+        val decisionReq2 = ThreadRequest.Decision(
+            DecisionEntry(
+                id = "dec-2",
+                title = "Choose layout",
+                options = listOf(DecisionOption(id = "opt-a", label = "Option A")),
+            ),
+        )
+        mayAllowResult = true
+        assertTrue(answers.answer("s1", decisionReq2, DecisionAnswerKind.PICK.rawValue, mapOf("optionId" to "opt-a")))
+        assertEquals(8, verifyCalls)
+        assertEquals(6, channel.recorded.size)
+        assertTrue(answers.of("s1").hides(decisionReq2))
+    }
+
+    @Test
+    fun `routine full access requires full-access verification while deleting a Bot never does`() = runBlocking {
+        val channel = FixtureChannel()
+            .respondOk("routines.answerChange")
+            .respondOk("bots.answerChange")
+        val prompts = mutableListOf<String>()
+        var confirmResult = false
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { allows, grantsFullAccess ->
+                authorizeApprovalGate(
+                    allows = allows,
+                    grantsFullAccess = grantsFullAccess,
+                    confirmApprovals = false,
+                    confirmFullAccess = true,
+                    verify = { title ->
+                        prompts += title
+                        confirmResult
+                    },
+                )
+            },
+            computerName = { "Studio" },
+        )
+        val fullTitle = approvalGatePromptTitle(ApprovalGate.FULL_ACCESS)!!
+
+        // 1. RoutineChange granting FullAccess (CREATE / UPDATE / RUN) requires Full access gate.
+        val routineFullCreate = ThreadRequest.RoutineChange(
+            RoutineChangeEntry(
+                id = "rc-full-create",
+                action = RoutineChangeEntry.Action.CREATE,
+                routine = RoutineChangeEntry.CardFields(
+                    name = "Nightly fix",
+                    permissionMode = RoutineChangeEntry.PermissionMode.FullAccess,
+                ),
+            ),
+        )
+        assertTrue(answerGrantsFullAccess(routineFullCreate, "confirm"))
+        assertFalse(answerGrantsFullAccess(routineFullCreate, "decline"))
+        answers.answer("s1", routineFullCreate, "confirm")
+        assertEquals(listOf(fullTitle), prompts)
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s1").hides(routineFullCreate))
+
+        confirmResult = true
+        assertTrue(answers.answer("s1", routineFullCreate, "confirm"))
+        assertEquals(listOf(fullTitle, fullTitle), prompts)
+        assertEquals(1, channel.recorded.size)
+        assertTrue(answers.of("s1").hides(routineFullCreate))
+
+        // Deleting a routine with FullAccess does not grant Full access.
+        prompts.clear()
+        confirmResult = false
+        val routineFullDelete = ThreadRequest.RoutineChange(
+            RoutineChangeEntry(
+                id = "rc-full-delete",
+                action = RoutineChangeEntry.Action.DELETE,
+                routineId = "r-1",
+                routine = RoutineChangeEntry.CardFields(
+                    name = "Old routine",
+                    permissionMode = RoutineChangeEntry.PermissionMode.FullAccess,
+                ),
+            ),
+        )
+        assertFalse(answerGrantsFullAccess(routineFullDelete, "confirm"))
+        assertTrue(answers.answer("s1", routineFullDelete, "confirm"))
+        assertTrue(prompts.isEmpty())
+        assertEquals(2, channel.recorded.size)
+
+        // 2. BotChange DELETE with FullAccess grant does not ask for Full access verification.
+        val fullGrant = BotGrant.Computer(hostId = null, hostName = "Studio", level = BotGrantLevel.FULL)
+        val botDelete = ThreadRequest.BotChange(
+            BotChangeEntry(
+                id = "bc-delete",
+                action = BotChangeEntry.Action.DELETE,
+                botId = "b-1",
+                bot = BotChangeEntry.CardFields(name = "Helper", grants = listOf(fullGrant)),
+            ),
+        )
+        assertFalse(answerGrantsFullAccess(botDelete, "confirm"))
+        assertTrue(answers.answer("s1", botDelete, "confirm"))
+        assertTrue(prompts.isEmpty())
+        assertEquals(3, channel.recorded.size)
+
+        // BotChange CREATE with FullAccess grant still asks for Full access verification.
+        val botCreate = ThreadRequest.BotChange(
+            BotChangeEntry(
+                id = "bc-create",
+                action = BotChangeEntry.Action.CREATE,
+                bot = BotChangeEntry.CardFields(name = "Helper", grants = listOf(fullGrant)),
+            ),
+        )
+        assertTrue(answerGrantsFullAccess(botCreate, "confirm"))
+        answers.answer("s1", botCreate, "confirm")
+        assertEquals(listOf(fullTitle), prompts)
+        assertEquals(3, channel.recorded.size)
+        assertFalse(answers.of("s1").hides(botCreate))
     }
 }

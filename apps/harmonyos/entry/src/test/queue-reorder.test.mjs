@@ -5,7 +5,9 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { DEMO_HERO_SESSION_RAW_ID, DEMO_MAC_HOST_ID, DemoHostResponder } from '../main/ets/state/DemoHostResponder.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import * as sends from '../main/ets/state/PendingSend.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
@@ -76,7 +78,7 @@ function queueStoreFixture() {
     constructor(options, callbacks) { Object.assign(this, { options, callbacks, queueReorderSupported: false }); }
     static async savePairedHost() {}
     static async updatePairedHost() {}
-    static async loadPairedHosts() { return []; }
+    static async loadPairedHosts() { return { hosts: [], unreadable: [], copied: [], copyProblem: '' }; }
     static async forgetHost() {}
     setForeground() {}
     setDesktopLocked() {}
@@ -94,6 +96,10 @@ function queueStoreFixture() {
   const toasts = [];
   const deps = {
     ...kit,
+    ...drafts,
+    ...sends,
+    PreferencesDraftStorage: class { read() { return ''; } async write() {} },
+    currentHostStorageScope: () => 'official',
     HostCallError,
     LiveHost,
     normalizeLoadedDraft,

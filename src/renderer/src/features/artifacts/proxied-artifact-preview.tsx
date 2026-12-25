@@ -7,6 +7,7 @@ import { Download04Icon, InformationCircleIcon } from '@hugeicons/core-free-icon
 import { useTranslation } from 'react-i18next'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { parseWorkbook, type Workbook } from '@shared/artifact-sheet'
+import { parseDiagram } from '@shared/diagram/format'
 import {
   parseDeck,
   slideTitleText,
@@ -21,7 +22,9 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Markdown } from '@renderer/features/session/markdown'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useDark } from '@renderer/hooks/use-dark'
+import { PagePicture } from '@renderer/viewers/diagram/page-drawing'
 import { SheetChartView } from '@renderer/viewers/sheet/chart'
+import { drawingOf } from './use-diagram'
 import { columnName, evaluateProxiedSheet, resolveProxiedCellTextColor } from './proxied-sheet-eval'
 import { callArtifactFile, type ArtifactReadProxy } from './proxy'
 import { readArtifactFailure, type ShownVersion, type ViewerError } from './use-artifact'
@@ -59,6 +62,7 @@ export function ProxiedArtifactPreview({
     if (shown.type === 'document') return CONTENT_ENTRIES.document
     if (shown.type === 'sheet') return CONTENT_ENTRIES.sheet
     if (shown.type === 'slides') return CONTENT_ENTRIES.slides
+    if (shown.type === 'diagram') return CONTENT_ENTRIES.diagram
     if (shown.canvas && canvasPages.length > 0) {
       const page = canvasPages[Math.min(activeCanvasIdx, canvasPages.length - 1)]
       return page?.file ?? ARTIFACT_ENTRY
@@ -130,6 +134,10 @@ export function ProxiedArtifactPreview({
         onExportPptx={onExportFormat ? () => onExportFormat('pptx') : undefined}
       />
     )
+  }
+
+  if (shown.type === 'diagram') {
+    return <ProxiedDiagramPreview raw={loadedText} />
   }
 
   return (
@@ -524,6 +532,46 @@ function ProxiedSlidesPreview({
             </article>
           )
         })}
+      </div>
+    </div>
+  )
+}
+
+function ProxiedDiagramPreview({ raw }: { raw: string }) {
+  const [pageIdx, setPageIdx] = useState(0)
+  const parsed = useMemo(() => parseDiagram(raw), [raw])
+  if ('problems' in parsed || parsed.diagram.pages.length === 0) {
+    return (
+      <pre className="h-full w-full overflow-auto p-4 text-small text-(--text-secondary)">
+        {raw}
+      </pre>
+    )
+  }
+  const { pages } = parsed.diagram
+  const current = pages[Math.min(pageIdx, pages.length - 1)]!
+  const drawing = drawingOf(current)
+  return (
+    <div className="flex h-full w-full flex-col">
+      {pages.length > 1 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-(--border-subtle) px-3 py-1.5">
+          {pages.map((page, index) => (
+            <button
+              key={page.id}
+              type="button"
+              className={
+                index === pageIdx
+                  ? 'rounded-md bg-(--bg-selected) px-2.5 py-1 text-small font-medium text-(--text-primary)'
+                  : 'rounded-md px-2.5 py-1 text-small text-(--text-secondary) hover:bg-(--bg-hover)'
+              }
+              onClick={() => setPageIdx(index)}
+            >
+              {page.name}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
+        <PagePicture drawing={drawing} title={current.name} />
       </div>
     </div>
   )

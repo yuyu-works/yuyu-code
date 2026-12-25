@@ -15,6 +15,7 @@ import {
   addTokenParts,
   currencyParts,
   partsTotal,
+  projectPlugin,
   sumCurrencyParts,
   type ClockRequest,
   type ScanProgress,
@@ -34,7 +35,14 @@ import {
   type AntigravitySessionUsageTarget,
   type AntigravitySubagentUsageTarget,
 } from './antigravity-subagents'
-import type { DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
+import type {
+  BucketPage,
+  BucketQuery,
+  DbSummaryFilter,
+  SourceMap,
+  SourceStats,
+  UsageDbStatus,
+} from './db'
 import { deduplicateReaderLocations, type RealpathFn } from './locations'
 import { PRICES, type LogReader, type UsageRow } from './model'
 import type { OwnTurn, ScanResult } from './protocol'
@@ -89,6 +97,8 @@ export interface UsageManagerDeps {
   isScratch(path: string): boolean
   /** The project a session's worktree belongs to, so its usage counts there; null for others. */
   worktreeProject?(path: string): string | null
+  /** A plugin's name, for what it asked models; one that was removed has a name too. */
+  pluginName?(pluginId: string): string
   /** The threads' turns billed at a provider's own price, a page at a time; null without threads. */
   billedTurns?(after: string | null): Promise<BilledTurns> | null
   log: LogFn
@@ -1034,13 +1044,40 @@ export class UsageManager {
     }
     const summary = await store.summary(dayStarts, from, to, sources, clock, dbFilter)
     const projects = mergeProjects(
-      summary.projects.map((p) => ({
-        ...p,
-        project: (p.project !== null && this.deps.worktreeProject?.(p.project)) || p.project,
-        scratch: p.project !== null && this.deps.isScratch(p.project),
-      })),
+      summary.projects.map((p) => {
+        const plugin = projectPlugin(p.project)
+        if (plugin !== null) {
+          return { ...p, scratch: false, plugin: this.deps.pluginName?.(plugin) ?? plugin }
+        }
+        return {
+          ...p,
+          project: (p.project !== null && this.deps.worktreeProject?.(p.project)) || p.project,
+          scratch: p.project !== null && this.deps.isScratch(p.project),
+        }
+      }),
     )
     return { ...summary, projects, sources, first, agents }
+  }
+
+  /**
+   * The folders use is stored under, each with the project it counts for: null for a folder of a
+   * session without one, and the project itself for a session's worktree.
+   */
+  async storedFolders(): Promise<{ folder: string; project: string | null }[]> {
+    const { store } = this.deps
+    if (!store || this.unavailable) return []
+    return (await store.projects()).map((folder) => ({ folder, project: this.projectOf(folder) }))
+  }
+
+  projectOf(folder: string): string | null {
+    if (folder === '' || projectPlugin(folder) !== null || this.deps.isScratch(folder)) return null
+    return this.deps.worktreeProject?.(folder) || folder
+  }
+
+  /** The stored quarter hours of a range, both sources of an agent as they are. */
+  async buckets(query: BucketQuery): Promise<BucketPage> {
+    const { store } = this.deps
+    return !store || this.unavailable ? { rows: [], next: null } : store.buckets(query)
   }
 
   private agentsWithUsage(): AgentId[] {

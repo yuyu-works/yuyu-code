@@ -43,6 +43,7 @@ import { scaledFont } from '../theme/Typography';
 import { agentMarkMedia } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { UsageFormat } from './UsageFormat';
+import { BackStep } from './BackStep';
 
 export type SessionBarMenuKind = 'none' | 'session' | 'panel' | 'viewers';
 export type SessionSheetPanelKind = 'files' | 'changes' | 'artifacts' | 'surfaces' | 'board' | 'requests';
@@ -361,6 +362,7 @@ export struct SessionBarMenuLayer {
   build() {
     if (this.menu !== 'none') {
       Stack({ alignContent: Alignment.Top }) {
+        BackStep({ over: false, onBack: (): void => this.onClose() });
         if (this.menu === 'panel') {
           this.PanelMenuCard();
         } else if (this.menu === 'session' && this.summary !== undefined) {
@@ -567,13 +569,10 @@ export struct SessionBarMenuLayer {
         .maxLines(1)
         .layoutWeight(1);
       if (this.subSessionsBadge().waiting > 0) {
-        Row({ space: 6 }) {
-          Circle().width(6).height(6).fill(this.palette.attDot);
-          Text(this.subSessionsBadge().text)
-            .fontSize(scaledFont(13, this.textSizeIndex))
-            .fontColor(this.palette.att);
-        }
-        .alignItems(VerticalAlign.Center);
+        Text(this.subSessionsBadge().text)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.att);
       } else if (this.subSessionsBadge().text.length > 0) {
         Text(this.subSessionsBadge().text)
           .fontSize(scaledFont(13, this.textSizeIndex))

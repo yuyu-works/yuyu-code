@@ -390,6 +390,10 @@ test('three-tier decision grouping, pending Bot worktree delivery, smart default
   const pending = selectPendingBotWorktreeDeliveries([awaitChoice, heldBeforeMerge, failedStep, alreadyMerged, emptyWorktree, discarded]);
   assert.deepEqual(pending.map((r) => r.id), ['r-held', 'r-choice', 'r-stuck']);
 
+  // Work on the Bot's own computer: the host sends null as its target.
+  const own = selectPendingBotWorktreeDeliveries([{ ...awaitChoice, targetHostId: null }], awaitChoice.hostId);
+  assert.deepEqual(own.map((r) => r.id), ['r-choice']);
+
   // Three-tier grouping
   const mixed = [
     { id: 'b1', src: { source: 'blocking' } },

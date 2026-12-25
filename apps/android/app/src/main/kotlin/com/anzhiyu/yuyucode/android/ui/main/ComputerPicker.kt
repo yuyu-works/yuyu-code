@@ -948,19 +948,13 @@ internal fun ComputerPickerSheet(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.5.dp),
-                                        ) {
-                                            ComputerDot(hostState = st, size = 6.5.dp)
-                                            Text(
-                                                text = subtitle,
-                                                style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
-                                                color = if (st.needsYuyuUpdate) colors.warning else colors.ink3,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
+                                        Text(
+                                            text = subtitle,
+                                            style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                                            color = if (st.needsYuyuUpdate) colors.warning else colors.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
                             }

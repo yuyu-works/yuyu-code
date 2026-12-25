@@ -6,8 +6,11 @@ import {
   executeRoutineFullAccessGrant,
   hasRoutineFullAccess,
   parseRoutine,
+  parseRoutineChangeEntry,
   shouldShowRoutineFullAccess,
 } from '../../../entry/src/main/ets/state/RoutineProtocol.ts';
+import * as kit from '../main/ets/index.ts';
+import { controls, load, open, textOn } from './ets-page.mjs';
 import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
 import { yuyuRoutineText } from '../../../entry/src/main/ets/yuyu/YuyuRoutineText.ts';
 import {
@@ -21,6 +24,9 @@ import {
   openRequestFromEntry,
   parseCron,
   routineActivity,
+  routineChangeNeedsFullAccessAuth,
+  routineChangeOutside,
+  routineChangePromptHidden,
   routineRowStatus,
   scheduleProblem,
   schedulesEqual,
@@ -340,4 +346,157 @@ test('A host says where its routines pause, and an older one says nothing', () =
   assert.equal(older.pausePercent, undefined);
   assert.equal(older.lastRun.pausePercent, undefined);
   assert.equal(parseHostSettings({ general: {} }).general.routinePausePercent, undefined);
+});
+
+
+test('RoutineChangeEntry decodes readRoots and hold.outside and gates folded prompt + full-access auth in card and dock', async () => {
+  const longPrompt = Array.from({ length: 10 }, (_, i) => `step ${i + 1}: run \u202echeck`).join('\n');
+  const parsed = parseRoutineChangeEntry({
+    id: 'rc-1',
+    action: 'create',
+    expiresAt: 999999,
+    hold: { outside: true, level: 'read' },
+    routine: {
+      name: 'Audit\u200bTask',
+      prompt: longPrompt,
+      schedule: { kind: 'weekly', days: [1], time: '09:00' },
+      projectPath: '/repo/app',
+      readRoots: ['/etc/hosts', '/Users/me/.ssh\u202ekeys'],
+      agentId: 'claude-code',
+      scope: { level: 'commands', web: false },
+      permissionMode: 'full-access',
+      timeLimitMinutes: 30,
+      enabled: true,
+    },
+  });
+  assert.ok(parsed !== undefined);
+  assert.deepEqual(parsed.routine.readRoots, ['/etc/hosts', '/Users/me/.ssh\u202ekeys']);
+  assert.equal(routineChangeOutside(parsed), true);
+  assert.equal(routineChangeNeedsFullAccessAuth(parsed), true);
+  assert.equal(routineChangePromptHidden(parsed, false), true);
+  assert.equal(routineChangePromptHidden(parsed, true), false);
+
+  const authPrompts = [];
+  let allowAuth = false;
+  const answers = [];
+  const noopTracker = class {
+    isGroupPending() { return false; }
+    isShowingSpinner() { return false; }
+    dispose() {}
+    async run(_k, fn) { await fn(); }
+  };
+  const palette = {
+    card: '#fff', subtle: '#f5f5f5', codeBlock: '#f0f0f0', ink: '#111', ink2: '#444', ink3: '#777',
+    prose: '#222', primaryInk: '#fff', control: '#2563eb', controlTint: '#eff6ff', fox: '#ea580c',
+    ok: '#15803d', warning: '#b45309', warningTint: '#fef3c7', danger: '#cc0000', dangerStrong: '#aa0000',
+    dangerTint: '#ffeeee', dangerBorder: '#ffaaaa', attRing: '#f59e0b', threadText: '#111', threadMuted: '#666',
+  };
+  const parts = {
+    ...kit,
+    yuyuRoutineText,
+    MONO_FONT_FAMILY: 'monospace',
+    scaledFont: (s) => s,
+    PendingActionTracker: noopTracker,
+    showAppToast: () => {},
+    pendingErrorMessage: () => 'error',
+    copyPlainText: () => {},
+    TurnDots: () => {},
+    securityLock: {
+      confirmRoutineFullAccess: async (title) => {
+        authPrompts.push(title);
+        return allowAuth;
+      },
+    },
+  };
+  for (const path of [
+    'theme/RequestStrings.ets',
+    'theme/RoutineStrings.ets',
+    'components/RequestCardParts.ets',
+    'components/PermissionTargetBox.ets',
+    'components/RoutineChangeCards.ets',
+  ]) {
+    Object.assign(parts, load(path, parts));
+  }
+  const { RoutineChangeCard, RoutineChangeDock } = parts;
+  const store = {
+    textSizeIndex: 2,
+    reduceMotion: false,
+    agentDisplayName: (_h, a) => a,
+    answerRoutineChange: async (sid, eid, decision) => {
+      answers.push({ sid, eid, decision });
+    },
+  };
+
+  // Inline thread card: readRoots, hold.outside, hidden chars visible, confirm expands first then verifies full access
+  const card = open(RoutineChangeCard, {
+    store,
+    sessionId: 's1',
+    hostId: 'h1',
+    entry: parsed,
+    palette,
+    lang: 'zh-CN',
+    answersInDock: false,
+  });
+  const initialCardText = textOn(card);
+  assert.match(initialCardText, /来自外面的消息/);
+  assert.match(initialCardText, /\/etc\/hosts/);
+  assert.match(initialCardText, /\[U\+202E\]/);
+  assert.match(initialCardText, /\[U\+200B\]/);
+  assert.match(initialCardText, /step 1:/);
+  assert.doesNotMatch(initialCardText, /step 10:/);
+
+  const pressBtn = async (page, label) => {
+    const ctrl = controls(page).find((c) => c.label.includes(label));
+    assert.ok(ctrl, `expected control "${label}", got: ${controls(page).map((c) => c.label).join(' | ')}`);
+    ctrl.press();
+    await new Promise(setImmediate);
+  };
+
+  // 1st Confirm tap while folded: expands prompt without answering or authenticating
+  await pressBtn(card, '创建定时任务');
+  assert.equal(answers.length, 0);
+  assert.equal(authPrompts.length, 0);
+  assert.match(textOn(card), /step 10:/);
+
+  // 2nd Confirm tap with auth denied: calls confirmRoutineFullAccess and blocks submit
+  await pressBtn(card, '创建定时任务');
+  assert.equal(authPrompts.length, 1);
+  assert.equal(answers.length, 0);
+
+  // 3rd Confirm tap with auth allowed: submits confirm
+  allowAuth = true;
+  await pressBtn(card, '创建定时任务');
+  assert.equal(authPrompts.length, 2);
+  assert.deepEqual(answers, [{ sid: 's1', eid: 'rc-1', decision: 'confirm' }]);
+
+  // Dock variant: folded prompt also expands first, full access verifies, decline is never blocked
+  const dockDecisions = [];
+  allowAuth = false;
+  const dock = open(RoutineChangeDock, {
+    store,
+    sessionId: 's1',
+    hostId: 'h1',
+    entry: parsed,
+    palette,
+    lang: 'zh-CN',
+    busy: false,
+    onDecision: (d) => dockDecisions.push(d),
+  });
+  assert.doesNotMatch(textOn(dock), /step 10:/);
+  // Decline works immediately even while folded and auth failing
+  await pressBtn(dock, '拒绝');
+  assert.deepEqual(dockDecisions, ['decline']);
+  // Confirm while folded expands prompt instead of calling onDecision
+  await pressBtn(dock, '创建定时任务');
+  assert.deepEqual(dockDecisions, ['decline']);
+  assert.match(textOn(dock), /step 10:/);
+  // Confirm after expand checks confirmRoutineFullAccess (denied -> blocked)
+  await pressBtn(dock, '创建定时任务');
+  assert.equal(authPrompts.length, 3);
+  assert.deepEqual(dockDecisions, ['decline']);
+  // Confirm with auth allowed -> calls onDecision('confirm')
+  allowAuth = true;
+  await pressBtn(dock, '创建定时任务');
+  assert.equal(authPrompts.length, 4);
+  assert.deepEqual(dockDecisions, ['decline', 'confirm']);
 });

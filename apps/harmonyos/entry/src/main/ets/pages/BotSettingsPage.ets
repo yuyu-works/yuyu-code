@@ -19,7 +19,7 @@ import {
   botChannelConnectionFor,
   botChannelEffectiveMode,
   botChannelTitle,
-  botGrantDisplayName,
+  botGrantDisplayLabel,
   botGrantId,
   botGrantKey,
   botGrantWithLevel,
@@ -108,6 +108,8 @@ import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { BotNewWebhookSheet, BotWebhookSecretSheet } from './BotWebhookDetailPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow, BackStep } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 type BotLimitField = 'concurrent' | 'daily' | 'time' | 'rounds';
 type BotSettingsSectionKey =
@@ -527,6 +529,10 @@ export struct BotSettingsPage {
     return effectiveBotGrants(bot);
   }
 
+  private grantLabel(g: BotGrant): string {
+    return botGrantDisplayLabel(g, this.store, this.hostId, this.lang());
+  }
+
   private placeAndSshGrants(bot: BotView): BotGrant[] {
     return this.grants(bot).filter((g: BotGrant): boolean => !isBotMcpToolGrant(g));
   }
@@ -595,16 +601,49 @@ export struct BotSettingsPage {
     return bot.notify ?? standardBotNotify();
   }
 
-  /** The mark of a hand-off, as Tasks has it for the group the job is in. */
-  private handoffInk(ho: BotHandoffView): string {
+  private handoffStatusText(ho: BotHandoffView): string {
+    const lang = this.lang();
+    if (ho.reassignedTo !== undefined) {
+      const targetName = ho.reassignedTo.botName ?? this.store.botById(this.hostId, ho.reassignedTo.botId)?.name ?? '';
+      return personalAgentCopy(lang).statusReassignedTo.replace('{name}', targetName.length > 0 ? targetName : 'Bot');
+    }
+    const s = botStrings(lang);
+    if (ho.status === 'completed') return s.completed;
+    if (ho.status === 'failed') return s.failed;
+    const status = botHandoffState(this.hostId, ho, this.store.botRequests).status;
+    switch (status) {
+      case 'waiting_user': return s.needsApproval;
+      case 'waiting_host': return s.waitingHost;
+      case 'queued': return s.queued;
+      case 'delivered': return s.done;
+      case 'failed': return s.failed;
+      case 'cancelled': return s.cancelled;
+      case 'expired': return s.expired;
+      default: return s.running;
+    }
+  }
+
+  private handoffStatusInk(ho: BotHandoffView): string {
     if (ho.reassignedTo !== undefined) return this.palette.ink3;
-    if (ho.status === 'completed') return this.palette.ok;
+    if (ho.status === 'completed') return this.palette.success;
     if (ho.status === 'failed') return this.palette.dangerStrong;
     switch (botHandoffState(this.hostId, ho, this.store.botRequests).status) {
-      case 'waiting_user': return this.palette.attDot;
+      case 'waiting_user': return this.palette.att;
       case 'waiting_host': return this.palette.warning;
       case 'queued': return this.palette.ink3;
-      default: return this.palette.online;
+      default: return this.palette.success;
+    }
+  }
+
+  private handoffStatusTint(ho: BotHandoffView): string {
+    if (ho.reassignedTo !== undefined) return this.palette.subtle;
+    if (ho.status === 'completed') return this.palette.successTint;
+    if (ho.status === 'failed') return this.palette.dangerTint;
+    switch (botHandoffState(this.hostId, ho, this.store.botRequests).status) {
+      case 'waiting_user': return this.palette.attTint;
+      case 'waiting_host': return this.palette.warningTint;
+      case 'queued': return this.palette.subtle;
+      default: return this.palette.successTint;
     }
   }
 
@@ -980,11 +1019,7 @@ export struct BotSettingsPage {
   private IdentityEditorModal() {
     if (this.identitySheetOpen) {
       Stack({ alignContent: Alignment.Bottom }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#55000000')
-          .onClick((): void => { if (!this.savingIdentity) this.identitySheetOpen = false; });
+        Scrim({ tint: '#55000000', onBack: (): void => { if (!this.savingIdentity) this.identitySheetOpen = false; } });
 
         Column({ space: 12 }) {
           Column().width(36).height(4).borderRadius(2).backgroundColor(this.palette.faint).margin({ top: 10 });
@@ -1095,6 +1130,7 @@ export struct BotSettingsPage {
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
             YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink });
+            BackStep({ over: false, onBack: (): void => { this.roleEditorOpen = false; } });
           }
           .width(36)
           .height(36)
@@ -1202,6 +1238,7 @@ export struct BotSettingsPage {
             .borderRadius(16)
             .border({ width: 0.5, color: this.palette.line });
           }
+          .align(Alignment.Top)
           .layoutWeight(1)
           .width('100%')
           .padding({ left: 14, right: 14, bottom: 12 })
@@ -1218,11 +1255,7 @@ export struct BotSettingsPage {
   private QuickAddMemoryModal() {
     if (this.addMemoryOpen) {
       Stack({ alignContent: Alignment.Bottom }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#55000000')
-          .onClick((): void => { if (!this.savingMemory) this.addMemoryOpen = false; });
+        Scrim({ tint: '#55000000', onBack: (): void => { if (!this.savingMemory) this.addMemoryOpen = false; } });
 
         Column({ space: 10 }) {
           Column().width(36).height(4).borderRadius(2).backgroundColor(this.palette.faint).margin({ top: 10 });
@@ -1340,7 +1373,7 @@ export struct BotSettingsPage {
           botHostId: this.hostId,
           botId: this.bot()!.id,
           botUpdatedAt: this.bot()!.updatedAt,
-          customImageUrl: this.store.botAvatars[`${this.hostId}/${this.bot()!.id}`] ?? '',
+          customImageUrl: this.store.botAvatarUrl(this.hostId, this.bot()!.id),
           palette: this.palette,
           isDark: this.isDark,
           quiet: true,
@@ -1866,18 +1899,11 @@ export struct BotSettingsPage {
                 tint: grant.kind === 'folder' || grant.kind === 'project' ? this.palette.folder : this.palette.ink2,
               });
               Column({ space: 2 }) {
-                Text(botGrantDisplayName(grant))
+                Text(this.grantLabel(grant))
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis });
-                if (grant.kind !== 'ssh' && grant.kind !== 'mcp_tool' &&
-                    grant.hostName !== undefined && grant.hostName.length > 0) {
-                  Text(grant.hostName)
-                    .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                }
+                  .wordBreak(WordBreak.BREAK_ALL);
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start);
@@ -2188,13 +2214,8 @@ export struct BotSettingsPage {
             .width('100%');
         } else {
           ForEach(this.bot()!.webhooks ?? [], (wh: BotWebhook, idx: number) => {
-            if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 32 });
-            Row({ space: 10 }) {
-              Column()
-                .width(8)
-                .height(8)
-                .borderRadius(4)
-                .backgroundColor(wh.enabled ? this.palette.online : this.palette.disabled);
+            if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+            Row({ space: 8 }) {
               Column({ space: 2 }) {
                 Text(wh.name)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -2209,6 +2230,15 @@ export struct BotSettingsPage {
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start);
+
+              Text(wh.enabled ? botV2Strings(this.lang()).webhookEnabled : botStrings(this.lang()).paused)
+                .fontSize(scaledFont(11, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(wh.enabled ? this.palette.success : this.palette.ink3)
+                .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                .backgroundColor(wh.enabled ? this.palette.successTint : this.palette.subtle)
+                .borderRadius(999)
+                .maxLines(1);
 
               Text(webhookAuthModeBadge(wh.authMode, this.lang()))
                 .fontSize(scaledFont(11, this.store.textSizeIndex))
@@ -2256,8 +2286,14 @@ export struct BotSettingsPage {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1);
-              Column().width(7).height(7).borderRadius(3.5)
-                .backgroundColor(routine.enabled ? this.palette.online : this.palette.disabled);
+              Text(routine.enabled ? botV2Strings(this.lang()).webhookEnabled : botStrings(this.lang()).paused)
+                .fontSize(scaledFont(11, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(routine.enabled ? this.palette.success : this.palette.ink3)
+                .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                .backgroundColor(routine.enabled ? this.palette.successTint : this.palette.subtle)
+                .borderRadius(999)
+                .maxLines(1);
               YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
             }
             .width('100%')
@@ -2378,11 +2414,6 @@ export struct BotSettingsPage {
             .width('100%');
           ForEach((this.bot()!.handoffs ?? []).slice(0, 10), (ho: BotHandoffView) => {
             Row({ space: 8 }) {
-              Column()
-                .width(7)
-                .height(7)
-                .borderRadius(3.5)
-                .backgroundColor(this.handoffInk(ho));
               Column({ space: 1 }) {
                 Text(ho.title)
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -2394,9 +2425,19 @@ export struct BotSettingsPage {
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start);
+
+              Text(this.handoffStatusText(ho))
+                .fontSize(scaledFont(11, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.handoffStatusInk(ho))
+                .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                .backgroundColor(this.handoffStatusTint(ho))
+                .borderRadius(999)
+                .maxLines(1);
             }
-            .width('100%');
-          }, (ho: BotHandoffView): string => `${ho.id}:${this.handoffInk(ho)}`);
+            .width('100%')
+            .alignItems(VerticalAlign.Center);
+          }, (ho: BotHandoffView): string => `${ho.id}:${this.handoffStatusText(ho)}:${this.handoffStatusInk(ho)}`);
         }
         .width('100%')
         .padding(14)
@@ -2647,7 +2688,7 @@ export struct BotSettingsPage {
                 colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                 inactiveColor: this.palette.card,
               });
-            YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+            BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
           }
           .width(38)
           .height(38)
@@ -2785,7 +2826,7 @@ export struct BotSettingsPage {
           botId: this.botId,
           botName: this.bot()!.name,
           initialAvatar: this.bot()!.avatar,
-          currentCustomImageUrl: this.store.botAvatars[`${this.hostId}/${this.botId}`] ?? '',
+          currentCustomImageUrl: this.store.botAvatarUrl(this.hostId, this.botId),
           palette: this.palette,
           lang: this.lang(),
           isDark: this.isDark,

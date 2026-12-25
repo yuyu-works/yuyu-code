@@ -35,6 +35,9 @@ import type {
   BotChannelProject,
   BotChannelReplyAsk,
   BotChannelReplyEntry,
+  BotReplyFile,
+  BotReplyFileProblem,
+  ChannelFileKind,
   BotChannelReplySentBy,
   BotChannelReplyState,
   BotChannelReplyWait,
@@ -72,6 +75,7 @@ import type {
   BotGrantLevel,
   BotGrantMcpTool,
   BotGrantSshAsk,
+  BotHandoffAsk,
   BotHandoffDispatchRef,
   BotHandoffEntry,
   BotHandoffStatus,
@@ -117,6 +121,8 @@ import type {
   BotTargetAccessEntry,
   BotTargetAccessOutcome,
   BotTargetAccessProjectItem,
+  BotToolItem,
+  BotToolKind,
   BotTargetRef,
   BotView,
   BotWebhook,
@@ -171,6 +177,7 @@ import {
   parsePermissionRisk,
   parsePermissionRuleMeta,
   parseRequestTexts,
+  permissionCommandOf,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
 function isBotAvatarPalette(value: string): value is BotAvatarPalette {
@@ -302,7 +309,7 @@ export function parseBotAvatar(value: unknown): BotAvatar {
     if (Array.isArray(raw.rigAssets)) {
       pack.rigAssets = raw.rigAssets.filter((file: unknown): boolean => typeof file === 'string') as string[];
     }
-    const packed: BotAvatar = { kind: 'pack', file: str(raw.file, ''), pack };
+    const packed: BotAvatar = { kind: 'pack', file: str(raw.file, '') || str(states?.idle, ''), pack };
     if (isBotAvatarPalette(rawPal) && raw.palette !== undefined) packed.palette = rawPal;
     return packed;
   }
@@ -335,12 +342,16 @@ function parseOptionalLimit(value: unknown): number | null {
 export function parseBotLimits(value: unknown): BotLimits {
   const raw = asObj(value);
   if (raw === undefined) return standardBotLimits();
-  return {
+  const parsed: BotLimits = {
     maxConcurrent: parseOptionalLimit(raw.maxConcurrent),
     maxDaily: parseOptionalLimit(raw.maxDaily),
     timeLimitMinutes: parseOptionalLimit(raw.timeLimitMinutes),
     maxUnattendedRounds: parseOptionalLimit(raw.maxUnattendedRounds),
   };
+  if (raw.inactivityLimitMinutes !== undefined) {
+    parsed.inactivityLimitMinutes = parseOptionalLimit(raw.inactivityLimitMinutes);
+  }
+  return parsed;
 }
 
 function parseBotStatus(value: unknown, paused: boolean): BotStatus {
@@ -1957,35 +1968,251 @@ export function parseBotHandoffEntry(raw: WireObj): BotHandoffEntry | undefined 
   };
 }
 
-function parseBotChangeCardFields(value: unknown): BotChangeCardFields {
+const KNOWN_BOT_CARD_KEYS: string[] = [
+  'name', 'handle', 'description', 'avatar', 'agentId', 'model', 'effort',
+  'grants', 'limits', 'showWorkInProjects', 'ownTools', 'installedTools',
+  'roleMarkdown', 'keepSessions',
+];
+
+// Derived from grants on desktop for legacy clients (see desktop legacyCardFields).
+const LEGACY_GRANT_CARD_KEYS: string[] = [
+  'authorizedHosts', 'targets', 'targetMode', 'scope', 'unassignedTargetPolicy',
+];
+
+const KNOWN_BOT_LIMIT_KEYS: string[] = [
+  'maxConcurrent', 'maxDaily', 'timeLimitMinutes', 'maxUnattendedRounds', 'inactivityLimitMinutes',
+];
+
+interface ParsedBotTools {
+  items?: BotToolItem[];
+  invalid: boolean;
+}
+
+function parseBotToolItems(value: unknown): ParsedBotTools {
+  if (value === undefined || value === null) return { invalid: false };
+  if (!Array.isArray(value)) return { invalid: true };
+  const items: BotToolItem[] = [];
+  let invalid = false;
+  for (let i = 0; i < value.length; i++) {
+    const obj = asObj(value[i]);
+    if (obj === undefined) {
+      invalid = true;
+      continue;
+    }
+    const rawKind = str(obj.kind);
+    const id = str(obj.id);
+    const name = str(obj.name);
+    const source = str(obj.source);
+    if ((rawKind !== 'skill' && rawKind !== 'mcp') || id.length === 0 || name.length === 0 || source.length === 0) {
+      invalid = true;
+      continue;
+    }
+    const kind: BotToolKind = rawKind;
+    const rawVia = optStr(obj.via);
+    const via: 'computer' | 'self' | undefined = rawVia === 'computer' || rawVia === 'self' ? rawVia : undefined;
+    items.push({
+      kind,
+      id,
+      name,
+      title: optStr(obj.title),
+      source,
+      via,
+    });
+  }
+  return { items, invalid };
+}
+
+function stableWireJson(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    for (let i = 0; i < value.length; i++) parts.push(stableWireJson(value[i]));
+    return `[${parts.join(',')}]`;
+  }
+  const obj = value as WireObj;
+  const keys = Object.keys(obj).sort();
+  const parts: string[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (obj[k] === undefined) continue;
+    parts.push(`${JSON.stringify(k)}:${stableWireJson(obj[k])}`);
+  }
+  return `{${parts.join(',')}}`;
+}
+
+const KNOWN_GRANT_KEYS_PATH: string[] = ['kind', 'hostId', 'hostName', 'path', 'name', 'level'];
+const KNOWN_GRANT_KEYS_COMPUTER: string[] = ['kind', 'hostId', 'hostName', 'level'];
+const KNOWN_GRANT_KEYS_SSH: string[] = ['kind', 'serverId', 'name', 'level'];
+const KNOWN_GRANT_KEYS_MCP: string[] = ['kind', 'server', 'tool', 'grantedAt'];
+
+function hasUnknownGrantKeys(obj: WireObj, allowed: string[]): boolean {
+  const keys = Object.keys(obj);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (obj[k] === undefined || obj[k] === null) continue;
+    if (!allowed.includes(k)) return true;
+  }
+  return false;
+}
+
+function hasUnknownBotGrants(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (!Array.isArray(value)) return true;
+  for (let i = 0; i < value.length; i++) {
+    const obj = asObj(value[i]);
+    if (obj === undefined) return true;
+    const parsed = parseBotGrant(obj);
+    if (parsed === undefined) return true;
+    const kind = str(obj.kind);
+    if (kind === 'project' || kind === 'folder') {
+      if (typeof obj.level !== 'string') return true;
+      const lv = obj.level;
+      if (lv !== 'read' && lv !== 'write' && lv !== 'commands' && lv !== 'full') return true;
+      if (typeof obj.path !== 'string' || obj.path.trim().length === 0) return true;
+      if (obj.hostId !== undefined && obj.hostId !== null && typeof obj.hostId !== 'string') return true;
+      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_PATH)) return true;
+    } else if (kind === 'computer') {
+      if (typeof obj.level !== 'string') return true;
+      const lv = obj.level;
+      if (lv !== 'read' && lv !== 'write' && lv !== 'commands' && lv !== 'full') return true;
+      if (obj.hostId !== undefined && obj.hostId !== null && typeof obj.hostId !== 'string') return true;
+      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_COMPUTER)) return true;
+    } else if (kind === 'ssh') {
+      if (typeof obj.level !== 'string') return true;
+      const lv = obj.level;
+      if (lv !== 'read' && lv !== 'exec') return true;
+      if (typeof obj.serverId !== 'string' || obj.serverId.trim().length === 0) return true;
+      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_SSH)) return true;
+    } else if (kind === 'mcp_tool') {
+      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_MCP)) return true;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasUnknownLimitsChange(afterLimits: unknown, beforeLimits: unknown): boolean {
+  const afterObj = asObj(afterLimits);
+  const beforeObj = asObj(beforeLimits);
+  if (beforeObj !== undefined) {
+    const keys = new Set<string>();
+    if (afterObj !== undefined) {
+      const ak = Object.keys(afterObj);
+      for (let i = 0; i < ak.length; i++) keys.add(ak[i]);
+    }
+    const bk = Object.keys(beforeObj);
+    for (let i = 0; i < bk.length; i++) keys.add(bk[i]);
+    let found = false;
+    keys.forEach((key: string): void => {
+      if (found || KNOWN_BOT_LIMIT_KEYS.includes(key)) return;
+      const aVal = afterObj !== undefined ? afterObj[key] : undefined;
+      if (stableWireJson(aVal) !== stableWireJson(beforeObj[key])) found = true;
+    });
+    return found;
+  }
+  if (afterObj === undefined) return false;
+  const ak = Object.keys(afterObj);
+  for (let i = 0; i < ak.length; i++) {
+    const key = ak[i];
+    if (KNOWN_BOT_LIMIT_KEYS.includes(key)) continue;
+    if (afterObj[key] !== undefined && afterObj[key] !== null) return true;
+  }
+  return false;
+}
+
+function hasLegacyCreatePayload(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === 'string') return value.trim().length > 0;
+  return asObj(value) !== undefined;
+}
+
+function hasUnknownBotCardDiff(afterRaw: WireObj | undefined, beforeRaw: WireObj | undefined): boolean {
+  if (afterRaw === undefined) return false;
+  if (beforeRaw === undefined) {
+    const hasGrants = Array.isArray(afterRaw.grants);
+    const aKeys = Object.keys(afterRaw);
+    for (let i = 0; i < aKeys.length; i++) {
+      const key = aKeys[i];
+      const val = afterRaw[key];
+      if (val === undefined || val === null) continue;
+      if (KNOWN_BOT_CARD_KEYS.includes(key)) continue;
+      if (LEGACY_GRANT_CARD_KEYS.includes(key)) {
+        if (!hasGrants && hasLegacyCreatePayload(val)) return true;
+        continue;
+      }
+      return true;
+    }
+    return hasUnknownLimitsChange(afterRaw.limits, undefined);
+  }
+  const bothHaveGrants = Array.isArray(afterRaw.grants) && Array.isArray(beforeRaw.grants);
+  const keys = new Set<string>();
+  const aKeys = Object.keys(afterRaw);
+  for (let i = 0; i < aKeys.length; i++) keys.add(aKeys[i]);
+  const bKeys = Object.keys(beforeRaw);
+  for (let i = 0; i < bKeys.length; i++) keys.add(bKeys[i]);
+  let found = false;
+  keys.forEach((key: string): void => {
+    if (found || KNOWN_BOT_CARD_KEYS.includes(key)) return;
+    if (LEGACY_GRANT_CARD_KEYS.includes(key) && bothHaveGrants) return;
+    if (stableWireJson(afterRaw[key]) !== stableWireJson(beforeRaw[key])) {
+      found = true;
+    }
+  });
+  return found || hasUnknownLimitsChange(afterRaw.limits, beforeRaw.limits);
+}
+
+interface ParsedBotChangeCard {
+  fields: BotChangeCardFields;
+  invalidTools: boolean;
+  invalidGrants: boolean;
+}
+
+function parseBotChangeCardFields(value: unknown): ParsedBotChangeCard {
   const raw = asObj(value);
   if (raw === undefined) {
     return {
-      name: '',
-      handle: '',
-      description: '',
-      avatar: defaultBotAvatar(),
-      agentId: 'claude-code',
-      targets: [],
-      scope: standardPermissionScope(),
-      limits: standardBotLimits(),
+      fields: {
+        name: '',
+        handle: '',
+        description: '',
+        avatar: defaultBotAvatar(),
+        agentId: 'claude-code',
+        targets: [],
+        scope: standardPermissionScope(),
+        limits: standardBotLimits(),
+      },
+      invalidTools: false,
+      invalidGrants: false,
     };
   }
+  const parsedTools = parseBotToolItems(raw.ownTools);
   return {
-    name: str(raw.name),
-    handle: str(raw.handle),
-    description: str(raw.description),
-    avatar: parseBotAvatar(raw.avatar),
-    agentId: str(raw.agentId, 'claude-code'),
-    model: optStr(raw.model),
-    effort: optStr(raw.effort),
-    grants: parseBotGrants(raw.grants),
-    authorizedHosts: parseBotAuthorizedHosts(raw.authorizedHosts),
-    targets: parseBotTargetRefs(raw.targets),
-    scope: parsePermissionScope(raw.scope),
-    limits: parseBotLimits(raw.limits),
-    roleMarkdown: optStr(raw.roleMarkdown),
-    keepSessions: optBool(raw.keepSessions),
+    fields: {
+      name: str(raw.name),
+      handle: str(raw.handle),
+      description: str(raw.description),
+      avatar: parseBotAvatar(raw.avatar),
+      agentId: str(raw.agentId, 'claude-code'),
+      model: optStr(raw.model),
+      effort: optStr(raw.effort),
+      grants: parseBotGrants(raw.grants),
+      authorizedHosts: parseBotAuthorizedHosts(raw.authorizedHosts),
+      targets: parseBotTargetRefs(raw.targets),
+      scope: parsePermissionScope(raw.scope),
+      limits: parseBotLimits(raw.limits),
+      roleMarkdown: optStr(raw.roleMarkdown),
+      keepSessions: optBool(raw.keepSessions),
+      ownTools: parsedTools.items,
+      installedTools: typeof raw.installedTools === 'boolean' ? raw.installedTools : undefined,
+      showWorkInProjects: optBool(raw.showWorkInProjects),
+      unassignedTargetPolicy: optStr(raw.unassignedTargetPolicy),
+      targetMode: optStr(raw.targetMode),
+    },
+    invalidTools: parsedTools.invalid,
+    invalidGrants: hasUnknownBotGrants(raw.grants),
   };
 }
 
@@ -2011,19 +2238,28 @@ export function parseBotChangeEntry(raw: WireObj): BotChangeEntry | undefined {
     }
   }
   const device = asObj(raw.device);
+  const botObj = asObj(raw.bot);
   const beforeObj = asObj(raw.before);
+  const parsedBot = parseBotChangeCardFields(botObj);
+  const parsedBefore = beforeObj !== undefined ? parseBotChangeCardFields(beforeObj) : undefined;
+  const unlisted = parsedBot.invalidTools ||
+    (parsedBefore?.invalidTools === true) ||
+    parsedBot.invalidGrants ||
+    (parsedBefore?.invalidGrants === true) ||
+    (action !== 'delete' && hasUnknownBotCardDiff(botObj, beforeObj));
   return {
     id,
     action,
     botId,
-    bot: parseBotChangeCardFields(raw.bot),
-    before: beforeObj !== undefined ? parseBotChangeCardFields(beforeObj) : undefined,
+    bot: parsedBot.fields,
+    before: parsedBefore?.fields,
     sessions: optNum(raw.sessions) !== undefined ? Math.round(num(raw.sessions, 0)) : undefined,
     proposer: parseBotProposerInfo(raw.proposer),
     expiresAt: num(raw.expiresAt, 0),
     outcome,
     deviceName: optStr(device?.name),
     after: optStr(raw.after),
+    hasUnlistedChanges: unlisted ? true : undefined,
   };
 }
 
@@ -2160,6 +2396,20 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
       outcome = { kind: 'ended' };
     }
   }
+  let handoff: BotHandoffAsk | undefined;
+  const rawHandoff = asObj(raw.handoff);
+  if (rawHandoff !== undefined &&
+    typeof rawHandoff.botId === 'string' &&
+    typeof rawHandoff.name === 'string' &&
+    typeof rawHandoff.handle === 'string' &&
+    typeof rawHandoff.text === 'string') {
+    handoff = {
+      botId: rawHandoff.botId,
+      name: rawHandoff.name,
+      handle: rawHandoff.handle,
+      text: rawHandoff.text,
+    };
+  }
   return {
     id,
     botId: str(raw.botId),
@@ -2178,6 +2428,11 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     existingProjects: strArray(raw.existingProjects),
     reason: str(raw.reason),
     level: optGrantLevel(raw.level),
+    unknownLevel: raw.level !== undefined && raw.level !== null &&
+      (typeof raw.level !== 'string' ||
+        (raw.level !== 'read' && raw.level !== 'write' && raw.level !== 'commands' && raw.level !== 'full'))
+      ? true : undefined,
+    handoff,
     expiresAt: num(raw.expiresAt, 0),
     outcome,
     device: parseDevice(raw.device),
@@ -2217,6 +2472,7 @@ export function parseBotSshAccessEntry(raw: WireObj): BotSshAccessEntry | undefi
     production: bool(raw.production, false),
     current,
     level: parseSshGrantLevel(raw.level, 'read'),
+    unknownLevel: typeof raw.level !== 'string' || (raw.level !== 'read' && raw.level !== 'exec') ? true : undefined,
     reason: str(raw.reason),
     expiresAt: num(raw.expiresAt, 0),
     outcome,
@@ -2239,6 +2495,18 @@ export function parseBotChannelReplyEntry(raw: WireObj): BotChannelReplyEntry | 
   const rawState = str(raw.state, 'waiting');
   const state: BotChannelReplyState =
     rawState === 'sent' || rawState === 'kept' || rawState === 'failed' ? rawState : 'waiting';
+  const files: BotReplyFile[] = [];
+  for (const rawFile of asArr(raw.files)) {
+    const fObj = asObj(rawFile);
+    if (fObj === undefined || typeof fObj.name !== 'string') continue;
+    const rawKind = str(fObj.kind);
+    const kind: ChannelFileKind = rawKind === 'image' ? 'image' : 'file';
+    const rawProblem = optStr(fObj.problem);
+    const problem: BotReplyFileProblem | undefined =
+      rawProblem === 'unsupported' || rawProblem === 'missing' || rawProblem === 'changed' ? rawProblem : undefined;
+    const size = typeof fObj.size === 'number' && Number.isFinite(fObj.size) && fObj.size >= 0 ? fObj.size : 0;
+    files.push({ name: fObj.name, size, kind, problem });
+  }
   const rawBy = optStr(raw.by);
   const by: BotChannelReplySentBy | undefined = rawBy === 'auto' || rawBy === 'owner' ? rawBy : undefined;
   return {
@@ -2251,6 +2519,7 @@ export function parseBotChannelReplyEntry(raw: WireObj): BotChannelReplyEntry | 
     sendAs: optStr(raw.sendAs),
     ask,
     body: str(raw.body),
+    files: files.length > 0 ? files : undefined,
     state,
     report: optBool(raw.report),
     by,
@@ -2309,6 +2578,10 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
   const rawPerm = asObj(raw.permission);
   if (rawPerm !== undefined) {
     const requestId = str(rawPerm.requestId) || id;
+    const rawTool = asObj(rawPerm.mcpTool);
+    const toolServer = str(rawTool?.server);
+    const toolName = str(rawTool?.tool);
+    const mcpTool = toolServer.length > 0 && toolName.length > 0 ? { server: toolServer, tool: toolName } : undefined;
     const options: PermissionOption[] = [];
     for (const item of asArr(rawPerm.options)) {
       const opt = asObj(item);
@@ -2336,8 +2609,10 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       toolKind,
       title: toolTitle,
       titleMessage: toolTitleMessage,
-      command: toolKind === 'execute' ? optStr(raw.rawInput) : undefined,
+      command: permissionCommandOf(toolKind, toolTitle, str(raw.rawInput), mcpTool),
       filePath: locations.length > 0 ? locations[0].path : undefined,
+      locationPaths: locations.length > 0 ? locations.map((loc: BotWorkRequestLocation): string => loc.path) : undefined,
+      mcpTool,
       rawInput: optStr(raw.rawInput),
       summary: str(raw.reason) || toolTitle,
       risk: parsePermissionRisk(rawPerm.risk),
@@ -2718,6 +2993,9 @@ function encodeBotLimits(limits: BotLimits): WireObj {
   out.maxDaily = limits.maxDaily;
   out.timeLimitMinutes = limits.timeLimitMinutes;
   out.maxUnattendedRounds = limits.maxUnattendedRounds;
+  if (limits.inactivityLimitMinutes !== undefined) {
+    out.inactivityLimitMinutes = limits.inactivityLimitMinutes;
+  }
   return out;
 }
 

@@ -248,11 +248,7 @@ internal fun HostDiagnosticsSection(
 
                     if (verboseOn && hoursLeft != null) {
                         Text(
-                            text = if (hoursLeft == 1) {
-                                YuyuStrings.t("1 hour left")
-                            } else {
-                                YuyuStrings.tf("%lld hours left", hoursLeft)
-                            },
+                            text = YuyuStrings.tf("%lld hours left", hoursLeft),
                             style = YuyuType.facts,
                             color = colors.ink2,
                         )

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { ProjectHooksAnswer, ProjectHooksDecision } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { waitingCardConfirmKey } from '../waiting-card'
 import { AccessCard, type AccessDecision } from './access-card'
 
 const ANSWER_TEXT = {
@@ -82,6 +83,7 @@ export const ProjectHooksEntry = memo(function ProjectHooksEntry({
       previewTitle={t(copy.title)}
       answer={entry.decision === null ? null : SHOWN[entry.decision]}
       device={entry.device}
+      confirmKey={waitingCardConfirmKey(entry.kind)}
       words={{
         allow: { session: t(`${words}.use`), always: t(`${words}.all`) },
         deny: t(`${words}.skip`),
