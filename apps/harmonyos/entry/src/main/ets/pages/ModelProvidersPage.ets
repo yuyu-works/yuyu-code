@@ -44,7 +44,10 @@ import {
   withModelEnabled,
 } from '../state/ProvidersProtocol';
 import type { ThemePalette } from '../theme/Palette';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle } from '../yuyu/YuyuServerCopy';
+import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostIcon } from '../components/HostIcon';
@@ -69,7 +72,8 @@ export struct ModelProvidersPage {
 
   @State viewMode: 'list' | 'detail' | 'wizard' = 'list';
   @State loading: boolean = false;
-  @State loadError: string = '';
+  @State loadFailure: HostLoadFailure | null = null;
+  private loadSeq: number = 0;
   @State providers: HostModelProvider[] = [];
   @State presets: ProviderPreset[] = [];
   @State discovered: DiscoveredConfigProvider[] = [];
@@ -142,26 +146,33 @@ export struct ModelProvidersPage {
 
   private async reloadAll(): Promise<void> {
     if (!this.isOnline()) return;
+    const seq = ++this.loadSeq;
     this.loading = true;
-    this.loadError = '';
+    this.loadFailure = null;
     try {
       const r = this.rpc();
       const list = await listModelProviders(r);
       const pres = await listProviderPresets(r).catch((): ProviderPreset[] => []);
       const disc = await discoverConfigProviders(r).catch((): DiscoveredConfigProvider[] => []);
       const binds = await listAgentProviderBindings(r).catch((): AgentProviderBinding[] => []);
-      this.providers = list;
-      this.presets = pres;
-      this.discovered = disc.filter((d: DiscoveredConfigProvider): boolean => !d.alreadyImported);
-      this.bindings = binds;
-      const cur = this.selectedProvider();
-      if (cur !== undefined) {
-        this.hydrateDetailDrafts(cur);
+      if (seq === this.loadSeq) {
+        this.providers = list;
+        this.presets = pres;
+        this.discovered = disc.filter((d: DiscoveredConfigProvider): boolean => !d.alreadyImported);
+        this.bindings = binds;
+        const cur = this.selectedProvider();
+        if (cur !== undefined) {
+          this.hydrateDetailDrafts(cur);
+        }
       }
     } catch (err) {
-      this.loadError = (err as Error).message;
+      if (seq === this.loadSeq) {
+        this.loadFailure = classifyHostLoadFailure(err);
+      }
     } finally {
-      this.loading = false;
+      if (seq === this.loadSeq) {
+        this.loading = false;
+      }
     }
   }
 
@@ -645,18 +656,57 @@ export struct ModelProvidersPage {
             .borderRadius(14)
             .backgroundColor(this.palette.card)
         } else {
-          if (this.loadError.length > 0) {
-            Row({ space: 8 }) {
-              YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.danger })
-              Text(this.loadError)
-                .fontSize(scaledFont(13, this.textScaleIndex))
-                .fontColor(this.palette.danger)
-                .layoutWeight(1)
+          if (this.loadFailure !== null) {
+            if (this.loadFailure.kind === 'older') {
+              Row({ space: 10 }) {
+                YuyuIcon({ icon: 'info', iconSize: 18, tint: this.palette.ink3 })
+                Text(hostAdminStrings(this.lang).olderHostNotice)
+                  .fontSize(scaledFont(14, this.textScaleIndex))
+                  .fontColor(this.palette.ink2)
+                  .layoutWeight(1)
+              }
+              .width('100%')
+              .padding(14)
+              .borderRadius(14)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+            } else {
+              Column({ space: 8 }) {
+                Row({ space: 8 }) {
+                  YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.dangerStrong })
+                  Text(hostSettingsLoadFailedTitle('providers', this.lang))
+                    .fontSize(scaledFont(14, this.textScaleIndex))
+                    .fontWeight(600)
+                    .fontColor(this.palette.dangerStrong)
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                Text(hostLoadFailureReason(this.loadFailure, this.lang, undefined, this.store.hostById(this.hostId)?.name))
+                  .fontSize(scaledFont(13, this.textScaleIndex))
+                  .fontColor(this.palette.ink2)
+                  .width('100%')
+                Row() {
+                  Button(hostAdminStrings(this.lang).retry)
+                    .height(34)
+                    .padding({ left: 14, right: 14 })
+                    .borderRadius(10)
+                    .fontSize(scaledFont(13, this.textScaleIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink)
+                    .backgroundColor(this.palette.card)
+                    .border({ width: 0.5, color: this.palette.line })
+                    .enabled(!this.loading)
+                    .onClick((): void => { void this.reloadAll(); })
+                }
+                .width('100%')
+              }
+              .alignItems(HorizontalAlign.Start)
+              .width('100%')
+              .padding(14)
+              .borderRadius(14)
+              .backgroundColor(this.palette.dangerTint)
+              .border({ width: 0.5, color: this.palette.dangerBorder })
             }
-            .width('100%')
-            .padding(12)
-            .borderRadius(12)
-            .backgroundColor(this.palette.dangerTint)
           }
 
           if (this.discovered.length > 0) {
@@ -732,7 +782,7 @@ export struct ModelProvidersPage {
             .width('100%')
             .justifyContent(FlexAlign.Center)
             .padding(28)
-          } else if (this.providers.length === 0) {
+          } else if (this.providers.length === 0 && this.loadFailure === null) {
             Column({ space: 10 }) {
               YuyuIcon({ icon: 'plug', iconSize: 28, tint: this.palette.ink3 })
               Text(providersThemesStrings(this.lang).providersEmptyTitle)
@@ -757,7 +807,7 @@ export struct ModelProvidersPage {
             .borderRadius(16)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
-          } else {
+          } else if (this.providers.length > 0) {
             Column() {
               ForEach(this.providers, (p: HostModelProvider, idx: number) => {
                 if (idx > 0) {

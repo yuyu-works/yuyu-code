@@ -44,7 +44,10 @@ import {
   upsertSshServer,
 } from '../state/SshVaultProtocol';
 import type { ThemePalette } from '../theme/Palette';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle } from '../yuyu/YuyuServerCopy';
+import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import {
@@ -81,7 +84,8 @@ export struct SshServersPage {
 
   @State viewMode: 'main' | 'server' | 'credentials' | 'audit' = 'main';
   @State loading: boolean = false;
-  @State loadError: string = '';
+  @State loadFailure: HostLoadFailure | null = null;
+  private loadSeq: number = 0;
   @State vault: SshVaultFullSnapshot = { enabled: true, servers: [], credentials: [], mismatchServerIds: [] };
   @State leases: SshAccessLease[] = [];
   @State forwards: SshPortForward[] = [];
@@ -178,20 +182,27 @@ export struct SshServersPage {
 
   private async reloadAll(): Promise<void> {
     if (!this.isOnline()) return;
+    const seq = ++this.loadSeq;
     this.loading = true;
-    this.loadError = '';
+    this.loadFailure = null;
     try {
       const r = this.rpc();
       const snap = await fetchSshVault(r);
       const ls = await listSshLeases(r).catch((): SshAccessLease[] => []);
       const fwds = await listSshForwards(r).catch((): SshPortForward[] => []);
-      this.vault = snap;
-      this.leases = ls;
-      this.forwards = fwds;
+      if (seq === this.loadSeq) {
+        this.vault = snap;
+        this.leases = ls;
+        this.forwards = fwds;
+      }
     } catch (err) {
-      this.loadError = (err as Error).message;
+      if (seq === this.loadSeq) {
+        this.loadFailure = classifyHostLoadFailure(err);
+      }
     } finally {
-      this.loading = false;
+      if (seq === this.loadSeq) {
+        this.loading = false;
+      }
     }
   }
 
@@ -838,6 +849,59 @@ export struct SshServersPage {
               .fontColor(this.palette.ink3)
               .padding({ left: 4 })
 
+            if (this.loadFailure !== null) {
+              if (this.loadFailure.kind === 'older') {
+                Row({ space: 10 }) {
+                  YuyuIcon({ icon: 'info', iconSize: 18, tint: this.palette.ink3 })
+                  Text(hostAdminStrings(this.lang).olderHostNotice)
+                    .fontSize(scaledFont(14, this.textScaleIndex))
+                    .fontColor(this.palette.ink2)
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                .padding(14)
+                .borderRadius(14)
+                .backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.line })
+              } else {
+                Column({ space: 8 }) {
+                  Row({ space: 8 }) {
+                    YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.dangerStrong })
+                    Text(hostSettingsLoadFailedTitle('sshServers', this.lang))
+                      .fontSize(scaledFont(14, this.textScaleIndex))
+                      .fontWeight(600)
+                      .fontColor(this.palette.dangerStrong)
+                      .layoutWeight(1)
+                  }
+                  .width('100%')
+                  Text(hostLoadFailureReason(this.loadFailure, this.lang, undefined, this.store.hostById(this.hostId)?.name))
+                    .fontSize(scaledFont(13, this.textScaleIndex))
+                    .fontColor(this.palette.ink2)
+                    .width('100%')
+                  Row() {
+                    Button(hostAdminStrings(this.lang).retry)
+                      .height(34)
+                      .padding({ left: 14, right: 14 })
+                      .borderRadius(10)
+                      .fontSize(scaledFont(13, this.textScaleIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink)
+                      .backgroundColor(this.palette.card)
+                      .border({ width: 0.5, color: this.palette.line })
+                      .enabled(!this.loading)
+                      .onClick((): void => { void this.reloadAll(); })
+                  }
+                  .width('100%')
+                }
+                .alignItems(HorizontalAlign.Start)
+                .width('100%')
+                .padding(14)
+                .borderRadius(14)
+                .backgroundColor(this.palette.dangerTint)
+                .border({ width: 0.5, color: this.palette.dangerBorder })
+              }
+            }
+
             if (this.loading && this.activeServers().length === 0) {
               Row({ space: 10 }) {
                 TurnDots({ phase: 'fetch', color: this.palette.fox, dotGridSize: 14 })
@@ -848,7 +912,7 @@ export struct SshServersPage {
               .width('100%')
               .justifyContent(FlexAlign.Center)
               .padding(24)
-            } else if (this.activeServers().length === 0) {
+            } else if (this.activeServers().length === 0 && this.loadFailure === null) {
               Column({ space: 10 }) {
                 Text(providersThemesStrings(this.lang).sshEmptyServers)
                   .fontSize(scaledFont(14, this.textScaleIndex))
@@ -867,7 +931,7 @@ export struct SshServersPage {
               .borderRadius(16)
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
-            } else {
+            } else if (this.activeServers().length > 0) {
               Column() {
                 ForEach(this.activeServers(), (srv: SshVaultServer, idx: number) => {
                   if (idx > 0) {
