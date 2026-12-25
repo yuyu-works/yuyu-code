@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import {
@@ -13,8 +14,8 @@ import {
 import { isBotRequestAwaitingApproval, type BotView } from '@shared/bots'
 import { isLocale } from '@shared/locale'
 import type { ThreadEntry } from '@shared/thread'
-import { useInboxRequestsStore } from '@renderer/features/overview/use-inbox-requests'
-import { errorMessage, host } from '@renderer/lib/host'
+import type { WorkflowSuggestion } from '@shared/workflow'
+import { host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -22,40 +23,69 @@ import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 
-const inFlight = new Map<string, string>()
+interface ChatWaitingBucket {
+  key: string
+  entries: ThreadEntry[]
+  askedAt: Record<string, number>
+  suggestions: WorkflowSuggestion[]
+}
 
-function fetchChatWaitingRequests(sessionId: string, signature: string): void {
-  if (inFlight.get(sessionId) === signature) return
-  inFlight.set(sessionId, signature)
+interface ChatWaitingStore {
+  bySession: Record<string, ChatWaitingBucket>
+  setBucket(sessionId: string, bucket: ChatWaitingBucket): void
+  clearSession(sessionId: string): void
+}
+
+const useChatWaitingStore = create<ChatWaitingStore>()((set) => ({
+  bySession: {},
+  setBucket: (sessionId, bucket) =>
+    set((s) => ({ bySession: { ...s.bySession, [sessionId]: bucket } })),
+  clearSession: (sessionId) =>
+    set((s) => {
+      if (!(sessionId in s.bySession)) return s
+      const next = { ...s.bySession }
+      delete next[sessionId]
+      return { bySession: next }
+    }),
+}))
+
+const inFlight = new Map<string, { key: string; id: number }>()
+const latestKeys = new Map<string, string>()
+let requestSeq = 0
+
+function fetchChatWaitingRequests(sessionId: string, key: string): void {
+  const active = inFlight.get(sessionId)
+  if (active && active.key === key) return
+  const id = ++requestSeq
+  inFlight.set(sessionId, { key, id })
   void host('sessions.requests', { sessionId })
     .then((result) => {
-      if (inFlight.get(sessionId) !== signature) return
+      if (inFlight.get(sessionId)?.id !== id || latestKeys.get(sessionId) !== key) return
       const suggestions = result.suggestions ?? []
       const receive = useSuggestionsStore.getState().receive
       for (const suggestion of suggestions) receive(suggestion)
-      useInboxRequestsStore.getState().setBucket(sessionId, {
-        signature,
+      useChatWaitingStore.getState().setBucket(sessionId, {
+        key,
         entries: result.entries,
         askedAt: result.askedAt ?? {},
         suggestions,
-        loaded: true,
-        error: null,
       })
     })
-    .catch((caught: unknown) => {
-      if (inFlight.get(sessionId) !== signature) return
-      useInboxRequestsStore.getState().setBucket(sessionId, {
-        signature,
-        entries: [],
-        askedAt: {},
-        suggestions: [],
-        loaded: true,
-        error: errorMessage(caught),
-      })
+    .catch(() => {
+      // Leave the store untouched on failure so the card falls back to the chat title
+      // and retries on the next key change or remount.
     })
     .finally(() => {
-      if (inFlight.get(sessionId) === signature) inFlight.delete(sessionId)
+      if (inFlight.get(sessionId)?.id === id) inFlight.delete(sessionId)
     })
+}
+
+/** Resets this hook's private cache and in-flight tracking between tests. */
+export function resetChatWaitingStore(): void {
+  inFlight.clear()
+  latestKeys.clear()
+  requestSeq = 0
+  useChatWaitingStore.setState({ bySession: {} })
 }
 
 /**
@@ -82,8 +112,14 @@ export function useChatWaitingDisplay(
   const away = Boolean(offline) || remoteAway
 
   const replicaState = useThreadsStore((s) => s.replicas[sessionId]?.state)
-  const bucket = useInboxRequestsStore((s) => s.bySession[sessionId])
-  const version = useInboxRequestsStore((s) => s.versions[sessionId] ?? 0)
+  const bucket = useChatWaitingStore((s) => s.bySession[sessionId])
+  const liveSuggestions = useSuggestionsStore(
+    useShallow((s) =>
+      Object.values(s.byId).filter(
+        (item) => item.sessionId === sessionId && item.purpose === 'start',
+      ),
+    ),
+  )
 
   const excludedRequestEntryIds = useBotsStore(
     useShallow((s) => {
@@ -93,7 +129,6 @@ export function useChatWaitingDisplay(
           req.archivedAt === null &&
           !req.supersededBy &&
           isBotRequestAwaitingApproval(req) &&
-          req.source.kind !== 'routine' &&
           req.escalatedSessionId === sessionId &&
           req.escalatedEntryId
         ) {
@@ -112,21 +147,28 @@ export function useChatWaitingDisplay(
     return ids
   }, [bot.grantAsks, excludedRequestEntryIds, sessionId])
 
-  const signature = `bot-chat:${summary.permissionCount ?? 0}:${away ? 'away' : 'online'}:${version}`
+  const fetchKey = `${summary.permissionCount ?? 0}:${summary.updatedAt ?? 0}:${summary.turnStartedAt ?? ''}:${away ? 'away' : 'online'}`
 
   useEffect(() => {
-    if (away) return
-    const current = useInboxRequestsStore.getState().bySession[sessionId]
-    if (current && current.signature === signature && current.loaded) return
-    fetchChatWaitingRequests(sessionId, signature)
-  }, [away, sessionId, signature])
+    latestKeys.set(sessionId, fetchKey)
+    if (away) {
+      inFlight.delete(sessionId)
+      useChatWaitingStore.getState().clearSession(sessionId)
+      return
+    }
+    const current = useChatWaitingStore.getState().bySession[sessionId]
+    if (current && current.key === fetchKey) return
+    fetchChatWaitingRequests(sessionId, fetchKey)
+  }, [away, sessionId, fetchKey])
+
+  const freshBucket = bucket && bucket.key === fetchKey ? bucket : undefined
 
   const entries = useMemo<ThreadEntry[]>(() => {
     if (away) return []
     const merged: ThreadEntry[] = []
     const seen = new Set<string>()
-    if (bucket) {
-      for (const rawEntry of bucket.entries) {
+    if (freshBucket) {
+      for (const rawEntry of freshBucket.entries) {
         const liveEntry = replicaState?.byId[rawEntry.id] ?? rawEntry
         seen.add(liveEntry.id)
         if (isWaitingChatEntry(liveEntry)) merged.push(liveEntry)
@@ -143,13 +185,36 @@ export function useChatWaitingDisplay(
       }
     }
     return merged
-  }, [away, bucket, replicaState])
+  }, [away, freshBucket, replicaState])
+
+  const suggestions = useMemo<WorkflowSuggestion[]>(() => {
+    if (away) return []
+    const liveById = new Map(liveSuggestions.map((item) => [item.id, item]))
+    const merged: WorkflowSuggestion[] = []
+    const seen = new Set<string>()
+    if (freshBucket) {
+      for (const raw of freshBucket.suggestions) {
+        const live = liveById.get(raw.id) ?? raw
+        seen.add(live.id)
+        if (live.answer.kind === 'waiting') merged.push(live)
+      }
+    }
+    for (const item of liveSuggestions) {
+      if (seen.has(item.id)) continue
+      if (item.answer.kind === 'waiting') {
+        seen.add(item.id)
+        merged.push(item)
+      }
+    }
+    return merged
+  }, [away, freshBucket, liveSuggestions])
 
   return useMemo(
     () =>
       resolveChatWaitingDisplay({
         entries,
-        askedAt: away ? undefined : bucket?.askedAt,
+        suggestions,
+        askedAt: away ? undefined : freshBucket?.askedAt,
         excludeEntryIds,
         fallbackTitle,
         waitingCount,
@@ -158,11 +223,12 @@ export function useChatWaitingDisplay(
       }),
     [
       away,
-      bucket?.askedAt,
       entries,
       excludeEntryIds,
       fallbackTitle,
+      freshBucket?.askedAt,
       locale,
+      suggestions,
       summary.projectPath,
       waitingCount,
     ],

@@ -5,6 +5,7 @@ import type { Locale } from './locale'
 import type { MessageTemplate } from './message-templates'
 import { templateText } from './template-text'
 import type { PendingPermission, ThreadEntry, ToolKind } from './thread'
+import type { WorkflowSuggestion } from './workflow'
 import { displayToolTitle } from './yuyu/tool-labels'
 
 export interface ChatWaitingDisplay {
@@ -20,6 +21,7 @@ export interface ChatWaitingDisplay {
 
 export interface ResolveChatWaitingInput {
   entries: readonly ThreadEntry[] | null | undefined
+  suggestions?: readonly WorkflowSuggestion[] | null | undefined
   askedAt?: Readonly<Record<string, number>>
   excludeEntryIds?: ReadonlySet<string>
   fallbackTitle: string
@@ -36,9 +38,10 @@ interface EntryText {
 const CLOSING_PUNCT = new Set(['"', "'", ')', ']', '”', '’', '」', '』', '）', '】'])
 const CJK_SENTENCE_END = new Set(['。', '？', '！'])
 const ASCII_SENTENCE_END = new Set(['.', '?', '!'])
+const LIST_MARKER_PREFIX = /^(?:\d+[.)]|[-*+])\s+/
 const HOST_PATH_PREFIX = /^host:[^:]+:/
 
-/** Whether a thread entry is actively waiting for a user response. */
+/** Whether a thread entry is actively waiting for a user response inside a Bot chat card. */
 export function isWaitingChatEntry(entry: ThreadEntry): boolean {
   switch (entry.kind) {
     case 'tool':
@@ -63,12 +66,14 @@ export function isWaitingChatEntry(entry: ThreadEntry): boolean {
     case 'bot_target_access':
     case 'bot_ssh_access':
     case 'ssh_access':
-    case 'ssh_exec':
       return entry.outcome === null
+    case 'ssh_exec':
+      return (
+        entry.outcome === null &&
+        (entry.phase === 'pending_exec' || entry.phase === 'pending_rollout')
+      )
     case 'memory':
       return entry.status === 'proposed'
-    case 'bot_channel_reply':
-      return entry.state === 'waiting'
     case 'genui':
     case 'decision':
       return entry.status === 'waiting'
@@ -87,10 +92,19 @@ function firstNonEmptyLine(text: string): string {
   return ''
 }
 
-/** Extracts the first sentence of the first non-empty line, keeping version numbers and filenames intact. */
+function stripListMarker(line: string): string {
+  const stripped = line.replace(LIST_MARKER_PREFIX, '').trim()
+  return stripped || line
+}
+
+/**
+ * Extracts the first sentence of the first non-empty line, removing leading list markers
+ * (`1.`, `1)`, `-`, `*`) while keeping version numbers, filenames, URLs, and decimals intact.
+ */
 function firstSentence(text: string): string {
-  const line = firstNonEmptyLine(text)
-  if (!line) return ''
+  const rawLine = firstNonEmptyLine(text)
+  if (!rawLine) return ''
+  const line = stripListMarker(rawLine)
   for (let i = 0; i < line.length; i++) {
     const ch = line.charAt(i)
     if (CJK_SENTENCE_END.has(ch)) {
@@ -141,17 +155,29 @@ function relativeToProject(path: string, projectPath: string | undefined): strin
   return cleanPath
 }
 
-function extractPlanHeadline(markdown: string): string {
+function cleanPlanLine(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^#+\s*/, '')
+    .replace(/[*_`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function extractPlanText(markdown: string): EntryText | null {
+  const paragraph: string[] = []
   for (const raw of markdown.replace(/\r\n?/g, '\n').split('\n')) {
-    const cleaned = raw
-      .trim()
-      .replace(/^#+\s*/, '')
-      .replace(/[*_`]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-    if (cleaned) return firstSentence(cleaned)
+    if (!raw.trim()) {
+      if (paragraph.length > 0) break
+      continue
+    }
+    const cleaned = cleanPlanLine(raw)
+    if (cleaned) paragraph.push(cleaned)
   }
-  return ''
+  if (paragraph.length === 0) return null
+  const title = firstSentence(paragraph[0]!)
+  if (!title) return null
+  return { title, tooltip: paragraph.join('\n') }
 }
 
 function formatToolTitle(
@@ -200,8 +226,8 @@ function describeToolApproval(
   }
 
   if (permission.plan) {
-    const headline = extractPlanHeadline(permission.plan.markdown)
-    if (headline) return { title: headline, tooltip: headline }
+    const planText = extractPlanText(permission.plan.markdown)
+    if (planText) return planText
   }
 
   const resolvedTitle = formatToolTitle(tool.title, tool.titleTemplate, locale)
@@ -365,23 +391,29 @@ function describeWaitingEntry(
       const raw = entry.command.trim()
       return raw ? { title: firstNonEmptyLine(raw), tooltip: raw } : null
     }
-    case 'bot_channel_reply': {
-      const raw = (entry.chatTitle ?? entry.channelTitle).trim()
-      return raw ? { title: raw, tooltip: raw } : null
-    }
     default:
       return null
   }
 }
 
+function describeWaitingSuggestion(
+  suggestion: WorkflowSuggestion,
+  locale: Locale,
+): EntryText | null {
+  const raw = (suggestion.workflow.locales?.[locale]?.name ?? suggestion.workflow.name).trim()
+  return raw ? { title: raw, tooltip: raw } : null
+}
+
 /**
  * Picks the display text for a Bot chat waiting card: the earliest waiting question's first
- * sentence or the operation awaiting approval, plus how many more items wait behind it.
- * Falls back to `fallbackTitle` when waiting entries are unavailable or carry no readable summary.
+ * sentence, workflow suggestion name, or the operation awaiting approval, plus how many more items
+ * wait behind it. Falls back to `fallbackTitle` when waiting entries are unavailable or carry no
+ * readable summary.
  */
 export function resolveChatWaitingDisplay(input: ResolveChatWaitingInput): ChatWaitingDisplay {
   const {
     entries,
+    suggestions,
     askedAt,
     excludeEntryIds,
     fallbackTitle,
@@ -397,26 +429,45 @@ export function resolveChatWaitingDisplay(input: ResolveChatWaitingInput): ChatW
     moreCount: 0,
   }
 
-  if (!entries || entries.length === 0) return fallback
+  const waiting: { index: number; at: number | undefined; describe: () => EntryText | null }[] = []
+  let index = 0
 
-  const waiting = entries
-    .map((entry, index) => ({
-      entry,
-      index,
-      at: askedAt?.[entry.id] ?? (entry.kind === 'decision' ? entry.at : undefined),
-    }))
-    .filter(({ entry }) => !excludeEntryIds?.has(entry.id) && isWaitingChatEntry(entry))
+  if (entries) {
+    for (const entry of entries) {
+      const currentIndex = index++
+      if (excludeEntryIds?.has(entry.id) || !isWaitingChatEntry(entry)) continue
+      waiting.push({
+        index: currentIndex,
+        at: askedAt?.[entry.id] ?? (entry.kind === 'decision' ? entry.at : undefined),
+        describe: () => describeWaitingEntry(entry, projectPath, locale),
+      })
+    }
+  }
+
+  if (suggestions) {
+    for (const suggestion of suggestions) {
+      const currentIndex = index++
+      if (suggestion.answer.kind !== 'waiting') continue
+      waiting.push({
+        index: currentIndex,
+        at: typeof suggestion.createdAt === 'number' ? suggestion.createdAt : undefined,
+        describe: () => describeWaitingSuggestion(suggestion, locale),
+      })
+    }
+  }
 
   if (waiting.length === 0) return fallback
 
   waiting.sort((a, b) => {
-    if (a.at !== undefined && b.at !== undefined && a.at !== b.at) return a.at - b.at
+    const aAt = a.at ?? Number.POSITIVE_INFINITY
+    const bAt = b.at ?? Number.POSITIVE_INFINITY
+    if (aAt !== bAt) return aAt - bAt
     return a.index - b.index
   })
 
   let chosen: EntryText | null = null
-  for (const { entry } of waiting) {
-    chosen = describeWaitingEntry(entry, projectPath, locale)
+  for (const item of waiting) {
+    chosen = item.describe()
     if (chosen) break
   }
 

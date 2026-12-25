@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { resolveChatWaitingDisplay } from './bot-chat-waiting'
-import type { PendingPermission, ThreadEntry, ToolEntry } from './thread'
+import { isWaitingChatEntry, resolveChatWaitingDisplay } from './bot-chat-waiting'
+import type {
+  BotChannelReplyEntry,
+  PendingPermission,
+  SshExecEntry,
+  SshExecPhase,
+  ThreadEntry,
+  ToolEntry,
+} from './thread'
+import type { WorkflowSuggestion } from './workflow'
 
 function makePermission(overrides: Partial<PendingPermission> = {}): PendingPermission {
   return {
@@ -24,6 +32,73 @@ function makeToolEntry(id: string, overrides: Partial<ToolEntry> = {}): ToolEntr
     locations: [],
     permission: makePermission({ requestId: `req-${id}` }),
     permissionResult: null,
+    ...overrides,
+  }
+}
+
+function makeSshExecEntry(id: string, phase: SshExecPhase): SshExecEntry {
+  return {
+    kind: 'ssh_exec',
+    id,
+    targets: [{ id: 'srv-1', alias: 'prod-1', endpoint: 'root@10.0.0.1:22', tier: 'production' }],
+    command: 'systemctl reload nginx\nnginx -t',
+    hasProduction: true,
+    highRiskMatches: [],
+    defaultCanary: true,
+    canaryTargetAlias: 'prod-1',
+    fullAccessOverride: false,
+    expiresAt: 10_000,
+    phase,
+    outcome: null,
+    after: null,
+  }
+}
+
+function makeChannelReplyEntry(id: string): BotChannelReplyEntry {
+  return {
+    kind: 'bot_channel_reply',
+    id,
+    botId: 'bot-1',
+    replyId: 'reply-1',
+    channelKey: 'plugin:feishu:main',
+    channelTitle: 'Feishu',
+    chatTitle: 'Release group',
+    sendAs: 'Release Bot',
+    ask: { senderLabel: 'Alex', text: 'Is 0.2.14 ready?' },
+    body: 'Yes, shipping tonight.',
+    state: 'waiting',
+    after: null,
+  }
+}
+
+function makeSuggestion(
+  id: string,
+  overrides: Partial<WorkflowSuggestion> = {},
+): WorkflowSuggestion {
+  return {
+    id,
+    sessionId: 'bot-main',
+    purpose: 'start',
+    source: { kind: 'library', workflowId: 'wf-release' },
+    workflow: {
+      format: 2,
+      name: 'Release preflight',
+      description: 'Checks release readiness',
+      locales: {
+        'zh-CN': { name: '发布前检查' },
+      },
+      sendBackLimit: 3,
+      steps: [],
+    },
+    hash: 'hash-1',
+    approves: false,
+    task: 'Check release readiness',
+    title: null,
+    agentId: 'codex',
+    tools: [],
+    facts: { pastMs: null, runs: 0, worktree: null },
+    answer: { kind: 'waiting' },
+    createdAt: 1_000,
     ...overrides,
   }
 }
@@ -82,6 +157,96 @@ describe('resolveChatWaitingDisplay', () => {
     expect(display).toEqual({
       title: '要不要把 bot-task-rows.tsx 里的旧缓存也一起清掉？',
       tooltip: zhQuestion,
+      hasContent: true,
+      moreCount: 0,
+    })
+  })
+
+  it('strips leading list markers from numbered and bulleted questions and plans while keeping full paragraph in tooltip', () => {
+    const numberedEn = '1. Choose Postgres or SQLite? We need to decide before Friday.'
+    const numberedQuestion = makeToolEntry('q-num', {
+      title: 'Ask user',
+      toolKind: 'other',
+      question: numberedEn,
+    })
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [numberedQuestion],
+        fallbackTitle: 'Main chat',
+        waitingCount: 1,
+      }),
+    ).toEqual({
+      title: 'Choose Postgres or SQLite?',
+      tooltip: numberedEn,
+      hasContent: true,
+      moreCount: 0,
+    })
+
+    for (const [raw, expectedTitle] of [
+      ['1) Keep legacy hosts? They still run v0.2.5.', 'Keep legacy hosts?'],
+      ['- Check bot-task-rows.tsx first. Then rerun.', 'Check bot-task-rows.tsx first.'],
+      ['* Ship tonight? Otherwise wait for Monday.', 'Ship tonight?'],
+    ] as const) {
+      const entry = makeToolEntry(`q-${expectedTitle}`, {
+        title: 'Ask user',
+        toolKind: 'other',
+        question: raw,
+      })
+      expect(
+        resolveChatWaitingDisplay({
+          entries: [entry],
+          fallbackTitle: 'Main chat',
+          waitingCount: 1,
+        }),
+      ).toEqual({
+        title: expectedTitle,
+        tooltip: raw,
+        hasContent: true,
+        moreCount: 0,
+      })
+    }
+
+    const zhPlan = makeToolEntry('p-zh', {
+      title: 'ExitPlanMode',
+      toolKind: 'other',
+      permission: makePermission({
+        requestId: 'req-plan-zh',
+        plan: { markdown: '1. 重构认证模块\n2. 补测试', previous: null },
+      }),
+    })
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [zhPlan],
+        fallbackTitle: '主对话',
+        waitingCount: 1,
+      }),
+    ).toEqual({
+      title: '重构认证模块',
+      tooltip: '1. 重构认证模块\n2. 补测试',
+      hasContent: true,
+      moreCount: 0,
+    })
+
+    const multiSentencePlan = makeToolEntry('p-en', {
+      title: 'ExitPlanMode',
+      toolKind: 'other',
+      permission: makePermission({
+        requestId: 'req-plan-en',
+        plan: {
+          markdown: '1. Refactor auth middleware. Also update all callers.\n\nStep 2: verify CI',
+          previous: null,
+        },
+      }),
+    })
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [multiSentencePlan],
+        fallbackTitle: 'Main chat',
+        waitingCount: 1,
+      }),
+    ).toEqual({
+      title: 'Refactor auth middleware.',
+      tooltip: '1. Refactor auth middleware. Also update all callers.',
       hasContent: true,
       moreCount: 0,
     })
@@ -253,6 +418,183 @@ describe('resolveChatWaitingDisplay', () => {
     expect(display).toEqual({
       title: 'Push to dev or main?',
       tooltip: 'Push to dev or main? Check CI rules first.',
+      hasContent: true,
+      moreCount: 1,
+    })
+  })
+
+  it('sorts entries with askedAt strictly before entries without askedAt and preserves order when both lack askedAt', () => {
+    const later = makeToolEntry('t-later', { rawInput: 'pnpm build' })
+    const untimed = makeToolEntry('t-untimed', { rawInput: 'pnpm lint' })
+    const earlier = makeToolEntry('t-earlier', { rawInput: 'pnpm test' })
+
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [later, untimed, earlier],
+        askedAt: { 't-later': 2_000, 't-earlier': 1_000 },
+        fallbackTitle: 'Main chat',
+        waitingCount: 3,
+      }),
+    ).toEqual({
+      title: 'pnpm test',
+      tooltip: 'pnpm test',
+      hasContent: true,
+      moreCount: 2,
+    })
+
+    const untimedFirst = makeToolEntry('t-u1', { rawInput: 'echo first' })
+    const untimedSecond = makeToolEntry('t-u2', { rawInput: 'echo second' })
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [untimedFirst, untimedSecond],
+        fallbackTitle: 'Main chat',
+        waitingCount: 2,
+      }),
+    ).toEqual({
+      title: 'echo first',
+      tooltip: 'echo first',
+      hasContent: true,
+      moreCount: 1,
+    })
+  })
+
+  it('treats ssh_exec as waiting only in pending_exec and pending_rollout phases', () => {
+    const pendingExec = makeSshExecEntry('ssh-1', 'pending_exec')
+    const pendingRollout = makeSshExecEntry('ssh-2', 'pending_rollout')
+    const canaryRunning = makeSshExecEntry('ssh-3', 'canary_running')
+    const rolling = makeSshExecEntry('ssh-4', 'rolling')
+
+    expect(isWaitingChatEntry(pendingExec)).toBe(true)
+    expect(isWaitingChatEntry(pendingRollout)).toBe(true)
+    expect(isWaitingChatEntry(canaryRunning)).toBe(false)
+    expect(isWaitingChatEntry(rolling)).toBe(false)
+
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [pendingExec],
+        fallbackTitle: 'Ops chat',
+        waitingCount: 1,
+      }),
+    ).toEqual({
+      title: 'systemctl reload nginx',
+      tooltip: 'systemctl reload nginx\nnginx -t',
+      hasContent: true,
+      moreCount: 0,
+    })
+
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [pendingRollout],
+        fallbackTitle: 'Ops chat',
+        waitingCount: 1,
+      }),
+    ).toEqual({
+      title: 'systemctl reload nginx',
+      tooltip: 'systemctl reload nginx\nnginx -t',
+      hasContent: true,
+      moreCount: 0,
+    })
+
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [canaryRunning, rolling],
+        fallbackTitle: 'Ops chat',
+        waitingCount: 1,
+      }),
+    ).toEqual({
+      title: 'Ops chat',
+      tooltip: 'Ops chat',
+      hasContent: false,
+      moreCount: 0,
+    })
+  })
+
+  it('ignores bot_channel_reply entries because channel replies have their own row', () => {
+    const channelReply = makeChannelReplyEntry('reply-entry-1')
+    expect(isWaitingChatEntry(channelReply)).toBe(false)
+
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [channelReply],
+        fallbackTitle: 'Feishu group chat',
+        waitingCount: 1,
+      }),
+    ).toEqual({
+      title: 'Feishu group chat',
+      tooltip: 'Feishu group chat',
+      hasContent: false,
+      moreCount: 0,
+    })
+
+    const directQuestion = makeToolEntry('q-direct', {
+      title: 'Ask user',
+      toolKind: 'other',
+      question: 'Approve the hotfix branch? CI is green.',
+    })
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [channelReply, directQuestion],
+        fallbackTitle: 'Feishu group chat',
+        waitingCount: 1,
+      }),
+    ).toEqual({
+      title: 'Approve the hotfix branch?',
+      tooltip: 'Approve the hotfix branch? CI is green.',
+      hasContent: true,
+      moreCount: 0,
+    })
+  })
+
+  it('includes waiting workflow suggestions with localized names and chronological ordering', () => {
+    const suggestion = makeSuggestion('sug-1', { createdAt: 1_000 })
+    const answeredSuggestion = makeSuggestion('sug-done', {
+      createdAt: 500,
+      answer: { kind: 'declined' },
+    })
+
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [],
+        suggestions: [answeredSuggestion, suggestion],
+        fallbackTitle: 'Main chat',
+        waitingCount: 1,
+        locale: 'en',
+      }),
+    ).toEqual({
+      title: 'Release preflight',
+      tooltip: 'Release preflight',
+      hasContent: true,
+      moreCount: 0,
+    })
+
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [],
+        suggestions: [suggestion],
+        fallbackTitle: '主对话',
+        waitingCount: 1,
+        locale: 'zh-CN',
+      }),
+    ).toEqual({
+      title: '发布前检查',
+      tooltip: '发布前检查',
+      hasContent: true,
+      moreCount: 0,
+    })
+
+    const laterTool = makeToolEntry('t-after-sug', { rawInput: 'pnpm build' })
+    expect(
+      resolveChatWaitingDisplay({
+        entries: [laterTool],
+        suggestions: [suggestion],
+        askedAt: { 't-after-sug': 2_000 },
+        fallbackTitle: 'Main chat',
+        waitingCount: 2,
+        locale: 'en',
+      }),
+    ).toEqual({
+      title: 'Release preflight',
+      tooltip: 'Release preflight',
       hasContent: true,
       moreCount: 1,
     })
