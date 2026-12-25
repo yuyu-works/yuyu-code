@@ -537,14 +537,17 @@ export interface ThreadJumps {
 function ScrollOnSend({
   sessionId,
   sent,
+  bottomIntent,
   onSend,
 }: {
   sessionId: string
   sent: string | null
+  bottomIntent: number
   onSend: () => void
 }) {
   const { scrollToEnd } = useMessageScroller()
   const seen = useRef(sent)
+  const seenBottomIntent = useRef(bottomIntent)
   useEffect(() => {
     if (sent === seen.current) return
     seen.current = sent
@@ -554,6 +557,11 @@ function ScrollOnSend({
       scrollToEnd({ behavior: 'auto' })
     }
   }, [sessionId, sent, onSend, scrollToEnd])
+  useEffect(() => {
+    if (bottomIntent === seenBottomIntent.current) return
+    seenBottomIntent.current = bottomIntent
+    scrollToEnd({ behavior: 'auto' })
+  }, [bottomIntent, scrollToEnd])
   return null
 }
 
@@ -835,10 +843,13 @@ export const Thread = memo(function Thread({
   const [followBottom, setFollowBottom] = useState(() => returning === null)
   const [returnFailure, setReturnFailure] = useState<{ kept: boolean } | null>(null)
   const [returnAttempt, setReturnAttempt] = useState(0)
+  const [bottomIntent, setBottomIntent] = useState(0)
   const detachedRef = useRef(returning !== null)
   const userScrolledRef = useRef(false)
+  const keptPageAtBottomRef = useRef(returning === null)
   const viewport = useRef<HTMLDivElement | null>(null)
   const content = useRef<HTMLDivElement | null>(null)
+  const selected = useSelectedText(viewport)
   const returnAt = useMemo(() => (returnTo ? itemOf(items, returnTo) : -1), [items, returnTo])
   const defaultBottomStart = useMemo(() => {
     const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
@@ -858,6 +869,7 @@ export const Thread = memo(function Thread({
     defaultBottomStart,
   )
   const rememberVisiblePosition = useCallback(() => {
+    if (!pageIsKept(sessionId)) return
     const view = viewport.current
     const column = content.current
     if (!view || !column) return
@@ -865,7 +877,11 @@ export const Thread = memo(function Thread({
       edgeThreshold: STICK_TO_BOTTOM_THRESHOLD,
       detached: true,
     })
-    if (!top) return
+    keptPageAtBottomRef.current = top === null
+    if (!top) {
+      lastReadingPosition.current = null
+      return
+    }
     const item = items.find((each) => each.key === top.item)
     lastReadingPosition.current = {
       ...top,
@@ -925,11 +941,12 @@ export const Thread = memo(function Thread({
     const wasKept = wasKeptPage.current
     wasKeptPage.current = keptPage
     if (!wasKept || keptPage) return
-    if (userScrolledRef.current && followBottomRef.current) {
+    const leftBottom = detachedRef.current || !keptPageAtBottomRef.current
+    if ((leftBottom || selected) && followBottomRef.current) {
       followBottomRef.current = false
       setFollowBottom(false)
     }
-    if (!followBottomRef.current && returnToRef.current === null) {
+    if ((leftBottom || selected) && !followBottomRef.current && returnToRef.current === null) {
       const position = lastReadingPosition.current
       if (position) {
         requestAnimationFrame(() => {
@@ -953,7 +970,7 @@ export const Thread = memo(function Thread({
       }
     }
     setReturnFailure(null)
-  }, [keptPage, setReturnFailure])
+  }, [keptPage, selected, setReturnFailure])
   const returnFailureToast = useRef<ToastId | null>(null)
   const dismissReturnFailure = useCallback(() => {
     if (returnFailureToast.current !== null) {
@@ -1068,7 +1085,6 @@ export const Thread = memo(function Thread({
       startTransition(() => prepareReturnWindow(returnTo, returnAt))
     }
   }, [returnTo, returnAt, shownFrom, prepareReturnWindow])
-  const selected = useSelectedText(viewport)
   const returnShown = returnTo !== null && returnAt >= shownFrom
   const returnLost = returnTo !== null && returnAt < 0 && !needsPages && !selected
   const returnPending = returnTo !== null
@@ -1101,12 +1117,12 @@ export const Thread = memo(function Thread({
   useEffect(() => {
     const wasSelected = selectedRef.current
     selectedRef.current = selected
-    if (selected) {
+    if (selected && keptPage) {
       userScrolledRef.current = true
       rememberVisiblePosition()
     }
     if (returnTo !== null && wasSelected && !selected) finishReturn()
-  }, [returnTo, returnAt, selected, finishReturn, rememberVisiblePosition])
+  }, [returnTo, returnAt, selected, keptPage, finishReturn, rememberVisiblePosition])
   const findActive = useFindStore((s) => Boolean(s.shown[sessionId]))
   // 仅订阅分屏总数（标量），分屏拖拽或焦点切换不会触发重渲染；多屏时自动收紧离屏挂载阈值。
   const paneCount = useViewStore((s) => allPanes(s.layout).length)
@@ -1922,17 +1938,26 @@ export const Thread = memo(function Thread({
     (event: ReactWheelEvent<HTMLDivElement>) => {
       const wasStalled = stalledWithoutScrollRef.current || stalledGapRef.current
       rememberVisiblePosition()
-      userScrolledRef.current = true
       if (returnToRef.current !== null) finishReturn()
       stalledWithoutScrollRef.current = false
       lastAutoLoadRef.current = null
       stalledGapRef.current = false
       lastGapAutoLoadRef.current = null
       if (event.deltaY < 0 && stepOlderAtNonScrollableTop()) return
+      userScrolledRef.current = true
+      if (keptPage && keptPageAtBottomRef.current && followBottomRef.current) {
+        setBottomIntent((intent) => intent + 1)
+      }
       restingAutoLoadsRef.current = 0
       if (wasStalled) scheduleScrollSync()
     },
-    [finishReturn, rememberVisiblePosition, stepOlderAtNonScrollableTop, scheduleScrollSync],
+    [
+      finishReturn,
+      rememberVisiblePosition,
+      stepOlderAtNonScrollableTop,
+      scheduleScrollSync,
+      keptPage,
+    ],
   )
 
   const onViewportPointerDown = useCallback(
@@ -1956,7 +1981,6 @@ export const Thread = memo(function Thread({
       if (!SCROLL_INTENT_KEYS.has(event.key)) return
       const wasStalled = stalledWithoutScrollRef.current || stalledGapRef.current
       rememberVisiblePosition()
-      userScrolledRef.current = true
       if (returnToRef.current !== null) finishReturn()
       stalledWithoutScrollRef.current = false
       lastAutoLoadRef.current = null
@@ -1964,10 +1988,20 @@ export const Thread = memo(function Thread({
       lastGapAutoLoadRef.current = null
       const upward = event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home'
       if (upward && stepOlderAtNonScrollableTop()) return
+      userScrolledRef.current = true
+      if (keptPage && keptPageAtBottomRef.current && followBottomRef.current) {
+        setBottomIntent((intent) => intent + 1)
+      }
       restingAutoLoadsRef.current = 0
       if (wasStalled) scheduleScrollSync()
     },
-    [finishReturn, rememberVisiblePosition, stepOlderAtNonScrollableTop, scheduleScrollSync],
+    [
+      finishReturn,
+      rememberVisiblePosition,
+      stepOlderAtNonScrollableTop,
+      scheduleScrollSync,
+      keptPage,
+    ],
   )
 
   const onViewportScroll = useCallback(() => {
@@ -1987,12 +2021,13 @@ export const Thread = memo(function Thread({
     const reattach = syncViewportScrollFollow(viewport.current, content.current, state)
     detachedRef.current = state.detached
     userScrolledRef.current = state.userScrolled
-    if (viewport.current && content.current && (keptPage || state.detached || state.userScrolled)) {
+    if (keptPage && viewport.current && content.current) {
       const top = itemAtTop(viewport.current, content.current, {
         edgeThreshold: STICK_TO_BOTTOM_THRESHOLD,
         detached: state.detached,
       })
       if (top) {
+        keptPageAtBottomRef.current = false
         const item = items.find((each) => each.key === top.item)
         const older = useThreadsStore.getState().replicas[sessionId]?.older ?? null
         lastReadingPosition.current = {
@@ -2001,6 +2036,9 @@ export const Thread = memo(function Thread({
           from: entryFrom(items, shownFrom),
           older,
         }
+      } else {
+        keptPageAtBottomRef.current = true
+        lastReadingPosition.current = null
       }
     }
     if (reattach) {
@@ -2102,7 +2140,12 @@ export const Thread = memo(function Thread({
       defaultScrollPosition={returning ? 'start' : 'end'}
       scrollEdgeThreshold={STICK_TO_BOTTOM_THRESHOLD}
     >
-      <ScrollOnSend sessionId={sessionId} sent={sent} onSend={resumeFollowBottom} />
+      <ScrollOnSend
+        sessionId={sessionId}
+        sent={sent}
+        bottomIntent={bottomIntent}
+        onSend={resumeFollowBottom}
+      />
       <MessageScroller
         data-kettu-region="thread"
         className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay"

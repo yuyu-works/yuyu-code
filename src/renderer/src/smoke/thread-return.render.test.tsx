@@ -9,6 +9,7 @@ import {
   type ThreadEntry,
 } from '@shared/thread'
 import { Toaster } from '@renderer/components/ui/toast'
+import { toast as affectToast } from '@renderer/components/affect/toaster'
 import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import * as messageScroller from '@renderer/components/ui/message-scroller'
@@ -170,8 +171,10 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  affectToast.dismiss()
+  await new Promise((resolve) => setTimeout(resolve, 450))
   restoreMessageScrollerSpy()
   restoreMessageScrollerSpy = () => {}
   clearDraft(SESSION)
@@ -405,7 +408,6 @@ describe('returning to a reading position from a kept page', () => {
 
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
-    await settle()
     const viewport = document.querySelector<HTMLElement>(
       '[data-kettu-region="thread"] [aria-label]',
     )!
@@ -550,7 +552,6 @@ describe('returning to a reading position from a kept page', () => {
     }))
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
-    await settle()
     const viewport = document.querySelector<HTMLElement>(
       '[data-kettu-region="thread"] [aria-label]',
     )!
@@ -782,6 +783,7 @@ describe('returning to a reading position from a kept page', () => {
 
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+    await settle()
     const viewport = document.querySelector<HTMLElement>(
       '[data-kettu-region="thread"] [aria-label]',
     )!
@@ -919,6 +921,7 @@ describe('returning to a reading position from a kept page', () => {
 
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+    await settle()
     const viewport = document.querySelector<HTMLElement>(
       '[data-kettu-region="thread"] [aria-label]',
     )!
@@ -956,6 +959,177 @@ describe('returning to a reading position from a kept page', () => {
     expect(viewport.scrollTop).toBe(height - viewport.clientHeight)
     expect(document.body.textContent).toContain('Message 129')
     guard.expectNoCrash('Following the latest session message')
+  })
+
+  it.each(['wheel without a scroll event', 'the End key'])(
+    'keeps following the end after %s while a kept page is replaced',
+    async (intent) => {
+      leaveThread(SESSION, null)
+      const kept = snapshot()
+      kept.entries = Array.from({ length: 60 }, (_, index) => ({
+        kind: 'user' as const,
+        id: `m${index}`,
+        content: [{ type: 'text' as const, text: `Message ${index}` }],
+        at: index,
+      }))
+      const existing = useThreadsStore.getState().replicas[SESSION]!
+      useThreadsStore.setState((current) => ({
+        replicas: {
+          ...current.replicas,
+          [SESSION]: { ...existing, state: threadFromSnapshot(kept), older: 500, kept: true },
+        },
+      }))
+
+      const guard = mountGuard()
+      render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+      await settle()
+      const viewport = document.querySelector<HTMLElement>(
+        '[data-kettu-region="thread"] [aria-label]',
+      )!
+      let height = 2_500
+      let scrollTop = 0
+      Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+      Object.defineProperty(viewport, 'scrollTop', {
+        configurable: true,
+        get: () => scrollTop,
+        set: (top: number) => {
+          scrollTop = top
+        },
+      })
+      Object.defineProperty(viewport, 'scrollHeight', {
+        configurable: true,
+        get: () => height,
+      })
+      Object.defineProperty(viewport, 'scrollTo', {
+        configurable: true,
+        value: ({ top }: { top: number }) => {
+          viewport.scrollTop = top
+        },
+      })
+
+      await settle()
+      viewport.scrollTop = height - viewport.clientHeight
+      fireEvent.scroll(viewport)
+      await settle()
+      const open = refreshes.find((request) => request.method === 'sessions.open')!
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 450))
+      })
+      if (intent === 'wheel without a scroll event') {
+        fireEvent.wheel(viewport, { deltaY: 40 })
+      } else {
+        fireEvent.keyDown(viewport, { key: 'End' })
+      }
+
+      const latest = snapshot()
+      latest.entries = Array.from({ length: 120 }, (_, index) => ({
+        kind: 'user' as const,
+        id: `m${index + 10}`,
+        content: [{ type: 'text' as const, text: `Message ${index + 10}` }],
+        at: index + 10,
+      }))
+      height = 5_000
+      await act(async () => {
+        open.answer(latest)
+        await settle()
+        await new Promise((resolve) => setTimeout(resolve, 450))
+      })
+
+      expect(viewport.scrollTop).toBe(height - viewport.clientHeight)
+      expect(document.body.textContent).toContain('Message 129')
+      guard.expectNoCrash('Following the end after a kept page is replaced')
+    },
+  )
+
+  it('stays at the end after scrolling back from a kept-page position before replacement', async () => {
+    leaveThread(SESSION, null)
+    const kept = snapshot()
+    kept.entries = Array.from({ length: 60 }, (_, index) => ({
+      kind: 'user' as const,
+      id: `m${index}`,
+      content: [{ type: 'text' as const, text: `Message ${index}` }],
+      at: index,
+    }))
+    const existing = useThreadsStore.getState().replicas[SESSION]!
+    useThreadsStore.setState((current) => ({
+      replicas: {
+        ...current.replicas,
+        [SESSION]: { ...existing, state: threadFromSnapshot(kept), older: 500, kept: true },
+      },
+    }))
+
+    const guard = mountGuard()
+    render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+    await settle()
+    const viewport = document.querySelector<HTMLElement>(
+      '[data-kettu-region="thread"] [aria-label]',
+    )!
+    const content = document.querySelector<HTMLElement>('.ks-thread__column')!
+    let height = 2_500
+    let scrollTop = 0
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (top: number) => {
+        scrollTop = top
+      },
+    })
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () => height,
+    })
+    Object.defineProperty(viewport, 'scrollTo', {
+      configurable: true,
+      value: ({ top }: { top: number }) => {
+        viewport.scrollTop = top
+      },
+    })
+    const originalRect = HTMLElement.prototype.getBoundingClientRect
+    const layout = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === viewport) return new DOMRect(0, 0, 500, 500)
+        if (this.parentElement === content && this.dataset.messageId) {
+          const index = relativeMessageIndex(this.dataset.messageId)
+          return new DOMRect(0, index * 40 - viewport.scrollTop, 300, 40)
+        }
+        return originalRect.call(this)
+      })
+
+    try {
+      await settle()
+      viewport.scrollTop = height - viewport.clientHeight
+      const open = refreshes.find((request) => request.method === 'sessions.open')!
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 450))
+      })
+      await scrollToMessageByEvents(viewport, content, 'm30')
+      viewport.scrollTop = height - viewport.clientHeight
+      fireEvent.scroll(viewport)
+      await settle()
+      fireEvent.wheel(viewport, { deltaY: 40 })
+
+      const latest = snapshot()
+      latest.entries = Array.from({ length: 120 }, (_, index) => ({
+        kind: 'user' as const,
+        id: `m${index + 10}`,
+        content: [{ type: 'text' as const, text: `Message ${index + 10}` }],
+        at: index + 10,
+      }))
+      height = 5_000
+      await act(async () => {
+        open.answer(latest)
+        await settle()
+        await new Promise((resolve) => setTimeout(resolve, 450))
+      })
+
+      expect(viewport.scrollTop).toBe(height - viewport.clientHeight)
+      expect(document.body.textContent).toContain('Message 129')
+      guard.expectNoCrash('Following the end after returning to it')
+    } finally {
+      layout.mockRestore()
+    }
   })
 
   it('holds session-changing controls until the host snapshot arrives', async () => {
