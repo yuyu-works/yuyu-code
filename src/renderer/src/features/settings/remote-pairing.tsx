@@ -18,6 +18,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import type { PairingEnd, PairingState } from '@shared/remote/pairing'
+import { isDirectWebAvailable, resolveBrowserPairing } from '@shared/yuyu/browser-pairing'
 import { HOSTED_WEB_APP } from '@shared/yuyu/features'
 import { pairDeviceOtherComputerKey } from '@shared/yuyu/pair-link'
 import { DialogSub } from '@renderer/components/ui/dialog-parts'
@@ -273,6 +274,7 @@ export function CodeBody({
   const [minted, setMinted] = useState<{ link: string; code: string } | null>(null)
   const own = useSettingsStore((s) => s.settings.remote.direct.addresses)
   const directWeb = useSettingsStore((s) => s.settings.remote.direct.web)
+  const directStatus = useRemoteStore((s) => s.status?.direct)
   const ownRelay = useRemoteStore((s) => s.status?.relay?.own ?? null)
   const ownRelays = useRemoteStore((s) => s.status?.relay?.ownRelays ?? null)
   const activeOwnRelays =
@@ -306,13 +308,28 @@ export function CodeBody({
 
   const shortCode =
     target === 'app' && !cloudOff && appLink && minted?.link === appLink ? minted.code : null
-  const showBrowserPairing = isWeb || HOSTED_WEB_APP
-  const browsers = showBrowserPairing
-    ? browserLinks(appLink, own, !cloudOff, activeOwnRelays, directWeb)
-    : []
-  const browser = browsers.find((b) => b.address === chosen) ?? browsers[0] ?? null
-  const browserUnavailable = target === 'browser' && appLink !== null && browsers.length === 0
-  const link = target === 'browser' ? (browser?.link ?? null) : appLink
+  const {
+    showBrowserPairing,
+    target: activeTarget,
+    browsers,
+    browser,
+    browserUnavailable,
+    link,
+  } = resolveBrowserPairing({
+    isWeb,
+    hostedWebApp: HOSTED_WEB_APP,
+    appLink,
+    browsers: browserLinks(
+      appLink,
+      own,
+      !cloudOff,
+      activeOwnRelays,
+      isDirectWebAvailable(directWeb, directStatus),
+    ),
+    selectedTarget: target,
+    chosenAddress: chosen,
+  })
+  if (!showBrowserPairing && target !== 'app') setTarget('app')
   if (shown.kind === 'failed' && revoked) {
     return (
       <SettingsDialogBody>
@@ -328,7 +345,7 @@ export function CodeBody({
         (browsers.length > 0 || appLink !== null) && (
           <Segmented
             label={t('remote.pair.target')}
-            value={target}
+            value={activeTarget}
             options={[
               { value: 'app', label: t('remote.pair.targets.app') },
               { value: 'browser', label: t('remote.pair.targets.browser') },
@@ -361,7 +378,7 @@ export function CodeBody({
           <EndText end={end} />
         ) : browserUnavailable ? (
           <p className="kettu-sd__hint">{t('remote.pair.browserUnavailable')}</p>
-        ) : target === 'browser' ? (
+        ) : activeTarget === 'browser' ? (
           <>
             <p>
               {t('remote.pair.browserScan')}{' '}
@@ -399,7 +416,7 @@ export function CodeBody({
       </div>
       {shortCode && <ShortCodeBox code={shortCode} disabled={!waiting} />}
       {!browserUnavailable && <LinkBox link={link} disabled={!waiting} />}
-      {waiting && target === 'app' && <LinkFingerprint link={appLink} />}
+      {waiting && activeTarget === 'app' && <LinkFingerprint link={appLink} />}
       {waiting && (
         <div className="kettu-sd__waiting">
           <TurnDots phase="working" className="size-3" />
