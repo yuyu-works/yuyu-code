@@ -782,8 +782,8 @@ export function resolveCatalogViewState(input: CatalogViewStateInput): CatalogVi
 // Match only our own localized Marketplace/registry wrapper prefixes (including multiline causes),
 // never splitting on URL schemes (`://`), `host:port`, or colons inside arbitrary error messages.
 const DUPLICATE_ERROR_PREFIXES: readonly RegExp[] = [
-  /^(?:Could not (?:reach|read)|Couldn[’']t (?:reach|read|search)) (?:the MCP Registry|(?:more of )?the (?:Kettu|Yuyu Code) Marketplace|the skills catalog(?:, so it may be out of date)?|the plugins|\d+ skill repositor(?:y|ies), so some skills may be missing or out of date|[^\s/:]+\/[^\s/:]+(?: again, so these may be out of date)?):(?![/]{2}|\d+\b)\s*([\s\S]+)$/i,
-  /^(?:(?:连不上|无法连接|无法读取|无法重新读取|无法搜索|没能读到|没能读取|读不到)\s*(?:MCP Registry|(?:Kettu|鱼鱼 Code)\s*市场(?:后面的内容)?|技能目录(?:，内容可能不是最新的)?|插件|[^\s/：:]+\/[^\s/：:]+(?:，下面的可能不是最新的)?)|有 \d+ 个技能仓库没能读到，部分技能可能缺失或不是最新的)(?:：|:(?![/]{2}|\d+\b))\s*([\s\S]+)$/,
+  /^(?:Could not (?:reach|read)|Couldn[’']t (?:reach|read|search)) (?:the MCP Registry|(?:more of )?the Yuyu Code Marketplace|the skills catalog(?:, so it may be out of date)?|the plugins|\d+ skill repositor(?:y|ies), so some skills may be missing or out of date|[^\s/:]+\/[^\s/:]+(?: again, so these may be out of date)?):(?![/]{2}|\d+\b)\s*([\s\S]+)$/i,
+  /^(?:(?:连不上|无法连接|无法读取|无法重新读取|无法搜索|没能读到|没能读取|读不到)\s*(?:MCP Registry|鱼鱼 Code\s*市场(?:后面的内容)?|技能目录(?:，内容可能不是最新的)?|插件|[^\s/：:]+\/[^\s/：:]+(?:，下面的可能不是最新的)?)|有 \d+ 个技能仓库没能读到，部分技能可能缺失或不是最新的)(?:：|:(?![/]{2}|\d+\b))\s*([\s\S]+)$/,
 ]
 
 const BEARER_OR_BASIC_CRED = /\b(Bearer|Basic)([ \t]+)[^\s"'\\,;)]+/gi
