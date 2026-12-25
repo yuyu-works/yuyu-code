@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { isWrongCliProgram } from './agent-host'
 import {
   awaitsPackage,
   harnessReason,
+  hasProgram,
   isHarnessInstalled,
   isRunnableHarness,
   programHere,
@@ -342,5 +344,49 @@ describe('harness install state (#4400)', () => {
     expect(isRunnableHarness(sdkWithCli)).toBe(true)
 
     expect(isRunnableHarness(uninstalled)).toBe(false)
+  })
+
+  it('excludes a wrongProgram CLI from hasProgram while keeping a manual binaryOverride in Settings', () => {
+    const wrongPi = makeStatus({
+      state: 'not-installed',
+      reason: { kind: 'cannot-run', why: '/opt/other/bin/pi is another program, not Pi' },
+      detail: '/opt/other/bin/pi is another program, not Pi. Choose another path, or install Pi.',
+      binaryOverride: '/opt/other/bin/pi',
+      cli: {
+        command: 'pi',
+        installed: {
+          path: '/opt/other/bin/pi',
+          version: null,
+          variable: null,
+          problem: { kind: 'failed', reason: "Unknown option '--mode'", wrongProgram: true },
+        },
+        method: null,
+        update: null,
+      },
+    })
+    const tooOldPi = makeStatus({
+      state: 'not-installed',
+      reason: { kind: 'too-old', minimum: '0.81.0', installed: '0.80.0' },
+      cli: {
+        command: 'pi',
+        installed: {
+          path: '/usr/local/bin/pi',
+          version: '0.80.0',
+          variable: null,
+          problem: { kind: 'too-old', minimum: '0.81.0' },
+        },
+        method: 'npm',
+        update: null,
+      },
+    })
+
+    expect(isWrongCliProgram(wrongPi.cli?.installed)).toBe(true)
+    expect(isWrongCliProgram(tooOldPi.cli?.installed)).toBe(false)
+    expect(isWrongCliProgram(null)).toBe(false)
+    expect(hasProgram(wrongPi)).toBe(false)
+    expect(programHere(wrongPi)).toBe(true)
+    expect(isHarnessInstalled(wrongPi)).toBe(true)
+    expect(isRunnableHarness(wrongPi)).toBe(false)
+    expect(hasProgram(tooOldPi)).toBe(true)
   })
 })

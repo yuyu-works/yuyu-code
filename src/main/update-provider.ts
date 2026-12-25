@@ -528,7 +528,7 @@ export function sourcesProvider(
       const noCache = options?.noCache === true
       const requestUrl = new URL(url)
       if (noCache) {
-        requestUrl.searchParams.set('noCache', (deps.now?.() ?? Date.now()).toString(32))
+        requestUrl.searchParams.set('t', (deps.now?.() ?? Date.now()).toString(32))
       }
       const headers: Record<string, string> = { 'User-Agent': deps.userAgent }
       if (noCache) {

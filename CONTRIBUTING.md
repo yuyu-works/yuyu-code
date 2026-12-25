@@ -77,7 +77,7 @@ pnpm typecheck
 pnpm test
 ```
 
-Run `pnpm build` after changing configuration, the main process or preload. Finish with `node tools/yuyu/check-leaks.mjs`. Target `dev`, not `main`: `main` only receives releases from `dev`. Include the checks you ran in the pull request.
+Run `pnpm build` after changing configuration, the main process or preload. Finish with `node tools/yuyu/check-leaks.mjs`. Target the original contribution PR at `dev`. If an in-progress release is missing a required fix already merged into `dev`, create an in-repository branch from `main` and run `git cherry-pick -x <commit>` for its original `dev` commit. PR Guard accepts the backport only when the source is in `dev` and came in through a merged PR, the backport is a single-parent commit with an `-x` trailer identifying the source, and its changes exactly match the source. Include the checks you ran in the pull request.
 
 ## UI stack
 

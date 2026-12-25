@@ -8,9 +8,11 @@ import { useThreadsStore } from '@renderer/stores/threads'
 export function ProviderSettingsButton({
   sessionId,
   size = 'compact',
+  disabled = false,
 }: {
   sessionId: string
   size?: 'compact' | 'xs'
+  disabled?: boolean
 }) {
   const { t } = useTranslation('yuyu')
   const providerId = useThreadsStore(
@@ -26,6 +28,7 @@ export function ProviderSettingsButton({
       type="button"
       size={size}
       variant="outline"
+      disabled={disabled}
       onClick={() => openHostSettingsItem(hostId, 'providers', providerId)}
     >
       {t('turnFailure.openSettings')}

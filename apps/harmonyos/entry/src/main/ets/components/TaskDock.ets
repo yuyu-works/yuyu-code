@@ -3,7 +3,7 @@
 // Handles review, person, asking, blocked, stuck, and end_merge TaskNeedSummary
 // items with multi-item paging.
 
-import { isNoteOnlyReview, wordedText, workflowStepDisplayName } from '@yuyu/kit';
+import { isNoteOnlyReview, wordedText, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
 import type {
   HandedDocument,
   RoundView,
@@ -87,7 +87,10 @@ export struct TaskDock {
   private noteToReview(item: TaskNeedSummary): string {
     const round = this.roundOf(item.roundId);
     if (round === undefined || !isNoteOnlyReview(round)) return '';
-    return [round.outcome ?? '', round.note ?? ''].filter((part: string): boolean => part.length > 0).join('\n');
+    const outcome = round.outcome !== undefined && round.outcome.length > 0
+      ? workflowOutcomeName(this.taskView, round.stepId, round.outcome, this.lang)
+      : '';
+    return [outcome, round.note ?? ''].filter((part: string): boolean => part.length > 0).join('\n');
   }
 
   private stepOf(stepId: string | undefined): WorkflowStep | undefined {
@@ -365,7 +368,7 @@ export struct TaskDock {
               this.outcomesForStep(item.stepId),
               (oc: WorkflowOutcome, idx: number) => {
                 Button({ type: ButtonType.Normal }) {
-                  Text(oc.name)
+                  Text(workflowOutcomeName(this.taskView, item.stepId ?? '', oc.name, this.lang))
                     .fontSize(13.5)
                     .fontWeight(idx === 0 ? 600 : 500)
                     .fontColor(idx === 0 ? '#FFFFFF' : this.palette.ink);

@@ -214,6 +214,7 @@ import { isRendererUrl, rendererPage } from './renderer'
 import type { TrayHostAgentsFeed } from './tray-host-agents'
 import { limitKeys } from './tray-limit-reads'
 import type { TrayPanel } from './tray-panel'
+import { pageHostId, pageSessionId, pageToKeep, type SessionPages } from './session-pages'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
@@ -335,6 +336,8 @@ export interface IpcDeps {
   configSync: ConfigSyncIpcHost | null
   /** Settings › Hosts; it reads the computer's model the first time, then says it changed. */
   hostsStatus(): HostsStatus
+  /** The latest page of other hosts' sessions, kept on this computer. */
+  sessionPages: SessionPages
   /** The computer's model, read once per run. */
   computerModel(): Promise<string>
   updater: Updater
@@ -1106,6 +1109,7 @@ export function registerIpcHandlers({
   openInboxDir,
   configSync,
   hostsStatus,
+  sessionPages,
   computerModel,
   updater,
   betaVerification,
@@ -2539,6 +2543,17 @@ export function registerIpcHandlers({
   if (configSync) registerConfigSyncIpc(handle, configSync)
 
   handle('hosts:status', 0, () => hostsStatus())
+  handle('session-pages:list', 1, (_, hostId) => sessionPages.list(pageHostId(hostId)))
+  handle('session-pages:read', 2, (_, hostId, sessionId) =>
+    sessionPages.read(pageHostId(hostId), pageSessionId(sessionId)),
+  )
+  handle('session-pages:save', 2, (_, hostId, page) =>
+    sessionPages.save(pageHostId(hostId), pageToKeep(page)),
+  )
+  handle('session-pages:remove', 2, (_, hostId, sessionIds) => {
+    if (!Array.isArray(sessionIds)) throw new Error('Not a list of sessions')
+    return sessionPages.remove(pageHostId(hostId), sessionIds.map(pageSessionId))
+  })
   handle('hosts:request-two-way', 1, ({ deferred }, target) => {
     if (deferred || !isTwoWayTarget(target)) throw new Error('Invalid two-way pairing target')
     return remoteHost.requestTwoWay({ kind: target.kind, id: target.id })

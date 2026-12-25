@@ -39,7 +39,11 @@ const RENAME_RETRIES = 5
  * Writes through `<file>.tmp`, fsync and rename, so a crash mid-write keeps the previous file.
  * With `mode`, as 0o600 for a file only the user may read, the file has it before any data does.
  */
-export async function writeFileAtomic(path: string, data: string, mode?: number): Promise<void> {
+export async function writeFileAtomic(
+  path: string,
+  data: string | Uint8Array,
+  mode?: number,
+): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
   const temporary = `${path}.tmp`
   const handle = await open(temporary, 'w', mode)

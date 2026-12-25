@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import {
   fetchSessionBranches,
   formatBranchTime,
@@ -51,13 +52,17 @@ export function BranchNavigator({
   session,
   archived,
   state: providedState,
+  disabled = false,
 }: {
   summary: SessionSummary
   session: SessionView | undefined
   archived: boolean
   state?: BranchNavigatorState
+  disabled?: boolean
 }) {
   const { t } = useTranslation('session')
+  const keptPage = useKeptPage(summary.id)
+  const changesDisabled = disabled || keptPage
   const ownState = useBranchNavigatorState(summary, session, archived, providedState === undefined)
   const branchState = providedState ?? ownState
   const [open, setOpen] = useState(false)
@@ -73,7 +78,10 @@ export function BranchNavigator({
         : t('branches.triggerLabel')
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open && !changesDisabled}
+      onOpenChange={(next) => setOpen(!changesDisabled && next)}
+    >
       <Tooltip>
         <TooltipTrigger
           render={
@@ -81,6 +89,7 @@ export function BranchNavigator({
               render={
                 <button
                   type="button"
+                  disabled={changesDisabled}
                   aria-label={blocked !== null ? t('branches.triggerLocked') : tooltipText}
                   data-locked={blocked !== null ? '' : undefined}
                   data-testid="session-branches-trigger"
@@ -114,6 +123,7 @@ export function BranchNavigator({
             summary={summary}
             initialData={data}
             blocked={blocked}
+            disabled={changesDisabled}
             onUpdated={setData}
             onClose={() => setOpen(false)}
           />
@@ -128,12 +138,14 @@ export function BranchNavigatorPopoverContent({
   summary,
   initialData,
   blocked,
+  disabled = false,
   onUpdated,
   onClose,
 }: {
   summary: Pick<SessionSummary, 'id' | 'projectPath'>
   initialData: SessionBranchesResult | null
   blocked: BranchSwitchBlockReason | null
+  disabled?: boolean
   onUpdated: (data: SessionBranchesResult) => void
   onClose: () => void
 }) {
@@ -183,7 +195,15 @@ export function BranchNavigatorPopoverContent({
   }, [summary.id, summary.projectPath])
 
   const handleSelect = async (node: SessionBranchNode) => {
-    if (blocked !== null || switchingId !== null || node.isCurrent) return
+    if (
+      pageIsKept(summary.id) ||
+      disabled ||
+      blocked !== null ||
+      switchingId !== null ||
+      node.isCurrent
+    ) {
+      return
+    }
     setSwitchError(null)
     setSwitchingId(node.id)
     try {
@@ -267,7 +287,7 @@ export function BranchNavigatorPopoverContent({
         >
           {nodes.map((node) => {
             const indent = Math.min(node.depth, MAX_INDENT_DEPTH)
-            const disabled = blocked !== null || switchingId !== null
+            const rowDisabled = disabled || blocked !== null || switchingId !== null
             const isSwitching = switchingId === node.id
             const title = previewText(t, node)
             const time = formatBranchTime(node.timestamp, locale)
@@ -277,10 +297,10 @@ export function BranchNavigatorPopoverContent({
               <div key={node.id} role="listitem">
                 <button
                   type="button"
-                  disabled={disabled}
+                  disabled={rowDisabled}
                   onClick={() => void handleSelect(node)}
                   aria-current={node.isCurrent ? 'true' : undefined}
-                  aria-disabled={disabled ? 'true' : undefined}
+                  aria-disabled={rowDisabled ? 'true' : undefined}
                   data-current={node.isCurrent ? '' : undefined}
                   data-active-path={node.onActivePath ? '' : undefined}
                   data-testid={`session-branch-item-${node.id}`}
@@ -289,7 +309,7 @@ export function BranchNavigatorPopoverContent({
                   className={cn(
                     'ks-branch__row',
                     indent > 0 && 'ks-branch__row--nested',
-                    disabled && !node.isCurrent && 'ks-branch__row--disabled',
+                    rowDisabled && !node.isCurrent && 'ks-branch__row--disabled',
                   )}
                 >
                   <span className="ks-branch__node-slot" aria-hidden>

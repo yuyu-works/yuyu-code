@@ -41,6 +41,7 @@ sourcesKeys.push(
 
 const NAME = 'latest-mac.yml'
 const KETTU = 'https://yuyu-code-download.anzhiyu.com'
+const CN_MIRROR = 'https://yuyu-code-download.anzhiyu.site'
 const GITHUB = GITHUB_SOURCE.url
 
 function updateFile(version: string): Buffer {
@@ -81,13 +82,17 @@ interface DownloadRequest {
   headers: Record<string, string>
 }
 
-function signedSourcesPayload(channels?: ReleaseChannelsPolicy, serial = 1): Buffer {
+function signedSourcesPayload(
+  channels?: ReleaseChannelsPolicy,
+  serial = 1,
+  sources: Array<{ id: string; url: string }> = [
+    { id: 'kettu', url: KETTU },
+    { id: 'github', url: GITHUB },
+  ],
+): Buffer {
   const doc = {
     serial,
-    sources: [
-      { id: 'kettu', url: KETTU },
-      { id: 'github', url: GITHUB },
-    ],
+    sources,
     connectTimeoutSeconds: 10,
     stallSeconds: 15,
     ...(channels ? { channels } : {}),
@@ -117,6 +122,7 @@ interface CheckOptions {
   cachedList?: SignedSourceList | null
   fetch?: (url: string, init: RequestInit) => Promise<Response>
   failUrls?: RegExp[]
+  strictQueryHosts?: Record<string, ReadonlySet<string>>
 }
 
 function createProviderHarness(
@@ -134,6 +140,16 @@ function createProviderHarness(
       asked.push({ url: url.href, headers: opts?.headers ?? {} })
       if (options.failUrls?.some((pattern) => pattern.test(url.href))) {
         throw new Error(`Network unreachable: ${url.href}`)
+      }
+      const allowedParams = options.strictQueryHosts?.[url.origin]
+      if (allowedParams) {
+        for (const key of url.searchParams.keys()) {
+          if (!allowedParams.has(key)) {
+            throw Object.assign(new Error(`HttpError: 400 Bad Request ${url.href}`), {
+              statusCode: 400,
+            })
+          }
+        }
       }
       const cleanUrl = `${url.origin}${url.pathname}`
       if (
@@ -228,16 +244,23 @@ describe('checking the sources in auto mode', () => {
       (req) => req.url.includes('/sources.json') || req.url.includes(`/latest/download/${NAME}`),
     )
     expect(mutable.length).toBeGreaterThanOrEqual(2)
+    const allowed = new Set(['v', 't', '_'])
     for (const req of mutable) {
       const parsed = new URL(req.url)
-      expect(parsed.searchParams.get('noCache')).toBeTruthy()
+      expect(parsed.searchParams.get('t')).toBeTruthy()
+      expect(parsed.searchParams.has('noCache')).toBe(false)
+      for (const key of parsed.searchParams.keys()) {
+        expect(allowed.has(key)).toBe(true)
+      }
       expect(req.headers['Cache-Control']).toBe('no-cache')
       expect(req.headers['Pragma']).toBe('no-cache')
     }
     const immutable = result.asked.filter((req) => req.url.includes('/download/v0.1.22/'))
     expect(immutable.length).toBeGreaterThanOrEqual(1)
     for (const req of immutable) {
-      expect(new URL(req.url).searchParams.has('noCache')).toBe(false)
+      const parsed = new URL(req.url)
+      expect(parsed.searchParams.has('t')).toBe(false)
+      expect(parsed.searchParams.has('noCache')).toBe(false)
     }
   })
 
@@ -278,6 +301,48 @@ describe('checking the sources in auto mode', () => {
       failUrls: [new RegExp(`^${GITHUB}`)],
     })
     expect(fallback).toMatchObject({ version: '0.1.22', source: 'kettu' })
+  })
+
+  it('uses the second mirror with ?t= when primary fails and the mirror only allows v, t, _ params', async () => {
+    const threeSources = [
+      { id: 'kettu', url: KETTU },
+      { id: 'cn-mirror', url: CN_MIRROR },
+      { id: 'github', url: GITHUB },
+    ]
+    const result = await check('0.1.20', served({ [CN_MIRROR]: '0.2.0', [GITHUB]: '0.2.0' }), {
+      sourcesJson: signedSourcesPayload(undefined, 1, threeSources),
+      failUrls: [new RegExp(`^${KETTU}/latest/`)],
+      strictQueryHosts: { [CN_MIRROR]: new Set(['v', 't', '_']) },
+    })
+    expect(result).toMatchObject({ version: '0.2.0', source: 'cn-mirror' })
+    expect(result.asked.some((req) => req.url.startsWith(GITHUB))).toBe(false)
+    const mirrorManifestReq = result.asked.find((req) =>
+      req.url.startsWith(`${CN_MIRROR}/latest/download/${NAME}`),
+    )
+    expect(mirrorManifestReq).toBeDefined()
+    expect(new URL(mirrorManifestReq!.url).searchParams.get('t')).toBeTruthy()
+    expect(new URL(mirrorManifestReq!.url).searchParams.has('noCache')).toBe(false)
+  })
+
+  it('never contacts primary or second mirror in github-only mode even with a cached three-source list', async () => {
+    const threeSources = [
+      { id: 'kettu', url: KETTU },
+      { id: 'cn-mirror', url: CN_MIRROR },
+      { id: 'github', url: GITHUB },
+    ]
+    const signed = signedSourcesPayload(undefined, 1, threeSources)
+    const cached = JSON.parse(signed.toString('utf8')) as SignedSourceList
+    const files = served({ [KETTU]: '0.2.0', [CN_MIRROR]: '0.2.0', [GITHUB]: '0.2.0' })
+
+    const stable = await check('0.1.20', files, {
+      choice: 'github',
+      cachedList: cached,
+      sourcesJson: signed,
+    })
+    expect(stable).toMatchObject({ version: '0.2.0', source: 'github' })
+    expect(
+      stable.asked.some((req) => req.url.startsWith(KETTU) || req.url.startsWith(CN_MIRROR)),
+    ).toBe(false)
   })
 })
 

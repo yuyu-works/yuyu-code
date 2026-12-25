@@ -13,6 +13,7 @@ import type { ProjectScript, ProjectScriptIcon } from '@shared/project-scripts'
 import { host } from '@renderer/lib/host'
 import { loadTerminals, revealTerminal, useTerminalsStore } from '@renderer/stores/terminals'
 import { toggleTerminal } from '@renderer/stores/view'
+import { pageIsKept } from '@renderer/stores/kept-page'
 import type { SessionWorkspaceModel } from './session-header-hooks'
 
 export const SCRIPT_ICON_GLYPH: Record<ProjectScriptIcon, IconSvgElement> = {
@@ -32,6 +33,7 @@ export async function runProjectScriptInTerminal(
   projectPath: string,
   script: ProjectScript,
 ): Promise<void> {
+  if (pageIsKept(model.sessionId)) return
   await loadTerminals(projectPath)
   const result = await host('sessions.runProjectScript', {
     sessionId: model.sessionId,

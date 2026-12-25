@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import type { Locale } from '@shared/locale'
+import { templateText } from '@shared/template-text'
 import { installAdapter, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { BOB } from './agents/bob'
@@ -16,7 +17,7 @@ import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import { ZCODE } from './agents/zcode'
-import { buildCatalog, detectAgent, type DetectContext } from './catalog'
+import { buildCatalog, detectAgent, userProgramFound, type DetectContext } from './catalog'
 import { HostedRun } from './hosted-run'
 import { BUNDLED, acceptsVersion } from './harness-versions'
 import { ZCodeConnection } from './zcode/connection'
@@ -2102,4 +2103,510 @@ describe.skipIf(process.platform === 'win32')('a CLI whose output never closes',
     })
     expect(await run).toMatchObject({ code: null, timedOut: true })
   }, 15_000)
+})
+
+describe('Pi CLI identification', () => {
+  function posixFs(
+    entries: Record<string, string>,
+    realpaths: Record<string, string> = {},
+  ): {
+    files: CliFiles
+    isExecutable(file: string): Promise<boolean>
+  } {
+    const byKey = new Map(Object.entries(entries))
+    return {
+      files: {
+        isFile: async (file) => byKey.has(file),
+        realpath: async (file) => realpaths[file] ?? file,
+        readText: async (file) => {
+          const content = byKey.get(file)
+          if (content === undefined) throw new Error(`ENOENT: ${file}`)
+          return content
+        },
+      },
+      isExecutable: async (file) => byKey.has(file),
+    }
+  }
+
+  function posixDetectContext(
+    entries: Record<string, string>,
+    overrides: Partial<DetectContext> = {},
+    realpaths: Record<string, string> = {},
+  ): DetectContext {
+    const { files, isExecutable } = posixFs(entries, realpaths)
+    return {
+      platform: 'darwin',
+      env: { PATH: '/opt/other/bin', HOME: '/Users/alice' },
+      nodeRuntime: { command: '/usr/local/bin/node', env: {} },
+      binaryOverride: null,
+      node: {
+        nodePath: '/usr/local/bin/node',
+        nodeVersion: '22.19.0',
+        npmPath: '/usr/local/bin/npm',
+      },
+      adaptersDir: '/Users/alice/.kettu/harnesses',
+      versions: null,
+      isExecutable,
+      isDesktopApp: async () => false,
+      installed: async () => [],
+      cliFiles: files,
+      probeCli: async () => ({ version: '1.11.0' }),
+      ...overrides,
+    }
+  }
+
+  function foreignPiRun(args: readonly string[]): ProgramRun {
+    if (args.includes('--mode')) {
+      const output = new TextRing(4096)
+      output.push("Unknown option '--mode'\n")
+      return makeProgramRun({ code: 1, output })
+    }
+    if (args.includes('--version')) {
+      return makeProgramRun({ stdout: '1.8.0\n' })
+    }
+    return makeProgramRun({ code: 1 })
+  }
+
+  function realPiRun(version: string, args: readonly string[]): ProgramRun {
+    if (args.includes('--version')) {
+      return makeProgramRun({ stdout: `${version}\n` })
+    }
+    return makeProgramRun({ code: 1 })
+  }
+
+  it('treats a foreign pi on PATH as missing instead of installed', async () => {
+    const fakePi = '/opt/other/bin/pi'
+    const calls: string[][] = []
+    const versions = new CliVersions({
+      platform: 'darwin',
+      stat: async () => ({ size: 128, mtimeMs: 1 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        calls.push([...options.args])
+        return foreignPiRun(options.args)
+      },
+    })
+
+    const detected = await withLocale('en', () =>
+      detectAgent(
+        PI,
+        posixDetectContext(
+          { [fakePi]: '#!/bin/sh\n' },
+          {
+            env: { PATH: '/opt/other/bin', HOME: '/Users/alice' },
+            probeCli: (program, env, words, options) =>
+              versions.probe(program, env, words, options),
+          },
+        ),
+      ),
+    )
+
+    expect(detected.state).toBe('not-installed')
+    if (detected.state !== 'available') {
+      expect(detected.reason).toEqual({ kind: 'not-installed' })
+      expect(detected.cli).toBeUndefined()
+      expect(detected.detail).toContain('not found on PATH')
+    }
+    expect(calls).toEqual([['--mode', 'rpc', '--version'], ['--version']])
+  })
+
+  it('skips a foreign pi on PATH and uses a real pi later on PATH', async () => {
+    const fakePi = '/opt/other/bin/pi'
+    const realPi = '/usr/local/bin/pi'
+    const callsByProgram = new Map<string, string[][]>()
+    const versions = new CliVersions({
+      platform: 'darwin',
+      stat: async (file) => ({ size: file === fakePi ? 100 : 200, mtimeMs: 1 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        const list = callsByProgram.get(options.program) ?? []
+        list.push([...options.args])
+        callsByProgram.set(options.program, list)
+        return options.program === fakePi
+          ? foreignPiRun(options.args)
+          : realPiRun('1.11.0', options.args)
+      },
+    })
+
+    const detected = await detectAgent(
+      PI,
+      posixDetectContext(
+        { [fakePi]: '#!/bin/sh\n', [realPi]: '#!/usr/bin/env node\n' },
+        {
+          env: { PATH: '/opt/other/bin:/usr/local/bin', HOME: '/Users/alice' },
+          probeCli: (program, env, words, options) => versions.probe(program, env, words, options),
+        },
+      ),
+    )
+
+    expect(detected.state).toBe('available')
+    if (detected.state === 'available') {
+      expect(detected.cli).toEqual({
+        path: realPi,
+        version: '1.11.0',
+        variable: null,
+        problem: null,
+      })
+      expect(detected.spec?.command).toBe(realPi)
+      expect(detected.spec?.args).toEqual(['--mode', 'rpc'])
+    }
+    expect(callsByProgram.get(fakePi)).toEqual([['--mode', 'rpc', '--version'], ['--version']])
+    expect(callsByProgram.get(realPi)).toEqual([['--mode', 'rpc', '--version']])
+  })
+
+  it('explains that a manually chosen foreign pi is another program, while a chosen real pi works as before', async () => {
+    const fakePi = '/opt/other/bin/pi'
+    const realPi = '/usr/local/bin/pi'
+    const callsByProgram = new Map<string, string[][]>()
+    const versions = new CliVersions({
+      platform: 'darwin',
+      stat: async (file) => ({ size: file === fakePi ? 100 : 200, mtimeMs: 1 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        const list = callsByProgram.get(options.program) ?? []
+        list.push([...options.args])
+        callsByProgram.set(options.program, list)
+        return options.program === fakePi
+          ? foreignPiRun(options.args)
+          : realPiRun('1.11.0', options.args)
+      },
+    })
+
+    const fakeEn = await withLocale('en', () =>
+      detectAgent(
+        PI,
+        posixDetectContext(
+          { [fakePi]: '#!/bin/sh\n' },
+          {
+            env: { PATH: '', HOME: '/Users/alice' },
+            binaryOverride: fakePi,
+            probeCli: (program, env, words, options) =>
+              versions.probe(program, env, words, options),
+          },
+        ),
+      ),
+    )
+    expect(fakeEn.state).toBe('not-installed')
+    if (fakeEn.state !== 'available') {
+      expect(fakeEn.cli).toEqual({
+        path: fakePi,
+        version: null,
+        variable: null,
+        problem: {
+          kind: 'failed',
+          reason: expect.stringContaining("Unknown option '--mode'"),
+          wrongProgram: true,
+        },
+      })
+      expect(fakeEn.detail).toContain(fakePi)
+      expect(fakeEn.detail).toContain('not Pi')
+      expect(fakeEn.detail).toContain('another program')
+      expect(fakeEn.detail).toMatch(/choose another path/i)
+      expect(fakeEn.detail).toMatch(/install Pi/i)
+      expect(fakeEn.detail).not.toContain('could not read the version')
+      expect(fakeEn.detailTemplate).toEqual({
+        key: 'detect.cliWrongProgram',
+        params: { agent: 'Pi', path: fakePi },
+      })
+      expect(templateText(fakeEn.detailTemplate, 'zh-CN')).toBe(
+        `${fakePi} 不是 Pi，是别的程序。请换一个路径，或安装 Pi。`,
+      )
+      expect(userProgramFound(PI, fakeEn, '/Users/alice/.kettu/harnesses')).toBe(false)
+      expect(fakeEn.reason.kind).toBe('cannot-run')
+      if (fakeEn.reason.kind === 'cannot-run') {
+        expect(fakeEn.reason.why).toContain(fakePi)
+        expect(fakeEn.reason.why).toContain('not Pi')
+      }
+    }
+
+    const fakeZh = await withLocale('zh-CN', () =>
+      detectAgent(
+        PI,
+        posixDetectContext(
+          { [fakePi]: '#!/bin/sh\n' },
+          {
+            env: { PATH: '', HOME: '/Users/alice' },
+            binaryOverride: fakePi,
+            probeCli: (program, env, words, options) =>
+              versions.probe(program, env, words, options),
+          },
+        ),
+      ),
+    )
+    expect(fakeZh.state).toBe('not-installed')
+    if (fakeZh.state !== 'available') {
+      expect(fakeZh.detail).toContain(fakePi)
+      expect(fakeZh.detail).toContain('不是 Pi')
+      expect(fakeZh.detail).toContain('别的程序')
+      expect(fakeZh.detail).toContain('换一个路径')
+      expect(fakeZh.detail).toContain('安装 Pi')
+      expect(fakeZh.detail).not.toContain('无法读取它的程序的版本')
+      expect(fakeZh.detailTemplate).toEqual({
+        key: 'detect.cliWrongProgram',
+        params: { agent: 'Pi', path: fakePi },
+      })
+      expect(templateText(fakeZh.detailTemplate, 'en')).toBe(
+        `${fakePi} is another program, not Pi. Choose another path, or install Pi.`,
+      )
+      expect(fakeZh.reason.kind).toBe('cannot-run')
+      if (fakeZh.reason.kind === 'cannot-run') {
+        expect(fakeZh.reason.why).toContain(fakePi)
+        expect(fakeZh.reason.why).toContain('不是 Pi')
+      }
+    }
+
+    const realDetected = await detectAgent(
+      PI,
+      posixDetectContext(
+        { [realPi]: '#!/usr/bin/env node\n' },
+        {
+          env: { PATH: '', HOME: '/Users/alice' },
+          binaryOverride: realPi,
+          probeCli: (program, env, words, options) => versions.probe(program, env, words, options),
+        },
+      ),
+    )
+    expect(realDetected.state).toBe('available')
+    if (realDetected.state === 'available') {
+      expect(realDetected.cli).toEqual({
+        path: realPi,
+        version: '1.11.0',
+        variable: null,
+        problem: null,
+      })
+      expect(realDetected.spec?.command).toBe(realPi)
+      expect(realDetected.spec?.args).toEqual(['--mode', 'rpc'])
+    }
+    expect(callsByProgram.get(realPi)).toEqual([['--mode', 'rpc', '--version']])
+  })
+
+  it('still reports a real pi below 0.81.0 as too old, even after skipping a foreign pi', async () => {
+    const fakePi = '/opt/other/bin/pi'
+    const oldPi = '/usr/local/bin/pi'
+    const versions = new CliVersions({
+      platform: 'darwin',
+      stat: async (file) => ({ size: file === fakePi ? 100 : 200, mtimeMs: 1 }),
+      isDesktopApp: async () => false,
+      run: async (options) =>
+        options.program === fakePi ? foreignPiRun(options.args) : realPiRun('0.80.0', options.args),
+    })
+
+    const detected = await detectAgent(
+      PI,
+      posixDetectContext(
+        { [fakePi]: '#!/bin/sh\n', [oldPi]: '#!/usr/bin/env node\n' },
+        {
+          env: { PATH: '/opt/other/bin:/usr/local/bin', HOME: '/Users/alice' },
+          probeCli: (program, env, words, options) => versions.probe(program, env, words, options),
+        },
+      ),
+    )
+
+    expect(detected.state).toBe('not-installed')
+    if (detected.state !== 'available') {
+      expect(detected.reason).toEqual({ kind: 'too-old', minimum: '0.81.0', installed: '0.80.0' })
+      expect(detected.cli).toEqual({
+        path: oldPi,
+        version: '0.80.0',
+        variable: null,
+        problem: { kind: 'too-old', minimum: '0.81.0' },
+      })
+    }
+  })
+
+  it('keeps timeout, busy, and broken pi failures distinct from wrongProgram', async () => {
+    const piPath = '/usr/local/bin/pi'
+
+    for (const transient of [
+      { label: 'timeout', run: makeProgramRun({ code: null, timedOut: true }) },
+      {
+        label: 'busy',
+        run: makeProgramRun({ code: null, error: 'spawn EBUSY', errorCode: 'EBUSY' }),
+      },
+    ]) {
+      const calls: string[][] = []
+      const versions = new CliVersions({
+        platform: 'linux',
+        stat: async () => ({ size: 128, mtimeMs: 1 }),
+        isDesktopApp: async () => false,
+        run: async (options) => {
+          calls.push([...options.args])
+          return transient.run
+        },
+      })
+      const detected = await withLocale('en', () =>
+        detectAgent(
+          PI,
+          posixDetectContext(
+            { [piPath]: '#!/bin/sh\n' },
+            {
+              platform: 'linux',
+              env: { PATH: '/usr/local/bin', HOME: '/home/alice' },
+              probeCli: (program, env, words, options) =>
+                versions.probe(program, env, words, options),
+            },
+          ),
+        ),
+      )
+
+      expect(detected.state, transient.label).toBe('not-installed')
+      if (detected.state !== 'available') {
+        expect(detected.cli?.problem, transient.label).toMatchObject({
+          kind: 'failed',
+          inconclusive: true,
+        })
+        expect(detected.cli?.problem, transient.label).not.toHaveProperty('wrongProgram')
+        expect(detected.detail, transient.label).not.toContain('another program')
+      }
+      expect(calls.every((args) => args[0] === '--mode')).toBe(true)
+    }
+
+    // Broken pi failing both `--mode rpc --version` and `--version` stays a normal failure.
+    const brokenCalls: string[][] = []
+    const brokenVersions = new CliVersions({
+      platform: 'linux',
+      stat: async () => ({ size: 128, mtimeMs: 2 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        brokenCalls.push([...options.args])
+        const output = new TextRing(4096)
+        output.push('SyntaxError: unexpected token\n')
+        return makeProgramRun({ code: 1, output })
+      },
+    })
+    const broken = await withLocale('en', () =>
+      detectAgent(
+        PI,
+        posixDetectContext(
+          { [piPath]: '#!/bin/sh\n' },
+          {
+            platform: 'linux',
+            env: { PATH: '/usr/local/bin', HOME: '/home/alice' },
+            probeCli: (program, env, words, options) =>
+              brokenVersions.probe(program, env, words, options),
+          },
+        ),
+      ),
+    )
+    expect(broken.state).toBe('not-installed')
+    if (broken.state !== 'available') {
+      expect(broken.cli?.problem).toEqual({
+        kind: 'failed',
+        reason: expect.stringContaining('SyntaxError: unexpected token'),
+      })
+      expect(broken.detail).not.toContain('another program')
+      expect(broken.detail).not.toContain('not found on PATH')
+    }
+    expect(brokenCalls).toEqual([['--mode', 'rpc', '--version'], ['--version']])
+  })
+
+  it('detects npm, official script, and Windows .cmd installs of real pi with one process each', async () => {
+    // 1. npm global install on POSIX
+    const npmPi = '/usr/local/bin/pi'
+    const npmReal = '/usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js'
+    const npmCalls: string[][] = []
+    const npmVersions = new CliVersions({
+      platform: 'darwin',
+      stat: async () => ({ size: 256, mtimeMs: 1 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        npmCalls.push([...options.args])
+        return realPiRun('1.11.0', options.args)
+      },
+    })
+    const npmDetected = await detectAgent(
+      PI,
+      posixDetectContext(
+        { [npmPi]: '#!/usr/bin/env node\n', [npmReal]: '// pi cli\n' },
+        {
+          env: { PATH: '/usr/local/bin', HOME: '/Users/alice' },
+          probeCli: (program, env, words, options) =>
+            npmVersions.probe(program, env, words, options),
+        },
+        { [npmPi]: npmReal },
+      ),
+    )
+    expect(npmDetected.state).toBe('available')
+    if (npmDetected.state === 'available') {
+      expect(npmDetected.cli).toEqual({
+        path: npmPi,
+        version: '1.11.0',
+        variable: null,
+        problem: null,
+      })
+    }
+    expect(npmCalls).toEqual([['--mode', 'rpc', '--version']])
+
+    // 2. Official managed installer script (`~/.local/bin/pi`, not on PATH)
+    const scriptPi = '/Users/alice/.local/bin/pi'
+    const scriptCalls: string[][] = []
+    const scriptVersions = new CliVersions({
+      platform: 'darwin',
+      stat: async () => ({ size: 512, mtimeMs: 1 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        scriptCalls.push([...options.args])
+        return realPiRun('0.81.0', options.args)
+      },
+    })
+    const scriptDetected = await detectAgent(
+      PI,
+      posixDetectContext(
+        { [scriptPi]: '#!/bin/sh\n' },
+        {
+          env: { PATH: '', HOME: '/Users/alice' },
+          probeCli: (program, env, words, options) =>
+            scriptVersions.probe(program, env, words, options),
+        },
+      ),
+    )
+    expect(scriptDetected.state).toBe('available')
+    if (scriptDetected.state === 'available') {
+      expect(scriptDetected.cli).toEqual({
+        path: scriptPi,
+        version: '0.81.0',
+        variable: null,
+        problem: null,
+      })
+    }
+    expect(scriptCalls).toEqual([['--mode', 'rpc', '--version']])
+
+    // 3. Windows npm `.cmd` shim
+    const winPiCmd = 'C:\\Users\\alice\\AppData\\Roaming\\npm\\pi.cmd'
+    const winCalls: string[][] = []
+    const winVersions = new CliVersions({
+      platform: 'win32',
+      stat: async () => ({ size: 320, mtimeMs: 1 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        winCalls.push([...options.args])
+        return realPiRun('1.11.0', options.args)
+      },
+    })
+    const winDetected = await detectAgent(
+      PI,
+      winDetectContext(
+        {
+          [winPiCmd]:
+            '@echo off\r\nnode "%~dp0\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js" %*\r\n',
+        },
+        {
+          probeCli: (program, env, words, options) =>
+            winVersions.probe(program, env, words, options),
+        },
+      ),
+    )
+    expect(winDetected.state).toBe('available')
+    if (winDetected.state === 'available') {
+      expect(winDetected.cli).toEqual({
+        path: winPiCmd,
+        version: '1.11.0',
+        variable: null,
+        problem: null,
+      })
+      expect(winDetected.spec?.command).toBe(winPiCmd)
+      expect(winDetected.spec?.shell).toBe(true)
+    }
+    expect(winCalls).toEqual([['--mode', 'rpc', '--version']])
+  })
 })

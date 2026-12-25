@@ -407,6 +407,10 @@
   "detect": {
     "failed": "Could not look for {{agent}} on this computer: {{reason}}",
     "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found.",
+    "cliWrongProgram": "{{path}} is another program, not {{agent}}. Choose another path, or install {{agent}}.",
+    "why": {
+      "wrongProgram": "{{path}} is another program, not {{agent}}; choose another path or install {{agent}}"
+    },
     "doubaoInstallNotice": "Requires Node.js 18 or later on macOS (Apple Silicon), Windows (x64), or Linux (x64). Run `doubao login` in your terminal to sign in with your Doubao account.",
     "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models.",
     "hint": {

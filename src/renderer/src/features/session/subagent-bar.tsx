@@ -15,6 +15,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { agentName } from '@renderer/stores/agents'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { toggleSidePane, useViewStore } from '@renderer/stores/view'
 import { TrayStyles } from './composer/affect-styles'
 import { ContextButton } from './composer/usage'
@@ -35,6 +36,7 @@ export function SubagentBar({
   session: SessionView | undefined
 }) {
   const { t } = useTranslation('session')
+  const keptPage = useKeptPage(summary.id)
   const parent = useSessionsStore((s) => (summary.parentId ? s.byId[summary.parentId] : undefined))
   const parentConfig = useSessionView(summary.parentId ?? '')?.config
   const ownModel = normalizeSubagentModel(session?.subagent?.model)
@@ -50,6 +52,7 @@ export function SubagentBar({
   const agentDot = useAgentDot(summary.agentId, hostId)
 
   const stop = async () => {
+    if (pageIsKept(summary.id)) return
     setStopping(true)
     setError(null)
     try {
@@ -96,7 +99,7 @@ export function SubagentBar({
           <Button
             variant="destructive-tint"
             className="ks-btn ks-btn--stop"
-            disabled={stopping}
+            disabled={stopping || keptPage}
             onClick={() => void stop()}
           >
             {stopping ? (

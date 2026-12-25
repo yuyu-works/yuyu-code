@@ -29,6 +29,7 @@ import {
   type SkillUsageSnapshot,
 } from '@shared/marketplace'
 import { rememberCatalogServer } from '@shared/marketplace-discover'
+import type { MarketplacePluginFilter } from '@shared/marketplace-sync'
 import type { CommunityInstalled, CommunityItem, CommunityListing } from '@shared/market-community'
 import type {
   MarketDirectorySort,
@@ -213,6 +214,8 @@ export interface MarketplaceStore {
   pluginRuntime: PluginRuntimeFilter
   /** Active sort order for Discover > Plugins (defaults to `official`), preserved across navigation. */
   pluginSort: PluginSortOrder
+  /** Active capability filter on Discover > Plugins (`all` or `sync`). */
+  pluginFilter: MarketplacePluginFilter
   /** Active inner tab per installed MCP server detail page, indexed by server ID. */
   mcpServerTab: Record<string, McpServerTab>
   /** How many rows each section shows past its first six, by tab and section. */
@@ -221,7 +224,7 @@ export interface MarketplaceStore {
    * The page came into view: each list shows the host's copy at once, however old, and is read
    * again behind it when that copy, or the last read in this run, is past the host's keeping time.
    */
-  visit(): void
+  visit(options?: { catalogOff?: boolean }): void
   /**
    * Loads auxiliary marketplace state on demand for the active view, reusing short-TTL cache and deduplicating in-flight requests.
    */
@@ -584,9 +587,10 @@ export function createMarketplaceStore(
     skillPublisher: 'all',
     pluginRuntime: 'all',
     pluginSort: 'official',
+    pluginFilter: 'all',
     mcpServerTab: {},
     more: {},
-    visit() {
+    visit(options) {
       const s = get()
       // A read that failed is tried again on each visit.
       if (!s.catalogLoading) {
@@ -598,9 +602,11 @@ export function createMarketplaceStore(
         else if (s.skills.error || old('skills')) void s.loadSkills(false, true)
       }
       if (s.plugins === null) void s.loadPlugins()
-      s.ensureCommunity({})
-      if (!s.communityInstalled || Date.now() - installedAt >= COMMUNITY_MS) {
-        void s.loadCommunityInstalled()
+      if (!options?.catalogOff) {
+        s.ensureCommunity({})
+        if (!s.communityInstalled || Date.now() - installedAt >= COMMUNITY_MS) {
+          void s.loadCommunityInstalled()
+        }
       }
       if (!s.skillUpdatesLoading && Date.now() - skillUpdatesAt >= COMMUNITY_MS) {
         void s.checkSkillUpdates()
@@ -1243,6 +1249,58 @@ export function createMarketplaceStore(
 export const useMarketplaceStore = createMarketplaceStore(host, (patch) =>
   window.kettu.marketplace.setKeys(patch),
 )
+
+type MarketplaceStoreForHostResolver = (
+  hostId: string,
+  create: boolean,
+) => MarketplaceStoreHook | null
+type MarketplaceActiveHostResolver = (pinnedHostId?: string | null) => string | null
+
+let storeForHostResolver: MarketplaceStoreForHostResolver | null = null
+let activeHostResolver: MarketplaceActiveHostResolver | null = null
+
+/** Registers how host-scoped Marketplace stores are looked up without circular store imports. */
+export function registerMarketplaceStoreForHostResolver(
+  resolver: MarketplaceStoreForHostResolver,
+): void {
+  storeForHostResolver = resolver
+}
+
+/** Registers how the active Marketplace computer is resolved when a route omits `hostId`. */
+export function registerMarketplaceActiveHostResolver(
+  resolver: MarketplaceActiveHostResolver,
+): void {
+  activeHostResolver = resolver
+}
+
+/** Sets `pluginFilter` (and optionally clears `query`) on the Marketplace store for `pinnedHostId`. */
+export function setMarketplacePluginFilter(
+  pinnedHostId: string | null | undefined,
+  pluginFilter: MarketplacePluginFilter,
+  options?: { clearQuery?: boolean; fallbackHostId?: string | null },
+): void {
+  const targetHostId =
+    pinnedHostId !== undefined
+      ? pinnedHostId
+      : activeHostResolver
+        ? activeHostResolver(undefined)
+        : (options?.fallbackHostId ?? null)
+  const store =
+    targetHostId === null
+      ? useMarketplaceStore
+      : (storeForHostResolver?.(targetHostId, pluginFilter !== 'all') ?? null)
+  if (!store) return
+  const state = store.getState()
+  if (options?.clearQuery) {
+    if (state.query !== '' || state.pluginFilter !== pluginFilter) {
+      store.setState({ query: '', pluginFilter })
+    }
+    return
+  }
+  if (state.pluginFilter !== pluginFilter) {
+    store.setState({ pluginFilter })
+  }
+}
 
 /** Marks an install or change as under way, or done. */
 export function setBusy(store: MarketplaceStoreHook, key: string, busy: boolean): void {

@@ -761,8 +761,10 @@ function SearchResults({
                         >
                           <span className="k-hit" aria-hidden />
                           <ResultText row={row} query={query} />
-                          <span className="k-chevron">
-                            <Icon icon={ArrowRight01Icon} size={14} />
+                          <span className="k-end">
+                            <span className="k-chevron">
+                              <Icon icon={ArrowRight01Icon} size={14} />
+                            </span>
                           </span>
                         </button>
                       </div>
