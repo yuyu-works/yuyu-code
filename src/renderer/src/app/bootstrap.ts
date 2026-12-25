@@ -224,11 +224,6 @@ import {
   receiveInboxSuggestion,
 } from '@renderer/features/overview/use-inbox-requests'
 import {
-  chatWaitingHostOpened,
-  forgetChatWaitingSession,
-  observeChatWaitingSummary,
-} from '@renderer/features/bots/use-chat-waiting-entries'
-import {
   agentInboxHostClosed,
   agentInboxHostOpened,
   useAgentInboxStore,
@@ -391,7 +386,6 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       }
       if (isRemovedPrepared(event.summary.id)) return
       observeInboxSessionSummary(event.summary)
-      observeChatWaitingSummary(event.summary)
       enqueueSessionSummary(
         event.summary,
         (summary) => {
@@ -422,7 +416,6 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       const prevSummary = useSessionsStore.getState().byId[event.sessionId]
       cancelPendingSummary(event.sessionId)
       forgetInboxSession(event.sessionId)
-      forgetChatWaitingSession(event.sessionId)
       forgetViewers(event.sessionId)
       forgetSessionBrowserTabs(event.sessionId)
       forgetSessionMedia(event.sessionId)
@@ -1173,7 +1166,6 @@ export function bootstrap(): Promise<unknown> {
     marketPluginsChanged()
     suggestionsHostOpened(null)
     inboxHostOpened(null)
-    chatWaitingHostOpened(null)
     hostRestarted(null)
     botPreparedHostRestarted(null)
     rewatchAll((sessionId) => sessionHost(sessionId) === null)
@@ -1295,7 +1287,6 @@ export function bootstrap(): Promise<unknown> {
         tasksHostOpened(hostId)
         suggestionsHostOpened(hostId)
         inboxHostOpened(hostId)
-        chatWaitingHostOpened(hostId)
         agentInboxHostOpened(hostId)
         void loadReminders(hostId)
         hostScopeOpened(hostId)

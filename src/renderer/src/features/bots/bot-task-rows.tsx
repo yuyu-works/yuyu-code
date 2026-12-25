@@ -46,7 +46,7 @@ import { TaskPart } from './bot-task-part'
 import { isInteractiveRowTarget } from './bot-tasks'
 import { ChannelMark } from './channel-mark'
 import { useChannelName, useChannelView } from './channel-view'
-import { useChatWaitingDisplay } from './use-chat-waiting-entries'
+import { useChatWaitingDisplay } from './chat-waiting'
 
 const Sep = () => <span className="kbp-sep-dot">·</span>
 
@@ -303,7 +303,7 @@ export function ChatWaitingRow({
     chat.title ||
     sessionTitle(summary) ||
     (chat.kind === 'main' ? t('chats.main') : t('chats.untitled'))
-  const display = useChatWaitingDisplay(bot, summary, chatTitle, waitingCount, offline)
+  const display = useChatWaitingDisplay(bot, summary, chatTitle, offline)
   const desc = !display.hasContent
     ? t('needsYou.chatWaitingDesc', { count: waitingCount })
     : display.moreCount > 0
