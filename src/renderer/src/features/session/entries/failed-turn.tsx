@@ -38,9 +38,10 @@ function useFailedTurnRetry(sessionId: string, entryId: string) {
   const kept = useKeptPage(sessionId)
   const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
   const readOnly = useSessionsStore((s) => isLeftBotChat(s.byId[sessionId]))
-  const content = useThreadsStore((s) =>
-    kept || readOnly ? null : failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
+  const retryable = useThreadsStore((s) =>
+    readOnly ? null : failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
   )
+  const content = kept ? null : retryable
   const [retrying, setRetrying] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const retry = (switchAgent?: RetrySwitchAgentParams) => {
@@ -53,7 +54,7 @@ function useFailedTurnRetry(sessionId: string, entryId: string) {
       setRetrying(false)
     })
   }
-  return { content, retrying, failed, retry }
+  return { content, hasRetry: retryable !== null, retrying, failed, retry }
 }
 
 /**
@@ -71,14 +72,13 @@ export function FailedTurnActions({
   /** What the report carries as the error. */
   error: string
 }) {
-  const { content, retrying, failed, retry } = useFailedTurnRetry(sessionId, entryId)
-  const kept = useKeptPage(sessionId)
+  const { content, hasRetry, retrying, failed, retry } = useFailedTurnRetry(sessionId, entryId)
   const agentId = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.agentId)
   const hostId = useSessionsStore((s) => {
     const summary = s.byId[sessionId]
     return summary ? hostOfSession(summary) : null
   })
-  if (!content && !kept) return null
+  if (!hasRetry) return null
   return (
     <>
       <FailedActions

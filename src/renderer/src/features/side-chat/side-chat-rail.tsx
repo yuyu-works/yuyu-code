@@ -716,6 +716,7 @@ const SideChat = memo(function SideChat({
         : t('sideChat.images.add')
 
   const handleRetryEntry = useStableCallback((entryId: string) => {
+    if (pageIsKept(sessionId)) return
     const entry = entries.find((item) => item.id === entryId)
     if (!entry) return
     ask(entry.question, entry.quote, 'queue', storedImageInputs(entry.images), null)
@@ -771,7 +772,7 @@ const SideChat = memo(function SideChat({
                 ownAgent={agentId}
                 sessionConfig={sessionConfig}
                 onRetry={handleRetryEntry}
-                canRetry={!answering && !sending}
+                canRetry={!keptPage && !answering && !sending}
               />
             ))}
           </div>

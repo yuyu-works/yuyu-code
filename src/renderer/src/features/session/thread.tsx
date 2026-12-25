@@ -872,28 +872,32 @@ export const Thread = memo(function Thread({
     returnTo && returnAt >= 0 ? returnStart(items, returnTo, returnAt) : items.length,
     defaultBottomStart,
   )
-  const rememberVisiblePosition = useCallback(() => {
-    if (!pageIsKept(sessionId)) return
-    const view = viewport.current
-    const column = content.current
-    if (!view || !column) return
-    const top = itemAtTop(view, column, {
-      edgeThreshold: STICK_TO_BOTTOM_THRESHOLD,
-      detached: true,
-    })
-    keptPageAtBottomRef.current = top === null
-    if (!top) {
-      lastReadingPosition.current = null
-      return
-    }
-    const item = items.find((each) => each.key === top.item)
-    lastReadingPosition.current = {
-      ...top,
-      entry: firstEntryOf(item),
-      from: entryFrom(items, shownFrom),
-      older: useThreadsStore.getState().replicas[sessionId]?.older ?? null,
-    }
-  }, [items, sessionId, shownFrom])
+  const rememberVisiblePosition = useCallback(
+    (options?: { allowBottom?: boolean }) => {
+      if (!pageIsKept(sessionId)) return
+      const view = viewport.current
+      const column = content.current
+      if (!view || !column) return
+      const allowBottom = options?.allowBottom === true
+      const top = itemAtTop(view, column, {
+        edgeThreshold: allowBottom ? -1 : STICK_TO_BOTTOM_THRESHOLD,
+        detached: true,
+      })
+      if (!allowBottom) keptPageAtBottomRef.current = top === null
+      if (!top) {
+        if (!allowBottom) lastReadingPosition.current = null
+        return
+      }
+      const item = items.find((each) => each.key === top.item)
+      lastReadingPosition.current = {
+        ...top,
+        entry: firstEntryOf(item),
+        from: entryFrom(items, shownFrom),
+        older: useThreadsStore.getState().replicas[sessionId]?.older ?? null,
+      }
+    },
+    [items, sessionId, shownFrom],
+  )
   const revealing = useRef<{ key: string; resolve: (itemKey?: string) => void } | null>(null)
   const [revealTick, setRevealTick] = useState(0)
   useEffect(
@@ -1113,6 +1117,8 @@ export const Thread = memo(function Thread({
     collapseHistoryGap(sessionId)
     detachedRef.current = false
     userScrolledRef.current = false
+    keptPageAtBottomRef.current = true
+    lastReadingPosition.current = null
     returnToRef.current = null
     setReturnFailure(null)
     followBottomRef.current = true
@@ -1126,7 +1132,7 @@ export const Thread = memo(function Thread({
     selectedRef.current = selected
     if (selected && keptPage) {
       userScrolledRef.current = true
-      rememberVisiblePosition()
+      rememberVisiblePosition({ allowBottom: true })
     }
     if (returnTo !== null && wasSelected && !selected) finishReturn()
   }, [returnTo, returnAt, selected, keptPage, finishReturn, rememberVisiblePosition])
@@ -1267,9 +1273,35 @@ export const Thread = memo(function Thread({
       setWindowState(null)
       return
     }
+    if (pageIsKept(sessionId)) {
+      keptPageAtBottomRef.current = false
+      const column = content.current
+      const inset = column ? Number.parseFloat(getComputedStyle(column).paddingTop) || 0 : 0
+      const position: ReadingPosition = {
+        item: itemKey,
+        entry: firstEntryOf(items[index]),
+        offset: inset,
+        from: entryFrom(items, shownFrom),
+        older: useThreadsStore.getState().replicas[sessionId]?.older ?? null,
+      }
+      lastReadingPosition.current = position
+      requestAnimationFrame(() => {
+        if (!pageIsKept(sessionId) || userScrolledRef.current) return
+        if (lastReadingPosition.current !== position) return
+        const view = viewport.current
+        const col = content.current
+        const el = col ? findRenderedItem(col, itemKey) : null
+        if (!view || !el) return
+        lastReadingPosition.current = {
+          ...position,
+          offset: el.getBoundingClientRect().top - view.getBoundingClientRect().top,
+        }
+      })
+    }
     revealing.current = null
     waiting.resolve(itemKey)
   }, [
+    sessionId,
     items,
     pinnedKey,
     shownFrom,

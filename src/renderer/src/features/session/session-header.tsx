@@ -484,7 +484,6 @@ export const SessionHeader = memo(function SessionHeader({
             regenerating={regeneratingTitle}
             description={titleDescription}
             focused={pane?.focused ?? true}
-            disabled={keptPage}
             onRename={
               botWork
                 ? undefined
@@ -613,7 +612,6 @@ function TitleButton({
   regenerating = false,
   description,
   focused,
-  disabled = false,
   onRename,
 }: {
   buttonRef: React.RefObject<HTMLButtonElement | null>
@@ -623,7 +621,6 @@ function TitleButton({
   regenerating?: boolean
   description: string
   focused: boolean
-  disabled?: boolean
   onRename?: (press: MouseEvent) => void
 }) {
   const { t } = useTranslation('sidebar')
@@ -654,9 +651,8 @@ function TitleButton({
       data-unfocused={focused ? undefined : ''}
       data-regenerating-title={regenerating ? '' : undefined}
       aria-busy={regenerating || undefined}
-      disabled={disabled}
       className={cn(TITLE_NAME, regenerating && 'gap-1.5 text-tertiary')}
-      onClick={regenerating || disabled ? undefined : onRename}
+      onClick={regenerating ? undefined : onRename}
     >
       {regenerating && <TurnDots phase="working" className="size-3 shrink-0" />}
       <span className="truncate">{label}</span>

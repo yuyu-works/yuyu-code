@@ -1226,6 +1226,40 @@ describe('RemoteHost host names in sync', () => {
     child.emit({ type: 'remote-host:hosts', hosts: [] })
     expect(host.hosts).toEqual([])
   })
+
+  it('keeps hosts unknown while the first hosts read is still in flight', async () => {
+    let finish!: (known: boolean) => void
+    const { host } = createRemoteHost({
+      hostsKnown: () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve
+        }),
+    })
+
+    expect(host.hosts).toBeNull()
+    const starting = host.setEnabled(false)
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    expect(host.hosts).toBeNull()
+
+    finish(false)
+    await starting
+    expect(host.hosts).toEqual([])
+  })
+
+  it('notifies hostsChanged once the first hosts read confirms there are no hosts', async () => {
+    const seen: (unknown[] | null)[] = []
+    const { host, hostsChanged } = createRemoteHost({
+      hostsKnown: async () => false,
+      hostsChanged: () => {
+        seen.push(host.hosts)
+      },
+    })
+
+    await host.setEnabled(false)
+
+    expect(hostsChanged).toHaveBeenCalledTimes(1)
+    expect(seen).toEqual([[]])
+  })
 })
 
 describe('RemoteHost openRemoteDesktopViewer error port handoff (#6929)', () => {

@@ -62,7 +62,7 @@ import { findProjectForRepoPath, repoPathBasename } from '@renderer/stores/proje
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry, useThreadsStore } from '@renderer/stores/threads'
-import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { pageIsKept, useKeptPage, useKeptPageUnavailable } from '@renderer/stores/kept-page'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { turnChanges, type TurnChange } from '../turn-work'
 import {
@@ -164,6 +164,7 @@ export const ChangesCard = memo(function ChangesCard({
 }: ChangesCardProps) {
   const { t } = useTranslation('session')
   const kept = useKeptPage(sessionId)
+  const keptUnavailable = useKeptPageUnavailable(sessionId)
   const entries = useToolEntries(sessionId, toolIds)
   const sessionStatus = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.status)
   const changes = useMemo(() => turnChanges(entries), [entries])
@@ -431,7 +432,7 @@ export const ChangesCard = memo(function ChangesCard({
               <Button
                 variant="outline"
                 className="ks-btn"
-                disabled={busy || undone || kept}
+                disabled={busy || undone || keptUnavailable}
                 aria-label={undoLabel}
                 title={undoTitle}
                 data-changes-undo=""
@@ -549,7 +550,7 @@ export const ChangesCard = memo(function ChangesCard({
             <Button
               variant="outline"
               className="ks-btn"
-              disabled={busy || undone || kept}
+              disabled={busy || undone || keptUnavailable}
               aria-label={undoLabel}
               title={undoTitle}
               data-changes-undo=""

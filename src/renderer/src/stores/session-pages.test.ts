@@ -323,6 +323,10 @@ describe('kept session pages', () => {
       { kind: 'ssh_exec', id: 'ssh-exec', phase: 'pending_exec', outcome: null },
       { kind: 'memory', id: 'memory', status: 'proposed' },
       { kind: 'genui', id: 'genui', status: 'active' },
+      { kind: 'genui', id: 'genui-waiting', status: 'waiting' },
+      { kind: 'genui', id: 'genui-error', status: 'error' },
+      { kind: 'genui', id: 'genui-submitted', status: 'submitted' },
+      { kind: 'genui', id: 'genui-dismissed', status: 'dismissed' },
     ] as unknown as ThreadEntry[]
     const page = snapshot('s1', 5, waiting)
 
@@ -335,9 +339,11 @@ describe('kept session pages', () => {
       'conversion',
       'resume',
       'error',
+      'genui-submitted',
+      'genui-dismissed',
     ])
     expect(shown.entries[0]).toMatchObject({ kind: 'tool', id: 'tool', permission: null })
-    expect(shown.entries.slice(1).every((entry) => entry.kind === 'notice')).toBe(true)
+    expect(shown.entries.slice(1, 7).every((entry) => entry.kind === 'notice')).toBe(true)
     expect(page.entries).toHaveLength(waiting.length)
 
     await keptBefore(page)

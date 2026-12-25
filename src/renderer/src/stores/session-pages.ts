@@ -89,7 +89,7 @@ function asks(entry: ThreadEntry): boolean {
     case 'memory':
       return entry.status === 'proposed'
     case 'genui':
-      return entry.status === 'active'
+      return entry.status !== 'submitted' && entry.status !== 'dismissed'
     case 'user':
     case 'agent':
     case 'thought':

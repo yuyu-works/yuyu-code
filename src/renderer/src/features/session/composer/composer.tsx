@@ -122,7 +122,7 @@ import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/side
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
-import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { pageIsKept, useKeptPage, useKeptPageUnavailable } from '@renderer/stores/kept-page'
 import { artifactShown, isBotBoardPanel, openBotManage, useViewStore } from '@renderer/stores/view'
 import { isSwarmBoardCommand, resolveSwarmModelLabel } from '@renderer/features/swarm/swarm-model'
 import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-bar'
@@ -1165,6 +1165,7 @@ function ComposerInner({
   const { t: own } = useTranslation('yuyu')
   const sessionId = session.id
   const keptPage = useKeptPage(sessionId)
+  const keptPageUnavailable = useKeptPageUnavailable(sessionId)
   const isBotMain = session.origin === 'bot_main'
   const isSwarmWorker = Boolean(swarmWorker)
   const coordinatorConfig = useThreadsStore((s) =>
@@ -3035,7 +3036,7 @@ function ComposerInner({
       />
     )
   ) : effectiveShowStopWhenEmpty && !holdsMessage ? (
-    <StopButton stopping={stopping} disabled={keptPage} onStop={cancel} />
+    <StopButton stopping={stopping} disabled={keptPageUnavailable} onStop={cancel} />
   ) : activeRunning && canQueue ? (
     <QueueButton
       steering={steering && !hasPendingModelSwitch}
