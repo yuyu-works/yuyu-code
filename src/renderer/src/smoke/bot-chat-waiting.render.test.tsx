@@ -4,6 +4,7 @@ import type {
   AgentsApi,
   HostMethod,
   HostParams,
+  HostRequestParams,
   HostResult,
   SessionSummary,
 } from '@shared/agent-host'
