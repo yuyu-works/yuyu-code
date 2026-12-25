@@ -1,6 +1,8 @@
 // A `codex app-server` keeps the account it started with (#1471), so a conversation it refused goes
 // on in a new process once the user has signed in again, and no turn is cut off for that.
 
+import { createServer, type AddressInfo, type Server } from 'node:net'
+import type { HostSettings } from '@shared/settings'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AgentLauncher } from '../agent-manager/deps'
 import type { ExitInfo } from '../agent-process'
@@ -21,14 +23,17 @@ const ADA = 'ada@example.com'
 const GRACE = 'grace@example.com'
 
 const hosts: TestHost[] = []
+const proxies: Server[] = []
 
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.stop()
+  for (const proxy of proxies.splice(0)) proxy.close()
 })
 
 interface CodexProcess {
   /** The account it read as it started. */
   readonly account: string
+  readonly proxy: string | undefined
   /** What the conversations asked it, in order. */
   readonly asked: string[]
   readonly server: FakeAppServer
@@ -59,7 +64,7 @@ class CodexCli {
       launch: (def, spec, env, output) => {
         // The host starts the fake agent as well, for titles.
         if (def.id !== 'codex') return base.launch(def, spec, env, output)
-        const { server } = this.start()
+        const { server } = this.start(env['HTTPS_PROXY'])
         const exited = Promise.withResolvers<ExitInfo>()
         const exit = (info: ExitInfo): Promise<ExitInfo> => {
           server.close()
@@ -81,7 +86,7 @@ class CodexCli {
     }
   }
 
-  private start(): CodexProcess {
+  private start(proxy: string | undefined): CodexProcess {
     const account = this.stored
     const asked: string[] = []
     const server = new FakeAppServer()
@@ -117,7 +122,7 @@ class CodexCli {
         }, 0)
         return { turn: turn(turnId) }
       })
-    const started = { account, asked, server }
+    const started = { account, proxy, asked, server }
     this.processes.push(started)
     return started
   }
@@ -149,12 +154,22 @@ async function start() {
       methodId: 'chat-gpt',
       signInId: 'sign-in',
     })
+  const setProxy = async (): Promise<string> => {
+    // One that takes no connections would pass for the reason of a refusal.
+    const proxy = createServer()
+    proxies.push(proxy)
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
+    const url = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`
+    const { settings } = host.host as unknown as { settings: HostSettings }
+    await host.host.updateSettings({ ...settings, proxy: { mode: 'custom', url, noProxy: '' } })
+    return url
+  }
   const status = async () => {
     const codex = (await window.request('agents.list', undefined)).find(({ id }) => id === 'codex')!
     const { signIn, account, signInWaits } = codex
     return { signIn, email: account?.email, waits: signInWaits === true }
   }
-  return { cli, window, create, signIn, status }
+  return { cli, window, create, signIn, setProxy, status }
 }
 
 const send = (window: TestPort, sessionId: string, text: string): Promise<unknown> =>
@@ -230,3 +245,43 @@ it.each(['answered', 'refused'] as const)(
     expect(new Set(said)).toEqual(new Set(['signed-in']))
   },
 )
+
+it('retries a refused message through a proxy set since', async () => {
+  const { cli, window, create, setProxy } = await start()
+  const id = await create()
+  cli.ended = ADA
+  await send(window, id, 'first')
+  await window.untilStatus(id, 'auth_required')
+
+  const url = await setProxy()
+  cli.ended = null
+  await window.request('sessions.retry', { sessionId: id })
+  await answered(window, id, 'first')
+  expect(cli.processes).toMatchObject([
+    { proxy: undefined, asked: ['first'] },
+    { proxy: url, asked: ['first'] },
+  ])
+})
+
+it('leaves the old proxy once the last turn there has ended', async () => {
+  const { cli, window, create, setProxy } = await start()
+  const busy = await create()
+  const refused = await create()
+  const long = Promise.withResolvers<'answered'>()
+  cli.long = long.promise
+  await send(window, busy, 'long')
+  await vi.waitFor(() => expect(cli.processes[0]!.asked).toEqual(['long']))
+
+  const url = await setProxy()
+  cli.ended = ADA
+  await send(window, refused, 'second')
+  await window.untilStatus(refused, 'auth_required')
+  long.resolve('answered')
+  await answered(window, busy, 'long')
+  await vi.waitFor(() => expect(cli.processes[0]!.server.closed).toBe(true))
+
+  cli.ended = null
+  await window.request('sessions.retry', { sessionId: refused })
+  await answered(window, refused, 'second')
+  expect(cli.processes.map(({ proxy }) => proxy)).toEqual([undefined, url])
+})

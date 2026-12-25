@@ -362,8 +362,8 @@ export class Slot {
   openCodeIdleFlush: Promise<void> | null = null
   /** Deferred process restart queued when effective proxy changed while sessions were busy. */
   proxyRestartPending = false
-  /** Pending idle restart flush triggered once sessions become idle after a proxy change. */
-  proxyIdleFlush: Promise<void> | null = null
+  /** Whether the restart for a changed proxy runs, once sessions became idle. */
+  proxyIdleFlush = false
   /** Monotonic sequence invalidating deferred proxy-guarded sign-out transitions after newer auth updates. */
   proxyAuthGuardSeq = 0
   /** True when an auth or limits failure was suppressed during a proxy outage and should silently refresh on recovery. */

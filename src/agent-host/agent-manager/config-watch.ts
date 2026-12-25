@@ -904,7 +904,7 @@ export class ConfigWatch {
       slot.proxyRestartPending = false
       return
     }
-    if (this.host.hooks().liveSessions(slot.id) === 0) {
+    if (!this.needed(slot)) {
       slot.proxyRestartPending = false
       await this.host.stopProcess(slot)
       return
@@ -918,7 +918,9 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.proxyIdleFlush = (async () => {
+    // Marked first, since letting go of a session leads back here.
+    slot.proxyIdleFlush = true
+    void (async () => {
       try {
         if (this.host.stopped() || !slot.proxyRestartPending) return
         if ((this.host.hooks().busySessions ?? this.host.hooks().liveSessions)(slot.id) > 0) return
@@ -928,11 +930,11 @@ export class ConfigWatch {
         if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
           await this.host.hooks().dropPrepared?.(slot.id)
         }
-        if (this.host.hooks().liveSessions(slot.id) > 0) return
+        if (this.needed(slot)) return
         slot.proxyRestartPending = false
         if (slot.runtime) await this.host.stopProcess(slot)
       } finally {
-        slot.proxyIdleFlush = null
+        slot.proxyIdleFlush = false
       }
     })()
   }
