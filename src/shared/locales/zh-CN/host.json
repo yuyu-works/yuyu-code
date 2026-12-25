@@ -280,6 +280,10 @@
       "title": "更早的历史记录不可用",
       "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
     },
+    "levelAfterTurn": {
+      "title": "更严的级别在这一轮结束后才生效",
+      "description": "{{agent}} 在这一轮里没能换到更严的模式。不想让它照原来的继续，就停下这一轮。"
+    },
     "signInNeeded": "{{agent}} 需要你登录",
     "signedIn": {
       "title": "已登录 {{agent}}",

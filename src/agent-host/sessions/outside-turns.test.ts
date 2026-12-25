@@ -85,6 +85,8 @@ async function setup(
     modes: [] as string[],
     /** Modes the agent does not take. */
     refuses: [] as string[],
+    /** Modes the agent says yes to and stays out of. */
+    ignores: [] as string[],
     /** What its next start waits for. */
     starting: null as Promise<void> | null,
     /** What it waits for before it is in the next mode it is set to. */
@@ -130,7 +132,7 @@ async function setup(
       if (agent.refuses.includes(value)) throw new Error('not now')
       agent.modes.push(value)
       await agent.setting
-      agent.mode = value
+      if (!agent.ignores.includes(value)) agent.mode = value
       return configOf()
     },
     prompt: (_id: string, blocks: { text?: string }[]) =>
@@ -873,6 +875,85 @@ describe("a channel's level the owner sets after they picked a mode for its grou
     const asked = command(h)
     await settled()
     expect(asked.told).toBeNull()
+  })
+})
+
+describe('a stricter mode the agent stays out of', () => {
+  const noticesOf = async (h: Host) =>
+    (await h.sessions.snapshot(CHAT)).entries.flatMap((entry) =>
+      entry.kind === 'notice' ? [entry.titleTemplate?.key] : [],
+    )
+  const failed = (h: Host) =>
+    vi.waitFor(() => expect(h.sessions.summary(CHAT).error).not.toBeNull())
+
+  it.each([
+    ['claude-code', 'acceptEdits', ASK, 'refuses'],
+    ['claude-code', 'acceptEdits', ASK, 'ignores'],
+    ['codex', 'workspace-write', 'read-only', 'refuses'],
+    ['codex', 'workspace-write', 'read-only', 'ignores'],
+  ] as const)(
+    'tells the owner so, and runs nothing more in the wider one: %s in %s',
+    async (agentId, own, asks, how) => {
+      const modes = agentId === 'codex' ? CODEX_MODES : EVERY_MODE
+      const h = await setup(own, { agentId }, modes, () => 'write')
+      await h.hear('Ship it', 'act')
+      await h.reached('Ship it')
+      expect(h.modeFor('Ship it')).toBe(own)
+      h.agent[how] = [asks]
+      await h.sessions.setBotChatLevel(CHAT, 'read')
+      expect(await noticesOf(h)).toEqual(['notice.levelAfterTurn.title'])
+      h.finish()
+      await h.idle()
+      await h.hear('What is new?', 'ask')
+      await failed(h)
+      await h.type('Mine now').catch(() => {})
+      await settled()
+      expect(h.agent.prompts).toHaveLength(1)
+      h.agent[how] = []
+      await h.hear('And now?', 'ask')
+      await h.reached('And now?')
+      expect(h.modeFor('And now?')).toBe(asks)
+    },
+  )
+
+  it("still gives way to the owner's own once the turn is over", async () => {
+    let member: BotGrantLevel = 'full'
+    const h = await setup(ASK, { botModeChosen: undefined }, EVERY_MODE, () => member)
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    h.agent.refuses = [ASK]
+    member = 'write'
+    await h.sessions.capBotChat(CHAT)
+    expect(h.agent.mode).toBe(FULL)
+    h.agent.refuses = []
+    h.finish()
+    await h.idle()
+    await vi.waitFor(() => expect(h.agent.mode).toBe(ASK))
+  })
+
+  it('takes no other message in while the agent goes on in the wider mode', async () => {
+    const h = await setup('acceptEdits', {}, EVERY_MODE, () => 'write')
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    h.agent.refuses = [ASK]
+    await h.sessions.setBotChatLevel(CHAT, 'read')
+    const { itemId } = await h.hear('Then deploy it', 'act')
+    await h.sessions.steer(CHAT, itemId!)
+    expect(h.agent.steered).toEqual([])
+  })
+
+  it('takes no message of the turn again', async () => {
+    let member: BotGrantLevel = 'full'
+    const h = await setup(ASK, { botModeChosen: undefined }, EVERY_MODE, () => member)
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    h.agent.refuses = [ASK]
+    member = 'read'
+    await h.sessions.capBotChat(CHAT)
+    h.agent.busy!()
+    await failed(h)
+    await settled()
+    expect(h.agent.prompts).toHaveLength(1)
   })
 })
 

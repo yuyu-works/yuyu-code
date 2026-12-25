@@ -134,6 +134,8 @@ export interface OutsideTurn {
   applied: PermissionScope | null
   /** Whether the agent's mode was set for it already. */
   set?: true
+  /** Whether the agent stays in a mode that goes further than its level. */
+  unheld?: true
   /** Whether it runs as the owner's own turns here do: in the session's mode, by its own gate. */
   asOwn?: true
   /** Helpers at work since before it, which the owner or someone at full access had started. */

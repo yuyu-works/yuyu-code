@@ -281,6 +281,10 @@
       "title": "Earlier history is not available",
       "description": "{{agent}} cannot replay sessions, so this one continues without its history."
     },
+    "levelAfterTurn": {
+      "title": "The stricter level starts after this turn",
+      "description": "{{agent}} did not change its mode while it works. Stop the turn if it should not go on as before."
+    },
     "signInNeeded": "{{agent}} needs you to sign in",
     "signedIn": {
       "title": "Signed in to {{agent}}",

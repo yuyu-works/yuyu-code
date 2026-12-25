@@ -1135,7 +1135,13 @@ import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
-import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
+import {
+  isWiderMode,
+  levelLeft,
+  mayShareTurn,
+  OutsideTurns,
+  type LevelPrompt,
+} from './sessions/outside-turns'
 import { Sends } from './sends'
 import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
 import { withoutIdleActivity } from './sessions/activity-time'
@@ -2108,6 +2114,7 @@ export class SessionManager {
       hasHelpers: (live) => this.workingSubagents(live).length > 0,
       helpersOf: (live) => this.workingSubagents(live).map(({ child }) => child.id),
       showNextMode: (live, optionId, mode) => this.showNextMode(live, optionId, mode),
+      tellUnheld: (live) => this.tellUnheld(live),
       drain: (live) =>
         queueMicrotask(() => {
           if (this.isLiveCurrent(live.id, live) && canSend(live.thread.session.status)) {
@@ -46048,29 +46055,46 @@ export class SessionManager {
     const restore = live.record.botTurnRestore
     // Another Bot turn is being set up or runs: its own end puts the mode back.
     if (!restore || live.botTurn || live.outsideTurn || live.deliveringInterSession) return
+    const optionNow = () =>
+      live.thread.session.config.find((candidate) => candidate.id === restore.optionId)
     const forget = () => {
       this.showNextMode(live, restore.optionId, null)
       if (live.record.botTurnRestore !== restore) return
       delete live.record.botTurnRestore
       this.persist(live)
     }
-    const option = live.thread.session.config.find((candidate) => candidate.id === restore.optionId)
-    if (option?.value !== restore.applied) return forget()
-    if (option.idleOnly && live.turn) return
+    const option = optionNow()
+    const wider = isWiderMode(live.record.agentId, option?.value, restore.value)
+    if (option?.value !== restore.applied && !wider) return forget()
+    if (option?.idleOnly && live.turn) return
     // Kettu's own change: no choice of the owner's, and no answer to what waits for them.
     await this.setConfigOptionInternal(live.id, restore.optionId, restore.value, {
       remember: false,
       fromBotLevel: true,
       beforePrompt: true,
     })
-      .then(forget)
+      .then(() => {
+        if (optionNow()?.value === restore.value) forget()
+      })
       .catch((error: unknown) => {
-        // Kept for the next turn's end; until then the session stays in the narrower mode.
+        // Kept for the next turn, which does not run in a mode wider than the user's.
         this.deps.diagnostics.log(
           'warn',
           `Could not put back session ${live.id}'s mode after a Bot's turn: ${(error as Error).message}`,
         )
       })
+  }
+
+  /** Tells the owner that a turn goes on in a wider mode than the level it is held to by now. */
+  private tellUnheld(live: Live): void {
+    const agent = this.deps.agents.name(live.record.agentId)
+    void this.addBotNotice(live.id, {
+      severity: 'warning',
+      title: t('notice.levelAfterTurn.title'),
+      titleTemplate: template('notice.levelAfterTurn.title'),
+      description: t('notice.levelAfterTurn.description', { agent }),
+      descriptionTemplate: template('notice.levelAfterTurn.description', { agent }),
+    })
   }
 
   /**
