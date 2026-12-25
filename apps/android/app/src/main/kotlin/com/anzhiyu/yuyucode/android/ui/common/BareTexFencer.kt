@@ -748,7 +748,7 @@ internal object BareTexFencer {
         var consumed = 0
         var canSettle = true
         var settledEnd = 0
-        var settledTailOut = ""
+        var settledTailOutLen = 0
         var settledFence = initialFence
         var settledInDollarBlock = initialInDollarBlock
         var settledHtmlBlock = initialHtmlBlock
@@ -757,7 +757,7 @@ internal object BareTexFencer {
 
         fun settle() {
             settledEnd = consumed
-            settledTailOut = tailOut.toString()
+            settledTailOutLen = tailOut.length
             settledFence = fence
             settledInDollarBlock = inDollarBlock
             settledHtmlBlock = htmlBlock
@@ -929,6 +929,7 @@ internal object BareTexFencer {
             }
         }
 
+        val settledTailOut = if (live && settledEnd > 0) tailOut.substring(0, settledTailOutLen) else ""
         return ScanResult(
             tailOut = tailOut.toString(),
             needsValidator = needsValidator,

@@ -259,4 +259,52 @@ struct BareTexTests {
     let input = #"a = \frac{b}{c},\qquad d = \sqrt{e}"#
     #expect(BareTex.fence(input, live: false, validate: { _ in throw Boom() }) == input)
   }
+
+  @Test func scansLargeBackslashDocumentLinearlyAndMatchesPerParagraphOutput() {
+    var segments: [String] = []
+    segments.reserveCapacity(501)
+    for k in 0..<501 {
+      if k % 50 == 1 {
+        segments.append(
+          [
+            "\\begin{aligned}",
+            "  a_{\(k)} &= \\frac{b}{c} \\\\",
+            "  d_{\(k)} &= \\sqrt{e}",
+            "\\end{aligned}",
+          ].joined(separator: "\n")
+        )
+      } else {
+        segments.append(
+          [
+            "Row \(k)-1: C:\\workspace\\logs\\segment_\(k) \\alpha \u{65E5}\u{5FD7}\u{8BB0}\u{5F55}",
+            "Row \(k)-2: D:\\builds\\output\\batch_\(k) \\beta \u{65E5}\u{5FD7}\u{8BB0}\u{5F55}",
+            "Row \(k)-3: Use \\frac{a}{b} in prose note \(k) with path C:\\tmp\\v\(k)",
+            "Row \(k)-4: \\\\server\\share\\file_\(k).txt keeps backslash prose intact",
+          ].joined(separator: "\n")
+        )
+      }
+    }
+    let doc = segments.joined(separator: "\n\n")
+    let lineCount = doc.split(separator: "\n", omittingEmptySubsequences: false).count
+    #expect(doc.count >= 100_000)
+    #expect(lineCount >= 2_500)
+
+    let expected = segments
+      .map { BareTex.fence($0, live: false, validate: BareTex.validateDisplayTex) }
+      .joined(separator: "\n\n")
+
+    let start = Date()
+    let full = BareTex.fence(doc, live: false, validate: BareTex.validateDisplayTex)
+    let liveState = BareTex.fenceIncremental(
+      doc + "\n\nTrailing",
+      live: true,
+      validate: BareTex.validateDisplayTex
+    )
+    let elapsed = Date().timeIntervalSince(start)
+
+    #expect(full == expected)
+    #expect(liveState.output == expected + "\n\nTrailing")
+    #expect(liveState.settledOutput == expected + "\n\n")
+    #expect(elapsed < 5.0)
+  }
 }

@@ -302,4 +302,52 @@ class BareTexFencerTest {
         val input = """a = \frac{b}{c},\qquad d = \sqrt{e}"""
         assertEquals(input, BareTexFencer.fenceBareMath(input, live = false, validate = throwingValidator))
     }
+
+    @Test
+    fun `scans large backslash document linearly and matches per-paragraph output`() {
+        val segments = ArrayList<String>(501)
+        for (k in 0 until 501) {
+            if (k % 50 == 1) {
+                segments.add(
+                    listOf(
+                        "\\begin{aligned}",
+                        "  a_{$k} &= \\frac{b}{c} \\\\",
+                        "  d_{$k} &= \\sqrt{e}",
+                        "\\end{aligned}",
+                    ).joinToString("\n"),
+                )
+            } else {
+                segments.add(
+                    listOf(
+                        "Row $k-1: C:\\workspace\\logs\\segment_$k \\alpha \u65e5\u5fd7\u8bb0\u5f55",
+                        "Row $k-2: D:\\builds\\output\\batch_$k \\beta \u65e5\u5fd7\u8bb0\u5f55",
+                        "Row $k-3: Use \\frac{a}{b} in prose note $k with path C:\\tmp\\v$k",
+                        "Row $k-4: \\\\server\\share\\file_$k.txt keeps backslash prose intact",
+                    ).joinToString("\n"),
+                )
+            }
+        }
+        val doc = segments.joinToString("\n\n")
+        val lineCount = doc.count { it == '\n' } + 1
+        assertTrue(doc.length >= 100_000, "expected >= 100k chars, got ${doc.length}")
+        assertTrue(lineCount >= 2_500, "expected >= 2500 lines, got $lineCount")
+
+        val expected = segments.joinToString("\n\n") { segment ->
+            BareTexFencer.fenceBareMath(segment, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR)
+        }
+
+        val startNanos = System.nanoTime()
+        val full = BareTexFencer.fenceBareMath(doc, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR)
+        val liveState = BareTexFencer.fenceBareMathIncremental(
+            "$doc\n\nTrailing",
+            live = true,
+            validate = BareTexFencer.DEFAULT_VALIDATOR,
+        )
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+
+        assertEquals(expected, full)
+        assertEquals("$expected\n\nTrailing", liveState.output)
+        assertEquals("$expected\n\n", liveState.settledOutput)
+        assertTrue(elapsedMs < 5_000L, "expected linear scan under 5000ms, took ${elapsedMs}ms")
+    }
 }

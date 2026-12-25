@@ -799,6 +799,7 @@ public enum BareTex {
   ) -> ScanResult {
     let lines = splitLinesPreservingNewlines(tail)
     var tailOut = ""
+    tailOut.reserveCapacity(tail.utf8.count)
     var needsValidator = false
     var fence = initialFence
     var inDollarBlock = initialInDollarBlock
@@ -808,7 +809,7 @@ public enum BareTex {
     var consumedUtf8 = 0
     var canSettle = true
     var settledEnd = 0
-    var settledTailOut = ""
+    var settledTailOutUtf8 = 0
     var settledFence = initialFence
     var settledInDollarBlock = initialInDollarBlock
     var settledHtmlBlock = initialHtmlBlock
@@ -817,7 +818,7 @@ public enum BareTex {
 
     func settle() {
       settledEnd = consumedUtf8
-      settledTailOut = tailOut
+      settledTailOutUtf8 = tailOut.utf8.count
       settledFence = fence
       settledInDollarBlock = inDollarBlock
       settledHtmlBlock = htmlBlock
@@ -991,6 +992,14 @@ public enum BareTex {
       } else if !nextIsCompleteBlank {
         canSettle = false
       }
+    }
+
+    let settledTailOut: String
+    if live && settledEnd > 0 {
+      let endIdx = tailOut.utf8.index(tailOut.utf8.startIndex, offsetBy: settledTailOutUtf8)
+      settledTailOut = String(tailOut[..<endIdx])
+    } else {
+      settledTailOut = ""
     }
 
     return ScanResult(
