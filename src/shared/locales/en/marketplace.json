@@ -2567,7 +2567,9 @@
       "instructionsOnly": "Instructions only",
       "instructionsOnlyDetail": "It runs no code and asks for no tools.",
       "runsInSandbox": "Runs in Kettu’s sandbox",
-      "sandboxDomains": "It can reach {{domains}} and nothing else."
+      "sandboxDomains": "It can reach {{domains}} and nothing else.",
+      "sandboxDomainsAndCustom": "It can reach {{domains}}, and the addresses you enter in its settings.",
+      "sandboxCustomOnly": "It can reach only the addresses you enter in its settings."
     },
     "skill": {
       "textOnly": "Text only, no code",

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import enMarketplace from './locales/en/marketplace.json'
+import zhMarketplace from './locales/zh-CN/marketplace.json'
 import {
   classifyMcpSignIn,
   cleanItemCopy,
@@ -9,6 +11,7 @@ import {
   formatCountdown,
   formatServiceInputLabel,
   isAgentCardPicked,
+  pluginSandboxDetail,
   stripUrlScheme,
   toggleAgentCardChoice,
 } from './marketplace-item'
@@ -215,5 +218,63 @@ describe('classifyMcpSignIn and curatedMcpPromptKey', () => {
   it('resolves curated prompt bundle keys', () => {
     expect(curatedMcpPromptKey('io.github.github/github-mcp-server')).toBe('github')
     expect(curatedMcpPromptKey('unknown/server')).toBeNull()
+  })
+})
+
+function localeText(catalog: unknown, key: string, domains?: string): string | undefined {
+  let at: unknown = catalog
+  for (const part of key.split('.')) {
+    at = typeof at === 'object' && at !== null ? (at as Record<string, unknown>)[part] : undefined
+  }
+  if (typeof at !== 'string') return undefined
+  return domains !== undefined ? at.replace('{{domains}}', domains) : at
+}
+
+describe('pluginSandboxDetail', () => {
+  it('mentions custom settings addresses when fixed domains and network.custom are both declared', () => {
+    const result = pluginSandboxDetail([
+      'tools',
+      'network:api.example.com',
+      'network:*.cdn.example.com',
+      'network.custom',
+    ])
+    expect(result).toEqual({
+      key: 'redesign.needs.sandboxDomainsAndCustom',
+      domains: 'api.example.com, *.cdn.example.com',
+    })
+    const domains = 'domains' in result ? result.domains : undefined
+    expect(localeText(enMarketplace, result.key, domains)).toBe(
+      'It can reach api.example.com, *.cdn.example.com, and the addresses you enter in its settings.',
+    )
+    expect(localeText(zhMarketplace, result.key, domains)).toBe(
+      '仅可访问 api.example.com, *.cdn.example.com，以及你在它的设置里填写的地址。',
+    )
+  })
+
+  it('describes custom settings addresses when only network.custom is declared', () => {
+    const result = pluginSandboxDetail(['tools', 'network.custom'])
+    expect(result).toEqual({ key: 'redesign.needs.sandboxCustomOnly' })
+    expect(localeText(enMarketplace, result.key)).toBe(
+      'It can reach only the addresses you enter in its settings.',
+    )
+    expect(localeText(zhMarketplace, result.key)).toBe('仅可访问你在它的设置里填写的地址。')
+  })
+
+  it('keeps existing sandbox copy when network.custom is not declared', () => {
+    const fixedOnly = pluginSandboxDetail(['network:api.example.com'])
+    expect(fixedOnly).toEqual({
+      key: 'redesign.needs.sandboxDomains',
+      domains: 'api.example.com',
+    })
+    const domains = 'domains' in fixedOnly ? fixedOnly.domains : undefined
+    expect(localeText(enMarketplace, fixedOnly.key, domains)).toBe(
+      'It can reach api.example.com and nothing else.',
+    )
+    expect(localeText(zhMarketplace, fixedOnly.key, domains)).toBe(
+      '仅可访问 api.example.com，无法连接其他地址。',
+    )
+
+    expect(pluginSandboxDetail(['tools'])).toEqual({ key: 'plugin.script.runsNote' })
+    expect(pluginSandboxDetail([])).toEqual({ key: 'plugin.script.runsNote' })
   })
 })
