@@ -70,7 +70,11 @@ export class Screen {
         this.did.push('scan');
         return this.scans.shift() ?? { result: 'left', text: '' };
       },
-      openTeam: (teamId, page) => { this.did.push(`open ${teamId} ${page}`.trim()); },
+      openTeam: (teamId, page) => {
+        this.did.push(`open ${teamId} ${page}`.trim());
+        // The app tells the pages of the other team at once.
+        this.flows.update();
+      },
       hasComputers: () => this.hasComputers, showComputers: () => this.did.push('computers'),
       show: (view) => {
         const id = view?.id ?? '';

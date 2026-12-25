@@ -402,9 +402,15 @@ async function withMembership(isIn = true) {
 }
 
 test('the code for another team of the user leads there first', async () => {
-  const { lin, open, other, screen, tap, teamOf } = await withMembership();
+  const { app, lin, open, other, screen, tap, teamOf } = await withMembership();
   const next = await newcomer(other, lin);
   const { requestId } = next.asking;
+  const { readCode } = app.desk;
+  let asked = 0;
+  app.desk.readCode = (code) => {
+    asked++;
+    return readCode.call(app.desk, code);
+  };
   screen.willScan(next.code);
   await open();
   assert.deepEqual(await screen.shows('over another-team'), ['这是会员组的核准码', '切到会员组']);
@@ -414,6 +420,8 @@ test('the code for another team of the user leads there first', async () => {
   assert.deepEqual([lines[1], screen.did], [
     '它会用你的账号进会员组，看到你能看到的项目。', ['scan', `open ${other.teamId}`],
   ]);
+  await calm();
+  assert.equal(asked, 1, 'what the code says is known already');
   tap('核准');
   assert.equal((await screen.shows('over approved'))[1], '新手机能打开会员组了。较早的内容会慢慢补齐。');
   assert.equal(teamOf(other).content.devices.length, 3);

@@ -392,10 +392,11 @@ export class TeamLetInFlow extends TeamRevoker {
     if (scan !== null) {
       this.outcome = null;
       this.elsewhere = null;
+      // Before the team opens, which has the pages look how things stand.
+      this.found(scan);
       if (scan.result !== 'not-in') {
         this.host.openTeam(scan.teamId, '');
       }
-      this.found(scan);
     }
   }
 
