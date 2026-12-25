@@ -345,9 +345,16 @@ test('an incoming invite opens its preview and joins only after the page action'
   app.desk.preview = async (input) => { seen.push(['preview', input]); return preview; };
   app.desk.join = async (input, selected) => { seen.push(['join', input, selected]); return null; };
   pages.parts.accountSession.state = { status: 'signedIn', reading: { account: { id: app.desk.state().servers[0].accountId } } };
+  // It may come while the app is locked, and waits for the user then.
+  page.security = { locked: true };
+  page.onSecurityChange();
   pending = invite;
   page.teamInviteArrival = 1;
   page.consumeTeamInvite();
+  await soon();
+  assert.deepEqual([page.teamStep, seen, pending], [null, [], invite]);
+  page.security = { locked: false };
+  page.onSecurityChange();
   await soon();
   has(says(), '邀请里的团队', '林晓');
   assert.deepEqual(seen, [['preview', invite]]);
