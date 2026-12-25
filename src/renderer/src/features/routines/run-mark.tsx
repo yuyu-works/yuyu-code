@@ -1,6 +1,6 @@
 // The small mark a run shows before its time.
 
-import { Cancel01Icon, CheckmarkCircle02Icon } from '@hugeicons/core-free-icons'
+import { AlertCircleIcon, Cancel01Icon, CheckmarkCircle02Icon } from '@hugeicons/core-free-icons'
 import type { RunStatus } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -13,7 +13,7 @@ export function RunMark({ status }: { status: RunStatus }) {
     case 'timed_out':
       return <Icon icon={Cancel01Icon} size={14} />
     case 'waiting':
-      return <span aria-hidden data-kettu-slot="status-dot" className="k-rs__dot" />
+      return <Icon icon={AlertCircleIcon} size={14} />
     case 'running':
       // A turn's 3x3 dot matrix, as the session's own status line shows its agent at work.
       return <TurnDots phase="working" className="text-(--attention)" />

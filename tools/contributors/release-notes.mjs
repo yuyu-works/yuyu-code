@@ -36,7 +36,7 @@ async function githubJson(url, token) {
   const headers = {
     accept: 'application/vnd.github+json',
     'x-github-api-version': '2022-11-28',
-    'user-agent': 'kettu-contributors',
+    'user-agent': 'yuyu-contributors',
   }
   if (token) headers.authorization = `Bearer ${token}`
   const response = await fetch(url, { headers })
@@ -67,7 +67,7 @@ async function fetchClosingIssuesGraphQL(repo, prNumber, token) {
         accept: 'application/vnd.github+json',
         authorization: `Bearer ${token}`,
         'content-type': 'application/json',
-        'user-agent': 'kettu-contributors',
+        'user-agent': 'yuyu-contributors',
       },
       body: JSON.stringify({
         query: `query($owner: String!, $name: String!, $number: Int!) {

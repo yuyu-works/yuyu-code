@@ -2,8 +2,6 @@
 // deliverable card opens live preview + export right beside the Personal Agent conversation.
 
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -24,6 +22,8 @@ import {
 import { useTranslation } from 'react-i18next'
 import { portErrorCode } from '@shared/port-rpc'
 import { onAppEvent } from '@renderer/app/events'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { Button } from '@renderer/components/ui/button'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -54,7 +54,7 @@ import './personal-agent.css'
 
 const DEFAULT_BOT_ARTIFACT_WIDTH = 620
 
-const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
+const ArtifactViewer = lazyPart(() => import('@renderer/features/artifacts/artifact-viewer'))
 
 export function BotArtifactDrawer({
   target,
@@ -431,7 +431,7 @@ export function BotArtifactDrawer({
                 )
               }
             >
-              <Suspense
+              <PartBoundary
                 fallback={
                   <div className="flex flex-col gap-3 p-4">
                     <Skeleton className="h-5 w-44" />
@@ -450,7 +450,7 @@ export function BotArtifactDrawer({
                   proxy={route.proxy}
                   onErrorChange={handleViewerError}
                 />
-              </Suspense>
+              </PartBoundary>
             </ErrorBoundary>
           )}
         </div>

@@ -10,6 +10,7 @@ import {
   type SwitchAgentAvailabilityInput,
   type SwitchAgentCandidate,
 } from './limit-reached-notice'
+import { holdingLimit } from './plan-limits'
 import enSession from './locales/en/session.json'
 import enSettings from './locales/en/settings.json'
 import enTasks from './locales/en/tasks.json'
@@ -53,6 +54,7 @@ function baseNoticeInput(
     origin: 'user',
     agentName: 'Claude Code',
     accountLabel: 'Claude Max',
+    lastTurn: { reason: 'limit', endedAt: NOW - 30_000 },
     now: NOW,
     ...overrides,
   }
@@ -99,6 +101,7 @@ describe('resolveLimitReachedNotice', () => {
     const limit = { window: 'quota', label: 'Quota', account: 'Google Antigravity', resetsAt: null }
     const lastTurn: LastTurn = { reason: 'limit', endedAt: NOW, limit }
     expect(resolveLimitReachedNotice(baseNoticeInput({ accountLabel: null, lastTurn }))).toEqual({
+      kind: 'stopped',
       ...limit,
       source: 'last_turn',
       continuesAt: null,
@@ -113,6 +116,7 @@ describe('resolveLimitReachedNotice', () => {
     )
 
     expect(notice).toEqual({
+      kind: 'stopped',
       source: 'live',
       window: 'five_hour',
       label: '5-hour',
@@ -229,6 +233,7 @@ describe('resolveLimitReachedNotice', () => {
     )
 
     expect(notice).toEqual({
+      kind: 'stopped',
       source: 'last_turn',
       window: 'five_hour',
       label: '5-hour',
@@ -521,6 +526,39 @@ describe('resolveLimitReachedNotice', () => {
 
     expect(notice?.account).toBe('Codex')
     expect(notice?.source).toBe('live')
+  })
+
+  it('says nothing about a used-up window the last turn finished under', () => {
+    for (const lastTurn of [null, { reason: 'end_turn' as const, endedAt: NOW - 30_000 }]) {
+      expect(
+        resolveLimitReachedNotice(baseNoticeInput({ limits: [planLimit()], lastTurn })),
+      ).toBeNull()
+    }
+  })
+
+  it('tells that a model the plan does not count still works', () => {
+    const choices = [
+      { value: 'swe', name: 'Any name', description: 'Fast coding model \u00b7 Free' },
+      { value: 'paid', name: 'Free Spirit', description: 'Not free of charge \u00b7 $$' },
+    ]
+    const daily = planLimit({ window: '1_day', label: 'Daily' })
+    const finished = { reason: 'end_turn' as const, endedAt: NOW - 30_000 }
+    const notice = (model: string, lastTurn: LastTurn) =>
+      resolveLimitReachedNotice(
+        baseNoticeInput({ config: [modelConfig(model, choices)], limits: [daily], lastTurn }),
+      )
+
+    expect(notice('swe', finished)).toMatchObject({ kind: 'other_models', window: '1_day' })
+    expect(notice('paid', finished)).toBeNull()
+    expect(notice('paid', { reason: 'limit', endedAt: NOW })?.kind).toBe('stopped')
+    // After a switch from the stopped model to the free one.
+    expect(notice('swe', { reason: 'limit', endedAt: NOW })?.kind).toBe('other_models')
+
+    const agent = (value: string) => modelConfig(value, choices)
+    expect(holdingLimit([daily], agent('swe'), NOW)).toBeNull()
+    expect(holdingLimit([daily], agent('paid'), NOW)?.reached).toBe(true)
+    const own = planLimit({ window: 'seven_day_swe', label: 'Weekly \u00b7 Any name' })
+    expect(holdingLimit([daily, own], agent('swe'), NOW)?.limit.window).toBe('seven_day_swe')
   })
 })
 

@@ -31,6 +31,7 @@ import {
   isFailedWithoutSession,
   routineState,
   runAt,
+  runDelivery,
   runEntries,
   runningFor,
   stripRuns,
@@ -101,8 +102,9 @@ function Row({
   tabbable,
   onFocus,
   end,
+  delivery = null,
   children,
-}: RowProps & { end: ReactNode; children: ReactNode }) {
+}: RowProps & { end: ReactNode; delivery?: string | null; children: ReactNode }) {
   const { t } = useTranslation('routines')
   const now = useNow()
   const id = useId()
@@ -117,13 +119,20 @@ function Row({
         <span>{at !== null && clockTime(at)}</span>
         {fresh && <span className="sr-only"> {t('tip.new')}</span>}
       </b>
-      <span className="k-ro__said">
-        {run.trigger !== 'schedule' && (
-          <span className="k-ro__how">
-            {t(run.trigger === 'manual' ? 'detail.results.byHand' : 'detail.results.caughtUp')}
+      <span className="k-ro__body">
+        <span className="k-ro__said">
+          {run.trigger !== 'schedule' && (
+            <span className="k-ro__how">
+              {t(run.trigger === 'manual' ? 'detail.results.byHand' : 'detail.results.caughtUp')}
+            </span>
+          )}
+          {children}
+        </span>
+        {delivery && (
+          <span className="k-ro__delivery" data-delivery={run.delivery?.state}>
+            {delivery}
           </span>
         )}
-        {children}
       </span>
       <small>
         {end}
@@ -203,6 +212,7 @@ function EndedRow({ skipped, ...row }: RowProps & { skipped: number }) {
   const { t } = useTranslation('routines')
   const { run } = row
   const { word, tone, line } = runSays(run)
+  const delivery = runDelivery(run)
   const end =
     run.status === 'skipped'
       ? skipped > 1
@@ -212,7 +222,7 @@ function EndedRow({ skipped, ...row }: RowProps & { skipped: number }) {
         ? null
         : roughDuration(run.workingMs)
   return (
-    <Row {...row} end={end}>
+    <Row {...row} end={end} delivery={delivery}>
       {word !== null && <Chip tone={tone}>{word}</Chip>}
       {line}
     </Row>

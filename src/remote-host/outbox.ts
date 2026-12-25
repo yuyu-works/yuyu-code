@@ -10,7 +10,7 @@
 import { MAX_MESSAGE, type Channel, type ChannelMessage } from '@shared/remote/channel'
 import { MAX_PACE_MS, type Resync } from '@shared/remote/protocol'
 import type { Transport } from '@shared/remote/transport'
-import { coalescePatches, type Patch } from '@shared/thread'
+import { coalescePatches, sameEpoch, type Patch } from '@shared/thread'
 import { HIGH_WATER } from './downloads'
 import { START_WINDOW, StreamWindow, type Departure } from './stream-window'
 
@@ -110,6 +110,8 @@ export type OutboxTrace =
       method: string
       /** 回答所属会话 ID（若该请求作用于特定会话，防止同会话补丁越过自身回答）。 */
       sessionId?: string
+      /** The terminal a `terminals.*` request named. */
+      terminalId?: string
       /** 请求完成解密的时刻（毫秒）。 */
       startedAt: number
       error?: string
@@ -157,12 +159,16 @@ export interface OutboxOptions {
 interface Part {
   from: number
   seq: number
+  epoch?: string
   patches: Patch[]
   size: number
 }
 
+const ALL_TERMINALS = Symbol('all terminals')
+
 interface Batch {
   sessionId: string
+  epoch?: string
   /** What merged into it, in order; a slow link takes it in pieces of these. */
   parts: Part[]
   /** What comes now may not go with it: an answer about the session did, or it goes in pieces. */
@@ -197,6 +203,10 @@ interface Entry {
   passed: number
   /** An event, which never passes an answer from before it: the answer may say what was then. */
   event: boolean
+  /** The terminal a `terminal.*` event is about. */
+  terminalEvent: string | null
+  /** The terminal an answer to `terminals.*` is about, `ALL_TERMINALS` when it names none. */
+  terminalAnswer: string | typeof ALL_TERMINALS | null
   /** Its number once written, counted from 1. */
   seq: number
   /** A `session.patches` event's batch, which later ones of its session may merge into. */
@@ -698,6 +708,7 @@ export class Outbox {
       if (waiting.batch?.sessionId !== batch.sessionId) continue
       if (waiting.batch.closed) return false
       if (waiting.batch.parts.at(-1)!.seq + 1 !== batch.parts[0]!.from) return false
+      if (!sameEpoch(waiting.batch, batch)) return false
       if (waiting.size + size > this.limits.mergedBytes) return false
       if (
         this.shown &&
@@ -874,6 +885,7 @@ export class Outbox {
     const seen = new Set<Lane>()
     const keys = new Set<string>()
     const patched = new Set<string>()
+    const terminalEvents = new Set<string>()
     const answered = new Set<string | null>()
     const room = this.roomForShort()
     let resync = false
@@ -890,6 +902,14 @@ export class Outbox {
       } else if (entry.event || BEHIND.has(lane)) {
         held ||= answered.size > 0
       }
+      // A terminal's output before the answer to `terminals.attach` is in the answer's replay, which
+      // devices tell by the order alone.
+      if (entry.terminalAnswer !== null) {
+        held ||=
+          entry.terminalAnswer === ALL_TERMINALS
+            ? terminalEvents.size > 0
+            : terminalEvents.has(entry.terminalAnswer)
+      }
       // Within these three the next may go when the first is held; the others stay in order.
       const loose = lane === 'asked' || lane === 'long' || lane === 'front'
       if (lane === 'rest') held ||= entry !== this.queued[0]
@@ -901,6 +921,7 @@ export class Outbox {
       seen.add(lane)
       if (key !== null) keys.add(key)
       if (batch) patched.add(batch.sessionId)
+      if (entry.terminalEvent !== null) terminalEvents.add(entry.terminalEvent)
       if (holdsEvents(entry)) answered.add(sessionId)
       if (entry.resync) resync = true
     }
@@ -957,7 +978,7 @@ export class Outbox {
     let { message, size } = entry
     let count = batch?.parts.length ?? 1
     if (batch && count > 1) {
-      message = messageOf(batch.sessionId, batch.parts)
+      message = messageOf(batch.sessionId, batch.parts, batch.epoch)
       size = Buffer.byteLength(JSON.stringify(message.value))
       if (size > room) {
         // Text that merges takes less than its parts did, and a part as much less as the whole.
@@ -982,8 +1003,10 @@ export class Outbox {
     entry.size -= taken
     entry.merged -= count
     this.queuedBytes -= taken
-    if (batch.parts.length === 1) entry.message = messageOf(batch.sessionId, batch.parts)
-    message = messageOf(batch.sessionId, parts)
+    if (batch.parts.length === 1) {
+      entry.message = messageOf(batch.sessionId, batch.parts, batch.epoch)
+    }
+    message = messageOf(batch.sessionId, parts, batch.epoch)
     size = Buffer.byteLength(JSON.stringify(message.value))
     const quick = isQuick(entry, lane, size, small)
     return { ...entry, batch: { ...batch, parts }, message, size, lane, quick, merged: count }
@@ -1068,6 +1091,7 @@ function entryOf(
   const method = trace?.kind === 'answer' ? trace.method : null
   const lane = laneFor(message, size, method, smallMessageBytes)
   const { event } = (value ?? {}) as { event?: unknown }
+  const isAnswer = ANSWER_TYPES.has(type)
   return {
     message,
     size,
@@ -1076,10 +1100,12 @@ function entryOf(
     quick: lane === 'list' && isPressing(event, size, smallMessageBytes),
     news: false,
     sessionId,
-    isAnswer: ANSWER_TYPES.has(type),
+    isAnswer,
     afterPatches: method !== null && AFTER_PATCHES.has(method),
     passed: 0,
     event: type === 'event' && batch === null,
+    terminalEvent: terminalOfEvent(value),
+    terminalAnswer: isAnswer ? terminalOfAnswer(value, trace) : null,
     seq: 0,
     batch,
     key: stateKey(value),
@@ -1194,10 +1220,39 @@ function eventSessionId(value: unknown): string | null {
   return null
 }
 
+/** The terminal a `terminal.*` event is about. */
+function terminalOfEvent(value: unknown): string | null {
+  const event = (value as { type?: unknown; event?: unknown } | null)?.event as
+    { type?: unknown; id?: unknown; info?: { id?: unknown } } | null | undefined
+  if (typeof event?.type !== 'string' || !event.type.startsWith('terminal.')) return null
+  const id = event.id ?? event.info?.id
+  return typeof id === 'string' ? id : null
+}
+
+/** The terminal an answer is about: the one its request named, or the one it made. */
+function terminalOfAnswer(
+  value: unknown,
+  trace: OutboxTrace | null,
+): string | typeof ALL_TERMINALS | null {
+  if (trace?.kind !== 'answer' || !trace.method.startsWith('terminals.')) return null
+  const made = (value as { result?: { id?: unknown } | null }).result?.id
+  return trace.terminalId ?? (typeof made === 'string' ? made : ALL_TERMINALS)
+}
+
 /** The message of batches that go as one, which says the first seq it covers. */
-function messageOf(sessionId: string, parts: Part[]): { kind: 'json'; value: unknown } {
+function messageOf(
+  sessionId: string,
+  parts: Part[],
+  epoch?: string,
+): { kind: 'json'; value: unknown } {
   const patches = coalescePatches(parts.flatMap((part) => part.patches))
-  const batch = { sessionId, seq: parts.at(-1)!.seq, from: parts[0]!.from, patches }
+  const batch = {
+    sessionId,
+    seq: parts.at(-1)!.seq,
+    from: parts[0]!.from,
+    ...(epoch === undefined ? {} : { epoch }),
+    patches,
+  }
   return { kind: 'json', value: { type: 'event', event: { type: 'session.patches', batch } } }
 }
 
@@ -1208,14 +1263,20 @@ function batchOf(value: unknown): Batch | null {
   if (type !== 'event' || typeof event !== 'object' || event === null) return null
   const { type: kind, batch } = event as { type?: unknown; batch?: unknown }
   if (kind !== 'session.patches' || typeof batch !== 'object' || batch === null) return null
-  const { sessionId, seq, from, patches } = batch as Record<string, unknown>
+  const { sessionId, seq, from, epoch, patches } = batch as Record<string, unknown>
   if (typeof sessionId !== 'string' || typeof seq !== 'number' || !Number.isSafeInteger(seq))
     return null
   if (from !== undefined && (typeof from !== 'number' || !Number.isSafeInteger(from) || from > seq))
     return null
   if (!Array.isArray(patches)) return null
   const part = { from: from ?? seq, seq, patches: [...(patches as Patch[])], size: 0 }
-  return { sessionId, parts: [part], closed: false, awaited: false }
+  return {
+    sessionId,
+    ...(typeof epoch === 'string' ? { epoch } : {}),
+    parts: [part],
+    closed: false,
+    awaited: false,
+  }
 }
 
 /**
@@ -1227,6 +1288,7 @@ function batchOf(value: unknown): Batch | null {
  */
 const WHOLE_STATES: ReadonlySet<string> = new Set([
   'projects.changed',
+  'projects.folderChangeChanged',
   'environment.changed',
   'proxy.healthChanged',
   'git.tools',
@@ -1283,7 +1345,7 @@ function botOfWork(value: unknown): string | null {
 }
 
 /** What a message says the whole of, when the newest one makes the ones before it worthless. */
-function stateKey(value: unknown): string | null {
+export function stateKey(value: unknown): string | null {
   if (typeof value !== 'object' || value === null) return null
   const { type, event } = value as { type?: unknown; event?: unknown }
   if (typeof type === 'string' && CHANNEL_STATES.has(type)) return type
@@ -1362,6 +1424,8 @@ function stateKey(value: unknown): string | null {
       if (typeof fields.removedId === 'string') return idKey('agentInbox', fields.removedId)
       return null
     }
+    case 'reminder.changed':
+      return idKey('reminder', of('reminder').id ?? fields.removedId)
     default:
       return typeof kind === 'string' && WHOLE_STATES.has(kind) ? kind : null
   }

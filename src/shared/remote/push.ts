@@ -21,6 +21,7 @@
 // over the channel, which hashes to that id.
 
 import type { NotificationTemplates } from '../message-templates'
+import type { AttentionParts } from '../attention-parts'
 import { currentPrimitives, type KeyPair } from './primitives'
 import { decodeRelayBytes, encodeRelayBytes, relayOrigin, type RelayKey } from './relay'
 import {
@@ -30,6 +31,7 @@ import {
   type WebPushSubscription,
 } from './web-push'
 import { PUSH_URL as YUYU_PUSH_URL } from '@shared/yuyu/brand'
+import { wholeJson } from '../whole-text'
 
 /** The first protocol version in which a device may ask the host for notifications. */
 export const PUSH_VERSION = 4
@@ -97,6 +99,8 @@ export type ApnsEnvironment = 'production' | 'sandbox'
 export const LIVE_ACTIVITY_V1 = 1
 /** Multi-state Live Activity payload version (`waiting`, `error`, `running`, `limit`, `turn-ended`). */
 export const LIVE_ACTIVITY_V2 = 2
+/** Adds `waitsOnBackground` and `backgroundTasks` to `turn-ended`, which v2 would show as done. */
+export const LIVE_ACTIVITY_V3 = 3
 
 const MAX_ACTIVITY_VERSION = 100
 
@@ -106,7 +110,8 @@ export interface PushTarget {
   /**
    * The Live Activity tokens: `start` starts one by push, `update` reaches the one running now,
    * which the device sends once the activity has it. `version` declares the highest Live Activity
-   * payload version the device supports (omitted or 1 = legacy waiting-only; 2 = multi-state v2).
+   * payload version the device supports (omitted or 1 = legacy waiting-only; 2 = multi-state v2;
+   * 3 = v2 that tells a reply whose background tasks still run from one that is done).
    * `key` is an optional dedicated X25519 public key (32 bytes, base64url) used solely for sealing
    * Live Activity envelopes so widget extensions can decrypt without hitting iOS Keychain/securityd.
    */
@@ -221,6 +226,12 @@ export function supportsRichLiveActivity(push: DevicePush): boolean {
   const version = push.target?.activity?.version ?? LIVE_ACTIVITY_V1
   if (version < LIVE_ACTIVITY_V2) return false
   return push.choices.liveActivityProgress !== false
+}
+
+/** Whether a device's Live Activity can say that a reply's background tasks still run. */
+export function supportsBackgroundActivity(push: DevicePush): boolean {
+  const version = push.target?.activity?.version ?? LIVE_ACTIVITY_V1
+  return version >= LIVE_ACTIVITY_V3 && supportsRichLiveActivity(push)
 }
 
 /** Decodes a canonical base64url 32-byte X25519 Live Activity public key, or null if invalid. */
@@ -384,6 +395,8 @@ export type PushEvent =
       actions?: PushActions
       actionKind?: 'execute' | 'edit' | 'review' | 'question'
       quickOptions?: LiveQuickOptions
+      /** What the title and body are made of, sent only with them and where there is room. */
+      parts?: AttentionParts
     }
   | {
       kind: 'turn-ended'
@@ -397,6 +410,13 @@ export type PushEvent =
       requestId?: string
       deliverableCount?: number
       primaryDeliverable?: PushPrimaryDeliverable
+      parts?: AttentionParts
+      /** A Live Activity's, from v3: the reply is in, but what it left in the background runs on. */
+      waitsOnBackground?: true
+      /** How many such tasks run, without scheduled wake-ups; absent when they cannot be counted. */
+      backgroundTasks?: number
+      /** With `waitsOnBackground`: the user keeps details off the Lock Screen. */
+      redacted?: true
     }
   | {
       kind: 'error'
@@ -434,6 +454,7 @@ export type PushEvent =
       diffAdded?: number
       diffRemoved?: number
       quickOptions?: LiveQuickOptions
+      parts?: AttentionParts
     }
   /** 实时活动运行中态：当前焦点会话、启动时刻、实时阶段与可选 Plan 进度。 */
   | {
@@ -543,7 +564,7 @@ export async function sealPush(
   if (devicePublicKey.length !== KEY_BYTES) throw new RangeError('An X25519 key is 32 bytes')
   const primitives = currentPrimitives()
   const pair = ephemeral ?? (await primitives.generateKeyPair(false))
-  const body = encoder.encode(JSON.stringify(content))
+  const body = encoder.encode(wholeJson(JSON.stringify(content)))
   const signature = await hostKey.sign(contentText(devicePublicKey, pair.publicKey, body))
   const shared = await primitives.dh(pair.privateKey, devicePublicKey)
   const { key, nonce } = await envelopeKeys(shared, pair.publicKey, devicePublicKey)

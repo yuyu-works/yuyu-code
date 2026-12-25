@@ -1,12 +1,15 @@
 import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-write'
 import { DamagedRecords } from './damaged-records'
 import { tempFolder } from './testing/temp'
 
 let dir: string
 let state: string
 const log = (): void => {}
+
+afterEach(clearBlockedFileWrites)
 
 beforeEach(async () => {
   dir = await tempFolder('kettu-damaged-')
@@ -137,14 +140,14 @@ it('says whether what did not read is written down, and keeps it once', async ()
   const backup = await copyOf('sessions.json')
   const file = path.join(state, 'damaged-records.json')
   const damaged = await loaded()
-  // Nothing can be written where the write's own file should go.
-  await mkdir(`${file}.tmp`)
+  // Nothing can be written to the damaged-records file.
+  const unblock = blockFileWrites(file)
   const found = { backup, records: [{ id: 's1' }, { id: 's2' }] }
   expect(await damaged.note('sessions', found)).toBe(false)
   expect(damaged.mayBe('sessions', 's1')).toBe(true)
   expect((await loaded()).mayBe('sessions', 's1')).toBe(false)
 
-  await rm(`${file}.tmp`, { recursive: true })
+  unblock()
   expect(await damaged.note('sessions', found)).toBe(true)
   const next = await loaded()
   expect(next.mayBe('sessions', 's1')).toBe(true)

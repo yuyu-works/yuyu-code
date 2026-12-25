@@ -2,6 +2,8 @@
 // as one line the way the thread names it, and attachments by their names. Tool output, thoughts
 // and Kettu's own records stay out.
 
+import { emptyReplyPrompt } from '@shared/empty-reply'
+import { codeSpan, joinBlocks, messageMarkdown, numberRepeats } from '@shared/markdown-export'
 import {
   kettuEventFrom,
   sessionReportFrom,
@@ -11,7 +13,6 @@ import {
   type ToolEntry,
   type UserContent,
 } from '@shared/thread'
-import type { ToolLabel } from './entries/helpers'
 
 /** The words the file is written in, in the interface language. */
 export interface ExportWords {
@@ -25,6 +26,8 @@ export interface ExportWords {
   video: string
   subagent: string
   startedSession: (title: string | null) => string
+  /** In place of a reply that was empty. */
+  emptyReply: string
   failed: string
   cancelled: string
   /** Between a tool's name and what it acts on, as the thread writes it. */
@@ -33,7 +36,11 @@ export interface ExportWords {
 
 export interface ExportContext {
   /** A finished call's label, as the thread names it. */
-  toolLabel: (entry: ToolEntry) => ToolLabel
+  toolLabel: (entry: ToolEntry) => {
+    verb: string | null
+    target: string | null
+    kind: 'path' | 'command' | 'title' | 'tool'
+  }
   /** A session's title by its id, null where the window does not know it. */
   sessionTitle: (id: string) => string | null
   words: ExportWords
@@ -57,14 +64,6 @@ export function modelName(session: Pick<SessionView, 'config'> | undefined): str
   return option.choices?.find((choice) => choice.value === option.value)?.name ?? null
 }
 
-/** Text as an inline code span, whatever backticks it holds. */
-function code(text: string): string {
-  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length))
-  const fence = '`'.repeat(longest + 1)
-  const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : ''
-  return `${fence}${pad}${text}${pad}${fence}`
-}
-
 function oneLine(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim()
   const chars = Array.from(line)
@@ -80,7 +79,7 @@ function refName(ref: ContentRef, images: () => number, words: ExportWords): str
     case 'video':
       return ref.name ?? words.video
     case 'link':
-      return ref.name || ref.uri
+      return ref.name || oneLine(ref.uri)
     case 'attachment':
       return ref.attachment.name
     case 'terminal':
@@ -96,10 +95,13 @@ function refName(ref: ContentRef, images: () => number, words: ExportWords): str
 /** A message's text as written, then its attachments by name on a line of their own. */
 function body(text: string[], refs: ContentRef[], words: ExportWords): string {
   let image = 0
-  const names = refs.map((ref) => code(oneLine(refName(ref, () => ++image, words))))
-  const parts = text.map((part) => part.trim()).filter((part) => part !== '')
-  if (names.length > 0) parts.push(`${words.attachments}: ${names.join(', ')}`)
-  return parts.join('\n\n')
+  const names = numberRepeats(refs.map((ref) => codeSpan(refName(ref, () => ++image, words))))
+  // Closed as a whole: a block may go on in the text after an attachment.
+  const written = messageMarkdown(text.filter((part) => part.trim() !== '').join('\n\n'))
+  return joinBlocks([
+    written,
+    ...(names.length > 0 ? [`${words.attachments}: ${names.join(', ')}`] : []),
+  ])
 }
 
 function userBody(content: UserContent[], words: ExportWords): string {
@@ -120,7 +122,7 @@ function stepText(entry: ToolEntry, context: ExportContext): string {
     label.target === null
       ? null
       : label.kind === 'path' || label.kind === 'command'
-        ? code(oneLine(label.target))
+        ? codeSpan(oneLine(label.target))
         : oneLine(label.target)
   const name =
     label.verb && target
@@ -139,6 +141,10 @@ function stepText(entry: ToolEntry, context: ExportContext): string {
 export function exportItems(entries: readonly ThreadEntry[], context: ExportContext): ExportItem[] {
   const { words } = context
   const items: ExportItem[] = []
+  const thread = {
+    order: entries.map((entry) => entry.id),
+    byId: Object.fromEntries(entries.map((entry) => [entry.id, entry])),
+  }
   for (const entry of entries) {
     switch (entry.kind) {
       case 'user': {
@@ -164,9 +170,14 @@ export function exportItems(entries: readonly ThreadEntry[], context: ExportCont
         break
       }
       case 'decision': {
-        if (entry.fallbackMarkdown) items.push({ kind: 'reply', text: entry.fallbackMarkdown })
+        const text = messageMarkdown(entry.fallbackMarkdown)
+        if (text) items.push({ kind: 'reply', text })
         break
       }
+      case 'turn_end':
+        if (emptyReplyPrompt(thread, entry.id))
+          items.push({ kind: 'reply', text: words.emptyReply })
+        break
       case 'tool':
         items.push({ kind: 'step', text: stepText(entry, context) })
         break
@@ -250,5 +261,5 @@ export function conversationMarkdown(
     }
   }
   endSteps()
-  return `${blocks.join('\n\n')}\n`
+  return `${joinBlocks(blocks)}\n`
 }

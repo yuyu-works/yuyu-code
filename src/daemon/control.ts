@@ -47,6 +47,7 @@ import {
   type ReportBuildResult,
   type ReportRequest,
 } from '@shared/report'
+import { checkListen, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RelayReport } from '@shared/remote/status'
 import type { OwnRelayCheck } from '@shared/remote/own-relay'
@@ -116,6 +117,8 @@ export interface DirectReport {
   web?: boolean
   /** The owner's own addresses, which devices try first. */
   own: DirectAddress[]
+  /** What the owner picked to listen on, or null for every address; absent from older daemons. */
+  listen?: DirectListen
   /** As the remote host runs them, or null while remote access is not running. */
   status: DirectStatus | null
 }
@@ -127,6 +130,11 @@ export const ADDRESS_PROBLEM =
 
 /** What the app says when a port is not one the owner may pick. */
 export const PORT_PROBLEM = `Use a port from ${MIN_OWN_PORT} to 65535`
+
+/** What the CLI says when what to listen on is not named as it should be. */
+export const LISTEN_PROBLEM =
+  'Name all, or interfaces and IP addresses to listen on, such as tailscale0, eth0/ipv4 or ' +
+  '100.64.0.1; never 0.0.0.0 or ::'
 
 /** 运行中守护进程上报的受重启影响工作快照（供 `kettu restart` / `kettu update` 检测使用）。 */
 export interface DaemonBusyWorkReport {
@@ -185,6 +193,8 @@ export interface ControlCalls {
   /** Adds an address of the owner's own, which devices online get at once. */
   'direct.add': { params: DirectAddress; result: DirectReport }
   'direct.remove': { params: DirectAddress; result: DirectReport }
+  /** Listens on every address, or only on the interfaces and addresses named. */
+  'direct.listen': { params: { listen: DirectListen }; result: DirectReport }
   /** Enables or disables the cleartext LAN HTTP web client on the direct port. */
   'direct.web': { params: { enabled: boolean }; result: DirectReport }
   /** Whether paired web clients may manage relays, discovery, and device pairing on this host. */
@@ -193,7 +203,7 @@ export interface ControlCalls {
   'web-admin.set': { params: { enabled: boolean }; result: WebAdminReport }
   /** Whether devices may use this computer's terminal. */
   'terminal.get': { params: undefined; result: TerminalReport }
-  /** Allows devices the terminal, or stops allowing it, which closes their terminals at once. */
+  /** Kept from when devices had to be allowed the terminal; anything but allowing it is refused. */
   'terminal.set': { params: { allowed: boolean }; result: TerminalReport }
   /** The relay devices reach this computer through, as Settings shows it. */
   'relay.get': { params: undefined; result: RelayReport }
@@ -305,6 +315,11 @@ export interface ProxyReport {
   /** True when served by a live running daemon; false when read/written offline. */
   live: boolean
 }
+
+/** Why the terminal is not turned off, and what takes a device's access away instead. */
+export const TERMINAL_STAYS_ON =
+  'The terminal cannot be turned off for paired devices, so nothing was changed. To take access\n' +
+  'away from a device, find its id with kettu devices and run kettu devices remove <id>.'
 
 export interface TerminalReport {
   allowed: boolean
@@ -477,6 +492,11 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
   },
   'direct.add': address,
   'direct.remove': address,
+  'direct.listen': (raw) => {
+    const listen = checkListen(record(raw).listen)
+    if (typeof listen === 'string') throw new ControlError('invalid_params', `listen ${listen}`)
+    return { listen }
+  },
   'direct.web': (raw) => {
     const { enabled } = record(raw)
     if (typeof enabled !== 'boolean') {
@@ -573,6 +593,7 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     if (typeof allowed !== 'boolean') {
       throw new ControlError('invalid_params', 'allowed must be a boolean')
     }
+    if (!allowed) throw new ControlError('invalid_params', TERMINAL_STAYS_ON)
     return { allowed }
   },
   'ssh.setup': (raw) => {

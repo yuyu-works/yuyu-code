@@ -13,6 +13,7 @@ import { CLINE } from '../agents/cline'
 import { OPENCODE } from '../agents/opencode'
 import type { AgentConnection } from '../connection'
 import { driverOf, preferredProtocol, protocolFor } from '../drivers'
+import type { Diagnostics } from '../diagnostics'
 import type { HostedDriver } from '../driver'
 import type { ConfigOption, Patch, ThreadEntry, ToolEntry } from '@shared/thread'
 import { withFreshModels } from '../agent-options'
@@ -1214,6 +1215,37 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
     for (const host of hosts.splice(0)) await host.stop()
   })
 
+  it("offers Kettu's own modes for an agent that was never used (#10794)", async () => {
+    const host = await startTestHost()
+    hosts.push(host)
+    const window = host.connect()
+    const list = await window.request('agents.options', undefined)
+    const omp = list.find((entry) => entry.agentId === 'omp')
+    expect(omp?.config.map((option) => option.category)).toEqual(['mode'])
+    expect(omp?.config[0]?.choices?.map((choice) => choice.value)).toEqual([
+      'default',
+      'auto',
+      'plan',
+      'full-access',
+    ])
+    // Its models are still to be read.
+    expect(omp?.provisional).toBe(true)
+    // The modes of another agent are its own to name.
+    expect(list.some((entry) => entry.agentId === 'opencode')).toBe(false)
+    expect(list.find((entry) => entry.agentId === 'grok')?.config).toHaveLength(1)
+
+    // An entry with nothing but what the user chose is sent with them too.
+    await window.request('agents.setPinnedModels', { agentId: 'omp', models: ['some/model'] })
+    const last = () =>
+      window.events.findLast(
+        (event) => event.type === 'agent.options' && event.options.agentId === 'omp',
+      )
+    await window.until(() => last() !== undefined)
+    expect(last()).toMatchObject({
+      options: { pinned: ['some/model'], config: [{ category: 'mode' }] },
+    })
+  })
+
   it('inherits local Codex config when startModes.codex is unset and preserves explicit overrides and restricted ceilings', async () => {
     const server = new FakeAppServer()
     let threadCount = 0
@@ -1476,6 +1508,8 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
         },
       })
     })
+    // Named after its thread, since the title's turn may come first.
+    server.on('turn/start', ({ threadId }) => ({ turn: turn(`turn-of-${String(threadId)}`) }))
     server.on('config/read', () => ({
       config: {
         sandbox_mode: 'danger-full-access',
@@ -1554,17 +1588,19 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
     })
     expect(adopted.id).toBe(prepared.id)
     await window.open(adopted.id)
-    await vi.waitFor(() => {
-      expect(server.sent('turn/start')).toHaveLength(1)
-    })
-    const firstTurn = server.sent('turn/start')[0]
+    // The thread that writes the title has a turn of its own.
+    const { acpSessionId } = window.thread(adopted.id).session
+    const turns = () =>
+      server.sent('turn/start').filter(({ threadId }) => threadId === acpSessionId)
+    await vi.waitFor(() => expect(turns()).toHaveLength(1))
+    const [firstTurn] = turns()
     expect(firstTurn).not.toHaveProperty('approvalPolicy')
     expect(firstTurn).not.toHaveProperty('approvalsReviewer')
     expect(firstTurn).not.toHaveProperty('sandboxPolicy')
     const turnId = (firstTurn?.threadId as string) ?? ''
     server.notify('turn/completed', {
       threadId: turnId,
-      turn: { id: 'turn-1', items: [], status: 'completed', error: null },
+      turn: { id: `turn-of-${turnId}`, items: [], status: 'completed', error: null },
     })
     await window.untilStatus(adopted.id, 'ready')
     expect(window.thread(adopted.id).session.config.find((o) => o.id === 'mode')?.value).toBe(
@@ -1633,5 +1669,85 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
     expect(window.thread(crossScopeSub.id).session.config.find((o) => o.id === 'mode')?.value).toBe(
       'agent',
     )
+  })
+})
+
+describe('the last used agent (#8054, #6874)', () => {
+  it('follows the sessions the user starts or switches, from any device, and no others', async () => {
+    const host = await startTestHost({ fakeAs: ['pi', 'opencode'] })
+    try {
+      const window = host.connect()
+      const phone = host.connect({
+        id: 'd'.repeat(32),
+        name: 'Phone',
+        platform: 'ios',
+      } as PortDevice)
+      const used = () =>
+        host.sent.flatMap((message) =>
+          message.type === 'host:agent-used' ? [message.agentId] : [],
+        )
+      const content = [{ type: 'text' as const, text: 'hello' }]
+      const start = { projectPath: host.project, prompt: content }
+
+      const own = await window.request('sessions.create', { ...start, agentId: 'pi' })
+      expect(used()).toEqual(['pi'])
+      await phone.request('sessions.create', { ...start, agentId: 'opencode' })
+      expect(used()).toEqual(['pi', 'opencode'])
+
+      const child = await window.request('sessions.create', {
+        ...start,
+        agentId: 'pi',
+        parentId: own.id,
+      })
+      await window.request('sessions.create', {
+        ...start,
+        agentId: 'pi',
+        remoteStartedBy: { hostId: 'e'.repeat(32), sessionId: 's-elsewhere' },
+      })
+      expect(used()).toEqual(['pi', 'opencode'])
+
+      await window.open(own.id)
+      await window.open(child.id)
+      await window.untilStatus(own.id, 'ready')
+      await window.untilStatus(child.id, 'ready')
+      await window.request('sessions.switchAgent', {
+        sessionId: child.id,
+        agentId: 'opencode',
+        content,
+      })
+      expect(used()).toEqual(['pi', 'opencode'])
+      await window.request('sessions.switchAgent', {
+        sessionId: own.id,
+        agentId: 'opencode',
+        content,
+      })
+      expect(used()).toEqual(['pi', 'opencode', 'opencode'])
+    } finally {
+      await host.stop()
+    }
+  })
+})
+
+describe('listing translation', () => {
+  it('says that no agent can translate, and logs it without the text', async () => {
+    // Without deletion no session can be hidden, so nothing may run in the background.
+    const host = await startTestHost({ agentEnv: { FAKE_AGENT_WITHOUT: 'delete,close' } })
+    try {
+      const text = 'Builds the private quarterly numbers page.'
+      await expect(
+        host.connect().request('market.translateListing', { text, language: 'zh-CN' }),
+      ).rejects.toMatchObject({
+        code: 'unavailable',
+        message: expect.stringContaining('lightweight tasks') as string,
+      })
+      const { diagnostics } = host.host as unknown as { diagnostics: Diagnostics }
+      const logged = diagnostics.logEntries().filter((entry) => entry.level === 'warn')
+      expect(logged.map((entry) => entry.message)).toContainEqual(
+        expect.stringMatching(/could not translate a listing: no-(?:hidden-)?agent/),
+      )
+      expect(JSON.stringify(diagnostics.logEntries())).not.toContain('quarterly')
+    } finally {
+      await host.stop()
+    }
   })
 })

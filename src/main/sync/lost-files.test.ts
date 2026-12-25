@@ -1,14 +1,16 @@
 // Content that leaves this computer without the user deleting it stays in the cloud and on the
 // other computers: a process killed right after a sync, and files that are gone at the next start.
 
-import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { blockFileWrites, clearBlockedFileWrites } from '../testing/block-write'
 import type { ConfigSyncDomain } from '@shared/config-sync'
+import { startingAgent } from '@shared/agent-availability'
 import type { MarketServer } from '@shared/marketplace'
 import { corruptName } from '../../agent-host/storage'
-import { quarantineFile } from '../json-file'
+import { quarantineFile, UnreadFileError } from '../json-file'
 import { createLogger } from '../log'
 import { MarketKeys, marketKeysFile } from '../market-keys'
 import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
@@ -19,16 +21,22 @@ import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import type { ConfigSyncManager } from './manager'
 import {
+  isAwaited,
   lossesOf,
   noteLostFiles,
+  noteSetAside,
   rememberFiles,
   removeEmptiedFile,
+  reservePluginClearRevision,
+  savedChoices,
   SYNCED_FILES,
 } from './synced-files'
 import { device, manager, removeDevices, type TestDevice } from './test-devices'
 import { host } from './test-hosts'
 
 const copies: string[] = []
+afterEach(clearBlockedFileWrites)
+
 afterEach(async () => {
   await removeDevices()
   for (const dir of copies.splice(0)) await rm(dir, { recursive: true, force: true })
@@ -165,11 +173,10 @@ describe('a computer that cannot write its settings', () => {
     await syncB.sync()
     a.settings.update({ marketplace: { mcp: [SERVER] } })
     await syncA.sync()
-    const blocked = join(b.dir, 'settings.json.tmp')
-    await mkdir(blocked)
+    const unblock = blockFileWrites(join(b.dir, 'settings.json'))
     expect((await syncB.sync()).status).toBe('error')
     expect((await syncB.getStatus()).errorCode).toBe('write_failed')
-    await rm(blocked, { recursive: true })
+    unblock()
 
     const after = await killed(b)
     expect(servers(after)).toEqual([])
@@ -204,13 +211,12 @@ describe('a computer that cannot write its SSH files', () => {
     await syncA.sync()
 
     const syncB = syncOf(b, gateway, 'dev-b')
-    const blocked = join(b.dir, `${name}.tmp`)
-    await mkdir(blocked)
+    const unblock = blockFileWrites(join(b.dir, name))
     for (let round = 0; round < 2; round += 1) {
       expect((await syncB.sync()).status).toBe('error')
       expect((await syncB.getStatus()).errorCode).toBe('write_failed')
     }
-    await rm(blocked, { recursive: true })
+    unblock()
     expect((await syncB.sync()).status).toBe('ok')
 
     const after = await started(b)
@@ -415,7 +421,7 @@ describe('settings changed here since the last sync', () => {
     const { gateway, a, b } = await twoComputers()
     const sync = (of: TestDevice, id: string) =>
       manager(of, gateway, id, { enabledDomains: DOMAINS_HERE })
-    const agent = (of: TestDevice) => of.settings.get().general.defaultAgent
+    const agent = (of: TestDevice) => startingAgent(of.settings.get().general)
     a.settings.update({ general: { defaultAgent: 'codex' } })
     await sync(a, 'dev-a').sync()
     await sync(b, 'dev-b').sync()
@@ -553,19 +559,96 @@ describe('the files sync reads', () => {
     expect(await lossTimes(dir)).toEqual(losses)
   })
 
+  describe('while their ledger does not read', () => {
+    /** Has a folder stand in for the ledger, which fails to read, until the answer is called. */
+    async function unread(dir: string): Promise<() => Promise<void>> {
+      const path = join(dir, 'sync', 'files.json')
+      await rename(path, `${path}.kept`)
+      await mkdir(path)
+      return async () => {
+        await rm(path, { recursive: true })
+        await rename(`${path}.kept`, path)
+      }
+    }
+    const put = (dir: string, name: string, savedAt: number) =>
+      writeFile(join(dir, name), JSON.stringify({ savedAt }))
+
+    it('keeps the ledger as it is, and does not sync', async () => {
+      const { a, b, gateway, syncA: sync } = await twoComputers()
+      a.settings.update({ marketplace: { mcp: [SERVER] } })
+      expect((await sync.sync()).status).toBe('ok')
+      const ledger = join(a.dir, 'sync', 'files.json')
+      const text = await readFile(ledger, 'utf8')
+
+      const readable = await unread(a.dir)
+      await noteLostFiles(a.dir)
+      a.settings.update({ marketplace: { mcp: [] } })
+      expect(await sync.sync()).toMatchObject({ status: 'error', pushed: 0 })
+      await expect(lossesOf(a.dir)).rejects.toBeInstanceOf(UnreadFileError)
+      await syncOf(b, gateway, 'dev-b').sync()
+      expect(servers(b)).toEqual(['notes'])
+      await readable()
+      expect(await readFile(ledger, 'utf8')).toBe(text)
+
+      expect(await sync.sync()).toMatchObject({ status: 'ok' })
+      expect(await lossesOf(a.dir)).toEqual([])
+      expect(JSON.parse(await readFile(ledger, 'utf8'))).toMatchObject({ losses: [], awaited: [] })
+    })
+
+    it('counts what a start found missing or older once the ledger reads', async () => {
+      const { dir } = await device()
+      const names = ['settings.json', 'ssh-servers.json', 'market-keys.json'] as const
+      for (const name of names) await put(dir, name, 5)
+      await rememberFiles(dir)
+      const readable = await unread(dir)
+      await rm(join(dir, 'settings.json'))
+      await put(dir, 'ssh-servers.json', 3)
+      await noteLostFiles(dir)
+      expect(await isAwaited(dir, 'settings.json')).toBe(true)
+      expect(await savedChoices(dir)).toBeUndefined()
+      await noteSetAside(dir, 'market-keys.json')
+      expect(await reservePluginClearRevision(dir, 'a-new-proof')).toBe(false)
+      // The app goes on, and saves what it stands in with.
+      await put(dir, 'settings.json', 9)
+      await put(dir, 'ssh-servers.json', 9)
+      await noteLostFiles(dir)
+      await readable()
+
+      const files = { gone: ['settings.json'], replaced: ['ssh-servers.json'] }
+      expect(await lossesOf(dir)).toEqual([{ at: expect.any(Number), files }])
+      await rememberFiles(dir)
+      expect(JSON.parse(await readFile(join(dir, 'sync', 'files.json'), 'utf8'))).toMatchObject({
+        losses: [expect.any(Number)],
+        awaited: names,
+      })
+    })
+
+    it('starts, and takes settings that are missing for lost', async () => {
+      const { dir } = await device()
+      await put(dir, 'settings.json', 5)
+      await rememberFiles(dir)
+      const readable = await unread(dir)
+      await rm(join(dir, 'settings.json'))
+      const settings = await SettingsStore.load(dir)
+      expect(settings.get().usage.fromComputer).toBe(false)
+      await settings.flush()
+      await readable()
+      expect(await lossTimes(dir)).toHaveLength(1)
+    })
+  })
+
   it('keeps a loss it could not write until it can', async () => {
     const { dir } = await device()
     await writeFile(join(dir, 'settings.json'), '{}')
     await rememberFiles(dir)
     await rm(join(dir, 'settings.json'))
-    const blocked = join(dir, 'sync', 'files.json.tmp')
-    await mkdir(blocked)
+    const unblock = blockFileWrites(join(dir, 'sync', 'files.json'))
     await noteLostFiles(dir)
     await writeFile(join(dir, 'settings.json'), '{}')
     await expect(rememberFiles(dir)).rejects.toThrow()
     const losses = await lossTimes(dir)
     expect(losses).toHaveLength(1)
-    await rm(blocked, { recursive: true })
+    unblock()
     await rememberFiles(dir)
     expect(JSON.parse(await readFile(join(dir, 'sync', 'files.json'), 'utf8'))).toMatchObject({
       version: 1,

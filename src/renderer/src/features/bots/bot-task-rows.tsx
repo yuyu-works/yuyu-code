@@ -26,6 +26,7 @@ import type { TaskSummary } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useEntry } from '@renderer/features/session/use-thread'
@@ -44,6 +45,7 @@ import { closeBotManage, openSession, openTask } from '@renderer/stores/view'
 import { isInteractiveRowTarget } from './bot-tasks'
 import { ChannelMark } from './channel-mark'
 import { useChannelName, useChannelView } from './channel-view'
+import { TaskPart } from './bot-task-part'
 
 const Sep = () => <span className="kbp-sep-dot">·</span>
 
@@ -129,12 +131,97 @@ export function WorkflowRow({ bot, task }: { bot: BotView; task: TaskSummary }) 
       : t('tasks.hours', { count: Math.floor(elapsedMinutes / 60) })
   const projectName = basename(task.projectPath)
 
+  const ring = <TaskRing task={task} size={16} />
+
   if (task.needsYou) {
+    const acts = (
+      <>
+        <Button type="button" size="xs" onClick={openWorkflow}>
+          {t('workflow.openTask')}
+        </Button>
+        <Button type="button" variant="ghost" size="xs" onClick={openDetail}>
+          <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
+          <span>{t('tasks.detailShort')}</span>
+        </Button>
+      </>
+    )
     return (
+      <TaskPart
+        kind="workflow"
+        state="needs_you"
+        title={task.title}
+        detail={stepDesc}
+        status={t('needsYou.kinds.workflow')}
+        time={shortAgo(task.updatedAt || task.createdAt, now)}
+        project={projectName}
+        branch={task.branch}
+        mark={ring}
+        actions={acts}
+        onOpen={openWorkflow}
+      >
+        <div
+          role="button"
+          tabIndex={0}
+          className="kbp-ask kbp-ask--clickable"
+          onClick={(event) => {
+            if (isInteractiveRowTarget(event.target)) return
+            openWorkflow()
+          }}
+          onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              openWorkflow()
+            }
+          }}
+        >
+          <span className="kbp-it__tile">{ring}</span>
+          <div className="kbp-it__main">
+            <span className="kbp-it__t" title={task.title}>
+              {task.title}
+            </span>
+            {stepDesc && <span className="kbp-it__d">{stepDesc}</span>}
+            <span className="kbp-it__m">
+              <NeedsYouBadge>{t('needsYou.kinds.workflow')}</NeedsYouBadge>
+              <span>{task.workflowName}</span>
+              <Sep />
+              <span>{projectName}</span>
+              <Sep />
+              <span>{shortAgo(task.updatedAt || task.createdAt, now)}</span>
+            </span>
+            <div className="kbp-ask__acts">{acts}</div>
+          </div>
+        </div>
+      </TaskPart>
+    )
+  }
+
+  const metaLead = stepDesc || task.workflowName
+  const acts = (
+    <button type="button" className="kbp-q2a" onClick={openDetail}>
+      <Glyph icon={InformationCircleIcon} size={12} />
+      <span>{t('tasks.detailShort')}</span>
+    </button>
+  )
+  return (
+    <TaskPart
+      kind="workflow"
+      state="running"
+      title={task.title}
+      detail={metaLead}
+      working
+      time={elapsed}
+      project={projectName}
+      branch={task.branch}
+      mark={ring}
+      actions={acts}
+      onOpen={openWorkflow}
+    >
       <div
         role="button"
         tabIndex={0}
-        className="kbp-ask kbp-ask--clickable"
+        className="kbp-trow"
+        data-has-acts=""
         onClick={(event) => {
           if (isInteractiveRowTarget(event.target)) return
           openWorkflow()
@@ -147,102 +234,49 @@ export function WorkflowRow({ bot, task }: { bot: BotView; task: TaskSummary }) 
           }
         }}
       >
-        <span className="kbp-it__tile">
-          <TaskRing task={task} size={16} />
-        </span>
-        <div className="kbp-it__main">
-          <span className="kbp-it__t" title={task.title}>
-            {task.title}
-          </span>
-          {stepDesc && <span className="kbp-it__d">{stepDesc}</span>}
-          <span className="kbp-it__m">
-            <NeedsYouBadge>{t('needsYou.kinds.workflow')}</NeedsYouBadge>
-            <span>{task.workflowName}</span>
-            <Sep />
-            <span>{projectName}</span>
-            <Sep />
-            <span>{shortAgo(task.updatedAt || task.createdAt, now)}</span>
-          </span>
-          <div className="kbp-ask__acts">
-            <Button type="button" size="xs" onClick={openWorkflow}>
-              {t('workflow.openTask')}
-            </Button>
-            <Button type="button" variant="ghost" size="xs" onClick={openDetail}>
-              <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
-              <span>{t('tasks.detailShort')}</span>
-            </Button>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  const metaLead = stepDesc || task.workflowName
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      className="kbp-trow"
-      data-has-acts=""
-      onClick={(event) => {
-        if (isInteractiveRowTarget(event.target)) return
-        openWorkflow()
-      }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          openWorkflow()
-        }
-      }}
-    >
-      <span className="kbp-trow__tile">
-        <TaskRing task={task} size={16} />
-      </span>
-      <div className="kbp-trow__main">
-        <div className="kbp-trow__top">
-          <span className="kbp-trow__title" title={task.title}>
-            {task.title}
-          </span>
-          <span className="kbp-trow__end">
-            <TurnDots phase="working" className="text-(--thread-fox)" />
-            <span>{elapsed}</span>
-            <span className="kbp-trow__jump" aria-hidden="true">
-              <Glyph icon={ArrowUpRight01Icon} size={12} />
+        <span className="kbp-trow__tile">{ring}</span>
+        <div className="kbp-trow__main">
+          <div className="kbp-trow__top">
+            <span className="kbp-trow__title" title={task.title}>
+              {task.title}
             </span>
-          </span>
-        </div>
-        <div className="kbp-trow__slot">
-          <div className="kbp-trow__meta">
-            <span className="kbp-trow__lead" title={metaLead}>
-              {metaLead}
+            <span className="kbp-trow__end">
+              <TurnDots phase="working" className="text-(--thread-fox)" />
+              <span>{elapsed}</span>
+              <span className="kbp-trow__jump" aria-hidden="true">
+                <Glyph icon={ArrowUpRight01Icon} size={12} />
+              </span>
             </span>
-            {projectName && (
-              <>
-                <Sep />
-                <span className="kbp-trow__project" title={projectName}>
-                  {projectName}
-                </span>
-              </>
-            )}
           </div>
-          <div className="kbp-trow__acts" aria-label={t('tasks.quickActions')}>
-            <button type="button" className="kbp-q2a" onClick={openDetail}>
-              <Glyph icon={InformationCircleIcon} size={12} />
-              <span>{t('tasks.detailShort')}</span>
-            </button>
+          <div className="kbp-trow__slot">
+            <div className="kbp-trow__meta">
+              <span className="kbp-trow__lead" title={metaLead}>
+                {metaLead}
+              </span>
+              {projectName && (
+                <>
+                  <Sep />
+                  <span className="kbp-trow__project" title={projectName}>
+                    {projectName}
+                  </span>
+                </>
+              )}
+            </div>
+            <div className="kbp-trow__acts" aria-label={t('tasks.quickActions')}>
+              {acts}
+            </div>
           </div>
         </div>
+        <button
+          type="button"
+          className="kbp-trow__touch-detail"
+          aria-label={t('tasks.detailShort')}
+          onClick={openDetail}
+        >
+          <Glyph icon={InformationCircleIcon} size={15} />
+        </button>
       </div>
-      <button
-        type="button"
-        className="kbp-trow__touch-detail"
-        aria-label={t('tasks.detailShort')}
-        onClick={openDetail}
-      >
-        <Glyph icon={InformationCircleIcon} size={15} />
-      </button>
-    </div>
+    </TaskPart>
   )
 }
 
@@ -379,7 +413,12 @@ export function GrantAskRow({
         entryId: ask.entryId,
         decision,
         ...(decision === 'decline' || !requestedPath
-          ? {}
+          ? ask.handoff &&
+            decision !== 'decline' && {
+              projectMode: 'all_projects' as const,
+              projectPaths: [],
+              shown: ['handoff'],
+            }
           : {
               projectMode: 'selected_projects' as const,
               projectPaths: [requestedPath],
@@ -409,43 +448,47 @@ export function GrantAskRow({
     ? request.title
     : ask.ssh
       ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
-      : ask.unregisterProjectOnly
-        ? ask.projectName
-          ? t('targetAccess.askRowUnregisterProject', { name })
-          : t('targetAccess.askRowUnregisterProjects', {
-              count: ask.unregisterProjectCount ?? 1,
-            })
-        : ask.registerProjectOnly
-          ? t('targetAccess.askRowRegisterProject', { name })
-          : isFolderMigration
-            ? t('targetAccess.askRowMigrateProject', { name })
-            : t('targetAccess.askRow', { what, name })
+      : ask.handoff
+        ? t('targetAccess.handoffTitle', { handle: ask.handoff.handle })
+        : ask.unregisterProjectOnly
+          ? ask.projectName
+            ? t('targetAccess.askRowUnregisterProject', { name })
+            : t('targetAccess.askRowUnregisterProjects', {
+                count: ask.unregisterProjectCount ?? 1,
+              })
+          : ask.registerProjectOnly
+            ? t('targetAccess.askRowRegisterProject', { name })
+            : isFolderMigration
+              ? t('targetAccess.askRowMigrateProject', { name })
+              : t('targetAccess.askRow', { what, name })
   const desc = ask.ssh
     ? t(ask.ssh.level === 'exec' ? 'profile.grantSshExec' : 'profile.grantSshRead', {
         name,
         bot: bot.name,
       })
-    : ask.unregisterProjectOnly
-      ? ask.projectName
-        ? t('profile.grantUnregisterProject', { name, bot: bot.name })
-        : t('profile.grantUnregisterProjects', {
-            count: ask.unregisterProjectCount ?? 1,
-            bot: bot.name,
-          })
-      : ask.registerProjectOnly
-        ? t('profile.grantRegisterProject', { name, bot: bot.name })
-        : isFolderMigration && ask.existingFolderGrantLevel
-          ? t('profile.grantMigrateProject', {
-              name,
+    : ask.handoff
+      ? t('profile.grantHandoff', { ...ask.handoff, bot: bot.name })
+      : ask.unregisterProjectOnly
+        ? ask.projectName
+          ? t('profile.grantUnregisterProject', { name, bot: bot.name })
+          : t('profile.grantUnregisterProjects', {
+              count: ask.unregisterProjectCount ?? 1,
               bot: bot.name,
-              level: t(`grants.levels.${ask.existingFolderGrantLevel}`),
             })
-          : ask.projectName
-            ? t(ask.level === 'read' ? 'profile.grantRead' : 'profile.grantWrite', {
-                name: ask.projectName,
+        : ask.registerProjectOnly
+          ? t('profile.grantRegisterProject', { name, bot: bot.name })
+          : isFolderMigration && ask.existingFolderGrantLevel
+            ? t('profile.grantMigrateProject', {
+                name,
                 bot: bot.name,
+                level: t(`grants.levels.${ask.existingFolderGrantLevel}`),
               })
-            : t('profile.grantHost', { name: hostName, bot: bot.name })
+            : ask.projectName
+              ? t(ask.level === 'read' ? 'profile.grantRead' : 'profile.grantWrite', {
+                  name: ask.projectName,
+                  bot: bot.name,
+                })
+              : t('profile.grantHost', { name: hostName, bot: bot.name })
 
   const tile = request ? (
     <AgentMark
@@ -458,179 +501,201 @@ export function GrantAskRow({
   )
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      className="kbp-ask kbp-ask--clickable"
-      onClick={(event) => {
-        if (isInteractiveRowTarget(event.target)) return
-        openSource()
-      }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
+    <ProtectedSurface surface="permission" scope="plain">
+      <div
+        role="button"
+        tabIndex={0}
+        className="kbp-ask kbp-ask--clickable"
+        onClick={(event) => {
+          if (isInteractiveRowTarget(event.target)) return
           openSource()
-        }
-      }}
-    >
-      <span className="kbp-it__tile">{tile}</span>
-      <div className="kbp-it__main">
-        <span className="kbp-it__t" title={title}>
-          {title}
-        </span>
-        <span className="kbp-it__d">{desc}</span>
-        <span className="kbp-it__m">
-          <NeedsYouBadge>{t('needsYou.kinds.grant')}</NeedsYouBadge>
-          {minutesLeft > 0 && <span>{t('profile.expiresIn', { count: minutesLeft })}</span>}
-        </span>
-        <div className="kbp-ask__acts">
-          {canAnswerSsh ? (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerSsh('allow_once')}
-              >
-                {t('profile.allowOnce')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerSsh('allow_permanent')}
-              >
-                {t('profile.alwaysAllow')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerSsh('decline')}
-              >
-                {t('targetAccess.decline')}
-              </Button>
-            </>
-          ) : canAnswerTarget && ask.unregisterProjectOnly ? (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerTarget('allow_permanent', { unregisterProject: true })}
-              >
-                {t('targetAccess.removeFromSidebar')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerTarget('decline')}
-              >
-                {t('targetAccess.decline')}
-              </Button>
-            </>
-          ) : canAnswerTarget && ask.registerProjectOnly ? (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerTarget('allow_permanent', { registerProject: true })}
-              >
-                {t('targetAccess.addAsProjectAndAllow')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerTarget('decline')}
-              >
-                {t('targetAccess.decline')}
-              </Button>
-            </>
-          ) : canAnswerTarget && isFolderMigration ? (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerTarget('allow_permanent')}
-              >
-                {t('targetAccess.migrateToProject')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerTarget('allow_once')}
-              >
-                {t('profile.allowOnce')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerTarget('decline')}
-              >
-                {t('targetAccess.decline')}
-              </Button>
-            </>
-          ) : canAnswerTarget ? (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerTarget('allow_once')}
-              >
-                {t('profile.allowOnce')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerTarget('allow_permanent')}
-              >
-                {t('profile.alwaysAllow')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerTarget('decline')}
-              >
-                {t('targetAccess.decline')}
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button type="button" size="xs" disabled={busy} onClick={openSource}>
-                {t('tasks.handleInChat')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={busy}
-                onClick={() => void answerTarget('decline')}
-              >
-                {t('targetAccess.decline')}
-              </Button>
-            </>
-          )}
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            openSource()
+          }
+        }}
+      >
+        <span className="kbp-it__tile">{tile}</span>
+        <div className="kbp-it__main">
+          <span className="kbp-it__t" title={title}>
+            {title}
+          </span>
+          <span className="kbp-it__d">{desc}</span>
+          <span className="kbp-it__m">
+            <NeedsYouBadge>{t('needsYou.kinds.grant')}</NeedsYouBadge>
+            {minutesLeft > 0 && <span>{t('profile.expiresIn', { count: minutesLeft })}</span>}
+          </span>
+          <div className="kbp-ask__acts">
+            {canAnswerSsh ? (
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerSsh('allow_once')}
+                >
+                  {t('profile.allowOnce')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerSsh('allow_permanent')}
+                >
+                  {t('profile.alwaysAllow')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerSsh('decline')}
+                >
+                  {t('targetAccess.decline')}
+                </Button>
+              </>
+            ) : ask.handoff ? (
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('allow_once')}
+                >
+                  {t('targetAccess.handoffAllow')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('decline')}
+                >
+                  {t('targetAccess.handoffDecline')}
+                </Button>
+              </>
+            ) : canAnswerTarget && ask.unregisterProjectOnly ? (
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('allow_permanent', { unregisterProject: true })}
+                >
+                  {t('targetAccess.removeFromSidebar')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('decline')}
+                >
+                  {t('targetAccess.decline')}
+                </Button>
+              </>
+            ) : canAnswerTarget && ask.registerProjectOnly ? (
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('allow_permanent', { registerProject: true })}
+                >
+                  {t('targetAccess.addAsProjectAndAllow')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('decline')}
+                >
+                  {t('targetAccess.decline')}
+                </Button>
+              </>
+            ) : canAnswerTarget && isFolderMigration ? (
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('allow_permanent')}
+                >
+                  {t('targetAccess.migrateToProject')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('allow_once')}
+                >
+                  {t('profile.allowOnce')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('decline')}
+                >
+                  {t('targetAccess.decline')}
+                </Button>
+              </>
+            ) : canAnswerTarget ? (
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('allow_once')}
+                >
+                  {t('profile.allowOnce')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('allow_permanent')}
+                >
+                  {t('profile.alwaysAllow')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('decline')}
+                >
+                  {t('targetAccess.decline')}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button type="button" size="xs" disabled={busy} onClick={openSource}>
+                  {t('tasks.handleInChat')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void answerTarget('decline')}
+                >
+                  {t('targetAccess.decline')}
+                </Button>
+              </>
+            )}
+          </div>
         </div>
       </div>
-    </div>
+    </ProtectedSurface>
   )
 }
 

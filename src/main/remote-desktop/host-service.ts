@@ -3,6 +3,7 @@
 
 import { desktopReason } from '@shared/message-templates'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   ComputerScreenCallError,
   parseComputerScreenCall,
@@ -21,8 +22,7 @@ import type {
 } from '@shared/computer-use'
 import { CONTROL_WAIT_MS, ControlWait, SurfaceControls } from '@shared/control'
 import { portError } from '@shared/hosts-text'
-import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/native-plugins'
-import { hasPermission } from '@shared/plugins'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type PortError, type ToPort } from '@shared/port-rpc'
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
@@ -30,6 +30,7 @@ import type { ComputerLiveCheck } from '@shared/remote/computer-live-port'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { macControlPermission } from '@shared/yuyu/mac-permissions'
 import {
+  REMOTE_DESKTOP_ID,
   byteToFrameKind,
   decodeRemoteDesktopVideoFrame,
   encodeRemoteDesktopControlMessage,
@@ -64,6 +65,7 @@ import {
   type RemoteDesktopIndicatorState,
   type RemoteDesktopInputEvent,
   type RemoteDesktopMode,
+  type RemoteDesktopModifier,
   type RemoteDesktopNoticeCode,
   type RemoteDesktopOpenParams,
   type RemoteDesktopOpenResult,
@@ -73,8 +75,10 @@ import {
   type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
+import { typedText, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
-import type { NativePluginDriver, NativePluginLogger } from '../native-plugins/host'
+import type { NativePluginLogger } from '../native-plugins/host'
+import { ClipboardShare, PASTE_MS, type CameText } from './clipboard'
 import {
   LocalRemoteDesktopPluginBridge,
   type RemoteDesktopPluginBridge,
@@ -90,6 +94,8 @@ import {
   type MacDisplayPowerState,
 } from './display-wake'
 import { lockHostScreen, type ScreenLocker } from './screen-lock'
+import { ScreenLockNotices } from './screen-lock-notices'
+import { RemoteDrag } from './window-drag'
 
 /** Identity attached to every incoming local, remote, or automated Agent Remote Desktop stream. */
 export interface RemoteDesktopCaller {
@@ -119,7 +125,6 @@ export interface RemoteDesktopHostServiceDeps {
   getSettings(): RemoteDesktopSettings
   /** Reads the live `settings.computerUse.enabled` switch (defaults to true when omitted). */
   getComputerUseEnabled?: () => boolean
-  isScreenLocked?(): boolean
   hasAccessibility?(): boolean
   hasScreenRecording?(): boolean
   revokeComputerLive?(reason: ComputerLiveReason): void
@@ -127,19 +132,8 @@ export interface RemoteDesktopHostServiceDeps {
   getAllowRemoteAgentAutomation?: () => boolean
   /** Display name of this host for clear cross-host setup/error guidance. */
   getHostName?: () => string
-  /** Resets `settings.remoteDesktop.enabled = false` when the plugin is uninstalled. */
-  disableRemoteDesktopSetting?(): void
-  /** Returns whether `sh.kettu.remote-desktop` is installed and its managed binary path. */
-  getInstalledBinary(): {
-    installed: boolean
-    enabled: boolean
-    binaryPath: string | null
-    version?: string
-    /** Permissions declared by the installed native plugin manifest entry. */
-    permissions?: readonly string[]
-  }
-  /** Runtime permission check backed by `ClientNativePluginHost.hasPermission`. */
-  hasPermission?: (permission: string) => boolean
+  /** Where the program is that captures the screen and sends input; null in a build without it. */
+  program: string | null
   /** Current Computer Use hold, if an agent turn is actively holding the desktop. */
   getComputerHold?: () => ComputerHold | null
   /** Pauses / takes over an active Computer Use session when a human remote controller acts. */
@@ -148,8 +142,12 @@ export interface RemoteDesktopHostServiceDeps {
   onIndicatorChange?: (indicator: RemoteDesktopIndicatorState | null) => void
   /** Notified right before a remote pointer event is injected into this computer. */
   onPointerInput?: (event: RemoteDesktopPointerEvent, onPrimaryDisplay: boolean) => void
+  /** This computer's clipboard, where it can be shared. */
+  clipboard?: RemoteDesktopOwnClipboard
   /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
   lockScreen?: ScreenLocker
+  /** Whether the OS session is locked now; null when that cannot be told. */
+  isScreenLocked?: () => Promise<boolean | null>
   /** Injectable macOS display wake callback used when 0 active displays are reported. */
   wakeDisplay?: DisplayWaker
   /** Injectable macOS display power-state inspector distinguishing asleep vs headless hosts. */
@@ -200,6 +198,8 @@ interface ViewerRecord {
   mapPrimaryModifier: boolean
   /** The viewer chose `mapPrimaryModifier` itself, so the computer's setting does not replace it. */
   readonly ownModifierMap: boolean
+  /** Whether it can take part in sharing the clipboard. */
+  clipboard: boolean
   paused: boolean
   width: number
   height: number
@@ -351,6 +351,8 @@ function agentWindowBusy(): RemoteComputerCallResult {
 
 const EMPTY_U8 = new Uint8Array(0)
 
+const NO_PROGRAM_MESSAGE = `This build of ${PRODUCT_NAME} cannot share this computer’s screen`
+
 const SILENT_LOG: NativePluginLogger = {
   info: () => {},
   warn: () => {},
@@ -442,9 +444,6 @@ export class RemoteDesktopHostService {
   private readonly agentOpenInFlight = new Map<string, InFlightAgentOpen>()
   private readonly stoppedAgentKeys = new Set<string>()
   private readonly agentControls: SurfaceControls
-  private readonly runStateListeners = new Set<(state: NativePluginRunState) => void>()
-  private readonly sessionCountListeners = new Set<(count: number) => void>()
-  private lastNotifiedViewerCount = 0
 
   private activeControllerId: string | null = null
   /**
@@ -456,6 +455,11 @@ export class RemoteDesktopHostService {
   private ownerDisconnects = 0
   private readonly windowGates = new Set<PortChannel>()
   private windowController: PortChannel | null = null
+  /** The drag of the device in control, for this app's own windows to tell when it moves them. */
+  readonly drag = new RemoteDrag((event) => {
+    const viewer = this.activeControllerId ? this.viewers.get(this.activeControllerId) : undefined
+    void viewer?.pluginStreams.sendControl({ type: 'input', event }).catch(() => {})
+  })
   private pluginState: RemoteDesktopPluginState
   private hasProbedState: boolean
   private initialProbeInFlight: Promise<boolean> | null = null
@@ -468,10 +472,17 @@ export class RemoteDesktopHostService {
   private unsubBridgeState: (() => void) | null = null
   private unsubBridgeRunState: (() => void) | null = null
   private disposed = false
+  private readonly screenLock: ScreenLockNotices<ViewerRecord>
+  private readonly clipboard: ClipboardShare | null
+  /** What came for the clipboard goes there in turn, and before any input that came after it. */
+  private clipboardWork: Promise<void> | null = null
 
   constructor(private readonly deps: RemoteDesktopHostServiceDeps) {
     this.platform = deps.platform ?? process.platform
     this.log = deps.log ?? SILENT_LOG
+    this.clipboard = deps.clipboard
+      ? new ClipboardShare(deps.clipboard, (message) => this.log.warn(message))
+      : null
     this.lockScreen = deps.lockScreen ?? (() => lockHostScreen(this.platform))
     this.wakeDisplay = deps.wakeDisplay ?? (() => wakeMacDisplay({ platform: this.platform }))
     this.inspectDisplayState =
@@ -486,6 +497,15 @@ export class RemoteDesktopHostService {
         this.broadcastStatus()
       },
     })
+    this.screenLock = new ScreenLockNotices({
+      isScreenLocked: deps.isScreenLocked,
+      lockChanged: () => {
+        if (!this.disposed) this.syncClipboard()
+      },
+      viewers: () => [...this.viewers.values()],
+      notice: (viewer, code, message) => this.emitNoticeToViewer(viewer, code, message),
+      rejectFrameWaiters: (viewerId, message) => this.rejectAgentFrameWaiters(viewerId, message),
+    })
 
     if (deps.bridge) {
       this.bridge = deps.bridge
@@ -494,7 +514,6 @@ export class RemoteDesktopHostService {
       this.bridge = new LocalRemoteDesktopPluginBridge({
         platform: this.platform,
         socketDir: deps.socketDir,
-        hasPermission: deps.hasPermission,
         log: this.log,
       })
       this.ownsBridge = true
@@ -511,7 +530,6 @@ export class RemoteDesktopHostService {
       this.broadcastStatus()
     })
     this.unsubBridgeRunState = this.bridge.onRunStateChange((runState) => {
-      for (const listener of this.runStateListeners) listener(runState)
       if (runState.state === 'failed' || runState.state === 'off') {
         if (this.viewers.size > 0) {
           void this.disconnectAll('plugin_stopped')
@@ -523,95 +541,33 @@ export class RemoteDesktopHostService {
     })
   }
 
-  /** Creates the `NativePluginDriver` registered with `ClientNativePluginHost`. */
-  createNativePluginDriver(): NativePluginDriver {
-    return {
-      id: REMOTE_DESKTOP_PLUGIN_ID,
-      getRunState: () => {
-        if (this.viewers.size > 0 && this.bridge.runState.state === 'running') {
-          return { state: 'running' }
-        }
-        return this.bridge.runState
-      },
-      onRunStateChange: (listener) => {
-        this.runStateListeners.add(listener)
-        return () => {
-          this.runStateListeners.delete(listener)
-        }
-      },
-      sync: async ({ installed, enabled, binaryPath }) => {
-        if (!installed || !enabled) {
-          this.probeEpoch++
-          this.initialProbeInFlight = null
-          this.displayWakeInFlight = null
-          await this.disconnectAll('plugin_stopped')
-          await this.bridge.stop()
-          this.hasProbedState = this.bridge.state.version !== null
-        } else {
-          await this.ensureInitialStatusProbed(binaryPath)
-        }
-        this.broadcastStatus()
-      },
-      restart: async ({ installed, enabled, binaryPath }) => {
-        this.probeEpoch++
-        this.initialProbeInFlight = null
-        this.displayWakeInFlight = null
-        await this.disconnectAll('plugin_stopped')
-        await this.bridge.stop()
-        this.hasProbedState = this.bridge.state.version !== null
-        if (installed && enabled && binaryPath && this.deps.getSettings().enabled) {
-          await this.ensurePluginStarted(binaryPath, this.deps.getInstalledBinary().version)
-        }
-        this.broadcastStatus()
-      },
-      stop: async () => {
-        this.probeEpoch++
-        this.initialProbeInFlight = null
-        this.displayWakeInFlight = null
-        await this.disconnectAll('plugin_stopped')
-        await this.bridge.stop()
-        this.hasProbedState = this.bridge.state.version !== null
-      },
-      onUninstall: async () => {
-        this.probeEpoch++
-        this.initialProbeInFlight = null
-        this.displayWakeInFlight = null
-        await this.disconnectAll('plugin_stopped')
-        await this.bridge.stop()
-        this.hasProbedState = this.bridge.state.version !== null
-        this.deps.disableRemoteDesktopSetting?.()
-        this.broadcastStatus()
-      },
-      getActiveSession: () => {
-        const count = this.viewers.size
-        if (count === 0) return { count: 0, label: null }
-        const indicator = this.getIndicatorState()
-        return { count, label: indicator?.deviceName ?? null }
-      },
-      onActiveSessionsChanged: (listener) => {
-        this.sessionCountListeners.add(listener)
-        return () => {
-          this.sessionCountListeners.delete(listener)
-        }
-      },
-    }
+  /** Reads the permissions and displays once at the start, when Remote Desktop is on. */
+  async start(): Promise<void> {
+    await this.ensureInitialStatusProbed()
+    this.broadcastStatus()
   }
 
-  /** Check local viewing consent without starting the desktop plugin or a capture session. */
-  computerLiveUnavailable(): ComputerLiveReason | null {
+  /** Ends every session and then the program, which runs only while Remote Desktop is on. */
+  private async stopProgram(): Promise<void> {
+    this.probeEpoch++
+    this.initialProbeInFlight = null
+    this.displayWakeInFlight = null
+    await this.disconnectAll('disabled')
+    // Turned on again meanwhile.
+    if (this.isTurnedOn()) return
+    await this.bridge.stop()
+    this.hasProbedState = this.bridge.state.version !== null
+    this.broadcastStatus()
+  }
+
+  /** Check local viewing consent without starting the desktop program or a capture session. */
+  async computerLiveUnavailable(): Promise<ComputerLiveReason | null> {
     if (this.disposed || !this.deps.supported || !this.deps.getSettings().enabled) {
       return 'remote_disabled'
     }
-    const plugin = this.deps.getInstalledBinary()
-    if (
-      !plugin.installed ||
-      !plugin.enabled ||
-      !plugin.binaryPath ||
-      !this.deps.hasPermission?.('remote.stream')
-    )
-      return 'remote_disabled'
+    if (!this.deps.program) return 'remote_disabled'
     if (this.deps.getComputerUseEnabled?.() === false) return 'disabled'
-    if (this.deps.isScreenLocked?.()) return 'locked'
+    if (this.deps.isScreenLocked && (await this.screenLock.ask()) !== false) return 'locked'
     if (this.platform === 'darwin' && this.deps.hasScreenRecording?.() === false)
       return 'screen_recording'
     return null
@@ -621,7 +577,10 @@ export class RemoteDesktopHostService {
   connectComputerLiveGate(port: PortChannel): void {
     this.windowGates.add(port)
     let last = 0
+    let epoch = 0
+    let pending: Promise<void> = Promise.resolve()
     const release = (): void => {
+      epoch += 1
       if (this.windowController === port) this.windowController = null
     }
     const close = (): void => {
@@ -643,27 +602,32 @@ export class RemoteDesktopHostService {
       )
         return close()
       last = id
-      try {
-        const reason = this.checkWindowControl(port, action)
-        if (reason) release()
-        port.send({ type: 'checked', id, reason })
-      } catch {
-        close()
-      }
+      const at = epoch
+      pending = pending.then(async () => {
+        if (!this.windowGates.has(port)) return
+        try {
+          const reason = await this.checkWindowControl(port, action, () => epoch !== at)
+          if (!this.windowGates.has(port)) return
+          if (reason && this.windowController === port) this.windowController = null
+          port.send({ type: 'checked', id, reason })
+        } catch {
+          close()
+        }
+      })
     })
   }
 
-  private checkWindowControl(
+  private async checkWindowControl(
     port: PortChannel,
     action: ComputerLiveCheck,
-  ): ComputerLiveReason | null {
-    const unavailable = this.computerLiveUnavailable()
+    released: () => boolean,
+  ): Promise<ComputerLiveReason | null> {
+    const unavailable = await this.computerLiveUnavailable()
     if (unavailable) return unavailable
-    if (!this.hasDesktopControlPermission()) {
-      return action === 'inspect' ? 'input_unsupported' : 'forbidden'
-    }
+    if (!this.windowGates.has(port)) return 'not_controller'
     if (this.platform === 'darwin' && !this.deps.hasAccessibility?.()) return 'accessibility'
     if (action === 'inspect') return null
+    if (released()) return 'not_controller'
     if (action === 'verify' && this.windowController !== port) return 'not_controller'
     if (
       this.activeControllerId !== null ||
@@ -685,8 +649,7 @@ export class RemoteDesktopHostService {
   /** Returns the current host status snapshot (safe to expose to local UI and paired owner devices). */
   getStatus(): RemoteDesktopHostStatus {
     const settings = this.deps.getSettings()
-    const plugin = this.deps.getInstalledBinary()
-    const installed = this.deps.supported && plugin.installed && Boolean(plugin.binaryPath)
+    const installed = this.deps.supported && this.deps.program !== null
     const permissions = this.effectivePermissions()
     const permissionsReady =
       this.platform === 'darwin' ? permissions.screenRecording && permissions.accessibility : true
@@ -694,9 +657,9 @@ export class RemoteDesktopHostService {
     const agentOperator = this.currentAgentOperator()
 
     return {
-      supported: this.deps.supported,
+      supported: installed,
       installed,
-      enabled: this.deps.supported && installed && plugin.enabled && settings.enabled,
+      enabled: installed && settings.enabled,
       permissions,
       permissionsReady: installed ? permissionsReady : false,
       hardwareEncoder: this.pluginState.hardwareEncoder,
@@ -737,13 +700,8 @@ export class RemoteDesktopHostService {
 
   /** Notified by main when `settings.remoteDesktop` changes. */
   onSettingsChanged(next: RemoteDesktopSettings): void {
-    if (!next.enabled) {
-      if (this.viewers.size > 0 || this.agentOpenInFlight.size > 0 || this.agentSessions.size > 0) {
-        void this.disconnectAll('disabled')
-      } else {
-        this.revokeComputerLive('remote_disabled')
-      }
-    }
+    if (!next.enabled) void this.stopProgram()
+    this.syncClipboard()
     for (const viewer of this.viewers.values()) {
       if (!viewer.ownModifierMap && viewer.mapPrimaryModifier !== next.smartModifierMap) {
         viewer.mapPrimaryModifier = next.smartModifierMap
@@ -843,9 +801,9 @@ export class RemoteDesktopHostService {
       )
     }
 
-    let plugin: ReturnType<RemoteDesktopHostServiceDeps['getInstalledBinary']>
+    let program: string
     try {
-      plugin = this.assertHostReadyForStreaming()
+      program = this.assertHostReadyForStreaming()
     } catch (error) {
       return agentFailure(
         'unavailable',
@@ -873,12 +831,14 @@ export class RemoteDesktopHostService {
     const wasAlreadyRunning = this.bridge.runState.state === 'running'
     let pluginState: RemoteDesktopPluginState
     try {
-      pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version)
+      pluginState = await this.ensurePluginStarted(program)
       this.pluginState = pluginState
     } catch (error) {
+      const disallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+      if (disallowed) return disallowed
       return agentFailure(
         'failed',
-        `Could not start Remote Desktop plugin on “${hostLabel}”: ${
+        `Could not start Remote Desktop on “${hostLabel}”: ${
           error instanceof Error ? error.message : String(error)
         }`,
       )
@@ -1110,14 +1070,7 @@ export class RemoteDesktopHostService {
         }
       }
 
-      // Action requires `desktop.control` permission and active single-controller ownership.
-      if (!this.hasDesktopControlPermission()) {
-        return agentFailure(
-          'unavailable',
-          `Remote Desktop plugin lacks required permission "desktop.control" on “${hostLabel}”.`,
-          this.agentHoldSnapshot(session),
-        )
-      }
+      // An action needs active single-controller ownership.
       await this.reacquireAgentControlIfFree(viewer)
       if (this.userHoldsWindow()) return agentWindowBusy()
       if (viewer.mode !== 'control') {
@@ -1311,14 +1264,12 @@ export class RemoteDesktopHostService {
    */
   registerDataLane(router: DataLaneRouter): () => void {
     const offControl = router.registerPlugin(
-      REMOTE_DESKTOP_PLUGIN_ID,
+      REMOTE_DESKTOP_ID,
       REMOTE_DESKTOP_CONTROL_CHANNEL,
       (req) => this.handleIncomingLaneRequest(req, REMOTE_DESKTOP_CONTROL_CHANNEL),
     )
-    const offVideo = router.registerPlugin(
-      REMOTE_DESKTOP_PLUGIN_ID,
-      REMOTE_DESKTOP_VIDEO_CHANNEL,
-      (req) => this.handleIncomingLaneRequest(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
+    const offVideo = router.registerPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_VIDEO_CHANNEL, (req) =>
+      this.handleIncomingLaneRequest(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
     )
     return () => {
       offControl()
@@ -1549,6 +1500,7 @@ export class RemoteDesktopHostService {
     )
     this.activeControllerId = null
     this.viewers.clear()
+    this.screenLock.left()
 
     const isUserStop = reason === 'kicked_by_owner' || reason === 'host_disconnected'
 
@@ -1862,7 +1814,6 @@ export class RemoteDesktopHostService {
         if (viewer.mode !== 'control') {
           return { ok: true }
         }
-        this.assertDesktopControlPermission()
         await this.forwardViewerInput(viewer, sanitized)
         return { ok: true }
       }
@@ -1874,7 +1825,6 @@ export class RemoteDesktopHostService {
         if (viewer.mode !== 'control') {
           return { ok: true }
         }
-        this.assertDesktopControlPermission()
         await this.releaseViewerInputs(viewer)
         return { ok: true }
       }
@@ -2184,6 +2134,7 @@ export class RemoteDesktopHostService {
           : {}),
         ...(typeof meta?.localCursor === 'boolean' ? { localCursor: meta.localCursor } : {}),
         ...(typeof meta?.replaces === 'string' ? { replaces: meta.replaces } : {}),
+        clipboard: meta?.clipboard === true,
       }
       // Plugin startup can yield. Reserve the id across all paths until the viewer exists.
       if (requestedViewerId && this.openingViewerIds.has(requestedViewerId)) {
@@ -2262,7 +2213,10 @@ export class RemoteDesktopHostService {
         activeController: this.activeControllerInfo(),
         agentOperator: this.currentAgentOperator(),
         capabilities: [...this.pluginState.capabilities],
+        clipboard: targetViewer.clipboard && this.sharesClipboard(),
       })
+      this.syncClipboard()
+      if (this.deps.isScreenLocked) void this.screenLock.ask()
     }
 
     onData((chunk) => {
@@ -2303,13 +2257,28 @@ export class RemoteDesktopHostService {
     if (!parsed) return
 
     switch (parsed.type) {
+      case 'clipboard': {
+        if (viewer.mode !== 'control' || !viewer.clipboard || this.screenLock.locked) return
+        this.syncClipboard()
+        const came = this.clipboard?.receive(parsed)
+        if (!came) return
+        const work = (this.clipboardWork ?? Promise.resolve())
+          .then(() => this.handleClipboardText(viewer, came))
+          .catch((error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`))
+        this.clipboardWork = work
+        await work
+        if (this.clipboardWork === work) this.clipboardWork = null
+        break
+      }
       case 'input': {
-        if (viewer.mode !== 'control' || !this.hasDesktopControlPermission()) return
+        if (this.clipboardWork) await this.clipboardWork
+        if (viewer.mode !== 'control') return
+        if (viewer.clipboard) this.clipboard?.noteInput(parsed.event)
         await this.forwardViewerInput(viewer, parsed.event).catch(() => {})
         break
       }
       case 'input.releaseAll': {
-        if (viewer.mode !== 'control' || !this.hasDesktopControlPermission()) return
+        if (viewer.mode !== 'control') return
         await this.releaseViewerInputs(viewer)
         break
       }
@@ -2332,6 +2301,7 @@ export class RemoteDesktopHostService {
         this.syncDisplaySleepBlocker()
         let wake: Promise<MacDisplayWakeResult> | undefined
         let release: Promise<void> | undefined
+        this.syncClipboard()
         if (parsed.paused && viewer.mode === 'control') {
           release = this.releaseTrackedKeys(viewer)
         } else if (
@@ -2400,10 +2370,15 @@ export class RemoteDesktopHostService {
 
   private async handleProbePermissions(): Promise<RemoteDesktopHostStatus> {
     if (!this.deps.supported) return this.getStatus()
-    const plugin = this.deps.getInstalledBinary()
-    if (!plugin.installed || !plugin.binaryPath) return this.getStatus()
-    await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
-    this.pluginState = await this.bridge.probe()
+    const { program } = this.deps
+    if (!program || !this.isTurnedOn()) return this.getStatus()
+    try {
+      await this.ensurePluginStarted(program)
+      this.pluginState = await this.bridge.probe()
+    } catch (error) {
+      if (!this.isTurnedOn()) return this.getStatus()
+      throw error
+    }
     this.hasProbedState = true
     if (this.platform === 'darwin') {
       const perms = this.effectivePermissions()
@@ -2425,15 +2400,15 @@ export class RemoteDesktopHostService {
         data: desktopReason('rd_host_unsupported', 'host_unsupported'),
       })
     }
-    const plugin = this.deps.getInstalledBinary()
-    if (!plugin.installed || !plugin.binaryPath) {
+    const { program } = this.deps
+    if (!program) {
       throw new PortRequestError({
         code: 'unavailable',
-        message: 'Install the Remote Desktop plugin first',
+        message: NO_PROGRAM_MESSAGE,
         data: desktopReason('rd_not_installed', 'plugin_not_installed'),
       })
     }
-    await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
+    await this.ensurePluginStarted(program)
     this.pluginState = await this.bridge.requestPermission(permission)
     this.hasProbedState = true
     this.broadcastStatus()
@@ -2457,7 +2432,7 @@ export class RemoteDesktopHostService {
     }
 
     abortIfClosed()
-    const plugin = this.assertHostReadyForStreaming()
+    const program = this.assertHostReadyForStreaming()
     const replaces = replacesOf(params.replaces)
     // Before anything wakes the display or starts the plugin.
     if (this.decisionOn(caller, replaces) === 'disconnected') throw ownerDisconnected()
@@ -2469,7 +2444,11 @@ export class RemoteDesktopHostService {
     const settings = this.deps.getSettings()
     const wasAlreadyRunning = this.bridge.runState.state === 'running'
 
-    const pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version)
+    const pluginState = await this.ensurePluginStarted(program).catch((error: unknown) => {
+      // Turned off meanwhile answers as when it was off from the start.
+      this.assertHostReadyForStreaming()
+      throw error
+    })
     this.pluginState = pluginState
     abortIfClosed()
 
@@ -2502,9 +2481,6 @@ export class RemoteDesktopHostService {
     const requestedMode: RemoteDesktopMode = isRemoteDesktopMode(params.mode)
       ? params.mode
       : 'control'
-    if (requestedMode === 'control') {
-      this.assertDesktopControlPermission()
-    }
     const quality: RemoteDesktopQuality = isRemoteDesktopQuality(params.quality)
       ? params.quality
       : settings.defaultQuality
@@ -2609,6 +2585,7 @@ export class RemoteDesktopHostService {
       displayIndex: activeDisplay.index,
       mapPrimaryModifier,
       ownModifierMap: typeof params.mapPrimaryModifier === 'boolean',
+      clipboard: params.clipboard === true,
       paused: false,
       width: activeDisplay.width,
       height: activeDisplay.height,
@@ -2713,7 +2690,6 @@ export class RemoteDesktopHostService {
   private async promoteToController(
     viewer: ViewerRecord,
   ): Promise<{ mode: 'control'; activeController: RemoteDesktopControllerInfo }> {
-    this.assertDesktopControlPermission()
     // `disconnectAll` drops every viewer at once, and one still waiting to be closed may ask.
     if (viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) {
       throw viewerNotActive(viewer.viewerId)
@@ -2894,7 +2870,10 @@ export class RemoteDesktopHostService {
             activeController: this.activeControllerInfo(),
             agentOperator: this.currentAgentOperator(),
             capabilities: [...this.pluginState.capabilities],
+            clipboard: viewer.clipboard && this.sharesClipboard(),
           })
+          // The helper is ready before it captures anything, so this holds with no picture too.
+          void this.screenLock.connected(viewer)
           break
 
         case 'displays.changed': {
@@ -3008,7 +2987,7 @@ export class RemoteDesktopHostService {
       const decoded = viewer.videoDecoder.push(chunk)
       if (!decoded.ok) {
         this.log.warn(
-          `Invalid rd/video packet from plugin for ${viewer.viewerId}: ${decoded.message}`,
+          `Invalid rd/video packet from the program for ${viewer.viewerId}: ${decoded.message}`,
         )
         return
       }
@@ -3186,7 +3165,7 @@ export class RemoteDesktopHostService {
 
   /**
    * Delivers encoded packets on the fallback RPC path without ever overwriting or dropping
-   * intermediate P-frames mid-stream (pacing lives pre-encode in the plugin). Only as an extreme
+   * intermediate P-frames mid-stream (pacing lives pre-encode in the program). Only as an extreme
    * runaway-queue safety net when unacknowledged frames exceed `REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES`
    * does it drop deltas cleanly until the next IDR keyframe once.
    */
@@ -3287,6 +3266,7 @@ export class RemoteDesktopHostService {
       viewer.caller.kind !== 'agent'
 
     this.viewers.delete(viewer.viewerId)
+    this.screenLock.left()
     const agentSession = this.agentByViewerId.get(viewer.viewerId)
     if (agentSession) {
       this.cleanupAgentSession(agentSession, `Remote Desktop viewer closed: ${reason}`)
@@ -3328,27 +3308,6 @@ export class RemoteDesktopHostService {
     }
   }
 
-  private hasDesktopControlPermission(): boolean {
-    if (this.deps.hasPermission) {
-      return this.deps.hasPermission('desktop.control')
-    }
-    const plugin = this.deps.getInstalledBinary()
-    if (plugin.permissions !== undefined) {
-      return hasPermission(plugin.permissions, 'desktop.control')
-    }
-    return true
-  }
-
-  private assertDesktopControlPermission(): void {
-    if (!this.hasDesktopControlPermission()) {
-      throw new PortRequestError({
-        code: 'forbidden',
-        message: `Plugin ${REMOTE_DESKTOP_PLUGIN_ID} lacks required permission "desktop.control"`,
-        data: desktopReason('rd_control_permission_missing', 'control_permission_missing'),
-      })
-    }
-  }
-
   private assertAuthorizedCaller(caller: RemoteDesktopCaller): void {
     if (caller.role === 'bot') {
       throw new PortRequestError({
@@ -3359,12 +3318,7 @@ export class RemoteDesktopHostService {
     }
   }
 
-  private assertHostReadyForStreaming(): {
-    installed: boolean
-    enabled: boolean
-    binaryPath: string | null
-    version?: string
-  } {
+  private assertHostReadyForStreaming(): string {
     if (!this.deps.supported) {
       throw new PortRequestError({
         code: 'unavailable',
@@ -3372,22 +3326,21 @@ export class RemoteDesktopHostService {
         data: desktopReason('rd_host_unsupported', 'host_unsupported'),
       })
     }
-    const plugin = this.deps.getInstalledBinary()
-    if (!plugin.installed || !plugin.binaryPath) {
+    if (!this.deps.program) {
       throw new PortRequestError({
         code: 'unavailable',
-        message: 'Remote Desktop plugin is not installed on this computer',
+        message: NO_PROGRAM_MESSAGE,
         data: desktopReason('rd_not_installed', 'plugin_not_installed'),
       })
     }
-    if (!plugin.enabled || !this.deps.getSettings().enabled) {
+    if (!this.isTurnedOn()) {
       throw new PortRequestError({
         code: 'forbidden',
         message: 'Remote Desktop is disabled on this computer; enable it locally first',
         data: desktopReason('rd_disabled', 'host_disabled'),
       })
     }
-    return plugin
+    return this.deps.program
   }
 
   private requireOwnedViewer(caller: RemoteDesktopCaller, viewerId: string): ViewerRecord {
@@ -3409,13 +3362,10 @@ export class RemoteDesktopHostService {
     return viewer
   }
 
-  private async ensureInitialStatusProbed(binaryPathOverride?: string | null): Promise<boolean> {
+  private async ensureInitialStatusProbed(): Promise<boolean> {
     if (this.disposed || !this.deps.supported || this.hasProbedState) return false
-    const plugin = this.deps.getInstalledBinary()
-    const binaryPath = binaryPathOverride ?? plugin.binaryPath
-    if (!plugin.installed || !plugin.enabled || !binaryPath || !this.deps.getSettings().enabled) {
-      return false
-    }
+    const { program } = this.deps
+    if (!program || !this.isTurnedOn()) return false
 
     if (this.initialProbeInFlight) {
       return this.initialProbeInFlight
@@ -3425,7 +3375,7 @@ export class RemoteDesktopHostService {
     const beforeJson = JSON.stringify(this.pluginState)
     const run = (async (): Promise<boolean> => {
       try {
-        const startedState = await this.ensurePluginStarted(binaryPath, plugin.version)
+        const startedState = await this.ensurePluginStarted(program)
         if (this.disposed || this.probeEpoch !== epoch) return false
         if (startedState.version === null) {
           const probedState = await this.bridge.probe()
@@ -3452,12 +3402,25 @@ export class RemoteDesktopHostService {
     return run
   }
 
-  private async ensurePluginStarted(
-    binaryPath: string,
-    version?: string,
-  ): Promise<RemoteDesktopPluginState> {
+  private isTurnedOn(): boolean {
+    return this.deps.getSettings().enabled
+  }
+
+  private assertTurnedOn(): void {
+    if (this.isTurnedOn()) return
+    throw new PortRequestError({
+      code: 'unavailable',
+      message: 'Turn on Remote Desktop on this computer first',
+    })
+  }
+
+  /** The only way to the program: it starts, and is used, only while Remote Desktop is on. */
+  private async ensurePluginStarted(program: string): Promise<RemoteDesktopPluginState> {
     const epoch = this.probeEpoch
-    const state = await this.bridge.ensureStarted(binaryPath, version)
+    const assertTurnedOn = (): void => this.assertTurnedOn()
+    assertTurnedOn()
+    const state = await this.bridge.ensureStarted(program, assertTurnedOn)
+    assertTurnedOn()
     if (!this.disposed && this.probeEpoch === epoch) {
       this.pluginState = state
       if (state.version !== null) {
@@ -3784,8 +3747,7 @@ export class RemoteDesktopHostService {
       await pluginStreams.close().catch(() => {})
       return { ok: false, failure: agentWindowBusy() }
     }
-    const initialMode: RemoteDesktopMode =
-      this.hasDesktopControlPermission() && !this.activeControllerId ? 'control' : 'view'
+    const initialMode: RemoteDesktopMode = !this.activeControllerId ? 'control' : 'view'
     const viewer: ViewerRecord = {
       viewerId,
       caller: fullCaller,
@@ -3800,6 +3762,7 @@ export class RemoteDesktopHostService {
       displayIndex: activeDisplay.index,
       mapPrimaryModifier: false,
       ownModifierMap: true,
+      clipboard: false,
       paused: true,
       width: activeDisplay.width,
       height: activeDisplay.height,
@@ -3985,7 +3948,7 @@ export class RemoteDesktopHostService {
   }
 
   private async reacquireAgentControlIfFree(viewer: ViewerRecord): Promise<void> {
-    if (viewer.closing || this.userHoldsWindow() || !this.hasDesktopControlPermission()) return
+    if (viewer.closing || this.userHoldsWindow()) return
     if (this.activeControllerId === null || this.activeControllerId === viewer.viewerId) {
       this.activeControllerId = viewer.viewerId
       if (viewer.mode !== 'control') {
@@ -4174,6 +4137,7 @@ export class RemoteDesktopHostService {
       else if (event.action === 'up') viewer.pressedKeys.delete(event.code)
     }
     this.announcePointerInput(viewer, event)
+    this.drag.noteInput(event)
     await this.sendPluginControl(viewer, { type: 'input', event: this.pluginInput(event) })
   }
 
@@ -4364,7 +4328,7 @@ export class RemoteDesktopHostService {
   }
 
   /**
-   * Re-probes macOS TCC permissions and active displays when the plugin emits `permission_lost`.
+   * Re-probes macOS TCC permissions and active displays when the program emits `permission_lost`.
    * Reclassifies 0-active-display failures with intact TCC permissions to `display_asleep` or
    * `no_active_display` so viewers do not display a false permission-revoked banner.
    */
@@ -4394,7 +4358,7 @@ export class RemoteDesktopHostService {
       const message =
         displayState === 'asleep' ? DISPLAY_ASLEEP_NOTICE_MESSAGE : NO_ACTIVE_DISPLAY_NOTICE_MESSAGE
       this.log.warn(
-        `Reclassified macOS plugin permission_lost notice to ${code} (permissions intact, 0 active displays, state=${displayState})`,
+        `Reclassified macOS permission_lost notice to ${code} (permissions intact, 0 active displays, state=${displayState})`,
       )
       this.emitNoticeToViewer(viewer, code, message)
       this.rejectAgentFrameWaiters(viewer.viewerId, message)
@@ -4451,6 +4415,13 @@ export class RemoteDesktopHostService {
     if (!this.noActiveDisplayTimer) return
     clearTimeout(this.noActiveDisplayTimer)
     this.noActiveDisplayTimer = null
+  }
+
+  /** The OS session was locked, or unlocked. */
+  onScreenLockChanged(locked: boolean): void {
+    if (this.disposed) return
+    if (locked) this.revokeComputerLive('locked')
+    this.screenLock.changed(locked)
   }
 
   private emitNoticeToViewer(
@@ -4514,17 +4485,6 @@ export class RemoteDesktopHostService {
   }
 
   private broadcastStatus(): void {
-    const viewerCount = this.viewers.size
-    if (viewerCount !== this.lastNotifiedViewerCount) {
-      this.lastNotifiedViewerCount = viewerCount
-      for (const listener of this.sessionCountListeners) {
-        try {
-          listener(viewerCount)
-        } catch {
-          // Ignore listener failures so status broadcast completes.
-        }
-      }
-    }
     const event: RemoteDesktopEvent = {
       type: 'remoteDesktop.status',
       status: this.getStatus(),
@@ -4534,7 +4494,53 @@ export class RemoteDesktopHostService {
     }
   }
 
+  private sharesClipboard(): boolean {
+    return this.clipboard !== null && this.deps.getSettings().shareClipboard
+  }
+
+  /** Shares the clipboard with the device that controls this computer now, if it can take part. */
+  private syncClipboard(): void {
+    const viewer = this.activeControllerId ? this.viewers.get(this.activeControllerId) : undefined
+    const shares =
+      viewer?.clipboard &&
+      viewer.dataLaneControl &&
+      !viewer.paused &&
+      this.screenLock.locked === false &&
+      this.sharesClipboard()
+    this.clipboard?.follow(
+      viewer && shares
+        ? {
+            viewerId: viewer.viewerId,
+            send: (message) => this.sendDataLaneControl(viewer, message),
+          }
+        : null,
+    )
+  }
+
+  private async handleClipboardText(viewer: ViewerRecord, came: CameText): Promise<void> {
+    if (viewer.mode !== 'control' || !this.clipboard) return
+    if (this.screenLock.locked === null) await this.screenLock.ask()
+    if (this.screenLock.locked) return
+    const kept = this.sharesClipboard() && (await this.clipboard.keep(came))
+    if (!came.paste || viewer.mode !== 'control' || this.screenLock.locked) return
+    await this.pauseAgentComputerUseIfNeeded()
+    if (viewer.mode !== 'control' || this.screenLock.locked) return
+    const input: RemoteDesktopInputEvent[] = kept
+      ? [{ kind: 'key', code: 'KeyV', action: 'press', modifiers: [this.pasteModifier] }]
+      : typedText(came.text)
+    for (const event of input) {
+      await viewer.pluginStreams.sendControl({ type: 'input', event }).catch(() => {})
+    }
+    // An app may take a moment to act on the shortcut, and would take an Enter that follows first.
+    if (kept) await delay(PASTE_MS)
+  }
+
+  private get pasteModifier(): RemoteDesktopModifier {
+    return this.platform === 'darwin' ? 'meta' : 'ctrl'
+  }
+
   private syncIndicator(): void {
+    this.syncClipboard()
     const indicator = this.getIndicatorState()
     const encoded = JSON.stringify(indicator)
     if (encoded === this.lastIndicatorJson) return

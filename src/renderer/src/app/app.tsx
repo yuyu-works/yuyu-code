@@ -1,4 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazyPart, lazySoon, loadSoonParts } from '@renderer/components/lazy-part'
+import { useInspectingStore } from '@renderer/features/theme-components/inspecting'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { MenuLook } from '@renderer/components/ui/menu-look'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -23,6 +26,7 @@ import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { useViewerStore } from '@renderer/stores/viewer'
+import { useTimeAsk } from '@renderer/features/reminders/model'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
@@ -37,12 +41,12 @@ import {
   PeekDragHole,
 } from '@renderer/features/shell/top-bar'
 import { NARROW_WINDOW_MAX_WIDTH, usePhoneWindow } from '@renderer/features/shell/narrow'
+import { rideTitleRow } from '@renderer/features/shell/title-row-ride'
 import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { useToolbarLayout } from '@renderer/features/shell/use-toolbar-layout'
 import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
 import { useMobileHistory } from '@renderer/features/shell/use-mobile-history'
 import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
-import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
 import { useCommandQuestion } from '@renderer/features/updates/command-confirm-model'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
@@ -53,13 +57,14 @@ import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
+import { WindowBottom } from '@renderer/features/theme-components/window-bottom'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
+import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
 import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
 import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
 import { AddApprovalDialog } from '@renderer/features/settings/add-approval-dialog'
-import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
 import { useMarketInboxMonitor } from '@renderer/features/marketplace/needs-inbox-data'
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { isWeb } from '@renderer/lib/platform'
@@ -72,12 +77,14 @@ import {
 } from '@renderer/lib/toolbar-fold'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { readJson, writeJson } from '@renderer/lib/storage'
+import { uiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
 import { isBotOnlyMigrationPlan } from '@shared/migration-contract'
 import { registerOfflineBotPackageHandler } from '@renderer/features/migration/offline-hook'
 import { hostAt } from '@renderer/lib/host'
+import { useNewBotGroup } from '@renderer/features/sidebar/bot-group-actions'
 import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-bot'
 import { useMigrationStore } from '@renderer/stores/migration'
 import { selectActiveCompanyInstance, useInstancesStore } from '@renderer/stores/instances'
@@ -104,6 +111,9 @@ import {
   useSessionImportStore,
 } from '@renderer/stores/session-import'
 import { showSearch, useViewStore } from '@renderer/stores/view'
+import { useSignInTerminalStore } from '@renderer/stores/sign-in-terminal'
+import { useProjectFolderStore } from '@renderer/stores/project-folder'
+import { useSshSignInStore } from '@renderer/stores/ssh-sign-in'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
@@ -111,150 +121,174 @@ import { useActionLog, useAppCommands } from './commands'
 import { QuitHint } from './quit-hint'
 import { ZoomHint } from './zoom-hint'
 
-let settingsPageModule: Promise<typeof import('@renderer/features/settings/settings-page')> | null =
-  null
-function loadSettingsPage() {
-  if (!settingsPageModule) {
-    settingsPageModule = import('@renderer/features/settings/settings-page').catch((error) => {
-      settingsPageModule = null
-      throw error
-    })
-  }
-  return settingsPageModule
-}
-const SettingsPage = lazy(loadSettingsPage)
+const QuitConfirm = lazySoon(() =>
+  import('@renderer/features/updates/quit-confirm').then((module) => ({
+    default: module.QuitConfirm,
+  })),
+)
+const DiscoveryRequestDialog = lazySoon(() =>
+  import('@renderer/features/settings/discovery-request').then((module) => ({
+    default: module.DiscoveryRequestDialog,
+  })),
+)
+const SettingsPage = lazyPart(() => import('@renderer/features/settings/settings-page'))
 // The picker for a folder or a program on a host reached over the channel, in place of a system
 // dialog; loaded once first asked for.
-const HostPathDialog = lazy(() => import('@renderer/web/host-path-dialog'))
+const HostPathDialog = lazyPart(() => import('@renderer/web/host-path-dialog'))
+const ChangeFolderDialog = lazyPart(() => import('@renderer/features/sidebar/change-folder'))
 // The first run on a fresh install, over the whole window until it is done.
-const Onboarding = lazy(() => import('@renderer/features/onboarding/onboarding'))
+const Onboarding = lazyPart(() => import('@renderer/features/onboarding/onboarding'))
 // What an install of a harness brings, shown before it runs; loaded once an Install first opens it.
-const InstallWindow = lazy(() => import('@renderer/features/settings/install-window'))
+const InstallWindow = lazyPart(() => import('@renderer/features/settings/install-window'))
 // Global modals and drag overlays stay out of the startup bundle until first triggered.
-const UpdateDialog = lazy(() =>
+const ComponentInspector = lazyPart(() => import('@renderer/features/theme-components/inspector'))
+const UpdateDialog = lazyPart(() =>
   import('@renderer/features/updates/update-dialog').then((m) => ({ default: m.UpdateDialog })),
 )
-const ReleaseNotesDialog = lazy(() =>
+const ReleaseNotesDialog = lazyPart(() =>
   import('@renderer/features/updates/release-notes-dialog').then((m) => ({
     default: m.ReleaseNotesDialog,
   })),
 )
-const BrowserExtensionUpdateDialog = lazy(() =>
+const BrowserExtensionUpdateDialog = lazyPart(() =>
   import('@renderer/features/updates/browser-extension-update-dialog').then((m) => ({
     default: m.BrowserExtensionUpdateDialog,
   })),
 )
-const CommandConfirmDialog = lazy(() =>
+const CommandConfirmDialog = lazyPart(() =>
   import('@renderer/features/updates/command-confirm').then((m) => ({
     default: m.CommandConfirmDialog,
   })),
 )
-const ArtifactDialogs = lazy(() =>
+const ArtifactDialogs = lazyPart(() =>
   import('@renderer/features/artifacts/artifact-dialogs').then((m) => ({
     default: m.ArtifactDialogs,
   })),
 )
-const AutoPublishNotice = lazy(() =>
+const AutoPublishNotice = lazyPart(() =>
   import('@renderer/features/artifacts/auto-publish-notice').then((m) => ({
     default: m.AutoPublishNotice,
   })),
 )
-const MediaViewer = lazy(() =>
+const MediaViewer = lazyPart(() =>
   import('@renderer/features/session/media/media-viewer').then((m) => ({ default: m.MediaViewer })),
 )
 // yuyu: the letter New session's pet brings, once it is opened.
-const LetterStage = lazy(() => import('@renderer/features/session/letter/letter-stage'))
-const ShortcutsDialog = lazy(() =>
+const LetterStage = lazyPart(() => import('@renderer/features/session/letter/letter-stage'))
+const ShortcutsDialog = lazyPart(() =>
   import('@renderer/features/shell/shortcuts-dialog').then((m) => ({
     default: m.ShortcutsDialog,
   })),
 )
-const SearchDialog = lazy(() =>
+const SearchDialog = lazyPart(() =>
   import('@renderer/features/search/search-dialog').then((m) => ({ default: m.SearchDialog })),
 )
-const ImportSessionsDialog = lazy(() =>
+const ImportSessionsDialog = lazyPart(() =>
   import('@renderer/features/sidebar/import-sessions').then((m) => ({
     default: m.ImportSessionsDialog,
   })),
 )
-const MigrationWizardHost = lazy(() =>
+const MigrationWizardHost = lazyPart(() =>
   import('@renderer/features/migration/migration-wizard').then((m) => ({
     default: m.MigrationWizardHost,
   })),
 )
-const ImportBotDialogHost = lazy(() =>
+const ImportBotDialogHost = lazyPart(() =>
   import('@renderer/features/migration/import-bot-dialog').then((m) => ({
     default: m.ImportBotDialogHost,
   })),
 )
-const ArchiveConfirmDialog = lazy(() =>
+const NewBotGroupDialog = lazyPart(() =>
+  import('@renderer/features/sidebar/bot-group-dialog').then((m) => ({
+    default: m.NewBotGroupDialog,
+  })),
+)
+const SignInTerminalDialog = lazyPart(() =>
+  import('@renderer/features/agents/sign-in-terminal-dialog').then((m) => ({
+    default: m.SignInTerminalDialog,
+  })),
+)
+const ArchiveConfirmDialog = lazyPart(() =>
   import('@renderer/features/sidebar/archive-confirm').then((m) => ({
     default: m.ArchiveConfirmDialog,
   })),
 )
-const CloseAllTerminalsDialog = lazy(() =>
+const RestartDialog = lazyPart(() =>
+  import('@renderer/features/sidebar/restart-dialog').then((m) => ({ default: m.RestartDialog })),
+)
+const ReminderLayer = lazyPart(() =>
+  import('@renderer/features/reminders/reminder-layer').then((m) => ({ default: m.ReminderLayer })),
+)
+const CloseAllTerminalsDialog = lazyPart(() =>
   import('@renderer/features/terminal/close-all-terminals').then((m) => ({
     default: m.CloseAllTerminalsDialog,
   })),
 )
-const RemoveWorktreeDialog = lazy(() =>
+const RemoveWorktreeDialog = lazyPart(() =>
   import('@renderer/features/worktrees/remove-worktree-dialog').then((m) => ({
     default: m.RemoveWorktreeDialog,
   })),
 )
-const WorktreeSettingsDialog = lazy(() =>
+const WorktreeSettingsDialog = lazyPart(() =>
   import('@renderer/features/worktrees/worktree-settings-dialog').then((m) => ({
     default: m.WorktreeSettingsDialog,
   })),
 )
-const TopologyOverlay = lazy(() =>
+const TopologyOverlay = lazyPart(() =>
   import('@renderer/features/topology/topology-overlay').then((m) => ({
     default: m.TopologyOverlay,
   })),
 )
-const ReportDialog = lazy(() =>
+const ReportDialog = lazyPart(() =>
   import('@renderer/features/report/report-dialog').then((m) => ({ default: m.ReportDialog })),
 )
-const SignInsDialog = lazy(() =>
+const SshSignInDialog = lazyPart(() =>
+  import('@renderer/features/ssh-sign-in/ssh-sign-in-dialog').then((m) => ({
+    default: m.SshSignInDialog,
+  })),
+)
+const SignInsDialog = lazyPart(() =>
   import('@renderer/features/browser/sign-ins-dialog').then((m) => ({ default: m.SignInsDialog })),
 )
-const GitDialogsHost = lazy(() =>
+const GitDialogsHost = lazyPart(() =>
   import('@renderer/features/git/git-dialogs').then((m) => ({ default: m.GitDialogsHost })),
 )
-const BoardDragOverlay = lazy(() =>
+const BoardDragOverlay = lazyPart(() =>
   import('@renderer/features/board/drag-overlay').then((m) => ({ default: m.BoardDragOverlay })),
 )
-const FileDragOverlay = lazy(() =>
+const FileDragOverlay = lazyPart(() =>
   import('@renderer/features/files/file-drag-overlay').then((m) => ({
     default: m.FileDragOverlay,
   })),
 )
-const ThemeFailureNotice = lazy(() =>
+const ThemeFailureNotice = lazyPart(() =>
   import('@renderer/features/marketplace/theme-failure-notice').then((m) => ({
     default: m.ThemeFailureNotice,
   })),
 )
-const FolderLinkDialog = lazy(() =>
+const FolderLinkDialog = lazyPart(() =>
   import('@renderer/features/files/folder-link-dialog').then((m) => ({
     default: m.FolderLinkDialog,
   })),
 )
-const PluginProjectAddDialog = lazy(() =>
+const PluginProjectAddDialog = lazyPart(() =>
   import('@renderer/features/plugin-views/project-add-dialog').then((m) => ({
     default: m.PluginProjectAddDialog,
   })),
 )
-const PluginPermissionDialog = lazy(() =>
+const PluginPermissionDialog = lazyPart(() =>
   import('@renderer/features/marketplace/plugin-permission-dialog').then((m) => ({
     default: m.PluginPermissionDialog,
   })),
 )
-const PluginJobConsentDialog = lazy(() =>
+const PluginJobConsentDialog = lazyPart(() =>
   import('@renderer/features/plugin-pages/plugin-job-consent-dialog').then((m) => ({
     default: m.PluginJobConsentDialog,
   })),
 )
-const PluginProfilesDialog = lazy(() => import('@renderer/features/marketplace/plugin-profiles'))
+const PluginProfilesDialog = lazyPart(
+  () => import('@renderer/features/marketplace/plugin-profiles'),
+)
 
 /** Latches true once active so lazy dialogs stay mounted through their close transitions. */
 function useMountedOnce(active: boolean): boolean {
@@ -292,8 +326,11 @@ export function App() {
     launchCoverShown || launchCoverExiting || onboarding || onboardingExiting
   // Settings and global modals stay mounted once loaded, so they close with their own exits.
   const settingsLoaded = useMountedOnce(settingsOpen)
+  const sshSignInMounted = useMountedOnce(useSshSignInStore((s) => s.requests.length > 0))
   const pathPicker = useMountedOnce(usePathRequest((s) => s.asked !== null))
+  const changeFolderMounted = useMountedOnce(useProjectFolderStore((s) => s.dialog !== null))
   const installMounted = useInstallWindow((s) => s.mounted)
+  const inspecting = useInspectingStore((s) => s.on)
   const updateDialogMounted = useMountedOnce(useUpdatesStore((s) => s.dialogOpen))
   const releaseNotesMounted = useMountedOnce(useUpdatesStore((s) => s.releaseNotesTarget !== null))
   const browserExtUpdateMounted = useMountedOnce(
@@ -310,6 +347,8 @@ export function App() {
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
   const sessionImportMounted = useMountedOnce(useSessionImportStore((s) => s.open))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
+  const remindersMounted = useMountedOnce(useTimeAsk((s) => s.menu !== null || s.custom !== null))
+  const restartMounted = useMountedOnce(useRestartQuestion((s) => s.question !== null))
   const closeTerminalsMounted = useMountedOnce(
     useCloseAllTerminalsQuestion((s) => s.question !== null),
   )
@@ -320,7 +359,9 @@ export function App() {
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
   const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
   const migrationWizardMounted = useMountedOnce(useMigrationStore((s) => s.wizard !== null))
+  const signInTerminalMounted = useMountedOnce(useSignInTerminalStore((s) => s.signIn !== null))
   const importBotMounted = useMountedOnce(useImportBotStore((s) => s.open))
+  const newBotGroupMounted = useMountedOnce(useNewBotGroup((s) => s.open))
 
   useEffect(() => {
     return registerOfflineBotPackageHandler(async ({ hostId: targetHostId, targetPath }) => {
@@ -361,6 +402,7 @@ export function App() {
     if (!isWeb) return window.kettu.pluginProfiles?.onManage(openPluginProfiles)
   }, [])
   useEffect(loadSiteIcons, [])
+  useEffect(loadSoonParts, [])
   useEffect(installSessionImportEventBridge, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
@@ -370,12 +412,12 @@ export function App() {
       if (typeof window.requestIdleCallback === 'function') {
         idleId = window.requestIdleCallback(
           () => {
-            void loadSettingsPage().catch(() => {})
+            void SettingsPage.preload().catch(() => {})
           },
           { timeout: 5000 },
         )
       } else {
-        void loadSettingsPage().catch(() => {})
+        void SettingsPage.preload().catch(() => {})
       }
     }, 4000)
     return () => {
@@ -423,181 +465,220 @@ export function App() {
               </SplitDragProvider>
             </div>
             {settingsLoaded && (
-              <Suspense fallback={null}>
+              <PartBoundary>
                 <SettingsPage />
-              </Suspense>
+              </PartBoundary>
             )}
           </div>
         </div>
         <AnimatePresence onExitComplete={handleOnboardingExitComplete}>
           {onboarding && (
-            <Suspense key="onboarding" fallback={null}>
+            <PartBoundary key="onboarding">
               <Onboarding />
-            </Suspense>
+            </PartBoundary>
           )}
         </AnimatePresence>
         <LaunchCover onExitComplete={handleLaunchCoverExitComplete} />
-        <QuitConfirm />
+        <PartBoundary>
+          <QuitConfirm />
+        </PartBoundary>
+        {inspecting && (
+          <PartBoundary>
+            <ComponentInspector />
+          </PartBoundary>
+        )}
         {updateDialogMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <UpdateDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {releaseNotesMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ReleaseNotesDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {!isWeb && browserExtUpdateMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <BrowserExtensionUpdateDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {commandConfirmMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <CommandConfirmDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {installMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <InstallWindow />
-          </Suspense>
+          </PartBoundary>
         )}
         {!isWeb && <DebugRestartDialog />}
         {artifactDialogsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ArtifactDialogs />
-          </Suspense>
+          </PartBoundary>
         )}
         <ArtifactConsentDialog />
         {!isWeb && pluginPermissionPending && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <PluginPermissionDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {!isWeb && pluginJobConsentPending && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <PluginJobConsentDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {!isWeb && profilePrompt && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <PluginProfilesDialog
               {...profilePrompt}
               onClose={() => usePluginProfiles.setState({ prompt: null })}
             />
-          </Suspense>
+          </PartBoundary>
         )}
         {folderLinkMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <FolderLinkDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {pluginProjectAddMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <PluginProjectAddDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {cloud && autoPublishMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <AutoPublishNotice />
-          </Suspense>
+          </PartBoundary>
         )}
         {mediaViewerMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <MediaViewer />
-          </Suspense>
+          </PartBoundary>
         )}
         {letterMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <LetterStage />
-          </Suspense>
+          </PartBoundary>
         )}
         {shortcutsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ShortcutsDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {searchMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <SearchDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {sessionImportMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ImportSessionsDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {archiveConfirmMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ArchiveConfirmDialog />
-          </Suspense>
+          </PartBoundary>
+        )}
+        {remindersMounted && (
+          <PartBoundary>
+            <ReminderLayer />
+          </PartBoundary>
+        )}
+        {restartMounted && (
+          <PartBoundary>
+            <RestartDialog />
+          </PartBoundary>
         )}
         {closeTerminalsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <CloseAllTerminalsDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {removeWorktreeMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <RemoveWorktreeDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {worktreeSettingsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <WorktreeSettingsDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {reportDialogMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ReportDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {topologyMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <TopologyOverlay />
-          </Suspense>
+          </PartBoundary>
         )}
         {/* Kettu's browser, which sign-ins are brought into, runs in the desktop app alone. */}
         {!isWeb && signInsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <SignInsDialog />
-          </Suspense>
+          </PartBoundary>
         )}
         {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
-        <DiscoveryRequestDialog />
+        <PartBoundary>
+          <DiscoveryRequestDialog />
+        </PartBoundary>
         {!isWeb && <AddApprovalDialog />}
+        {sshSignInMounted && (
+          <PartBoundary>
+            <SshSignInDialog />
+          </PartBoundary>
+        )}
         {pathPicker && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <HostPathDialog />
-          </Suspense>
+          </PartBoundary>
+        )}
+        {changeFolderMounted && (
+          <PartBoundary>
+            <ChangeFolderDialog />
+          </PartBoundary>
         )}
         {gitDialogsMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <GitDialogsHost />
-          </Suspense>
+          </PartBoundary>
         )}
         {migrationWizardMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <MigrationWizardHost />
-          </Suspense>
+          </PartBoundary>
+        )}
+        {signInTerminalMounted && (
+          <PartBoundary>
+            <SignInTerminalDialog />
+          </PartBoundary>
         )}
         {importBotMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ImportBotDialogHost />
-          </Suspense>
+          </PartBoundary>
+        )}
+        {newBotGroupMounted && (
+          <PartBoundary>
+            <NewBotGroupDialog />
+          </PartBoundary>
         )}
         <LinkConfirmHost />
         <UnsavedGuardHost />
         {boardDragMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <BoardDragOverlay />
-          </Suspense>
+          </PartBoundary>
         )}
         {fileDragMounted && (
-          <Suspense fallback={null}>
+          <PartBoundary>
             <FileDragOverlay />
-          </Suspense>
+          </PartBoundary>
         )}
         <GroupFolderDialog />
         <TransferTray />
@@ -615,9 +696,9 @@ export function App() {
             inert={shellInert}
             data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
           >
-            <Suspense fallback={null}>
+            <PartBoundary>
               <ThemeFailureNotice />
-            </Suspense>
+            </PartBoundary>
           </div>
         )}
         <Toaster />
@@ -636,7 +717,7 @@ const SIDEBAR_WIDTH = SIDEBAR_WIDTH_STORAGE_KEY
 const SIDEBAR_WIDTH_ACTIVITY = `${SIDEBAR_WIDTH_STORAGE_KEY}-activity`
 
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
-const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions />
+const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions place="drawer" />
 const HOST_SWITCHER = <HostSwitcher />
 const SIDEBAR_LIST = (
   <MenuLook value="kettu">
@@ -657,6 +738,7 @@ const ACTIVITY_SIDEBAR_BODY = (
 )
 const EMPTY_NAV: ShellNavItem[] = []
 const CORNER = <CornerControls />
+const CORNER_END = <SidebarHeadActions place="corner" />
 
 /**
  * The window: App Shell's frame with Kettu's sidebar, the corner's toggle, Back and Forward, and
@@ -744,60 +826,64 @@ function WorkbenchFrame({
         initial: classicInitial,
       }
   return (
-    <div ref={frame} data-kettu-region="workbench" className="relative h-full">
-      <AppShell
-        className={cn('kettu-frame', peek === 'closing' && 'kettu-peek-out')}
-        chrome="mac"
-        lights={false}
-        workspacePlacement="none"
-        header={false}
-        sideCards={false}
-        sidebarStyle={sidebarStyle}
-        sidebarBody={isActivity ? ACTIVITY_SIDEBAR_BODY : undefined}
-        nav={nav?.nav ?? EMPTY_NAV}
-        active={nav?.active}
-        onNavigate={nav?.onNavigate}
-        user={account?.user}
-        userMenu={account?.userMenu}
-        userAction={account?.userAction}
-        userTools={account?.userTools}
-        list={SIDEBAR_LIST}
-        footCards={SIDEBAR_NOTICES}
-        sidebarActions={SIDEBAR_HEAD_ACTIONS}
-        switcher={HOST_SWITCHER}
-        onSearch={() => showSearch(true)}
-        collapsed={collapsed}
-        onCollapsedChange={(next) => useViewStore.setState({ sidebarCollapsed: next })}
-        drawer={drawer}
-        onDrawerChange={(open) => useViewStore.setState({ sidebarDrawer: open })}
-        peek={peek !== null}
-        peekClosing={peek === 'closing'}
-        sidebarWidth={sidebarWidthConfig}
-        onSidebarWidthChange={(width) => {
-          useToolbarStore.setState({ sidebarWidth: Math.round(width) })
-          if (isActivity) setActivityInitial(Math.round(width))
-          else setClassicInitial(Math.round(width))
-          clearTimeout(save.current)
-          save.current = setTimeout(
-            () => writeJson(isActivity ? SIDEBAR_WIDTH_ACTIVITY : SIDEBAR_WIDTH, width),
-            300,
-          )
-        }}
-        corner={CORNER}
-        labels={{
-          search: t('nav.searchField'),
-          searchKey,
-          menu: t('nav.label'),
-          resize: t('nav.resize'),
-          account: t('account.signedOut'),
-          openSidebar: t('nav.openSidebar'),
-        }}
-      >
-        {MAIN_FRAME}
-      </AppShell>
-      <CornerDragHole />
-      {!isWeb && drawer && <DrawerDragHole />}
-      {peek && <PeekDragHole />}
+    <div className="flex h-full flex-col">
+      <div ref={frame} data-kettu-region="workbench" className="relative min-h-0 flex-1">
+        <AppShell
+          className={cn('kettu-frame', peek === 'closing' && 'kettu-peek-out')}
+          chrome="mac"
+          lights={false}
+          workspacePlacement="none"
+          header={false}
+          sideCards={false}
+          sidebarStyle={sidebarStyle}
+          sidebarBody={isActivity ? ACTIVITY_SIDEBAR_BODY : undefined}
+          nav={nav?.nav ?? EMPTY_NAV}
+          active={nav?.active}
+          onNavigate={nav?.onNavigate}
+          user={account?.user}
+          userMenu={account?.userMenu}
+          userAction={account?.userAction}
+          userTools={account?.userTools}
+          list={SIDEBAR_LIST}
+          footCards={SIDEBAR_NOTICES}
+          sidebarActions={SIDEBAR_HEAD_ACTIONS}
+          switcher={HOST_SWITCHER}
+          onSearch={() => showSearch(true)}
+          collapsed={collapsed}
+          onCollapsedChange={(next) => useViewStore.setState({ sidebarCollapsed: next })}
+          drawer={drawer}
+          onDrawerChange={(open) => useViewStore.setState({ sidebarDrawer: open })}
+          peek={peek !== null}
+          peekClosing={peek === 'closing'}
+          sidebarWidth={sidebarWidthConfig}
+          onSidebarWidthChange={(width) => {
+            useToolbarStore.setState({ sidebarWidth: Math.round(width) })
+            if (isActivity) setActivityInitial(Math.round(width))
+            else setClassicInitial(Math.round(width))
+            clearTimeout(save.current)
+            save.current = setTimeout(
+              () => writeJson(isActivity ? SIDEBAR_WIDTH_ACTIVITY : SIDEBAR_WIDTH, width),
+              300,
+            )
+          }}
+          corner={CORNER}
+          cornerEnd={CORNER_END}
+          labels={{
+            search: t('nav.searchField'),
+            searchKey,
+            menu: t('nav.label'),
+            resize: t('nav.resize'),
+            account: t('account.signedOut'),
+            openSidebar: t('nav.openSidebar'),
+          }}
+        >
+          {MAIN_FRAME}
+        </AppShell>
+        <CornerDragHole />
+        {!isWeb && drawer && <DrawerDragHole />}
+        {peek && <PeekDragHole />}
+      </div>
+      <WindowBottom />
     </div>
   )
 }
@@ -806,7 +892,7 @@ function WorkbenchFrame({
  * The main area. A toggle slides the sidebar: the content takes its final width at once, held to
  * the right edge, so the thread lays out once while the frame's columns move around it. The frame
  * cuts the sheets to its shape and a wing of sheet fills it while it is wider than they are, so
- * the sheet's edge follows the slide.
+ * the sheet's edge follows the slide, and the title row's right group and the title ride with it.
  */
 function MainFrame() {
   const collapsed = useViewStore((s) => s.sidebarCollapsed)
@@ -814,6 +900,8 @@ function MainFrame() {
   const content = useRef<HTMLDivElement>(null)
   const wing = useRef<HTMLSpanElement>(null)
   const was = useRef(collapsed)
+  // How far a slide had brought the title row when the next one cut it short.
+  const rode = useRef<number | null>(null)
   // The frame's width as last laid out. The frame does not change width on a toggle, so reading it
   // here keeps the toggle from forcing a layout of the whole window inside the click.
   const appWidth = useRef(0)
@@ -893,6 +981,8 @@ function MainFrame() {
   useLayoutEffect(() => {
     if (was.current === collapsed) return
     was.current = collapsed
+    const from = rode.current
+    rode.current = null
     const box = frame.current
     const inner = content.current
     const app = box?.closest<HTMLElement>('.ui-as-app')
@@ -907,14 +997,10 @@ function MainFrame() {
     let side: number
     if (cached && !cached.customSideCol) {
       if (collapsed || app.hasAttribute('data-peek')) {
-        side = isActivityStyle ? ACTIVITY_BAR_COLUMN_WIDTH : cached.frameGap
+        side = isActivityStyle ? ACTIVITY_BAR_COLUMN_WIDTH * uiScale() : cached.frameGap
       } else {
-        const inlineSide = parseFloat(app.style.getPropertyValue('--side-w'))
-        side = Number.isFinite(inlineSide)
-          ? inlineSide
-          : isActivityStyle
-            ? ACTIVITY_SIDEBAR_WIDTH_DEFAULT
-            : SIDEBAR_WIDTH_DEFAULT
+        // As measured, since a medium window shows it narrower than it was dragged to.
+        side = useToolbarStore.getState().sidebarWidth
       }
     } else {
       const rawSide = parseFloat(getComputedStyle(app).getPropertyValue('--side-col'))
@@ -931,12 +1017,15 @@ function MainFrame() {
     // Over the sheets' rounded left edge, so the two meet as one sheet.
     wing.current.style.right = `${width - radius}px`
     box.dataset.sliding = ''
+    const ride = rideTitleRow(app, box, { edge: side, hiding: collapsed, from })
     const end = () => {
+      const shown = ride.stop()
       inner.style.width = ''
       wing.current?.style.removeProperty('right')
       delete box.dataset.sliding
       app.removeEventListener('transitionend', onEnd)
       clearTimeout(timer)
+      return shown
     }
     const onEnd = (event: TransitionEvent) => {
       if (event.target === app && event.propertyName === 'grid-template-columns') end()
@@ -944,7 +1033,11 @@ function MainFrame() {
     app.addEventListener('transitionend', onEnd)
     // The columns' glide lasts 420 ms; a slide that never reports its end still ends.
     const timer = setTimeout(end, 700)
-    return end
+    return () => {
+      const cut = 'sliding' in box.dataset
+      const shown = end()
+      rode.current = cut ? shown : null
+    }
   }, [collapsed])
 
   return (

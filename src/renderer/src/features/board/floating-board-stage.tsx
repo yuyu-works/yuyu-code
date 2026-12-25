@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -9,6 +7,8 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { prefersReducedMotion } from '@renderer/stores/settings'
@@ -38,7 +38,7 @@ import {
 
 // Shared lazy instance across NewSessionView, PendingSessionView, and SessionView so handoff
 // across creation stages never re-suspends or flashes once the board chunk is loaded.
-const FloatingBoardRail = lazy(() =>
+const FloatingBoardRail = lazyPart(() =>
   import('./board-pane').then((m) => ({ default: m.FloatingBoardRail })),
 )
 
@@ -147,12 +147,17 @@ export function FloatingBoardStage({
     syncComposerHeight()
     if (typeof ResizeObserver === 'undefined') return
     const resizeDefer = createShellResizeDeferrer(composer, syncComposerHeight)
+    // The height resizes the board, whose own observers would run in this same pass and end it with
+    // a "ResizeObserver loop" error, so it is written in the next frame.
+    let frame = 0
     const observer = new ResizeObserver(() => {
       if (resizeDefer.defer()) return
-      syncComposerHeight()
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(syncComposerHeight)
     })
     observer.observe(composer)
     return () => {
+      cancelAnimationFrame(frame)
       resizeDefer.dispose()
       observer.disconnect()
     }
@@ -431,10 +436,10 @@ export function FloatingBoardStage({
         ':scope > .ks-sent-back > .ks-sent-back__card',
       )
       if (sentBackCardEl) contentTargets.push(sentBackCardEl)
-      const projectConfigBannerCardEl = nodes.bodyEl?.querySelector<HTMLElement>(
+      const bannerCardEls = nodes.bodyEl?.querySelectorAll<HTMLElement>(
         ':scope > .ks-project-config-banner > .ks-project-config-banner__card',
       )
-      if (projectConfigBannerCardEl) contentTargets.push(projectConfigBannerCardEl)
+      if (bannerCardEls) contentTargets.push(...bannerCardEls)
       if (nodes.composerColEl) contentTargets.push(nodes.composerColEl)
       if (nodes.columnScrollerEl) {
         for (const child of nodes.columnScrollerEl.children) {
@@ -493,13 +498,13 @@ export function FloatingBoardStage({
     >
       {children}
       {mountFloatingBoard && (
-        <Suspense fallback={null}>
+        <PartBoundary>
           <FloatingBoardRail
             sessionId={panel}
             projectPath={projectPath}
             overlay={overlayFloatingBoard}
           />
-        </Suspense>
+        </PartBoundary>
       )}
     </div>
   )

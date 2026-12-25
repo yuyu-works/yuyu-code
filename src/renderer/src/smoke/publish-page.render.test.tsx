@@ -191,3 +191,29 @@ it('asks for nothing the service does not take: a category, or English beside Ch
     endPublishFlow(id)
   }
 })
+
+describe('The publish page names the kind', () => {
+  it('calls a folder with an avatars.json a Bot avatar pack (#9771)', async () => {
+    applyLanguage('en')
+    seedStores()
+    const first = ask(null)
+    const id = openPublishReview({
+      folder: FOLDER,
+      label: '~/packs/faces',
+      draftId: null,
+      plan: {
+        ask: { ...first, item: { ...first.item, kind: 'avatar-pack' }, manifest: 'avatars.json' },
+        about: '',
+        problems: [],
+      },
+    })
+    try {
+      render(<PublishReviewPage id={id} back={() => {}} />)
+      await settle()
+      expect(screen.getAllByText('Bot avatar pack').length).toBeGreaterThan(0)
+      expect(screen.queryByText('Plugin')).toBeNull()
+    } finally {
+      endPublishFlow(id)
+    }
+  })
+})

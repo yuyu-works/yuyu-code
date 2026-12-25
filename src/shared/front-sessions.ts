@@ -11,10 +11,12 @@ const isSessionId = (id: unknown): id is string =>
 export function parseShownSessions(params: unknown): HostParams<'sessions.show'> | string {
   if (!params || typeof params !== 'object' || Array.isArray(params))
     return 'params must be an object'
-  const { sessionIds, focused, opened } = params as Record<string, unknown>
+  const { sessionIds, focused, opened, reminders } = params as Record<string, unknown>
   if (!Array.isArray(sessionIds)) return 'sessionIds must be a list'
   if (sessionIds.length > SHOWN_SESSIONS) return `sessionIds holds more than ${SHOWN_SESSIONS}`
   if (focused !== undefined && typeof focused !== 'boolean') return 'focused must be a boolean'
+  if (reminders !== undefined && typeof reminders !== 'boolean')
+    return 'reminders must be a boolean'
   if (opened !== undefined && !(Array.isArray(opened) && opened.length <= SHOWN_SESSIONS)) {
     return `opened must be a list of at most ${SHOWN_SESSIONS}`
   }
@@ -25,6 +27,7 @@ export function parseShownSessions(params: unknown): HostParams<'sessions.show'>
     sessionIds: [...sessionIds],
     ...(focused !== undefined ? { focused } : {}),
     ...(opened !== undefined ? { opened: [...opened] } : {}),
+    ...(reminders !== undefined ? { reminders } : {}),
   }
 }
 
@@ -34,7 +37,7 @@ export function parseShownSessions(params: unknown): HostParams<'sessions.show'>
  */
 export function shownOnHost(
   own: string[],
-  { sessionIds, focused, opened }: HostParams<'sessions.show'>,
+  { sessionIds, focused, opened, reminders }: HostParams<'sessions.show'>,
 ): HostParams<'sessions.show'> {
   return {
     sessionIds: own,
@@ -42,6 +45,7 @@ export function shownOnHost(
     ...(opened !== undefined && own.length > 0
       ? { opened: opened.filter((id) => own.includes(id)) }
       : {}),
+    ...(reminders !== undefined && own.length > 0 ? { reminders } : {}),
   }
 }
 

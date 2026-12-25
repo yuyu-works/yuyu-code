@@ -19,6 +19,7 @@ import type {
 } from '../driver'
 import { deleteEnv, type Env } from '../find-command'
 import { FolderConnections, type ProviderProcessLaunch } from '../folder-connections'
+import { OmpRequestLog } from '../omp/request-log'
 import { stopHermesGateway, type ProviderDaemon } from '../providers/hermes-gateway'
 import { createPrivateRun, type PrivateRun } from '../providers/private-run'
 import type { AcpHooks } from './connection'
@@ -45,12 +46,16 @@ function connect(
   extraHooks?: Pick<AcpHooks, 'agyGeminiDir' | 'stderr'>,
 ): DualAcpConnection {
   const { def, hooks, spec, env, home, platform, process } = context
+  const requestLog =
+    harnessOf(def.id) === 'omp' && env && platform ? OmpRequestLog.of(env, home, platform) : null
   return DualAcpConnection.connect(transport, {
     ...hooks,
+    ...(requestLog ? { requestLog } : {}),
     ...(extraHooks ?? {}),
     agentId: def.id,
     name: def.name,
     ...(def.movedAccounts ? { movedAccounts: def.movedAccounts } : {}),
+    ...(def.stackableCommands ? { stackableCommands: def.stackableCommands } : {}),
     ...(spec ? { spec } : {}),
     ...(env ? { env } : {}),
     ...(home ? { home } : {}),
@@ -432,6 +437,7 @@ function providerHooks(hooks: ConnectionHooks): ConnectionHooks {
     log: hooks.log,
     account: () => {},
     ...(hooks.isBusy ? { isBusy: hooks.isBusy } : {}),
+    ...(hooks.fetch ? { fetch: hooks.fetch } : {}),
   }
 }
 

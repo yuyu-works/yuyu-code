@@ -11,7 +11,10 @@ import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { openReport } from '@renderer/stores/report'
+import { useOtherHosts } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import { useActiveHostId } from '@renderer/stores/window-host'
 import { RefreshCacheButton } from '@renderer/web/refresh-cache-action'
 import { Glyph } from './glyph'
 import { isHostReturning, setHostNoticeRoom, useHostAwaySaid } from './host-notice'
@@ -32,6 +35,13 @@ const GAP = 9
 export function HostBanner() {
   const { t } = useTranslation('shell')
   const state = useConnectionStore((s) => s.agentHost)
+  // In a browser it is the connection that went, and to which of several computers matters.
+  const away = useWebHostStore((s) =>
+    isWeb && s.host && s.host.connection.state !== 'online' ? s.host.name : null,
+  )
+  // While another one is connected and shows, the sidebar says enough: the page goes on.
+  const others = useOtherHosts().some((host) => host.connection.state === 'online')
+  const elsewhere = useActiveHostId() !== null
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const said = useHostAwaySaid()
@@ -39,7 +49,8 @@ export function HostBanner() {
   const sidebarStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
   const waiting = isHostReturning(state)
   const revoked = state === 'revoked'
-  const shown = state !== 'connected' && !(waiting && said)
+  const shown =
+    state !== 'connected' && !(waiting && (said || (away !== null && others && elsewhere)))
   const root = useRef<HTMLDivElement>(null)
   const pill = useRef<HTMLDivElement>(null)
 
@@ -61,10 +72,12 @@ export function HostBanner() {
   useLayoutEffect(() => {
     const row = root.current
     const main = document.querySelector('[data-kettu-region="main"]')
-    const corner = document.querySelector('.ui-as-corner__tools')
+    const corner = document.querySelector('.ui-as-corner')
     if (!row || !main || !corner || !shown || phone) return
     const place = () => {
-      const left = Math.max(main.getBoundingClientRect().left, corner.getBoundingClientRect().right)
+      // With the sidebar hidden the row's box still reaches where its edge was.
+      const controls = Array.from(corner.children, (el) => el.getBoundingClientRect().right)
+      const left = Math.max(main.getBoundingClientRect().left, ...controls)
       row.style.left = `${left}px`
     }
     place()
@@ -107,15 +120,17 @@ export function HostBanner() {
             className={cn(
               'app-region-no-drag pointer-events-auto flex items-center bg-popover text-xs text-secondary shadow-menu',
               revoked
-                ? 'min-h-[26px] max-w-full flex-wrap justify-center gap-x-1.5 gap-y-1 rounded-2xl border border-border-default py-1 pr-1.5 pl-3'
-                : 'min-h-[26px] gap-1.5 rounded-2xl pr-1 pl-3 phone:flex-wrap phone:justify-center phone:py-1',
+                ? 'min-h-[calc(26px*var(--ui-scale))] max-w-full flex-wrap justify-center gap-x-1.5 gap-y-1 rounded-2xl border border-border-default py-1 pr-1.5 pl-3'
+                : 'min-h-[calc(26px*var(--ui-scale))] gap-1.5 rounded-2xl pr-1 pl-3 phone:flex-wrap phone:justify-center phone:py-1',
             )}
           >
             {waiting ? (
               <>
                 <Spinner className="size-3" />
                 <span className="pr-2">
-                  {t(state === 'resuming' ? 'hostBanner.reconnecting' : 'hostBanner.restarting')}
+                  {away
+                    ? t('hostBanner.reconnectingTo', { name: away })
+                    : t(state === 'resuming' ? 'hostBanner.reconnecting' : 'hostBanner.restarting')}
                 </span>
               </>
             ) : revoked ? (

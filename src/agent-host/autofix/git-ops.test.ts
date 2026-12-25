@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -326,7 +327,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       expect(listLocalBranches(webRepo)).toEqual(['main'])
       expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
 
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      await cleanupAutoFixWorkspace(worktrees, prepared)
       expect(await readdir(wtRoot)).toEqual([])
       expect(listLocalBranches(apiRepo)).toEqual(['feature', 'main'])
       expect(listLocalBranches(webRepo)).toEqual(['main'])
@@ -445,7 +446,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       expect(prepared.workPath).toBe(prepared.worktreeRecord?.path)
       expect(await resolveCommonGitDir(prepared.workPath)).toBe(path.join(targetRepo, '.git'))
       expect(prepared.baseSha).toBe(featureSha)
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      await cleanupAutoFixWorkspace(worktrees, prepared)
       expect(await readdir(wtRoot)).toEqual([])
 
       // End-to-end AutoFixService push and cleanup in the 9-repo project.
@@ -548,7 +549,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       expect(prepared.baseSha).toBe(featureSha)
       expect(listLocalBranches(webRepo)).toEqual(['main'])
       expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      await cleanupAutoFixWorkspace(worktrees, prepared)
       expect(await readdir(wtRoot)).toEqual([])
 
       const pr = makePr(featureSha, { number: 7, url: 'https://github.com/acme/api/pull/7' })
@@ -591,7 +592,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
     }
   }, 20_000)
 
-  it('cleans up dirty temporary worktree and ephemeral branch after a failed fix turn in a multi-repo project', async () => {
+  it('keeps what a failed fix turn left and says where, in a multi-repo project', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-7476-dirty-cleanup-'))
     try {
       const groupDir = path.join(tmp, 'group')
@@ -646,10 +647,10 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
 
       expect(projectReposLookups).toBe(0)
       expect(service.get(pr.url)?.failCount).toBe(1)
-      expect(await readdir(wtRoot)).toEqual([])
-      expect(listLocalBranches(apiRepo)).toEqual(['feature', 'main'])
+      const [, left] = await listWorktreePaths(apiRepo)
+      expect(existsSync(path.join(left!, 'uncommitted-temp.txt'))).toBe(true)
+      expect(service.get(pr.url)?.summary).toContain(path.basename(left!))
       expect(listLocalBranches(webRepo)).toEqual(['main'])
-      expect(await listWorktreePaths(apiRepo)).toEqual([apiRepo])
       expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
 
       // Also keep fallback cleanup coverage when a custom worktree manager returns a multi-repo container.
@@ -665,23 +666,16 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
         platform: PLATFORM,
       })
       await writeFile(path.join(resolvedApi, 'uncommitted-container.txt'), 'dirty container\n')
-      await cleanupAutoFixWorkspace(
-        worktrees,
-        {
-          workPath: resolvedApi,
-          projectPath: apiRepo,
-          isolated: true,
-          worktreeRecord: containerRecord,
-          headBranch: 'feature',
-          baseBranch: 'main',
-          baseSha: featureSha,
-        },
-        exec,
-        PLATFORM,
-      )
-      expect(await readdir(wtRoot)).toEqual([])
-      expect(listLocalBranches(apiRepo)).toEqual(['feature', 'main'])
-      expect(listLocalBranches(webRepo)).toEqual(['main'])
+      await cleanupAutoFixWorkspace(worktrees, {
+        workPath: resolvedApi,
+        projectPath: apiRepo,
+        isolated: true,
+        worktreeRecord: containerRecord,
+        headBranch: 'feature',
+        baseBranch: 'main',
+        baseSha: featureSha,
+      })
+      expect(existsSync(path.join(resolvedApi, 'uncommitted-container.txt'))).toBe(true)
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
@@ -782,7 +776,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       const nestedCommit = runGit(nested, 'rev-parse', 'HEAD')
       const branch = prepared.worktreeRecord!.branch
 
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      expect(await cleanupAutoFixWorkspace(worktrees, prepared)).toBe(prepared.worktreeRecord!.path)
 
       expect(await readFile(path.join(nested, 'only-here.txt'), 'utf8')).toBe('preserve\n')
       expect(runGit(nested, 'rev-parse', 'HEAD')).toBe(nestedCommit)
@@ -809,7 +803,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
   it('keeps parent dirt and nested unpushed work without reset or clean', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-parent-dirty-'))
     try {
-      const { repoDir, bareDir, exec, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
+      const { repoDir, bareDir, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
       const nested = path.join(prepared.workPath, '.worktrees', 'nested')
       const exclude = runGit(prepared.workPath, 'rev-parse', '--git-path', 'info/exclude')
       await writeFile(path.resolve(prepared.workPath, exclude), '.worktrees/\n')
@@ -820,7 +814,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       await writeFile(path.join(prepared.workPath, 'parent-dirty.txt'), 'keep me\n')
       const branch = prepared.worktreeRecord!.branch
 
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      expect(await cleanupAutoFixWorkspace(worktrees, prepared)).toBe(prepared.worktreeRecord!.path)
 
       expect(await readFile(path.join(prepared.workPath, 'parent-dirty.txt'), 'utf8')).toBe(
         'keep me\n',
@@ -833,11 +827,10 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
     }
   }, 15_000)
 
-  it('removes parent dirt when a nested clone is clean and pushed', async () => {
+  it('keeps parent dirt and removes a clean worktree when a nested clone is clean and pushed', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-parent-dirty-clean-'))
     try {
-      const { repoDir, bareDir, exec, wtRoot, worktrees, prepared } =
-        await makeSingleAutoFixSetup(tmp)
+      const { repoDir, bareDir, wtRoot, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
       const nested = path.join(prepared.workPath, '.worktrees', 'nested')
       const exclude = runGit(prepared.workPath, 'rev-parse', '--git-path', 'info/exclude')
       await writeFile(path.resolve(prepared.workPath, exclude), '.worktrees/\n')
@@ -846,10 +839,16 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       runGit(nested, 'add', 'published.txt')
       runGit(nested, 'commit', '-q', '-m', 'nested published work')
       runGit(nested, 'push', '-q', 'origin', 'HEAD:refs/heads/nested')
-      await writeFile(path.join(prepared.workPath, 'parent-dirty.txt'), 'discard me\n')
+      const parentDirty = path.join(prepared.workPath, 'parent-dirty.txt')
+      await writeFile(parentDirty, 'keep me\n')
       const branch = prepared.worktreeRecord!.branch
 
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      expect(await cleanupAutoFixWorkspace(worktrees, prepared)).toBe(prepared.worktreeRecord!.path)
+      expect(await readFile(parentDirty, 'utf8')).toBe('keep me\n')
+      expect(listLocalBranches(repoDir)).toContain(branch)
+
+      await rm(parentDirty)
+      expect(await cleanupAutoFixWorkspace(worktrees, prepared)).toBeNull()
 
       expect(await readdir(wtRoot)).toEqual([])
       expect(listLocalBranches(repoDir)).not.toContain(branch)
@@ -865,7 +864,6 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       const {
         repoDir,
         bareDir,
-        exec,
         worktrees: baseWorktrees,
         prepared,
       } = await makeSingleAutoFixSetup(tmp)
@@ -889,7 +887,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
         },
       }
 
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      expect(await cleanupAutoFixWorkspace(worktrees, prepared)).toBe(prepared.worktreeRecord!.path)
 
       expect(await readFile(path.join(nested, 'only-here.txt'), 'utf8')).toBe('unpublished\n')
       expect(await isThere(prepared.workPath)).toBe(true)
@@ -899,15 +897,10 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
     }
   }, 15_000)
 
-  it('rechecks after a changed worktree and removes it when nothing is hidden', async () => {
+  it('keeps a worktree when uncommitted work appears after inspection', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-recheck-clean-'))
     try {
-      const {
-        repoDir,
-        exec,
-        worktrees: baseWorktrees,
-        prepared,
-      } = await makeSingleAutoFixSetup(tmp)
+      const { repoDir, worktrees: baseWorktrees, prepared } = await makeSingleAutoFixSetup(tmp)
       let first = true
       const worktrees: AutoFixWorktrees = {
         create: baseWorktrees.create.bind(baseWorktrees),
@@ -921,10 +914,12 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
         },
       }
 
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      expect(await cleanupAutoFixWorkspace(worktrees, prepared)).toBe(prepared.worktreeRecord!.path)
 
-      expect(await readdir(path.join(tmp, 'wt-root'))).toEqual([])
-      expect(await listWorktreePaths(repoDir)).toEqual([repoDir])
+      expect(await readFile(path.join(prepared.workPath, 'race.txt'), 'utf8')).toBe(
+        'changed after inspect\n',
+      )
+      expect(await listWorktreePaths(repoDir)).toContain(prepared.workPath)
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
@@ -933,7 +928,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
   it('does not clean an untracked bare repository after a stopped rebase', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-rebase-hidden-'))
     try {
-      const { repoDir, bareDir, exec, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
+      const { repoDir, bareDir, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
       runGit(prepared.workPath, 'switch', '-q', '--detach')
       await writeFile(path.join(prepared.workPath, 'detached.txt'), 'keep me\n')
       runGit(prepared.workPath, 'add', 'detached.txt')
@@ -944,7 +939,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       const nestedBare = path.join(prepared.workPath, 'lost.git')
       runGit(prepared.workPath, 'clone', '-q', '--bare', bareDir, nestedBare)
 
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      expect(await cleanupAutoFixWorkspace(worktrees, prepared)).toBe(prepared.worktreeRecord!.path)
 
       expect(await isThere(nestedBare)).toBe(true)
       expect(await isThere(prepared.workPath)).toBe(true)
@@ -987,34 +982,29 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
       const workPath = record.repositories!.find((entry) => entry.repo === apiRepo)!.path
       await writeFile(path.join(workPath, 'partial.txt'), 'partial attempt\n')
       await writeFile(path.join(outer, 'README.md'), 'outer user change\n')
-      const kept: string[] = []
       const worktrees: AutoFixWorktrees = {
         create: manager.create.bind(manager),
         inspect: manager.inspect.bind(manager),
         remove: async (projectPath, target, options) => {
-          const removed = await manager.remove(projectPath, target, options)
-          kept.push(...(removed.kept ?? []).map((entry) => entry.path))
-          await rm(path.join(workPath, '.git'))
-          return removed
+          try {
+            return await manager.remove(projectPath, target, options)
+          } finally {
+            await rm(path.join(workPath, '.git')).catch(() => {})
+          }
         },
       }
 
-      await cleanupAutoFixWorkspace(
-        worktrees,
-        {
-          workPath,
-          projectPath: apiRepo,
-          isolated: true,
-          worktreeRecord: record,
-          headBranch: 'feature',
-          baseBranch: 'main',
-          baseSha: featureSha,
-        },
-        exec,
-        PLATFORM,
-      )
+      const left = await cleanupAutoFixWorkspace(worktrees, {
+        workPath,
+        projectPath: apiRepo,
+        isolated: true,
+        worktreeRecord: record,
+        headBranch: 'feature',
+        baseBranch: 'main',
+        baseSha: featureSha,
+      })
 
-      expect(kept).toEqual([workPath])
+      expect(left).toBe(record.path)
       expect(await readFile(path.join(outer, 'README.md'), 'utf8')).toBe('outer user change\n')
       // Without its gitfile, this is one of that repository's files that are in no commit.
       expect(await isThere(path.join(workPath, 'partial.txt'))).toBe(true)
@@ -1031,7 +1021,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
     async (_what, _how, pushed) => {
       const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-submodule-gone-'))
       try {
-        const { repoDir, wtRoot, exec, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
+        const { repoDir, wtRoot, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
         const library = await initCommittedRepo(path.join(tmp, 'library'))
         const { workPath } = prepared
         runSubmodule(workPath, 'add', library, 'part')
@@ -1045,16 +1035,32 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
         runGit(workPath, 'commit', '-q', '-m', 'add part')
         runGit(workPath, 'rm', '-q', 'part')
         runGit(workPath, 'commit', '-q', '-m', 'drop part')
+        runGit(workPath, 'push', '-q', 'origin', 'HEAD:refs/heads/feature')
         expect(await isThere(part)).toBe(false)
         await writeFile(path.join(workPath, 'partial.txt'), 'partial attempt\n')
 
-        await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+        // Unconfirmed AutoFix cleanup never forces removal past unfinished work or submodule gitdirs.
+        expect(await cleanupAutoFixWorkspace(worktrees, prepared)).toBe(
+          prepared.worktreeRecord!.path,
+        )
 
+        const expected = await worktrees.inspect(repoDir, prepared.worktreeRecord!)
+        const removal = worktrees.remove(repoDir, prepared.worktreeRecord!, {
+          branch: 'discard',
+          expected,
+          confirmed: true,
+          checkHiddenWork: true,
+        })
         if (pushed) {
+          await removal
           expect(await readdir(wtRoot)).toEqual([])
           expect(listLocalBranches(repoDir)).toEqual(['feature', 'main'])
           return
         }
+        await expect(removal).rejects.toMatchObject({
+          code: 'conflict',
+          found: { path: gitDir, reason: 'unpushed' },
+        })
         expect(await isThere(gitDir)).toBe(true)
         expect(runGit(gitDir, '--git-dir=.', '--work-tree=.', 'cat-file', '-t', work)).toBe(
           'commit',
@@ -1069,7 +1075,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
   )
 
   it.each(['shallow', 'deleted'] as const)(
-    'leaves nothing of three failed rounds with a pinned submodule (%s)',
+    'keeps failed-round dirt and lets confirmed hidden-work cleanup remove a pinned submodule (%s)',
     async (how) => {
       const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-pinned-'))
       try {
@@ -1080,7 +1086,19 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
           const part = path.join(prepared.workPath, 'part')
           expect(runGit(part, 'branch', '--remotes', '--contains', 'HEAD')).toBe('')
           await writeFile(path.join(prepared.workPath, 'partial.txt'), 'partial attempt\n')
-          await cleanupAutoFixWorkspace(setup.worktrees, prepared, setup.exec, PLATFORM)
+          // Unconfirmed AutoFix cleanup keeps unfinished dirt instead of force-deleting it.
+          expect(await cleanupAutoFixWorkspace(setup.worktrees, prepared)).toBe(
+            prepared.worktreeRecord!.path,
+          )
+          expect(await isThere(path.join(prepared.workPath, 'partial.txt'))).toBe(true)
+          // Once confirmed, hidden-work check still recognizes the fetched pinned commit from origin.
+          const expected = await setup.worktrees.inspect(setup.repoDir, prepared.worktreeRecord!)
+          await setup.worktrees.remove(setup.repoDir, prepared.worktreeRecord!, {
+            branch: 'discard',
+            expected,
+            confirmed: true,
+            checkHiddenWork: true,
+          })
           if (round === 3) break
           prepared = await setup.prepare()
         }
@@ -1116,7 +1134,18 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
         const oid = runGit(part, 'rev-parse', 'HEAD')
         await writeFile(path.join(workPath, 'partial.txt'), 'partial attempt\n')
 
-        await cleanupAutoFixWorkspace(setup.worktrees, setup.prepared, setup.exec, PLATFORM)
+        expect(await cleanupAutoFixWorkspace(setup.worktrees, setup.prepared)).toBe(
+          worktreeRecord!.path,
+        )
+        const expected = await setup.worktrees.inspect(setup.repoDir, worktreeRecord!)
+        await expect(
+          setup.worktrees.remove(setup.repoDir, worktreeRecord!, {
+            branch: 'discard',
+            expected,
+            confirmed: true,
+            checkHiddenWork: true,
+          }),
+        ).rejects.toMatchObject({ code: 'conflict', found: { path: part, reason: 'unpushed' } })
 
         expect(await isThere(gitDir)).toBe(true)
         expect(runGit(gitDir, '--git-dir=.', '--work-tree=.', 'cat-file', '-t', oid)).toBe('commit')

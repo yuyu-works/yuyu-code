@@ -9,10 +9,8 @@ import {
   projectConfigSkippedMessageKind,
   type ProjectConfigSkippedView,
 } from '@shared/project-config-consent'
-import { toast } from '@renderer/components/ui/toast'
-import { errorMessage, host } from '@renderer/lib/host'
-import { clearProjectConfigSkipped } from '@renderer/stores/threads'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { allowProjectConfig } from './allow-project-config'
 
 const MESSAGE = {
   both: 'projectMcp.skippedBanner.messageBoth',
@@ -20,6 +18,7 @@ const MESSAGE = {
   settings: 'projectMcp.skippedBanner.messageSettings',
   instructions: 'projectMcp.skippedBanner.messageInstructions',
   instructionsMcp: 'projectMcp.skippedBanner.messageInstructionsMcp',
+  folderTrust: 'projectMcp.skippedBanner.messageFolderTrust',
 } as const satisfies Record<ReturnType<typeof projectConfigSkippedMessageKind>, string>
 
 const MAX_DISMISSED = 200
@@ -68,22 +67,8 @@ export const ProjectConfigSkippedBanner = memo(function ProjectConfigSkippedBann
   const allow = async (): Promise<void> => {
     if (pageIsKept(sessionId)) return
     setBusy(true)
-    try {
-      const result = await host('sessions.allowProjectConfig', { sessionId })
-      dismissedSessions.delete(sessionId)
-      clearProjectConfigSkipped(sessionId)
-      toast(
-        result.pending
-          ? t('projectMcp.skippedBanner.allowedPending')
-          : t('projectMcp.skippedBanner.allowedReloaded'),
-      )
-    } catch (reason) {
-      toast(t('projectMcp.skippedBanner.allowFailed', { error: errorMessage(reason) }), undefined, {
-        tone: 'warning',
-      })
-    } finally {
-      setBusy(false)
-    }
+    if (await allowProjectConfig(sessionId)) dismissedSessions.delete(sessionId)
+    setBusy(false)
   }
 
   const dismiss = (): void => {

@@ -3,10 +3,12 @@ import type { ReactNode } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
-import { RELEASES_URL, resolveAppNoticeReleaseNotesTarget } from '@shared/updates'
+import { RELEASES_URL, resolveAppNoticeReleaseNotesTarget, skippableVersion } from '@shared/updates'
 import { Button } from '@renderer/components/ui/button'
 import { PopoverTitle } from '@renderer/components/ui/popover'
 import { RingSpinner } from '@renderer/components/ui/spinner'
+import { openProxySettings } from '@renderer/features/settings/proxy-action'
+import { i18n } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { updatesDisabledByBuild } from '@renderer/lib/yuyu-updates'
 import {
@@ -31,6 +33,7 @@ import {
   unskipHarnessUpdate,
 } from './harness-updates'
 import { RestartWaitNote } from './restart-wait-note'
+import { skipVersionOn } from './skip-version'
 import { CARD_BUTTON } from './update-actions'
 import { AppAction, BrowserExtensionMark, UpdateMark } from './update-parts'
 
@@ -51,6 +54,7 @@ export function UpdateReview({
   const current = useUpdatesStore((s) => s.status?.current)
   const app = items.find((item) => item.kind === 'app')
   const appNote = app ? appUpdateText(app.notice).rowNote : ''
+  const canSkip = useUpdatesStore((s) => skippableVersion(s.status) !== null)
   const latest = app?.notice.version ?? current
   const harnesses = items.filter((item): item is HarnessItem => item.kind === 'harness')
   const browserExtension =
@@ -109,7 +113,25 @@ export function UpdateReview({
                 appNote
               )
             }
-            action={<AppAction notice={app.notice} />}
+            action={
+              <>
+                {canSkip && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    title={t('version.skip')}
+                    onClick={() => void skipVersionOn([null])}
+                    className={cn(
+                      CARD_BUTTON,
+                      'opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 no-hover:opacity-100',
+                    )}
+                  >
+                    {t('review.skip')}
+                  </Button>
+                )}
+                <AppAction notice={app.notice} />
+              </>
+            }
           />
         )}
         {batch.map((item) => (
@@ -243,6 +265,16 @@ function BatchRow({ item, offer }: { item: BatchItem; offer: HarnessItem | undef
       action = (
         <>
           <RowState className="text-danger">{t('review.failed')}</RowState>
+          {failure?.network && (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => openProxySettings(null)}
+              className={CARD_BUTTON}
+            >
+              {i18n.t('settings:agents.task.proxySettings')}
+            </Button>
+          )}
           {failure && (
             <Button
               size="xs"
@@ -250,7 +282,7 @@ function BatchRow({ item, offer }: { item: BatchItem; offer: HarnessItem | undef
               onClick={() => retryHarnessUpdate(failure.agentId, failure.retry)}
               className={CARD_BUTTON}
             >
-              {t('harness.retry')}
+              {failure.network ? i18n.t('settings:agents.task.tryAgain') : t('harness.retry')}
             </Button>
           )}
         </>

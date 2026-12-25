@@ -18,11 +18,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import {
-  botChatOfSession,
-  botRequestChatSession,
-  type BotAvatar as BotAvatarSpec,
-} from '@shared/bots'
+import { botRequestChatSession, type BotAvatar as BotAvatarSpec } from '@shared/bots'
 import { cleanBotLabel } from '@shared/bot-prompts'
 import type {
   FromBot,
@@ -41,18 +37,19 @@ import {
 import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marker'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
-import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { fullTime, sentTime } from '@renderer/lib/format'
 import { rawBotId } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { useBotChatOfSession, useBotWorkRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { PANEL } from './helpers'
+import { FromPluginCard } from './plugin-marks'
 import { openSessionReport, sessionReportDisplay, useSender } from './session-report'
 import { TurnEndTag } from './turn-end-tag'
 import './bot-cards.css'
@@ -79,6 +76,13 @@ export function FromSessionCard({
       <FromBotCard from={from} bot={from.bot} sessionId={sessionId}>
         {children}
       </FromBotCard>
+    )
+  }
+  if (from.plugin !== undefined && sessionId !== undefined) {
+    return (
+      <FromPluginCard pluginId={from.plugin} title={from.title} sessionId={sessionId}>
+        {children}
+      </FromPluginCard>
     )
   }
   const title = sender?.title ?? from.title
@@ -153,11 +157,8 @@ export function FromBotCard({
     }),
   )
   const explicitChatSessionId = from?.sessionId?.trim() || null
-  const inferredChatSessionId = useBotsStore((s) => {
-    if (explicitChatSessionId || !workSession || !known) return null
-    const request = findBotWorkRequest(s.requestsById, workSession)
-    return request ? botRequestChatSession(known, request) : null
-  })
+  const request = useBotWorkRequest(explicitChatSessionId ? null : workSession)
+  const inferredChatSessionId = known && request ? botRequestChatSession(known, request) : null
   const chatSessionId = explicitChatSessionId ?? inferredChatSessionId ?? null
   const sender = useSender(chatSessionId ?? '')
   const senderRawTitle = useSessionsStore((s) => {
@@ -181,7 +182,7 @@ export function FromBotCard({
   const name = title ? cleanBotLabel(known?.name ?? bot.name) : (known?.name ?? bot.name)
   const avatar: BotAvatarSpec = known?.avatar ??
     bot.avatar ?? { kind: 'monogram', text: [...(name.trim() || 'B')][0]!, palette: 'slate' }
-  const chat = known && chatSessionId ? botChatOfSession(known, chatSessionId) : null
+  const chat = useBotChatOfSession(known, chatSessionId)
   const rawChatTitle =
     title?.trim() ||
     (chat
@@ -368,7 +369,7 @@ export function YuyuResumeDivider({
             className="ks-compaction-summary mx-px mt-1.5 mb-px rounded-xl bg-card px-3.5 py-2.5 text-muted-foreground shadow-card"
             data-selectable=""
           >
-            <div className="mb-1 text-[10px] leading-4 font-medium tracking-[0.5px] uppercase">
+            <div className="mb-1 text-[calc(10px*var(--ui-scale))] leading-4 font-medium tracking-[0.5px] uppercase">
               {t('kettuEvent.resumeDivider.sentToAgent')}
             </div>
             <div className="markdown-muted whitespace-pre-wrap">{promptText}</div>

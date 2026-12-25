@@ -428,6 +428,7 @@ function useLean(root: { current: HTMLElement | null }, on: boolean, turns: bool
       })
       set('[data-part=sheen]', { '--light-x': `${50 + x * 60}%`, '--light-y': `${45 + y * 70}%` })
       set('.kettu-letter__foil', { '--foil-x': `${50 + x * 15}%`, '--foil-y': `${50 + y * 15}%` })
+      // eslint-disable-next-line yuyu/one-beat -- eases tilt toward the pointer target and stops once settled (now === aim)
       frame = now === aim ? 0 : requestAnimationFrame(step)
     }
     wake.current = () => {

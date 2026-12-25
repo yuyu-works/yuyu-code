@@ -367,7 +367,7 @@ export async function readTeamFile(
 ): Promise<Record<string, unknown> | 'missing' | 'damaged'> {
   const read = await readJsonFile(file)
   if (read.kind === 'missing') return 'missing'
-  if (read.kind === 'unreadable' && !read.reason.startsWith('Invalid JSON')) {
+  if (read.kind === 'failed') {
     throw new TeamFileUnreadableError(read.reason)
   }
   if (read.kind === 'ok' && typeof read.value === 'object' && read.value !== null) {
@@ -474,8 +474,20 @@ export async function readTeamRepoBindings(
 ): Promise<Record<string, LocalRepoBindingRecord>> {
   const file = bindingsPath(userDataPath, instanceStorageKey, accountId, teamId)
   const raw = await readJsonFile(file)
-  if (raw.kind !== 'ok' || typeof raw.value !== 'object' || raw.value === null) return {}
-  return raw.value as Record<string, LocalRepoBindingRecord>
+  if (raw.kind === 'missing') return {}
+  if (raw.kind === 'failed') {
+    throw new TeamFileUnreadableError(raw.reason)
+  }
+  if (
+    raw.kind === 'ok' &&
+    typeof raw.value === 'object' &&
+    raw.value !== null &&
+    !Array.isArray(raw.value)
+  ) {
+    return raw.value as Record<string, LocalRepoBindingRecord>
+  }
+  await quarantineFile(file)
+  return {}
 }
 
 export async function writeTeamRepoBindings(

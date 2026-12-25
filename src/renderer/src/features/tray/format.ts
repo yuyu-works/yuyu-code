@@ -5,6 +5,8 @@ import { formatCompactWindowLabel, windowParts, type WindowKind } from '@shared/
 import type { TokenUnit } from '@shared/settings'
 import { DOLLARS } from '@shared/usage'
 import type { Amount } from '@shared/usage-currency'
+import { USD_FORMAT } from '@shared/usage-trend-layout'
+import { shownPercent, type LimitView } from '@renderer/lib/plan-limit'
 import { panelI18n, t } from './i18n'
 
 const MINUTE = 60_000
@@ -82,7 +84,10 @@ export function amountText(amount: number, currency: string): string {
   const upper = trimmed.toUpperCase()
   if (/^[A-Z]{3}$/.test(upper)) {
     try {
-      return new Intl.NumberFormat(loc, { style: 'currency', currency: upper }).format(amount)
+      return new Intl.NumberFormat(
+        loc,
+        upper === 'USD' ? USD_FORMAT : { style: 'currency', currency: upper },
+      ).format(amount)
     } catch {
       return `${formatPlain()} ${upper}`
     }
@@ -110,8 +115,7 @@ export function costText({ amount, currency }: Amount): string {
   if (currency === DOLLARS && amount > 0 && amount < 0.01) return '<$0.01'
   if (amount < 100 || !/^[A-Z]{3}$/.test(currency)) return amountText(amount, currency)
   return new Intl.NumberFormat(locale(), {
-    style: 'currency',
-    currency,
+    ...(currency === DOLLARS ? USD_FORMAT : { style: 'currency', currency }),
     minimumFractionDigits: 0,
     maximumFractionDigits: currency === DOLLARS ? 1 : 0,
   }).format(amount)
@@ -137,4 +141,11 @@ export function hourBucketLabel(timestamp: number): string {
     minute: '2-digit',
     hour12: false,
   }).format(timestamp)
+}
+
+/** A limit's percent in the view the user chose, such as `28% left`. */
+export function percentText(percent: number, view: LimitView): string {
+  return t(view === 'left' ? 'limits.left' : 'limits.used', {
+    percent: shownPercent(percent, view),
+  })
 }

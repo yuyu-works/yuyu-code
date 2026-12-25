@@ -21,6 +21,10 @@ const ALLOW = [
     /\/(?:FixtureChannelMarketDemo\.kt|MarketplaceGallery\.swift)$/,
     /"title": "Kettu"|"description":"Kettu's (?:artifacts|sessions|workflows|browser|devices|terminals|settings|marketplace|computer use)"/g,
   ],
+  // Blocked upstream data folder names kept so plugins cannot read legacy Kettu data directories.
+  [/^src\/agent-host\/plugin-runtime\/closed-places\.ts$/, /'Kettu(?: Dev| Daemon)?'/g],
+  // X-Kettu-Key is a retained wire protocol header name.
+  [/^src\/renderer\/src\/features\/bots\/webhook-setup\.tsx$/, /X-Kettu-Key/g],
 ]
 
 function swiftKey(key) {
