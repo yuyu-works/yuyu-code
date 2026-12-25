@@ -23,6 +23,13 @@ public struct ApprovalWords: Hashable, Sendable {
     self.reason = reasons.isEmpty ? nil : reasons.joined(separator: "\n")
   }
 
+  static func firstReason(_ candidates: String?...) -> String? {
+    for text in candidates {
+      if let text = text.flatMap(Self.trimmed) { return text }
+    }
+    return nil
+  }
+
   private static func trimmed(_ text: String) -> String? {
     let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
     return text.isEmpty ? nil : text
@@ -42,12 +49,22 @@ public struct ApprovalWords: Hashable, Sendable {
 }
 
 extension ToolEntry {
+  /// Why the agent asks to allow this call: `permission.reason` first, falling back to `description`.
+  public var permissionReason: String? {
+    ApprovalWords.firstReason(permission?.reason, description)
+  }
+
   public func approvalWords(title: String) -> ApprovalWords {
     ApprovalWords(title: title, input: toolKind == .execute ? rawInput : nil, said: [permission?.reason, description])
   }
 }
 
 extension BotWorkRequestEntry {
+  /// Why the work session asks to allow this call: `permission.reason` first, falling back to `reason`.
+  public var permissionReason: String? {
+    ApprovalWords.firstReason(permission?.reason, reason)
+  }
+
   public func approvalWords(title: String) -> ApprovalWords {
     ApprovalWords(title: title, input: rawInput, said: [permission?.reason, reason])
   }

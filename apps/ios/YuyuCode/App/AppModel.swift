@@ -260,6 +260,8 @@ final class AppModel {
   @ObservationIgnored private let network = NWPathMonitor()
   /// The interfaces and gateways of the last network path, empty while there is none.
   @ObservationIgnored private var lastNetwork: [String]?
+  /// How often this iPhone went on to another network, or off the one it was on.
+  private(set) var networkChanges = 0
   /// 当前是否仅处于蜂窝移动网络（无 Wi-Fi/有线且无 VPN），用于跳过局域网私有直连地址。
   @ObservationIgnored private var cellularOnly = false
   /// What the network costs, by which the hosts read sessions ahead; nil until the system says.
@@ -534,8 +536,16 @@ final class AppModel {
     let wasActive = activeInstance.id == id
     let removed = try instanceStore.removeCompany(id: id)
     let scope = removed.storageScope
+    let activeHostIds: Set<String> = wasActive ? Set(allHosts.map(\.id)) : []
+    let removedHostIds = Set(KnownHostStore(file: scope.knownHostsFile()).hosts.map(\.id)).union(activeHostIds)
+    let remainingHostIds = instanceStore.instances.flatMap {
+      KnownHostStore(file: $0.storageScope.knownHostsFile()).hosts.map(\.id)
+    }
+    let purgeableHostIds = InstanceStorageScope.hostIdsToPurge(
+      removed: removedHostIds, remaining: remainingHostIds)
     if wasActive {
-      activateInstance(instanceStore.activeInstance)
+      activateInstance(
+        instanceStore.activeInstance, discardingCurrent: true, purgeableHostIds: purgeableHostIds)
     } else {
       instances = instanceStore.instances
       // Usually there is none, since leaving a server signs out there.
@@ -550,8 +560,9 @@ final class AppModel {
     defaults.removeObject(forKey: scope.hostFilterDefaultsKey)
     defaults.removeObject(forKey: scope.hostOrderDefaultsKey)
     if let root = scope.instanceRootFolder() {
-      for host in KnownHostStore(file: scope.knownHostsFile()).hosts {
-        PictureCache(diskFolder: PictureCache.diskFolder(for: host.id)).clearAll()
+      for hostId in purgeableHostIds where !activeHostIds.contains(hostId) {
+        PictureCache(diskFolder: PictureCache.diskFolder(for: hostId)).clearAll()
+        ArtifactCache(diskFolder: ArtifactCache.diskFolder(for: hostId)).clearAll()
       }
       try? FileManager.default.removeItem(at: root)
     }
@@ -567,20 +578,37 @@ final class AppModel {
   /// Leaving a company server revokes its short-lived server session and clears its local credential so
   /// returning later never displays a stale signed-in state; leaving Official preserves the personal account.
   /// - Parameter keepsPages: for the server in use going on with something new, so the page that changed it stays.
-  private func activateInstance(_ next: ServerInstance, keepsPages: Bool = false) {
+  private func activateInstance(
+    _ next: ServerInstance, keepsPages: Bool = false, discardingCurrent: Bool = false,
+    purgeableHostIds: Set<String> = []
+  ) {
     let previousInstance = activeInstance
     let previousAccount = account
+    let previousHosts = allHosts
+    let previousCache = deviceCache
+    let previousDrafts = draftStore
 
     followAccountTask?.cancel()
     followAccountTask = nil
     interruptPairing()
     artifactLink?.cancel()
-    allHosts.forEach { $0.stop() }
+    if !discardingCurrent {
+      previousCache.settleAll()
+    }
+    previousHosts.forEach { $0.stop() }
     allHosts = []
     selection = nil
     if !keepsPages { paths = [:] }
     remoteDesktop = nil
     newSession = nil
+    if discardingCurrent {
+      previousHosts.forEach { $0.discardCaches(deleteSharedDiskCaches: purgeableHostIds.contains($0.id)) }
+      previousCache.discard()
+      previousDrafts.discard()
+    } else {
+      previousCache.flush()
+      previousDrafts.flush()
+    }
     previousAccount.stop()
     // The same server at another address keeps its id, but not its sign-in.
     let isLeaving = previousInstance.isPrivate && previousInstance.storageScope != next.storageScope
@@ -758,6 +786,7 @@ final class AppModel {
   private func networkChanged(_ path: NWPath) {
     let cellular = Self.isCellularOnly(path)
     cellularOnly = cellular
+    DeviceNetwork.current = Self.deviceNetwork(path)
     let nowOffline = path.status == .unsatisfied
     if offline != nowOffline { offline = nowOffline }
     let cost = ThreadReadAhead.Network(isExpensive: path.isExpensive, isConstrained: path.isConstrained)
@@ -774,6 +803,7 @@ final class AppModel {
       return
     }
     guard now != lastNetwork else { return }
+    networkChanges += 1
     if !nowOffline { Task { [account] in await account.wake() } }
     companyWatch.restart()
     teams.restart()
@@ -788,11 +818,24 @@ final class AppModel {
     if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) { return false }
     // iOS 上 Tailscale / WireGuard / OpenVPN / IPSec 等 VPN 隧道通常使用 `.other` 或 `utun`/`ipsec`/`ppp` 接口。
     if path.usesInterfaceType(.other) { return false }
-    let hasVPN = path.availableInterfaces.contains { interface in
-      interface.type == .other || interface.name.hasPrefix("utun") || interface.name.hasPrefix("ipsec")
-        || interface.name.hasPrefix("ppp")
-    }
-    return !hasVPN
+    return !path.availableInterfaces.contains(where: isTunnel)
+  }
+
+  private static func isTunnel(_ interface: NWInterface) -> Bool {
+    interface.type == .other || interface.name.hasPrefix("utun") || interface.name.hasPrefix("ipsec")
+      || interface.name.hasPrefix("ppp")
+  }
+
+  private static func deviceNetwork(_ path: NWPath) -> DeviceNetwork {
+    guard path.status == .satisfied else { return DeviceNetwork(link: .none) }
+    let link: DeviceNetwork.Link =
+      switch path.availableInterfaces.first(where: { !isTunnel($0) })?.type {
+      case .wifi: .wifi
+      case .cellular: .cellular
+      case .wiredEthernet: .wired
+      default: .other
+      }
+    return DeviceNetwork(link: link, isThroughVPN: path.availableInterfaces.contains(where: isTunnel))
   }
 
   /// Makes the hosts this device knows, which connect once the app is in front, after the local

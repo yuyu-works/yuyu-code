@@ -348,7 +348,7 @@ struct ComputerLiveView: View {
         Text("Send window images through \(name)?", tableName: "Yuyu")
           .font(Typography.scaled(16, .semibold, relativeTo: .subheadline))
         Text(
-          "Direct and P2P are unavailable. This sponsored node can forward your end-to-end encrypted video. It sees connection addresses, times and traffic volume, but cannot see your screen.",
+          "When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen.",
           tableName: "Yuyu")
         Text(
           "To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.", tableName: "Yuyu")
