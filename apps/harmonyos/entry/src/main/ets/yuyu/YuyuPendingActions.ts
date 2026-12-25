@@ -371,6 +371,7 @@ export class SlowLineMonitor {
   private disposed: boolean = false;
   private readonly probe: () => Promise<void>;
   private readonly onSlowChange: (slow: boolean) => void;
+  private readonly onWaitChange: (() => void) | undefined;
   private readonly lookMs: number;
   private readonly pingMs: number;
 
@@ -379,9 +380,11 @@ export class SlowLineMonitor {
     onSlowChange: (slow: boolean) => void,
     lookMs: number = SLOW_LOOK_MS,
     pingMs: number = SLOW_PING_MS,
+    onWaitChange?: () => void,
   ) {
     this.probe = probe;
     this.onSlowChange = onSlowChange;
+    this.onWaitChange = onWaitChange;
     this.lookMs = lookMs;
     this.pingMs = pingMs;
   }
@@ -400,18 +403,27 @@ export class SlowLineMonitor {
       return (): void => {};
     }
     this.waiting += 1;
-    if (this.connected && this.waiting === 1) {
-      this.scheduleLook(this.cycleGen);
+    if (this.waiting === 1) {
+      if (this.connected) {
+        this.scheduleLook(this.cycleGen);
+      }
+      if (!this.disposed && this.onWaitChange !== undefined) {
+        this.onWaitChange();
+      }
     }
     let ended = false;
     return (): void => {
       if (ended) return;
       ended = true;
-      if (this.waiting > 0) {
+      const had = this.waiting > 0;
+      if (had) {
         this.waiting -= 1;
       }
       if (this.waiting === 0) {
         this.stopWatch();
+        if (had && !this.disposed && this.onWaitChange !== undefined) {
+          this.onWaitChange();
+        }
       }
     };
   }
@@ -426,8 +438,12 @@ export class SlowLineMonitor {
 
   /** Resets all in-flight watches when the host client closes. */
   reset(): void {
+    const had = this.waiting > 0;
     this.waiting = 0;
     this.stopWatch();
+    if (had && !this.disposed && this.onWaitChange !== undefined) {
+      this.onWaitChange();
+    }
   }
 
   /** Disposes the monitor and clears all timers. */

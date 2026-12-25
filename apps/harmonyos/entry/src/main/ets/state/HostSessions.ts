@@ -1,4 +1,4 @@
-import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, SessionThread } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
 import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
@@ -8,9 +8,15 @@ import { SlowLineMonitor, isSlowWatchedMethod } from '../yuyu/YuyuPendingActions
 interface PendingCall {
   method: string;
   timer?: ReturnType<typeof setTimeout>;
+  readAhead?: boolean;
   resolve(update: LiveSessionUpdate): void;
   reject(error: Error): void;
   onSettled?: () => void;
+}
+
+export interface HostReadAheadHandle {
+  readonly requestId: number;
+  readonly promise: Promise<SessionThread>;
 }
 
 /** A refused request, in the app's language where this version knows its reason or the Marketplace's code. */
@@ -61,7 +67,8 @@ export class HostSessions {
 
   constructor(hostId: string, hostName: string, send: (message: string, upload?: Uint8Array) => Promise<void>,
     publish: (update: LiveSessionUpdate) => void, cancel?: (id: number) => void,
-    onSlowChange?: (slow: boolean) => void, pictures?: PictureCache) {
+    onSlowChange?: (slow: boolean) => void, pictures?: PictureCache,
+    onWaitChange?: () => void) {
     this.send = send;
     this.publish = publish;
     this.cancel = cancel;
@@ -76,11 +83,18 @@ export class HostSessions {
       (slow: boolean): void => {
         if (onSlowChange !== undefined) onSlowChange(slow);
       },
+      undefined,
+      undefined,
+      onWaitChange,
     );
   }
 
   get isSlow(): boolean {
     return this.slowMonitor.isSlow;
+  }
+
+  get isAwaited(): boolean {
+    return this.slowMonitor.waitingCount > 0;
   }
 
   setConnected(connected: boolean): void {
@@ -96,6 +110,25 @@ export class HostSessions {
     if (this.pictures === undefined) return this.watchedCall(request, upload);
     return this.pictures.following(request, upload,
       (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload));
+  }
+
+  /** Reads a session snapshot beside user-awaited requests: no slow-line wait, no 60s timer, no UI publish. */
+  startReadAhead(sessionId: string): HostReadAheadHandle {
+    const request = this.wire.readAheadSnapshot(sessionId);
+    const promise = new Promise<SessionThread>((resolve, reject) => {
+      const call: PendingCall = {
+        method: request.method,
+        readAhead: true,
+        resolve: (update: LiveSessionUpdate): void => {
+          if (update.readAheadThread !== undefined) resolve(update.readAheadThread);
+          else reject(new HostCallError('not_found', 'Session snapshot unavailable'));
+        },
+        reject,
+      };
+      this.calls.set(request.id, call);
+      void this.send(JSON.stringify(request)).catch((error: Error) => this.fail(request.id, error));
+    });
+    return { requestId: request.id, promise };
   }
 
   private watchedCall(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
@@ -162,6 +195,9 @@ export class HostSessions {
       } else call.resolve(update);
       if (id === this.probeId) {
         this.probeId = undefined;
+        return;
+      }
+      if (call.readAhead === true) {
         return;
       }
     }
