@@ -807,7 +807,7 @@ final class AppModel {
       case .wifi: .wifi
       case .cellular: .cellular
       case .wiredEthernet: .wired
-      default: .unknown
+      default: .other
       }
     return DeviceNetwork(link: link, isThroughVPN: path.availableInterfaces.contains(where: isTunnel))
   }
