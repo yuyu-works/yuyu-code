@@ -2541,7 +2541,10 @@ describe('preparing and adopting sub-sessions under a worktree parent', () => {
     const agent = fakeAgent()
     const { sessions } = manager({}, { agents: agent.agents })
     await sessions.load()
-    const prepared = await sessions.prepare({ agentId: 'claude-code', projectPath: '/repo' }, 'win-1')
+    const prepared = await sessions.prepare(
+      { agentId: 'claude-code', projectPath: '/repo' },
+      'win-1',
+    )
 
     expect(sessions.preparedCommands(prepared.id, 'win-1')).toEqual([])
     expect(sessions.preparedCommands(prepared.id, 'win-2')).toBeNull()
