@@ -556,6 +556,7 @@ export class AgentManager {
       refreshProviders: (slot, force) => this.refreshProviders(slot, force),
       chosenFolder: (slot) => this.chosenFolder(slot),
       readZCodeSignIn: (slot) => this.readZCodeSignIn(slot),
+      signInWaits: (slot) => this.codexSignIns.waits(slot),
       emit: (slot) => this.emit(slot),
     })
     this.codexSignIns = new CodexSignIns({
@@ -8321,8 +8322,7 @@ export class AgentManager {
 
   authRequired(agentId: AgentId, options?: { credentialExpired?: boolean; error?: unknown }): void {
     const slot = this.slots.get(agentId)
-    // What is refused while a new sign-in is read began before it; its session is retried after.
-    if (!slot || slot.signInCheck || this.codexSignIns.reading(slot)) return
+    if (!slot || slot.signInCheck || this.codexSignIns.pending(slot)) return
     slot.refusedBy = slot.runtime
     this.guardAuthFlip(
       slot,
@@ -8630,7 +8630,8 @@ export class AgentManager {
     }
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
-    this.hooks.signedIn(agentId)
+    // While a busy session keeps the old process, that would only refuse the others again.
+    if (!this.codexSignIns.waits(slot)) this.hooks.signedIn(agentId)
     // 浏览器或委托 OAuth 完成后在后台补刷一次套餐限额，避免 Settings 停留空配额或旧缓存。
     const shouldRefreshLimits =
       this.usageLimits.hasLimits(agentId) &&

@@ -3530,6 +3530,7 @@
     "details": "详情",
     "hide": "收起",
     "signInNote": "历史记录会保留",
+    "signInWaitsNote": "正在运行的会话空闲后，会自动接着做",
     "credentialsExpiredNote": "请重新登录，或在智能体设置中清除本地失效凭据后重登",
     "removedNote": "换一个智能体接着做，或重新添加它",
     "offNote": "启用它，或换一个智能体接着做",

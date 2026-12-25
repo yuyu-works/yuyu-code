@@ -56,9 +56,9 @@ export class CodexSignIns {
     return true
   }
 
-  /** Whether the account of a login that just ended is being read. */
-  reading(slot: Slot): boolean {
-    return this.changes.get(slot)?.reading === true
+  /** Whether no process is known to have the last login yet: what is refused now began before it. */
+  pending(slot: Slot): boolean {
+    return this.changes.get(slot)?.reading === true || this.waits(slot)
   }
 
   /** Whether the running process goes on without the last login until no session is busy in it. */

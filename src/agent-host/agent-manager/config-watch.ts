@@ -61,6 +61,8 @@ export interface ConfigWatchHost {
   refreshProviders(slot: Slot, force: boolean): Promise<void>
   chosenFolder(slot: Slot): string | null
   readZCodeSignIn(slot: Slot): Promise<void>
+  /** Whether the running process goes on without the last sign-in. */
+  signInWaits(slot: Slot): boolean
   emit(slot: Slot): void
 }
 
@@ -935,6 +937,12 @@ export class ConfigWatch {
     })()
   }
 
+  /** Whether a session holds the process. One refused for want of a sign-in has let go of it. */
+  private needed(slot: Slot): boolean {
+    const hooks = this.host.hooks()
+    return (hooks.attachedSessions ?? hooks.liveSessions)(slot.id) > 0
+  }
+
   async reconcileCodexRuntime(slot: Slot, check: CodexConfigCheck): Promise<void> {
     if (!slot.runtime || (!check.runtimeStale && !check.list.oldProcess)) return
     const busyCount = (this.host.hooks().busySessions ?? this.host.hooks().liveSessions)(slot.id)
@@ -947,7 +955,7 @@ export class ConfigWatch {
       if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
         await this.host.hooks().dropPrepared?.(slot.id)
       }
-      if (this.host.hooks().liveSessions(slot.id) === 0) {
+      if (!this.needed(slot)) {
         await this.host.stopProcess(slot)
         return
       }
@@ -984,32 +992,37 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.codexIdleFlush = (async () => {
+    // Marked first, since letting go of a session leads back here.
+    slot.codexIdleFlush = true
+    void (async () => {
       try {
         if (this.host.stopped() || !slot.codexRestartPending) return
         if ((this.host.hooks().busySessions ?? this.host.hooks().liveSessions)(slot.id) > 0) return
+        const signedIn = this.host.signInWaits(slot)
         if (this.host.hooks().liveSessions(slot.id) > 0) {
           await this.host.hooks().accountChanged(slot.id)
         }
         if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
           await this.host.hooks().dropPrepared?.(slot.id)
         }
-        if (this.host.hooks().liveSessions(slot.id) > 0) return
+        if (this.needed(slot)) return
         slot.codexOptionsDirty = true
         if (slot.runtime) await this.host.stopProcess(slot)
         if (this.host.stopped() || this.host.isDisabled(slot.id)) return
+        // What that process refused goes on in the next one, which has the new account.
+        if (signedIn) this.host.hooks().signedIn(slot.id)
         const wasRequired = slot.signIn === 'required'
         // The process that said so is gone, and a sign-in may be what the restart waited for.
         if (wasRequired) await this.host.ensureReady(slot.id).catch(() => {})
         if (this.host.stopped() || slot.signIn === 'required') return
         // The process just started has the current configuration; no second restart.
         if (wasRequired) slot.codexOptionsDirty = false
-        if (this.host.hooks().liveSessions(slot.id) > 0) return
+        if (this.needed(slot)) return
         if (this.host.hooks().optionsKnown(slot.id) || slot.codexOptionsDirty) {
           await this.host.readOptions(slot.id)
         }
       } finally {
-        slot.codexIdleFlush = null
+        slot.codexIdleFlush = false
       }
     })()
   }

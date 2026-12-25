@@ -225,6 +225,11 @@ export interface AgentSessionHooks {
   /** Connected sessions excluding un-adopted prepared drafts; falls back to `liveSessions`. */
   activeSessions?(agentId: AgentId): number
   /**
+   * Connected sessions that need the process: one refused for want of a sign-in no longer does once
+   * it let go of it. Falls back to `liveSessions`.
+   */
+  attachedSessions?(agentId: AgentId): number
+  /**
    * Sessions of `agentId` currently running a turn, awaiting user input/approval, or holding
    * active background work (background commands, timers, or subagents).
    */
