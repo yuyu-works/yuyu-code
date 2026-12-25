@@ -116,14 +116,8 @@ struct AppIconView: View {
         }
       }
     }
-    .formPage(Text("App icon"))
-    .alert(
-      "Couldn't change the icon", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
-    ) {
-      Button("OK", role: .cancel) {}
-    } message: {
-      Text(failure ?? "")
-    }
+    .formPage(Text("App icon"), subtitle: Text("On this \(UIDevice.current.model)"))
+    .failureAlert($failure, title: "Couldn't change the icon")
   }
 
   private func grid(_ items: [AppIconChoice]) -> some View {

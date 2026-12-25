@@ -253,4 +253,15 @@ extension HostClient {
       "fs.delete",
       ["paths": .array(paths.map(JSONValue.string)), "permanently": .bool(permanently)])
   }
+
+  /// Puts a file at `path` inside one of the host's projects, whose folders must be there already.
+  /// Refused with `conflict` when something has that name, unless it may take its place.
+  public func sendFile(project: String, path: String, bytes: Data, replace: Bool = false) async throws {
+    try await send(
+      "files.upload",
+      [
+        "projectPath": .string(project), "path": .string(path), "source": ["bytes": .bytes(bytes)],
+        "replace": .bool(replace),
+      ])
+  }
 }

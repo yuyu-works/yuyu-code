@@ -1,8 +1,22 @@
 import YuyuKit
 import SwiftUI
 
-/// The project's terminals on the host, as flat tabs over a terminal that fills the page, with a
-/// key bar above the keyboard. After five minutes away it asks for Face ID before showing again.
+/// A computer's own terminals, whichever folder they started in; a new one starts in its home.
+struct HostTerminalPage: View {
+  let host: HostModel
+  @State private var home: String?
+
+  var body: some View {
+    TerminalPage(host: host, cwd: home, whole: true)
+      .task(id: host.state.isConnected) {
+        guard home == nil, host.state.isConnected else { return }
+        home = (try? await host.client.fsRoots().home) ?? host.projects.first { !$0.missing }?.path
+      }
+  }
+}
+
+/// The project's terminals on the host, as tabs over a terminal that fills the page, with a key
+/// bar above the keyboard. After five minutes away it asks for Face ID before showing again.
 struct TerminalPage: View {
   let host: HostModel
   /// Where a new terminal starts: the session's project.
@@ -10,6 +24,8 @@ struct TerminalPage: View {
   var sessionId: String?
   /// Whether the project is a Git repository, for the mark on its line outside a session.
   var repo = false
+  /// Every terminal of the computer, rather than the project's.
+  var whole = false
 
   @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.dismiss) private var dismiss
@@ -26,6 +42,8 @@ struct TerminalPage: View {
   /// A Take over or Hand back on its way.
   @State private var switching = false
 
+  /// Whose tabs show: the project's folder, or nil for the computer's.
+  private var place: String? { whole ? nil : cwd }
   private var canType: Bool { host.state.isConnected && model?.connection == .connected }
   private var appLocked: Bool { app?.lock.locked == true || app?.lock.unlocking == true }
 
@@ -54,7 +72,37 @@ struct TerminalPage: View {
         .frame(maxHeight: .infinity, alignment: .top)
       }
     }
-    .panelPage(Text("Terminal"), subtitle: cwd.map(host.projectName), gradient: false)
+    .background(TerminalPalette.ground)
+    .yuyuNavigationTitle(Text("Terminal")) {
+      HStack(spacing: 4) {
+        if whole {
+          HostIcon(host.info, size: 11, relativeTo: .caption)
+          Text(verbatim: [host.displayName, folder].compactMap(\.self).joined(separator: " · "))
+        } else if let cwd {
+          Text(verbatim: host.projectName(cwd))
+        }
+      }
+      .lineLimit(1)
+      .font(Typography.scaled(12.5, relativeTo: .caption))
+      .foregroundStyle(Palette.ink3)
+    }
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if let model, let cwd, !lock.locked {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button {
+            Task { await newTerminal(model, in: cwd) }
+          } label: {
+            if model.creating { DotMatrix(phase: .chase, size: 15, tint: Palette.ink) } else { Image(icon: .plus) }
+          }
+          .disabled(!canType || model.creating)
+          .accessibilityLabel("New terminal")
+        }
+      }
+    }
+    .toolbarColorScheme(.dark, for: .navigationBar)
+    // The page is as dark as the terminal's own ground in either appearance.
+    .environment(\.colorScheme, .dark)
     .task {
       guard let model = TerminalsModel.of(host) else { return }
       _ = lock.arrive(phase: scenePhase, appLocked: appLocked)
@@ -74,7 +122,7 @@ struct TerminalPage: View {
     }
     .onDisappear {
       lock.leave()
-      model?.show(nil, in: cwd)
+      model?.show(nil, in: place)
     }
     .onChange(of: appLocked) { _, locked in
       if lock.appLockChanged(locked) {
@@ -87,9 +135,20 @@ struct TerminalPage: View {
       }
     }
     .onChange(of: canType, initial: true) { model?.canType = canType }
+    .onChange(of: "\(cwd ?? "") \(canType)") {
+      if let model, model.loaded { openFirst(model) }
+    }
   }
 
   // MARK: Parts
+
+  /// "~/code", where the shown terminal started.
+  private var folder: String? {
+    let path = model?.selected(in: place)?.projectPath ?? cwd
+    guard let path else { return nil }
+    guard whole, let cwd, path == cwd || path.hasPrefix(cwd + "/") else { return NewSessionView.shortPath(path) }
+    return "~" + path.dropFirst(cwd.count)
+  }
 
   /// A terminal opened from a project's page: its folder, and that it belongs to no session.
   private func projectLine(_ cwd: String) -> some View {
@@ -137,11 +196,11 @@ struct TerminalPage: View {
   }
 
   @ViewBuilder private func content(_ model: TerminalsModel) -> some View {
-    let list = model.terminals(in: cwd)
-    let shown = model.selected(in: cwd)
+    let list = model.terminals(in: place)
+    let shown = model.selected(in: place)
     VStack(spacing: 0) {
       tabs(model, list: list, shown: shown).disabled(lock.locked)
-      if sessionId == nil, let cwd { projectLine(cwd) }
+      if sessionId == nil, !whole, let cwd { projectLine(cwd) }
       if let shown, let owner = shown.owner, !lock.locked { ownerLine(shown, owner, model) }
       ZStack {
         if let shown {
@@ -153,7 +212,7 @@ struct TerminalPage: View {
               && shown.control?.heldByAgent != true
           )
           .padding(.horizontal, 14)
-          .padding(.top, 10)
+          .padding(.top, 8)
           .allowsHitTesting(shown.control?.heldByAgent != true)
           .overlay { if shown.control?.heldByAgent == true, !lock.locked { EdgeLight() } }
           .blur(radius: lock.locked ? 9 : 0)
@@ -169,7 +228,7 @@ struct TerminalPage: View {
               "The shells keep running there. The terminal comes back on its own once the computer is online.")
           )
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-          .background(Palette.app)
+          .background(TerminalPalette.ground)
         } else if shown != nil {
           EmptyView()
         } else if model.loaded, !model.creating {
@@ -190,7 +249,7 @@ struct TerminalPage: View {
         controlBar(model, shown)
       }
     }
-    .onChange(of: shown?.id, initial: true) { _, id in model.show(id, in: cwd) }
+    .onChange(of: shown?.id, initial: true) { _, id in model.show(id, in: place) }
     .alert("Open this link?", isPresented: Binding(get: { model.link != nil }, set: { if !$0 { model.link = nil } })) {
       Button("Open") { if let link = model.link { openURL(link) } }
       Button("Cancel", role: .cancel) {}
@@ -221,37 +280,25 @@ struct TerminalPage: View {
 
   private func tabs(_ model: TerminalsModel, list: [TerminalInfo], shown: TerminalInfo?) -> some View {
     ScrollViewReader { proxy in
-      PanelTabBar {
-        ForEach(list) { info in
-          TerminalTab(
-            agentId: info.owner?.agentId,
-            name: model.name(info), exitCode: info.exitCode, stale: model.stale.contains(info.id),
-            busy: info.busy && info.exitCode == nil, unseen: model.activity.contains(info.id) && info.id != shown?.id,
-            selected: info.id == shown?.id
-          ) {
-            model.show(info.id, in: cwd)
+      ScrollView(.horizontal) {
+        HStack(spacing: 6) {
+          ForEach(list) { info in
+            TerminalTab(
+              agentId: info.owner?.agentId,
+              name: model.name(info), exitCode: info.exitCode, stale: model.stale.contains(info.id),
+              busy: info.busy && info.exitCode == nil, unseen: model.activity.contains(info.id) && info.id != shown?.id,
+              selected: info.id == shown?.id
+            ) {
+              model.show(info.id, in: place)
+            }
+            .id(info.id)
+            .contextMenu { terminalActions(info, model) }
           }
-          .id(info.id)
-          .contextMenu { terminalActions(info, model) }
-        }
-      } trail: {
-        if model.creating {
-          ProgressView().controlSize(.small).frame(width: 36, height: 36).accessibilityLabel("Starting…")
-        } else if let cwd {
-          Button {
-            Task { await newTerminal(model, in: cwd) }
-          } label: {
-            Image(icon: .plus)
-              .font(Typography.icon(18))
-              .foregroundStyle(Palette.ink2)
-              .frame(width: 36, height: 36)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .disabled(!canType)
-          .accessibilityLabel("New terminal")
         }
       }
+      .scrollIndicators(.hidden)
+      .contentMargins(.horizontal, 14, for: .scrollContent)
+      .frame(height: list.isEmpty ? 0 : 44)
       .onChange(of: shown?.id) { _, id in
         if let id { withAnimation { proxy.scrollTo(id) } }
       }
@@ -421,7 +468,8 @@ struct TerminalPage: View {
 
   private func empty(_ model: TerminalsModel) -> some View {
     VStack(spacing: 12) {
-      Text("No terminal in this project.").font(.subheadline).foregroundStyle(.secondary)
+      Text(whole ? "No terminal is open." : "No terminal in this project.").font(.subheadline).foregroundStyle(
+        .secondary)
       if cwd != nil {
         Button {
           guard let cwd else { return }
@@ -439,13 +487,14 @@ struct TerminalPage: View {
 
   /// Opening in a project without terminals starts one, as the desktop's panel does.
   private func openFirst(_ model: TerminalsModel) {
-    guard let cwd, model.terminals(in: cwd).isEmpty, canType else { return }
+    guard let cwd, model.terminals(in: place).isEmpty, canType, !model.creating else { return }
     Task { await newTerminal(model, in: cwd) }
   }
 
   private func newTerminal(_ model: TerminalsModel, in project: String) async {
     let size = TerminalsModel.estimatedSize(width: area.width - 28, height: area.height - 10)
     await model.create(in: project, cols: size.cols, rows: size.rows)
+    if whole, let id = model.shownId { model.show(id, in: nil) }
   }
 
   /// A running command is ended only after the user confirms, naming it.
@@ -458,8 +507,8 @@ struct TerminalPage: View {
   }
 }
 
-/// A terminal's flat tab, named after its process: a green dot while it runs a command, a blue
-/// one while it has output the user has not seen, and the exit code once its shell has exited.
+/// A terminal's tab, named after its process: a green dot while it runs a command, a blue one while
+/// it has output the user has not seen, and the exit code once its shell has exited.
 private struct TerminalTab: View {
   /// The agent that started it, marked before its name.
   let agentId: String?
@@ -475,10 +524,21 @@ private struct TerminalTab: View {
     Button(action: action) {
       HStack(spacing: 6) {
         if let agentId { AgentMark(agentId, size: 13) }
-        PanelTab(
-          name: name, note: exitCode.map(String.init) ?? (stale ? "!" : nil),
-          dot: busy ? Palette.online : unseen ? Palette.control : nil, on: selected)
+        if busy || unseen { Circle().fill(busy ? Palette.online : Palette.control).frame(width: 6, height: 6) }
+        Text(verbatim: name).lineLimit(1)
+        if let note = exitCode.map(String.init) ?? (stale ? "!" : nil) {
+          Text(verbatim: note).foregroundStyle(Palette.faint)
+        }
       }
+      .font(Typography.mono(13, relativeTo: .footnote))
+      .foregroundStyle(selected ? Palette.ink : Palette.ink3)
+      .padding(.horizontal, 12)
+      .frame(height: 30)
+      .background(
+        selected ? Color.white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+      )
+      .padding(.vertical, 7)
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .accessibilityLabel(accessibilityText)

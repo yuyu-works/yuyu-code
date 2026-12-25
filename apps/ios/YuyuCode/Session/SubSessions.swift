@@ -77,8 +77,8 @@ struct SubSessionDetail {
     }
     for entry in entries.reversed() {
       if result == nil, case .agent(let reply) = entry, !reply.markdown.isEmpty { result = reply.markdown }
-      if plan == nil, case .plan(let found) = entry { plan = found }
     }
+    plan = TurnPlan.ofLatestTurn(entries)
   }
 }
 
@@ -138,9 +138,15 @@ extension PendingAsk {
   func line(_ host: HostModel, _ summary: SessionSummary) -> Text {
     switch self {
     case .tool(let tool) where plainTool != nil:
-      let subject = Text(verbatim: Self.subject(tool, projectPath: summary.projectPath))
-        .font(Typography.mono(14, relativeTo: .subheadline))
-      return tool.kind == .execute ? Text("Run \(subject)?") : Text("\(Text(tool.permissionTitle)) \(subject)")
+      let request = AskedSubject(tool, folder: summary.projectPath)
+      guard let preview = request.preview else {
+        return Text(verbatim: request.kind == .input ? tool.displayTitle : request.missingWords)
+      }
+      let subject = Text(verbatim: preview).font(Typography.mono(14, relativeTo: .subheadline, protected: true))
+      return tool.kind == .execute
+        ? Text("Run \(subject)?")
+        : request.kind == .input && tool.toolKind != .search
+          ? Text("\(Text(verbatim: tool.displayTitle)) \(subject)") : Text("\(Text(tool.permissionTitle)) \(subject)")
     case .tool(let tool):
       if let question = tool.permission?.questions?.first?.question { return Text(question) }
       if tool.permission?.plan != nil { return Text("Plan ready") }
@@ -168,22 +174,15 @@ extension PendingAsk {
     }
   }
 
-  /// The command it runs, or the file it touches, named within the project.
-  private static func subject(_ tool: ToolEntry, projectPath: String) -> String {
-    if tool.kind != .execute, let path = tool.locations.first?.path {
-      let root = projectPath.hasSuffix("/") ? projectPath : projectPath + "/"
-      return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path
-    }
-    let target = tool.target
-    return target.isEmpty ? tool.displayTitle : target
-  }
 }
 
 /// Answers a plain permission of a session that is not the one on screen, as Home does; `failed`
 /// puts the request back when the answer does not go.
 @MainActor
 func answerElsewhere(
-  _ host: HostModel, sessionId: String, tool: ToolEntry, allow: Bool, done: @escaping () -> Void,
+  _ host: HostModel, sessionId: String, tool: ToolEntry, allow: Bool,
+  stillOpen: @escaping @MainActor () -> Bool = { true },
+  done: @escaping () -> Void,
   failed: @escaping () -> Void
 ) {
   guard let requestId = tool.permission?.requestId,
@@ -191,11 +190,14 @@ func answerElsewhere(
       ?? (allow ? nil : tool.permission?.options.first { !$0.kind.allows })
   else { return }
   Task {
-    if option.kind.allows, !(await AppLock.mayAllow()) { return }
+    if option.kind.allows {
+      guard await AppLock.mayAllow(), stillOpen() else { return }
+    }
     done()
     do {
       try await host.client.respondToPermission(sessionId, requestId: requestId, optionId: option.id)
     } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
+      host.requestsMayDiffer(sessionId)
     } catch {
       failed()
       host.actionError = host.words(for: error)
@@ -323,22 +325,30 @@ struct StartedSessionCard: View {
       HStack(alignment: .firstTextBaseline, spacing: 7) {
         Image(icon: ask.icon).font(Typography.icon(15)).foregroundStyle(.secondary)
           .accessibilityHidden(true)
-        ask.line(host, summary).threadFont(14.5, relativeTo: .subheadline).foregroundStyle(Palette.ink).lineLimit(2)
+        ask.line(host, summary).threadFont(14.5, relativeTo: .subheadline).foregroundStyle(Palette.ink)
+          .lineLimit(allowable(summary, ask) ? nil : 2)
       }
       HStack(spacing: 7) {
         if let tool = ask.plainTool {
           Button {
             answer(summary, tool, allow: false)
           } label: {
-            AnswerLabel(title: Text("Deny"), icon: .close, color: Palette.dangerStrong)
+            AnswerLabel(title: Text("Deny"), icon: .close)
           }
-          .buttonStyle(RequestButtonStyle(fill: true))
-          Button {
-            answer(summary, tool, allow: true)
-          } label: {
-            AnswerLabel(title: Text("Allow once"), icon: .check)
+          .buttonStyle(RequestButtonStyle(kind: .deny, fill: true))
+          if allowable(summary, ask) {
+            Button {
+              answer(summary, tool, allow: true)
+            } label: {
+              AnswerLabel(title: Text("Allow once"), icon: .check)
+            }
+            .buttonStyle(RequestButtonStyle(kind: .allow, fill: true))
+          } else {
+            Button(action: open) {
+              AnswerLabel(title: Text("Open request"), icon: .external)
+            }
+            .buttonStyle(RequestButtonStyle(primary: true, fill: true))
           }
-          .buttonStyle(RequestButtonStyle(primary: true, fill: true))
         } else {
           Button(action: open) {
             AnswerLabel(title: Text("Answer"), icon: .message)
@@ -349,11 +359,30 @@ struct StartedSessionCard: View {
       .disabled(!host.state.isConnected)
     }
     .padding(10)
+    .yuyuProtectedSurface()
+  }
+
+  /// Whether the card's line says all it would allow; else the request is opened to be allowed.
+  private func allowable(_ summary: SessionSummary, _ ask: PendingAsk) -> Bool {
+    ask.plainTool.map {
+      $0.effectivePermissionRisk != .destructive
+        && $0.askedAccess.isEmpty
+        && AskedSubject($0, folder: summary.projectPath).isWholeInLine
+    } == true
   }
 
   private func answer(_ summary: SessionSummary, _ tool: ToolEntry, allow: Bool) {
     let ask = details[summary.id]?.ask
-    answerElsewhere(host, sessionId: summary.id, tool: tool, allow: allow) {
+    let expectedSubject = AskedSubject(tool, folder: summary.projectPath)
+    answerElsewhere(
+      host, sessionId: summary.id, tool: tool, allow: allow,
+      stillOpen: {
+        guard case .tool(let current)? = details[summary.id]?.ask else { return false }
+        return current.id == tool.id
+          && current.permission?.requestId == tool.permission?.requestId
+          && AskedSubject(current, folder: summary.projectPath) == expectedSubject
+      }
+    ) {
       answered += 1
       details.answered(summary.id)
     } failed: {
@@ -424,17 +453,14 @@ struct SessionCardMark<Content: View>: View {
   }
 }
 
-/// "Needs approval" on an orange tint, with its dot.
+/// "Needs approval" on an orange tint.
 struct NeedsApprovalTag: View {
   var body: some View {
-    HStack(spacing: 5) {
-      Circle().fill(Palette.attDot).frame(width: 6, height: 6)
-      Text("Needs approval").threadFont(11.5, .medium, relativeTo: .caption2)
-    }
-    .foregroundStyle(Palette.att)
-    .padding(.leading, 6)
-    .padding(.trailing, 7)
-    .frame(height: 20)
-    .background(Palette.attTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    Text("Needs approval")
+      .threadFont(11.5, .medium, relativeTo: .caption2)
+      .foregroundStyle(Palette.att)
+      .padding(.horizontal, 7)
+      .frame(height: 20)
+      .background(Palette.attTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
   }
 }

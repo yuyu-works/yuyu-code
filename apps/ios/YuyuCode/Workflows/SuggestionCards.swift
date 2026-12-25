@@ -148,6 +148,14 @@ final class SuggestionCards {
   func answer(
     _ card: YuyuKit.WorkflowSuggestion, _ reply: YuyuKit.WorkflowSuggestion.Reply, session: SessionView?
   ) async throws {
+    if reply == .start || reply == .save {
+      guard await AppLock.mayAllow() else { return }
+      guard let current = cards[card.id], current.hash == card.hash else { return }
+      switch current.answer {
+      case .waiting, .failed: break
+      default: return
+      }
+    }
     var options: [String: ConfigValue] = [:]
     if reply == .start {
       for option in session?.config ?? [] where option.category != .mode { options[option.id] = option.value }

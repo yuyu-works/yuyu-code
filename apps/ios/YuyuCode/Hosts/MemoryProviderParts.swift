@@ -49,9 +49,6 @@ struct MemoryProviderSourcePill: View {
 
   private var pillLabel: some View {
     HStack(spacing: 5) {
-      Circle()
-        .fill(dotColor)
-        .frame(width: 6, height: 6)
       Text(verbatim: name)
         .lineLimit(1)
       if let stateText {
@@ -72,15 +69,6 @@ struct MemoryProviderSourcePill: View {
     .background(Palette.subtle, in: Capsule())
     .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 0.5))
     .fixedSize(horizontal: false, vertical: true)
-  }
-
-  private var dotColor: Color {
-    switch state {
-    case "ready": Palette.success
-    case "needs_setup": Palette.warning
-    case "error", "missing": Palette.danger
-    default: Palette.faint
-    }
   }
 
   private var stateInk: Color {

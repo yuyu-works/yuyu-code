@@ -115,11 +115,15 @@ import Testing
     let list = text(Self.words, Self.lines)
     for tool in [try request(list), try request(), try passedOn(Self.access)] { #expect(!tool.isBatchSafePermission) }
     for tool in [try command(list), try passedOn(Self.npm, list)] {
-      #expect(!tool.isBatchSafePermission && !tool.fitsInlineApproval)
+      #expect(
+        !tool.isBatchSafePermission
+          && SessionsSnapshot.Row.widgetInlinePermission(for: tool, folder: nil, blockInlineAllow: false) == nil)
     }
 
     for plain in [try command(), try passedOn(Self.npm)] {
-      #expect(plain.isBatchSafePermission && plain.fitsInlineApproval)
+      #expect(
+        plain.isBatchSafePermission
+          && SessionsSnapshot.Row.widgetInlinePermission(for: plain, folder: nil, blockInlineAllow: false) != nil)
     }
   }
 }

@@ -117,7 +117,8 @@ public enum YuyuBrand {
   public static func deletionNote(accountExport: Bool = ACCOUNT_EXPORT) -> LocalizedStringResource {
     if accountExport {
       return LocalizedStringResource(
-        "Switching signs out of this account first. Delete account opens kettu.sh, where you can export your data.")
+        "Switching signs out of this account first. Delete account opens \(YuyuBrand.host), where you can export your data.",
+        table: "Yuyu")
     }
     return LocalizedStringResource("Switching signs you out first. Delete account opens the website.", table: "Yuyu")
   }

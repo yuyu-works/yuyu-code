@@ -3,7 +3,7 @@ import Foundation
 import YuyuKit
 import SwiftUI
 
-/// Registers Kettu's four system App Shortcuts for Siri, Spotlight, Shortcuts, and the Action button.
+/// What Siri, Spotlight, the Shortcuts app and the side button can do with Kettu.
 ///
 /// Approvals are intentionally excluded: allowing a permission stays inside Kettu, its Lock Screen
 /// notifications, and its Live Activity where context and Face ID safeguards apply.
@@ -11,6 +11,26 @@ struct YuyuCodeAppShortcuts: AppShortcutsProvider {
   static let shortcutTileColor: ShortcutTileColor = .orange
 
   static var appShortcuts: [AppShortcut] {
+    AppShortcut(
+      intent: MessageBotIntent(),
+      phrases: [
+        "Message \(\.$bot) in \(.applicationName)",
+        "Ask \(\.$bot) in \(.applicationName)",
+        "Message a Bot in \(.applicationName)",
+      ],
+      shortTitle: "Message a Bot",
+      systemImageName: "bubble.left"
+    )
+    AppShortcut(
+      intent: NewSessionIntent(),
+      phrases: [
+        "New session in \(.applicationName)",
+        "Start a new session in \(.applicationName)",
+        "New \(.applicationName) session in \(\.$project)",
+      ],
+      shortTitle: "New session",
+      systemImageName: "square.and.pencil"
+    )
     AppShortcut(
       intent: WhatNeedsMeIntent(),
       phrases: [
@@ -22,13 +42,13 @@ struct YuyuCodeAppShortcuts: AppShortcutsProvider {
       systemImageName: "hand.raised"
     )
     AppShortcut(
-      intent: NewSessionIntent(),
+      intent: ProjectSessionsIntent(),
       phrases: [
-        "New session in \(.applicationName)",
-        "Start a new session in \(.applicationName)",
+        "How is \(\.$project) going in \(.applicationName)",
+        "How is my project going in \(.applicationName)",
       ],
-      shortTitle: "New session",
-      systemImageName: "plus"
+      shortTitle: "How a project is going",
+      systemImageName: "folder"
     )
     AppShortcut(
       intent: CheckPlanLimitsIntent(),
@@ -43,10 +63,10 @@ struct YuyuCodeAppShortcuts: AppShortcutsProvider {
     AppShortcut(
       intent: ScanPairingCodeIntent(),
       phrases: [
-        "Scan a pairing code in \(.applicationName)",
         "Pair a computer in \(.applicationName)",
+        "Scan a pairing code in \(.applicationName)",
       ],
-      shortTitle: "Scan a pairing code",
+      shortTitle: "Pair a computer",
       systemImageName: "qrcode.viewfinder"
     )
   }
@@ -55,64 +75,82 @@ struct YuyuCodeAppShortcuts: AppShortcutsProvider {
 /// Reads the App Group sessions snapshot and renders a Siri/Spotlight snippet of up to 3 waiting
 /// requests without launching the app.
 struct WhatNeedsMeIntent: AppIntent {
-  static let title: LocalizedStringResource = "What needs me"
+  static let title: LocalizedStringResource = "Get what needs me"
   static let description = IntentDescription(
     "See the agent requests currently waiting for your answer in Kettu."
   )
   static let openAppWhenRun = false
 
   @MainActor
-  func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
-    let now = Date.now
-    let snapshot = AppGroup.container.flatMap { AppGroupFile.sessions(in: $0).read() } ?? SessionsSnapshot()
-    let dialog: IntentDialog =
-      switch snapshot.needs {
-      case 0:
-        if snapshot.running > 0 {
-          IntentDialog("All clear in Kettu. Nothing needs you right now, and \(snapshot.running) running.")
-        } else {
-          IntentDialog("All clear in Kettu. Nothing needs you right now.")
+  func perform() async throws -> some IntentResult & ReturnsValue<[String]> & ProvidesDialog & ShowsSnippetView {
+    let snapshot = Glance.sessions() ?? SessionsSnapshot()
+    let hidesDetails = AppLockState.hidesExternalShortcutDetails(
+      appLockEnabled: UserDefaults.standard.bool(forKey: AppLock.unlockKey),
+      requireBeforeAllowing: UserDefaults.standard.bool(forKey: AppLock.allowKey))
+    let dialog: IntentDialog
+    if hidesDetails {
+      let summary = AppLockState.lockedShortcutDialog(needs: snapshot.needs, running: snapshot.running)
+      dialog = "\(summary)"
+    } else {
+      dialog =
+        switch snapshot.needs {
+        case 0:
+          if snapshot.running > 0 {
+            IntentDialog("All clear in Kettu. Nothing needs you right now, and \(snapshot.running) running.")
+          } else {
+            IntentDialog("All clear in Kettu. Nothing needs you right now.")
+          }
+        case 1:
+          IntentDialog("1 request needs you in Kettu.")
+        default:
+          IntentDialog("\(snapshot.needs) requests need you in Kettu.")
         }
-      case 1:
-        IntentDialog("1 request needs you in Kettu.")
-      default:
-        IntentDialog("\(snapshot.needs) requests need you in Kettu.")
-      }
-    return .result(dialog: dialog, view: WhatNeedsMeSnippetView(snapshot: snapshot, now: now))
+    }
+    let values: [String] =
+      hidesDetails ? [] : snapshot.rows.filter(\.waits).map { "\($0.title): \($0.heading)" }
+    return .result(
+      value: values, dialog: dialog, view: NeedsSnippetView(snapshot: snapshot, hidesDetails: hidesDetails))
   }
 }
 
-/// Opens Kettu directly to the New session screen.
+/// Opens New session, in a project when one is picked.
 struct NewSessionIntent: AppIntent {
   static let title: LocalizedStringResource = "New session"
   static let description = IntentDescription("Open Kettu to start a new agent session.")
   static let openAppWhenRun = true
 
+  @Parameter(title: "Project") var project: ProjectChoice?
+
+  static var parameterSummary: some ParameterSummary { Summary("New session in \(\.$project)") }
+
   @MainActor
   func perform() async throws -> some IntentResult {
     let app = await NotificationsModel.shared.attachedApp()
-    app.section = .sessions
-    app.startNewSession()
+    let place = project?.id.split(separator: "\n", maxSplits: 1).map(String.init) ?? []
+    app.section = .home
+    app.startNewSession(
+      NewSessionTarget(
+        hostId: place.first.flatMap { app.host($0)?.id }, projectPath: place.count == 2 ? place[1] : nil))
     return .result()
   }
 }
 
 /// Reads the App Group usage snapshot and renders a Siri/Spotlight snippet of current plan limits.
 struct CheckPlanLimitsIntent: AppIntent {
-  static let title: LocalizedStringResource = "Plan limits"
+  static let title: LocalizedStringResource = "Get plan limits"
   static let description = IntentDescription(
     "See current agent subscription limits and when they reset."
   )
   static let openAppWhenRun = false
 
   @MainActor
-  func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
+  func perform() async throws -> some IntentResult & ReturnsValue<[String]> & ProvidesDialog & ShowsSnippetView {
     let now = Date.now
-    let snapshot = AppGroup.container.flatMap { AppGroupFile.usage(in: $0).read() } ?? UsageSnapshot()
+    let snapshot = Glance.usage() ?? UsageSnapshot()
     let leading = snapshot.leading(nil, now: now)
     let dialog: IntentDialog
     if let first = leading.first, let tight = first.allLimits.tightest(now: now.timeIntervalSince1970 * 1000) {
-      let name = SiriSnippetFormat.accountTitle(first)
+      let name = SiriSnippetFormat.spokenTitle(first)
       let window = SiriSnippetFormat.windowLabel(tight.limit)
       if tight.reached {
         dialog = IntentDialog("\(name) has reached its \(window) limit.")
@@ -122,13 +160,18 @@ struct CheckPlanLimitsIntent: AppIntent {
     } else {
       dialog = IntentDialog("No plan limits reported yet.")
     }
-    return .result(dialog: dialog, view: PlanLimitsSnippetView(snapshot: snapshot, now: now))
+    let lines = leading.compactMap { account in
+      account.allLimits.tightest(now: now.timeIntervalSince1970 * 1000).map {
+        "\(SiriSnippetFormat.spokenTitle(account)): \($0.reached ? 100 : $0.percent)%"
+      }
+    }
+    return .result(value: lines, dialog: dialog, view: PlanLimitsSnippetView(snapshot: snapshot, now: now))
   }
 }
 
 /// Opens Kettu directly to the QR pairing scanner (respecting Face ID lock when enabled).
 struct ScanPairingCodeIntent: AppIntent {
-  static let title: LocalizedStringResource = "Scan a pairing code"
+  static let title: LocalizedStringResource = "Pair a computer"
   static let description = IntentDescription("Open Kettu's pairing scanner to add a computer.")
   static let openAppWhenRun = true
 
@@ -167,10 +210,16 @@ struct OpenYuyuFromSnippetIntent: AppIntent {
       app.openExternalSession(hostId: hostId, sessionId: itemId, regular: app.usesSplitSelection)
     case "task" where !hostId.isEmpty && !itemId.isEmpty:
       app.openExternalTask(hostId: hostId, taskId: itemId, regular: app.usesSplitSelection)
+    case "bot" where !hostId.isEmpty && !itemId.isEmpty:
+      app.openExternalBot(BotRef(hostId: hostId, botId: itemId), writes: true)
+    case "project" where !hostId.isEmpty && !itemId.isEmpty:
+      app.section = .home
+      app.selection = nil
+      app.paths[.home] = [.project(hostId: hostId, path: itemId)]
     case "usage":
       app.openExternalUsage(hostId: hostId.isEmpty ? nil : hostId)
     default:
-      app.section = .sessions
+      app.section = .home
       app.popToRoot()
     }
     return .result()

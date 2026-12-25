@@ -7,13 +7,15 @@ struct PairingCover: ViewModifier {
   @Environment(AppModel.self) private var app
   @Binding var request: PairingStart?
   var onboarding: OnboardingWay?
+  /// Right as the page that says the computer was added is done with, before `close`.
+  var added: () -> Void = {}
   let close: () -> Void
 
   func body(content: Content) -> some View {
     let presented = Binding(get: { request != nil }, set: { if !$0 { request = nil } })
     content.fullScreenCover(isPresented: presented) {
       if let start = request {
-        PairingView(app: app, start: start, onboarding: onboarding) {
+        PairingView(app: app, start: start, onboarding: onboarding, added: added) {
           if request?.id == start.id { close() }
         }
         .id(start.id)
@@ -51,11 +53,17 @@ private struct PairingView: View {
   /// The code that was scanned was for a team. Those pages close this cover.
   @State private var isForTeam = false
   private let onboarding: OnboardingWay?
+  /// Right as the page that says the computer was added is done with, before `close`.
+  private let added: () -> Void
   private let close: () -> Void
 
-  init(app: AppModel, start: PairingStart, onboarding: OnboardingWay? = nil, close: @escaping () -> Void) {
+  init(
+    app: AppModel, start: PairingStart, onboarding: OnboardingWay? = nil, added: @escaping () -> Void = {},
+    close: @escaping () -> Void
+  ) {
     _model = State(initialValue: PairingModel(app: app, start: start))
     self.onboarding = onboarding
+    self.added = added
     self.close = close
   }
 
@@ -96,7 +104,10 @@ private struct PairingView: View {
       case .failed(let error):
         PairingFailureView(model: model, error: error, close: cancel)
       case .added(let host):
-        AddedHostView(host: host, onboarding: onboarding, done: close)
+        AddedHostView(host: host, onboarding: onboarding) {
+          added()
+          close()
+        }
       }
     }
     .yuyuProtectedSurface()

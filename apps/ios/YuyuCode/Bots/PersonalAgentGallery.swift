@@ -61,9 +61,7 @@
       case "home", "home-asks":
         return
       case "bots", "bots-asks", "legacy":
-        pushAfterConnect(app) {
-          app.open(.bots(hostId: hostId))
-        }
+        return
       case "chat-empty":
         pushAfterConnect(app) {
           app.open(.botChat(BotChatRoute(hostId: hostId, botId: assistantBotId, chatId: emptyChatId)))
@@ -95,6 +93,10 @@
       case "settings":
         pushAfterConnect(app) {
           app.open(.botSettings(BotSettingsRoute(hostId: hostId, botId: assistantBotId, tab: .brain)))
+        }
+      case "bot-access":
+        pushAfterConnect(app) {
+          app.open(.botSettings(BotSettingsRoute(hostId: hostId, botId: assistantBotId, tab: .projects)))
         }
       default:
         return
@@ -408,6 +410,32 @@
         "updatedAt": .double(now - 60_000),
         "lastActivityAt": .double(now - 60_000),
         "handoffs": .array(jobs.filter { $0.to != nil }.map { $0.handoffView(now: now) }),
+        "grants": [
+          [
+            "kind": "project",
+            "hostId": .null,
+            "hostName": .null,
+            "path": "/Users/me/Work/reports",
+            "name": "reports",
+            "level": "commands",
+          ],
+          [
+            "kind": "project",
+            "hostId": .null,
+            "hostName": .null,
+            "path": "/Users/me/Work/design-docs",
+            "name": "design-docs",
+            "level": "write",
+          ],
+          [
+            "kind": "project",
+            "hostId": "host-laptop",
+            "hostName": "MacBook Air",
+            "path": "/Users/me/Work/archive",
+            "name": "archive",
+            "level": "read",
+          ],
+        ],
         "roleMarkdown": "Handle day-to-day requests and hand specialized work to the right Bot.",
       ]
 

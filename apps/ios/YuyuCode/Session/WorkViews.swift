@@ -643,20 +643,10 @@ private struct Shimmer: ViewModifier {
   func body(content: Content) -> some View {
     if active && !reduceMotion {
       content.overlay {
-        // 限制扫光帧率上限为 30fps，避免 ProMotion 高刷空耗。
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-          let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
-          content.foregroundStyle(Palette.ink)
-            .mask {
-              GeometryReader { geometry in
-                LinearGradient(colors: [.clear, .white, .clear], startPoint: .leading, endPoint: .trailing)
-                  .frame(width: geometry.size.width * 0.45)
-                  .offset(x: geometry.size.width * (phase * 1.7 - 0.45))
-              }
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        content.foregroundStyle(Palette.ink)
+          .mask { LoopLight(color: .white, period: 1.8, width: 0.45, from: -0.45, to: 1.25) }
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
       }
     } else {
       content

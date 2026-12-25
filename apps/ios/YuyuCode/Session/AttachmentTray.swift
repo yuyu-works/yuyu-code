@@ -21,67 +21,23 @@ struct AttachmentTray: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      ScrollView(.horizontal) {
-        HStack(spacing: 10) {
-          ForEach(attachments.items.filter { $0.mention == nil }) { attachment in
-            if attachment.pasted != nil {
-              Menu {
-                Section {
-                  Button("Preview", image: .eye) { previewing = attachment }
-                } header: {
-                  Text("\(attachment.name) · ^[\(attachment.lines ?? 0) line](inflect: true)")
-                }
-                if let pasteAsText, let text = attachment.pasted {
-                  Section {
-                    Button {
-                      attachments.remove(attachment.id)
-                      pasteAsText(text)
-                    } label: {
-                      Label("Paste as text", image: .text)
-                      Text("Puts the ^[\(attachment.lines ?? 0) line](inflect: true) back in the box")
-                    }
-                  }
-                }
-                Section {
-                  Button("Remove", image: .trash, role: .destructive) { attachments.remove(attachment.id) }
-                    .destructiveMenuIcon()
-                }
-              } label: {
-                AttachmentTile(attachment: attachment) { attachments.remove(attachment.id) }
-              }
-              .menuOrder(.fixed)
-              .buttonStyle(.plain)
-            } else {
-              let previewItem = DraftAttachmentViewer.previewItem(for: attachment, in: attachments)
-              AttachmentTile(
-                attachment: attachment,
-                previewItem: previewItem,
-                open: previewItem == nil
-                  ? nil
-                  : {
-                    viewingImages = DraftAttachmentViewer.presentation(from: attachments, tapped: attachment.id)
-                  }
-              ) { attachments.remove(attachment.id) }
-            }
-          }
-        }
-        // Room for each tile's remove button.
-        .padding(.top, 8)
-        .padding(.trailing, 8)
+      // A row that fits does not scroll, so a tap beside its tiles reaches the box behind it.
+      ViewThatFits(in: .horizontal) {
+        tiles
+        ScrollView(.horizontal) { tiles }.scrollIndicators(.hidden)
       }
-      .scrollIndicators(.hidden)
-      .sheet(item: $previewing) { attachment in
-        NavigationStack {
-          ScrollView {
-            MonoLog(text: attachment.pasted ?? "", size: 12.5).padding(16)
-          }
-          .navigationTitle(attachment.name)
-          .navigationBarTitleDisplayMode(.inline)
-          .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-              Button("Done", image: .check) { previewing = nil }
+      .drawer(item: $previewing) { attachment in
+        if let pasted = attachment.pasted {
+          VStack(spacing: 0) {
+            DrawerHead(
+              title: Text(verbatim: attachment.name), note: Text("^[\(attachment.lines ?? 0) line](inflect: true)"))
+            DrawerScroll {
+              MonoLog(text: pasted, size: 12.5).padding(.horizontal, 20).padding(.bottom, 20)
             }
           }
+          .drawerHeight(.half(440, tall: 760), fill: Palette.card)
+        } else {
+          AttachmentPicture(attachment: attachment)
         }
       }
       ForEach(attachments.items.filter { $0.failure != nil }) { attachment in
@@ -95,6 +51,84 @@ struct AttachmentTray: View {
     .fullScreenCover(item: $viewingImages) { presentation in
       MediaViewer(host: presentation.host, items: presentation.target.items, start: presentation.target.index)
         .mediaZoomTransition(presentation.target, in: mediaZoom)
+    }
+  }
+
+  private var tiles: some View {
+    HStack(spacing: 10) {
+      ForEach(attachments.items.filter { $0.mention == nil }) { attachment in
+        if attachment.pasted != nil {
+          PopButton(items: { menu(attachment) }) {
+            AttachmentTile(attachment: attachment) { attachments.remove(attachment.id) }
+          }
+          .buttonStyle(.plain)
+        } else {
+          let previewItem = DraftAttachmentViewer.previewItem(for: attachment, in: attachments)
+          AttachmentTile(
+            attachment: attachment,
+            previewItem: previewItem,
+            open: previewItem == nil
+              ? nil
+              : {
+                viewingImages = DraftAttachmentViewer.presentation(from: attachments, tapped: attachment.id)
+              }
+          ) { attachments.remove(attachment.id) }
+        }
+      }
+    }
+    // Room for each tile's remove button.
+    .padding(.top, 8)
+    .padding(.trailing, 8)
+  }
+
+  /// What a long paste kept as a file can do.
+  private func menu(_ attachment: DraftAttachment) -> [PopItem] {
+    var out: [PopItem] = [.row(String(localized: "Preview"), icon: .eye) { previewing = attachment }]
+    if let pasteAsText, let text = attachment.pasted {
+      out.append(
+        .row(String(localized: "Paste as text"), icon: .text) {
+          attachments.remove(attachment.id)
+          pasteAsText(text)
+        })
+    }
+    return out + [
+      .line,
+      .row(String(localized: "Remove"), icon: .trash, danger: true) { attachments.remove(attachment.id) },
+    ]
+  }
+}
+
+/// A picture of the draft before it is sent, which a pinch zooms.
+private struct AttachmentPicture: View {
+  let attachment: DraftAttachment
+  @State private var image: UIImage?
+
+  var body: some View {
+    VStack(spacing: 0) {
+      DrawerHead(title: Text(verbatim: attachment.name))
+      if let image = image ?? attachment.thumb {
+        ZoomableImage(image: image, label: attachment.name).padding(.bottom, 12)
+      }
+    }
+    .drawerHeight(.half(520, tall: 760), fill: Palette.card)
+    .task {
+      guard let data = attachment.picture else { return }
+      image = await Task.detached(priority: .userInitiated) { UIImage(data: data)?.preparingForDisplay() }.value
+    }
+  }
+}
+
+/// A tile's own tap, left to the button around it where there is one.
+private struct TileTap: ViewModifier {
+  let open: (() -> Void)?
+
+  func body(content: Content) -> some View {
+    if let open {
+      content.contentShape(Rectangle()).onTapGesture(perform: open)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, open)
+    } else {
+      content
     }
   }
 }
@@ -127,7 +161,10 @@ private struct AttachmentTile: View {
           .frame(width: 22, height: 22)
           .background(Palette.card, in: Circle())
           .overlay(Circle().strokeBorder(Palette.line, lineWidth: 1))
-          .contentShape(Rectangle().inset(by: -10))
+          // Reaches outward, so a tap on the picture itself never removes it.
+          .padding(EdgeInsets(top: 10, leading: 2, bottom: 2, trailing: 10))
+          .contentShape(Rectangle())
+          .padding(EdgeInsets(top: -10, leading: -2, bottom: -2, trailing: -10))
       }
       .buttonStyle(.plain)
       .offset(x: 8, y: -8)

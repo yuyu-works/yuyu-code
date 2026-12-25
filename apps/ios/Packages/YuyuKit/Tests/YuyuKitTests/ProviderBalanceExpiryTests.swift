@@ -126,13 +126,19 @@ import Testing
   }
 
   @Test func usageViewsDisplayLocalizedBalanceLabelsUnitsAndExpiryNotes() throws {
-    let limitsSource = try Self.iosSource("YuyuCode/Usage/UsageLimits.swift")
-    let accountSource = try Self.iosSource("YuyuCode/Usage/UsageAccountPage.swift")
+    let quotaSource = try Self.iosSource("YuyuCode/Usage/QuotaView.swift")
     let formatSource = try Self.iosSource("YuyuCode/Usage/UsageFormat.swift")
-    #expect(limitsSource.contains(".expiryNote(now: now)"))
-    #expect(limitsSource.contains(".localizedLabel()"))
-    #expect(accountSource.contains(".expiryNote(now: now)"))
-    #expect(accountSource.contains(".localizedLabel()"))
+    #expect(quotaSource.components(separatedBy: ".expiryNote(now: now)").count - 1 >= 3)
+    #expect(quotaSource.components(separatedBy: ".localizedLabel()").count - 1 >= 3)
     #expect(formatSource.contains("ProviderBalance.formattedAmount"))
+    for hostFile in [
+      "YuyuCode/Hosts/ProviderPages.swift",
+      "YuyuCode/Hosts/ComputerParts.swift",
+      "YuyuCode/Hosts/ComputerPage.swift",
+      "YuyuCode/Hosts/AgentsPages.swift",
+    ] {
+      let source = try Self.iosSource(hostFile)
+      #expect(source.contains(".formattedAmount()"), "\(hostFile) should format balances with formattedAmount()")
+    }
   }
 }

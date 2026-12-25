@@ -246,7 +246,7 @@ private struct TaskNeedDock: View {
         Text(
           HostMessage.worded(error, code: errorCode)
             ?? String(
-              localized:
+              counted:
                 "^[\(conflicts.count) file](inflect: true) conflict. Resolve them in the task's worktree, then retry.")
         ))
       code(conflicts)
@@ -272,7 +272,7 @@ private struct TaskNeedDock: View {
           Text(verbatim: line).lineLimit(2)
         }
       }
-      .font(Typography.code)
+      .yuyuFont(.code)
       .foregroundStyle(Palette.ink2)
       .padding(.horizontal, 2)
       .textSelection(.enabled)
@@ -410,7 +410,7 @@ private struct TaskNeedDock: View {
               }
             }
           }
-          .buttonStyle(.dock(.primary))
+          .buttonStyle(ApproveButtonStyle(dock: true))
         } others: {
           Button {
             Task { if await model.review(round.id, approve: false, note: note.noteValue) { note = "" } }

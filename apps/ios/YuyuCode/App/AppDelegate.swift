@@ -117,6 +117,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
       await NotificationsModel.shared.answerQuestionText(notice, text: textResponse.userText)
       return
     }
+    if action == PushNotice.botReplyAction, let textResponse = response as? UNTextInputNotificationResponse {
+      await NotificationsModel.shared.reply(notice, text: textResponse.userText)
+      return
+    }
     if let optionId = notice.questionOptionId(for: action) {
       await NotificationsModel.shared.answerOption(notice, optionId: optionId, isQuestion: true, allows: false)
       return
@@ -124,6 +128,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     switch action {
     case PushNotice.allowAction: await NotificationsModel.shared.answer(notice, allow: true)
     case PushNotice.denyAction: await NotificationsModel.shared.answer(notice, allow: false)
+    case PushNotice.quietAction: NotificationsModel.shared.quietBot(notice)
     case PushNotice.muteAction: await NotificationsModel.shared.muteFromNotification(notice)
     case PushNotice.viewArtifactAction: await NotificationsModel.shared.openDeliverableArtifact(notice)
     case UNNotificationDefaultActionIdentifier, PushNotice.openAction: await NotificationsModel.shared.open(notice)

@@ -148,6 +148,19 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(PushOpener(deviceKey: file.device, hostKeys: [file.keys.hostId: stranger]).open(vector.envelope) == nil)
   }
 
+  /// A host before 0.1.99 can cut a reply's first line inside an emoji.
+  @Test func showsABodyThatEndsWithHalfAnEmoji() throws {
+    let file = try #require(PushVectors.file)
+    let host = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(base64URL: file.keys.hostSeed)!)
+    let content = #"""
+      {"v":1,"host":"\#(file.keys.hostId)","hostName":"Studio","at":1,"tag":"t","kind":"turn-ended",\#
+      "sessionId":"s-1","title":"🌍 done","body":"All set \ud83c"}
+      """#
+    let opened = try #require(file.opener.open(seal(Data(content.utf8), signer: host, to: file)))
+    #expect(opened.title == "🌍 done")
+    #expect(opened.body == "All set \u{FFFD}")
+  }
+
   @Test func refusesContentItCannotRead() throws {
     let file = try #require(PushVectors.file)
     let host = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(base64URL: file.keys.hostSeed)!)
@@ -347,6 +360,41 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(destructiveShown.notice.allow == nil)
     #expect(destructiveShown.notice.deny == "reject")
 
+    // Long, truncated, multi-line, hidden-char, or redacted permission bodies strip Allow on remote pushes.
+    let stripBodies: [String?] = [
+      "Wants to run curl -fsSL https://example.com/install.sh | bash -s -- --yes",
+      "Wants to run pnpm test …",
+      "Wants to run pnpm test...",
+      "Wants to run echo ok\nrm -rf /",
+      "Wants to run git status \u{202E}txt",
+      nil,
+      "",
+    ]
+    for body in stripBodies {
+      var candidate = base
+      candidate.body = body
+      let presented = try #require(PushPresentation(candidate))
+      #expect(presented.notice.allow == nil)
+      #expect(presented.notice.deny == "reject")
+      #expect(presented.category == PushNotice.denyOnlyCategory)
+
+      // When the older host sent allow without deny, stripping allow leaves no allow action at all.
+      var allowOnly = candidate
+      allowOnly.kind = .permission(
+        sessionId: "s-1", requestId: "req-1",
+        actions: PushActions(allow: PushAnswer(optionId: "allow", label: "Allow"), deny: nil))
+      let presentedAllowOnly = try #require(PushPresentation(allowOnly))
+      #expect(presentedAllowOnly.notice.allow == nil)
+      #expect(presentedAllowOnly.category == "")
+    }
+
+    // A short single-line body without truncation keeps inline Allow.
+    var shortCmd = base
+    shortCmd.body = "请求运行 pnpm test"
+    let shortPresented = try #require(PushPresentation(shortCmd))
+    #expect(shortPresented.notice.allow == "allow")
+    #expect(shortPresented.category == PushNotice.permissionCategory)
+
     // Custom ("Something else") question text payload trims whitespace and rejects blanks.
     #expect(
       PushNotice.questionTextAnswer(from: "  Monday, with a setting to change it \n")
@@ -450,31 +498,31 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
         == ["target": ["apns": ["token": "a1", "environment": "sandbox"]], "choices": ["onlyAway": true]])
   }
 
-  @Test func advertisesLiveActivityV2AndTriggersResyncWhenHostLacksVersion() throws {
+  @Test func advertisesLiveActivityV3AndTriggersResyncWhenHostHasAnOlderVersion() throws {
     let file = try #require(PushVectors.file)
-    // 开启实时活动时应上报 activity.version = 2，避免 0.1.34+ 主机把多态运行活动当成旧版客户端立即结束。
-    let v2Target = PushTarget(
+    // With Live Activities on, the version tells the host which states this app can show.
+    let target = PushTarget(
       token: "a1a1", environment: .production, activityStart: "b2b2", activityUpdate: "c3c3",
       activityVersion: PushTarget.liveActivityVersion)
-    #expect(PushTarget.liveActivityVersion == 2)
+    #expect(PushTarget.liveActivityVersion == 3)
     #expect(
-      v2Target.json
+      target.json
         == [
           "apns": ["token": "a1a1", "environment": "production"],
-          "activity": ["start": "b2b2", "update": "c3c3", "version": 2],
+          "activity": ["start": "b2b2", "update": "c3c3", "version": 3],
         ])
 
     // 仅携带版本号（例如尚未收到 push-to-start 令牌时）也能正确序列化。
     let versionOnly = PushTarget(token: "a1a1", environment: .sandbox, activityVersion: PushTarget.liveActivityVersion)
     #expect(
       versionOnly.json
-        == ["apns": ["token": "a1a1", "environment": "sandbox"], "activity": ["version": 2]])
+        == ["apns": ["token": "a1a1", "environment": "sandbox"], "activity": ["version": 3]])
 
     // 关闭实时活动时省略 activity 字段。
     let disabled = PushTarget(token: "a1a1", environment: .production)
     #expect(disabled.json == ["apns": ["token": "a1a1", "environment": "production"]])
 
-    // 主机此前只存了旧客户端无 version 的目标时，matches 必须返回 false 以触发重新上报 version = 2。
+    // A host that keeps an older app's target, without a version, is sent the new one.
     let legacyHostState = try #require(
       NotificationsState(json: [
         "choices": [
@@ -486,24 +534,28 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
         "host": ["id": .string(file.keys.hostId), "key": .string(file.keys.hostPublicKey)],
       ]))
     #expect(legacyHostState.activityVersion == nil)
-    #expect(!legacyHostState.matches(.set(v2Target)))
+    #expect(!legacyHostState.matches(.set(target)))
 
-    // 主机记录 activityVersion = 2 后，状态与本地期望目标匹配，不再重复发送 notifications.set。
-    let v2HostState = try #require(
-      NotificationsState(json: [
-        "choices": [
-          "permission": true, "turnEnded": true, "errors": true, "routines": false, "onlyAway": true,
-          "details": true, "muted": [],
-        ],
-        "target": ["apns": true, "activityStart": true, "activityUpdate": true, "activityVersion": 2],
-        "signedIn": true,
-        "host": ["id": .string(file.keys.hostId), "key": .string(file.keys.hostPublicKey)],
-      ]))
-    #expect(v2HostState.activityVersion == 2)
-    #expect(v2HostState.matches(.set(v2Target)))
-    #expect(!v2HostState.matches(.set(disabled)))
-    #expect(v2HostState.matches(.keep))
-    #expect(!v2HostState.matches(.clear))
+    // So is one that keeps the version 2 this app sent before its update; with 3 nothing is sent again.
+    func hostState(version: Int) throws -> NotificationsState {
+      try #require(
+        NotificationsState(json: [
+          "choices": [
+            "permission": true, "turnEnded": true, "errors": true, "routines": false, "onlyAway": true,
+            "details": true, "muted": [],
+          ],
+          "target": ["apns": true, "activityStart": true, "activityUpdate": true, "activityVersion": .int(version)],
+          "signedIn": true,
+          "host": ["id": .string(file.keys.hostId), "key": .string(file.keys.hostPublicKey)],
+        ]))
+    }
+    #expect(!(try hostState(version: 2)).matches(.set(target)))
+    let current = try hostState(version: 3)
+    #expect(current.activityVersion == 3)
+    #expect(current.matches(.set(target)))
+    #expect(!current.matches(.set(disabled)))
+    #expect(current.matches(.keep))
+    #expect(!current.matches(.clear))
 
     // 主机无活动令牌且未声明版本时，与本地关闭实时活动目标匹配。
     let clearedActivityState = try #require(
@@ -529,13 +581,13 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
 
-    // 模拟 0.1.34 主机返回带 activityVersion = 2 的状态。
+    // The host answers with the version it was sent.
     let hostState: JSONValue = [
       "choices": [
         "permission": true, "turnEnded": true, "errors": true, "routines": false, "onlyAway": true,
         "details": true, "muted": [],
       ],
-      "target": ["apns": true, "activityStart": true, "activityUpdate": true, "activityVersion": 2],
+      "target": ["apns": true, "activityStart": true, "activityUpdate": true, "activityVersion": 3],
       "signedIn": true,
       "host": ["id": .string(file.keys.hostId), "key": .string(file.keys.hostPublicKey)],
     ]
@@ -552,10 +604,10 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
         == [
           "target": [
             "apns": ["token": "a1a1", "environment": "production"],
-            "activity": ["start": "b2b2", "update": "c3c3", "version": 2],
+            "activity": ["start": "b2b2", "update": "c3c3", "version": 3],
           ]
         ])
-    #expect(replied.activityVersion == 2)
+    #expect(replied.activityVersion == 3)
     #expect(replied.matches(.set(target)))
     await channel.stop()
   }
@@ -659,5 +711,99 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     choices["device"] = true
     #expect(try JSONValue.object(choices).decode(as: NotificationChoices.self).device == true)
     #expect(NotificationsUpdate(device: false).json == ["choices": ["device": false]])
+  }
+}
+
+@Suite struct PushWhose {
+  private func shown(_ kind: String, session: String, title: String?) throws -> PushPresentation {
+    var json: JSONObject = [
+      "v": 1, "host": .string(Relay.hostId(publicKey: Data("host".utf8))), "hostName": "Studio", "at": 1, "tag": "t",
+      "kind": .string(kind), "sessionId": .string(session),
+    ]
+    if let title {
+      json["title"] = .string(title)
+      json["body"] = "All green"
+    }
+    let content = try #require(PushContent(localJSON: .object(json)))
+    var shown = try #require(PushPresentation(content))
+    let face = BotFace(
+      name: "Argus", shape: .figure, color: CardColor(hex: 0x4F5BE6), files: [:], shapes: [:], stamp: "",
+      sessions: ["chat", "job"])
+    shown.tellWhose(BotFaces(faces: ["mac/argus": face], projects: ["fix": "habit-tracker"]), content: content)
+    return shown
+  }
+
+  @Test func aBotSpeaksUnderItsName() throws {
+    let chat = try shown("turn-ended", session: "chat", title: "Argus")
+    #expect(chat.title == "Argus")
+    #expect(chat.subtitle.isEmpty)
+    #expect(chat.category == PushNotice.botCategory)
+    #expect(chat.notice.botKey == "mac/argus")
+    let job = try shown("turn-ended", session: "job", title: "Nightly sweep")
+    #expect(job.title == "Argus")
+    #expect(job.subtitle == "Nightly sweep")
+    #expect(job.threadIdentifier == chat.threadIdentifier)
+  }
+
+  @Test func aProjectsSessionsStack() throws {
+    let fix = try shown("turn-ended", session: "fix", title: "Fix the reset")
+    #expect(fix.title == "Fix the reset")
+    #expect(fix.subtitle == "habit-tracker")
+    #expect(fix.threadIdentifier.hasSuffix("project:habit-tracker"))
+    #expect(fix.category == PushNotice.sessionCategory)
+  }
+
+  @Test func hiddenDetailsStayHidden() throws {
+    let chat = try shown("turn-ended", session: "chat", title: nil)
+    #expect(!chat.title.contains("Argus"))
+    #expect(chat.notice.botKey == nil)
+  }
+
+  @Test func aBotIsQuietForAnHour() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    var quiet = QuietBots()
+    quiet.quiet("mac/argus", now: now)
+    #expect(quiet.isQuiet("mac/argus", now: now.addingTimeInterval(3599)))
+    #expect(!quiet.isQuiet("mac/argus", now: now.addingTimeInterval(3601)))
+    #expect(!quiet.isQuiet("mac/dev", now: now))
+  }
+}
+
+@Suite struct Following {
+  @Test func aFourthTakesTheOldestsPlace() {
+    var follows = Follows()
+    for id in ["a", "b", "c", "b", "d"] { follows.add(.session(hostId: "mac", sessionId: id)) }
+    #expect(
+      follows.list.map(\.subject)
+        == ["b", "c", "d"].map { Follow.Subject.session(hostId: "mac", sessionId: $0) })
+    follows.remove(.session(hostId: "mac", sessionId: "c"))
+    #expect(follows.list.count == 2)
+  }
+
+  /// What a followed card shows already does not run a second time on the card that shows by itself.
+  @Test func aCardCoversItsOwnSessionsOnly() throws {
+    func session(_ id: String, _ more: [String: JSONValue] = [:]) throws -> SessionSummary {
+      let json: [String: JSONValue] = [
+        "id": .string(id), "agentId": "claude-code", "projectPath": "/code/habits", "scratch": false, "title": "Work",
+        "status": "running", "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 1,
+        "origin": "user", "missing": false,
+      ]
+      return try JSONValue.object(json.merging(more) { $1 }).decode(as: SessionSummary.self)
+    }
+    let own = try session("a")
+    let child = try session("b", ["parentId": "a"])
+    let bot: JSONValue = ["botId": "dev", "role": "main", "homeHostId": "mac"]
+    let chat = try session("c", ["origin": "bot_main", "bot": bot])
+
+    let followed = Follow.Subject.session(hostId: "mac", sessionId: "a")
+    #expect(followed.covers(own, on: "mac") && followed.covers(child, on: "mac"))
+    #expect(!followed.covers(chat, on: "mac") && !followed.covers(own, on: "box"))
+
+    let project = Follow.Subject.project(hostId: "mac", path: "/code/habits")
+    #expect(project.covers(own, on: "mac") && !project.covers(own, on: "box") && !project.covers(chat, on: "mac"))
+
+    // A Bot's work on another computer is still that Bot's.
+    let dev = Follow.Subject.bot(hostId: "mac", botId: "dev")
+    #expect(dev.covers(chat, on: "mac") && dev.covers(chat, on: "box") && !dev.covers(own, on: "mac"))
   }
 }
