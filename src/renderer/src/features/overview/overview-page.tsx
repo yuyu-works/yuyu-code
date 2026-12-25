@@ -73,6 +73,18 @@ import {
   isImeComposingKeyEvent,
   resolveOverviewBlockingCardCaptureKey,
 } from '@shared/ime-guard'
+import {
+  beginTrackedOverviewAnswer,
+  createOverviewAnswerTracker,
+  OVERVIEW_ACTION_WINDOW_MS,
+  reconcileTrackedOverviewAnswers,
+  reconcileTrackedOverviewAnswerTimeout,
+  resolveOverviewSettledOutcome,
+  resolveTrackedOverviewAnswer,
+  type OverviewAnswerHint,
+  type OverviewAnswerTracker,
+  type OverviewAnswerTrackerUpdate,
+} from '@shared/overview-own-answer'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { useRefresh } from '@renderer/components/refresh'
@@ -84,6 +96,11 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
+import {
+  OverviewAnswerObserverContext,
+  type OverviewAnswerFinalResolution,
+  type OverviewAnswerObserver,
+} from '@renderer/features/session/entries/answer-observer'
 import { answeredBy, respondToPermission } from '@renderer/features/session/entries/helpers'
 import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
 import { SHEET_HEAD } from '@renderer/features/shell/sheet'
@@ -161,7 +178,7 @@ const glideQueue = pageGlide('.k-ov-q-row', '[data-selected], [data-checked]')
 
 const ANSWERED_HOLD_MS = 1200
 const MESSAGE_SENT_MS = 1100
-const ACTION_WINDOW_MS = 8_000
+const ACTION_WINDOW_MS = OVERVIEW_ACTION_WINDOW_MS
 const NARROW_WIDTH_PX = 760
 const ALL_HOSTS_MENU = '\nall'
 
@@ -268,6 +285,43 @@ function showNoteDeliveryFailure(
   })
 }
 
+interface ActedBlockingItem {
+  item: InboxEntryItem | InboxSuggestionItem
+  index: number
+  hint?: OverviewAnswerHint
+  note?: string
+}
+
+function OverviewAnswerScope({
+  item,
+  onBegin,
+  children,
+}: {
+  item: InboxEntryItem | InboxSuggestionItem
+  onBegin: (
+    item: InboxEntryItem | InboxSuggestionItem,
+    hint?: OverviewAnswerHint,
+    note?: string,
+  ) => (resolution: OverviewAnswerFinalResolution) => void
+  children: ReactNode
+}) {
+  const itemRef = useRef(item)
+  useLayoutEffect(() => {
+    itemRef.current = item
+  }, [item])
+  const observer = useMemo<OverviewAnswerObserver>(
+    () => ({
+      begin: (hint, note) => onBegin(itemRef.current, hint, note),
+    }),
+    [onBegin],
+  )
+  return (
+    <OverviewAnswerObserverContext.Provider value={observer}>
+      {children}
+    </OverviewAnswerObserverContext.Provider>
+  )
+}
+
 export default function OverviewPage() {
   const { t, i18n } = useTranslation(['overview', 'yuyu'])
   const { t: ts } = useTranslation('sidebar')
@@ -362,12 +416,15 @@ export default function OverviewPage() {
   const msgSentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevResetSeqRef = useRef(resetSeq)
   const smartAppliedRef = useRef(false)
-  const lastActedRef = useRef<{
-    item: InboxEntryItem | InboxSuggestionItem
-    index: number
-    at: number
-    hint?: 'allowed' | 'denied'
+  const pendingAnswersRef = useRef<OverviewAnswerTracker<ActedBlockingItem>>(
+    createOverviewAnswerTracker(),
+  )
+  const pendingAnswerTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const recentAnswerHintRef = useRef<{
+    key: string
+    hint?: OverviewAnswerHint
     note?: string
+    at: number
   } | null>(null)
 
   const refresh = useRefresh()
@@ -419,10 +476,16 @@ export default function OverviewPage() {
 
   useEffect(() => {
     mountedRef.current = true
+    const pendingAnswerTimers = pendingAnswerTimersRef.current
     return () => {
       mountedRef.current = false
       if (holdTimerRef.current !== null) clearTimeout(holdTimerRef.current)
       if (msgSentTimerRef.current !== null) clearTimeout(msgSentTimerRef.current)
+      for (const timer of pendingAnswerTimers.values()) {
+        clearTimeout(timer)
+      }
+      pendingAnswerTimers.clear()
+      pendingAnswersRef.current = createOverviewAnswerTracker()
     }
   }, [])
 
@@ -764,126 +827,33 @@ export default function OverviewPage() {
     [setPicked],
   )
 
-  const markActed = useCallback(
-    (item: InboxEntryItem | InboxSuggestionItem, hint?: 'allowed' | 'denied', note?: string) => {
-      const index = Math.max(
-        0,
-        orderedLiveBlocking.findIndex((candidate) => candidate.key === item.key),
-      )
-      lastActedRef.current = { item, index, at: Date.now(), hint, note }
-    },
-    [orderedLiveBlocking],
-  )
-
-  useEffect(() => {
-    const acted = lastActedRef.current
-    if (!acted) return
-    if (Date.now() - acted.at > ACTION_WINDOW_MS) {
-      lastActedRef.current = null
-      return
+  const settleDepsRef = useRef({
+    liveBlocking,
+    orderedLiveBlocking,
+    pendingBotDeliveries,
+    openMessagesRaw,
+    enlargedKey,
+    setEnlargedKey,
+    startBlockingHold,
+    blockingTagOf,
+    hostName,
+    recordDoneBlocking,
+    t,
+  })
+  useLayoutEffect(() => {
+    settleDepsRef.current = {
+      liveBlocking,
+      orderedLiveBlocking,
+      pendingBotDeliveries,
+      openMessagesRaw,
+      enlargedKey,
+      setEnlargedKey,
+      startBlockingHold,
+      blockingTagOf,
+      hostName,
+      recordDoneBlocking,
+      t,
     }
-    if (liveBlocking.some((candidate) => candidate.key === acted.item.key)) return
-
-    lastActedRef.current = null
-    if (enlargedKey === acted.item.key) setEnlargedKey(null)
-    refreshSessionRequests(acted.item.sessionId)
-
-    let outcome: SettledOutcome | null = null
-    let decisionAnswerText: string | null = null
-    if (acted.item.source === 'entry') {
-      const liveEntry =
-        useThreadsStore.getState().replicas[acted.item.sessionId]?.state?.byId[acted.item.entryId]
-      outcome = liveEntry ? settledOutcomeOf(liveEntry) : null
-      if (liveEntry?.kind === 'decision' && liveEntry.answer) {
-        if (liveEntry.answer.kind === 'pick') {
-          const picked = liveEntry.options.find((o) => o.id === liveEntry.answer?.optionId)
-          decisionAnswerText = picked
-            ? decisionOptionHeading(picked, liveEntry.options)
-            : (liveEntry.answer.optionLabel ?? liveEntry.answer.optionId ?? null)
-        } else if (liveEntry.answer.kind === 'revise') {
-          decisionAnswerText = liveEntry.answer.note || t('inbox.answered.answered')
-        }
-      }
-    } else {
-      const liveSuggestion = useSuggestionsStore.getState().byId[acted.item.suggestion.id]
-      if (liveSuggestion && liveSuggestion.answer.kind !== 'waiting') {
-        const kind =
-          liveSuggestion.answer.kind === 'declined' || liveSuggestion.answer.kind === 'not_saved'
-            ? 'denied'
-            : 'allowed'
-        outcome = { kind, deviceName: null }
-      }
-    }
-
-    if (outcome?.deviceName) return
-    const resolved: SettledOutcome = outcome ?? {
-      kind: acted.hint ?? 'answered',
-      deviceName: null,
-    }
-
-    const answerLabel =
-      decisionAnswerText ??
-      (resolved.kind === 'denied'
-        ? t('inbox.answered.denied')
-        : resolved.kind === 'allowed'
-          ? t('inbox.answered.allowed')
-          : t('inbox.answered.answered'))
-
-    const tag = blockingTagOf(acted.item)
-    const remoteHost = acted.item.hostId !== null ? hostName(acted.item.hostId) : null
-    const facts =
-      acted.item.source === 'entry' && acted.item.requestKind === 'permission'
-        ? blockingFactsOf(acted.item, remoteHost, {
-            command: t('home.facts.command'),
-            directory: t('home.facts.directory'),
-            target: t('home.facts.target'),
-            host: t('home.facts.host'),
-          })
-        : undefined
-    const botId = acted.item.summary.bot?.botId ?? null
-    recordDoneBlocking({
-      key: `done-blocking:${acted.item.key}:${Date.now()}`,
-      sessionId: acted.item.sessionId,
-      taskId: acted.item.summary.task?.taskId ?? null,
-      projectPath: acted.item.projectPath,
-      hostId: acted.item.hostId,
-      agentId: acted.item.agentId,
-      agentHostId: acted.item.agentHostId,
-      botId,
-      title: acted.item.title,
-      taskTitle: acted.item.subtitleSession,
-      note: acted.note,
-      tagLabel: tag.label,
-      tagTone: tag.tone,
-      askedAt: acted.item.askedAt,
-      answeredAt: Date.now(),
-      answerLabel,
-      declined: resolved.kind === 'denied',
-      facts: facts && facts.length > 0 ? facts : undefined,
-    })
-
-    const nextBlocking = orderedLiveBlocking[acted.index]?.key ?? orderedLiveBlocking[0]?.key
-    const nextBot = pendingBotDeliveries[0]?.key ?? null
-    const nextMessage = openMessagesRaw[0] ? messageKey(openMessagesRaw[0].id) : null
-    const nextKey = nextBlocking ?? nextBot ?? nextMessage ?? null
-
-    const undoTarget: OverviewUndoTarget = {
-      sessionId: acted.item.sessionId,
-      sessionTitle: acted.item.subtitleSession,
-      hostId: acted.item.hostId,
-    }
-    startBlockingHold({
-      key: acted.item.key,
-      item: acted.item,
-      index: acted.index,
-      targets: [undoTarget],
-      initialTargetCount: 1,
-      notifiedSessionIds: [],
-      undoFailure: null,
-      outcome: resolved,
-      nextKey,
-      startedAt: Date.now(),
-    })
   }, [
     liveBlocking,
     orderedLiveBlocking,
@@ -897,6 +867,219 @@ export default function OverviewPage() {
     recordDoneBlocking,
     t,
   ])
+
+  const clearPendingAnswerTimer = useCallback((key: string) => {
+    const timer = pendingAnswerTimersRef.current.get(key)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      pendingAnswerTimersRef.current.delete(key)
+    }
+  }, [])
+
+  const finalizeActedBlocking = useCallback(
+    (acted: ActedBlockingItem, options: { showUndo: boolean }) => {
+      const deps = settleDepsRef.current
+      if (deps.enlargedKey === acted.item.key) deps.setEnlargedKey(null)
+      refreshSessionRequests(acted.item.sessionId)
+
+      let outcome: SettledOutcome | null = null
+      let decisionAnswerText: string | null = null
+      if (acted.item.source === 'entry') {
+        const liveEntry =
+          useThreadsStore.getState().replicas[acted.item.sessionId]?.state?.byId[acted.item.entryId]
+        outcome = liveEntry ? settledOutcomeOf(liveEntry) : null
+        if (liveEntry?.kind === 'decision' && liveEntry.answer) {
+          if (liveEntry.answer.kind === 'pick') {
+            const picked = liveEntry.options.find((o) => o.id === liveEntry.answer?.optionId)
+            decisionAnswerText = picked
+              ? decisionOptionHeading(picked, liveEntry.options)
+              : (liveEntry.answer.optionLabel ?? liveEntry.answer.optionId ?? null)
+          } else if (liveEntry.answer.kind === 'revise') {
+            decisionAnswerText = liveEntry.answer.note || deps.t('inbox.answered.answered')
+          }
+        }
+      } else {
+        const liveSuggestion = useSuggestionsStore.getState().byId[acted.item.suggestion.id]
+        if (liveSuggestion && liveSuggestion.answer.kind !== 'waiting') {
+          const kind =
+            liveSuggestion.answer.kind === 'declined' || liveSuggestion.answer.kind === 'not_saved'
+              ? 'denied'
+              : 'allowed'
+          outcome = { kind, deviceName: null }
+        }
+      }
+
+      const resolved: SettledOutcome = resolveOverviewSettledOutcome(outcome, acted.hint)
+
+      const answerLabel =
+        decisionAnswerText ??
+        (resolved.kind === 'denied'
+          ? deps.t('inbox.answered.denied')
+          : resolved.kind === 'allowed'
+            ? deps.t('inbox.answered.allowed')
+            : deps.t('inbox.answered.answered'))
+
+      const tag = deps.blockingTagOf(acted.item)
+      const remoteHost = acted.item.hostId !== null ? deps.hostName(acted.item.hostId) : null
+      const facts =
+        acted.item.source === 'entry' && acted.item.requestKind === 'permission'
+          ? blockingFactsOf(acted.item, remoteHost, {
+              command: deps.t('home.facts.command'),
+              directory: deps.t('home.facts.directory'),
+              target: deps.t('home.facts.target'),
+              host: deps.t('home.facts.host'),
+            })
+          : undefined
+      const botId = acted.item.summary.bot?.botId ?? null
+      deps.recordDoneBlocking({
+        key: `done-blocking:${acted.item.key}:${Date.now()}`,
+        sessionId: acted.item.sessionId,
+        taskId: acted.item.summary.task?.taskId ?? null,
+        projectPath: acted.item.projectPath,
+        hostId: acted.item.hostId,
+        agentId: acted.item.agentId,
+        agentHostId: acted.item.agentHostId,
+        botId,
+        title: acted.item.title,
+        taskTitle: acted.item.subtitleSession,
+        note: acted.note,
+        tagLabel: tag.label,
+        tagTone: tag.tone,
+        askedAt: acted.item.askedAt,
+        answeredAt: Date.now(),
+        answerLabel,
+        declined: resolved.kind === 'denied',
+        facts: facts && facts.length > 0 ? facts : undefined,
+      })
+
+      if (!options.showUndo) return
+
+      const nextBlocking =
+        deps.orderedLiveBlocking[acted.index]?.key ?? deps.orderedLiveBlocking[0]?.key
+      const nextBot = deps.pendingBotDeliveries[0]?.key ?? null
+      const nextMessage = deps.openMessagesRaw[0] ? messageKey(deps.openMessagesRaw[0].id) : null
+      const nextKey = nextBlocking ?? nextBot ?? nextMessage ?? null
+
+      const undoTarget: OverviewUndoTarget = {
+        sessionId: acted.item.sessionId,
+        sessionTitle: acted.item.subtitleSession,
+        hostId: acted.item.hostId,
+      }
+      deps.startBlockingHold({
+        key: acted.item.key,
+        item: acted.item,
+        index: acted.index,
+        targets: [undoTarget],
+        initialTargetCount: 1,
+        notifiedSessionIds: [],
+        undoFailure: null,
+        outcome: resolved,
+        nextKey,
+        startedAt: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const applyPendingAnswerUpdate = useCallback(
+    function applyUpdate(update: OverviewAnswerTrackerUpdate<ActedBlockingItem>) {
+      pendingAnswersRef.current = update.state
+      for (const key of update.clearedKeys) {
+        clearPendingAnswerTimer(key)
+      }
+      for (const waitTimer of update.timers) {
+        clearPendingAnswerTimer(waitTimer.key)
+        const { key, attemptId, timeoutMs } = waitTimer
+        const timer = setTimeout(() => {
+          pendingAnswerTimersRef.current.delete(key)
+          if (!mountedRef.current) return
+          const inList = settleDepsRef.current.liveBlocking.some(
+            (candidate) => candidate.key === key,
+          )
+          const nextUpdate = reconcileTrackedOverviewAnswerTimeout(pendingAnswersRef.current, {
+            key,
+            attemptId,
+            inList,
+            now: Date.now(),
+            windowMs: ACTION_WINDOW_MS,
+          })
+          applyUpdate(nextUpdate)
+        }, timeoutMs)
+        pendingAnswerTimersRef.current.set(key, timer)
+      }
+      for (const settled of update.settled) {
+        finalizeActedBlocking(settled.item, { showUndo: settled.showUndo })
+      }
+      for (const discarded of update.discarded) {
+        if (discarded.reason === 'answered_elsewhere') {
+          if (settleDepsRef.current.enlargedKey === discarded.key) {
+            settleDepsRef.current.setEnlargedKey(null)
+          }
+          refreshSessionRequests(discarded.item.item.sessionId)
+        }
+      }
+    },
+    [clearPendingAnswerTimer, finalizeActedBlocking],
+  )
+
+  const markActed = useCallback(
+    (item: InboxEntryItem | InboxSuggestionItem, hint?: 'allowed' | 'denied', note?: string) => {
+      recentAnswerHintRef.current = { key: item.key, hint, note, at: Date.now() }
+    },
+    [],
+  )
+
+  const beginBlockingAnswer = useCallback(
+    (item: InboxEntryItem | InboxSuggestionItem, hint?: OverviewAnswerHint, note?: string) => {
+      const now = Date.now()
+      const recent = recentAnswerHintRef.current
+      const recentMatches = recent !== null && recent.key === item.key && now - recent.at < 1_000
+      const effectiveHint = hint ?? (recentMatches ? recent.hint : undefined)
+      const effectiveNote = note ?? (recentMatches ? recent.note : undefined)
+      recentAnswerHintRef.current = null
+      const index = Math.max(
+        0,
+        settleDepsRef.current.orderedLiveBlocking.findIndex(
+          (candidate) => candidate.key === item.key,
+        ),
+      )
+      const started = beginTrackedOverviewAnswer(pendingAnswersRef.current, {
+        key: item.key,
+        item: { item, index, hint: effectiveHint, note: effectiveNote },
+        now,
+      })
+      pendingAnswersRef.current = started.state
+      for (const key of started.clearedKeys) {
+        clearPendingAnswerTimer(key)
+      }
+      const { attemptId } = started
+      let finished = false
+      return (resolution: OverviewAnswerFinalResolution) => {
+        if (finished || !mountedRef.current) return
+        finished = true
+        const update = resolveTrackedOverviewAnswer(pendingAnswersRef.current, {
+          key: item.key,
+          attemptId,
+          resolution,
+          now: Date.now(),
+          windowMs: ACTION_WINDOW_MS,
+        })
+        applyPendingAnswerUpdate(update)
+      }
+    },
+    [applyPendingAnswerUpdate, clearPendingAnswerTimer],
+  )
+
+  useEffect(() => {
+    if (Object.keys(pendingAnswersRef.current.pendingByKey).length === 0) return
+    const liveKeys = new Set(liveBlocking.map((candidate) => candidate.key))
+    const update = reconcileTrackedOverviewAnswers(pendingAnswersRef.current, {
+      liveKeys,
+      now: Date.now(),
+      windowMs: ACTION_WINDOW_MS,
+    })
+    applyPendingAnswerUpdate(update)
+  }, [liveBlocking, applyPendingAnswerUpdate])
 
   const selectRow = useCallback(
     (key: string) => {
@@ -1710,7 +1893,7 @@ export default function OverviewPage() {
             return
           }
           const denySel =
-            '[data-ov-secondary]:not(:disabled), .ui-prc__btn--deny:not(:disabled), .ui-apc__btn--deny:not(:disabled)'
+            '[data-ov-secondary]:not(:disabled), .ui-prc__btn--deny:not(:disabled), .ui-apc__btn--deny:not(:disabled), .ui-apc__deny:not(:disabled)'
           const entryId =
             selectedReview?.kind === 'blocking' && selectedReview.item.source === 'entry'
               ? selectedReview.item.entryId
@@ -2508,15 +2691,20 @@ export default function OverviewPage() {
                       }
                     }}
                   >
-                    <DecisionFullCard
-                      key={enlargedBlockingDecision.item.key}
-                      sessionId={enlargedBlockingDecision.item.sessionId}
-                      entry={enlargedBlockingDecision.entry}
-                      agentName={enlargedBlockingDecision.agentDisplay}
-                      enlarged
-                      onCloseEnlarge={() => setEnlargedKey(null)}
-                      backLabel={t('title')}
-                    />
+                    <OverviewAnswerScope
+                      item={enlargedBlockingDecision.item}
+                      onBegin={beginBlockingAnswer}
+                    >
+                      <DecisionFullCard
+                        key={enlargedBlockingDecision.item.key}
+                        sessionId={enlargedBlockingDecision.item.sessionId}
+                        entry={enlargedBlockingDecision.entry}
+                        agentName={enlargedBlockingDecision.agentDisplay}
+                        enlarged
+                        onCloseEnlarge={() => setEnlargedKey(null)}
+                        backLabel={t('title')}
+                      />
+                    </OverviewAnswerScope>
                   </div>
                 ) : enlargedMessagePick ? (
                   <div className="k-ov-enlarged-wrap">
@@ -2686,42 +2874,52 @@ export default function OverviewPage() {
                 ) : selectedReview ? (
                   selectedReview.kind === 'blocking' ? (
                     selectedReview.item.source === 'entry' ? (
-                      <HomeBlockingEntryBody
+                      <OverviewAnswerScope
                         key={selectedReview.key}
                         item={selectedReview.item}
-                        header={renderSelectedHeader(selectedReview)}
-                        contextChips={contextChipsNode}
-                        replyRef={replyRef}
-                        onMarkActed={(hint, note) =>
-                          markActed(selectedReview.item as InboxEntryItem, hint, note)
-                        }
-                        onNoteDeliveryFailed={(error, retryNote) =>
-                          showNoteDeliveryFailure(
-                            error,
-                            retryNote,
-                            t('workbench.stage.noteSendFailed'),
-                            t('workbench.stage.noteRetry'),
-                            t('workbench.stage.noteRetrySent'),
-                          )
-                        }
-                        onLater={() => void handleLaterSelected()}
-                        onEnlarge={
-                          selectedReview.item.entry.kind === 'decision'
-                            ? () => setEnlargedKey(selectedReview.key)
-                            : undefined
-                        }
-                      />
+                        onBegin={beginBlockingAnswer}
+                      >
+                        <HomeBlockingEntryBody
+                          item={selectedReview.item}
+                          header={renderSelectedHeader(selectedReview)}
+                          contextChips={contextChipsNode}
+                          replyRef={replyRef}
+                          onMarkActed={(hint, note) =>
+                            markActed(selectedReview.item as InboxEntryItem, hint, note)
+                          }
+                          onNoteDeliveryFailed={(error, retryNote) =>
+                            showNoteDeliveryFailure(
+                              error,
+                              retryNote,
+                              t('workbench.stage.noteSendFailed'),
+                              t('workbench.stage.noteRetry'),
+                              t('workbench.stage.noteRetrySent'),
+                            )
+                          }
+                          onLater={() => void handleLaterSelected()}
+                          onEnlarge={
+                            selectedReview.item.entry.kind === 'decision'
+                              ? () => setEnlargedKey(selectedReview.key)
+                              : undefined
+                          }
+                        />
+                      </OverviewAnswerScope>
                     ) : selectedReview.item.source === 'suggestion' ? (
-                      <HomeBlockingSuggestionBody
+                      <OverviewAnswerScope
                         key={selectedReview.key}
                         item={selectedReview.item}
-                        header={renderSelectedHeader(selectedReview)}
-                        contextChips={contextChipsNode}
-                        onMarkActed={(hint) =>
-                          markActed(selectedReview.item as InboxSuggestionItem, hint)
-                        }
-                        onLater={() => void handleLaterSelected()}
-                      />
+                        onBegin={beginBlockingAnswer}
+                      >
+                        <HomeBlockingSuggestionBody
+                          item={selectedReview.item}
+                          header={renderSelectedHeader(selectedReview)}
+                          contextChips={contextChipsNode}
+                          onMarkActed={(hint) =>
+                            markActed(selectedReview.item as InboxSuggestionItem, hint)
+                          }
+                          onLater={() => void handleLaterSelected()}
+                        />
+                      </OverviewAnswerScope>
                     ) : selectedReview.item.source === 'task' ? (
                       <HomeBlockingTaskBody
                         key={selectedReview.key}

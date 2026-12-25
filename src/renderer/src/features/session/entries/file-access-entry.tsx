@@ -48,6 +48,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { observeOverviewAnswer, useOverviewAnswerObserver } from './answer-observer'
 import { revealWaiting } from './helpers'
 import '@renderer/styles/file-access.css'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
@@ -423,6 +424,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   const [error, setError] = useState<string | null>(null)
   const card = useRef<HTMLDivElement>(null)
   const blurredSinceOpen = useRef(false)
+  const overviewAnswer = useOverviewAnswerObserver()
 
   const waitingTool = entry?.source === 'tool' && entry.outcome === null
   const activeFallbackFda =
@@ -539,12 +541,17 @@ export const FileAccessEntry = memo(function FileAccessEntry({
     setError(null)
     try {
       const runningSend = useSettingsStore.getState().settings.general.runningSend
-      await host('fileAccess.pickFile', {
-        sessionId,
-        entryId: entry.id,
-        path: entry.paths[0],
-        runningSend,
-      })
+      await observeOverviewAnswer(
+        overviewAnswer,
+        () =>
+          host('fileAccess.pickFile', {
+            sessionId,
+            entryId: entry.id,
+            path: entry.paths[0],
+            runningSend,
+          }),
+        { hint: 'allowed' },
+      )
     } catch (caught) {
       setError(errorMessage(caught))
     } finally {
@@ -558,7 +565,11 @@ export const FileAccessEntry = memo(function FileAccessEntry({
     setError(null)
     try {
       if (entry.source === 'tool') {
-        await host('fileAccess.decline', { sessionId, entryId: entry.id })
+        await observeOverviewAnswer(
+          overviewAnswer,
+          () => host('fileAccess.decline', { sessionId, entryId: entry.id }),
+          { hint: 'denied' },
+        )
       } else {
         setFallbackExpanded(false)
         setPhase('choice')
@@ -576,7 +587,11 @@ export const FileAccessEntry = memo(function FileAccessEntry({
     setBusy(true)
     setError(null)
     try {
-      await host('fileAccess.reopen', { sessionId, entryId: entry.id })
+      await observeOverviewAnswer(
+        overviewAnswer,
+        () => host('fileAccess.reopen', { sessionId, entryId: entry.id }),
+        { hint: 'allowed' },
+      )
     } catch (caught) {
       setError(errorMessage(caught))
     } finally {
