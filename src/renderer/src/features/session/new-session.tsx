@@ -1278,11 +1278,7 @@ function DraftComposer({
     ) {
       return
     }
-    const retryHash =
-      fetchedCommandRef?.sessionId === preparedSummary.id
-        ? fetchedCommandRef.result.hash
-        : commandsHash
-    void loadCommandRef(hostId, preparedSummary.id, retryHash, { retry: true }).then((result) => {
+    void loadCommandRef(hostId, preparedSummary.id, commandsHash, { retry: true }).then((result) => {
       if (result) {
         setFetchedCommandRef({ sessionId: preparedSummary.id, requestedHash: commandsHash, result })
       }
@@ -1294,7 +1290,6 @@ function DraftComposer({
     inlineCommands,
     commandRef.loaded,
     fetchedForCurrent,
-    fetchedCommandRef,
   ])
   const task = startingTask
   // Kettu's `/btw` asks about a conversation, and there is none yet; a task's message is its
