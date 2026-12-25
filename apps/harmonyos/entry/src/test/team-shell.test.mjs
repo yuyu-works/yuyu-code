@@ -441,3 +441,21 @@ test('the keys of a team that its server lacks go once the user has said so, and
   await until(() => app.desk.state().servers.length === 0);
   assert.equal(app.safe.keys.size, 0);
 });
+
+test('what a team has open goes away with the lock and is back as soon as the app is open', async () => {
+  const { app, world, chen, page, says } = await mainPage();
+  const { requestId } = await askToJoin(world, chen, { kind: COMPUTER });
+  await app.desk.refresh();
+  says();
+  press(page, '你的新电脑');
+  assert.equal(page.teamStep?.id, `device ${requestId}`);
+  // The page itself tells its pages, so they do not wait for the next look at the team.
+  const lock = (locked) => {
+    page.security = { locked };
+    page.onSecurityChange();
+  };
+  lock(true);
+  assert.equal(page.teamStep, null);
+  lock(false);
+  assert.equal(page.teamStep?.id, `device ${requestId}`);
+});

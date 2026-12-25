@@ -111,8 +111,6 @@ export class TeamLetInFlow extends TeamRevoker {
   begin(): void {
     if (this.outcome === null && this.page === 'scan') {
       void this.scan();
-    } else if (this.page === 'lookup') {
-      void this.lookUp();
     }
   }
 
@@ -138,6 +136,11 @@ export class TeamLetInFlow extends TeamRevoker {
 
   settle(): void {
     const { device, page } = this;
+    if (page === 'lookup' && this.outcome === null && this.obstacle === null) {
+      // The code may have come while the app was locked, and nothing begins before that is over.
+      void this.lookUp();
+      return;
+    }
     const { approval, content } = this.find(this.teamId)?.team ?? { approval: 'unknown', content: null };
     if (this.isBusy || this.outcome !== null || this.scanned !== null || approval !== 'approved' || content === null) {
       return;
@@ -220,12 +223,6 @@ export class TeamLetInFlow extends TeamRevoker {
         break;
       default:
         super.act(act, id);
-    }
-  }
-
-  protected goOn(): void {
-    if (this.page === 'lookup') {
-      void this.lookUp();
     }
   }
 
@@ -319,7 +316,6 @@ export class TeamLetInFlow extends TeamRevoker {
     if (result === 'read') {
       this.text = text;
       this.page = 'lookup';
-      void this.lookUp();
     } else if (result !== 'left') {
       this.noScan = result;
     }

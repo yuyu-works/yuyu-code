@@ -1289,3 +1289,49 @@ test('a stale lookup cannot close the same flow after a newer device action', as
   await screen.shows(`device ${requestId}`);
   assert.ok(flows.isOpen);
 });
+
+test('a code that was read while the app locked is looked up once it is open again', async () => {
+  const { app, flows, lin, screen, world } = await approving();
+  const next = await newcomer(world, lin, 'HUAWEI Pura 70');
+  await app.desk.refresh();
+  const asked = [];
+  const { readCode } = app.desk;
+  app.desk.readCode = (text) => {
+    asked.push(text);
+    return readCode.call(app.desk, text);
+  };
+  // The camera is a page of the system. The app may lock before it comes back with a code.
+  flows.host.scan = async () => {
+    screen.isBlocked = true;
+    return { result: 'read', text: next.code };
+  };
+  flows.open(new TeamLetInFlow(flows, world.teamId, ''));
+  await calm();
+  await screen.passes(LOOK);
+  assert.deepEqual([screen.view, asked], [null, []]);
+  screen.isBlocked = false;
+  flows.update();
+  assert.deepEqual(screen.lines, ['正在查这台设备…', '以后再说']);
+  await screen.shows(`device ${next.asking.requestId}`);
+  assert.deepEqual(asked, [next.code]);
+});
+
+test('a sign-in that ends while the app is locked still leads on to the code', async () => {
+  const { app, flows, lin, screen, tap, world } = await approving();
+  const next = await newcomer(world, lin, 'HUAWEI Pura 70');
+  await app.desk.refresh();
+  world.answer = () => reply(401, { error: 'invalid_token' });
+  flows.open(new TeamLetInFlow(flows, world.teamId, '', next.code));
+  await screen.shows('sign-in');
+  screen.signIn = async () => {
+    world.answer = null;
+    screen.isBlocked = true;
+    return true;
+  };
+  tap('重新登录');
+  await calm();
+  assert.equal(screen.view, null);
+  screen.isBlocked = false;
+  flows.update();
+  await screen.shows(`device ${next.asking.requestId}`);
+});

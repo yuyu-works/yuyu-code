@@ -1820,7 +1820,6 @@ struct Index {
     this.onTeamsChanged();
     this.syncStatusBar();
     this.store.setDesktopLocked(this.security.locked);
-    this.teamFlows?.update();
     this.syncHostForeground();
     this.syncActiveMainTab();
     this.syncHostNetwork();
@@ -1894,6 +1893,7 @@ struct Index {
   onSecurityChange(): void {
     this.store.setDesktopLocked(this.security.locked);
     this.syncActiveMainTab();
+    this.teamFlows?.update();
     if (!this.security.locked) {
       this.consumePairingLink();
       this.consumeDeepLink();
