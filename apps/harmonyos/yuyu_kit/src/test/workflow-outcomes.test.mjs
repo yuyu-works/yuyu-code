@@ -7,7 +7,7 @@ import {
   parseTaskView,
   parseWorkflowDefinition,
 } from '../../../entry/src/main/ets/state/WorkflowProtocol.ts';
-import { controls, load, open, textOn } from './ets-page.mjs';
+import { all, controls, load, open, textOn } from './ets-page.mjs';
 
 const workflowStrings = load('theme/WorkflowStrings.ets', { ...kit });
 const { TaskDock } = load('components/TaskDock.ets', { ...kit, ...workflowStrings });
@@ -349,4 +349,270 @@ test('computeTaskFlowLayout falls back to compact labels when multiple short loo
   const backs = layout.edges.filter((e) => e.back);
   assert.equal(backs.length, 3);
   assert.equal(backs.some((e) => e.labelCompact === true), true);
+});
+
+
+test('computeTaskFlowLayout keeps 1 and 2 left-side back-arrow labels inside canvas and clear of step boxes', () => {
+  // 1 left-side back arrow: Frontend + Backend has integration -> frontend on the left lane.
+  const oneLeftWorkflow = parseWorkflowDefinition(FRONTEND_BACKEND_RAW);
+  assert.ok(oneLeftWorkflow !== undefined);
+  const oneLayout = kit.computeTaskFlowLayout(oneLeftWorkflow, () => 64);
+  const oneLeftBacks = oneLayout.edges.filter((e) => e.back && !e.rightLane);
+  assert.equal(oneLeftBacks.length, 1);
+  for (const edge of oneLeftBacks) {
+    const rect = kit.taskFlowEdgeLabelRect(edge);
+    assert.ok(rect.x >= 0, `single left label x ${rect.x} escaped left canvas edge`);
+    assert.equal(rect.x + rect.width, edge.label.x - 7);
+    for (const node of oneLayout.nodes) {
+      assert.equal(rectsIntersect(rect, node), false, `single left label overlapped node ${node.id}`);
+    }
+  }
+
+  // 2 left-side back arrows: two distinct send-backs to the leftmost parallel step.
+  const twoLeftRaw = {
+    format: 1,
+    name: 'Two left backs',
+    description: 'Two back arrows on the left lane.',
+    sendBackLimit: 3,
+    locales: {
+      'zh-CN': {
+        outcomes: {
+          verify: { 'UI issue': '界面问题', 'Style bug': '样式问题' },
+        },
+      },
+    },
+    steps: [
+      { id: 'split', name: 'Split', prompt: 'Split.', by: 'agent', handIn: 'note', outcomes: [{ name: 'Done', to: ['frontend', 'backend'] }], youReview: false, reviewOf: [], tools: { mcp: [], skills: [] } },
+      { id: 'frontend', name: 'Frontend', prompt: 'UI.', by: 'agent', handIn: 'note', outcomes: [{ name: 'Done', to: ['verify'] }], youReview: false, reviewOf: [], tools: { mcp: [], skills: [] } },
+      { id: 'backend', name: 'Backend', prompt: 'API.', by: 'agent', handIn: 'note', outcomes: [{ name: 'Done', to: ['verify'] }], youReview: false, reviewOf: [], tools: { mcp: [], skills: [] } },
+      {
+        id: 'verify',
+        name: 'Verify',
+        prompt: 'Check.',
+        by: 'agent',
+        handIn: 'outcome',
+        outcomes: [
+          { name: 'Done', to: ['ship'] },
+          { name: 'UI issue', to: ['frontend'], limit: 2 },
+          { name: 'Style bug', to: ['frontend'], limit: 2 },
+        ],
+        youReview: false,
+        reviewOf: [],
+        tools: { mcp: [], skills: [] },
+      },
+      { id: 'ship', name: 'Ship', prompt: 'Ship.', by: 'agent', handIn: 'note', outcomes: [{ name: 'Done', to: [], end: 'done' }], youReview: false, reviewOf: [], tools: { mcp: [], skills: [] } },
+    ],
+  };
+  const twoLeftWorkflow = parseWorkflowDefinition(twoLeftRaw);
+  assert.ok(twoLeftWorkflow !== undefined);
+  const twoLayout = kit.computeTaskFlowLayout(twoLeftWorkflow, () => 90);
+  const twoLeftBacks = twoLayout.edges.filter((e) => e.back && !e.rightLane);
+  assert.equal(twoLeftBacks.length, 2);
+  const rects = twoLeftBacks.map((e) => kit.taskFlowEdgeLabelRect(e));
+  assert.equal(rectsIntersect(rects[0], rects[1]), false, 'two left-side back labels overlap');
+  for (let i = 0; i < twoLeftBacks.length; i++) {
+    const edge = twoLeftBacks[i];
+    const rect = rects[i];
+    assert.ok(rect.x >= 0, `left label ${edge.id} x ${rect.x} escaped left canvas edge`);
+    assert.equal(rect.x + rect.width, edge.label.x - 7);
+    for (const node of twoLayout.nodes) {
+      assert.equal(rectsIntersect(rect, node), false, `left label ${edge.id} overlapped node ${node.id}`);
+    }
+  }
+
+  // Rendered TaskFlowchart places the left label at rect.x (never pushed right over the lane or step card).
+  const view = parseTaskView({
+    id: 'task-left',
+    title: 'Two left backs',
+    status: 'running',
+    text: 'Check left lane labels.',
+    workflow: twoLeftRaw,
+    steps: twoLeftRaw.steps.map((s) => ({ id: s.id, name: s.name, state: 'not_reached', rounds: 0 })),
+    rounds: [],
+    arrows: [],
+    waiting: [],
+    needs: [],
+    pins: {},
+  });
+  assert.ok(view !== undefined);
+  const chartPage = open(TaskFlowchart, {
+    store: { reduceMotion: true, agentDisplayName: () => 'Codex' },
+    taskView: view,
+    hostId: 'mac',
+    hostOnline: true,
+    palette: {},
+    lang: 'zh-CN',
+    isDark: false,
+  });
+  const labelRows = all(chartPage, 'Row').filter((set) => set.width?.[0] === kit.TASK_FLOW_BACK_LABEL_WIDTH && set.position);
+  assert.equal(labelRows.length, 2);
+  const renderedXs = labelRows.map((set) => set.position[0].x).sort((a, b) => a - b);
+  const expectedXs = twoLeftBacks.map((e) => kit.taskFlowEdgeLabelRect(e).x).sort((a, b) => a - b);
+  assert.deepEqual(renderedXs, expectedXs);
+  for (const x of renderedXs) {
+    assert.ok(x >= 0);
+  }
+});
+
+test('workflow localization matches zh, zh-Hans, zh_CN, ranks simplified ahead of traditional, and falls back to English then own names', () => {
+  const makeFlowRaw = (locales) => ({
+    format: 1,
+    name: 'Own Flow',
+    description: 'Own description.',
+    sendBackLimit: 3,
+    locales,
+    steps: [
+      {
+        id: 'check',
+        name: 'Own Step',
+        prompt: 'Check.',
+        by: 'agent',
+        handIn: 'outcome',
+        outcomes: [{ name: 'Own Outcome', to: [], end: 'done' }],
+        youReview: false,
+        reviewOf: [],
+        tools: { mcp: [], skills: [] },
+      },
+    ],
+  });
+  const makeFlow = (locales) => parseWorkflowDefinition(makeFlowRaw(locales));
+  const makeView = (locales) => parseTaskView({
+    id: 't-loc',
+    title: 'Own Flow',
+    status: 'running',
+    text: 'Test locales.',
+    workflow: makeFlowRaw(locales),
+    steps: [{ id: 'check', name: 'Own Step', state: 'running', rounds: 1 }],
+    rounds: [],
+    arrows: [],
+    waiting: [],
+    needs: [],
+    pins: {},
+  });
+
+  // Matches zh, zh-Hans, zh_CN, and mixed-case tags for workflow name, step name and outcome name.
+  for (const [key, label] of [
+    ['zh', '通用中文'],
+    ['zh-Hans', '简体中文'],
+    ['zh_CN', '下划线简体'],
+    ['ZH_cn', '大小写简体'],
+  ]) {
+    const locales = {
+      [key]: {
+        name: `${label}流`,
+        steps: { check: `${label}步` },
+        outcomes: { check: { 'Own Outcome': `${label}结果` } },
+      },
+    };
+    const wf = makeFlow(locales);
+    assert.ok(wf !== undefined);
+    assert.equal(kit.workflowDisplayText(wf, 'zh-CN').name, `${label}流`);
+    assert.equal(kit.workflowStepDisplayName(wf, 'check', 'zh-CN'), `${label}步`);
+    assert.equal(kit.workflowOutcomeDisplayName(wf, 'check', 'Own Outcome', 'zh-CN'), `${label}结果`);
+
+    const view = makeView(locales);
+    assert.ok(view !== undefined);
+    assert.equal(kit.workflowLocaleName(view, view.summary, 'zh-CN'), `${label}流`);
+    assert.equal(kit.workflowStepName(view, view.summary.steps[0], 'zh-CN'), `${label}步`);
+    assert.equal(kit.workflowOutcomeName(view, 'check', 'Own Outcome', 'zh-CN'), `${label}结果`);
+  }
+
+  // Traditional Chinese (zh-TW / zh-Hant) never beats Simplified Chinese for zh-CN.
+  for (const simplifiedKey of ['zh', 'zh-Hans', 'zh_CN', 'zh-SG']) {
+    const wf = makeFlow({
+      'zh-TW': { name: '繁體流', steps: { check: '繁體步' }, outcomes: { check: { 'Own Outcome': '繁體結果' } } },
+      'zh-Hant': { name: '繁體字流', steps: { check: '繁體字步' }, outcomes: { check: { 'Own Outcome': '繁體字結果' } } },
+      [simplifiedKey]: { name: '简体流', steps: { check: '简体步' }, outcomes: { check: { 'Own Outcome': '简体结果' } } },
+    });
+    assert.ok(wf !== undefined);
+    assert.equal(kit.workflowDisplayText(wf, 'zh-CN').name, '简体流');
+    assert.equal(kit.workflowStepDisplayName(wf, 'check', 'zh-CN'), '简体步');
+    assert.equal(kit.workflowOutcomeDisplayName(wf, 'check', 'Own Outcome', 'zh-CN'), '简体结果');
+  }
+
+  // No Chinese: falls back to English.
+  const englishOnly = makeFlow({
+    fr: { name: 'Flux FR', steps: { check: 'Étape FR' }, outcomes: { check: { 'Own Outcome': 'Résultat FR' } } },
+    en: { name: 'English Flow', steps: { check: 'English Step' }, outcomes: { check: { 'Own Outcome': 'English Outcome' } } },
+  });
+  assert.ok(englishOnly !== undefined);
+  assert.equal(kit.workflowDisplayText(englishOnly, 'zh-CN').name, 'English Flow');
+  assert.equal(kit.workflowStepDisplayName(englishOnly, 'check', 'zh-CN'), 'English Step');
+  assert.equal(kit.workflowOutcomeDisplayName(englishOnly, 'check', 'Own Outcome', 'zh-CN'), 'English Outcome');
+
+  // Neither Chinese nor English: falls back to the workflow's own names.
+  const frenchOnly = makeFlow({
+    fr: { name: 'Flux FR', steps: { check: 'Étape FR' }, outcomes: { check: { 'Own Outcome': 'Résultat FR' } } },
+  });
+  assert.ok(frenchOnly !== undefined);
+  assert.equal(kit.workflowDisplayText(frenchOnly, 'zh-CN').name, 'Own Flow');
+  assert.equal(kit.workflowStepDisplayName(frenchOnly, 'check', 'zh-CN'), 'Own Step');
+  assert.equal(kit.workflowOutcomeDisplayName(frenchOnly, 'check', 'Own Outcome', 'zh-CN'), 'Own Outcome');
+});
+
+test('TaskFlowchart updates back-arrow label position and text when layout or language changes', () => {
+  const makeView = (splitNeedsReview) => parseTaskView({
+    id: 't-move',
+    title: 'Frontend + Backend',
+    status: 'running',
+    text: 'Test dynamic flowchart updates.',
+    workflow: {
+      ...FRONTEND_BACKEND_RAW,
+      steps: FRONTEND_BACKEND_RAW.steps.map((s) =>
+        s.id === 'split' ? { ...s, youReview: splitNeedsReview } : s,
+      ),
+    },
+    steps: [
+      { id: 'split', name: 'Split', state: splitNeedsReview ? 'needs_you' : 'done', rounds: 1 },
+      { id: 'frontend', name: 'Frontend', state: 'done', rounds: 1 },
+      { id: 'backend', name: 'Backend', state: 'done', rounds: 1 },
+      { id: 'integration', name: 'Integration test', state: 'done', rounds: 1 },
+      { id: 'code-review', name: 'Code review', state: 'done', rounds: 1 },
+      { id: 'ship', name: 'Ship', state: 'not_reached', rounds: 0 },
+    ],
+    rounds: [],
+    arrows: [],
+    waiting: [],
+    needs: [],
+    pins: {},
+  });
+
+  const firstView = makeView(false);
+  assert.ok(firstView !== undefined);
+  const chartPage = open(TaskFlowchart, {
+    store: { reduceMotion: true, agentDisplayName: () => 'Codex' },
+    taskView: firstView,
+    hostId: 'mac',
+    hostOnline: true,
+    palette: {},
+    lang: 'zh-CN',
+    isDark: false,
+  });
+
+  const firstLayout = chartPage.layout();
+  const firstShipBack = firstLayout.edges.find((e) => e.from === 'ship' && e.back);
+  assert.ok(firstShipBack !== undefined);
+  const firstRows = all(chartPage, 'Row').filter((set) => set.width?.[0] === kit.TASK_FLOW_BACK_LABEL_WIDTH && set.position);
+  const firstMaxY = Math.max(...firstRows.map((set) => set.position[0].y));
+  assert.match(String(textOn(chartPage)), /需要修改/);
+
+  // 1) Switching language alone refreshes the label text even when coordinates stay unchanged.
+  chartPage.lang = 'en';
+  const langOnlyText = String(textOn(chartPage));
+  assert.match(langOnlyText, /Changes needed/);
+  assert.doesNotMatch(langOnlyText, /需要修改/);
+
+  // 2) Shifting layout downward by making the top card taller moves the rendered label with its line.
+  const secondView = makeView(true);
+  assert.ok(secondView !== undefined);
+  chartPage.taskView = secondView;
+
+  const secondLayout = chartPage.layout();
+  const secondShipBack = secondLayout.edges.find((e) => e.from === 'ship' && e.back);
+  assert.ok(secondShipBack !== undefined);
+  assert.ok(secondShipBack.label.y > firstShipBack.label.y, 'expected taller top card to move ship back-arrow down');
+
+  const secondRows = all(chartPage, 'Row').filter((set) => set.width?.[0] === kit.TASK_FLOW_BACK_LABEL_WIDTH && set.position);
+  const secondMaxY = Math.max(...secondRows.map((set) => set.position[0].y));
+  assert.ok(secondMaxY > firstMaxY, `expected rendered back-arrow label y (${secondMaxY}) to move past ${firstMaxY}`);
 });

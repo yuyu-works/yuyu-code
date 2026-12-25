@@ -357,7 +357,7 @@ export struct TaskFlowchart {
                 .position({
                   x: edge.rightLane
                     ? edge.label.x + TASK_FLOW_BACK_LABEL_GAP
-                    : Math.max(4, edge.label.x - TASK_FLOW_BACK_LABEL_GAP - TASK_FLOW_BACK_LABEL_WIDTH),
+                    : edge.label.x - TASK_FLOW_BACK_LABEL_GAP - TASK_FLOW_BACK_LABEL_WIDTH,
                   y: Math.max(4, edge.label.y - taskFlowBackLabelHeight(edge.labelLines ?? 1) / 2),
                 });
               } else {
@@ -374,7 +374,7 @@ export struct TaskFlowchart {
                   .position({ x: Math.max(4, edge.label.x - 28), y: Math.max(4, edge.label.y - 9) });
               }
             },
-            (edge: TaskFlowEdge): string => `lbl:${edge.id}`,
+            (edge: TaskFlowEdge): string => `lbl:${edge.id}:${edge.label.x}:${edge.label.y}:${edge.labelLines ?? 1}:${this.edgeOutcomeLabel(edge)}`,
           );
 
           // Positioned step cards
