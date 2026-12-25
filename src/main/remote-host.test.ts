@@ -1209,6 +1209,57 @@ describe('RemoteHost host names in sync', () => {
       expect(await host.hostsWritten()).toBeNull()
     }
   })
+
+  it('keeps hosts unknown when the first hosts read fails until the process reports them', async () => {
+    const { host } = createRemoteHost({
+      hostsKnown: async () => {
+        throw new Error('remote/hosts.json cannot be read')
+      },
+    })
+
+    await host.setEnabled(false)
+    expect(host.hosts).toBeNull()
+
+    await host.setEnabled(true)
+    const child = fakeHosts.instances.at(-1)!
+    expect(host.hosts).toBeNull()
+    child.emit({ type: 'remote-host:hosts', hosts: [] })
+    expect(host.hosts).toEqual([])
+  })
+
+  it('keeps hosts unknown while the first hosts read is still in flight', async () => {
+    let finish!: (known: boolean) => void
+    const { host } = createRemoteHost({
+      hostsKnown: () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve
+        }),
+    })
+
+    expect(host.hosts).toBeNull()
+    const starting = host.setEnabled(false)
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    expect(host.hosts).toBeNull()
+
+    finish(false)
+    await starting
+    expect(host.hosts).toEqual([])
+  })
+
+  it('notifies hostsChanged once the first hosts read confirms there are no hosts', async () => {
+    const seen: (unknown[] | null)[] = []
+    const { host, hostsChanged } = createRemoteHost({
+      hostsKnown: async () => false,
+      hostsChanged: () => {
+        seen.push(host.hosts)
+      },
+    })
+
+    await host.setEnabled(false)
+
+    expect(hostsChanged).toHaveBeenCalledTimes(1)
+    expect(seen).toEqual([[]])
+  })
 })
 
 describe('RemoteHost openRemoteDesktopViewer error port handoff (#6929)', () => {

@@ -76,3 +76,55 @@ test('OpenClaw light and dark SVG assets exist with dashed square geometry and t
     assert.match(svg, /fill="none"/, `${label} SVG should not fill interior`);
   }
 });
+
+test('agentMarkMedia maps doubao and trae harnesses and profiles to light and dark media assets', () => {
+  const agentMarkMedia = loadAgentMarkMedia();
+
+  assert.equal(agentMarkMedia('doubao', false), 'app.media.agent_doubao');
+  assert.equal(agentMarkMedia('doubao', true), 'app.media.agent_doubao_dark');
+  assert.equal(agentMarkMedia('doubao~work', false), 'app.media.agent_doubao');
+  assert.equal(agentMarkMedia('doubao~work', true), 'app.media.agent_doubao_dark');
+
+  assert.equal(agentMarkMedia('trae', false), 'app.media.agent_trae');
+  assert.equal(agentMarkMedia('trae', true), 'app.media.agent_trae_dark');
+  assert.equal(agentMarkMedia('trae~work', false), 'app.media.agent_trae');
+  assert.equal(agentMarkMedia('trae~work', true), 'app.media.agent_trae_dark');
+});
+
+test('Doubao and TRAE light and dark SVG assets exist and match desktop vector geometry', () => {
+  const doubaoDesktop = readFileSync(new URL('../../../../../src/renderer/src/components/agents/marks/doubao.tsx', import.meta.url), 'utf8');
+  const traeDesktop = readFileSync(new URL('../../../../../src/renderer/src/components/agents/marks/trae.tsx', import.meta.url), 'utf8');
+  const desktopDoubaoPaths = [...doubaoDesktop.matchAll(/'(M[^']+)'/g)].map((m) => m[1]);
+  const desktopTraePath = traeDesktop.match(/'(M[^']+)'/)?.[1];
+  assert.equal(desktopDoubaoPaths.length, 3);
+  assert.ok(desktopTraePath);
+
+  for (const [file, ink] of [
+    ['agent_doubao.svg', '#1F1F1F'],
+    ['agent_doubao_dark.svg', '#E9E9EA'],
+  ]) {
+    const svgPath = new URL(`../main/resources/base/media/${file}`, import.meta.url);
+    assert.equal(existsSync(svgPath), true, `${file} must exist`);
+    const svg = readFileSync(svgPath, 'utf8');
+    assert.match(svg, /viewBox="0 0 24 24"/);
+    assert.match(svg, /fill-rule="evenodd"/);
+    assert.match(svg, new RegExp(`fill="${ink}"`));
+    assert.match(svg, /fill-opacity="0\.5"/);
+    const svgPaths = [...svg.matchAll(/<path d="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(svgPaths, desktopDoubaoPaths);
+  }
+
+  for (const [file, ink] of [
+    ['agent_trae.svg', '#1F1F1F'],
+    ['agent_trae_dark.svg', '#E9E9EA'],
+  ]) {
+    const svgPath = new URL(`../main/resources/base/media/${file}`, import.meta.url);
+    assert.equal(existsSync(svgPath), true, `${file} must exist`);
+    const svg = readFileSync(svgPath, 'utf8');
+    assert.match(svg, /viewBox="0 0 24 24"/);
+    assert.match(svg, /fill-rule="evenodd"/);
+    assert.match(svg, new RegExp(`fill="${ink}"`));
+    const svgPathD = svg.match(/<path d="([^"]+)"/)?.[1];
+    assert.equal(svgPathD, desktopTraePath);
+  }
+});

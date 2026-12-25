@@ -131,11 +131,13 @@ export function SwarmWorkerModelControl({
   swarmMember,
   hostId,
   model,
+  disabled = false,
 }: {
   session: SessionView
   swarmMember: SwarmMemberInfo
   hostId: string | null
   model: ResolvedSwarmModelLabel | null
+  disabled?: boolean
 }) {
   const { t } = useTranslation('session')
   const ctx = useSwarmContext(session.id)
@@ -152,6 +154,7 @@ export function SwarmWorkerModelControl({
           render={
             <button
               type="button"
+              disabled={disabled}
               className="ui-ccc__model ksw-model-trigger"
               aria-label={t('swarm.workerBar.modelMenuLabel', {
                 name: swarmMember.name,
@@ -185,6 +188,7 @@ export function SwarmWorkerModelControl({
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuItem
+            disabled={disabled}
             onClick={() =>
               ctx.prefillCoordinatorAction('switch-model', {
                 name: swarmMember.name,

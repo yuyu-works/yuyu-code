@@ -112,7 +112,7 @@ platform `2`, use [the trial types](../packages/plugin-api/v2.d.ts) and keep the
 and permission requests, and `yuyu.pages@1` covers declarative pages. Desktop hosts also
 offer `yuyu.profiles@1` for local settings, `yuyu.jobs@1` for managed jobs, and
 `yuyu.files@1` and `yuyu.media@1` for images the user chooses. The manifest arrived in 0.2.5,
-profiles in 0.2.6, and pages and jobs in 0.2.7. No release has the two for images yet.
+profiles in 0.2.6, pages and jobs in 0.2.7, and `yuyu.files@1` and `yuyu.media@1` in 0.2.9.
 
 This example targets a development host with no release version. The deliberately high `app`
 minimum keeps version-aware released hosts from installing it. Before publishing, set the

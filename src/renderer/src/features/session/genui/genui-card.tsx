@@ -26,6 +26,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
+import { pageIsKept } from '@renderer/stores/kept-page'
 import { hasSessionSidePanel, openArtifact, openArtifactTab } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from '../entries/helpers'
@@ -65,9 +66,13 @@ export const GenUiEntry = memo(function GenUiEntry({
 
   const callbacks = useMemo<GenUiCardCallbacks>(
     () => ({
-      onSaveState: (state) => host('genui.saveState', { sessionId, entryId, state }),
-      onSubmit: ({ action, label, summary, state, payload }) =>
-        host('genui.submit', {
+      onSaveState: (state) => {
+        if (pageIsKept(sessionId)) return
+        return host('genui.saveState', { sessionId, entryId, state })
+      },
+      onSubmit: ({ action, label, summary, state, payload }) => {
+        if (pageIsKept(sessionId)) return
+        return host('genui.submit', {
           sessionId,
           entryId,
           action,
@@ -75,13 +80,19 @@ export const GenUiEntry = memo(function GenUiEntry({
           ...(summary ? { summary } : {}),
           state,
           ...(payload ? { payload } : {}),
-        }),
-      onDismiss: () => host('genui.dismiss', { sessionId, entryId }),
-      onPromote: async (state) => {
-        const result = await host('genui.promote', { sessionId, entryId, state })
-        if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, result.artifactId)
-        else openArtifact(result.artifactId)
-        return result
+        })
+      },
+      onDismiss: () => {
+        if (pageIsKept(sessionId)) return
+        return host('genui.dismiss', { sessionId, entryId })
+      },
+      onPromote: (state) => {
+        if (pageIsKept(sessionId)) return
+        return host('genui.promote', { sessionId, entryId, state }).then((result) => {
+          if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, result.artifactId)
+          else openArtifact(result.artifactId)
+          return result
+        })
       },
       onOpenArtifact: (artifactId) => {
         if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, artifactId)

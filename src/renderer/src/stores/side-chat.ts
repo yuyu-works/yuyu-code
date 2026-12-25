@@ -13,6 +13,7 @@ import {
   type GeneratedAttachmentName,
 } from '@renderer/stores/attachments'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept } from '@renderer/stores/kept-page'
 import { closeSidePanel, toggleSideChat, useViewStore } from '@renderer/stores/view'
 
 /** An image staged in a session's side-chat input before it is sent. */
@@ -686,6 +687,7 @@ export function askSide(
 
 /** Removes one pending question from the session's side-chat queue. */
 export function unqueueSide(sessionId: string, itemId: string): Promise<{ removed: boolean }> {
+  if (pageIsKept(sessionId)) return Promise.resolve({ removed: false })
   return host('sessions.sideUnqueue', { sessionId, itemId })
 }
 
@@ -694,6 +696,7 @@ export function steerSide(
   sessionId: string,
   itemId: string,
 ): Promise<{ outcome: 'steered' | 'queued' }> {
+  if (pageIsKept(sessionId)) return Promise.resolve({ outcome: 'queued' })
   return host('sessions.sideSteer', { sessionId, itemId })
 }
 

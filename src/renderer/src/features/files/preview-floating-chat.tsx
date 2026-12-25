@@ -54,6 +54,7 @@ import {
 } from '@renderer/stores/preview-chat'
 import { followMessage } from '@renderer/stores/sent-messages'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { focusSession, useLiveSessionViewer, useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
@@ -127,6 +128,7 @@ export interface PreviewFloatingChatProps {
  */
 export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloatingChatProps) {
   const { t, i18n } = useTranslation(['files', 'session', 'common', 'composer', 'yuyu'])
+  const keptPage = useKeptPage(sessionId)
   const mode = usePreviewChatStore((s) => s.modeByPanel[panel] ?? 'collapsed')
   const panelHeight = usePreviewChatStore(
     (s) => s.heightByPanel[panel] ?? DEFAULT_PREVIEW_CHAT_HEIGHT,
@@ -265,6 +267,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   }, [availability, canSubmit, contexts, draft, panel, sessionId, t])
 
   const stop = useCallback(() => {
+    if (pageIsKept(sessionId)) return
     setError(null)
     void host('sessions.cancel', { sessionId }).catch((reason: unknown) => {
       setError(errorMessage(reason))
@@ -404,6 +407,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
             className="kfc-stop"
             aria-label={t('composer:prompt.stop')}
             data-preview-chat-stop=""
+            disabled={keptPage}
             onClick={stop}
           />
         }

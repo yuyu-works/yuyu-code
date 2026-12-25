@@ -232,7 +232,7 @@ export function HandoffResultCard({
           isOriginalActive: false,
         }
       : null
-  const reassign = useReassign(reassignContext)
+  const reassign = useReassign(reassignContext, sessionId)
   const openHandoffFile = (file: FromHandoffFile) => {
     if (!canReveal) {
       openBot(handoff.botId)

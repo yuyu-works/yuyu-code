@@ -494,6 +494,12 @@ const api: YuyuApi = {
     leavePendingReset: (id) => invoke('config-sync:leave-pending-reset', id),
     onChange: onConfigSyncChanged,
   },
+  sessionPages: {
+    list: (hostId) => invoke('session-pages:list', hostId),
+    read: (hostId, sessionId) => invoke('session-pages:read', hostId, sessionId),
+    save: (hostId, page) => invoke('session-pages:save', hostId, page),
+    remove: (hostId, sessionIds) => invoke('session-pages:remove', hostId, sessionIds),
+  },
   hosts: {
     status: () => invoke('hosts:status'),
     onConfirmAdd: (listener) => {
@@ -557,6 +563,7 @@ const api: YuyuApi = {
     onChanged: onHostsChanged,
     onPairing: onHostPairing,
     request: (hostId, method, params) => otherHosts.request(hostId, method, params),
+    cancellable: (hostId, method, params) => otherHosts.cancellable(hostId, method, params),
     onSession: (listener) => otherHosts.onSession(listener),
   },
   account: {

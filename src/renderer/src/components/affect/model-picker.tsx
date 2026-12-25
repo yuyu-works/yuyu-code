@@ -209,6 +209,8 @@ export type ModelPickerProps = {
   onEffortChange?: (effort: ModelEffort) => void;
   /** Controlled open state of the menu */
   open?: boolean;
+  /** Keep the trigger visible while its selection is unavailable. */
+  disabled?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Which edge of the trigger the menu lines up with */
@@ -855,6 +857,7 @@ export function ModelPicker({
   defaultEffort = "medium",
   onEffortChange,
   open,
+  disabled = false,
   defaultOpen = false,
   onOpenChange,
   align = "start",
@@ -1959,6 +1962,7 @@ export function ModelPicker({
         ref={triggerRef}
         type="button"
         className="ui-mdpc__trigger"
+        disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-controls={`${uid}-menu`}
@@ -1975,8 +1979,8 @@ export function ModelPicker({
             })
             .join("")}`
         }
-        onClick={() => setOpen(!isOpen, isOpen ? undefined : "list")}
-        onKeyDown={onTriggerKey}
+        onClick={() => !disabled && setOpen(!isOpen, isOpen ? undefined : "list")}
+        onKeyDown={disabled ? undefined : onTriggerKey}
       >
         {triggerLead}
         {trigger ?? (

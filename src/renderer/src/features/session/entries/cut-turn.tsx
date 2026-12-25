@@ -11,6 +11,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { BotWorkRetryActions } from '../bot-work-retry-actions'
 import { inLatestTurn } from '../turn-phase'
 
@@ -32,32 +33,36 @@ export function CutTurnEnd({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   // The host takes no message once the worktree's record is unreadable, so Resume could only fail.
   const unreadableWorktree = useSessionsStore((s) => {
     const worktree = s.byId[sessionId]?.worktree
     return worktree?.state === 'gone' && isWorktreeUnreadable(worktree)
   })
-  const resumable = useThreadsStore((s) => {
-    const state = s.replicas[sessionId]?.state
-    if (!state || state.session.origin !== 'user' || unreadableWorktree) return false
-    const { status } = state.session
-    return (status === 'ready' || status === 'closed') && inLatestTurn(state, entryId)
-  })
+  const resumable =
+    useThreadsStore((s) => {
+      const state = s.replicas[sessionId]?.state
+      if (!state || state.session.origin !== 'user' || unreadableWorktree) return false
+      const { status } = state.session
+      return (status === 'ready' || status === 'closed') && inLatestTurn(state, entryId)
+    }) && !kept
   const failedWork = useSessionsStore((s) => {
     const summary = s.byId[sessionId]
     const reason = summary?.lastTurn?.reason
     return summary?.canRetryBotWorkWithAgent === true && (reason === 'failed' || reason === 'limit')
   })
-  const canSwitch = useThreadsStore((s) => {
-    if (!failedWork) return false
-    const state = s.replicas[sessionId]?.state
-    if (!state || (state.session.status !== 'ready' && state.session.status !== 'closed'))
-      return false
-    return latestErrorNotice(state)?.id === entryId && inLatestTurn(state, entryId)
-  })
+  const canSwitch =
+    useThreadsStore((s) => {
+      if (!failedWork) return false
+      const state = s.replicas[sessionId]?.state
+      if (!state || (state.session.status !== 'ready' && state.session.status !== 'closed'))
+        return false
+      return latestErrorNotice(state)?.id === entryId && inLatestTurn(state, entryId)
+    }) && !kept
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const resume = () => {
+    if (pageIsKept(sessionId)) return
     setSending(true)
     setError(null)
     // Held after a success: the button goes once the turn that starts reaches the replica.
@@ -86,6 +91,7 @@ export function CutTurnEnd({
             sessionId={sessionId}
             retrying={sending}
             onChoose={(switchAgent) => {
+              if (pageIsKept(sessionId)) return
               setSending(true)
               setError(null)
               retrySession(sessionId, { switchAgent })

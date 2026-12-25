@@ -65,6 +65,7 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openRoutine } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
@@ -172,6 +173,7 @@ export const SessionHeader = memo(function SessionHeader({
 }) {
   const { t: ts } = useTranslation('session')
   const { t: tt } = useTranslation('tasks')
+  const keptPage = useKeptPage(summary.id)
   const sessionHostId = hostOfSession(summary)
   const activeWorkspace = useActiveHostWorkspace()
   const windowHostList = useWindowHosts()
@@ -465,7 +467,7 @@ export const SessionHeader = memo(function SessionHeader({
             {stepTitleParts.prefix}
           </span>
         )}
-        {rename.renaming && !botWork ? (
+        {rename.renaming && !botWork && !keptPage ? (
           <SessionTitleField
             summary={summary}
             caretAt={rename.caretAt}
@@ -486,6 +488,7 @@ export const SessionHeader = memo(function SessionHeader({
               botWork
                 ? undefined
                 : (press) => {
+                    if (pageIsKept(summary.id)) return
                     measureTitle()
                     rename.start(press)
                   }
@@ -542,6 +545,7 @@ export const SessionHeader = memo(function SessionHeader({
                 session={session}
                 archived={archived}
                 state={branchState}
+                disabled={keptPage}
               />
             )}
             {visibleChipSet.has('viewers') && (

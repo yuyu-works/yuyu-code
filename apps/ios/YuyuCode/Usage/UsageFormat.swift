@@ -333,10 +333,7 @@ extension PlanLimit {
 extension UsageFormat {
   /// A balance: money in its currency, or an amount of something else, such as credits.
   static func balance(_ amount: Double, _ currency: String) -> String {
-    let code = currency.trimmingCharacters(in: .whitespaces)
-    if code.count == 3, code.allSatisfy({ $0.isLetter && $0.isUppercase }) { return money(amount, code) }
-    let number = amount.formatted(.number.precision(.fractionLength(0...2)))
-    return code.isEmpty ? number : "\(number) \(code)"
+    ProviderBalance.formattedAmount(amount, currency: currency)
   }
 }
 

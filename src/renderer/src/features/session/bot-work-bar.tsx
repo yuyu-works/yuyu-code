@@ -41,6 +41,7 @@ import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { useBotsStore } from '@renderer/stores/bots'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { revealMessage } from '@renderer/stores/reveal'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { sessionTitle } from '@renderer/stores/sessions'
 import {
   formatBotWorkStatusTitle,
@@ -66,6 +67,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
     Boolean(!summary.scratch && findProjectForSession(s.projects, summary)),
   )
   const session = useSessionView(summary.id)
+  const keptPage = useKeptPage(summary.id)
   const [stopping, setStopping] = useState(false)
   const [promoting, setPromoting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -178,6 +180,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   )
 
   const stop = async () => {
+    if (pageIsKept(summary.id)) return
     setStopping(true)
     setError(null)
     try {
@@ -190,6 +193,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   }
 
   const showInProject = async () => {
+    if (pageIsKept(summary.id)) return
     setPromoting(true)
     setError(null)
     try {
@@ -397,7 +401,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
           <Button
             variant="destructive-tint"
             size="dialog"
-            disabled={stopping}
+            disabled={stopping || keptPage}
             onClick={() => void stop()}
           >
             {stopping ? (
@@ -436,7 +440,10 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
                 </>
               )}
               {canShowInProject && (
-                <DropdownMenuItem disabled={promoting} onClick={() => void showInProject()}>
+                <DropdownMenuItem
+                  disabled={keptPage || promoting}
+                  onClick={() => void showInProject()}
+                >
                   <Glyph icon={FolderOpenIcon} size={15} />
                   <span className="min-w-0 flex-1 truncate">{t('work.showInProject')}</span>
                 </DropdownMenuItem>
@@ -461,7 +468,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
               <Button
                 variant="outline"
                 size="dialog"
-                disabled={promoting}
+                disabled={keptPage || promoting}
                 onClick={() => void showInProject()}
               >
                 <Glyph icon={FolderOpenIcon} size={14} data-icon="inline-start" />

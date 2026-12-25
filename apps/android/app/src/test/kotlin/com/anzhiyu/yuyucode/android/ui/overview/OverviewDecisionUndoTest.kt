@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -317,7 +318,9 @@ class OverviewDecisionUndoTest {
     @Test
     fun `blocking approval Undo still sends hold-off prompt after detail stage closes`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val channel = FixtureChannel().handle("sessions.prompt") { JsonNull }
+        val channel = FixtureChannel()
+            .handle("sessions.queue") { buildJsonObject { put("itemId", "q-undo") } }
+            .respondOk("sessions.sendNow")
         val host = testHost(channel, keyByte = 4)
         val appActionScope = CoroutineScope(SupervisorJob() + dispatcher)
         val overviewUiScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -353,12 +356,15 @@ class OverviewDecisionUndoTest {
             snackbar!!.performAction()
             advanceUntilIdle()
 
-            val promptCalls = channel.recorded.filter { it.method == "sessions.prompt" }
-            assertEquals(1, promptCalls.size)
-            val params = promptCalls.single().params!!.jsonObject
+            val queueCalls = channel.recorded.filter { it.method == "sessions.queue" }
+            assertEquals(1, queueCalls.size)
+            val params = queueCalls.single().params!!.jsonObject
             assertEquals("sess-42", params["sessionId"]?.jsonPrimitive?.content)
             val contentText = params["content"]!!.jsonArray.single().jsonObject["text"]?.jsonPrimitive?.content
             assertEquals(YuyuStrings.t(OVERVIEW_UNDO_HOLD_OFF_PROMPT_KEY), contentText)
+            val sendNow = channel.recorded.filter { it.method == "sessions.sendNow" }
+            assertEquals(1, sendNow.size)
+            assertEquals("q-undo", sendNow.single().params!!.jsonObject["itemId"]?.jsonPrimitive?.content)
             assertEquals("Undone — asked the agent to hold off", snackbarHostState.currentSnackbarData?.visuals?.message)
         } finally {
             stageScope.cancel()
@@ -369,11 +375,67 @@ class OverviewDecisionUndoTest {
     }
 
     @Test
+    fun `hold off succeeds when sendNow returns not_found after queueing`() = runTest {
+        var queueCalls = 0
+        var sendNowCalls = 0
+        val feedback = mutableListOf<String>()
+
+        val result = sendOverviewUndoHoldOff(
+            sendQueue = { _, _ ->
+                queueCalls += 1
+                "q-already-sent"
+            },
+            sendNow = { _, _ ->
+                sendNowCalls += 1
+                throw HostRpcException("not_found", "The message has already left the queue")
+            },
+            sessionId = "s-1",
+            onShowFeedback = { feedback += it },
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(1, queueCalls)
+        assertEquals(1, sendNowCalls)
+        assertEquals(listOf("Undone — asked the agent to hold off"), feedback)
+    }
+
+    @Test
+    fun `note delivery failure snackbar stays open and can be dismissed`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val snackbarHostState = SnackbarHostState()
+        val uiScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val controller = OverviewSnackbarController(
+            snackbarHostState = snackbarHostState,
+            uiScope = uiScope,
+            actionScope = uiScope,
+        )
+
+        try {
+            controller.show(
+                message = "The decision was saved, but the note wasn't sent.",
+                actionLabel = "Send note",
+                duration = SnackbarDuration.Indefinite,
+                withDismissAction = true,
+                onAction = {},
+            )
+            advanceUntilIdle()
+
+            val visuals = snackbarHostState.currentSnackbarData?.visuals
+            assertNotNull(visuals)
+            assertEquals(SnackbarDuration.Indefinite, visuals?.duration)
+            assertTrue(visuals?.withDismissAction == true)
+        } finally {
+            uiScope.cancel()
+        }
+    }
+
+    @Test
     fun `Undo failures surface error message or Undo failed fallback and rethrow CancellationException`() = runTest {
         val feedback = mutableListOf<String>()
 
         val holdOffFailed = sendOverviewUndoHoldOff(
-            sendPrompt = { _, _ -> throw HostRpcException("offline", "Host unreachable") },
+            sendQueue = { _, _ -> throw HostRpcException("offline", "Host unreachable") },
+            sendNow = { _, _ -> error("sendNow must not run after a failed queue") },
             sessionId = "s-1",
             onShowFeedback = { feedback += it },
         )
@@ -382,7 +444,8 @@ class OverviewDecisionUndoTest {
 
         feedback.clear()
         val holdOffBlank = sendOverviewUndoHoldOff(
-            sendPrompt = { _, _ -> throw IllegalStateException("   ") },
+            sendQueue = { _, _ -> throw IllegalStateException("   ") },
+            sendNow = { _, _ -> error("sendNow must not run after a failed queue") },
             sessionId = "s-1",
             onShowFeedback = { feedback += it },
         )
@@ -392,7 +455,8 @@ class OverviewDecisionUndoTest {
         var cancellationRethrown = false
         try {
             sendOverviewUndoHoldOff(
-                sendPrompt = { _, _ -> throw CancellationException("cancelled") },
+                sendQueue = { _, _ -> throw CancellationException("cancelled") },
+                sendNow = { _, _ -> error("sendNow must not run after a failed queue") },
                 sessionId = "s-1",
                 onShowFeedback = { feedback += it },
             )
@@ -413,11 +477,13 @@ class OverviewDecisionUndoTest {
     @Test
     fun `in-flight Undo survives leaving OverviewScreen and falls back to global toast for feedback`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val promptGate = CompletableDeferred<Unit>()
-        val channel = FixtureChannel().handle("sessions.prompt") {
-            promptGate.await()
-            JsonNull
-        }
+        val sendNowGate = CompletableDeferred<Unit>()
+        val channel = FixtureChannel()
+            .handle("sessions.queue") { buildJsonObject { put("itemId", "q-plan") } }
+            .handle("sessions.sendNow") {
+                sendNowGate.await()
+                JsonNull
+            }
         val host = testHost(channel, keyByte = 5)
         val appActionScope = CoroutineScope(SupervisorJob() + dispatcher)
         val overviewUiScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -446,16 +512,17 @@ class OverviewDecisionUndoTest {
             )
             advanceUntilIdle()
 
-            // Tap Undo, then immediately leave OverviewScreen while sessions.prompt is in flight.
+            // Tap Undo, then immediately leave OverviewScreen while sessions.sendNow is in flight.
             snackbarHostState.currentSnackbarData!!.performAction()
             advanceUntilIdle()
             overviewUiScope.cancel()
 
-            // Prompt finishes on appActionScope and delivers confirmation via fallback toast.
-            promptGate.complete(Unit)
+            // The queued hold-off finishes on appActionScope and delivers confirmation via fallback toast.
+            sendNowGate.complete(Unit)
             advanceUntilIdle()
 
-            assertEquals(1, channel.recorded.count { it.method == "sessions.prompt" })
+            assertEquals(1, channel.recorded.count { it.method == "sessions.queue" })
+            assertEquals(1, channel.recorded.count { it.method == "sessions.sendNow" })
             assertEquals(
                 listOf(Triple("Undone — asked the agent to hold off", null, false)),
                 fallbackToasts,

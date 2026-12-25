@@ -24,6 +24,7 @@ import { LOCAL_SCOPE, hostScope } from '@renderer/stores/host-scope'
 import { publishedStore, useMarketPublishing } from '@renderer/stores/market-published'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { openTask } from '@renderer/stores/view'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -123,6 +124,7 @@ function Written({
   agent: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const { view } = useTaskView(entry.taskId)
   const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
   const publishing = useMarketPublishing(publishedStore(hostId, scope.request))
@@ -132,6 +134,7 @@ function Written({
   const [error, setError] = useState<string | null>(null)
   const saved = !!view && entries.some((e) => e.hash === view.workflowHash)
   const run = async (kind: 'save' | 'publish') => {
+    if (pageIsKept(sessionId)) return
     setBusy(kind)
     setError(null)
     try {
@@ -166,7 +169,7 @@ function Written({
         <Button
           size="sm"
           variant="outline"
-          disabled={saved || busy !== null}
+          disabled={kept || saved || busy !== null}
           onClick={() => void run('save')}
         >
           <Glyph icon={saved ? BookmarkCheck01Icon : Bookmark01Icon} size={14} />
@@ -176,7 +179,7 @@ function Written({
           <Button
             size="sm"
             variant="outline"
-            disabled={busy !== null}
+            disabled={kept || busy !== null}
             onClick={() => void run('publish')}
           >
             <Glyph icon={Store01Icon} size={14} />

@@ -59,6 +59,7 @@ import {
 } from '@renderer/stores/projects'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { setUsageHostFilter, useUsageStore } from '@renderer/stores/usage'
 import { openUsage, THIS_COMPUTER } from '@renderer/stores/view'
 import { setDraftDelegateTarget } from './composer/delegation'
@@ -85,6 +86,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   locked?: boolean
 }) {
   const { t } = useTranslation('session')
+  const keptPage = useKeptPage(sessionId)
   const summaryProjectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath)
   const summaryProjectOwner = useSessionsStore((s) => s.byId[sessionId]?.projectOwner)
   const summaryScratch = useSessionsStore((s) => s.byId[sessionId]?.scratch ?? false)
@@ -309,12 +311,14 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     : null
 
   const handleSetOption = (optionId: string, value: string | boolean) => {
+    if (pageIsKept(sessionId)) return
     void host('sessions.setConfigOption', { sessionId, optionId, value }).catch((e: unknown) =>
       toast(errorMessage(e)),
     )
   }
 
   const handleChooseAgent = (chosenAgentId: AgentId, modelValue: string | null) => {
+    if (pageIsKept(sessionId)) return
     setDraftDelegateTarget(sessionId, null)
     const decoded = modelValue ? decodeProviderModelChoice(modelValue) : null
     if (decoded) {
@@ -369,6 +373,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   }
 
   const handleRetryWithBackup = () => {
+    if (pageIsKept(sessionId)) return
     if (!backup || retryingBackup) return
     setRetryingBackup(true)
     setDraftDelegateTarget(sessionId, null)
@@ -412,7 +417,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
         {notice.account && <p className="ks-limit-notice__account">{notice.account}</p>}
         <p className="ks-limit-notice__note">{noteText}</p>
         <div className="ks-limit-notice__actions">
-          {canRetryWithBackup && (
+          {canRetryWithBackup && !keptPage && (
             <Button
               variant="default"
               size="sm"
@@ -441,6 +446,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
                 <Button
                   variant={canRetryWithBackup ? 'outline' : 'default'}
                   size="sm"
+                  disabled={keptPage}
                   data-limit-switch-agent=""
                 >
                   <Glyph
