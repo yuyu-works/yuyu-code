@@ -6,7 +6,35 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import type { OverviewAnswerHint } from '@shared/overview-own-answer'
+import { useOverviewAnswerObserver } from './answer-observer'
 import { answeredBy } from './helpers'
+
+function answerHintOfKey(key: string): OverviewAnswerHint | undefined {
+  if (
+    key === 'deny' ||
+    key === 'decline' ||
+    key === 'keep' ||
+    key === 'skip' ||
+    key === 'later' ||
+    key === 'none' ||
+    key === '__stop__'
+  ) {
+    return 'denied'
+  }
+  if (
+    key === 'allow' ||
+    key === 'confirm' ||
+    key === 'change' ||
+    key === 'publish' ||
+    key === 'once' ||
+    key === 'session' ||
+    key === 'always'
+  ) {
+    return 'allowed'
+  }
+  return undefined
+}
 
 /**
  * The state of answering a waiting card: what is on its way, what failed, and whether the host is
@@ -26,6 +54,7 @@ export function useAnswering(sessionId: string, respondSessionId?: string) {
   const [answering, setAnswering] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const inFlightRef = useRef(false)
+  const overviewAnswer = useOverviewAnswerObserver()
 
   // If a request already resolved (waiting for the thread patch to fold the card) and the remote
   // host disconnects or resyncs while the card is still mounted, unlock so it never stays stuck.
@@ -54,13 +83,16 @@ export function useAnswering(sessionId: string, respondSessionId?: string) {
     inFlightRef.current = true
     setAnswering(key)
     setError(null)
+    const finish = key === 'undo' ? null : overviewAnswer?.begin(answerHintOfKey(key))
     try {
       await request()
       inFlightRef.current = false
+      finish?.('succeeded')
       return true
     } catch (e) {
       inFlightRef.current = false
       const by = answeredBy(e)
+      finish?.(by !== undefined ? 'answered_elsewhere' : 'failed')
       if (by !== undefined) {
         // The card turns into the first answer as its patch lands, so the note goes in a toast.
         const host = respondHostId !== null ? (respondOther?.name ?? null) : served

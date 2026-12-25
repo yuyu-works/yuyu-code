@@ -36,7 +36,7 @@ import type {
   SshVaultSnapshot, StepPick, SubagentEntryInfo, SubmittedReport, SubmittedReportResult, SurfaceAccessChoice, TakeoverEntry,
   TaskStartInput, TaskSummary, TaskViewSummary, ThreadEntry, ToolContentDigest, ToolInputDigest, ToolKind, ToolStatus,
   UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, WorkflowEntry, WorkflowFile, WorkflowRefresh, WorkflowSettings, WorkflowSuggestionItem, WorkflowSuggestionReply,
-  WorktreeFailure, WorktreeInspection,
+  LooseCommits, WorktreeFailure, WorktreeInspection, WorktreeRepositoryInspection,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
@@ -1143,6 +1143,15 @@ function mapGitPanelStatus(value: unknown): GitPanelStatus | undefined {
   return status;
 }
 
+function mapLooseCommits(value: unknown): LooseCommits | undefined {
+  const raw = optionalObject(value);
+  if (raw === undefined) return undefined;
+  const count = Math.max(0, Math.round(number(raw.count)));
+  const head = typeof raw.head === 'string' ? raw.head : '';
+  if (count <= 0) return undefined;
+  return { count, head };
+}
+
 function mapWorktreeInspection(value: unknown): WorktreeInspection {
   const raw = object(value);
   const others: string[] = [];
@@ -1161,6 +1170,29 @@ function mapWorktreeInspection(value: unknown): WorktreeInspection {
     others,
   };
   if (typeof raw.head === 'string') res.head = raw.head;
+  const loose = mapLooseCommits(raw.loose);
+  if (loose !== undefined) res.loose = loose;
+  if (Array.isArray(raw.repositories)) {
+    const repositories: WorktreeRepositoryInspection[] = [];
+    for (const item of raw.repositories) {
+      const part = optionalObject(item);
+      if (part === undefined) continue;
+      const entry: WorktreeRepositoryInspection = {
+        repo: text(part.repo),
+        path: text(part.path),
+        exists: part.exists === true,
+        branchExists: part.branchExists === true,
+        uncommitted: Math.max(0, Math.round(number(part.uncommitted))),
+        unpushed: Math.max(0, Math.round(number(part.unpushed))),
+        merged: part.merged === true,
+      };
+      if (typeof part.head === 'string') entry.head = part.head;
+      const partLoose = mapLooseCommits(part.loose);
+      if (partLoose !== undefined) entry.loose = partLoose;
+      repositories.push(entry);
+    }
+    res.repositories = repositories;
+  }
   return res;
 }
 

@@ -23,6 +23,7 @@ import {
 } from '@shared/genui-state-saver'
 import type { GenUiEntry as Entry } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
+import { observeOverviewAnswer, useOverviewAnswerObserver } from '../entries/answer-observer'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
@@ -63,6 +64,7 @@ export const GenUiEntry = memo(function GenUiEntry({
   const entry = useEntry(sessionId, entryId, 'genui')
   const animation = useEntryAnimation(sessionId, entryId)
   const revealNonce = useFindRevealNonce(sessionId, entryId)
+  const overviewAnswer = useOverviewAnswerObserver()
 
   const callbacks = useMemo<GenUiCardCallbacks>(
     () => ({
@@ -72,19 +74,25 @@ export const GenUiEntry = memo(function GenUiEntry({
       },
       onSubmit: ({ action, label, summary, state, payload }) => {
         if (pageIsKept(sessionId)) return
-        return host('genui.submit', {
-          sessionId,
-          entryId,
-          action,
-          ...(label ? { label } : {}),
-          ...(summary ? { summary } : {}),
-          state,
-          ...(payload ? { payload } : {}),
-        })
+        return observeOverviewAnswer(overviewAnswer, () =>
+          host('genui.submit', {
+            sessionId,
+            entryId,
+            action,
+            ...(label ? { label } : {}),
+            ...(summary ? { summary } : {}),
+            state,
+            ...(payload ? { payload } : {}),
+          }),
+        )
       },
       onDismiss: () => {
         if (pageIsKept(sessionId)) return
-        return host('genui.dismiss', { sessionId, entryId })
+        return observeOverviewAnswer(
+          overviewAnswer,
+          () => host('genui.dismiss', { sessionId, entryId }),
+          { hint: 'denied' },
+        )
       },
       onPromote: (state) => {
         if (pageIsKept(sessionId)) return
@@ -99,7 +107,7 @@ export const GenUiEntry = memo(function GenUiEntry({
         else openArtifact(artifactId)
       },
     }),
-    [sessionId, entryId],
+    [sessionId, entryId, overviewAnswer],
   )
 
   if (!entry) return null

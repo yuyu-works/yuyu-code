@@ -15129,6 +15129,61 @@
           }
         }
       }
+    },
+    "%@ isn’t on any branch. Create a branch for it before you delete the worktree.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@不在任何分支上。先给它们新建分支，才能删除工作树。"
+          }
+        }
+      }
+    },
+    "%@ aren’t on any branch. Create a branch for them before you delete the worktree.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@不在任何分支上。先给它们新建分支，才能删除工作树。"
+          }
+        }
+      }
+    },
+    "%@ in %@ isn’t on any branch. Create a branch for it before you delete the worktree.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ 里有 %1$@不在任何分支上。先给它们新建分支，才能删除工作树。"
+          }
+        }
+      }
+    },
+    "%@ in %@ aren’t on any branch. Create a branch for them before you delete the worktree.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ 里有 %1$@不在任何分支上。先给它们新建分支，才能删除工作树。"
+          }
+        }
+      }
+    },
+    "New branch…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建分支…"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

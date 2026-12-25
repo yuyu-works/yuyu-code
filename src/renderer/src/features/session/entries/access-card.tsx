@@ -19,6 +19,7 @@ import { cn } from '@renderer/lib/utils'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { useOverviewAnswerObserver } from './answer-observer'
 import { answeredBy, revealWaiting } from './helpers'
 
 /** How long an access the user allows holds: this session, or always. */
@@ -88,6 +89,7 @@ export function AccessCard({
   const [answering, setAnswering] = useState<AccessDecision | null>(null)
   const [error, setError] = useState<string | null>(null)
   const card = useRef<HTMLDivElement>(null)
+  const overviewAnswer = useOverviewAnswerObserver()
   const waiting = answer === null
 
   useEffect(() => {
@@ -98,10 +100,13 @@ export function AccessCard({
     if (answering) return
     setAnswering(decision)
     setError(null)
+    const finish = overviewAnswer?.begin(decision === 'deny' ? 'denied' : 'allowed')
     try {
       await request(decision)
+      finish?.('succeeded')
     } catch (caught) {
       const by = answeredBy(caught)
+      finish?.(by !== undefined ? 'answered_elsewhere' : 'failed')
       if (by !== undefined) {
         // The card takes the first answer as its patch lands, so the note goes in a toast.
         const where = by?.name ?? (hostId !== null ? (other?.name ?? null) : served)

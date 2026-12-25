@@ -27,9 +27,12 @@ class AskingChannel(
     private val scope: CoroutineScope,
 ) : HostChannel by channel {
     private val _slow = MutableStateFlow(false)
+    private val _awaited = MutableStateFlow(false)
 
     /** Whether the connection is slow, as long as an answer is awaited. */
     val slow: StateFlow<Boolean> = _slow.asStateFlow()
+    /** Whether a user action is waiting for a host reply. */
+    val awaited: StateFlow<Boolean> = _awaited.asStateFlow()
 
     private val lock = Any()
     private var waiting = 0
@@ -62,12 +65,14 @@ class AskingChannel(
 
     private fun begin() = synchronized(lock) {
         waiting++
+        if (waiting == 1) _awaited.value = true
         if (watch == null) watch = scope.launch { watch() }
     }
 
     private fun end() = synchronized(lock) {
         waiting--
         if (waiting == 0) {
+            _awaited.value = false
             watch?.cancel()
             watch = null
             _slow.value = false

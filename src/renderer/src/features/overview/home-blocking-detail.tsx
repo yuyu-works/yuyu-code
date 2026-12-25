@@ -39,6 +39,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { DeliveryMergeButton } from '@renderer/features/bots/delivery-merge-button'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
+import { useOverviewAnswerObserver } from '@renderer/features/session/entries/answer-observer'
 import { Entry } from '@renderer/features/session/entries/entry'
 import {
   answeredBy,
@@ -105,7 +106,7 @@ function plainOptionName(name: string): string {
 function buttonActionHint(target: EventTarget | null): 'allowed' | 'denied' | undefined {
   const btn = (target as HTMLElement | null)?.closest('button')
   if (!btn) return undefined
-  if (btn.matches('.ui-prc__btn--deny, .ui-apc__btn--deny')) return 'denied'
+  if (btn.matches('.ui-prc__btn--deny, .ui-apc__btn--deny, .ui-apc__deny')) return 'denied'
   if (btn.matches('.ui-prc__btn--primary, .ui-apc__btn--primary')) return 'allowed'
   return undefined
 }
@@ -205,6 +206,7 @@ export function HomeBlockingEntryBody({
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [cardIme] = useState(createImeCompositionGuard)
+  const overviewAnswer = useOverviewAnswerObserver()
 
   const workSessionId = item.entry.kind === 'bot_work_request' ? item.entry.workSessionId : null
   useEffect(() => {
@@ -320,15 +322,27 @@ export function HomeBlockingEntryBody({
       setBusy(true)
       setActionError(null)
       const note = noteText.trim()
-      onMarkActed(hint, note || undefined)
+      const finish = overviewAnswer?.begin(hint, note || undefined)
       try {
         const result = await answerOverviewPermission({
           sessionId: item.sessionId,
           option,
           note,
           action: hint,
-          respond: (optionId, responseNote) =>
-            respondToPermission(item.sessionId, permission.requestId, optionId, responseNote),
+          respond: async (optionId, responseNote) => {
+            try {
+              await respondToPermission(
+                item.sessionId,
+                permission.requestId,
+                optionId,
+                responseNote,
+              )
+              finish?.('succeeded')
+            } catch (caught) {
+              finish?.(answeredBy(caught) !== undefined ? 'answered_elsewhere' : 'failed')
+              throw caught
+            }
+          },
         })
         if (result.noteError !== null && result.retryNote) {
           const noteError = result.noteError
@@ -338,7 +352,9 @@ export function HomeBlockingEntryBody({
           setNoteText('')
         }
       } catch (caught) {
-        if (answeredBy(caught) === undefined) {
+        const by = answeredBy(caught)
+        finish?.(by !== undefined ? 'answered_elsewhere' : 'failed')
+        if (by === undefined) {
           setActionError(errorMessage(caught))
         }
       } finally {
@@ -520,15 +536,27 @@ export function HomeBlockingEntryBody({
       setBusy(true)
       setActionError(null)
       const note = noteText.trim()
-      onMarkActed(hint, note || undefined)
+      const finish = overviewAnswer?.begin(hint, note || undefined)
       try {
         const result = await answerOverviewPermission({
           sessionId: item.sessionId,
           option,
           note,
           action: hint,
-          respond: (optionId, responseNote) =>
-            respondToPermission(item.sessionId, permission.requestId, optionId, responseNote),
+          respond: async (optionId, responseNote) => {
+            try {
+              await respondToPermission(
+                item.sessionId,
+                permission.requestId,
+                optionId,
+                responseNote,
+              )
+              finish?.('succeeded')
+            } catch (caught) {
+              finish?.(answeredBy(caught) !== undefined ? 'answered_elsewhere' : 'failed')
+              throw caught
+            }
+          },
         })
         if (result.noteError !== null && result.retryNote) {
           setActionError(t('workbench.stage.noteSendFailed'))
@@ -537,7 +565,9 @@ export function HomeBlockingEntryBody({
           setNoteText('')
         }
       } catch (caught) {
-        if (answeredBy(caught) === undefined) {
+        const by = answeredBy(caught)
+        finish?.(by !== undefined ? 'answered_elsewhere' : 'failed')
+        if (by === undefined) {
           setActionError(errorMessage(caught))
         }
       } finally {
