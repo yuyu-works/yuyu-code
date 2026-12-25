@@ -745,6 +745,7 @@ import { sessionChangeRequests } from './host/session-changes'
 import { BridgeCalls } from './host/bridge-calls'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
+import { IdleArchivePause, jsonFileSource } from './host/idle-archive-pause'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
 import {
   LIMIT_MERGE_MS,
@@ -863,10 +864,15 @@ export class AgentHost {
   private readonly media: MediaService
   /** yuyu: The files of what waits for the user in a session's or task's own cards. */
   private readonly cardFiles: Pick<JsonFile<unknown>, 'unread'>[] = []
+  /** yuyu: Tracks unreadable files pausing auto-archive and watches `state/` for recovery. */
+  private readonly idleArchivePause: IdleArchivePause
   /** yuyu: Some stored task could not be read, so what is still open is not known. */
   private tasksUnread = false
   /** Archives the sessions left without activity for as long as the user chose. */
   private readonly idleArchiver = new IdleArchiver({
+    refresh: async (sweepDue) => {
+      if (sweepDue || this.idleArchivePause.paused) await this.idleArchivePause.refresh()
+    },
     now: () => Date.now(),
     days: () =>
       effectiveIdleArchiveDays(
@@ -1879,6 +1885,18 @@ export class AgentHost {
         this.sessions.decisionTitleAndContext(sessionId, entryId),
     })
     this.damaged = new DamagedRecords(options.userDataPath, log)
+    this.idleArchivePause = new IdleArchivePause({
+      stateDir: path.join(options.userDataPath, 'state'),
+      active: () =>
+        effectiveIdleArchiveDays(
+          this.settings.archiveInactiveDays,
+          this.settings.archiveInactiveConfirmedDays,
+        ) !== null,
+      watchState: options.watchState,
+      onChanged: (files) => this.hub.broadcast({ type: 'idleArchive.changed', pause: { files } }),
+      onResumed: () => this.idleArchiver.resume(),
+      log,
+    })
     const inboxFile = agentInboxFile(options.userDataPath, log)
     this.cardFiles.push(inboxFile)
     this.agentInbox = new AgentInboxStore({
@@ -2673,6 +2691,7 @@ export class AgentHost {
           createWorker: options.threadWorker,
           deferSearchIndex: true,
           log,
+          onRecovered: () => void this.idleArchivePause.refresh(),
         })
       : null
     this.artifacts = new ArtifactStore({
@@ -5602,6 +5621,19 @@ export class AgentHost {
     const taskGit = createTaskGit(this.execRunner.exec)
     const cardsFile = suggestionsFile(options.userDataPath, log)
     this.cardFiles.push(cardsFile)
+    this.idleArchivePause.add(
+      this.damaged,
+      this.sessions.idleArchivePauseSource(),
+      this.bots.unreadWork(),
+      this.dispatcher.unreadSource(),
+      jsonFileSource(inboxFile),
+      jsonFileSource(cardsFile),
+      {
+        holdFiles: () =>
+          this.tasksUnread ? [path.join(options.userDataPath, 'state', 'threads.db')] : [],
+        refresh: () => Promise.resolve(),
+      },
+    )
     this.workflowSuggestions = new WorkflowSuggestions({
       file: cardsFile,
       dir: path.join(options.userDataPath, 'workflow-cards'),
@@ -5946,10 +5978,19 @@ export class AgentHost {
       tasksById: storedTaskIds ? tasksById : null,
       unreadTaskIds: new Set(storedTaskIds?.filter((id) => !tasksById.has(id))),
     })
+    const threadsStatus = await host.threads?.ready.catch(() => 'unavailable' as const)
+    await host.damaged.refresh()
+    const threadsBackedUp =
+      threadsStatus === 'recovered' &&
+      host.damaged
+        .openWorkFiles()
+        .some((file) => path.basename(file).startsWith('threads.db.corrupt-'))
     host.tasksUnread =
       host.threads !== null &&
-      (storedTaskIds === null || storedTaskIds.some((id) => !tasksById.has(id)))
+      ((storedTaskIds === null && !threadsBackedUp) ||
+        (storedTaskIds !== null && storedTaskIds.some((id) => !tasksById.has(id))))
     await host.reminders.store.load()
+    await host.idleArchivePause.start()
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()
@@ -6803,6 +6844,7 @@ export class AgentHost {
     if (JSON.stringify(previous.idleSessions) !== JSON.stringify(next.idleSessions)) {
       this.idleRelease.notify()
     }
+    this.idleArchivePause.syncActive()
     if (
       JSON.stringify(resolveExternalMcpSettings(previous.mcp.kettu.external)) !==
       JSON.stringify(resolveExternalMcpSettings(next.mcp.kettu.external))
@@ -11404,6 +11446,7 @@ export class AgentHost {
       const reopenItems = this.fileAccessTools.pendingReopenItems()
       this.computerLive?.revoke('host_offline')
       this.fileAccessTools.shutdown()
+      this.idleArchivePause.stop()
       this.idleArchiver.stop()
       this.attachments.sent.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
@@ -12539,6 +12582,9 @@ export class AgentHost {
         (await this.damaged.take()).filter(
           ({ kind }) => kind !== 'sessions' && kind !== 'bot-requests' && kind !== 'bot-handoffs',
         ), // yuyu: ours
+      'sessions.idleArchivePause': async () => ({
+        files: await this.idleArchivePause.refresh(),
+      }), // yuyu: ours
       'sessions.stopTask': ({ sessionId, taskId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.stopTask(sessionId, taskId)
@@ -13028,9 +13074,11 @@ export class AgentHost {
       'sessions.unreadable': ({ seen }) =>
         unreadableNotices([sessions.unreadable, ...this.bots.unreadable], seen),
       'sessions.countInactive': async ({ days }) => {
+        const files = await this.idleArchivePause.refresh()
         const idleMs = days * IDLE_DAY_MS
-        const count = await sessions.countInactive(idleMs)
-        return { count: count + (await this.tasks.countInactive(idleMs)) }
+        const count =
+          (await sessions.countInactive(idleMs)) + (await this.tasks.countInactive(idleMs))
+        return files.length > 0 ? { count, paused: { files } } : { count }
       },
       'sessions.removeEmpty': ({ keep }) => sessions.removeEmptyOnce(keep),
       'sessions.takeReturned': ({ sessionId }, { portId }) =>

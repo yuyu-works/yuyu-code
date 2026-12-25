@@ -2,6 +2,7 @@
 
 import os from 'node:os'
 import path from 'node:path'
+import type { FSWatcher } from 'node:fs'
 import { cp, mkdir, rename, rm, stat } from 'node:fs/promises'
 import type { PinnedMigrator } from '@shared/migration-contract'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
@@ -54,6 +55,8 @@ export interface HostOptions {
   ensureProtocolBridge?: (onProgress: (percent: number) => void) => Promise<string>
   /** Optional protocol conversion sidecar spawner override for tests. */
   spawnProtocolBridge?: SpawnBridgeHelper
+  /** yuyu: Optional state-folder watcher override for tests. */
+  watchState?: (dir: string, listener: () => void) => Pick<FSWatcher, 'close' | 'on'>
   /**
    * What the daemon's own entries in agents' files run, its `kettu` command; the desktop app's
    * run the bridge itself.

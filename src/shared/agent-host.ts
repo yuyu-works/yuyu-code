@@ -12,7 +12,7 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
-import type { IdleArchiveDays } from './idle-archive'
+import type { IdleArchiveDays, IdleArchivePause } from './idle-archive'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -4086,6 +4086,8 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   }
   // yuyu: the files that did not all read since the last time anyone asked, each told once
   'host.takeDamagedRecords': { params: void; result: DamagedRecordsNotice[] }
+  // yuyu: unreadable records or backup copies currently pausing auto-archive on this host
+  'sessions.idleArchivePause': { params: void; result: IdleArchivePause }
   // Stops one background task of the session, as the session board's Stop does.
   'sessions.stopTask': { params: { sessionId: string; taskId: string }; result: void }
   // The end of a background task's output, at most 8 KiB, for the session board.
@@ -4514,7 +4516,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // The damaged files the user has not been told of; `seen` marks those with these ids as told.
   'sessions.unreadable': { params: { seen?: string[] }; result: UnreadableNotice[] }
   // How many sessions, and yuyu: tasks, archiving after these days without activity would take now.
-  'sessions.countInactive': { params: { days: IdleArchiveDays }; result: { count: number } }
+  'sessions.countInactive': {
+    params: { days: IdleArchiveDays }
+    result: { count: number; paused?: IdleArchivePause }
+  }
   // Messages the host kept to give back, oldest first, for a session or for New session (null);
   // with no sessionId, every one.
   'sessions.takeReturned': { params: { sessionId?: string | null }; result: ReturnedMessage[] }
@@ -5898,6 +5903,7 @@ export const HOST_METHODS = [
   'host.shortage.unwatch', // yuyu: ours
   'host.shortage.stop', // yuyu: ours
   'host.takeDamagedRecords', // yuyu: ours
+  'sessions.idleArchivePause', // yuyu: ours
   'sessions.stopTask',
   'sessions.taskOutput',
   'sessions.taskLog',
@@ -6522,6 +6528,7 @@ export type HostEvent =
     }
   | { type: 'usage.status'; status: UsageStatus }
   | { type: 'idleRelease.changed'; state: IdleReleaseState }
+  | { type: 'idleArchive.changed'; pause: IdleArchivePause } // yuyu: ours
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
   // yuyu: to a port watching for a shortage; null once there is room again

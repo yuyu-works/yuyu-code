@@ -301,6 +301,8 @@ export interface TestHostOptions {
   teamAdapter?: HostOptions['teamAdapter']
   /** What shows a folder in the file manager. */
   revealPath?: HostOptions['revealPath']
+  /** yuyu: State-folder watcher override for tests. */
+  watchState?: HostOptions['watchState']
   projectDir?: string
   resolveEnv?: HostOptions['resolveEnv']
   /** The program that stands in for the MCP bridge; without it the host has none. */
@@ -593,6 +595,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     launcher,
     teamAdapter: options.teamAdapter,
     revealPath: options.revealPath,
+    ...(options.watchState ? { watchState: options.watchState } : {}),
     resolveEnv:
       options.resolveEnv ??
       (async ({ baseEnv }) => ({

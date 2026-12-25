@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-write'
@@ -170,6 +170,37 @@ describe('the entries kept aside', () => {
     expect(await copies()).toHaveLength(1)
   })
 
+  it('are left alone and hold everything when they cannot be read or copied', async () => {
+    const list = listOf(session('a'), null)
+    const cases: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
+      // Reading a folder fails for every user on every system.
+      ['read', () => mkdir(kept()), async () => (await stat(kept())).isDirectory()],
+      ['copied', () => writeFile(kept(), 'broken'), () => readFile(kept(), 'utf8')],
+    ]
+    for (const [what, damage, content] of cases) {
+      await rm(state, { recursive: true, force: true })
+      await mkdir(state)
+      await writeFile(file, list)
+      await damage()
+      const before = await content()
+      if (what === 'copied') {
+        vi.spyOn(
+          UnreadableEntries.prototype as unknown as { copyOf(target: string): Promise<string> },
+          'copyOf',
+        ).mockRejectedValueOnce(new Error('ENOSPC'))
+      }
+      const { store, unreadable } = await load()
+      expect(store.readOnly, what).toBe(true)
+      expect(unreadable.stateUnread, what).toBe(true)
+      expect(unreadable.stateHoldFiles(), what).toEqual([kept()])
+      expect(unreadable.mayHold('x'), what).toBe(true)
+      // What was found in the list meanwhile is not written over it either.
+      expect(await copies(), what).toHaveLength(1)
+      expect(await content(), what).toEqual(before)
+      expect(await readFile(file, 'utf8'), what).toBe(list)
+    }
+  })
+
   it('take on the copies of a damaged database once', async () => {
     const entries = new UnreadableEntries(
       path.join(state, 'bots-requests.json'),
@@ -319,6 +350,88 @@ describe('the entries kept aside', () => {
     expect(withOther.mayName('parentHandoffId', 'ho-parent')).toBe(false)
     expect(withOther.mayName('parentHandoffId', 'ho-another')).toBe(true)
   })
+
+  it('keeps revision unchanged and preserves entries on refresh until every copy is removed', async () => {
+    await writeFile(file, listOf(session('a'), { ...session('b'), createdAt: 'yesterday' }))
+    await load()
+    await writeFile(file, listOf(session('a'), { ...session('c'), origin: 7 }))
+    const { unreadable } = await load()
+    const [first, second] = (await copies()).sort()
+    expect(first).toBeTruthy()
+    expect(second).toBeTruthy()
+    const revBefore = unreadable.revision
+
+    // Removing one of two copies must not bump revision and must keep entries held by the other.
+    await rm(path.join(state, first!))
+    await unreadable.refresh()
+    expect(unreadable.revision).toBe(revBefore)
+    expect(unreadable.any).toBe(true)
+    expect(unreadable.mayHold('b')).toBe(true)
+    expect(unreadable.mayHold('c')).toBe(true)
+    expect(unreadable.holdFiles()).toEqual([path.join(state, second!)])
+
+    // Removing the last copy clears entries without bumping revision.
+    await rm(path.join(state, second!))
+    await unreadable.refresh()
+    expect(unreadable.revision).toBe(revBefore)
+    expect(unreadable.any).toBe(false)
+    expect(unreadable.mayHold('b')).toBe(false)
+    expect(unreadable.holdFiles()).toEqual([])
+    expect(JSON.parse(await readFile(kept(), 'utf8'))).toMatchObject({ copies: [], entries: [] })
+  })
+
+  it('does not clear entries on refresh when strict state write failed in settle or lose', async () => {
+    // settle(): write(true) fails -> bad record remains in the live file even if copy is deleted.
+    const original = listOf(session('a'), { ...session('b'), createdAt: 'yesterday' })
+    await writeFile(file, original)
+    const unblockSettle = blockFileWrites(kept())
+    const entries = new UnreadableEntries(file, 'sessions', log)
+    await expect(
+      entries.settle([{ list: 'sessions', value: { ...session('b'), createdAt: 'yesterday' } }]),
+    ).rejects.toThrow()
+    const [copy] = await copies()
+    expect(copy).toBeTruthy()
+    await rm(path.join(state, copy!))
+    await entries.refresh()
+    expect(entries.any).toBe(true)
+    expect(entries.mayHold('b')).toBe(true)
+    expect(entries.holdFiles()).toEqual([file])
+    unblockSettle()
+
+    // lose(): write(true) fails -> whole file stays unreadable even if copy is deleted.
+    await rm(kept(), { force: true })
+    await writeFile(file, '{ not json')
+    const unblockLose = blockFileWrites(kept())
+    const lost = new UnreadableEntries(file, 'sessions', log)
+    await expect(lost.lose()).rejects.toThrow()
+    const [lostCopy] = await copies()
+    expect(lostCopy).toBeTruthy()
+    await rm(path.join(state, lostCopy!))
+    await lost.refresh()
+    expect(lost.any).toBe(true)
+    expect(lost.mayHold('x')).toBe(true)
+    expect(lost.holdFiles()).toEqual([file])
+    unblockLose()
+  })
+
+  it('does not treat an unreadable backup (EACCES) as removed on refresh', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return
+    await writeFile(file, listOf(session('a'), { ...session('b'), createdAt: 'yesterday' }))
+    const { unreadable } = await load()
+    const [copy] = await copies()
+    expect(copy).toBeTruthy()
+
+    await chmod(state, 0o000)
+    try {
+      await expect(stat(path.join(state, copy!))).rejects.toMatchObject({ code: 'EACCES' })
+      await unreadable.refresh()
+      expect(unreadable.any).toBe(true)
+      expect(unreadable.mayHold('b')).toBe(true)
+      expect(unreadable.holdFiles()).toEqual([path.join(state, copy!)])
+    } finally {
+      await chmod(state, 0o700)
+    }
+  })
 })
 
 describe('rows of a database that do not read', () => {
@@ -444,5 +557,60 @@ describe('rows of a database that do not read', () => {
     await entries.noteDatabase('bots.db', 'botRecords')
     expect(entries.any).toBe(false)
     expect(entries.notices()).toEqual([])
+  })
+
+  it('releases removed copy rows on refresh while keeping others, persists dealtWith, and stays clear after restart', async () => {
+    let clock = NOW
+    const live = new UnreadableEntries(path.join(state, 'bots-requests.json'), 'botRequests', log)
+    const makeStore = () =>
+      new UnreadableRows(
+        database(),
+        'botRecords',
+        log,
+        (values) => live.noteLive('requests', values),
+        () => clock,
+        (keptRows) => live.keepLive('requests', keptRows),
+      )
+
+    const first = makeStore()
+    await first.load()
+    first.note([NEWER])
+    await first.check(async () => true)
+    clock += 1_000
+    first.note([BROKEN])
+    await first.settled()
+
+    const [copyNewer, copyBroken] = (await copiesOfRows()).sort()
+    expect(copyNewer).toBeTruthy()
+    expect(copyBroken).toBeTruthy()
+    expect(first.holdFiles().sort()).toEqual([
+      path.join(state, copyNewer!),
+      path.join(state, copyBroken!),
+    ])
+    expect(live.mayHold('req-newer')).toBe(true)
+    expect(live.mayHold('other-id')).toBe(true)
+
+    // Remove only the first copy: NEWER is released and recorded in dealtWith, BROKEN stays held.
+    await rm(path.join(state, copyNewer!))
+    await first.refresh()
+    expect(first.holdFiles()).toEqual([path.join(state, copyBroken!)])
+    expect(live.any).toBe(true)
+    expect(live.mayHold('other-id')).toBe(true)
+    const persisted = JSON.parse(await readFile(notes(), 'utf8')) as {
+      copies: { name: string }[]
+      dealtWith: string[]
+    }
+    expect(persisted.copies.map(({ name }) => name)).toEqual([copyBroken])
+    expect(persisted.dealtWith).toHaveLength(1)
+
+    // Remove the second copy: live clears completely and persists dealtWith for both rows.
+    await rm(path.join(state, copyBroken!))
+    await first.refresh()
+    expect(first.holdFiles()).toEqual([])
+    expect(live.any).toBe(false)
+    expect(live.mayHold('req-newer')).toBe(false)
+
+    // After restart, neither previously dealt-with row holds back again.
+    expect(await start([NEWER, BROKEN])).toMatchObject({ held: [], told: [] })
   })
 })

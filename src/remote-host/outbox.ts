@@ -1298,6 +1298,7 @@ const WHOLE_STATES: ReadonlySet<string> = new Set([
   'usage.status',
   'usage.externalQuotasChanged',
   'idleRelease.changed',
+  'idleArchive.changed', // yuyu: ours
   'providers.changed',
   'protocolBridge.changed',
   'ssh.leases',

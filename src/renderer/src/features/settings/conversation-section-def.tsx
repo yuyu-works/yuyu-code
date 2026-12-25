@@ -7,7 +7,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { useIdleArchiveChoice } from './idle-archive-choice'
-import { IdleArchive } from './idle-archive-row'
+import { IdleArchive, IdleArchiveDescription } from './idle-archive-row'
 import type { RowDef, SectionDef } from './model'
 import {
   AutoTranslateThoughts,
@@ -192,6 +192,7 @@ export function useConversationSection(): SectionDef {
         description: idleArchive.waiting
           ? t('conversation.archiveInactive.waiting', { days: idleArchive.days })
           : undefined,
+        rich: <IdleArchiveDescription />,
         group: group('archive', t('conversation.groups.archive')),
         render: () => <IdleArchive />,
       },
