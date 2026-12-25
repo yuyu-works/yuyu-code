@@ -72,29 +72,34 @@ export function FailedTurnActions({
   error: string
 }) {
   const { content, retrying, failed, retry } = useFailedTurnRetry(sessionId, entryId)
+  const kept = useKeptPage(sessionId)
   const agentId = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.agentId)
   const hostId = useSessionsStore((s) => {
     const summary = s.byId[sessionId]
     return summary ? hostOfSession(summary) : null
   })
-  if (!content) return null
+  if (!content && !kept) return null
   return (
     <>
       <FailedActions
         className="col-start-2 mt-2 min-w-0"
-        onRetry={() => retry()}
+        onRetry={content ? () => retry() : undefined}
         retrying={retrying}
         report={{ hostId, sessionId, ...(agentId ? { agentId } : {}) }}
         origin="turn"
         error={error}
       >
-        <BotWorkRetryActions
-          sessionId={sessionId}
-          noticeId={entryId}
-          retrying={retrying}
-          onChoose={retry}
-        />
-        <ProviderSettingsButton sessionId={sessionId} />
+        {content && (
+          <>
+            <BotWorkRetryActions
+              sessionId={sessionId}
+              noticeId={entryId}
+              retrying={retrying}
+              onChoose={retry}
+            />
+            <ProviderSettingsButton sessionId={sessionId} />
+          </>
+        )}
       </FailedActions>
       {failed && (
         <p className="col-start-2 mt-1 min-w-0 text-small wrap-anywhere text-danger">{failed}</p>
@@ -166,6 +171,7 @@ export function ProtocolConversionFailedActions({
  */
 export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; entryId: string }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const lastTurn = useSessionsStore((s) => s.byId[sessionId]?.lastTurn)
   const fallbackContextTokens = useThreadsStore((s) => {
     const usage = s.replicas[sessionId]?.state?.session.usage
@@ -242,6 +248,7 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
       : t('continueLimit.planned', { time: resetTime(display.continuesAt) })
     : t('continueLimit.off')
   const stop = (): void => {
+    if (pageIsKept(sessionId)) return
     setStopping(true)
     host('sessions.cancelContinue', { sessionId })
       .catch(() => toast(t('continueLimit.cancelFailed')))
@@ -266,7 +273,13 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
         </span>
       </span>
       {planned && (
-        <Button type="button" variant="outline" size="xs" disabled={stopping} onClick={stop}>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={stopping || kept}
+          onClick={stop}
+        >
           {t('continueLimit.cancel')}
         </Button>
       )}
@@ -303,6 +316,7 @@ export function RecoveredTurnFailedNotice({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const [expanded, setExpanded] = useState(false)
   const [dismissing, setDismissing] = useState(false)
   const revealNonce = useFindRevealNonce(sessionId, entryId)
@@ -316,7 +330,7 @@ export function RecoveredTurnFailedNotice({
   const fullError = description ? `${title}\n${description}` : title
 
   const dismiss = (): void => {
-    if (dismissing) return
+    if (pageIsKept(sessionId) || dismissing) return
     setDismissing(true)
     dismissTurnFailedNotice(sessionId, entryId).catch(() => {
       setDismissing(false)
@@ -377,7 +391,7 @@ export function RecoveredTurnFailedNotice({
           className="ks-recovered-notice__dismiss"
           aria-label={t('thread.turnFailedRecovered.dismiss')}
           title={t('thread.turnFailedRecovered.dismiss')}
-          disabled={dismissing}
+          disabled={dismissing || kept}
           onClick={dismiss}
         >
           <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={1.9} aria-hidden />

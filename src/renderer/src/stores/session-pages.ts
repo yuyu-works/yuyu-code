@@ -52,14 +52,7 @@ function asks(entry: ThreadEntry): boolean {
     case 'tool':
       return false
     case 'notice':
-      return (
-        entry.severity === 'error' ||
-        entry.cause === 'agent_stopped' ||
-        entry.cause === 'out_of_credit' ||
-        entry.cause === 'turn_failed' ||
-        entry.cause === 'protocol_conversion_failed' ||
-        entry.cause === 'update_resume_blocked'
-      )
+      return false
     case 'decision':
       return entry.status === 'waiting'
     case 'browser_origin':

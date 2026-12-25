@@ -14,8 +14,11 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import * as messageScroller from '@renderer/components/ui/message-scroller'
 import { SessionView } from '@renderer/features/session/session-view'
 import { Thread } from '@renderer/features/session/thread'
+import SideChatPane from '@renderer/features/side-chat/side-chat-rail'
+import { PreviewFloatingChat } from '@renderer/features/files/preview-floating-chat'
 import { Composer } from '@renderer/features/session/composer/composer'
 import { ChangesCard } from '@renderer/features/session/entries/changes-card'
+import { NoticeEntry } from '@renderer/features/session/entries/basic'
 import { ReplyFooter, UserActions } from '@renderer/features/session/entries/message-actions'
 import { MultiSessionMenuItems, SessionMenuItems } from '@renderer/features/sidebar/session-menu'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -28,6 +31,8 @@ import { forgetSession, rewatchAll, useThreadsStore, type Replica } from '@rende
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { shownPage } from '@renderer/stores/session-pages'
+import { setPreviewChatDraft, setPreviewChatMode } from '@renderer/stores/preview-chat'
+import { askSide, steerSide, unqueueSide } from '@renderer/stores/side-chat'
 import { emitAppEvent } from '@renderer/app/events'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -83,6 +88,37 @@ function snapshot(): SessionSnapshot {
     older: 500,
     plan: null,
   }
+}
+
+async function scrollToMessageByEvents(
+  viewport: HTMLElement,
+  content: HTMLElement,
+  messageId: string,
+): Promise<HTMLElement> {
+  let target = content.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
+  for (let attempt = 0; !target && attempt < 8; attempt++) {
+    viewport.scrollTop = 0
+    fireEvent.wheel(viewport, { deltaY: -400 })
+    fireEvent.scroll(viewport)
+    await settle()
+    target = content.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
+  }
+  if (!target) throw new Error(`Could not scroll to ${messageId}`)
+  const index = relativeMessageIndex(messageId)
+  viewport.scrollTop = index * 40
+  fireEvent.wheel(viewport, { deltaY: -400 })
+  fireEvent.scroll(viewport)
+  await settle()
+  return target
+}
+
+function relativeMessageIndex(messageId: string): number {
+  const order = useThreadsStore.getState().replicas[SESSION]?.state?.order ?? []
+  const numbers = order.flatMap((id) => {
+    const match = /^m(\d+)$/.exec(id)
+    return match ? [Number(match[1])] : []
+  })
+  return Number(messageId.slice(1)) - (numbers.length > 0 ? Math.min(...numbers) : 0)
 }
 
 beforeEach(() => {
@@ -146,6 +182,196 @@ afterEach(() => {
 })
 
 describe('returning to a reading position from a kept page', () => {
+  it.each([
+    'turn_failed',
+    'agent_stopped',
+    'out_of_credit',
+    'protocol_conversion_failed',
+    'update_resume_blocked',
+    undefined,
+  ] as const)('keeps the text of a saved %s notice while its actions wait', async (cause) => {
+    const page = snapshot()
+    const notice: ThreadEntry = {
+      kind: 'notice',
+      id: 'failure',
+      severity: 'error',
+      title: 'The previous turn failed',
+      description: 'The provider could not finish the request',
+      after: null,
+      ...(cause ? { cause } : {}),
+    }
+    page.entries = [page.entries[0]!, notice]
+    const install = (kept: boolean) => {
+      const replica = useThreadsStore.getState().replicas[SESSION]!
+      useThreadsStore.setState({
+        replicas: {
+          [SESSION]: {
+            ...replica,
+            state: threadFromSnapshot(kept ? shownPage(page) : page),
+            kept: kept || undefined,
+          },
+        },
+      })
+    }
+    install(true)
+    const guard = mountGuard()
+    const view = render(<NoticeEntry sessionId={SESSION} entryId="failure" />, guard.rootOptions)
+    await settle()
+    if (cause === 'out_of_credit') {
+      fireEvent.click(view.container.querySelector('button')!)
+      await settle()
+    }
+    expect(view.container.textContent).toContain(notice.title)
+    expect(view.container.textContent).toContain(notice.description)
+    const enabledActions = () =>
+      Array.from(view.container.querySelectorAll<HTMLButtonElement>('button'))
+        .filter((button) => !button.disabled)
+        .map((button) => button.textContent?.trim())
+    expect(
+      enabledActions().filter((label) => /retry|resume|continue|stop|dismiss/i.test(label ?? '')),
+    ).toEqual([])
+    if (cause === 'turn_failed') {
+      expect(enabledActions()).toContain('Report a problem')
+    }
+    act(() => install(false))
+    await settle()
+    if (cause === 'turn_failed' || cause === 'protocol_conversion_failed') {
+      expect(enabledActions()).toContain('Retry')
+    }
+    if (cause === 'protocol_conversion_failed') {
+      expect(enabledActions()).toContain('Use another provider')
+    }
+    if (cause === 'agent_stopped' || cause === 'update_resume_blocked') {
+      expect(enabledActions()).toContain('Resume')
+    }
+    guard.expectNoCrash('Saved error notice')
+  })
+
+  it('holds scheduled-continue cancellation until the notice is current', async () => {
+    const page = snapshot()
+    page.entries = [
+      page.entries[0]!,
+      {
+        kind: 'notice',
+        id: 'failure',
+        severity: 'error',
+        cause: 'turn_failed',
+        title: 'The plan limit stopped this turn',
+        after: null,
+      },
+    ]
+    useSessionsStore.setState((state) => ({
+      byId: {
+        ...state.byId,
+        [SESSION]: {
+          ...state.byId[SESSION]!,
+          lastTurn: {
+            reason: 'limit',
+            endedAt: Date.now(),
+            continuesAt: Date.now() + 60_000,
+          },
+        },
+      },
+    }))
+    const replica = useThreadsStore.getState().replicas[SESSION]!
+    useThreadsStore.setState({
+      replicas: {
+        [SESSION]: {
+          ...replica,
+          state: threadFromSnapshot(page),
+          kept: true,
+        },
+      },
+    })
+    const view = render(<NoticeEntry sessionId={SESSION} entryId="failure" />)
+    await settle()
+    const stop = () =>
+      Array.from(view.container.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent?.trim() === 'Cancel auto-continue',
+      )
+    if (stop()) fireEvent.click(stop()!)
+    expect(
+      refreshes.filter((request) => request.method === 'sessions.cancelContinue'),
+    ).toHaveLength(0)
+    act(() =>
+      useThreadsStore.setState({
+        replicas: {
+          [SESSION]: {
+            ...replica,
+            state: threadFromSnapshot(page),
+            kept: undefined,
+          },
+        },
+      }),
+    )
+    await settle()
+    expect(stop()).toBeDefined()
+    fireEvent.click(stop()!)
+    expect(
+      refreshes.filter((request) => request.method === 'sessions.cancelContinue'),
+    ).toHaveLength(1)
+  })
+
+  it('keeps recovered error details readable while dismissal waits for the snapshot', async () => {
+    const page = snapshot()
+    page.entries = [
+      {
+        kind: 'notice',
+        id: 'failure',
+        severity: 'error',
+        cause: 'turn_failed',
+        title: 'A recovered failure',
+        description: 'Full failure details',
+        after: null,
+      },
+      page.entries[0]!,
+    ]
+    const replica = useThreadsStore.getState().replicas[SESSION]!
+    useThreadsStore.setState({
+      replicas: {
+        [SESSION]: {
+          ...replica,
+          state: threadFromSnapshot(page),
+          kept: true,
+        },
+      },
+    })
+    const view = render(
+      <TooltipProvider>
+        <NoticeEntry sessionId={SESSION} entryId="failure" />
+      </TooltipProvider>,
+    )
+    await settle()
+    fireEvent.click(
+      view.container.querySelector<HTMLButtonElement>('.ks-recovered-notice__toggle-btn')!,
+    )
+    expect(view.container.textContent).toContain('Full failure details')
+    expect(view.container.querySelector('.ks-recovered-notice__detail button')).not.toBeNull()
+    const dismiss = () =>
+      view.container.querySelector<HTMLButtonElement>('.ks-recovered-notice__dismiss')
+    if (dismiss()) fireEvent.click(dismiss()!)
+    expect(refreshes.filter((request) => request.method === 'sessions.dismissNotice')).toHaveLength(
+      0,
+    )
+    act(() =>
+      useThreadsStore.setState({
+        replicas: {
+          [SESSION]: {
+            ...replica,
+            state: threadFromSnapshot(page),
+            kept: undefined,
+          },
+        },
+      }),
+    )
+    await settle()
+    expect(dismiss()?.disabled).toBe(false)
+    fireEvent.click(dismiss()!)
+    expect(refreshes.filter((request) => request.method === 'sessions.dismissNotice')).toHaveLength(
+      1,
+    )
+  })
+
   it('shows the kept tail while the host snapshot is still pending', async () => {
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
@@ -179,6 +405,7 @@ describe('returning to a reading position from a kept page', () => {
 
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+    await settle()
     const viewport = document.querySelector<HTMLElement>(
       '[data-kettu-region="thread"] [aria-label]',
     )!
@@ -197,7 +424,7 @@ describe('returning to a reading position from a kept page', () => {
       .mockImplementation(function (this: HTMLElement) {
         if (this === viewport) return new DOMRect(0, 0, 500, 500)
         if (this.parentElement === content && this.dataset.messageId) {
-          const index = Array.from(content.children).indexOf(this)
+          const index = relativeMessageIndex(this.dataset.messageId ?? '')
           const top = index * 40 - viewport.scrollTop
           return new DOMRect(0, top, 300, 40)
         }
@@ -207,7 +434,7 @@ describe('returning to a reading position from a kept page', () => {
     try {
       await settle()
       const firstRead = refreshes.find((request) => request.method === 'sessions.open')!
-      const initialTarget = content.querySelector<HTMLElement>('[data-message-id="m30"]')!
+      const initialTarget = await scrollToMessageByEvents(viewport, content, 'm30')
       const initialTop = initialTarget.getBoundingClientRect().top
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 450))
@@ -226,6 +453,7 @@ describe('returning to a reading position from a kept page', () => {
       await act(async () => {
         firstRead.answer(newer)
         await settle()
+        await new Promise((resolve) => setTimeout(resolve, 450))
       })
 
       const target = content.querySelector<HTMLElement>('[data-message-id="m30"]')!
@@ -233,6 +461,305 @@ describe('returning to a reading position from a kept page', () => {
       guard.expectNoCrash('Replacing a kept reading window')
     } finally {
       layout.mockRestore()
+    }
+  })
+
+  it('keeps the item reached by scrolling in the saved page at the same height after replacement', async () => {
+    const kept = snapshot()
+    kept.entries = Array.from({ length: 60 }, (_, index) => ({
+      kind: 'user' as const,
+      id: `m${index}`,
+      content: [{ type: 'text' as const, text: `Message ${index}` }],
+      at: index,
+    }))
+    const existing = useThreadsStore.getState().replicas[SESSION]!
+    useThreadsStore.setState((current) => ({
+      replicas: {
+        ...current.replicas,
+        [SESSION]: { ...existing, state: threadFromSnapshot(kept), older: 100, kept: true },
+      },
+    }))
+    const guard = mountGuard()
+    render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+    await settle()
+    guard.expectNoCrash('Mounting the manually scrolled kept page')
+    const viewport = document.querySelector<HTMLElement>(
+      '[data-kettu-region="thread"] [aria-label]',
+    )!
+    const content = document.querySelector<HTMLElement>('.ks-thread__column')!
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 10_000 })
+    Object.defineProperty(viewport, 'scrollTo', {
+      configurable: true,
+      value: ({ top }: { top: number }) => {
+        viewport.scrollTop = top
+      },
+    })
+    const originalRect = HTMLElement.prototype.getBoundingClientRect
+    const layout = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === viewport) return new DOMRect(0, 0, 500, 500)
+        if (this.parentElement === content && this.dataset.messageId) {
+          const index = relativeMessageIndex(this.dataset.messageId ?? '')
+          return new DOMRect(0, index * 40 - viewport.scrollTop, 300, 40)
+        }
+        return originalRect.call(this)
+      })
+    try {
+      const target = await scrollToMessageByEvents(viewport, content, 'm30')
+      const top = target.getBoundingClientRect().top
+      const latest = snapshot()
+      latest.entries = Array.from({ length: 60 }, (_, index) => ({
+        kind: 'user' as const,
+        id: `m${index + 10}`,
+        content: [{ type: 'text' as const, text: `Message ${index + 10}` }],
+        at: index + 10,
+      }))
+      await act(async () => {
+        refreshes.find((request) => request.method === 'sessions.open')!.answer(latest)
+        await settle()
+        await new Promise((resolve) => setTimeout(resolve, 450))
+      })
+      const replacement = content.querySelector<HTMLElement>('[data-message-id="m30"]')
+      expect(replacement).not.toBeNull()
+      expect(
+        replacement!.getBoundingClientRect().top,
+        `scrollTop=${viewport.scrollTop}, marker=${content.querySelector('[data-return-item]')?.getAttribute('data-message-id')}`,
+      ).toBe(top)
+      guard.expectNoCrash('Keeping a manually scrolled item in place')
+    } finally {
+      layout.mockRestore()
+    }
+  })
+
+  it('loads the older page for the manually read item when the new page no longer has it', async () => {
+    const kept = snapshot()
+    kept.entries = Array.from({ length: 60 }, (_, index) => ({
+      kind: 'user' as const,
+      id: `m${index}`,
+      content: [{ type: 'text' as const, text: `Message ${index}` }],
+      at: index,
+    }))
+    const existing = useThreadsStore.getState().replicas[SESSION]!
+    useThreadsStore.setState((current) => ({
+      replicas: {
+        ...current.replicas,
+        [SESSION]: { ...existing, state: threadFromSnapshot(kept), older: 100, kept: true },
+      },
+    }))
+    const guard = mountGuard()
+    render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+    await settle()
+    const viewport = document.querySelector<HTMLElement>(
+      '[data-kettu-region="thread"] [aria-label]',
+    )!
+    const content = document.querySelector<HTMLElement>('.ks-thread__column')!
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 10_000 })
+    Object.defineProperty(viewport, 'scrollTo', {
+      configurable: true,
+      value: ({ top }: { top: number }) => {
+        viewport.scrollTop = top
+      },
+    })
+    const originalRect = HTMLElement.prototype.getBoundingClientRect
+    const layout = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === viewport) return new DOMRect(0, 0, 500, 500)
+        if (this.parentElement === content && this.dataset.messageId) {
+          const index = relativeMessageIndex(this.dataset.messageId ?? '')
+          return new DOMRect(0, index * 40 - viewport.scrollTop, 300, 40)
+        }
+        return originalRect.call(this)
+      })
+    try {
+      const target = await scrollToMessageByEvents(viewport, content, 'm30')
+      const top = target.getBoundingClientRect().top
+      const latest = snapshot()
+      latest.entries = Array.from({ length: 60 }, (_, index) => ({
+        kind: 'user' as const,
+        id: `m${index + 60}`,
+        content: [{ type: 'text' as const, text: `Message ${index + 60}` }],
+        at: index + 60,
+      }))
+      latest.older = 500
+      await act(async () => {
+        refreshes.find((request) => request.method === 'sessions.open')!.answer(latest)
+        await settle()
+      })
+      const olderRead = refreshes.findLast((request) => request.method === 'sessions.pageWindow')
+      expect(olderRead).toBeDefined()
+      await act(async () => {
+        olderRead!.answer({
+          entries: kept.entries,
+          older: null,
+          newer: null,
+        })
+        await settle()
+        await new Promise((resolve) => setTimeout(resolve, 450))
+      })
+      const restored = content.querySelector<HTMLElement>('[data-message-id="m30"]')
+      expect(restored).not.toBeNull()
+      expect(restored!.getBoundingClientRect().top).toBe(top)
+      expect(content.querySelector('[data-message-id="m119"]')).not.toBeNull()
+      guard.expectNoCrash('Loading the page under a manually read item')
+    } finally {
+      layout.mockRestore()
+    }
+  })
+
+  it('keeps the reader at a newer manual position instead of the saved one', async () => {
+    const kept = snapshot()
+    kept.entries = Array.from({ length: 60 }, (_, index) => ({
+      kind: 'user' as const,
+      id: `m${index}`,
+      content: [{ type: 'text' as const, text: `Message ${index}` }],
+      at: index,
+    }))
+    const existing = useThreadsStore.getState().replicas[SESSION]!
+    useThreadsStore.setState((current) => ({
+      replicas: {
+        ...current.replicas,
+        [SESSION]: { ...existing, state: threadFromSnapshot(kept), older: 100, kept: true },
+      },
+    }))
+    leaveThread(SESSION, { item: 'm30', entry: 'm30', offset: 18, from: 'm0', older: 100 })
+    const guard = mountGuard()
+    render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+    await settle()
+    const viewport = document.querySelector<HTMLElement>(
+      '[data-kettu-region="thread"] [aria-label]',
+    )!
+    const content = document.querySelector<HTMLElement>('.ks-thread__column')!
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 10_000 })
+    Object.defineProperty(viewport, 'scrollTo', {
+      configurable: true,
+      value: ({ top }: { top: number }) => {
+        viewport.scrollTop = top
+      },
+    })
+    const originalRect = HTMLElement.prototype.getBoundingClientRect
+    const layout = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === viewport) return new DOMRect(0, 0, 500, 500)
+        if (this.parentElement === content && this.dataset.messageId) {
+          const index = relativeMessageIndex(this.dataset.messageId ?? '')
+          return new DOMRect(0, index * 40 - viewport.scrollTop, 300, 40)
+        }
+        return originalRect.call(this)
+      })
+    try {
+      const target = await scrollToMessageByEvents(viewport, content, 'm20')
+      const top = target.getBoundingClientRect().top
+      const latest = snapshot()
+      latest.entries = Array.from({ length: 60 }, (_, index) => ({
+        kind: 'user' as const,
+        id: `m${index + 10}`,
+        content: [{ type: 'text' as const, text: `Message ${index + 10}` }],
+        at: index + 10,
+      }))
+      await act(async () => {
+        refreshes.find((request) => request.method === 'sessions.open')!.answer(latest)
+        await settle()
+        await new Promise((resolve) => setTimeout(resolve, 450))
+      })
+      const replacement = content.querySelector<HTMLElement>('[data-message-id="m20"]')
+      expect(replacement).not.toBeNull()
+      expect(replacement!.getBoundingClientRect().top).toBe(top)
+      guard.expectNoCrash('Keeping the reader’s newer position')
+    } finally {
+      layout.mockRestore()
+    }
+  })
+
+  it('keeps selected text anchored when the latest page replaces the saved page', async () => {
+    const kept = snapshot()
+    kept.entries = Array.from({ length: 60 }, (_, index) => ({
+      kind: 'user' as const,
+      id: `m${index}`,
+      content: [{ type: 'text' as const, text: `Message ${index}` }],
+      at: index,
+    }))
+    const existing = useThreadsStore.getState().replicas[SESSION]!
+    useThreadsStore.setState((current) => ({
+      replicas: {
+        ...current.replicas,
+        [SESSION]: { ...existing, state: threadFromSnapshot(kept), older: 100, kept: true },
+      },
+    }))
+    const guard = mountGuard()
+    render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+    await settle()
+    const viewport = document.querySelector<HTMLElement>(
+      '[data-kettu-region="thread"] [aria-label]',
+    )!
+    const content = document.querySelector<HTMLElement>('.ks-thread__column')!
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 10_000 })
+    Object.defineProperty(viewport, 'scrollTo', {
+      configurable: true,
+      value: ({ top }: { top: number }) => {
+        viewport.scrollTop = top
+      },
+    })
+    const originalRect = HTMLElement.prototype.getBoundingClientRect
+    const layout = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === viewport) return new DOMRect(0, 0, 500, 500)
+        if (this.parentElement === content && this.dataset.messageId) {
+          const index = relativeMessageIndex(this.dataset.messageId ?? '')
+          return new DOMRect(0, index * 40 - viewport.scrollTop, 300, 40)
+        }
+        return originalRect.call(this)
+      })
+    const originalGetSelection = document.getSelection.bind(document)
+    const getSelection = vi.spyOn(document, 'getSelection').mockImplementation(() => {
+      const selection = originalGetSelection()
+      if (!selection || selection.isCollapsed) return selection
+      return selection
+    })
+    try {
+      const target = await scrollToMessageByEvents(viewport, content, 'm30')
+      const top = target.getBoundingClientRect().top
+      const nativeSelection = document.getSelection()!
+      const selectedText = new Proxy(nativeSelection, {
+        get(object, key) {
+          if (key === 'isCollapsed') return false
+          if (key === 'anchorNode' || key === 'focusNode') return target
+          if (key === 'anchorOffset' || key === 'focusOffset') return 0
+          if (key === 'collapse') return () => {}
+          const value = Reflect.get(object, key, object) as unknown
+          return typeof value === 'function' ? value.bind(object) : value
+        },
+      })
+      getSelection.mockReturnValue(selectedText)
+      act(() => document.dispatchEvent(new Event('selectionchange')))
+      await settle()
+      const latest = snapshot()
+      latest.entries = Array.from({ length: 60 }, (_, index) => ({
+        kind: 'user' as const,
+        id: `m${index + 10}`,
+        content: [{ type: 'text' as const, text: `Message ${index + 10}` }],
+        at: index + 10,
+      }))
+      await act(async () => {
+        refreshes.find((request) => request.method === 'sessions.open')!.answer(latest)
+        await settle()
+        await new Promise((resolve) => setTimeout(resolve, 450))
+      })
+      const replacement = content.querySelector<HTMLElement>('[data-message-id="m30"]')
+      expect(replacement).not.toBeNull()
+      expect(replacement!.getBoundingClientRect().top).toBe(top)
+      expect(document.getSelection()?.isCollapsed).toBe(false)
+      guard.expectNoCrash('Keeping a selected reading position')
+    } finally {
+      layout.mockRestore()
+      getSelection.mockRestore()
     }
   })
 
@@ -541,6 +1068,7 @@ describe('returning to a reading position from a kept page', () => {
       'started',
       'message',
       'plan',
+      'notice',
       'compaction',
       'turn-end',
       'takeover',
@@ -883,6 +1411,144 @@ describe('returning to a reading position from a kept page', () => {
     guard.expectNoCrash('Sending from a kept page')
   })
 
+  it('holds side-chat and preview stop and clear actions until the snapshot arrives', async () => {
+    const kept = snapshot()
+    kept.session = {
+      ...kept.session,
+      status: 'running',
+      turnStartedAt: 1,
+      sideChat: {
+        route: 'fork',
+        answerAgent: null,
+        entries: [
+          {
+            id: 'side-entry',
+            question: 'Explain this',
+            quote: null,
+            agentId: 'claude-code',
+            route: 'fork',
+            status: 'answering',
+            answer: 'Working',
+            steps: [],
+            saw: null,
+            error: null,
+            askedAt: 1,
+            answeredAt: null,
+          },
+        ],
+        queue: [],
+        canSteer: true,
+      },
+    }
+    const replica = useThreadsStore.getState().replicas[SESSION]!
+    useThreadsStore.setState({
+      replicas: {
+        [SESSION]: {
+          ...replica,
+          state: threadFromSnapshot(kept),
+          kept: true,
+        },
+      },
+    })
+    const guard = mountGuard()
+    const view = render(
+      <TooltipProvider>
+        <SideChatPane sessionId={SESSION} />
+        <PreviewFloatingChat
+          panel="test-preview"
+          sessionId={SESSION}
+          paneRef={{ current: document.createElement('div') }}
+        />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    setPreviewChatMode('test-preview', 'expanded')
+    await settle()
+    const clear = view.container.querySelector<HTMLButtonElement>('[aria-label="Clear"]')!
+    const sideStop = view.container.querySelector<HTMLButtonElement>('.kc-stop')!
+    const previewStopWhileKept = view.container.querySelector<HTMLButtonElement>(
+      '[data-preview-chat-stop]',
+    )!
+    void unqueueSide(SESSION, 'queued-side')
+    void steerSide(SESSION, 'queued-side')
+    fireEvent.click(clear)
+    fireEvent.click(sideStop)
+    fireEvent.click(previewStopWhileKept)
+    expect(
+      refreshes.filter((request) =>
+        [
+          'sessions.sideClear',
+          'sessions.sideStop',
+          'sessions.cancel',
+          'sessions.sideUnqueue',
+          'sessions.sideSteer',
+        ].includes(request.method),
+      ),
+    ).toHaveLength(0)
+    void askSide(SESSION, 'A side-chat question', null)
+    setPreviewChatDraft(SESSION, 'A preview-chat question')
+    await settle()
+    const previewSend = view.container.querySelector<HTMLButtonElement>('[data-preview-chat-send]')!
+    expect(previewSend.disabled).toBe(false)
+    fireEvent.click(previewSend)
+    expect(
+      refreshes
+        .filter((request) => ['sessions.sideAsk', 'sessions.queue'].includes(request.method))
+        .map((request) => request.method)
+        .sort(),
+    ).toEqual(['sessions.queue', 'sessions.sideAsk'])
+    refreshes
+      .find((request) => request.method === 'sessions.queue')!
+      .answer({ itemId: 'side-send' })
+    await settle()
+    act(() =>
+      useThreadsStore.setState({
+        replicas: {
+          [SESSION]: {
+            ...replica,
+            state: threadFromSnapshot(kept),
+            kept: undefined,
+          },
+        },
+      }),
+    )
+    await settle()
+    const currentClear = view.container.querySelector<HTMLButtonElement>('[aria-label="Clear"]')!
+    const currentSideStop = view.container.querySelector<HTMLButtonElement>('.kc-stop')!
+    const currentPreviewStop = view.container.querySelector<HTMLButtonElement>(
+      '[data-preview-chat-stop]',
+    )!
+    expect(currentClear.disabled).toBe(false)
+    expect(currentSideStop.disabled).toBe(false)
+    expect(currentPreviewStop.disabled).toBe(false)
+    fireEvent.click(currentClear)
+    fireEvent.click(currentSideStop)
+    fireEvent.click(currentPreviewStop)
+    void unqueueSide(SESSION, 'queued-side')
+    void steerSide(SESSION, 'queued-side')
+    expect(
+      refreshes
+        .filter((request) =>
+          [
+            'sessions.sideClear',
+            'sessions.sideStop',
+            'sessions.cancel',
+            'sessions.sideUnqueue',
+            'sessions.sideSteer',
+          ].includes(request.method),
+        )
+        .map((request) => request.method)
+        .sort(),
+    ).toEqual([
+      'sessions.cancel',
+      'sessions.sideClear',
+      'sessions.sideSteer',
+      'sessions.sideStop',
+      'sessions.sideUnqueue',
+    ])
+    guard.expectNoCrash('Restoring side-chat and preview actions')
+  })
+
   it('disables row-menu session actions while its page is kept', async () => {
     const summary = useSessionsStore.getState().byId[SESSION]!
     const guard = mountGuard()
@@ -1013,6 +1679,71 @@ describe('returning to a reading position from a kept page', () => {
     })
     expect(viewport.scrollTop).toBe(restoredTop)
     guard.expectNoCrash('Returning session after reconnect')
+  })
+
+  it('lets an offline kept page scroll to its first entry after the saved position is placed', async () => {
+    const kept = snapshot()
+    kept.entries = Array.from({ length: 100 }, (_, index) => ({
+      kind: 'user' as const,
+      id: `m${index}`,
+      content: [{ type: 'text' as const, text: `Message ${index}` }],
+      at: index,
+    }))
+    const existing = useThreadsStore.getState().replicas[SESSION]!
+    useThreadsStore.setState((current) => ({
+      replicas: {
+        ...current.replicas,
+        [SESSION]: { ...existing, state: threadFromSnapshot(kept), older: 100, kept: true },
+      },
+    }))
+    leaveThread(SESSION, { item: 'm79', entry: 'm79', offset: 18, from: 'm0', older: 100 })
+    const guard = mountGuard()
+    render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+    await settle()
+    const viewport = document.querySelector<HTMLElement>(
+      '[data-kettu-region="thread"] [aria-label]',
+    )!
+    const content = document.querySelector<HTMLElement>('.ks-thread__column')!
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 10_000 })
+    Object.defineProperty(viewport, 'scrollTo', {
+      configurable: true,
+      value: ({ top }: { top: number }) => {
+        viewport.scrollTop = top
+      },
+    })
+    const originalRect = HTMLElement.prototype.getBoundingClientRect
+    const layout = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === viewport) return new DOMRect(0, 0, 500, 500)
+        if (this.parentElement === content && this.dataset.messageId) {
+          const index = relativeMessageIndex(this.dataset.messageId ?? '')
+          return new DOMRect(0, index * 40 - viewport.scrollTop, 300, 40)
+        }
+        return originalRect.call(this)
+      })
+    try {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 450))
+      })
+      expect(content.querySelector('[data-return-item]')?.getAttribute('data-message-id')).toBe(
+        'm79',
+      )
+      for (let attempt = 0; attempt < 12; attempt++) {
+        viewport.scrollTop = Math.max(0, viewport.scrollTop - 300)
+        fireEvent.wheel(viewport, { deltaY: -300 })
+        fireEvent.scroll(viewport)
+        await settle()
+        if (attempt === 0) expect(content.querySelector('[data-return-item]')).toBeNull()
+      }
+      expect(content.querySelector('[data-message-id="m0"]')).not.toBeNull()
+      expect(content.querySelector('[data-return-item]')).toBeNull()
+      expect(viewport.scrollTop).toBe(0)
+      guard.expectNoCrash('Scrolling an offline kept page')
+    } finally {
+      layout.mockRestore()
+    }
   })
 
   it('keeps the kept page visible and respects a reader scroll before the older page arrives', async () => {

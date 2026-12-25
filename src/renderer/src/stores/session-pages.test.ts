@@ -287,7 +287,7 @@ describe('kept session pages', () => {
     expect(app.replica('s1')!.state!.byId.t1).toMatchObject({ permission })
   })
 
-  it('keeps every waiting entry kind off a kept page and restores it with the snapshot', async () => {
+  it('keeps error notice text and holds other waiting entry kinds until the snapshot', async () => {
     const app = await launch([listed('s1')])
     const waiting = [
       { kind: 'tool', id: 'tool', permission: {} },
@@ -327,15 +327,24 @@ describe('kept session pages', () => {
     const page = snapshot('s1', 5, waiting)
 
     const shown = app.shownPage(page, listed('s1'))
-    expect(shown.entries).toHaveLength(1)
+    expect(shown.entries.map((entry) => entry.id)).toEqual([
+      'tool',
+      'stopped',
+      'credit',
+      'failed',
+      'conversion',
+      'resume',
+      'error',
+    ])
     expect(shown.entries[0]).toMatchObject({ kind: 'tool', id: 'tool', permission: null })
+    expect(shown.entries.slice(1).every((entry) => entry.kind === 'notice')).toBe(true)
     expect(page.entries).toHaveLength(waiting.length)
 
     await keptBefore(page)
     const reopened = await launch([listed('s1')])
     void reopened.focusSession('s1')
     await settle()
-    expect(reopened.replica('s1')!.state!.order).toEqual(['tool'])
+    expect(reopened.replica('s1')!.state!.order).toEqual(shown.entries.map((entry) => entry.id))
     asked[0]!.answer(page)
     await settle()
     expect(reopened.replica('s1')!.state!.order).toEqual(waiting.map((entry) => entry.id))
