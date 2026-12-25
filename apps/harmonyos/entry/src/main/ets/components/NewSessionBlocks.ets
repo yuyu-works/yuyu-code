@@ -15,6 +15,7 @@ import {
   boundProvidersFor,
   branchNameProblem,
   isOfficialDisabledFor,
+  matchesHarnessSearch,
   shortGitOid,
   shouldBlockNewSessionSignIn,
 } from '@yuyu/kit';
@@ -1645,7 +1646,7 @@ export struct NewSessionAgentSheet {
   private matches(row: AgentDisplayRow): boolean {
     const q = this.query.trim().toLowerCase();
     if (q.length === 0) return true;
-    return row.name.toLowerCase().includes(q) || row.id.toLowerCase().includes(q) || row.subtitle.toLowerCase().includes(q);
+    return matchesHarnessSearch(row.id, row.name, q) || row.subtitle.toLowerCase().includes(q);
   }
 
   private readyRows(): AgentDisplayRow[] {

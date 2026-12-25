@@ -319,3 +319,24 @@ export function curatedMcpPromptKey(serverId: string): string | null {
     ? CURATED_MCP_PROMPT_KEYS[serverId]!
     : null
 }
+
+export type PluginSandboxDetail =
+  | { key: 'redesign.needs.sandboxDomains'; domains: string }
+  | { key: 'redesign.needs.sandboxDomainsAndCustom'; domains: string }
+  | { key: 'redesign.needs.sandboxCustomOnly' }
+  | { key: 'plugin.script.runsNote' }
+
+/** Picks the Marketplace sandbox detail copy key and domain list from declared plugin permissions. */
+export function pluginSandboxDetail(permissions: readonly string[]): PluginSandboxDetail {
+  const domains = permissions
+    .filter((p) => p.startsWith('network:'))
+    .map((p) => p.slice('network:'.length))
+    .filter((domain) => domain.length > 0)
+  const hasCustom = permissions.includes('network.custom')
+  if (domains.length > 0) {
+    return hasCustom
+      ? { key: 'redesign.needs.sandboxDomainsAndCustom', domains: domains.join(', ') }
+      : { key: 'redesign.needs.sandboxDomains', domains: domains.join(', ') }
+  }
+  return hasCustom ? { key: 'redesign.needs.sandboxCustomOnly' } : { key: 'plugin.script.runsNote' }
+}

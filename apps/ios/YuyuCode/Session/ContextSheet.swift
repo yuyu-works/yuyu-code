@@ -650,17 +650,14 @@ struct ContextBar: View {
 private struct ContextListView: View {
   let list: ContextList
 
-  /// A skill's detail is Claude Code's own source key, such as `syncedSkills`; a plugin's skill
-  /// already names its plugin.
-  private var showsDetail: Bool { list.name.caseInsensitiveCompare("skills") != .orderedSame }
-
   var body: some View {
     List {
       ForEach(Array(list.items.enumerated()), id: \.offset) { _, item in
+        let row = item.displayRow(listName: list.name)
         HStack(alignment: .firstTextBaseline) {
           VStack(alignment: .leading, spacing: 2) {
-            Text(item.name).font(Typography.mono(14)).lineLimit(2)
-            if showsDetail, let detail = item.detail {
+            Text(row.name).font(Typography.mono(14)).lineLimit(2)
+            if let detail = row.detail {
               Text(detail).font(.footnote).foregroundStyle(.secondary)
             }
           }
