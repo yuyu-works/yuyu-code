@@ -118,6 +118,8 @@ internal fun buildRoutineChangeRows(
     resolveProjectName: (String) -> String,
     resolveAgentName: (String) -> String,
     isChinese: Boolean = YuyuStrings.isChinese(),
+    resolveModelName: (String, String?) -> String? = { _, model -> model },
+    resolveEffortName: (String, String?, String?) -> String? = { _, _, effort -> effort },
 ): List<RoutineChangeRow> {
     val rows = ArrayList<RoutineChangeRow>()
     for (field in routineChangeFieldsFor(entry.action)) {
@@ -125,9 +127,25 @@ internal fun buildRoutineChangeRows(
             if (field == RoutineChangeField.PERMISSION_MODE && entry.routine.permissionMode == null) continue
             if (field == RoutineChangeField.ALLOW_SUBSESSIONS && entry.routine.allowSubsessions != true) continue
         }
-        val to = formatRoutineFieldValue(field, entry.routine, resolveProjectName, resolveAgentName, isChinese)
+        val to = formatRoutineFieldValue(
+            field = field,
+            routine = entry.routine,
+            resolveProjectName = resolveProjectName,
+            resolveAgentName = resolveAgentName,
+            isChinese = isChinese,
+            resolveModelName = resolveModelName,
+            resolveEffortName = resolveEffortName,
+        )
         val from = entry.before?.let {
-            formatRoutineFieldValue(field, it, resolveProjectName, resolveAgentName, isChinese)
+            formatRoutineFieldValue(
+                field = field,
+                routine = it,
+                resolveProjectName = resolveProjectName,
+                resolveAgentName = resolveAgentName,
+                isChinese = isChinese,
+                resolveModelName = resolveModelName,
+                resolveEffortName = resolveEffortName,
+            )
         }
         if (entry.before != null && field != RoutineChangeField.NAME && from == to) continue
         rows.add(
@@ -161,6 +179,8 @@ internal fun formatRoutineFieldValue(
     resolveProjectName: (String) -> String,
     resolveAgentName: (String) -> String,
     isChinese: Boolean = YuyuStrings.isChinese(),
+    resolveModelName: (String, String?) -> String? = { _, model -> model },
+    resolveEffortName: (String, String?, String?) -> String? = { _, _, effort -> effort },
 ): String = when (field) {
     RoutineChangeField.NAME -> routine.name
     RoutineChangeField.ENABLED -> if (routine.enabled) YuyuStrings.t("On") else YuyuStrings.t("Off")
@@ -170,8 +190,8 @@ internal fun formatRoutineFieldValue(
     RoutineChangeField.PROJECT -> routine.projectPath?.let(resolveProjectName) ?: YuyuStrings.t("No project")
     RoutineChangeField.AGENT -> listOfNotNull(
         resolveAgentName(routine.agentId),
-        routine.model,
-        routine.effort,
+        resolveModelName(routine.agentId, routine.model),
+        resolveEffortName(routine.agentId, routine.model, routine.effort),
     ).filter { it.isNotBlank() }.joinToString(" · ")
     RoutineChangeField.SCOPE -> formatRoutineScope(routine.scope)
     RoutineChangeField.PERMISSION_MODE -> formatRoutinePermissionMode(routine.permissionMode)
@@ -754,6 +774,12 @@ private fun RoutineChangeDetailedBody(
             resolveProjectName = { path -> resolveProjectLabel(hostState, path) },
             resolveAgentName = { agentId -> resolveAgentLabel(hostState, agentId) },
             isChinese = isChinese,
+            resolveModelName = { agentId, model ->
+                hostState?.formatModelChoiceLabel(agentId, model) ?: model
+            },
+            resolveEffortName = { agentId, model, effort ->
+                hostState?.formatEffortChoiceLabel(agentId, model, effort) ?: effort
+            },
         )
     }
     val showPrompt = remember(entry) { shouldShowRoutinePrompt(entry) }

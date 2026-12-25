@@ -343,8 +343,14 @@ fun BotPageScreen(
         }
     }
 
-    val defaultModelLabel = remember(bot.agentId, bot.model, hostState.agents) {
-        bot.model?.takeIf { it.isNotBlank() }
+    val defaultModelLabel = remember(
+        bot.agentId,
+        bot.model,
+        hostState.agents,
+        hostState.agentOptions,
+        hostState.providers,
+    ) {
+        hostState.formatModelChoiceLabel(bot.agentId, bot.model)
             ?: hostState.agents.firstOrNull { it.id == bot.agentId }?.name
             ?: bot.agentId
     }

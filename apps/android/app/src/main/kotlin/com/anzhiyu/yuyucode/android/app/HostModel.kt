@@ -288,6 +288,9 @@ data class HostUpdateBadge(
     enum class Tone { Blue, Fox }
 }
 
+private const val PROVIDER_CHOICE_PREFIX = "kettu-provider:"
+private val PROVIDER_CHOICE_TOKEN_REGEX = Regex("""kettu-provider:[^\s"',);]+""")
+
 /** 单台已配对电脑的响应式 UI 状态快照。 */
 @Immutable
 data class HostUiState(
@@ -585,6 +588,16 @@ data class HostUiState(
     /** Formats a stored model value (official id or `kettu-provider:...`) for display. */
     fun formatModelChoiceLabel(agentId: String, rawValue: String?): String? {
         val trimmed = rawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val listed = agentOptions
+            .firstOrNull { it.agentId == agentId }
+            ?.config
+            ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+            ?.choices
+            ?.firstOrNull { it.value == trimmed }
+            ?.name
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.startsWith(PROVIDER_CHOICE_PREFIX) }
+        if (listed != null) return listed
         val decoded = AgentProviderRouting.decodeProviderModelChoice(trimmed)
         if (decoded != null) {
             val (providerId, modelId) = decoded
@@ -593,17 +606,66 @@ data class HostUiState(
                 modelId,
                 prov?.models?.firstOrNull { it.id == modelId }?.name,
             )
-            val provName = prov?.name?.takeIf { it.isNotBlank() }
+            val provName = prov?.name?.trim()?.takeIf { it.isNotEmpty() }
             return if (provName != null) "$display · $provName" else display
         }
-        return agentOptions
-            .firstOrNull { it.agentId == agentId }
-            ?.config
-            ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+        return trimmed
+    }
+
+    /** Formats a stored reasoning-effort value for display using agent options or provider metadata. */
+    fun formatEffortChoiceLabel(
+        agentId: String,
+        modelRawValue: String?,
+        effortRawValue: String?,
+    ): String? {
+        val trimmedEffort = effortRawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val trimmedModel = modelRawValue?.trim()?.takeIf { it.isNotEmpty() }
+        val entry = agentOptions.firstOrNull { it.agentId == agentId }
+        val listed = entry?.effortOption(trimmedModel)
             ?.choices
-            ?.firstOrNull { it.value == trimmed }
+            ?.firstOrNull { it.value == trimmedEffort }
             ?.name
-            ?: trimmed
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (listed != null) return listed
+        val decoded = trimmedModel?.let(AgentProviderRouting::decodeProviderModelChoice)
+        if (decoded != null) {
+            val (providerId, modelId) = decoded
+            val prov = providers.firstOrNull { it.id == providerId }
+            val opt = AgentProviderRouting.resolveEffortOption(
+                agentId = agentId,
+                providerView = SessionProviderView(providerId = providerId, model = modelId),
+                providerRecord = prov,
+                knownLevels = entry?.levels,
+                fallbackOption = null,
+                pickedValue = trimmedEffort,
+            )
+            val resolved = opt?.choices
+                ?.firstOrNull { it.value == trimmedEffort }
+                ?.name
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (resolved != null) return resolved
+        }
+        return trimmedEffort
+    }
+
+    /** Replaces embedded `kettu-provider:<id>/<model>` tokens in user-facing diagnostic text. */
+    fun formatProviderChoicesInText(text: String): String {
+        if (!text.contains(PROVIDER_CHOICE_PREFIX)) return text
+        return PROVIDER_CHOICE_TOKEN_REGEX.replace(text) { match ->
+            var core = match.value
+            var trailing = ""
+            while (core.length > PROVIDER_CHOICE_PREFIX.length && core.last() in ".,;:!?") {
+                trailing = core.last() + trailing
+                core = core.dropLast(1)
+            }
+            if (AgentProviderRouting.decodeProviderModelChoice(core) == null) {
+                match.value
+            } else {
+                (formatModelChoiceLabel("", core) ?: core) + trailing
+            }
+        }
     }
 
     /** True when the host refused this device because its Kettu desktop version must be updated. */

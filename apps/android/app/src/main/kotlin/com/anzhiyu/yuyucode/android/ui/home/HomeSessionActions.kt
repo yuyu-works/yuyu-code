@@ -983,7 +983,7 @@ internal fun BotPeekContextSheet(
                             HostSystemIcon(system = hostState.platform, size = 11.dp, tint = colors.ink3)
                             val meta = listOfNotNull(
                                 hostState.name,
-                                bot.model?.takeIf { it.isNotBlank() },
+                                hostState.formatModelChoiceLabel(bot.agentId, bot.model),
                             ).joinToString(" · ")
                             Text(
                                 text = meta,

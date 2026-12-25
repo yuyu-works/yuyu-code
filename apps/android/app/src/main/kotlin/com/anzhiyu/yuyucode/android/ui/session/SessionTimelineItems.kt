@@ -1249,7 +1249,12 @@ internal fun ToolCallCard(
 ) {
     // Render workflow step-check tools (`report_step`, `pick_step_agents`) as clean step check cards (no colored left bar).
     if (ToolNames.isStepCheckTool(tool)) {
-        StepCheckCard(tool = tool, showSpinner = showSpinner)
+        val hostState by host.state.collectAsState()
+        StepCheckCard(
+            tool = tool,
+            showSpinner = showSpinner,
+            formatText = hostState::formatProviderChoicesInText,
+        )
         return
     }
 

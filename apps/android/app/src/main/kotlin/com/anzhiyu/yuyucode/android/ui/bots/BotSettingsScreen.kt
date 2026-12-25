@@ -1429,8 +1429,7 @@ private fun BotModelSettingsCard(
         if (effortChoices.isNotEmpty()) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
             Box {
-                val effortLabel = effortChoices.firstOrNull { it.value == bot.effort }?.name
-                    ?: bot.effort?.takeIf { it.isNotBlank() }
+                val effortLabel = hostState.formatEffortChoiceLabel(bot.agentId, bot.model, bot.effort)
                     ?: YuyuStrings.t("Model default")
                 Row(
                     modifier = Modifier

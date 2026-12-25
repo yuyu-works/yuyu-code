@@ -209,6 +209,7 @@ import com.anzhiyu.yuyucode.kit.client.updateProgram
 import com.anzhiyu.yuyucode.kit.client.usageStatus
 import com.anzhiyu.yuyucode.kit.client.workflowSettings
 import com.anzhiyu.yuyucode.kit.model.AgentProvider
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
 import com.anzhiyu.yuyucode.kit.model.AutoCompactSettings
@@ -8762,6 +8763,7 @@ fun HostSettingsScreen(
     var noProxyDraft by remember(host.id) { mutableStateOf("") }
     var pinnedAgentId by remember(host.id) { mutableStateOf("") }
     var pinnedModel by remember(host.id) { mutableStateOf("") }
+    var pinnedModelDraft by remember(host.id) { mutableStateOf("") }
 
     // 危险确认弹窗
     var confirmClearUsage by remember { mutableStateOf(false) }
@@ -8784,6 +8786,11 @@ fun HostSettingsScreen(
             (cfg.general.lightModel as? HostSettings.LightModel.Pinned)?.let {
                 pinnedAgentId = it.agentId
                 pinnedModel = it.model
+                pinnedModelDraft = if (AgentProviderRouting.decodeProviderModelChoice(it.model.trim()) != null) {
+                    ""
+                } else {
+                    it.model
+                }
             }
             val fetchedDetails = runCatching { host.client.hostDetails() }.getOrNull()
             if (fetchedDetails != null) details = fetchedDetails
@@ -9006,7 +9013,8 @@ fun HostSettingsScreen(
                                         "pinned" -> {
                                             val defaultAgent = pinnedAgentId.ifBlank { lightAgents.firstOrNull()?.agentId ?: "claude-code" }
                                             pinnedAgentId = defaultAgent
-                                            val pinned = HostSettings.LightModel.Pinned(defaultAgent, pinnedModel.trim())
+                                            val effectiveModel = pinnedModelDraft.trim().ifEmpty { pinnedModel.trim() }
+                                            val pinned = HostSettings.LightModel.Pinned(defaultAgent, effectiveModel)
                                             if (pinned.model.isNotBlank()) {
                                                 savePatch(
                                                     key = "lightModel",
@@ -9042,14 +9050,26 @@ fun HostSettingsScreen(
                                     }
                                     Spacer(Modifier.height(6.dp))
                                 }
+                                val savedPinnedLabel = hostUi.formatModelChoiceLabel(pinnedAgentId, pinnedModel)
+                                if (savedPinnedLabel != null && savedPinnedLabel != pinnedModelDraft.trim()) {
+                                    Text(
+                                        text = savedPinnedLabel,
+                                        style = YuyuType.facts,
+                                        color = colors.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                }
+                                val effectiveModelToSave = pinnedModelDraft.trim().ifEmpty { pinnedModel.trim() }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     HostTextField(
-                                        value = pinnedModel,
-                                        onValueChange = { pinnedModel = it },
+                                        value = pinnedModelDraft,
+                                        onValueChange = { pinnedModelDraft = it },
                                         placeholder = YuyuStrings.t("Model ID (e.g. claude-haiku-4-5)"),
                                         mono = true,
                                         modifier = Modifier.weight(1f),
@@ -9057,9 +9077,10 @@ fun HostSettingsScreen(
                                     YuyuButton(
                                         text = YuyuStrings.t("Save"),
                                         compact = true,
-                                        enabled = !savingPinnedModel && pinnedAgentId.isNotBlank() && pinnedModel.trim().isNotEmpty(),
+                                        enabled = !savingPinnedModel && pinnedAgentId.isNotBlank() && effectiveModelToSave.isNotEmpty(),
                                         onClick = {
-                                            val pinned = HostSettings.LightModel.Pinned(pinnedAgentId, pinnedModel.trim())
+                                            pinnedModel = effectiveModelToSave
+                                            val pinned = HostSettings.LightModel.Pinned(pinnedAgentId, effectiveModelToSave)
                                             savePatch(
                                                 key = "lightModel",
                                                 patch = HostSettingsPatch().lightModel(pinned),

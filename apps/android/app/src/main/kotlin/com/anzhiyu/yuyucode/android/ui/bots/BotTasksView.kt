@@ -1673,9 +1673,11 @@ fun BotTaskDetailScreen(
                         BotDetailKeyValueRow(YuyuStrings.t("Branch"), req.branch!!, mono = true)
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                    val agentDisplay = hostState.agents.firstOrNull { it.id == req.agentId }?.name ?: req.agentId
+                    val modelDisplay = hostState.formatModelChoiceLabel(req.agentId, req.model)
                     BotDetailKeyValueRow(
                         YuyuStrings.t("Agent"),
-                        listOfNotNull(req.agentId, req.model?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                        listOfNotNull(agentDisplay, modelDisplay).joinToString(" · "),
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                     BotDetailKeyValueRow(
