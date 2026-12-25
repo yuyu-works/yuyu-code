@@ -1595,8 +1595,8 @@ extension RDRegionTests {
     try await bench.desktop.disconnect(telling: word)
     try await waitFor { await screen.isOver }
     #expect(await screen.viewers.last?.isEndedByOwner == true)
-    // Ten seconds for the rule, which would have opened it again by then.
-    try await Task.sleep(for: .seconds(1))
+    // Three seconds for the rule, which would have opened it again by then, the first time at once.
+    try await Task.sleep(for: .milliseconds(300))
     let openings = bench.desktop.openings
     let replaced: [JSONValue?] = word == .none ? [nil, openings[0]["viewerId"]] : [nil]
     #expect(openings.map { $0["replaces"] } == replaced)
@@ -1729,10 +1729,10 @@ extension RDRegionTests {
     let first = try await bench.punching()
     try await bench.time.pass(RDViewerRace.punchFirst)
     try await waitFor { bench.phone.asked.withLock { $0.count } == 1 }
-    try await bench.time.pass(.milliseconds(800))
+    bench.time.skip(.milliseconds(800))
     bench.phone.answer.withLock { $0 = true }
     try await waitFor { first.pictures == 1 }
-    try await bench.time.pass(.seconds(5))
+    bench.time.skip(.seconds(5))
     bench.node.close(nil)
     try await waitFor { first.ending != nil }
     #expect(
@@ -1812,7 +1812,7 @@ extension RDRegionTests {
     try await bench.time.pass(.milliseconds(1))
     try await waitFor { bench.phone.asked.withLock { $0.count } == 1 }
     // However long the answer takes.
-    try await bench.time.pass(.seconds(60))
+    bench.time.skip(.seconds(60))
     try await Task.sleep(for: .milliseconds(100))
     #expect(await bench.nodeContacts == 0)
     #expect(viewer.pictures == 0)
@@ -1832,16 +1832,19 @@ extension RDRegionTests {
     let bench = try await NodeBench(p2p: .hanging)
     bench.phone.answer.withLock { $0 = nil }
     let viewer = try await bench.punching()
-    try await bench.time.pass(wait)
+    try await bench.time.pass(min(wait, RDViewerRace.punchFirst))
     let isAsked = wait > RDViewerRace.punchFirst
-    if isAsked { try await waitFor { bench.phone.asked.withLock { $0.count } == 1 } }
+    if isAsked {
+      try await waitFor { bench.phone.asked.withLock { $0.count } == 1 }
+      bench.time.skip(wait - RDViewerRace.punchFirst)
+    }
     bench.peers.letThrough()
     try await waitFor { viewer.pictures == 1 }
     #expect(viewer.session.routeKind == .p2p)
     if isAsked { try await waitFor { bench.phone.withdrawn.withLock { $0 } == 1 } }
     // Nor does a yes that comes too late change anything.
     bench.phone.answer.withLock { $0 = true }
-    try await bench.time.pass(.seconds(30))
+    bench.time.skip(.seconds(30))
     try await Task.sleep(for: .milliseconds(100))
     #expect(bench.phone.asked.withLock { $0.count } == (isAsked ? 1 : 0))
     #expect(await bench.nodeContacts == 0)
@@ -1856,7 +1859,8 @@ extension RDRegionTests {
     let viewer = try await bench.punching()
     try await bench.time.pass(RDViewerRace.punchFirst)
     try await waitFor { bench.phone.asked.withLock { $0.count } == 1 }
-    try await bench.time.pass(.seconds(5))
+    bench.time.skip(.seconds(5))
+    try await Task.sleep(for: .milliseconds(100))
     #expect(viewer.ending == nil)
     bench.peers.letThrough()
     try await waitFor { viewer.pictures == 1 }
@@ -1888,7 +1892,9 @@ extension RDRegionTests {
     }
     let viewer = bench.watch()
     try await waitFor { bench.peers.count == 1 }
-    try await bench.time.pass(.seconds(30))
+    try await bench.time.pass(RDViewerRace.punchFirst)
+    bench.time.skip(.seconds(30))
+    try await Task.sleep(for: .milliseconds(100))
     bench.peers.closeAll()
     try await waitFor { viewer.ending != nil }
     #expect(viewer.error?.dataLaneFailure?.relay == .unavailable)
@@ -1948,7 +1954,7 @@ extension RDRegionTests {
       try await bench.time.pass(.seconds(1))
       await bench.control.networkChanged()
       bench.phone.answer.withLock { $0 = true }
-      try await bench.time.pass(RDViewerRace.punchFirst)
+      try await bench.time.pass(RDViewerRace.punchFirst - .seconds(1))
       try await waitFor { first.pictures == 1 && bench.peers.open == 0 }
     case "session":
       try await bench.dropSession()

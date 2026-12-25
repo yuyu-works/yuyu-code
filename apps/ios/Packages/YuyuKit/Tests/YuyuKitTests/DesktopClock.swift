@@ -44,13 +44,19 @@ final class DesktopClock: Sendable {
     return due != nil
   }
 
-  /// Has `duration` pass, with a moment in between for what woke to go on until it waits again. That
-  /// moment is all there is to it once nothing waits any more.
+  /// Has `duration` pass, with a moment in between for what woke to go on until it waits again.
+  /// There is none at the end, as whatever waits from then on wakes later.
   func pass(_ duration: Duration) async throws {
     let end = now + duration
     repeat {
-      for _ in 0..<100 where !isSlept { try await Task.sleep(for: .milliseconds(5)) }
+      for _ in 0..<100 where now < end && !isSlept { try await Task.sleep(for: .milliseconds(5)) }
     } while pass(to: end)
+  }
+
+  /// The same without those moments, for when nothing is about to wait.
+  func skip(_ duration: Duration) {
+    let end = now + duration
+    while pass(to: end) {}
   }
 
   private func read() -> Duration {

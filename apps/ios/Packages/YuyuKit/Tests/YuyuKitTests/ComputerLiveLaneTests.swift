@@ -243,7 +243,10 @@ import Testing
     }
     defer { opening.cancel() }
     try await waitFor { dials.withLock { $0 } > dialed }
-    try await time.pass(.seconds(5))
+    // A moment for a dial that would go by the time, and one for what it would do then.
+    try await Task.sleep(for: .milliseconds(100))
+    time.skip(.seconds(5))
+    try await Task.sleep(for: .milliseconds(100))
     #expect(relays.connects.count == joined)
     isSilent.withLock { $0 = false }
     let lane = try await opening.value
