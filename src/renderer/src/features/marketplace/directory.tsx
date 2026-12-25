@@ -5,6 +5,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } 
 import { ArrowLeft01Icon, ArrowRight01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishableKind } from '@shared/market-publish'
+import { pluginsCommunityScope, type MarketplacePluginFilter } from '@shared/marketplace-sync'
 import { PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -84,11 +85,16 @@ const tabToPublishKind = (tab: MarketplaceTab): PublishableKind | null =>
             ? 'theme'
             : null
 
-function communityScopeFor(tab: MarketplaceTab, query: string): CommunityScope {
+function communityScopeFor(
+  tab: MarketplaceTab,
+  query: string,
+  pluginFilter: MarketplacePluginFilter = 'all',
+): CommunityScope {
   const kind = tabToPublishKind(tab)
   const q = query.slice(0, SEARCH_MAX)
   // Search always loads the unified community scope so kind filters show true counts across all kinds.
   if (q) return { q }
+  if (tab === 'plugins') return pluginsCommunityScope(pluginFilter)
   return kind ? { kind } : {}
 }
 
@@ -194,6 +200,7 @@ export function Directory({
   const chosenOffline = hostAway !== null
   const { useMarketplaceStore } = scope
   const query = useMarketplaceStore((s) => s.query)
+  const pluginFilter = useMarketplaceStore((s) => s.pluginFilter)
   const [expanded, setExpanded] = useState<{ scopeKey: string; id: string } | null>(null)
 
   const q = query.trim()
@@ -256,12 +263,15 @@ export function Directory({
 
   // A reset, as on an account change, empties the pages; they are read again then.
   const generation = useMarketplaceStore((s) => s.communityGeneration)
-  const communityKey = !isInstalledView
-    ? communityScopeKey(communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery))
-    : null
+  const activeCommunityScope = communityScopeFor(
+    isSearching ? 'all' : tab,
+    activeSearchQuery,
+    pluginFilter,
+  )
+  const communityKey = !isInstalledView ? communityScopeKey(activeCommunityScope) : null
   useEffect(() => {
     const store = useMarketplaceStore.getState()
-    if (!activeSearchQuery) store.clearCommunitySearch()
+    if (!activeCommunityScope.q) store.clearCommunitySearch()
     if (catalogOff) {
       if (Object.keys(store.communityPages).length > 0) {
         useMarketplaceStore.setState({ communityPages: {} })
@@ -269,9 +279,9 @@ export function Directory({
       return
     }
     if (communityKey !== null) {
-      store.ensureCommunity(communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery))
+      store.ensureCommunity(activeCommunityScope)
     }
-    // communityKey tracks tab and activeSearchQuery together.
+    // communityKey tracks tab, pluginFilter, and activeSearchQuery together.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [communityKey, catalogOff, useMarketplaceStore, generation])
 
@@ -291,10 +301,7 @@ export function Directory({
       void store.loadCommunity({}, true)
       void store.loadFeatured(true)
       if (communityKey !== null && communityKey !== communityScopeKey({})) {
-        void store.loadCommunity(
-          communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery),
-          true,
-        )
+        void store.loadCommunity(activeCommunityScope, true)
       }
       if (tab === 'themes') {
         void store.loadCommunity({ kind: 'avatar-pack' }, true)
@@ -312,10 +319,7 @@ export function Directory({
       store.resetCommunity()
       void store.loadCommunity({}, true)
       if (communityKey !== null && communityKey !== communityScopeKey({})) {
-        void store.loadCommunity(
-          communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery),
-          true,
-        )
+        void store.loadCommunity(activeCommunityScope, true)
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -376,6 +380,8 @@ export function Directory({
           <DiscoverBody
             kind={isSearching ? 'all' : discoverKind}
             query={isSearching ? q : ''}
+            pluginFilter={pluginFilter}
+            onPluginFilterChange={(next) => useMarketplaceStore.setState({ pluginFilter: next })}
             registry={registry}
             src={discoverSources}
             searchBuckets={searchBuckets}
@@ -442,6 +448,8 @@ function AppearanceKindPage({
 function DiscoverBody({
   kind,
   query,
+  pluginFilter,
+  onPluginFilterChange,
   registry,
   src,
   searchBuckets,
@@ -452,6 +460,8 @@ function DiscoverBody({
 }: {
   kind: DiscoverKind
   query: string
+  pluginFilter: MarketplacePluginFilter
+  onPluginFilterChange: (next: MarketplacePluginFilter) => void
   registry: string | null
   src: DiscoverSources
   searchBuckets: SearchBuckets | null
@@ -494,7 +504,10 @@ function DiscoverBody({
         kind={kind}
         registry={registry}
         query={query}
-        communityScope={searchBuckets?.communityScope ?? undefined}
+        communityScope={
+          searchBuckets?.communityScope ??
+          (kind === 'plugins' ? pluginsCommunityScope(pluginFilter) : undefined)
+        }
         src={src}
       />
 
@@ -510,7 +523,7 @@ function DiscoverBody({
       ) : kind === 'mcp' ? (
         <McpKindPage src={src} />
       ) : kind === 'plugins' ? (
-        <PluginsKindPage src={src} />
+        <PluginsKindPage src={src} filter={pluginFilter} onFilterChange={onPluginFilterChange} />
       ) : kind === 'workflow' ? (
         <WorkflowsKindPage src={src} />
       ) : kind === 'themes' ? (

@@ -11,6 +11,7 @@ import {
 } from '@shared/marketplace-computers'
 import { isWeb } from '@renderer/lib/platform'
 import { LOCAL_SCOPE, scopeOfHost } from '@renderer/stores/host-scope'
+import { registerMarketplaceActiveHostResolver } from '@renderer/stores/marketplace'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { switchHost } from '@renderer/stores/host-switch'
 import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
@@ -49,6 +50,8 @@ export function currentMarketplaceComputerId(pinnedHostId?: string | null): stri
     knownHostIds,
   })
 }
+
+registerMarketplaceActiveHostResolver(currentMarketplaceComputerId)
 
 /** Reactive active single computer id for the Marketplace. */
 export function useMarketplaceComputerId(pinnedHostId?: string | null): string | null {
