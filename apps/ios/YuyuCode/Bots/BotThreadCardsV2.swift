@@ -1205,7 +1205,7 @@ struct BotWorkApprovalContext {
   static func resolve(model: SessionModel, app: AppModel) -> BotWorkApprovalContext {
     let botRef = model.summary?.bot ?? model.host.summary(model.id)?.bot
     let resolvedHomeId = botRef.map { app.resolveBotHomeHost(for: $0, on: model.host.id) } ?? model.host.id
-    let homeHost = app.host(resolvedHomeId)
+    let homeHost = app.pairedBotHomeHost(resolvedHomeId)
     let bot = botRef.flatMap { homeHost?.bot($0.botId) }
     let botName = bot?.name ?? botRef?.botName ?? String(localized: "Bot")
     let workRequest = homeHost.flatMap {
@@ -1229,7 +1229,7 @@ struct BotWorkApprovalContext {
     let answerer: RequestAnswerer
     if case .direct(let targetHostId, let targetSessionId, let fallbackHostId, let fallbackSessionId) = route {
       let targetHost = app.host(targetHostId) ?? model.host
-      let fallbackHost = fallbackHostId.flatMap { app.host($0) }
+      let fallbackHost = fallbackHostId.flatMap { app.pairedBotHomeHost($0) }
       answerer = RequestAnswerer(
         host: targetHost,
         sessionId: targetSessionId,

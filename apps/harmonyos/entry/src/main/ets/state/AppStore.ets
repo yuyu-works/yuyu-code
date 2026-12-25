@@ -6987,14 +6987,19 @@ export class AppStore implements BotGrantLabelStore {
     const isBotWork = summary?.origin === 'bot_work' || thread.origin === 'bot_work' || summary?.bot?.role === 'work';
     const botRef = summary?.bot;
     const botHomeHostId = this.resolveBotHomeHost(workHostId, botRef);
-    const bot = botRef?.botId !== undefined && botRef.botId.length > 0
+    const homePaired = this.hasPairedHost(botHomeHostId);
+    const bot = homePaired && botRef?.botId !== undefined && botRef.botId.length > 0
       ? this.botById(botHomeHostId, botRef.botId)
       : undefined;
-    const hostRequests = bot !== undefined
-      ? this.requestsForBot(botHomeHostId, bot.id)
-      : this.botRequests.filter((r: BotRequest): boolean => r.hostId === botHomeHostId);
-    const workReq = findBotWorkRequest(hostRequests, workSessionId, botRef?.requestId);
-    const resolvedBot = bot ?? (workReq !== undefined ? this.botById(workReq.hostId, workReq.botId) : undefined);
+    const hostRequests = !homePaired
+      ? []
+      : (bot !== undefined
+        ? this.requestsForBot(botHomeHostId, bot.id)
+        : this.botRequests.filter((r: BotRequest): boolean => r.hostId === botHomeHostId));
+    const workReq = homePaired ? findBotWorkRequest(hostRequests, workSessionId, botRef?.requestId) : undefined;
+    const resolvedBot = homePaired
+      ? (bot ?? (workReq !== undefined ? this.botById(workReq.hostId, workReq.botId) : undefined))
+      : undefined;
     const resolvedHomeHostId = resolvedBot !== undefined ? resolvedBot.hostId : botHomeHostId;
     const botMainSessionId = resolvedBot !== undefined
       ? (defaultBotChat(resolvedBot)?.sessionId ?? resolvedBot.mainSessionId)
@@ -7006,7 +7011,7 @@ export class AppStore implements BotGrantLabelStore {
       workSessionId,
       workRequest: workReq,
       botHomeHostId: resolvedHomeHostId,
-      botHomeHostOnline: this.hostOnline(resolvedHomeHostId),
+      botHomeHostOnline: homePaired && this.hostOnline(resolvedHomeHostId),
       botMainSessionId,
       directRestrictedByHost: this.isBotWorkDirectRestricted(fullSessionId),
     };

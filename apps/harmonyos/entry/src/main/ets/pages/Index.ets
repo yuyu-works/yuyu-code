@@ -1395,6 +1395,7 @@ struct Index {
       botHomeHostId: resolvedBotHomeHostId,
       projectKnown: summary.projectPath.length > 0 && this.store.projectFor(summary.hostId, summary.projectPath) !== undefined,
       botKnown: summary.bot?.botId !== undefined && resolvedBotHomeHostId !== undefined &&
+        this.store.hasPairedHost(resolvedBotHomeHostId) &&
         this.store.botById(resolvedBotHomeHostId, summary.bot.botId) !== undefined,
     } : undefined;
     const action = planExternalSession(

@@ -1356,3 +1356,62 @@ test('extractPendingAsk requires clean allow_once and blocks destructive, incomp
   });
   assert.equal(planAsk?.approveOptionId, undefined);
 });
+
+test('AppStore botWorkApprovalRouteFor ignores stale Bot and running request on other_account home host', () => {
+  const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const HOST_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const { store } = openApp(new Map(), {
+    collectWaitingBotWork, buildGlobalNeedItems, isSessionPending, pendingAskReadKey,
+    writeAppearancePref: () => {}, writeStoredStringListPref: () => {},
+    APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: 'unsent', APPEARANCE_KEY_STAR_RECORD: 'stars',
+    relayRegions: { officialPinOf: () => null, knownRegionRows: () => [] },
+    shownHostName: (h) => h.name,
+  });
+
+  const savedA = { id: HOST_A, name: 'Studio A', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  const savedB = { id: HOST_B, name: 'Laptop B', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  store.showHost(savedA, 'offline', 'other_account');
+  store.showHost(savedB, 'connected');
+
+  // Stale Bot and running request remain cached from before HOST_A switched accounts.
+  store.bots = [
+    parseBotView(sampleBotWire({ id: 'bot-dev', name: 'Alpha Bot', mainSessionId: 's-main-a', chats: [] }), HOST_A),
+  ];
+  store.botRequests = [
+    {
+      id: 'req-from-a', hostId: HOST_A, botId: 'bot-dev', title: 'Fix CI', prompt: '',
+      source: { kind: 'main', sessionId: 's-main-a' },
+      targetHostId: HOST_B, targetHostName: 'Laptop B', targetPlatform: 'darwin',
+      projectPath: '/repo', projectName: 'repo', agentId: 'claude-code',
+      scope: { level: 'commands', web: false }, worktree: false,
+      sessionId: 's-work-1', status: 'running',
+      escalatedSessionId: 's-main-a', createdAt: 1, updatedAt: 2,
+    },
+  ];
+  const workOnB = {
+    id: `${HOST_B}/s-work-1`, hostId: HOST_B, agentId: 'claude-code', agentName: 'Claude',
+    title: 'Fix CI', projectPath: '/repo', projectName: 'repo', origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', homeHostId: HOST_A, requestId: 'req-from-a', botName: 'Alpha Bot' },
+    phase: 'needs_you', status: 'awaiting_permission', updatedAt: 3, unread: false, pendingRequestCount: 1,
+  };
+  store.sessions = [workOnB];
+  store.botSessions = [workOnB];
+
+  // Offline other_account home host: direct to session host B with no fallback target.
+  const offlineRoute = store.botWorkApprovalRouteFor(`${HOST_B}/s-work-1`, 'permission');
+  assert.deepEqual(offlineRoute, {
+    kind: 'direct',
+    targetHostId: HOST_B,
+    targetSessionId: 's-work-1',
+    fallbackHostId: undefined,
+    fallbackSessionId: undefined,
+  });
+
+  // Even after direct approval is restricted, stale Bot/request on other_account host must not supply targetSessionId.
+  store.botWorkRestrictedSessions = { [`${HOST_B}/s-work-1`]: true };
+  const restrictedRoute = store.botWorkApprovalRouteFor(`${HOST_B}/s-work-1`, 'permission');
+  assert.equal(restrictedRoute?.kind, 'fallback_banner');
+  assert.equal(restrictedRoute?.targetSessionId, '');
+  store.botWorkRestrictedSessions = {};
+
+});

@@ -2472,7 +2472,7 @@ fun SessionScreen(
                                                         host
                                                     }
                                                     val fallbackHost = route.fallbackHostId?.let { fhid ->
-                                                        if (fhid == pairedBotHomeHost?.id) pairedBotHomeHost else app.hostById(fhid)
+                                                        if (fhid == pairedBotHomeHost?.id) pairedBotHomeHost else app.pairedBotHomeHostById(fhid)
                                                     }
                                                     host.answers.answerWithFallback(
                                                         trackingSessionId = sessionRef.sessionId,

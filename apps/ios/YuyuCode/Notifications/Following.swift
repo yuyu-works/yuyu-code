@@ -70,8 +70,17 @@ final class Following {
       for follow in follows.list { stop(follow.subject) }
       return
     }
+    var cachedBotHomeSnapshots: [BotHomeHostSnapshot]?
+    let botHomeHostSnapshots: () -> [BotHomeHostSnapshot] = {
+      if let cachedBotHomeSnapshots { return cachedBotHomeSnapshots }
+      let built = app.botHomeHostSnapshots()
+      cachedBotHomeSnapshots = built
+      return built
+    }
     for follow in follows.list {
-      guard let now = state(of: follow.subject, in: app) else { continue }
+      guard let now = state(of: follow.subject, in: app, botHomeHostSnapshots: botHomeHostSnapshots) else {
+        continue
+      }
       let subject = follow.subject
       let before = shown[subject]
       var state = now
@@ -227,40 +236,45 @@ final class Following {
   }
 
   /// What the sessions of something followed left running once none of them works.
-  private func background(of subject: Follow.Subject, in app: AppModel) -> SessionWork {
+  private func background(
+    of subject: Follow.Subject,
+    in app: AppModel,
+    botHomeHostSnapshots: () -> [BotHomeHostSnapshot]
+  ) -> SessionWork {
     if case .session(let hostId, let id) = subject { return app.host(hostId)?.summaries[id]?.work ?? .ended }
-    var cachedSnapshots: [BotHomeHostSnapshot]?
-    func snapshots() -> [BotHomeHostSnapshot] {
-      if let cachedSnapshots { return cachedSnapshots }
-      let built = app.botHomeHostSnapshots()
-      cachedSnapshots = built
-      return built
-    }
     return .together(
       app.hosts.filter { !$0.wasRemoved && $0.loaded }.flatMap { host in
         host.summaries.values.filter {
           $0.archivedAt == nil && $0.prepared == nil
-            && subject.covers($0, on: host.id, botHomeHostSnapshots: snapshots)
+            && subject.covers($0, on: host.id, botHomeHostSnapshots: botHomeHostSnapshots)
         }
         .map(\.work).filter(\.isBackground)
       })
   }
 
-  private func state(of subject: Follow.Subject, in app: AppModel) -> FollowState? {
+  private func state(
+    of subject: Follow.Subject,
+    in app: AppModel,
+    botHomeHostSnapshots: @escaping () -> [BotHomeHostSnapshot]
+  ) -> FollowState? {
     guard let host = app.host(subject.hostId), host.loaded else { return nil }
     // A computer that signed in to another account tells this phone nothing more about its Bots. The
     // card keeps what it last showed, since that work is not known to be done.
     if case .bot = subject, !host.isPairedBotHomeHost { return nil }
     let state: FollowState? =
       switch subject {
-      case .bot(_, let id): host.bot(id).map { FollowState(app.card($0, on: host, waiting: waiting)) }
+      case .bot(_, let id):
+        host.bot(id).map {
+          FollowState(app.card($0, on: host, waiting: waiting, snapshotsProvider: botHomeHostSnapshots))
+        }
       case .project(_, let path):
-        app.projectCards(on: host, waiting: waiting).first { $0.path == path }.map(FollowState.init)
+        app.projectCards(on: host, waiting: waiting, snapshotsProvider: botHomeHostSnapshots)
+          .first { $0.path == path }.map(FollowState.init)
       case .session(_, let id):
         host.summaries[id].map { summary in
           if let row = waiting.first(where: { $0.hostId == host.id && $0.itemId == id }) { return FollowState(row) }
           if summary.waits { return FollowState(phase: .needsYou, count: 1) }
-          let faceKey = app.botFaceKey(for: summary, on: host)
+          let faceKey = app.botFaceKey(for: summary, on: host, snapshotsProvider: botHomeHostSnapshots)
           if summary.work == .running {
             return FollowState(SessionsSnapshot.Row(running: summary, on: host, faceKey: faceKey))
           }
@@ -276,7 +290,10 @@ final class Following {
           }
       }
     guard var state else { return FollowState(phase: .resting) }
-    if state.phase == .resting, case .background(let tasks) = background(of: subject, in: app) {
+    if state.phase == .resting,
+      case .background(let tasks) = background(
+        of: subject, in: app, botHomeHostSnapshots: botHomeHostSnapshots)
+    {
       state = FollowState(phase: .background, count: tasks ?? 0)
     }
     if !NotificationsModel.shared.showDetails {

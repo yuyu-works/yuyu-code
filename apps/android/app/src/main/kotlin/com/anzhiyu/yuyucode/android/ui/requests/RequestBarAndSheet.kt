@@ -923,7 +923,7 @@ private fun RequestSheetPage(
                             request = explicitRequest,
                             needBot = bot,
                         )
-                        val botHomeHost = (bot?.hostId ?: botMainTarget?.first)?.let { app.hostById(it) }
+                        val botHomeHost = (bot?.hostId ?: botMainTarget?.first)?.let { app.pairedBotHomeHostById(it) }
                         val botHomeState = botHomeHost?.state?.collectAsState()?.value
                         val matchingWorkReq = if (isBotWorkSession) {
                             findBotWorkRequest(
@@ -972,7 +972,7 @@ private fun RequestSheetPage(
                                 item.host
                             }
                             val fallbackHost = directRoute.fallbackHostId?.let { fhid ->
-                                if (fhid == botHomeHost?.id) botHomeHost else app.hostById(fhid)
+                                if (fhid == botHomeHost?.id) botHomeHost else app.pairedBotHomeHostById(fhid)
                             }
                             val targetConnected = if (targetHost.id != item.host.id) {
                                 targetHost.isOnline

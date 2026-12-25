@@ -426,7 +426,7 @@ struct RunningNowItem: Identifiable {
     case .botRequest(let homeHostId, let targetHostId, let botId, let sessionId):
       if let sessionId, !sessionId.isEmpty, app.host(targetHostId) != nil {
         app.open(SessionRef(hostId: targetHostId, sessionId: sessionId), regular: regular)
-      } else {
+      } else if app.pairedBotHomeHost(homeHostId) != nil {
         app.open(BotRef(hostId: homeHostId, botId: botId))
       }
     case .routineRun(let ref, let routineId):
