@@ -212,6 +212,8 @@ final class MarketplaceModel {
   private(set) var skillsError: String?
   private(set) var kept: MarketSettings?
   var keys: [String: [String]] = [:]
+  /// The keys the computer holds until they are confirmed there, by server; not in `keys`.
+  private(set) var heldKeys: [String: [String]] = [:]
   private(set) var connections: [String: MarketConnection] = [:]
   private(set) var status: McpStatus?
   private(set) var search: MarketSearch?
@@ -377,7 +379,11 @@ final class MarketplaceModel {
 
   func loadKeys() async {
     if let read = try? await host.client.marketKeys() { keys = read }
+    if let read = try? await host.client.marketHeldKeys() { heldKeys = read }
   }
+
+  /// The inputs of a kept server the computer has a value for, used or not.
+  func savedInputs(_ serverId: String) -> [String] { (keys[serverId] ?? []) + (heldKeys[serverId] ?? []) }
 
   private func loadConnections() async {
     if let read = try? await host.client.marketConnections() { connections = read }

@@ -2064,6 +2064,14 @@ export function registerIpcHandlers({
   handle('sharing:set-auto', 1, (_, enabled) => sharing.setAuto(enabled))
   // The store checks the patch against the server's spec in the settings.
   handle('marketplace:set-keys', 1, (_, patch) => marketKeys.set(patch))
+  // No remote call does this: another device can only type the keys again.
+  handle('marketplace:confirm-keys', 2, async (_, serverId, now) => {
+    const isShown = Array.isArray(now) && now.every((line) => typeof line === 'string')
+    if (typeof serverId !== 'string' || !isShown) {
+      throw new TypeError('The server and what its keys are for must be named')
+    }
+    await marketKeys.confirm(serverId, now, (target) => settings.confirmMcpKeys(serverId, target))
+  })
   handle('marketplace:set-agent-env', 3, (_, agentId, variable, value) => {
     if (typeof agentId !== 'string' || typeof variable !== 'string') {
       throw new TypeError('The agent and environment variable must be named')

@@ -469,6 +469,11 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
           started?.pluginSecretResult(callId, null)
         })
       }
+      // Main keeps a provider's key and says so.
+      if (message.type === 'host:provider-key') {
+        const { callId } = message
+        queueMicrotask(() => started?.providerKeyResult(callId, null))
+      }
       // The settings a plugin install reads are the defaults; also supports registering isolated config dirs.
       if (message.type === 'host:settings-call') {
         const { callId, call } = message

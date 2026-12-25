@@ -835,7 +835,9 @@ import {
   modeLabel,
   modeRank,
   modeWords,
+  narrowedMode,
   normalizeModeAlias,
+  ownRank,
   resolveStartedScope,
   safeUnrankedModeFrom,
   startableModes,
@@ -1090,7 +1092,7 @@ import {
   LOCAL_DRAFTS,
   type IdleArchiveHold,
 } from './sessions/idle-archive'
-import { hasMoreToCome, someoneWrote } from './sessions/run-retention'
+import { hasMoreToCome, isFromUser, someoneWrote } from './sessions/run-retention'
 import { listStatus, sessionSentRefs } from './sessions/sent-refs'
 import { parentOrFormer, placedUnder } from './sessions/top-level'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
@@ -12880,17 +12882,7 @@ export class SessionManager {
     record: SessionRecord,
     options: { unarchive?: boolean } = {},
   ): Promise<void> {
-    await this.settled(record.id)
-    if (this.live.has(record.id)) {
-      await this.closeAll([record], true)
-    }
-    if (!this.isScratchRecord(record)) {
-      // Detached Bot main sessions always stay in an isolated scratch-* subfolder.
-      record.projectPath = await this.deps.scratch.create({ isolated: true })
-    }
-    record.scratch = true
-    delete record.projectOwner
-    delete record.pinScope
+    await this.moveToScratch(record)
     record.origin = 'user'
     delete record.bot
     if (options.unarchive) {
@@ -12902,6 +12894,21 @@ export class SessionManager {
     }
     this.saveRecord(record.id)
     if (options.unarchive) this.emitRestoredDescendants(record.id)
+  }
+
+  /** Closes a session that works in a Bot's own folder and gives it a scratch folder instead. */
+  private async moveToScratch(record: SessionRecord): Promise<void> {
+    await this.settled(record.id)
+    if (this.live.has(record.id)) {
+      await this.closeAll([...this.descendants(record.id, 'subagent'), record], true)
+    }
+    if (!this.isScratchRecord(record)) {
+      // Detached Bot main sessions always stay in an isolated scratch-* subfolder.
+      record.projectPath = await this.deps.scratch.create({ isolated: true })
+    }
+    record.scratch = true
+    delete record.projectOwner
+    delete record.pinScope
   }
 
   /**
@@ -13841,6 +13848,248 @@ export class SessionManager {
       }
     }
     return true
+  }
+
+  /** Whether there is such a session and it is a routine's run, not one the user kept since. */
+  isRun(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record?.origin === 'routine'
+  }
+
+  /** Stops a run with all it started, and leaves what the user queued in it. */
+  async stopRun(sessionId: string): Promise<void> {
+    await this.stopFromTool(sessionId, true, { keepOwnQueued: true })
+  }
+
+  /** Resolves to whether the list of sessions is on the disk as it is now. */
+  flushIndex(): Promise<boolean> {
+    return this.deps.file.flushWritten()
+  }
+
+  /**
+   * Makes a run whose routine is going a session of the user's own. It and all that was started
+   * below it keep only the permissions of sessions the user starts themselves. `routineName` is
+   * the title of a run that has none but that.
+   */
+  async keepRun(sessionId: string, routineName: string): Promise<void> {
+    while (this.isTeardownPending(sessionId)) await this.teardownEnd(sessionId)
+    await this.settled(sessionId)
+    if (!this.isRun(sessionId)) return
+    const record = this.recordOf(sessionId)
+    if (!this.isScratchRecord(record) && this.owningProjectOf(record) === undefined) {
+      // A Bot's own folder goes with the Bot, and no folder becomes a project for this.
+      if (record.bot?.visibility === 'bot_private') await this.moveToScratch(record)
+      else record.scratch = true
+    }
+    await this.narrowMode(record)
+    // From here on it starts no more sessions, or one could be missed below.
+    delete record.routineAllowSubsessions
+    await this.narrowBelow(sessionId)
+    if (!this.isRun(sessionId)) return
+    const live = this.live.get(sessionId)
+    const shown = live ? live.thread.session.title : record.title
+    const title = this.effectiveRecordTitle(record, shown) ?? routineName
+    if (record.customTitle === undefined && title !== shown) {
+      record.title = title
+      record.titleSource = 'given'
+      if (live) this.update(live, { title })
+    }
+    // Its last turn stays the routine's, and does not go on without it once a limit resets.
+    record.turnOrigin = turnOriginOf(record)
+    if (record.turnOrigin === 'unattended') this.dropContinue(sessionId)
+    record.origin = 'user'
+    // New to the list, so it is no session left without activity, however long ago the run was.
+    record.unarchivedAt = this.now()
+    delete record.routine
+    delete record.bot
+    delete record.botDelivery
+    delete record.botResumedAt
+    delete record.botWorkScope
+    delete record.botWorkPermission
+    this.dropGivenAccess(record)
+    if (live) {
+      live.routineUserTakenOver = false
+      delete live.startSignal
+      this.update(live, { origin: 'user', bot: null, routine: null })
+      this.persist(live)
+      this.deps.mcp?.toolsChanged?.(live.id)
+    }
+    this.saveRecord(sessionId)
+    this.updateBadge()
+  }
+
+  /** Drops what a run or a session it started was allowed to do unasked, besides its mode. */
+  private dropGivenAccess(record: SessionRecord): void {
+    delete record.permissionPolicy
+    delete record.sessionAlwaysAllow
+    delete record.modeChosen
+    const live = this.live.get(record.id)
+    if (!live) return
+    live.routineScope = null
+    live.routineMode = null
+    live.routineReadRoots = []
+    live.startedMode = null
+    live.taskPermission = null
+    live.sessionAlwaysAllow = false
+  }
+
+  /**
+   * Leaves the sessions started below a run, at any depth, only the permissions of those the user
+   * starts themselves, except for the ones in `going`, which are deleted with it.
+   */
+  private async narrowBelow(runId: string, going: readonly SessionRecord[] = []): Promise<void> {
+    const done = new Set(going.map((record) => record.id))
+    for (;;) {
+      // Found again after each, since one that still had its access may have started another.
+      const id = this.startedBelow(runId).find((below) => !done.has(below))
+      if (id === undefined) return
+      done.add(id)
+      while (this.isTeardownPending(id)) await this.teardownEnd(id)
+      await this.settled(id)
+      if (!this.has(id)) continue
+      const record = this.recordOf(id)
+      await this.narrowMode(record)
+      this.dropGivenAccess(record)
+      this.saveRecord(id)
+    }
+  }
+
+  /** The user's sessions below a run, each after the one it is from, even if moved out of there. */
+  private startedBelow(runId: string): string[] {
+    const records = new Map(this.records)
+    for (const live of this.live.values()) if (!live.prepared) records.set(live.id, live.record)
+    const found = new Set([runId])
+    for (const id of found) {
+      const left = records.get(id)?.leftSubSessions
+      for (const record of records.values()) {
+        const from = [record.parentId, record.formerParentId, record.startedBy]
+        if (record.origin !== 'user' || !(from.includes(id) || left?.includes(record.id))) continue
+        found.add(record.id)
+      }
+    }
+    return [...found].slice(1)
+  }
+
+  /**
+   * Lowers the mode a routine or a Bot gave a run, or that was passed on from there, to that of a
+   * session the user starts with its agent there, where it is wider: in the agent, in memory and
+   * in what is stored.
+   */
+  private async narrowMode(record: SessionRecord): Promise<void> {
+    const { agentId } = record
+    const harness = harnessOf(agentId)
+    const chosen = this.workflowDefaultPermission(agentId)
+    const own = chosen?.mode ?? (await this.deps.agents.defaultMode?.(agentId, workDir(record)))
+    const limit = chosen?.level ? workflowPermissionRank(chosen.level) : ownRank(harness, own)
+    // A Bot's turn there puts back the mode from before it when it ends.
+    const lowerRestore = () => {
+      const restore = record.botTurnRestore
+      if (!restore) return
+      const option = this.knownOptionsOf(agentId).find(({ id }) => id === restore.optionId)
+      restore.value = narrowedMode(harness, restore.value, limit, option?.choices)
+    }
+    lowerRestore()
+    // Others may join the queue while this waits, such as a choice of the user or a mode put back.
+    // One on its way to its agent takes on the mode it set out with, so it has to be there as well.
+    const quiet = async () => {
+      for (;;) {
+        const live = this.live.get(record.id)
+        const coming: Promise<unknown> | null | undefined =
+          this.configQueues.get(record.id) ?? live?.opening ?? live?.attaching
+        if (!coming) return
+        await coming.catch(() => {})
+      }
+    }
+    const narrow = (option: ConfigOption): ConfigOption => {
+      if (option.category !== 'mode' || typeof option.value !== 'string') return option
+      const value = narrowedMode(harness, option.value, limit, option.choices)
+      return value === option.value ? option : { ...option, value }
+    }
+    const wide = (): ConfigOption | undefined =>
+      this.live
+        .get(record.id)
+        ?.thread.session.config.find((option) => !option.pending && narrow(option) !== option)
+    // Read only once all of them are through, or this would undo what the user just lowered.
+    await quiet()
+    if (this.live.get(record.id)?.thread.session.status === 'starting') {
+      await this.closeAll([record], true)
+    }
+    const attached = this.live.get(record.id)?.connection ? wide() : undefined
+    if (attached) {
+      await this.setConfigOptionInternal(record.id, attached.id, narrow(attached).value, {
+        remember: false,
+        fromBotLevel: true,
+      }).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not lower the mode of session ${record.id}: ${(error as Error).message}`,
+        )
+      })
+    }
+    const open = this.live.get(record.id)
+    // Grok ends a plan in the mode it had before that, until the session is opened again.
+    const planning =
+      harness === 'grok' &&
+      limit < FULL_ACCESS_RANK &&
+      open?.connection &&
+      effectiveModeOf(agentId, open.thread.session.config)?.planning
+    // An agent that does not take it now lets go of the session, to come back in that mode.
+    if (planning || (attached && wide())) {
+      await this.closeAll([...this.descendants(record.id, 'subagent'), record], true)
+    }
+    const known = this.knownOptionsOf(agentId)
+    const lowered = (values: Record<string, string | boolean>) => {
+      const next = { ...values }
+      for (const id of this.modeOptionIdsOf(agentId)) {
+        const mode = values[id]
+        if (typeof mode !== 'string') continue
+        const choices = known.find((option) => option.id === id)?.choices
+        next[id] = narrowedMode(harness, mode, limit, choices)
+      }
+      return next
+    }
+    if (record.config) record.config = lowered(record.config)
+    // One that still waits for a sign-in begins with these once it is there.
+    const waiting = this.live.get(record.id)
+    if (waiting) waiting.startValues = lowered(waiting.startValues)
+    if (isRanked(harness) && isTakeoverCarry(record.carry)) {
+      const maxRank = Math.min(record.carry.maxRank ?? limit, limit) as ModeRank
+      record.carry = { ...record.carry, maxRank }
+    }
+    // This fails where the mode cannot be read or stored, since the session comes back in that one.
+    const storedWide = async () => {
+      const stored = await this.deps.threads?.head(record.id)
+      return stored?.session.config.some((option) => narrow(option) !== option) ? stored : null
+    }
+    if (!this.live.has(record.id)) {
+      const stored = await storedWide()
+      if (stored) {
+        const { session, ...head } = stored
+        await this.deps.threads?.write(record.id, {
+          head,
+          session: { ...session, config: session.config.map(narrow) },
+          entries: [],
+        })
+      }
+      // One opened meanwhile may have read what was stored before.
+      await this.settled(record.id)
+    }
+    const live = this.live.get(record.id)
+    if (!live) return
+    if (wide()) {
+      this.update(live, { config: live.thread.session.config.map(narrow) })
+      this.persist(live)
+    }
+    // A Bot's turn that began meanwhile may have noted the mode from before this.
+    await quiet()
+    await this.flushed(live)
+    lowerRestore()
+    // One that also ended by now may have that mode on its way back, in no store yet.
+    await quiet()
+    // A write that failed goes out again later, and some agents leave a mode only after the turn.
+    if (wide() || (await storedWide())) {
+      throw new Error(`The mode of session ${record.id} is not stored yet`)
+    }
   }
 
   /**
@@ -52363,9 +52612,14 @@ export class SessionManager {
   /**
    * Stops a session's active turn and clears its queued turns via the host cancellation path.
    * When `cascade` is true, also stops nested native subagents, descendant Kettu sessions, and
-   * running background tasks so a subsequent `archive_session` succeeds immediately.
+   * running background tasks so a subsequent `archive_session` succeeds immediately. With
+   * `keepOwnQueued`, what the user wrote stays in the queue, which waits for them.
    */
-  async stopFromTool(sessionId: string, cascade = true): Promise<ToolStopResult> {
+  async stopFromTool(
+    sessionId: string,
+    cascade = true,
+    options: { keepOwnQueued?: boolean } = {},
+  ): Promise<ToolStopResult> {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (!record) {
       return {
@@ -52413,7 +52667,7 @@ export class SessionManager {
     // Clear queued prompts and scheduled continuations first so stopping a turn never
     // immediately drains the next queued prompt.
     for (const item of [...childSessionRecords, record]) {
-      clearedQueue += this.clearQueuedForStop(item.id)
+      clearedQueue += this.clearQueuedForStop(item.id, options.keepOwnQueued)
     }
 
     const needsDetach = new Set<string>()
@@ -52588,10 +52842,12 @@ export class SessionManager {
   }
 
   /** Clears queued prompts and scheduled continuations on `sessionId`; returns cleared prompt count. */
-  private clearQueuedForStop(sessionId: string): number {
+  private clearQueuedForStop(sessionId: string, keepOwn = false): number {
     this.dropContinue(sessionId)
-    void this.discardHeldUnqueued(sessionId)
-    this.discardHeldEdit(sessionId)
+    if (!keepOwn) {
+      void this.discardHeldUnqueued(sessionId)
+      this.discardHeldEdit(sessionId)
+    }
     const live = this.live.get(sessionId)
     if (!live) {
       const stored = this.records.get(sessionId)
@@ -52602,7 +52858,9 @@ export class SessionManager {
       }
       return count
     }
-    const queueCount = live.thread.session.queue.length
+    const { queue } = live.thread.session
+    const kept = keepOwn ? queue.filter(isFromUser) : []
+    const queueCount = queue.length - kept.length
     const interCount = live.pendingInterSession.length
     const heldCount = live.heldFirst ? 1 : 0
     const cleared = queueCount + interCount + heldCount
@@ -52617,11 +52875,11 @@ export class SessionManager {
       live.pendingInterSession = []
       this.syncPendingInterSessionView(live)
     }
-    if (queueCount > 0 || live.thread.session.queuePaused) {
+    if (queue.length > 0 || live.thread.session.queuePaused) {
       this.cancelPreparingSteer(live, undefined, true)
-      this.update(live, { queue: [], queuePaused: false })
+      this.update(live, { queue: kept, queuePaused: kept.length > 0 })
     }
-    if (cleared > 0) {
+    if (cleared > 0 || kept.length > 0) {
       this.persist(live)
       this.touch(live.id)
       if (heldCount > 0) this.refreshRelease(live)
@@ -55064,7 +55322,11 @@ export class SessionManager {
     }
   }
 
-  async delete(sessionId: string): Promise<void> {
+  /**
+   * With `routineAccessRevoked`, the session is a run's whose routine is going: what it started and
+   * leaves behind keeps only the permissions of sessions the user starts themselves.
+   */
+  async delete(sessionId: string, routineAccessRevoked = false): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.deletedWithParent'))
@@ -55074,6 +55336,7 @@ export class SessionManager {
       await this.settled(sessionId)
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
+      if (routineAccessRevoked) await this.narrowBelow(sessionId, all)
       for (const item of all) {
         await this.withdrawSessionDecisions(item.id)
         this.clearContinueTimer(item.id)

@@ -817,6 +817,8 @@ private final class Viewing: Sendable {
       }
     }.first
   }
+  /// Whether the picture has stopped while the computer has yet to say if it ended it.
+  var isAsking: Bool { ending == nil && all.contains { if case .asking = $0 { true } else { false } } }
   /// What the computer let it do, in order, and who was in control.
   var modes: [(mode: RemoteDesktopMode, controller: RemoteDesktopControllerInfo?)] {
     all.compactMap {
@@ -1168,6 +1170,22 @@ extension RDRegionTests {
     await bench.control.stop()
   }
 
+  /// The app hears of it as soon as the computer is asked, which may take its time to answer.
+  @Test func tellsThatTheComputerIsAskedAboutAPicture() async throws {
+    var timing = fastTiming
+    timing.waitingAnswer = .seconds(60)
+    let bench = try await NodeBench(timing: timing, p2p: .open)
+    let viewer = try await bench.watched()
+    await bench.host.silence()
+    bench.desktop.closeStreams()
+    try await waitFor { viewer.isAsking }
+    // Nothing is left to ask on once the session's connection goes.
+    await bench.host.drop()
+    try await waitFor { viewer.ending != nil }
+    #expect(await viewer.comesBack)
+    await bench.control.stop()
+  }
+
   /// Nor is another way tried for one the computer ended, be it the first or one that comes back.
   @Test(arguments: FakeDesktop.Point.allCases, FakeNode.goneCodes)
   func leavesAPictureEndedWhileItOpensToTheUser(at point: FakeDesktop.Point, code: Int) async throws {
@@ -1335,6 +1353,21 @@ extension RDRegionTests {
     if away { try await bench.loseSession() }
     #expect(viewer.ending == nil)
     await bench.withdraw(change)
+    try await waitFor { viewer.ending != nil && !bench.desktop.isWatched }
+    await bench.control.stop()
+  }
+
+  /// A redial may name the new account before the channel is told of the change.
+  @Test func endsAPicturePeerToPeerOnceARedialNamesAnotherAccount() async throws {
+    let bench = try await NodeBench(p2p: .open)
+    let viewer = try await bench.watched()
+    try await bench.loseSession()
+    #expect(viewer.ending == nil)
+    bench.phone.account.withLock { $0 = "account-2" }
+    // The first of these may have begun before the change.
+    let dials = bench.relays.opened.count
+    try await waitFor { bench.relays.opened.count >= dials + 2 }
+    await bench.control.accountChanged()
     try await waitFor { viewer.ending != nil && !bench.desktop.isWatched }
     await bench.control.stop()
   }

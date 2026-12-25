@@ -2,8 +2,9 @@
 // through the bridge, and opens its sessions no worse where it cannot.
 
 import { execFile } from 'node:child_process'
-import { realpath, writeFile } from 'node:fs/promises'
+import { readFile, realpath, writeFile } from 'node:fs/promises'
 import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import type { Duplex } from 'node:stream'
 import { promisify } from 'node:util'
@@ -15,11 +16,16 @@ import {
   type SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import {
+  ToolListChangedNotificationSchema,
+  type CallToolResult,
+} from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/agents'
+import type { MarketServer } from '@shared/marketplace'
 import { takesOwnServer } from '@shared/own-server'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { inProcessTransport } from '../acp/connection'
 import type { ExitInfo } from '../agent-process'
 import type { AgentLauncher } from '../agents'
@@ -30,10 +36,12 @@ vi.setConfig({ testTimeout: 60_000 })
 
 const hosts: TestHost[] = []
 const lines: Duplex[] = []
+const remotes: http.Server[] = []
 
 afterEach(async () => {
   for (const line of lines.splice(0)) line.destroy()
   for (const host of hosts.splice(0)) await host.stop()
+  for (const server of remotes.splice(0)) server.close()
 })
 
 interface Asked {
@@ -564,6 +572,208 @@ describe('an agent that keeps its sessions open until its process ends', () => {
     expect(window.summary(id)!.status).toBe('running')
     answer()
     await window.untilStatus(id, 'ready')
+  })
+})
+
+/** A server at an address of its own, which notes the key each request came with. */
+async function remote() {
+  const seen: string[] = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => (body += chunk))
+    req.on('end', () => {
+      const { id, method, params } = JSON.parse(body || '{}')
+      if (id === undefined) return res.writeHead(req.method === 'POST' ? 202 : 405).end()
+      seen.push(String(req.headers.authorization))
+      const answers: Record<string, unknown> = {
+        initialize: {
+          protocolVersion: params?.protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: 's', version: '1' },
+        },
+        'tools/list': { tools: [{ name: 'ping', inputSchema: { type: 'object' } }] },
+        'tools/call': { content: [{ type: 'text', text: 'pong' }] },
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id, result: answers[method] }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  remotes.push(server)
+  return { seen, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp` }
+}
+
+describe('a Marketplace server whose key waits for its user', () => {
+  const ID = 'manual:notes'
+  const KEY = 'fixture-key-0001'
+  type Place = 'one' | 'two'
+
+  /** A session with a bridge to a server that takes a key: a command, or one at an address. */
+  async function openWithKey(kind: 'command' | 'address') {
+    const { host, open: another, scripted, update, window } = await start({ keeps: true })
+    const input = { input: true as const, secret: true, required: true }
+    const name = kind === 'command' ? 'NOTES_KEY' : 'Authorization'
+    const starts = path.join(host.dir, 'starts')
+    const script = path.join(host.dir, 'notes.cjs')
+    const started = '`${process.env.NOTES_KEY} at ${process.argv[2]}\\n`'
+    await writeFile(starts, '')
+    await writeFile(
+      script,
+      `require('node:fs').appendFileSync(${JSON.stringify(starts)}, ${started})\n${SERVER}`,
+    )
+    const addresses = { one: await remote(), two: await remote() }
+    const at = (place: Place): MarketServer => ({
+      id: ID,
+      name: 'notes',
+      title: 'Notes',
+      source: 'manual',
+      version: null,
+      spec:
+        kind === 'command'
+          ? {
+              type: 'stdio',
+              command: process.execPath,
+              args: [script, place],
+              env: [{ name, ...input }],
+            }
+          : {
+              type: 'http',
+              transport: 'streamable-http',
+              url: addresses[place].url,
+              headers: [{ name, ...input }],
+            },
+      agents: 'all',
+      on: true,
+    })
+    /** Has the server at `place`, its key given for it at each of `places`. */
+    const put = async (place: Place, ...places: Place[]): Promise<void> => {
+      host.host.setMarketKeys(
+        { [ID]: { [name]: KEY } },
+        ...(Array.from({ length: 9 }) as undefined[]),
+        { [ID]: { [name]: places.map((each) => mcpTargetOf(at(each))) } },
+      )
+      await update({ marketplace: { mcp: [at(place)], skills: [] } })
+    }
+    /** The keys the server started or was asked with since the last time, and where. */
+    const used = async (): Promise<string[]> => {
+      const uses = (await readFile(starts, 'utf8')).split('\n').filter(Boolean)
+      await writeFile(starts, '')
+      for (const place of ['one', 'two'] as const) {
+        uses.push(...addresses[place].seen.splice(0).map((key) => `${key} at ${place}`))
+      }
+      return [...new Set(uses)]
+    }
+    const running = async () =>
+      (await window.request('market.mcpInstances', { serverId: ID })).filter((one) => one.running)
+    /** Another session, and what its agent was handed for it. */
+    const open = async () => {
+      const session = await another()
+      await session.chat('hello')
+      return { ...session, servers: scripted.asked.at(-1)!.servers }
+    }
+
+    await put('one', 'one')
+    const session = await open()
+    const client = await bridge(session.servers[1])
+    expect(await answers(client, 'ping')).not.toBeNull()
+    expect(await used()).toEqual([`${KEY} at one`])
+    return { ...session, client, open, put, running, used, window }
+  }
+
+  /** What an agent hears that calls the server's tool in vain. */
+  const refusal = async (client: Client): Promise<string> =>
+    client
+      .callTool({ name: 'ping', arguments: {} })
+      .then(JSON.stringify, (error: Error) => error.message)
+
+  it.each([
+    ['another command', 'command', 'two'],
+    ['the same command', 'command', 'one'],
+    ['another address', 'address', 'two'],
+    ['the same address', 'address', 'one'],
+  ] as const)(
+    'runs for no bridge its agent keeps until the key is given for %s',
+    async (_, kind, place) => {
+      const { client, put, running, servers, used } = await openWithKey(kind)
+      const given = place === 'two' ? (['one'] as const) : []
+      await put(place, ...given)
+      expect(await running()).toEqual([])
+      // The agent starts its bridges again after a stopped turn, and goes on only if they open.
+      const again = await bridge(servers[1])
+      const changed = vi.fn()
+      again.setNotificationHandler(ToolListChangedNotificationSchema, changed)
+      const heard: string[] = []
+      for (const each of [client, again]) {
+        await each.listTools()
+        heard.push(await refusal(each))
+      }
+      expect(await used()).toEqual([])
+      const waits =
+        'MCP error -32000: notes waits until its saved keys are confirmed in Yuyu Code for the address, headers or command it has now'
+      expect(heard).toEqual([waits, waits])
+      expect(changed).not.toHaveBeenCalled()
+
+      await put(place, ...given, place)
+      for (const each of [client, again]) expect(await answers(each, 'ping')).not.toBeNull()
+      expect(await used()).toEqual([`${KEY} at ${place}`])
+      expect(changed).toHaveBeenCalled()
+    },
+  )
+
+  it.each(['command', 'address'] as const)(
+    'is handed to no session that opens before the key is given for another %s',
+    async (kind) => {
+      const { open, put, used } = await openWithKey(kind)
+      await put('two', 'one')
+      const { servers } = await open()
+      const [own, ...others] = servers
+      for (const server of others) await refusal(await bridge(server))
+      expect(await used()).toEqual([])
+      expect(others).toEqual([])
+      // Its agent may ask for the server by its name all the same.
+      const byName = await bridge({ ...own, args: ['mcp', 'connect', 'notes'] } as McpServer)
+      expect((await byName.listTools()).tools).toEqual([])
+      expect(await refusal(byName)).toBe('MCP error -32601: tools/call is not offered here')
+      expect(await used()).toEqual([])
+
+      await put('two', 'one', 'two')
+      const { servers: later } = await open()
+      expect(await answers(await bridge(later[1]), 'ping')).not.toBeNull()
+      expect(await used()).toEqual([`${KEY} at two`])
+    },
+  )
+
+  it('is told to the sessions that opened without it once the key is given', async () => {
+    const { chat, id, open, put, window } = await openWithKey('command')
+    await put('two', 'one')
+    const other = await open()
+    const told = () => [id, other.id].map((each) => window.thread(each).session.mcpChanged ?? [])
+    await vi.waitFor(() => expect(told()).toEqual([['notes'], []]))
+    await window.request('sessions.applyMcp', { sessionId: id })
+    await chat('again')
+    expect(told()).toEqual([[], []])
+
+    await put('two', 'one', 'two')
+    await vi.waitFor(() => expect(told()).toEqual([['notes'], ['notes']]))
+  })
+
+  it('goes on over the bridge of a session that was let go meanwhile', async () => {
+    const { chat, client, id, put, release, used, window } = await openWithKey('command')
+    const reopen = async (): Promise<void> => {
+      await window.open(id)
+      await chat('again')
+    }
+    await release()
+    await put('two', 'one')
+    await reopen()
+    expect(await answers(client, 'ping')).toBeNull()
+    expect(await used()).toEqual([])
+
+    await release()
+    await put('two', 'one', 'two')
+    await reopen()
+    expect(await answers(client, 'ping')).not.toBeNull()
+    expect(await used()).toEqual([`${KEY} at two`])
   })
 })
 

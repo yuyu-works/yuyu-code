@@ -40,6 +40,10 @@ export interface YuyuUiCopy {
   attentionNeedsSetup: string;
   attentionUpdateNeedsApproval: string;
   attentionNeedsApproval: string;
+  mcpKeysHeld: string;
+  mcpKeysHeldNote: string;
+  mcpKeysHeldWhere: string;
+  mcpKeyHeld: string;
   addGitHubUrlLabel: string;
   pluginCommandsCount: string;
   pluginRolesCount: string;
@@ -101,6 +105,10 @@ const EN: YuyuUiCopy = {
   attentionNeedsSetup: 'Needs setup',
   attentionUpdateNeedsApproval: 'Update needs approval',
   attentionNeedsApproval: 'Needs approval',
+  mcpKeysHeld: 'Keys not confirmed',
+  mcpKeysHeldNote: 'Agents can use it once you confirm its saved keys on {computer}.',
+  mcpKeysHeldWhere: 'Confirm them on {computer}',
+  mcpKeyHeld: 'Not confirmed',
   addGitHubUrlLabel: 'GitHub URL',
   pluginCommandsCount: 'Commands ({n})',
   pluginRolesCount: 'Roles ({n})',
@@ -161,6 +169,10 @@ const ZH: YuyuUiCopy = {
   attentionNeedsSetup: '需要配置',
   attentionUpdateNeedsApproval: '更新等待批准',
   attentionNeedsApproval: '等待批准',
+  mcpKeysHeld: '密钥待确认',
+  mcpKeysHeldNote: '在 {computer} 上确认已存的密钥后，智能体才能使用它。',
+  mcpKeysHeldWhere: '请在 {computer} 上确认',
+  mcpKeyHeld: '待确认',
   addGitHubUrlLabel: 'GitHub 链接',
   pluginCommandsCount: '命令（{n}）',
   pluginRolesCount: '角色（{n}）',

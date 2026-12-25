@@ -15,6 +15,7 @@ import {
   type CatalogSkill,
   type CommandsAndRolesResult,
   type ConnectStart,
+  type HeldMarketKeys,
   type MarketCatalog,
   type MarketConnection,
   type MarketConnections,
@@ -34,7 +35,7 @@ import type {
   MarketRuntimeTier,
   PublishableKind,
 } from '@shared/market-publish'
-import { errorMessage, host, type HostRequest } from '@renderer/lib/host'
+import { errorCode, errorMessage, host, type HostRequest } from '@renderer/lib/host'
 
 /** How long the directory's Community and the installed items' standings are shown before a visit reads them again. */
 const COMMUNITY_MS = 5 * 60_000
@@ -156,6 +157,8 @@ export interface MarketplaceStore {
   rememberedServers: Record<string, CatalogServer>
   /** Which inputs of the servers Kettu keeps have a value; null until read. */
   keys: MarketKeyState | null
+  /** The servers whose saved keys wait to be confirmed for a new address or command, by id. */
+  heldKeys: Readonly<Record<string, HeldMarketKeys>>
   keysError: string | null
   /** Where each OAuth server Kettu keeps stands with its sign-in; null until read or pushed. */
   connections: MarketConnections | null
@@ -548,6 +551,7 @@ export function createMarketplaceStore(
     search: null,
     rememberedServers: {},
     keys: null,
+    heldKeys: {},
     keysError: null,
     connections: null,
     connectionsLoaded: false,
@@ -669,10 +673,17 @@ export function createMarketplaceStore(
       auxInFlight.add('keys')
       if (get().keysError !== null) set({ keysError: null })
       try {
-        const keys = await request('market.keys', undefined)
+        const [keys, heldKeys] = await Promise.all([
+          request('market.keys', undefined),
+          request('market.heldKeys', undefined).catch((e: unknown) => {
+            // An older host holds none.
+            if (errorCode(e) === 'unknown_method') return {}
+            throw e
+          }),
+        ])
         if (id === keysRead) {
           auxReadAt.keys = Date.now()
-          set({ keys, keysError: null })
+          set({ keys, heldKeys, keysError: null })
         }
       } catch (e) {
         if (id === keysRead) set({ keysError: errorMessage(e) })
@@ -687,6 +698,8 @@ export function createMarketplaceStore(
       auxInFlight.delete('keys')
       auxReadAt.keys = Date.now()
       set({ keys, keysError: null })
+      // The host's own word may have come with the read that was just dropped.
+      if (patch.serverId in get().heldKeys) void get().loadKeys()
     },
     async loadConnections() {
       const id = ++connectionsRead

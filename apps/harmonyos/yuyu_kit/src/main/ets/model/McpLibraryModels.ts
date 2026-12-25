@@ -14,6 +14,8 @@ export interface McpCheck {
   seconds?: number;
   status?: number;
   detail?: string;
+  /** Its saved keys were given for another address or command: the computer asks before it uses them. */
+  held?: boolean;
 }
 
 export interface McpMarketConnection {

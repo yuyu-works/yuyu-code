@@ -25,6 +25,7 @@ import { createLogger } from './log'
 import {
   changedSections,
   mergeSettings,
+  type MergeOptions,
   parseSettingsFile,
   SETTINGS_VERSION,
   SettingsError,
@@ -40,6 +41,7 @@ import {
   withoutAgent,
   withRenamedAgent,
   withAllowedComputerApp,
+  withConfirmedServer,
   withInboxDir,
   withShellPath,
   withOwnRelay,
@@ -530,7 +532,7 @@ export class SettingsStore {
    * Applies a patch from the renderer; throws a `SettingsError` and changes nothing if invalid.
    * Only the plugin service's own patch (`plugins`) may remove an item a plugin brought.
    */
-  update(patch: unknown, options: { plugins?: boolean } = {}): SettingsFile {
+  update(patch: unknown, options: MergeOptions = {}): SettingsFile {
     const checked = validateSettingsPatch(patch)
     const merged = mergeSettings(this.current, checked, options)
     let edited = false
@@ -564,6 +566,11 @@ export class SettingsStore {
     const next = this.replace(withDirectPort(merged, randomDirectPort))
     if (next === before && (edited || chosen.length > 0)) this.save()
     return next
+  }
+
+  /** The user of this computer lets the keys in a server's settings go to what it is now. */
+  confirmMcpKeys(serverId: string, target: string): SettingsFile {
+    return this.replace(withConfirmedServer(this.current, serverId, target))
   }
 
   setAgentBinary(harnessId: HarnessId, binaryPath: string): SettingsFile {

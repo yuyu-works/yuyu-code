@@ -8,6 +8,7 @@ import {
   runOf,
   serverFor,
   specInputs,
+  type HeldMarketKeys,
   type MarketKeyState,
   type MarketServer,
   type McpSpec,
@@ -17,9 +18,21 @@ import { mcpFingerprint, type McpEndpoint } from '@shared/mcp-fingerprint'
 import { servedInProject } from '@shared/mcp-insight'
 import type { NodeRuntime } from '@shared/host-control'
 import { createRedactor } from '@shared/log/redact'
+import type { McpCheck } from '@shared/mcp-discovery'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import {
+  givenKeys,
+  heldKeys,
+  keyTargetList,
+  mcpTargetOf,
+  shownTarget,
+  shownTargets,
+  waitingKeys,
+  type GivenKey,
+} from '@shared/yuyu/mcp-key-targets'
+import { argKeys, isKeyValue, isUnnamedKey, keyForms, urlParts } from '@shared/yuyu/mcp-keys'
 import type { AgentInit, McpServer } from '../connection'
 import { serverPath, type ServerCommand } from '../mcp-router/router'
 import type { Access } from './connections'
@@ -27,8 +40,11 @@ import { getEnv, type Env } from '../find-command'
 import { literalPercents } from '../windows-batch'
 import { isBridgeSpec } from './mcp-terminal-files'
 
-/** The values of each server's inputs, by server id and input name. */
-export type MarketKeys = ReadonlyMap<string, ReadonlyMap<string, string>>
+/** The values of one server's inputs, by name. */
+export type ServerKeys = ReadonlyMap<string, GivenKey>
+
+/** The values of each server's inputs, by server id. */
+export type MarketKeys = ReadonlyMap<string, ServerKeys>
 
 /** The MCP transports an agent speaks. */
 export type McpTransports = Pick<
@@ -48,8 +64,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** The `host:market-keys` values, or null when they are not names to strings by server id. */
-export function parseMarketKeys(value: unknown): MarketKeys | null {
+/** Values by name for each id, or null when they are not that. */
+export function parseSecretValues(value: unknown): Map<string, Map<string, string>> | null {
   if (!isRecord(value)) return null
   const servers = Object.entries(value)
   if (servers.length > MAX_SERVERS) return null
@@ -69,15 +85,74 @@ export function parseMarketKeys(value: unknown): MarketKeys | null {
   return keys
 }
 
-/** Which of each kept server's inputs have a value, by server id; never the values. */
+/** The `host:market-keys` values with what each was given for, or null when they are no values. */
+export function parseMarketKeys(value: unknown, targets: unknown): MarketKeys | null {
+  const values = parseSecretValues(value)
+  if (!values) return null
+  const byId = isRecord(targets) ? targets : {}
+  return new Map(
+    [...new Set([...values.keys(), ...Object.keys(byId)])].map((id) => {
+      const lists = Object.entries(isRecord(byId[id]) ? byId[id] : {})
+      const own = new Map(lists.map(([name, list]) => [name, keyTargetList(list)]))
+      return [id, givenKeys(values.get(id), own)]
+    }),
+  )
+}
+
+/** Values that were given for the server as it is, such as those typed to add it. */
+export function keysFor(
+  server: Pick<MarketServer, 'id' | 'spec'>,
+  values: Readonly<Record<string, string>>,
+): ServerKeys {
+  const targets = [mcpTargetOf(server)]
+  return new Map(Object.entries(values).map(([name, value]) => [name, { value, targets }]))
+}
+
+/** What a check finds while a server has held keys, before anything is sent; else null. */
+export function heldCheck(server: MarketServer, keys: ServerKeys | undefined): McpCheck | null {
+  const [name] = heldKeys(server, keys)
+  return name === undefined
+    ? null
+    : { state: 'error', reason: 'missing-variable', detail: name, held: true }
+}
+
+/** Which of each kept server's inputs have a value it is sent, by server id; never the values. */
 export function keyState(servers: readonly MarketServer[], keys: MarketKeys): MarketKeyState {
   return Object.fromEntries(
-    servers.map((server) => [
-      server.id,
-      specInputs(server.spec)
-        .filter((input) => keys.get(server.id)?.has(input.name) === true)
-        .map((input) => input.name),
-    ]),
+    servers.map((server) => {
+      const own = keys.get(server.id)
+      const held = heldKeys(server, own)
+      return [
+        server.id,
+        specInputs(server.spec)
+          .filter(({ name }) => own?.has(name) === true && !held.includes(name))
+          .map((input) => input.name),
+      ]
+    }),
+  )
+}
+
+/**
+ * The servers whose keys wait for their user, with where they were given and where they would go.
+ * `isHere` is for the window of this computer, whose user reads the other inputs too.
+ */
+export function heldKeyState(
+  servers: readonly MarketServer[],
+  keys: MarketKeys,
+  isHere = false,
+): Record<string, HeldMarketKeys> {
+  return Object.fromEntries(
+    servers.flatMap((server) => {
+      const own = keys.get(server.id)
+      const waiting = waitingKeys(server, own)
+      if (waiting.length === 0) return []
+      const held: HeldMarketKeys = {
+        names: waiting.map(({ name }) => name),
+        now: shownTarget(server, isHere ? own : undefined),
+        given: shownTargets(waiting.map(({ targets }) => targets)),
+      }
+      return [[server.id, held] as const]
+    }),
   )
 }
 
@@ -96,12 +171,25 @@ export function resolveMcpReference(
   return { value: resolved, missing }
 }
 
-/** A spec's headers or environment with the inputs filled; null when a required one is empty. */
+/** Why nothing goes to a server, as its agents and its log read it; null when its keys may. */
+function heldBack(server: MarketServer, keys: ServerKeys | undefined): string | null {
+  return heldKeys(server, keys).length > 0
+    ? `${server.name} waits until its saved keys are confirmed in ${PRODUCT_NAME} for the address, headers or command it has now`
+    : null
+}
+
+/**
+ * A server's headers or environment with the inputs filled; null when a required one is empty or
+ * a key was given for something else than what the server is now.
+ */
 function filled(
-  values: readonly McpValue[],
-  keys: ReadonlyMap<string, string> | undefined,
+  server: MarketServer,
+  keys: ServerKeys | undefined,
   shell?: { env: Env; platform: Platform },
 ): { values: { name: string; value: string }[]; secret: boolean } | null {
+  if (heldBack(server, keys)) return null
+  const { spec } = server
+  const values: readonly McpValue[] = spec.type === 'http' ? spec.headers : spec.env
   const out: { name: string; value: string }[] = []
   let secret = false
   for (const item of values) {
@@ -114,7 +202,7 @@ function filled(
       if (resolved.value !== item.value) secret = true
       continue
     }
-    const value = keys?.get(item.name)
+    const value = keys?.get(item.name)?.value
     if (value === undefined) {
       if (item.required) return null
       continue
@@ -197,8 +285,32 @@ export function bridgeEntry(
 }
 
 /**
- * Masks what a server's process may print of its keys: the values of its inputs and every fixed
- * header or environment value, which a server added by hand may hold a key in, then `then`.
+ * What may be a key of a server as it is written or handed to an agent: every fixed header or
+ * environment value, which one added by hand may hold a key in, and the keys among its arguments
+ * and in its address.
+ */
+export function writtenKeys(
+  spec: McpSpec | McpServer,
+  shell?: { env: Env; platform: Platform },
+): string[] {
+  const values: string[] = []
+  for (const item of spec.type === 'stdio' ? spec.env : spec.headers) {
+    if ('input' in item) continue
+    const own = [item.value]
+    // A reference reaches the process as what it names, which is masked as well.
+    if (shell) own.push(resolveMcpReference(item.value, shell.env, shell.platform).value)
+    values.push(...(isKeyValue(item) || isUnnamedKey(item) ? own.flatMap(keyForms) : own))
+  }
+  if (spec.type === 'stdio') {
+    values.push(...argKeys(spec.args, spec.command).flatMap(({ value }) => keyForms(value)))
+  }
+  values.push(...(spec.type === 'stdio' ? spec.args : [spec.url]).flatMap(urlParts))
+  return values
+}
+
+/**
+ * Masks what a server's process may print of its keys: the values of its inputs and what may be a
+ * key in the server itself, then `then`.
  */
 export function serverMasker(
   server: MarketServer | undefined,
@@ -206,29 +318,25 @@ export function serverMasker(
   then: (text: string) => string = (text) => text,
   shell?: { env: Env; platform: Platform },
 ): (text: string) => string {
-  const values = [...(server ? (keys.get(server.id)?.values() ?? []) : [])]
-  if (server) {
-    for (const item of server.spec.type === 'stdio' ? server.spec.env : server.spec.headers) {
-      if ('input' in item) continue
-      values.push(item.value)
-      // A reference reaches the process as what it names, which is masked as well.
-      if (shell) values.push(resolveMcpReference(item.value, shell.env, shell.platform).value)
-    }
-  }
+  const values = [...(server ? (keys.get(server.id)?.values() ?? []) : [])].map((key) => key.value)
+  if (server) values.push(...writtenKeys(server.spec, shell))
   // The longest first, so a value that holds another is masked whole.
   values.sort((a, b) => b.length - a.length)
   const own = createRedactor({ secrets: () => values })
   return (text) => then(own(text))
 }
 
-/** A server's fixed headers and filled inputs, as its requests carry them. */
+/** A server's fixed headers and filled inputs, as its requests carry them, or why none may go. */
 export function serverHeaders(
   server: MarketServer,
   keys: MarketKeys,
   shell?: { env: Env; platform: Platform },
-): Record<string, string> {
+): Record<string, string> | string {
   if (server.spec.type !== 'http') return {}
-  const values = filled(server.spec.headers, keys.get(server.id), shell)
+  const own = keys.get(server.id)
+  const held = heldBack(server, own)
+  if (held) return held
+  const values = filled(server, own, shell)
   return Object.fromEntries((values?.values ?? []).map((value) => [value.name, value.value]))
 }
 
@@ -246,8 +354,9 @@ export function serverCommand(
   const { spec } = server
   if (spec.type !== 'stdio') return `${server.name} is not a command`
   if (spec.runtime === 'node' && !node) return `${server.name} needs ${PRODUCT_NAME}'s Node.js`
-  const values = filled(spec.env, keys.get(server.id), { env, platform })
-  if (!values) return `${server.name} is missing a required value`
+  const own = keys.get(server.id)
+  const values = filled(server, own, { env, platform })
+  if (!values) return heldBack(server, own) ?? `${server.name} is missing a required value`
   const out: Record<string, string> = {}
   for (const [name, value] of Object.entries(env)) if (value !== undefined) out[name] = value
   const runtime = spec.runtime === 'node' ? node : undefined
@@ -275,7 +384,7 @@ function direct(
 ): McpServer | null {
   const { spec } = server
   if (spec.type !== 'stdio') return null
-  const values = filled(spec.env, keys.get(server.id), env && { env, platform })
+  const values = filled(server, keys.get(server.id), env && { env, platform })
   if (!values) return null
   const runtime = spec.runtime === 'node' ? node : undefined
   const [command, args] = runtime
@@ -299,7 +408,7 @@ function direct(
 function runnable(server: MarketServer, keys: MarketKeys, node: NodeRuntime | undefined): boolean {
   const { spec } = server
   if (spec.type === 'stdio' && spec.runtime === 'node' && !node) return false
-  return filled(spec.type === 'http' ? spec.headers : spec.env, keys.get(server.id)) !== null
+  return filled(server, keys.get(server.id)) !== null
 }
 
 /** A server the agent's own configuration sets up, by where it connects or what it starts. */
@@ -326,7 +435,8 @@ export function endpointOf(spec: McpSpec): McpEndpoint {
  * the router: by its path to an agent that speaks HTTP, by the bridge to one that speaks only
  * stdio. A command set to run by each agent goes to it directly, as does any command when there
  * is no bridge for a stdio-only agent, which `fellBack` hears of. A server whose required input
- * has no value is left out, as is one that signs in while it is not connected; one whose name
+ * has no value is left out, as is one whose keys wait to be confirmed for its new address and one
+ * that signs in while it is not connected; one whose name
  * another server already has, such as Kettu's own, gets a number after it. For an agent that
  * merges same-name servers, the agent's own copy of a server, or its server of the same name, is
  * turned off for the session instead, and Kettu's goes under a name its configuration lacks.

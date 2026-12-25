@@ -23,6 +23,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { openSettingsRow } from '@renderer/stores/view'
 import { SetButton } from '../controls'
 import {
@@ -68,7 +69,10 @@ export function EndpointHintTooltip({ hint }: { hint: string }) {
   )
 }
 
-/** Shown while the saved key was entered for another address and waits for the user. */
+/**
+ * Shown while the saved key was entered for another address and waits for the user. The computer
+ * that keeps it takes the confirmation from its own window alone, which the daemon does not have.
+ */
 export function UnconfirmedKeyAlert({
   endpoints,
   onConfirm,
@@ -79,13 +83,20 @@ export function UnconfirmedKeyAlert({
   onReplace: () => void
 }) {
   const { t } = useTranslation('settings')
+  const onHost = useHostContext()
+  const isDaemon = useHostHas('remoteSwitch') === false
   const [busy, setBusy] = useState(false)
+  const here = onHost.context === undefined
   return (
     <div className="k-alert kmp-alert" data-tone="amber" role="status">
       <Icon icon={Alert02Icon} size={18} />
       <span className="k-alert__body">
         <b>{t('providers.detail.unconfirmedKey.title')}</b>
-        <small>{t('providers.detail.unconfirmedKey.detail')}</small>
+        <small>
+          {isDaemon
+            ? t('providers.detail.unconfirmedKey.detailDaemon')
+            : t('providers.detail.unconfirmedKey.detail', onHost)}
+        </small>
         {providerKeyAddresses(endpoints).map((address) => (
           <small key={address} className="kmp-alert__raw k-mono">
             {address}
@@ -93,17 +104,19 @@ export function UnconfirmedKeyAlert({
         ))}
       </span>
       <span className="kmp-alert__act">
-        <SetButton
-          size="sm"
-          loading={busy}
-          onClick={() => {
-            setBusy(true)
-            void onConfirm().finally(() => setBusy(false))
-          }}
-        >
-          {t('providers.detail.unconfirmedKey.confirm')}
-        </SetButton>
-        <SetButton size="sm" variant="ghost" onClick={onReplace}>
+        {here && (
+          <SetButton
+            size="sm"
+            loading={busy}
+            onClick={() => {
+              setBusy(true)
+              void onConfirm().finally(() => setBusy(false))
+            }}
+          >
+            {t('providers.detail.unconfirmedKey.confirm')}
+          </SetButton>
+        )}
+        <SetButton size="sm" variant={here ? 'ghost' : undefined} onClick={onReplace}>
           {t('providers.list.actionChangeKey')}
         </SetButton>
       </span>

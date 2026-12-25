@@ -22,6 +22,14 @@ extension HostClient {
   /// Which inputs of the kept servers have a value, by server id; never the values.
   public func marketKeys() async throws -> [String: [String]] { try await call("market.keys") }
 
+  /// The names of the saved keys that wait to be confirmed on the host, by server id. An older host
+  /// throws `unknown_method`.
+  public func marketHeldKeys() async throws -> [String: [String]] {
+    struct Held: Decodable, Sendable { var names: [String] }
+    let held: [String: Held] = try await call("market.heldKeys")
+    return held.mapValues(\.names)
+  }
+
   public func marketConnections() async throws -> [String: MarketConnection] {
     try await call("market.connections")
   }

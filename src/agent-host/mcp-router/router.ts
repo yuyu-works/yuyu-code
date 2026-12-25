@@ -130,14 +130,16 @@ export interface RouterDeps {
   servers(): readonly MarketServer[]
   /** The program a command server runs, or why it cannot, such as a key with no value. */
   command(server: MarketServer): ServerCommand | string
-  /** A remote server's fixed headers and filled inputs. */
-  headers(server: MarketServer): Record<string, string>
+  /** A remote server's fixed headers and filled inputs, or why no request may go to it. */
+  headers(server: MarketServer): Record<string, string> | string
+  /** Masks the keys a server has now in what it says or prints, also once it has others. */
+  mask?(server: MarketServer): (text: string) => string
   /** Whether requests to it carry the user's sign-in, rather than none for an open server. */
   signsIn(server: MarketServer): boolean
-  /** A fresh token of a server that signs in, or null when it is not connected. */
-  token(serverId: string): Promise<string | null>
+  /** A fresh token for the address of a server that signs in, or null when it is not connected. */
+  token(server: MarketServer): Promise<string | null>
   /** The server refused `used`: a renewed token, or null. */
-  refused(serverId: string, used: string): Promise<string | null>
+  refused(server: MarketServer, used: string): Promise<string | null>
   answers: Answers
   /** The tools each server's user accepted, which changed ones are held back against. */
   tools?: ToolChanges
@@ -234,6 +236,8 @@ interface Linked {
   serverId: string
   /** What it runs over, for a bridge of a session the agent's process keeps open. */
   kept?: SessionLine
+  /** The server could not run when the bridge opened or the library last changed. */
+  waits?: boolean
 }
 
 /** The stderr of one instance, kept past its end until newer ones push it out. */
@@ -243,6 +247,7 @@ interface InstanceLog {
   sessionId: string | null
   folder: string
   text: string
+  mask?: (text: string) => string
   instance: Instance | null
 }
 
@@ -569,7 +574,7 @@ export class McpRouter {
       link: null as never,
       caller,
       serverId: server.id,
-      ...(down instanceof SessionLine ? { kept: down } : {}),
+      ...(down instanceof SessionLine ? { kept: down, waits: this.waits(server) } : {}),
     }
     linked.link = new Link(
       instance,
@@ -593,6 +598,10 @@ export class McpRouter {
           .find((item) => item.id === serverId)
           ?.toolsOff?.includes(name) === true,
       serverOff: () => this.offFor(caller, serverId),
+      serverWaits: () => {
+        const server = caller.kept && this.deps.servers().find((item) => item.id === serverId)
+        return server ? this.waits(server) : false
+      },
       heldTool: (tool) =>
         this.holds(serverId) ? (this.deps.tools?.change(serverId, tool) ?? null) : null,
       heldCall: (name) =>
@@ -605,6 +614,12 @@ export class McpRouter {
           ...(caller.terminal ? { terminal: { ...caller.terminal, folder: caller.folder } } : {}),
         }),
     }
+  }
+
+  /** Whether nothing may start or reach the server for now, as while its keys wait for the user. */
+  private waits(server: MarketServer): boolean {
+    const { command, headers } = this.deps
+    return typeof (server.spec.type === 'stdio' ? command(server) : headers(server)) === 'string'
   }
 
   /** Whether the server's changed tools wait for the user, as its source is now. */
@@ -670,7 +685,8 @@ export class McpRouter {
         }
       },
       client: { name: 'kettu', version: this.deps.appVersion },
-      log: this.deps.log,
+      log: (level, message) => this.deps.log(level, log.mask?.(message) ?? message),
+      mask: (text) => log.mask?.(text) ?? text,
       status: (error) => {
         if (error === null) this.failures.delete(server.id)
         else this.failures.set(server.id, { reason: error, at: Date.now() })
@@ -712,6 +728,7 @@ export class McpRouter {
     const server = this.deps.servers().find((item) => item.id === serverId)
     if (!server) throw new Error('The server was removed')
     if (!server.on) throw new Error('The server stopped')
+    log.mask = this.deps.mask?.(server)
     if (server.spec.type === 'stdio') {
       const command = this.deps.command(server)
       if (typeof command === 'string') throw new Error(command)
@@ -794,25 +811,26 @@ export class McpRouter {
       if (init?.headers) {
         for (const [name, value] of new Headers(init.headers)) headers.set(name, value)
       }
-      for (const [name, value] of Object.entries(this.deps.headers(server)))
-        headers.set(name, value)
+      const own = this.deps.headers(server)
+      if (typeof own === 'string') throw new Error(own)
+      for (const [name, value] of Object.entries(own)) headers.set(name, value)
       routingHeaders(headers, init?.body)
       let token: string | null = null
       if (oauth) {
-        token = await this.deps.token(server.id)
+        token = await this.deps.token(server)
         if (token === null) throw new Error(signInNeeded(server.name))
         headers.set('Authorization', `Bearer ${token}`)
       }
       let answer = await sendOnce(url, init, headers)
       if (answer.status !== 401 || token === null) return answer
       void answer.body?.cancel()
-      const renewed = await this.deps.refused(server.id, token)
+      const renewed = await this.deps.refused(server, token)
       if (renewed === null) throw new Error(signInNeeded(server.name))
       headers.set('Authorization', `Bearer ${renewed}`)
       answer = await sendOnce(url, init, headers)
       if (answer.status === 401) {
         void answer.body?.cancel()
-        await this.deps.refused(server.id, renewed)
+        await this.deps.refused(server, renewed)
         throw new Error(signInNeeded(server.name))
       }
       return answer
@@ -939,7 +957,8 @@ export class McpRouter {
   /**
    * The library changed: a server removed, or one whose command, keys or run settings changed,
    * has its processes stopped and its connections closed, which agents open again. A kept bridge
-   * is refused instead, until its agent starts it again.
+   * is refused instead, until its agent starts it again, unless the server waits for its user: the
+   * bridge goes on with that one once it may run.
    */
   serversChanged(changed: ReadonlySet<string> = new Set()): void {
     const servers = new Map(this.deps.servers().map((server) => [server.id, server]))
@@ -964,18 +983,28 @@ export class McpRouter {
         specDigest(server.spec) === instance.options.spec &&
         sharingOf(server) === instance.sharing
       if (same) continue
-      for (const { kept, link } of [...this.links]) {
+      this.instances.delete(key)
+      const next = server?.on ? server : null
+      const waits = next !== null && this.waits(next)
+      for (const linked of [...this.links]) {
+        const { caller, kept, link } = linked
         if (link.instance !== instance) continue
-        if (kept) kept.end()
-        else link.close()
+        if (!kept) link.close()
+        else if (next && (waits || linked.waits)) {
+          kept.cancel()
+          linked.waits = waits
+          link.move(this.instanceFor(next, caller))
+          if (!waits) link.notify({ jsonrpc: '2.0', method: LIST_CHANGED_TOOLS })
+        } else kept.end()
       }
       void instance.stop('removed')
-      this.instances.delete(key)
     }
     for (const log of [...this.logs]) {
       if (!servers.has(log.serverId)) this.logs.splice(this.logs.indexOf(log), 1)
     }
-    for (const id of [...this.failures.keys()]) if (!servers.has(id)) this.failures.delete(id)
+    // What a changed server failed with is of what it was before.
+    for (const id of [...this.failures.keys()])
+      if (!servers.has(id) || changed.has(id)) this.failures.delete(id)
     for (const server of servers.values()) {
       const off = JSON.stringify(server.toolsOff ?? [])
       const seen = this.toolsOffSeen.get(server.id)
@@ -1085,7 +1114,7 @@ export class McpRouter {
     return out
   }
 
-  /** The stderr each instance of a server wrote, as it is: the caller masks it. */
+  /** The stderr each instance of a server wrote, its own keys masked: the caller masks the rest. */
   logsOf(serverId?: string): McpServerLog[] {
     return this.logs
       .filter((log) => serverId === undefined || log.serverId === serverId)
@@ -1095,7 +1124,7 @@ export class McpRouter {
         sessionId: log.sessionId,
         folder: log.folder,
         running: log.instance?.running === true,
-        text: log.text,
+        text: log.mask ? log.mask(log.text) : log.text,
       }))
   }
 

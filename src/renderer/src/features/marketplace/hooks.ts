@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
   mcpFingerprint,
+  type HeldMarketKeys,
   type MarketConnection,
   type MarketServer,
   type McpSpec,
@@ -358,6 +359,13 @@ export function useKeptServers(query: string): { server: MarketServer; listing: 
 function listingOf(scope: HostScope, server: MarketServer): Listing {
   const entry = server.source === 'registry' ? catalogEntry(scope, server.id) : null
   return entry ? { ...fromCatalog(entry), title: server.title } : fromKept(server)
+}
+
+/** The saved keys of a kept server that wait to be confirmed, while the server is on. */
+export function useHeldKeys(server: MarketServer): HeldMarketKeys | null {
+  const { useMarketplaceStore } = useHostScope()
+  const held = useMarketplaceStore((s) => s.heldKeys[server.id])
+  return (server.on && held) || null
 }
 
 /** `unsetInput` for a kept server, reading the keys again for one that arrived after them. */

@@ -1418,6 +1418,8 @@ public actor RemoteChannel: HostChannel {
   private func helloClient() -> ClientInfo {
     var client = client
     client.account = account()
+    // A redial may learn of another account before `accountChanged()`, which then sees no change.
+    if session == nil, client.account != sentAccount { closeP2pConnections() }
     sentAccount = client.account
     return client
   }

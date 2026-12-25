@@ -185,6 +185,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.providerKeys,
             message.providerKeysPlainText,
             message.providerQueries,
+            message.keyTargets,
           ),
         )
         break

@@ -648,6 +648,7 @@ struct McpSettingsTab: View {
     }()
     if !entries.isEmpty {
       let kept = model.keys[server.id] ?? []
+      let held = model.heldKeys[server.id] ?? []
       Section {
         ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
           let name = entry["name"]?.stringValue ?? ""
@@ -662,6 +663,8 @@ struct McpSettingsTab: View {
                       Image(icon: .key).font(Typography.icon(13))
                       Text("Set · in the keychain")
                     }
+                  } else if held.contains(name) {
+                    Text("Not confirmed", tableName: "Yuyu")
                   } else {
                     Text("Not set")
                   }

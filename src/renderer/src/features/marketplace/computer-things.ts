@@ -157,7 +157,7 @@ function readHost(
     if (latest) state = 'update'
     if (server.on && toolsChanged) state = 'review'
     if (server.on) {
-      if (check?.state === 'error') state = 'failed'
+      if (check?.state === 'error') state = check.held ? 'setup' : 'failed'
       else if (
         check?.state === 'needs-sign-in' ||
         (signsIn && connection && connection.state !== 'connected')

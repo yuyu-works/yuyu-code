@@ -58,6 +58,7 @@ import {
   useChoosableAgents,
   useConnectFlow,
   useConnection,
+  useHeldKeys,
   useMcpInsight,
   useUnsetInput,
   useMcpState,
@@ -69,6 +70,7 @@ import { InstalledStatePill } from './item-page-parts'
 import { glideListRows } from './list-glide'
 import { VerifiedBadge } from './market-card'
 import { McpConnectionStage } from './mcp-connection-stage'
+import { McpHeldKeys } from './mcp-held-keys'
 import { McpSignIn } from './mcp-sign-in'
 import { McpCallsTab, McpLogsTab, McpProjectsChoice, McpRunning } from './mcp-server-tabs'
 import { TerminalManageDialog } from './mcp-terminal'
@@ -198,13 +200,16 @@ export function McpInstalledPage({
   const lacksKey = server.on && lacksSpecKey(server)
   const unsetHere = useUnsetInput(server)
   const unset = server.on && !lacksKey ? unsetHere : null
-  const hasError = server.on && check?.state === 'error'
+  const heldKeys = useHeldKeys(server)
+  const keysHeld = heldKeys !== null || (server.on && check?.state === 'error' && check.held)
+  const hasError = server.on && check?.state === 'error' && !keysHeld
   const changeCount = changes
     ? changes.added.length + changes.changed.length + changes.removed.length
     : 0
 
   const statePill: { label: string; tone?: 'ok' | 'warn' | 'bad' | 'info' } = (() => {
     if (!server.on) return { label: t('marketplace:installed.off') }
+    if (keysHeld) return { label: t('marketplace:mcp.heldKeys.pill'), tone: 'warn' }
     if (lacksKey || unset === 'key')
       return { label: t('marketplace:redesign.installed.keyMissing'), tone: 'warn' }
     if (unset) return { label: t('marketplace:redesign.installed.needsSetup'), tone: 'warn' }
@@ -470,6 +475,7 @@ export function McpInstalledPage({
     connection?.state === 'connected' &&
     connection.account &&
     server.on &&
+    !keysHeld &&
     !hasError &&
     !lacksKey &&
     !unset
@@ -503,7 +509,7 @@ export function McpInstalledPage({
           {cleanDesc && <p className="mx-hero__desc">{cleanDesc}</p>}
           {lacksKey ? (
             <p className="mx-hero__state">{t('marketplace:redesign.installed.keyMissingNote')}</p>
-          ) : unset ? (
+          ) : unset && !keysHeld ? (
             <p className="mx-hero__state">{t('marketplace:redesign.installed.inputMissingNote')}</p>
           ) : (
             lastUsedText && (
@@ -550,6 +556,17 @@ export function McpInstalledPage({
           />
         </div>
       </header>
+
+      {heldKeys && (
+        <section className="mx-group">
+          <McpHeldKeys
+            server={server}
+            held={heldKeys}
+            editInputs={() => setKeysOpen(true)}
+            editServer={() => setModal('settings')}
+          />
+        </section>
+      )}
 
       {showProminentOAuth && (
         <section className="mx-group">
@@ -745,7 +762,9 @@ export function McpInstalledPage({
                   <b>{t('marketplace:redesign.mcpPage.keysTitle')}</b>
                   <small>
                     {t('marketplace:redesign.mcpPage.keysCount', {
-                      set: inputs.filter((input) => keys?.includes(input.name)).length,
+                      set: inputs.filter(
+                        ({ name }) => keys?.includes(name) || heldKeys?.names.includes(name),
+                      ).length,
                       total: inputs.length,
                     })}
                   </small>

@@ -959,6 +959,8 @@ export interface IpcInvokeContract extends TeamTaskInvokeContract {
   'sharing:unpublish': { args: [id: string]; result: SharingResult }
   // Fills or clears inputs of a server the settings keep; answers which inputs are set, never values.
   'marketplace:set-keys': { args: [patch: MarketKeysPatch]; result: MarketKeyState }
+  // Lets the saved keys of a server go to what it is now, which `now` repeats.
+  'marketplace:confirm-keys': { args: [serverId: string, now: string[]]; result: void }
   'marketplace:set-agent-env': {
     args: [agentId: string, variable: string, value: string | null]
     result: void
@@ -1843,6 +1845,11 @@ export interface YuyuApi {
      * clears one. Answers which inputs of each server are set.
      */
     setKeys(patch: MarketKeysPatch): Promise<MarketKeyState>
+    /**
+     * Lets the saved keys of a server go to its new address or command, `now` as in the
+     * `HeldMarketKeys` its user was shown. Only the window of the computer that keeps them can.
+     */
+    confirmKeys(serverId: string, now: string[]): Promise<void>
     setAgentEnv(agentId: string, variable: string, value: string | null): Promise<void>
   }
   /** Host-local Managed SSH Servers vault, shared credentials, import and audit log. */

@@ -57,8 +57,7 @@ export function InstalledStatePill({
 }) {
   return (
     <span className="mx-state-pill" data-tone={tone}>
-      <span className="mx-state-pill__dot" aria-hidden="true" />
-      <span>{label}</span>
+      {label}
     </span>
   )
 }

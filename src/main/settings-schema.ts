@@ -167,6 +167,7 @@ import {
   MARKET_NAME,
   MCP_RUN_LIMITS,
   MCP_RUN_MODES,
+  specInputs,
   type MarketServer,
   type MarketSkill,
   type McpRun,
@@ -209,6 +210,14 @@ import {
   DEFAULT_WORKFLOW_STEP_AGENT,
   WORKING_STEP_LIMITS,
 } from '@shared/workflow'
+import {
+  carriedKeyTargets,
+  fixedKeysOf,
+  keyTargetList,
+  mcpTargetOf,
+  withConfirmedKeys,
+  type KeyTargets,
+} from '@shared/yuyu/mcp-key-targets'
 import { isAbsolutePath } from '../agent-host/paths'
 import { isAgentInstallLocation } from './agent-install-location'
 import {
@@ -1598,6 +1607,7 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     'projects',
     'terminal',
     'keyLeftOut',
+    'keyTargets',
   ]
   const extra = extraKey(raw, allowed, path, strict)
   if (extra) return extra
@@ -1683,7 +1693,19 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     ...(projects ? { projects } : {}),
     ...(raw.terminal === undefined ? {} : { terminal: raw.terminal as boolean }),
     ...(raw.keyLeftOut === true ? { keyLeftOut: true as const } : {}),
+    ...(raw.keyTargets === undefined ? {} : { keyTargets: parseKeyTargets(raw.keyTargets, spec) }),
   }
+}
+
+/** What a server's keys were given for; one that cannot be read leaves its key to be asked for. */
+function parseKeyTargets(raw: unknown, spec: McpSpec): KeyTargets {
+  const lists: Record<string, unknown> | null = isRecord(raw) ? raw : null
+  const names = [...fixedKeysOf(spec), ...specInputs(spec)].map(({ name }) => name)
+  return Object.fromEntries(
+    names.flatMap((name) =>
+      lists === null || Object.hasOwn(lists, name) ? [[name, keyTargetList(lists?.[name])]] : [],
+    ),
+  )
 }
 
 /** The names of a server's tools turned off, each once. */
@@ -2751,6 +2773,42 @@ function editedList<T extends { id: string; name: string; on: boolean; agents: '
 }
 
 /**
+ * A server after an edit. No client says what its keys were given for: that is carried on here,
+ * except for a server that Undo brings back as it was.
+ */
+function withOwnKeyTargets(server: MarketServer, before: readonly MarketServer[]): MarketServer {
+  const next = { ...server }
+  delete next.keyTargets
+  const previous = before.find((item) => item.id === server.id)
+  const keyTargets = carriedKeyTargets(previous ?? (server.keyTargets && server), next, true)
+  return keyTargets ? { ...next, keyTargets } : next
+}
+
+/** A server's own keys, confirmed for what it is now, which is `target` as its user was shown it. */
+export function withConfirmedServer(
+  current: SettingsFile,
+  serverId: string,
+  target: string,
+): SettingsFile {
+  const index = current.marketplace.mcp.findIndex((item) => item.id === serverId)
+  const server = current.marketplace.mcp[index]
+  if (!server || mcpTargetOf(server) !== target) {
+    throw new SettingsError(t('marketKeys.serverChanged'))
+  }
+  if (!server.keyTargets) return current
+  const next = structuredClone(current)
+  next.marketplace.mcp[index] = withConfirmedKeys(server)
+  return next
+}
+
+export interface MergeOptions {
+  /** The plugin service's own patch, which alone may add or drop what a plugin brought. */
+  plugins?: boolean
+  /** From sync, whose servers come with what their keys here were given for. */
+  synced?: boolean
+}
+
+/**
  * Applies a validated patch. Sections merge key by key; `proxy` is replaced whole. Run in the
  * background and direct connections stay on while remote access is. Throws a `SettingsError`
  * when an edit of the servers or skills would leave two with one name, or drop or add an item a
@@ -2760,7 +2818,7 @@ function editedList<T extends { id: string; name: string; on: boolean; agents: '
 export function mergeSettings(
   current: SettingsFile,
   patch: SettingsPatch,
-  options: { plugins?: boolean } = {},
+  options: MergeOptions = {},
 ): SettingsFile {
   const own = options.plugins === true
   const next: SettingsFile = { ...current }
@@ -2889,6 +2947,12 @@ export function mergeSettings(
       MAX_MARKET_SERVERS,
       'server',
       own,
+    )
+  }
+  if ((patch.marketplace?.mcp || patch.marketplace?.mcpEdit) && !options.synced) {
+    const marketplace = edit('marketplace')
+    marketplace.mcp = marketplace.mcp.map((item) =>
+      withOwnKeyTargets(item, current.marketplace.mcp),
     )
   }
   if (patch.marketplace?.skillsEdit) {
