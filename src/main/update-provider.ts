@@ -191,7 +191,7 @@ export function sourcesProvider(
             headers: this.fileExtraDownloadHeaders,
             cancellationToken: token,
             ...(sha512 ? { sha512 } : {}),
-            onProgress: ({ percent }) => onProgress(percent),
+            onProgress,
           })
           .then(() => undefined)
           .finally(() => {
