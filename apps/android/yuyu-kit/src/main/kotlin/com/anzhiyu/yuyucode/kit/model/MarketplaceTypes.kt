@@ -2053,25 +2053,123 @@ data class PluginLinkDecl(
     fun matches(url: String): Boolean = patterns.any { PluginLinkPattern.parse(it)?.match(url) != null }
 }
 
-/** Multi-language text picker (exact locale -> base language -> zh fallback -> English -> default). */
+/** Multi-language picker in desktop `pickLocalized` order: exact -> same language (same script first) -> English. */
 object PluginText {
+    private data class LocaleTag(
+        val normalized: String,
+        val language: String,
+        val script: String?,
+        val region: String?,
+    )
+
+    private data class Candidate<T>(
+        val rawKey: String,
+        val tag: LocaleTag,
+        val value: T,
+    )
+
+    private fun isAsciiLetters(value: String): Boolean =
+        value.isNotEmpty() && value.all { it in 'a'..'z' }
+
+    private fun isAsciiDigits(value: String): Boolean =
+        value.isNotEmpty() && value.all { it in '0'..'9' }
+
+    private fun parseTag(raw: String): LocaleTag? {
+        val trimmed = raw.trim().replace('_', '-')
+        if (trimmed.isEmpty()) return null
+        val segments = trimmed.split('-').map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
+        val language = segments.firstOrNull()?.takeIf { isAsciiLetters(it) } ?: return null
+        var script: String? = null
+        var region: String? = null
+        for (seg in segments.drop(1)) {
+            if (script == null && seg.length == 4 && isAsciiLetters(seg)) {
+                script = seg
+            } else if (region == null && ((seg.length == 2 && isAsciiLetters(seg)) || (seg.length == 3 && isAsciiDigits(seg)))) {
+                region = seg
+            }
+        }
+        if (script == null) {
+            script = when (language) {
+                "zh" -> if (region == "tw" || region == "hk" || region == "mo") "hant" else "hans"
+                "en" -> "latn"
+                else -> null
+            }
+        }
+        return LocaleTag(
+            normalized = segments.joinToString("-"),
+            language = language,
+            script = script,
+            region = region,
+        )
+    }
+
+    private fun <T> closest(candidates: List<Candidate<T>>, wanted: LocaleTag): Candidate<T>? {
+        var best: Candidate<T>? = null
+        var bestRank = Int.MAX_VALUE
+        for (candidate in candidates) {
+            if (candidate.tag.language != wanted.language) continue
+            val scriptPenalty = if (candidate.tag.script == wanted.script) 0 else 4
+            val regionPenalty = when (candidate.tag.region) {
+                null -> 0
+                "us" -> 1
+                else -> 2
+            }
+            val rank = scriptPenalty + regionPenalty
+            val current = best
+            if (current == null ||
+                rank < bestRank ||
+                (rank == bestRank && (
+                    candidate.tag.normalized < current.tag.normalized ||
+                        (candidate.tag.normalized == current.tag.normalized && candidate.rawKey < current.rawKey)
+                    ))
+            ) {
+                best = candidate
+                bestRank = rank
+            }
+        }
+        return best
+    }
+
+    fun <T> pickLocale(
+        entries: Map<String, T>,
+        locale: String,
+        usable: (T) -> Boolean = { true },
+    ): T? {
+        if (entries.isEmpty()) return null
+        val wanted = parseTag(locale) ?: return null
+        val trimmed = locale.trim()
+        val candidates = ArrayList<Candidate<T>>(entries.size)
+        for ((rawKey, value) in entries) {
+            if (!usable(value)) continue
+            val tag = parseTag(rawKey) ?: continue
+            candidates.add(Candidate(rawKey = rawKey, tag = tag, value = value))
+        }
+        if (candidates.isEmpty()) return null
+
+        var exact: Candidate<T>? = null
+        for (candidate in candidates) {
+            if (candidate.tag.normalized != wanted.normalized) continue
+            if (candidate.rawKey == trimmed) return candidate.value
+            val currentExact = exact
+            if (currentExact == null || candidate.rawKey < currentExact.rawKey) {
+                exact = candidate
+            }
+        }
+        exact?.let { return it.value }
+
+        closest(candidates, wanted)?.let { return it.value }
+
+        if (wanted.language != "en") {
+            closest(candidates, LocaleTag(normalized = "en", language = "en", script = "latn", region = null))
+                ?.let { return it.value }
+        }
+        return null
+    }
+
     fun pick(texts: Map<String, String>, own: String, locale: String): String {
         if (texts.isEmpty()) return own
-        val normalized = locale.replace('_', '-')
-        val short = normalized.substringBefore('-')
-        val prefix = "${short.lowercase(Locale.ROOT)}-"
-        return texts[normalized]?.takeIf { it.isNotEmpty() }
-            ?: texts[short]?.takeIf { it.isNotEmpty() }
-            ?: (if (short.equals("zh", ignoreCase = true)) {
-                texts["zh-CN"]?.takeIf { it.isNotEmpty() } ?: texts["zh-Hans"]?.takeIf { it.isNotEmpty() }
-            } else {
-                null
-            })
-            ?: texts.entries.firstOrNull { (k, v) ->
-                k.replace('_', '-').lowercase(Locale.ROOT).startsWith(prefix) && v.isNotEmpty()
-            }?.value
-            ?: texts["en"]?.takeIf { it.isNotEmpty() }
-            ?: own.takeIf { it.isNotEmpty() }
+        pickLocale(texts, locale) { it.isNotBlank() }?.let { return it }
+        return own.takeIf { it.isNotEmpty() }
             ?: texts.values.firstOrNull { it.isNotEmpty() }
             ?: own
     }

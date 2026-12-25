@@ -137,8 +137,26 @@ struct RequestDock: View {
   /// their head.
   @ViewBuilder private var content: some View {
     switch request {
-    case .permission(let tool) where tool.asksForAccess || !tool.askedAccess.isEmpty:
-      DockScroll { AskedAccessRows(tool: tool) }
+    case .permission(let tool)
+      where tool.permissionReason != nil || tool.asksForAccess || !tool.askedAccess.isEmpty:
+      DockScroll {
+        VStack(alignment: .leading, spacing: 8) {
+          if let reason = tool.permissionReason {
+            Text(verbatim: reason)
+              .font(Typography.scaled(13.5, relativeTo: .footnote))
+              .foregroundStyle(Palette.threadMuted)
+              .lineSpacing(2)
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.leading, 10)
+              .overlay(alignment: .leading) { Rectangle().fill(Palette.line).frame(width: 2) }
+          }
+          if tool.asksForAccess || !tool.askedAccess.isEmpty {
+            AskedAccessRows(tool: tool)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
     case .projectMcp(let entry):
       DockScroll { ProjectSettingsDock(entry: entry, agentName: agentName) }
     case .extensionChange(let entry):

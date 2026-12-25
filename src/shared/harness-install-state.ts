@@ -1,7 +1,7 @@
 // Shared pure install-state predicates for harnesses so the Settings > Harnesses list page,
 // harness detail page, and problem/start checks agree on whether a harness is installed on disk.
 
-import type { AgentStatus, HarnessReason } from './agent-host'
+import { isWrongCliProgram, type AgentStatus, type HarnessReason } from './agent-host'
 
 export type HarnessInstallStatus = Pick<
   AgentStatus,
@@ -23,7 +23,9 @@ export function isInstalled(status: Pick<AgentStatus, 'state'>): boolean {
 
 /** Its harness's program is on the machine, even one that cannot run yet, such as a too old one. */
 export function hasProgram(status: Pick<AgentStatus, 'state' | 'cli'>): boolean {
-  return isInstalled(status) || !!status.cli?.installed
+  return (
+    isInstalled(status) || (!!status.cli?.installed && !isWrongCliProgram(status.cli.installed))
+  )
 }
 
 /**
@@ -85,7 +87,7 @@ export function programHere(status: HarnessInstallStatus): boolean {
   if (status.uninstalled) return false
   if (status.binaryOverride?.trim()) return true
   if (awaitsPackage(status)) return false
-  if (status.cli?.installed) return true
+  if (status.cli?.installed && !isWrongCliProgram(status.cli.installed)) return true
 
   const kind = harnessReason(status)?.kind
   if (status.package) {

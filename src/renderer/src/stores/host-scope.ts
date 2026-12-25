@@ -66,6 +66,7 @@ import {
   marketConnectionChanged,
   marketKeysChanged,
   marketPluginsChanged,
+  registerMarketplaceStoreForHostResolver,
   useMarketplaceStore,
   type MarketplaceStoreHook,
 } from './marketplace'
@@ -323,6 +324,12 @@ export function hostScope(hostId: string): HostScope {
 export function scopeOfHost(hostId: string | null): HostScope {
   return hostId === null ? LOCAL_SCOPE : hostScope(hostId)
 }
+
+registerMarketplaceStoreForHostResolver((hostId, create) =>
+  create
+    ? scopeOfHost(hostId).useMarketplaceStore
+    : (cachedHostScopeOf(hostId)?.useMarketplaceStore ?? null),
+)
 
 const EMPTY_THEMES: readonly InstalledTheme[] = []
 
