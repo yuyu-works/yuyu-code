@@ -14,8 +14,11 @@ import {
   effectiveWritingEntryId,
   isWritingStalled,
   syncWritingActivitySnapshot,
+  pickupState,
+  pickupStatusAt,
   turnEndAnnouncement, // yuyu: batched turn results
   turnHasFailed,
+  turnWasInterrupted,
   turnPhase,
   WRITING_STALL_MS,
   writingEntryId,
@@ -397,6 +400,112 @@ describe('turn outcomes', () => {
     expect(turnEndAnnouncement(running, { ...running, phase: 'waiting_background' })).toBe(
       'finished',
     )
+  })
+})
+
+describe('pickupState', () => {
+  it('shows interrupted instead of finished after an unexpected exit or cancellation', () => {
+    const crashed = summary('s', {
+      status: 'closed',
+      lastTurn: null,
+      interrupted: { at: 200, reason: 'crash' },
+      updatedAt: 150,
+    })
+    const restarted = summary('s', {
+      status: 'closed',
+      lastTurn: null,
+      interrupted: { at: 210, reason: 'restart' },
+      updatedAt: 150,
+    })
+    const cancelled = summary('s', {
+      status: 'ready',
+      lastTurn: { reason: 'cancelled', endedAt: 220 },
+      updatedAt: 220,
+    })
+    expect(turnWasInterrupted(crashed)).toBe(true)
+    expect(turnWasInterrupted(restarted)).toBe(true)
+    expect(turnWasInterrupted(cancelled)).toBe(true)
+    expect(pickupState(crashed)).toBe('interrupted')
+    expect(pickupState(restarted)).toBe('interrupted')
+    expect(pickupState(cancelled)).toBe('interrupted')
+    expect(pickupStatusAt(crashed, 'interrupted')).toBe(200)
+    expect(pickupStatusAt(cancelled, 'interrupted')).toBe(220)
+    expect(
+      pickupStatusAt(
+        summary('s', {
+          status: 'closed',
+          interrupted: { at: 0, reason: 'crash' },
+          updatedAt: 150,
+        }),
+        'interrupted',
+      ),
+    ).toBe(150)
+  })
+
+  it('shows failed for unread, released, and read failures ahead of interrupted', () => {
+    const releasedError = summary('s', {
+      status: 'closed',
+      attention: 'error',
+      lastTurn: { reason: 'failed', endedAt: 300 },
+      updatedAt: 300,
+    })
+    const readFailed = summary('s', {
+      status: 'ready',
+      attention: 'none',
+      lastTurn: { reason: 'failed', endedAt: 310 },
+      updatedAt: 310,
+    })
+    const limitFailed = summary('s', {
+      status: 'closed',
+      attention: 'none',
+      lastTurn: { reason: 'limit', endedAt: 320 },
+      updatedAt: 320,
+    })
+    const failedResume = summary('s', {
+      status: 'failed',
+      attention: 'error',
+      lastTurn: null,
+      interrupted: { at: 200, reason: 'crash' },
+      updatedAt: 330,
+    })
+    expect(pickupState(releasedError)).toBe('failed')
+    expect(pickupState(readFailed)).toBe('failed')
+    expect(pickupState(limitFailed)).toBe('failed')
+    expect(pickupState(failedResume)).toBe('failed')
+    expect(pickupStatusAt(readFailed, 'failed')).toBe(310)
+    expect(pickupStatusAt(limitFailed, 'failed')).toBe(320)
+    expect(pickupStatusAt(failedResume, 'failed')).toBe(330)
+  })
+
+  it('keeps waiting, working, signIn, and normal finished states in priority order', () => {
+    expect(
+      pickupState(
+        summary('s', {
+          status: 'awaiting_permission',
+          permissionCount: 1,
+          interrupted: { at: 200, reason: 'crash' },
+        }),
+      ),
+    ).toBe('waiting')
+    expect(pickupState(summary('s', { status: 'running', lastTurn: null }))).toBe('working')
+    expect(pickupState(summary('s', { status: 'starting', lastTurn: null }))).toBe('working')
+    expect(
+      pickupState(
+        summary('s', {
+          status: 'auth_required',
+          lastTurn: { reason: 'failed', endedAt: 100 },
+        }),
+      ),
+    ).toBe('signIn')
+    expect(
+      pickupState(
+        summary('s', {
+          status: 'ready',
+          lastTurn: { reason: 'end_turn', endedAt: 400 },
+          updatedAt: 400,
+        }),
+      ),
+    ).toBe('finished')
   })
 })
 

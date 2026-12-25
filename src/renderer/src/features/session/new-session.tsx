@@ -273,7 +273,7 @@ import {
   type GreetingMoment,
   type GreetingPeriod,
 } from './new-session/greeting'
-import { pickupSessions, pickupState } from './new-session/picker'
+import { pickupSessions, pickupState, pickupStatusAt } from './new-session/picker'
 import { RecentArtifacts } from './new-session/recent-artifacts'
 import { AgentGuide } from './new-session/agent-guide'
 import { FailedAgentsLine } from './new-session/failed-agents-line'
@@ -2927,7 +2927,15 @@ function PickupStatus({ session, now }: { session: SessionSummary; now: number }
     case 'failed':
       return (
         <span className="kettu-pickup__status" data-status="failed">
-          {t('newSession.pickup.failed')}
+          {t('newSession.pickup.failed', { ago: longAgo(pickupStatusAt(session, 'failed'), now) })}
+        </span>
+      )
+    case 'interrupted':
+      return (
+        <span className="kettu-pickup__status" data-status="interrupted">
+          {t('newSession.pickup.interrupted', {
+            ago: longAgo(pickupStatusAt(session, 'interrupted'), now),
+          })}
         </span>
       )
     case 'signIn':
@@ -2939,7 +2947,9 @@ function PickupStatus({ session, now }: { session: SessionSummary; now: number }
     case 'finished':
       return (
         <span className="kettu-pickup__status">
-          {t('newSession.pickup.finished', { ago: longAgo(session.updatedAt, now) })}
+          {t('newSession.pickup.finished', {
+            ago: longAgo(pickupStatusAt(session, 'finished'), now),
+          })}
         </span>
       )
   }
