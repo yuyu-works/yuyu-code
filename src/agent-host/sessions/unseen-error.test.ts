@@ -26,6 +26,14 @@ const CONFIG: ConfigOption[] = [
     value: 'gemini-4-neon',
     choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
   },
+  {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value: 'default',
+    choices: [{ value: 'default', name: 'Default' }],
+  },
 ]
 
 let dir: string
@@ -47,16 +55,22 @@ afterEach(async () => {
 /** A manager over the test's own sessions file, so a second one simulates a restart. */
 function host(options?: {
   loadSessionImpl?: (sessionId: string) => Promise<{ config: ConfigOption[] }>
+  botDefaultWorkVisibility?: (botId: string) => 'bot_private' | 'project'
 }) {
   let settle: { resolve(): void; reject(error: unknown): void } | null = null
   let started = 0
   let loadImpl = options?.loadSessionImpl ?? (async () => ({ config: CONFIG }))
+  const targets = new Map<string, { apply(update: unknown): void }>()
   const connection: Partial<AgentConnection> = {
     isClosed: false,
     closed: new Promise<void>(() => {}),
     rootOf: (id: string) => id,
-    register: () => {},
-    unregister: () => {},
+    register: (sessionId: string, target: unknown) => {
+      targets.set(sessionId, target as { apply(update: unknown): void })
+    },
+    unregister: (sessionId: string) => {
+      targets.delete(sessionId)
+    },
     newSession: async () => ({ sessionId: `acp-${++started}`, config: CONFIG }),
     loadSession: async (sessionId: string) => loadImpl(sessionId),
     switchBranch: async (_sessionId: string, _cwd: string, branchId: string) => ({
@@ -75,6 +89,7 @@ function host(options?: {
           reject,
         }
       }),
+    setConfigOption: async () => CONFIG,
     cancel: async () => {},
     closeSession: async () => {},
     close: () => {},
@@ -123,10 +138,14 @@ function host(options?: {
     platform: 'darwin',
     agents,
     projects: {
-      list: () => [],
+      list: () => [{ path: '/repo', name: 'repo' }],
+      find: (folder: string) => (folder === '/repo' ? { path: '/repo', name: 'repo' } : undefined),
       resolveDirectory: async (folder: string) => folder,
       add: async () => {},
     } as unknown as Projects,
+    ...(options?.botDefaultWorkVisibility
+      ? { botDefaultWorkVisibility: options.botDefaultWorkVisibility }
+      : {}),
     scratch: { contains: () => false } as unknown as ScratchFolders,
     file,
     returned: returnedFile(dir, () => {}),
@@ -157,7 +176,34 @@ function host(options?: {
     loadImpl = fn
   }
 
-  return { sessions, file, turn, setLoadSession }
+  function emitSubagent(acpSessionId: string, subSessionId: string, state: unknown): void {
+    const target = targets.get(acpSessionId)
+    if (!target) throw new Error(`expected registered target for ${acpSessionId}`)
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: subSessionId,
+          title: `Worker ${subSessionId}`,
+          description: 'Background work',
+          canCancel: true,
+          state,
+        },
+      ],
+    })
+  }
+
+  async function settleNextPrompt(error?: Error): Promise<void> {
+    await vi.waitFor(() => expect(settle).not.toBeNull())
+    const pending = settle as { resolve(): void; reject(err: unknown): void } | null
+    settle = null
+    if (!pending) throw new Error('expected prompt to be pending')
+    if (error) pending.reject(error)
+    else pending.resolve()
+  }
+
+  return { sessions, file, turn, setLoadSession, emitSubagent, settleNextPrompt }
 }
 
 async function shownSession() {
@@ -427,5 +473,120 @@ describe('unseen session failure mark across release and restart', () => {
     expect(showsFailure(restarted.sessions.summary(id))).toBe(false)
     expect(restarted.sessions.summary(child.id).attention).not.toBe('error')
     expect(showsFailure(restarted.sessions.summary(child.id))).toBe(false)
+  })
+
+  it('does not persist unseenError for private bot_work sessions after release', async () => {
+    const h = host()
+    await h.sessions.load()
+
+    const { sessionId: privateId } = await h.sessions.createBotWorkSession({
+      projectPath: '/repo',
+      agentId: 'antigravity',
+      model: null,
+      prompt: 'run private task',
+      title: 'Private task',
+      level: 'read',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        botName: 'Dev',
+        botHandle: 'dev',
+        visibility: 'bot_private',
+      },
+    })
+    await h.settleNextPrompt(new Error('Private task failed'))
+    await vi.waitFor(() => expect(h.sessions.summary(privateId).status).not.toBe('running'))
+    expect(h.sessions.summary(privateId).attention).toBe('error')
+
+    await h.sessions.close(privateId)
+    expect(h.sessions.summary(privateId).attention).not.toBe('error')
+    expect(showsFailure(h.sessions.summary(privateId))).toBe(false)
+  })
+
+  it('keeps unseenError for project-visible bot_work sessions and follows visibility toggles', async () => {
+    const h = host()
+    await h.sessions.load()
+
+    const { sessionId: projectId } = await h.sessions.createBotWorkSession({
+      projectPath: '/repo',
+      agentId: 'antigravity',
+      model: null,
+      prompt: 'run project task',
+      title: 'Project task',
+      level: 'read',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        botName: 'Dev',
+        botHandle: 'dev',
+        visibility: 'project',
+      },
+    })
+    await h.settleNextPrompt(new Error('Project task failed'))
+    await vi.waitFor(() => expect(h.sessions.summary(projectId).status).not.toBe('running'))
+    expect(h.sessions.summary(projectId).attention).toBe('error')
+
+    await h.sessions.close(projectId)
+    expect(h.sessions.summary(projectId).attention).toBe('error')
+    expect(showsFailure(h.sessions.summary(projectId))).toBe(true)
+
+    h.sessions.setBotWorkVisibility(projectId, 'bot_private')
+    expect(h.sessions.summary(projectId).attention).not.toBe('error')
+    expect(showsFailure(h.sessions.summary(projectId))).toBe(false)
+
+    // Switching back to project must not resurrect a hidden stale error mark.
+    h.sessions.setBotWorkVisibility(projectId, 'project')
+    expect(h.sessions.summary(projectId).attention).not.toBe('error')
+    expect(showsFailure(h.sessions.summary(projectId))).toBe(false)
+
+    // A private bot_work promoted to project while live-failed keeps error on release, then clears on private.
+    const { sessionId: promotedId } = await h.sessions.createBotWorkSession({
+      projectPath: '/repo',
+      agentId: 'antigravity',
+      model: null,
+      prompt: 'run promoted task',
+      title: 'Promoted task',
+      level: 'read',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        botName: 'Dev',
+        botHandle: 'dev',
+        visibility: 'bot_private',
+      },
+    })
+    await h.settleNextPrompt(new Error('Promoted task failed'))
+    await vi.waitFor(() => expect(h.sessions.summary(promotedId).status).not.toBe('running'))
+    h.sessions.setBotWorkVisibility(promotedId, 'project')
+    await h.sessions.close(promotedId)
+    expect(h.sessions.summary(promotedId).attention).toBe('error')
+    h.sessions.setBotWorkVisibility(promotedId, 'bot_private')
+    expect(h.sessions.summary(promotedId).attention).not.toBe('error')
+  })
+
+  it('does not persist unseenError for subagents after parent release', async () => {
+    const h = host()
+    await h.sessions.load()
+
+    const parent = await h.sessions.create({ agentId: 'antigravity', projectPath: '/repo' }, WINDOW)
+    await h.sessions.open(parent.id)
+    h.sessions.show([parent.id], WINDOW, true, [parent.id])
+    const parentAcp = h.sessions.summary(parent.id).acpSessionId
+    if (!parentAcp) throw new Error('expected parent acpSessionId')
+    h.emitSubagent(parentAcp, 'sub-err-1', { kind: 'running' })
+    const sub = h.sessions.list().find((s) => s.origin === 'subagent' && s.parentId === parent.id)
+    if (!sub) throw new Error('expected subagent session')
+    h.emitSubagent(parentAcp, 'sub-err-1', {
+      kind: 'idle',
+      stopReason: 'end_turn',
+      error: 'Tool failed',
+      tokens: null,
+    })
+    expect(h.sessions.summary(sub.id).status).toBe('failed')
+    expect(h.sessions.summary(sub.id).attention).toBe('error')
+
+    await h.sessions.close(parent.id)
+    expect(h.sessions.summary(sub.id).attention).not.toBe('error')
+    expect(showsFailure(h.sessions.summary(sub.id))).toBe(false)
   })
 })

@@ -2985,7 +2985,7 @@ export class SessionManager {
       if (session.status === 'failed') return !live.errorSeen || !this.markedUnread(record)
       if (session.error && !live.errorSeen) return true
     }
-    return record.unseenError === true
+    return record.unseenError === true && this.showsUnread(record)
   }
 
   /** Tracks whether the user saw a failure right away, keeping unseen failures across releases. */
@@ -3005,6 +3005,10 @@ export class SessionManager {
           if (live.saved) this.saveIndex(live.id)
         }
       }
+      return
+    }
+    if (!this.showsUnread(live.record)) {
+      this.clearUnseenError(live.id, live.record)
       return
     }
     if (!live.record.unseenError) {
@@ -8678,10 +8682,25 @@ export class SessionManager {
       if (live.record !== record) {
         live.record.bot = { ...nextBot }
       }
+      if (this.showsUnread(record)) {
+        const hasLiveUnseenError =
+          !live.errorSeen &&
+          (live.thread.session.status === 'failed' || Boolean(live.thread.session.error))
+        if (hasLiveUnseenError && !record.unseenError) {
+          record.unseenError = true
+          if (live.record !== record) live.record.unseenError = true
+        }
+      } else if (record.unseenError) {
+        delete record.unseenError
+        if (live.record !== record) delete live.record.unseenError
+      }
       this.update(live, { bot: { ...nextBot } })
       this.touch(live.id)
       if (live.saved) this.persist(live)
     } else {
+      if (!this.showsUnread(record) && record.unseenError) {
+        delete record.unseenError
+      }
       this.touch(record.id)
     }
     this.saveIndex(record.id)
