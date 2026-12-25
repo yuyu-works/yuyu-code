@@ -105,9 +105,7 @@ struct HostSettingsPage: View {
 
   /// The name the agent lists a model by, else its id.
   private func modelName(_ agentId: String, _ model: String) -> String {
-    let options = host.agentOptions.first { $0.agentId == agentId }
-    let choices: [ConfigOption.Choice] = options?.config.first { $0.category == .model }?.choices ?? []
-    return choices.first { $0.value == model }?.name ?? model
+    host.formatModelChoiceLabel(agentId: agentId, model: model) ?? model
   }
 
   private func link<Destination: View>(

@@ -549,25 +549,17 @@ enum BotDisplay {
   /// Human-readable model name for a Bot (falls back to agent name when default).
   @MainActor
   static func modelDisplayName(for bot: BotView, on host: HostModel) -> String {
-    guard let model = bot.model, !model.isEmpty else {
-      return host.agentName(bot.agentId)
-    }
-    let entry = host.agentOptions.first { $0.agentId == bot.agentId }
-    let choices = entry?.config.first { $0.category == .model && !$0.isBoolean }?.choices ?? []
-    return choices.first { $0.value == model }?.name ?? model
+    host.formatModelChoiceLabel(agentId: bot.agentId, model: bot.model)
+      ?? host.agentName(bot.agentId)
   }
 
   /// Human-readable reasoning effort label for a Bot (`nil` when model default).
   @MainActor
   static func effortDisplayName(for bot: BotView, on host: HostModel) -> String? {
-    guard let effort = bot.effort, !effort.isEmpty else { return nil }
-    let entry = host.agentOptions.first { $0.agentId == bot.agentId }
-    let modelOpt = entry?.config.first { $0.category == .model && !$0.isBoolean }
-    let selectedModel = (bot.model?.isEmpty == false ? bot.model : nil) ?? modelOpt?.stringValue
-    if let stop = entry?.effortOption(for: selectedModel)?.effortStops.first(where: { $0.value == effort }) {
-      return stop.name
+    guard let raw = host.formatEffortChoiceLabel(agentId: bot.agentId, model: bot.model, effort: bot.effort) else {
+      return nil
     }
-    return effort.prefix(1).uppercased() + effort.dropFirst()
+    return raw.prefix(1).uppercased() + raw.dropFirst()
   }
 
   /// Single-line Bot status phrase used in the A·V profile header and panel navigation subtitle.

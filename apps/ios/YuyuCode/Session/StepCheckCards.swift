@@ -247,7 +247,7 @@ struct StepCheckCard: View {
   }
 
   private func pickText(_ line: CheckLine, _ item: Pick) -> String {
-    if !line.ok, let detail = line.shownDetail { return detail }
+    if !line.ok, let detail = line.shownDetail { return host.formatProviderChoicesInText(detail) }
     let who = host.agentName(item.pick.agentId)
     let names = host.pickNames(item.pick)
     switch line.check {

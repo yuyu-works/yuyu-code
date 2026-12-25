@@ -1624,10 +1624,7 @@ private struct HomeBotsStripPeek: View {
   }
 
   private var model: String? {
-    guard let model = item.bot.model else { return nil }
-    let options = item.host.agentOptions.first { $0.agentId == item.bot.agentId }
-    let choices = options?.config.first { $0.category == .model }?.choices ?? []
-    return choices.first { $0.value == model }?.name ?? model
+    item.host.formatModelChoiceLabel(agentId: item.bot.agentId, model: item.bot.model)
   }
 
   @ViewBuilder private func group<Mark: View>(

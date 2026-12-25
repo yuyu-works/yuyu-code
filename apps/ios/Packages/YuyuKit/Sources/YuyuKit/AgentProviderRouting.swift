@@ -451,4 +451,168 @@ public enum AgentProviderRouting {
     }
     return modelId
   }
+
+  /// Formats a stored model value (official id, encoded `kettu-provider:<id>/<model>`, or unknown id)
+  /// for display. Checks the agent's model catalog first, then decodes provider choices and falls back
+  /// to the raw model id when the provider is no longer present.
+  public static func formatModelChoiceLabel(
+    agentId: String,
+    rawValue: String?,
+    agentOptions: [AgentOptions],
+    providers: [HostModelProvider],
+    includeProvider: Bool = true
+  ) -> String? {
+    guard let trimmed = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+      return nil
+    }
+    if let listed = agentOptions
+      .first(where: { $0.agentId == agentId })?
+      .config.first(where: { $0.category == .model && !$0.isBoolean })?
+      .choices?.first(where: { $0.value == trimmed })?
+      .name.trimmingCharacters(in: .whitespacesAndNewlines),
+      !listed.isEmpty,
+      !listed.hasPrefix(providerChoicePrefix)
+    {
+      return listed
+    }
+    if let decoded = decodeProviderModelChoice(trimmed) {
+      let provider = providers.first(where: { $0.id == decoded.providerId })
+      let entry = provider?.models.first(where: { $0.id == decoded.modelId })
+      let display = displayModelName(modelId: decoded.modelId, modelName: entry?.name)
+      let provName = provider?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+      if includeProvider, let provName, !provName.isEmpty {
+        return "\(provName) · \(display)"
+      }
+      return display
+    }
+    return trimmed
+  }
+
+  /// Formats a stored reasoning-effort value for display using agent options or provider metadata.
+  public static func formatEffortChoiceLabel(
+    agentId: String,
+    modelRawValue: String?,
+    effortRawValue: String?,
+    agentOptions: [AgentOptions],
+    providers: [HostModelProvider]
+  ) -> String? {
+    guard let trimmedEffort = effortRawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !trimmedEffort.isEmpty
+    else {
+      return nil
+    }
+    let trimmedModel: String? = {
+      guard let raw = modelRawValue?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        return nil
+      }
+      return raw
+    }()
+    let entry = agentOptions.first(where: { $0.agentId == agentId })
+    if let effortOpt = entry?.effortOption(for: trimmedModel),
+      let stop = effortOpt.effortStops.first(where: { $0.value == trimmedEffort })
+    {
+      return stop.name
+    }
+    if let trimmedModel, let decoded = decodeProviderModelChoice(trimmedModel) {
+      let provider = providers.first(where: { $0.id == decoded.providerId })
+      if let resolvedOpt = resolveEffortOption(
+        agentId: agentId,
+        providerView: SessionProviderView(providerId: decoded.providerId, model: decoded.modelId),
+        providerRecord: provider,
+        knownLevels: entry?.levels,
+        fallbackOption: nil,
+        pickedValue: trimmedEffort
+      ) {
+        if let stop = resolvedOpt.effortStops.first(where: { $0.value == trimmedEffort }) {
+          return stop.name
+        }
+        if let choice = resolvedOpt.choices?.first(where: { $0.value == trimmedEffort }) {
+          return choice.name
+        }
+      }
+    }
+    return trimmedEffort
+  }
+
+  /// Replaces embedded `kettu-provider:<id>/<model>` tokens in user-facing diagnostic text with
+  /// readable model names while preserving trailing punctuation.
+  public static func formatProviderChoicesInText(
+    _ text: String,
+    providers: [HostModelProvider],
+    includeProvider: Bool = true
+  ) -> String {
+    guard text.contains(providerChoicePrefix) else { return text }
+    guard let regex = try? NSRegularExpression(pattern: "kettu-provider:[^\\s\"',);]+") else {
+      return text
+    }
+    let nsText = text as NSString
+    let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+    guard !matches.isEmpty else { return text }
+    var result = text
+    for match in matches.reversed() {
+      guard let range = Range(match.range, in: result) else { continue }
+      var core = String(result[range])
+      var trailing = ""
+      while core.count > providerChoicePrefix.count,
+        let last = core.last,
+        ".,;:!?".contains(last)
+      {
+        trailing.insert(last, at: trailing.startIndex)
+        core.removeLast()
+      }
+      guard decodeProviderModelChoice(core) != nil else { continue }
+      let label =
+        formatModelChoiceLabel(
+          agentId: "",
+          rawValue: core,
+          agentOptions: [],
+          providers: providers,
+          includeProvider: includeProvider
+        ) ?? core
+      result.replaceSubrange(range, with: label + trailing)
+    }
+    return result
+  }
+
+  /// Builds model picker choices that always include the currently stored model value when it is
+  /// absent from the official choice list (for example an encoded `kettu-provider:...` choice),
+  /// keeping the stored value byte-for-byte as the choice tag.
+  public static func modelPickerChoices(
+    listed: [ConfigOption.Choice],
+    currentValue: String?,
+    agentId: String,
+    agentOptions: [AgentOptions],
+    providers: [HostModelProvider]
+  ) -> [ConfigOption.Choice] {
+    guard let current = currentValue,
+      !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      return listed
+    }
+    if listed.contains(where: { $0.value == current }) {
+      return listed
+    }
+    let label =
+      formatModelChoiceLabel(
+        agentId: agentId,
+        rawValue: current,
+        agentOptions: agentOptions,
+        providers: providers
+      ) ?? current
+    return [ConfigOption.Choice(value: current, name: label)] + listed
+  }
+
+  /// Outcome of evaluating a SwiftUI Picker selection change against the currently stored model.
+  public enum ModelPickerUpdate: Equatable, Sendable {
+    case unchanged
+    case changed(String?)
+  }
+
+  /// Returns `.unchanged` when a Picker reports the unchanged current tag so opening and closing
+  /// a view never alters the stored value, or `.changed(nextValue)` when the selection changed.
+  public static func nextPickedModelValue(current: String?, pickedTag: String) -> ModelPickerUpdate {
+    let currentTag = current ?? ""
+    guard pickedTag != currentTag else { return .unchanged }
+    return .changed(pickedTag.isEmpty ? nil : pickedTag)
+  }
 }

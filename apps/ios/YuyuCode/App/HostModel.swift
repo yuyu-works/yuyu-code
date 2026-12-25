@@ -2406,6 +2406,60 @@ final class HostModel: Identifiable {
     providers.first { $0.id == providerId }
   }
 
+  /// Formats a stored model value (official id or `kettu-provider:...`) for display.
+  func formatModelChoiceLabel(
+    agentId: String,
+    model rawValue: String?,
+    includeProvider: Bool = true
+  ) -> String? {
+    AgentProviderRouting.formatModelChoiceLabel(
+      agentId: agentId,
+      rawValue: rawValue,
+      agentOptions: agentOptions,
+      providers: providers,
+      includeProvider: includeProvider
+    )
+  }
+
+  /// Formats a stored reasoning-effort value for display using agent options or provider metadata.
+  func formatEffortChoiceLabel(
+    agentId: String,
+    model: String?,
+    effort: String?
+  ) -> String? {
+    AgentProviderRouting.formatEffortChoiceLabel(
+      agentId: agentId,
+      modelRawValue: model,
+      effortRawValue: effort,
+      agentOptions: agentOptions,
+      providers: providers
+    )
+  }
+
+  /// Replaces embedded `kettu-provider:<id>/<model>` tokens in user-facing diagnostic text.
+  func formatProviderChoicesInText(_ text: String, includeProvider: Bool = true) -> String {
+    AgentProviderRouting.formatProviderChoicesInText(
+      text,
+      providers: providers,
+      includeProvider: includeProvider
+    )
+  }
+
+  /// Builds model picker choices including the currently stored model when absent from official choices.
+  func modelPickerChoices(for agentId: String, currentModel: String?) -> [ConfigOption.Choice] {
+    let listed =
+      agentOptions.first(where: { $0.agentId == agentId })?
+      .config.first(where: { $0.category == .model && !$0.isBoolean })?
+      .choices ?? []
+    return AgentProviderRouting.modelPickerChoices(
+      listed: listed,
+      currentValue: currentModel,
+      agentId: agentId,
+      agentOptions: agentOptions,
+      providers: providers
+    )
+  }
+
   /// Returns the cached provider bindings and default selection for one agent.
   func agentProviderConfig(for agentId: String) -> AgentProvidersConfig {
     agentProviders[agentId] ?? AgentProvidersConfig()

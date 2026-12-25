@@ -126,14 +126,8 @@ struct BotEditorSheet: View {
   }
 
   private var harnessModelLabel: String {
-    let agentLabel = targetHost.agentName(agentId)
-    if let model, !model.isEmpty {
-      if let choice = currentModelChoices.first(where: { $0.value == model }) {
-        return choice.name
-      }
-      return model
-    }
-    return agentLabel
+    targetHost.formatModelChoiceLabel(agentId: agentId, model: model)
+      ?? targetHost.agentName(agentId)
   }
 
   private var projectsSummaryLabel: String {

@@ -1271,6 +1271,20 @@ struct BotChatView: View {
     let agentId = firstAgentId(for: bot)
     let options = firstOptions(for: bot)
     let modeOption = options.first { $0.category == .mode }
+    let activeModelValue = activeBotModel(for: bot).model
+    let decodedActiveModel = activeModelValue.flatMap {
+      AgentProviderRouting.decodeProviderModelChoice($0)
+    }
+    let activeProviderName = decodedActiveModel.flatMap {
+      host.provider(id: $0.providerId)?.name
+    }
+    let activeModelOverride = decodedActiveModel != nil
+      ? host.formatModelChoiceLabel(
+        agentId: agentId,
+        model: activeModelValue,
+        includeProvider: false
+      )
+      : nil
 
     let trayFolded = ComposerTrayPlaceLayout.shouldFoldTray(
       keyboardVisible: firstKeyboard.isVisible,
@@ -1407,14 +1421,23 @@ struct BotChatView: View {
                 agentId: agentId,
                 options: options,
                 fallback: host.agentName(agentId),
-                online: connected
+                online: connected,
+                providerName: activeProviderName,
+                modelOverride: activeModelOverride
               )
             }
             .buttonStyle(ComposerChipStyle(open: firstCard == .model, inset: 10))
             .layoutPriority(2)
             .disabled(!connected)
             .opacity(connected ? 1 : 0.38)
-            .accessibilityLabel(ComposerOptions.modelLabel(options, fallback: host.agentName(agentId)))
+            .accessibilityLabel(
+              ComposerOptions.modelLabel(
+                options,
+                fallback: host.agentName(agentId),
+                providerName: activeProviderName,
+                modelOverride: activeModelOverride
+              )
+            )
 
             VoiceMicButton(enabled: connected && !sendingFirst, compactHitArea: true) {
               firstFocused = false

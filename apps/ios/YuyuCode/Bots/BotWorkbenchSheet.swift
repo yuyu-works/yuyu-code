@@ -1347,16 +1347,8 @@ struct BotWorkbenchSheet: View {
   }
 
   private var resolvedModelDisplay: String {
-    if let model = liveBot.model, !model.isEmpty {
-      if let options = host.agentOptions.first(where: { $0.agentId == liveBot.agentId }),
-        let choice = options.config.first(where: { $0.category == .model })?.choices?.first(where: { $0.value == model }
-        )
-      {
-        return choice.name
-      }
-      return model
-    }
-    return host.agentName(liveBot.agentId)
+    host.formatModelChoiceLabel(agentId: liveBot.agentId, model: liveBot.model)
+      ?? host.agentName(liveBot.agentId)
   }
 
   // MARK: - 布局小件与动作

@@ -54,11 +54,8 @@ extension AgentOptions {
 extension HostModel {
   /// A pick's model and effort as its agent names them, else the values themselves.
   func pickNames(_ pick: StepPick) -> (model: String?, effort: String?) {
-    let entry = agentOptions.first { $0.agentId == pick.agentId }
-    let model = pick.model.map { value in entry?.modelOption?.choices?.first { $0.value == value }?.name ?? value }
-    let effort = pick.effort.map { value in
-      entry?.effortOption(for: pick.model)?.effortDisplayName(for: value) ?? value
-    }
+    let model = formatModelChoiceLabel(agentId: pick.agentId, model: pick.model)
+    let effort = formatEffortChoiceLabel(agentId: pick.agentId, model: pick.model, effort: pick.effort)
     return (model, effort)
   }
 

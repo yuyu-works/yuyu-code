@@ -210,6 +210,15 @@ struct NewBotPage: View {
     let modelOpt = agentEntry?.config.first(where: { $0.category == .model && !$0.isBoolean })
     let selectedModel = (model?.isEmpty == false ? model : nil) ?? modelOpt?.stringValue
     let effortOpt = agentEntry?.effortOption(for: selectedModel)
+    let modelChoices =
+      targetHost?.modelPickerChoices(for: agentId, currentModel: model)
+      ?? AgentProviderRouting.modelPickerChoices(
+        listed: modelOpt?.choices ?? [],
+        currentValue: model,
+        agentId: agentId,
+        agentOptions: [],
+        providers: []
+      )
 
     return Form {
       // Avatar, Name, Handle, Summary
@@ -279,25 +288,31 @@ struct NewBotPage: View {
               Text(verbatim: host.agentName(agentId)).tag(agentId)
             }
           }
-          .onChange(of: agentId) { _, _ in
+          .onChange(of: agentId) { oldValue, newValue in
+            guard oldValue != newValue else { return }
             model = nil
             effort = nil
           }
         }
 
-        if let choices = modelOpt?.choices, !choices.isEmpty {
+        if !modelChoices.isEmpty {
           Picker(
             "Model",
             selection: Binding(
               get: { model ?? "" },
               set: { val in
-                model = val.isEmpty ? nil : val
-                effort = nil
+                switch AgentProviderRouting.nextPickedModelValue(current: model, pickedTag: val) {
+                case .unchanged:
+                  break
+                case .changed(let next):
+                  model = next
+                  effort = nil
+                }
               }
             )
           ) {
             Text("Agent default").tag("")
-            ForEach(choices, id: \.value) { opt in
+            ForEach(modelChoices, id: \.value) { opt in
               Text(verbatim: opt.name).tag(opt.value)
             }
           }
@@ -309,6 +324,7 @@ struct NewBotPage: View {
             selection: Binding(
               get: { effort ?? "" },
               set: { val in
+                guard val != (effort ?? "") else { return }
                 effort = val.isEmpty ? nil : val
               }
             )

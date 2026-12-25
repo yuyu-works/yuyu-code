@@ -876,10 +876,15 @@ struct BotQuickDispatchSheet: View {
   }
 
   private func resolvedModelName(agentId: String, model: String, on targetHost: HostModel?) -> String {
-    if let choice = modelChoices(for: agentId, on: targetHost).first(where: { $0.value == model }) {
-      return choice.name
+    if let targetHost, let label = targetHost.formatModelChoiceLabel(agentId: agentId, model: model) {
+      return label
     }
-    return model
+    return AgentProviderRouting.formatModelChoiceLabel(
+      agentId: agentId,
+      rawValue: model,
+      agentOptions: [],
+      providers: host.providers
+    ) ?? model
   }
 
   // MARK: - Section Header

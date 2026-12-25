@@ -726,13 +726,17 @@ private struct BotModelSettingsSection: View {
     let modelOpt = agentEntry?.config.first(where: { $0.category == .model && !$0.isBoolean })
     let selectedModel = (bot.model?.isEmpty == false ? bot.model : nil) ?? modelOpt?.stringValue
     let effortOpt = agentEntry?.effortOption(for: selectedModel)
+    let modelChoices = host.modelPickerChoices(for: bot.agentId, currentModel: bot.model)
 
     Section {
       Picker(
         "Agent",
         selection: Binding(
           get: { bot.agentId },
-          set: { onSave(BotChanges(agentId: $0, clearModel: true, clearEffort: true)) }
+          set: { next in
+            guard next != bot.agentId else { return }
+            onSave(BotChanges(agentId: next, clearModel: true, clearEffort: true))
+          }
         )
       ) {
         ForEach(agents) { ag in
@@ -744,22 +748,25 @@ private struct BotModelSettingsSection: View {
       }
       .disabled(!online)
 
-      if let choices = modelOpt?.choices, !choices.isEmpty {
+      if !modelChoices.isEmpty {
         Picker(
           "Model",
           selection: Binding(
             get: { bot.model ?? "" },
             set: { val in
-              if val.isEmpty {
+              switch AgentProviderRouting.nextPickedModelValue(current: bot.model, pickedTag: val) {
+              case .unchanged:
+                break
+              case .changed(let next?):
+                onSave(BotChanges(model: next, clearEffort: true))
+              case .changed(nil):
                 onSave(BotChanges(clearModel: true, clearEffort: true))
-              } else {
-                onSave(BotChanges(model: val, clearEffort: true))
               }
             }
           )
         ) {
           Text("Agent default").tag("")
-          ForEach(choices, id: \.value) { opt in
+          ForEach(modelChoices, id: \.value) { opt in
             Text(verbatim: opt.name).tag(opt.value)
           }
         }
@@ -772,6 +779,7 @@ private struct BotModelSettingsSection: View {
           selection: Binding(
             get: { bot.effort ?? "" },
             set: { val in
+              guard val != (bot.effort ?? "") else { return }
               if val.isEmpty {
                 onSave(BotChanges(clearEffort: true))
               } else {

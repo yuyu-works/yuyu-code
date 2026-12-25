@@ -221,15 +221,43 @@ struct RoutineWhereRows: View {
   private func choiceName(_ option: ConfigOption) -> String {
     let selected = chosen(option)
     if option.category == .thoughtLevel && !option.isBoolean {
-      return option.effortDisplayName(for: selected)
+      let selectedModel = self.option(.model).map(chosen)
+      return host?.formatEffortChoiceLabel(
+        agentId: agentId,
+        model: selectedModel,
+        effort: selected
+      ) ?? option.effortDisplayName(for: selected)
+    }
+    if option.category == .model && !option.isBoolean {
+      return host?.formatModelChoiceLabel(agentId: agentId, model: selected)
+        ?? AgentProviderRouting.formatModelChoiceLabel(
+          agentId: agentId,
+          rawValue: selected,
+          agentOptions: [],
+          providers: []
+        )
+        ?? selected
     }
     return option.choices?.first { $0.value == selected }?.name ?? selected
+  }
+
+  private func modelPickerChoices(for option: ConfigOption) -> [ConfigOption.Choice] {
+    host?.modelPickerChoices(for: agentId, currentModel: chosen(option))
+      ?? AgentProviderRouting.modelPickerChoices(
+        listed: option.choices ?? [],
+        currentValue: chosen(option),
+        agentId: agentId,
+        agentOptions: [],
+        providers: []
+      )
   }
 
   @ViewBuilder private func picker(_ option: ConfigOption) -> some View {
     Picker(option.name, selection: Binding(get: { chosen(option) }, set: { setOption(option.id, $0) })) {
       if option.category == .thoughtLevel && !option.isBoolean {
         ForEach(option.effortStops) { Text(verbatim: $0.name).tag($0.value) }
+      } else if option.category == .model && !option.isBoolean {
+        ForEach(modelPickerChoices(for: option), id: \.value) { Text(verbatim: $0.name).tag($0.value) }
       } else {
         ForEach(option.choices ?? [], id: \.value) { Text(verbatim: $0.name).tag($0.value) }
       }
