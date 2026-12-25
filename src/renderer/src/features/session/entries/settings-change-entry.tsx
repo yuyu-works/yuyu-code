@@ -27,6 +27,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
@@ -226,6 +227,7 @@ function SettingsLine({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const { hostId, name } = useSessionHost(sessionId)
   const [open, setOpen] = useState(false)
   const [undoing, setUndoing] = useState(false)
@@ -259,6 +261,7 @@ function SettingsLine({
   ].filter((note): note is string => !!note)
 
   const undo = async (): Promise<void> => {
+    if (pageIsKept(sessionId)) return
     setUndoing(true)
     try {
       await host('settings.undoChange', { sessionId, entryId: entry.id })
@@ -301,7 +304,7 @@ function SettingsLine({
           <Button
             variant="quiet"
             size="xs"
-            disabled={undoing}
+            disabled={kept || undoing}
             className="ks-settings-line__undo"
             aria-label={t('settingsChange.undoLabel', {
               what: one ? what(one) : t('settingsChange.title', { count: items.length }),

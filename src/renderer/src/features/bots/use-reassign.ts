@@ -7,6 +7,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { botHost, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import {
   classifyReassignError,
   normalizeReassignProjectPath,
@@ -112,16 +113,19 @@ async function reassignJob(
 
 export interface Reassign {
   busy: boolean
+  disabled?: boolean
   move: (target: BotReassignTarget, rule: string | null) => void
 }
 
 /** Reassigns one job at a time; kept by the receipt, as the menu goes away with the click. */
-export function useReassign(context: PersonalReassignContext | null): Reassign {
+export function useReassign(context: PersonalReassignContext | null, sessionId?: string): Reassign {
+  const kept = useKeptPage(sessionId ?? '')
   const [busy, setBusy] = useState(false)
   return {
     busy,
+    disabled: busy || kept,
     move: (target, rule) => {
-      if (!context || busy) return
+      if (!context || busy || (sessionId && pageIsKept(sessionId))) return
       setBusy(true)
       void reassignJob(context, target, rule).finally(() => setBusy(false))
     },

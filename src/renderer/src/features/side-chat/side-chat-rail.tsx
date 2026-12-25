@@ -88,6 +88,7 @@ import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { resolveAttachmentError, resolveAttachmentName } from '@renderer/stores/attachments'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   askSide,
@@ -208,6 +209,7 @@ const SideChat = memo(function SideChat({
 }: Props) {
   const { t } = useTranslation('session')
   const { t: tComposer } = useTranslation('composer')
+  const keptPage = useKeptPage(sessionId)
   const side = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.sideChat ?? null)
   const sessionConfig = useThreadsStore(
     (s) => s.replicas[sessionId]?.state?.session.config ?? NO_CONFIG,
@@ -676,11 +678,16 @@ const SideChat = memo(function SideChat({
   }
 
   const clear = () => {
+    if (pageIsKept(sessionId)) return
     host('sessions.sideClear', { sessionId })
       .then(() =>
         toast(t('sideChat.cleared'), {
           label: t('sideChat.undo'),
-          onClick: () => void host('sessions.sideClear', { sessionId, undo: true }).catch(() => {}),
+          onClick: () => {
+            if (!pageIsKept(sessionId)) {
+              void host('sessions.sideClear', { sessionId, undo: true }).catch(() => {})
+            }
+          },
         }),
       )
       .catch((reason: unknown) => setError(errorMessage(reason)))
@@ -709,6 +716,7 @@ const SideChat = memo(function SideChat({
         : t('sideChat.images.add')
 
   const handleRetryEntry = useStableCallback((entryId: string) => {
+    if (pageIsKept(sessionId)) return
     const entry = entries.find((item) => item.id === entryId)
     if (!entry) return
     ask(entry.question, entry.quote, 'queue', storedImageInputs(entry.images), null)
@@ -729,7 +737,7 @@ const SideChat = memo(function SideChat({
         tools={
           <PanelButton
             label={t('sideChat.clear')}
-            disabled={entries.length === 0 && queue.length === 0}
+            disabled={keptPage || (entries.length === 0 && queue.length === 0)}
             onClick={clear}
           >
             <PaneIcon icon={Delete02Icon} />
@@ -757,13 +765,14 @@ const SideChat = memo(function SideChat({
               <SideEntry
                 key={entry.id}
                 sessionId={sessionId}
+                keptPage={keptPage}
                 projectPath={projectPath}
                 entry={entry}
                 hostId={hostId}
                 ownAgent={agentId}
                 sessionConfig={sessionConfig}
                 onRetry={handleRetryEntry}
-                canRetry={!answering && !sending}
+                canRetry={!keptPage && !answering && !sending}
               />
             ))}
           </div>
@@ -1084,6 +1093,7 @@ const STEP_ICONS = { read: File01Icon, search: Search01Icon, run: File01Icon, ot
 
 const SideEntry = memo(function SideEntry({
   sessionId,
+  keptPage,
   projectPath,
   entry,
   hostId,
@@ -1093,6 +1103,7 @@ const SideEntry = memo(function SideEntry({
   canRetry,
 }: {
   sessionId: string
+  keptPage: boolean
   projectPath: string | null
   entry: SideChatEntry
   hostId: string | null
@@ -1274,7 +1285,12 @@ const SideEntry = memo(function SideEntry({
             variant="ghost"
             size="sm"
             className="kc-stop"
-            onClick={() => void host('sessions.sideStop', { sessionId }).catch(() => {})}
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(sessionId)) {
+                void host('sessions.sideStop', { sessionId }).catch(() => {})
+              }
+            }}
           >
             <i aria-hidden className="kc-stop__mark" />
             {t('sideChat.stop')}

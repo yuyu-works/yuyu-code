@@ -23,6 +23,7 @@ import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { memoryErrorText, memoryRefusal } from '@renderer/lib/memory-errors'
 import { cn } from '@renderer/lib/utils'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { openBot, useViewStore } from '@renderer/stores/view'
 import { Clamp } from '../clamp'
 import { Markdown } from '../markdown'
@@ -108,6 +109,7 @@ export function MemoryStep({
   card: StepCardProps
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const session = useSessionsStore((s) => s.byId[sessionId] ?? null)
   const projectPath = session?.projectPath ?? null
   const [undoing, setUndoing] = useState(false)
@@ -139,6 +141,7 @@ export function MemoryStep({
     : undefined
 
   const undo = async (): Promise<void> => {
+    if (pageIsKept(sessionId)) return
     setUndoing(true)
     try {
       await host('sessions.undoMemory', { sessionId, entryId: entry.id })
@@ -161,7 +164,7 @@ export function MemoryStep({
           <Button
             variant="quiet"
             size="xs"
-            disabled={undoing}
+            disabled={kept || undoing}
             onClick={() => void undo()}
             aria-label={t('memory.undoLabel', { title: entry.title })}
           >

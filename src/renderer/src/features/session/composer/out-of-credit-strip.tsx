@@ -4,6 +4,7 @@ import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { ConfigOption } from '@shared/thread'
 import { retrySession } from '@renderer/app/actions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage } from '@renderer/lib/host'
@@ -27,6 +28,7 @@ export function OutOfCreditStrip({
   onSwitchModel: () => void
 }) {
   const { t } = useTranslation(['composer', 'common'])
+  const keptPage = useKeptPage(sessionId)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const option = modelOption(config)
@@ -34,6 +36,7 @@ export function OutOfCreditStrip({
   const name = notice.model && (choice ? splitChoiceName(choice)[1] : splitName(notice.model)[1])
 
   const retry = () => {
+    if (pageIsKept(sessionId)) return
     setSending(true)
     setError(null)
     // Held after a success: the strip goes once the turn that starts reaches the replica.
@@ -54,16 +57,18 @@ export function OutOfCreditStrip({
         {error && <p className="text-xs text-danger">{error}</p>}
       </div>
       <div className="ml-auto flex shrink-0 gap-1.5">
-        <Button size="xs" variant="outline" disabled={sending} onClick={retry}>
-          {sending ? <Spinner className="size-3" /> : <Glyph icon={RefreshIcon} />}
-          {t('common:actions.retry')}
-        </Button>
+        {!keptPage && (
+          <Button size="xs" variant="outline" disabled={sending} onClick={retry}>
+            {sending ? <Spinner className="size-3" /> : <Glyph icon={RefreshIcon} />}
+            {t('common:actions.retry')}
+          </Button>
+        )}
         {option && (
-          <Button size="xs" variant="outline" onClick={onSwitchModel}>
+          <Button size="xs" variant="outline" disabled={keptPage} onClick={onSwitchModel}>
             {t('outOfCredit.switchModel')}
           </Button>
         )}
-        <ProviderSettingsButton sessionId={sessionId} size="xs" />
+        <ProviderSettingsButton sessionId={sessionId} size="xs" disabled={keptPage} />
       </div>
     </motion.div>
   )

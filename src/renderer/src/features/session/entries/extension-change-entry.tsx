@@ -36,6 +36,7 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
@@ -499,6 +500,7 @@ function InstallLine({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const { hostId, name } = useSessionHost(sessionId)
   const [undoing, setUndoing] = useState(false)
   const install = entry.install!
@@ -511,6 +513,7 @@ function InstallLine({
   const openTarget = done && !undone ? openTargetOfInstall(install) : null
 
   const undo = async (): Promise<void> => {
+    if (pageIsKept(sessionId)) return
     setUndoing(true)
     try {
       await host('market.undoExtensionChange', { sessionId, entryId: entry.id })
@@ -553,7 +556,7 @@ function InstallLine({
           <Button
             variant="quiet"
             size="xs"
-            disabled={undoing}
+            disabled={kept || undoing}
             className="ks-settings-line__undo"
             aria-label={t('extensionChange.undoLabel', { name: install.title })}
             onClick={() => void undo()}
@@ -588,6 +591,7 @@ function SwitchLine({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const { hostId, name } = useSessionHost(sessionId)
   const [open, setOpen] = useState(false)
   const [undoing, setUndoing] = useState(false)
@@ -643,6 +647,7 @@ function SwitchLine({
       )
 
   const undo = async (): Promise<void> => {
+    if (pageIsKept(sessionId)) return
     setUndoing(true)
     try {
       await host('market.undoExtensionChange', { sessionId, entryId: entry.id })
@@ -694,7 +699,7 @@ function SwitchLine({
           <Button
             variant="quiet"
             size="xs"
-            disabled={undoing}
+            disabled={kept || undoing}
             className="ks-settings-line__undo"
             aria-label={t('extensionChange.undoLabel', { name: one ? one.title : items[0]!.title })}
             onClick={() => void undo()}

@@ -293,6 +293,8 @@ export interface AgentModelPickerProps {
   lockedAgentId?: AgentId | null
   /** Controlled open state. */
   open?: boolean
+  /** Keep the trigger visible while this session is showing a saved page. */
+  disabled?: boolean
   onOpenChange?: (open: boolean) => void
   side?: 'top' | 'bottom'
   align?: 'start' | 'end'
@@ -429,6 +431,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   switchLocked = false,
   lockedAgentId,
   open: controlledOpen,
+  disabled = false,
   onOpenChange,
   side = 'top',
   align = 'end',
@@ -519,6 +522,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
 
   const changeOpen = useCallback(
     (next: boolean) => {
+      if (next && disabled) return
       if (next) {
         setViewed(defaultViewedSlot())
         setCardEnter(null)
@@ -528,7 +532,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       setInnerOpen(next)
       onOpenChange?.(next)
     },
-    [defaultViewedSlot, onOpenChange],
+    [defaultViewedSlot, onOpenChange, disabled],
   )
 
   // Reset viewed slot if parent opens the picker via controlled `open`.
@@ -2333,6 +2337,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           side={side}
           align={align}
           open={isOpen}
+          disabled={disabled}
           onOpenChange={changeOpen}
           cardKey={viewed}
           cardEnter={cardEnter}

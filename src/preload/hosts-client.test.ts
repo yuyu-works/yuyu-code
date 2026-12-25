@@ -330,4 +330,31 @@ describe('HostsClient direct remote RPC routing', () => {
       }
     },
   )
+
+  it('gives up a request at once, and tells the direct port alone', async () => {
+    const h = makeHarness()
+    h.client.onSession(() => {})
+    const main = h.attachMain()
+    const direct = h.attachDirect()
+    main.emit({ kind: 'open', hostId: HOST_A })
+    const kept = h.client.request(HOST_A, 'sessions.snapshot', { sessionId: 's1' })
+    const ahead = h.client.cancellable(HOST_A, 'sessions.snapshot', { sessionId: 's2' })
+    const { id } = (direct.posted.at(-1) as { message: { id: number } }).message
+
+    ahead.cancel()
+    await expect(ahead.answer).rejects.toMatchObject({ code: 'unavailable' })
+    expect(direct.posted.at(-1)).toEqual({ hostId: HOST_A, message: { type: 'cancel', id } })
+    const posted = direct.posted.length
+    ahead.cancel()
+    expect(direct.posted).toHaveLength(posted)
+    direct.triggerClose()
+    await expect(kept).rejects.toMatchObject({ code: 'host_offline' })
+
+    // One that waits for a port never goes.
+    const early = makeHarness()
+    const waits = early.client.cancellable(HOST_A, 'sessions.snapshot', { sessionId: 's3' })
+    waits.cancel()
+    await expect(waits.answer).rejects.toMatchObject({ code: 'unavailable' })
+    expect(early.attachMain().posted).toEqual([])
+  })
 })

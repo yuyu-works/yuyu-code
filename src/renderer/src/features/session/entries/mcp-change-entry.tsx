@@ -36,6 +36,7 @@ import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { openMarketplace } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -350,6 +351,7 @@ function AddLine({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const { hostId, name } = useSessionHost(sessionId)
   const server = entry.server!
   const outcome = entry.outcome!
@@ -386,8 +388,10 @@ function AddLine({
           <Button
             variant="quiet"
             size="xs"
+            disabled={kept}
             className="ks-settings-line__undo"
             onClick={() => {
+              if (pageIsKept(sessionId)) return
               requestSignIn(hostId, server.serverId)
               openServer(hostId, server.serverId)
             }}
@@ -399,8 +403,12 @@ function AddLine({
           <Button
             variant="quiet"
             size="xs"
+            disabled={kept}
             className="ks-settings-line__undo ks-settings-line__open"
-            onClick={() => openServer(hostId, server.serverId)}
+            onClick={() => {
+              if (pageIsKept(sessionId)) return
+              openServer(hostId, server.serverId)
+            }}
           >
             {t('mcpChange.open')}
             <Icon icon={ArrowRight01Icon} size={12} />
@@ -434,6 +442,7 @@ function SwitchLine({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const { hostId, name } = useSessionHost(sessionId)
   const words = useTargetWords(hostId)
   const projectName = useProjectName(hostId)
@@ -472,6 +481,7 @@ function SwitchLine({
       )
 
   const undo = async (): Promise<void> => {
+    if (pageIsKept(sessionId)) return
     setUndoing(true)
     try {
       await host('market.undoMcpChange', { sessionId, entryId: entry.id })
@@ -526,7 +536,7 @@ function SwitchLine({
           <Button
             variant="quiet"
             size="xs"
-            disabled={undoing}
+            disabled={kept || undoing}
             className="ks-settings-line__undo"
             aria-label={t('mcpChange.undoLabel', { name: one ? one.title : items[0]!.title })}
             onClick={() => void undo()}
