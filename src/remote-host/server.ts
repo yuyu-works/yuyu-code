@@ -185,6 +185,7 @@ import type { Transport } from '@shared/remote/transport'
 import { PATH_TRIAL_FEATURE, TIMED_PINGS, TRIAL_PADS, padAsked } from '@shared/remote/trial'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
+import { Backlog, pongTo } from './backlog'
 import { closedWith, type ConnectionEnd } from './connection-end'
 import { DataLaneRouter, HostDataLane } from './data-lane'
 import { DeviceDevices, isDeviceMethod } from './device-devices'
@@ -239,12 +240,6 @@ const HELLO_TIMEOUT_MS = 10_000
 
 /** How many padded answers a connection gets before its hello, enough to try its path both ways. */
 const MAX_TRIAL_PINGS = TRIAL_PADS.length + TIMED_PINGS
-
-/** How long a message has to wait for its turn for more to wait than its device's path carries. */
-const LONG_WAIT_MS = 1_000
-
-/** How long that stands without another, about from one ping of the device to the next. */
-const STILL_BEHIND_MS = 10_000
 
 /** Refusals report at most once a second, so a flood of them does not flood main with statuses. */
 const REFUSED_REPORT_MS = 1_000
@@ -1909,16 +1904,8 @@ class DeviceConnection {
     return true
   }
 
-  /** Answers a ping, padded as it asks: with random text, which no compression makes much of. */
   private pong(ping: unknown): void {
-    const length = padAsked(ping)
-    const pad = length > 0 ? randomBytes(length).toString('base64').slice(0, length) : undefined
-    const behind = this.session?.behindMs
-    this.sendNow({
-      type: 'pong',
-      ...(pad !== undefined ? { pad } : {}),
-      ...(behind !== undefined ? { behind } : {}),
-    })
+    this.sendNow(pongTo(ping, this.session?.backlog))
   }
 
   /** Sends on this connection, outside the session's numbered messages. */
@@ -1972,18 +1959,7 @@ class DeviceSession {
   /** A second connection the device keeps open, carrying only pings, to take the session over. */
   private standby: DeviceConnection | null = null
   private readonly outbox: Outbox
-  /** When the connection the session is on took it. */
-  private attachedAt = 0
-  /**
-   * Since when more has waited on it than gets through, and until when that stands; when that was
-   * found, what the connection had carried by then, and how much waited of late.
-   */
-  private behind: {
-    since: number
-    until: number
-    found: { at: number; out: number }
-    queued: number
-  } | null = null
+  readonly backlog = new Backlog(() => this.now())
   private readonly resumable: boolean
   /** Whether the session keeps a standby: it needs the keepalive to notice one that went. */
   private readonly standbys: boolean
@@ -2282,7 +2258,7 @@ class DeviceSession {
     else if (previous) {
       this.logPath(`moved from ${previous.acceptVia} to ${via}: ${how}${kept}`, {
         ...path,
-        from: { ...this.pathForLog(previous), ...this.backlogForLog(previous) },
+        from: { ...this.pathForLog(previous), ...this.backlog.forLog(previous.bytes.out) },
       })
     } else this.logPath(`connected over ${via}: ${how}`, path)
     // The desktop the device has open goes along, if this connection may have one too.
@@ -2307,8 +2283,7 @@ class DeviceSession {
     // A resumed or promoted connection never inherits the code handshake's authority.
     this.finishPairing()
     this.welcome(connection, { request: this.lastRequest })
-    this.attachedAt = this.now()
-    this.behind = null
+    this.backlog.attached()
     this.outbox.attach(
       { channel: connection.outboxChannel, transport: connection.transport },
       received,
@@ -2466,19 +2441,6 @@ class DeviceSession {
     return node ? { node: node.name, hostMs: node.rtt } : {}
   }
 
-  /** What waited on the session's connection for longer than it takes, and what it carried. */
-  private backlogForLog(connection: DeviceConnection): Record<string, number> {
-    const { behind, behindMs } = this
-    if (!behind || behindMs === 0) return {}
-    const { at, out } = behind.found
-    const ms = this.now() - at
-    return {
-      behindMs,
-      queuedBytes: behind.queued,
-      ...(ms > 0 ? { bytesPerSec: Math.round(((connection.bytes.out - out) * 1000) / ms) } : {}),
-    }
-  }
-
   /** The device's first message after its welcome, which it sends at once, came `ms` later. */
   tookWelcome(connection: DeviceConnection, ms: number): void {
     this.logPath(`answered over ${connection.acceptVia}`, { ...this.pathForLog(connection), ms })
@@ -2497,7 +2459,7 @@ class DeviceSession {
     if (connection !== this.connection) return
     this.logPath(`disconnected from ${connection.acceptVia}: closed ${why}`, {
       ...this.pathForLog(connection),
-      ...this.backlogForLog(connection),
+      ...this.backlog.forLog(connection.bytes.out),
     })
     const wasForeground = this.foreground
     this.server.options.twoWay?.disconnected(connection)
@@ -3821,31 +3783,6 @@ class DeviceSession {
   private static readonly ROUTINE_SLOW_WRITE_MS = 1_000
   private static readonly ROUTINE_BACKLOG_BYTES = 512 * 1024
 
-  /** For how long more has waited here for its turn than gets through to the device. */
-  get behindMs(): number {
-    const now = this.now()
-    return this.behind && now < this.behind.until ? now - this.behind.since : 0
-  }
-
-  /**
-   * A message went after `waitedMs`, before which `ahead` bytes waited as it came. One that found
-   * none and went soon shows that the path keeps up, however long others had to wait for a packet
-   * that was lost.
-   */
-  private wentAfter(waitedMs: number, ahead: number, enqueuedAt: number): void {
-    const now = this.now()
-    if (waitedMs >= LONG_WAIT_MS) {
-      const { since, found } =
-        this.behind && this.behindMs > 0
-          ? this.behind
-          : {
-              since: Math.max(enqueuedAt, this.attachedAt),
-              found: { at: now, out: this.connection?.bytes.out ?? 0 },
-            }
-      this.behind = { since, until: now + STILL_BEHIND_MS, found, queued: ahead }
-    } else if (ahead === 0) this.behind = null
-  }
-
   /** Logs outbox delivery timing, keeping routine read/sync/paced updates at debug level. */
   private recordTiming(timing: OutboxWriteTiming): void {
     const { trace, enqueuedAt, sendStartedAt, writtenAt, queuedBytes, bytes, merged } = timing
@@ -3854,7 +3791,8 @@ class DeviceSession {
     const writeMs = Math.max(0, Math.round(writtenAt - sendStartedAt))
     // Patches also wait for the pace the device asked for.
     const paced = trace.kind === 'live' && trace.eventType === 'session.patches' ? this.paceMs : 0
-    this.wentAfter(queueMs - paced, queuedBytes, enqueuedAt)
+    const out = this.connection?.bytes.out ?? 0
+    this.backlog.went({ waitedMs: queueMs - paced, enqueuedAt, ahead: queuedBytes, out })
     if (trace.kind === 'control') {
       writeLog('info', 'request', `${trace.eventType} written`, {
         ms,

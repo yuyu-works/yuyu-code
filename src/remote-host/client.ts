@@ -12,7 +12,6 @@ import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import type { BrowserForward } from '@shared/browser'
 import type { DaemonGrantAnswer, DaemonTarget } from '@shared/host-control'
 import { portError } from '@shared/hosts-text'
-import { LOCAL_ONLY } from '@shared/log/process-log'
 import {
   RD_RELAY_FEATURE,
   type RdRelayBinding,
@@ -59,7 +58,6 @@ import {
 } from '@shared/remote/keepalive'
 import {
   AWAY_COMPARE_MS,
-  CARRY_RATIO,
   CompareTimer,
   MOVE_RATIO,
   PathPings,
@@ -221,9 +219,12 @@ import {
   type OpenedDataStream,
 } from './data-lane'
 import {
+  addressCandidate,
+  carriers,
   dial,
   pathKey,
   probe,
+  relayCandidate,
   RelayMissed,
   type Candidate,
   type Connect,
@@ -234,6 +235,7 @@ import { publicKeyBytes } from './devices'
 import { connectTransport } from './direct'
 import type { HostStore } from './hosts'
 import { LinkRequests, type RequestWire } from './link-requests'
+import { PathLog, wayOf } from './path-log'
 import {
   INSTALL_TIMEOUT_MS,
   isRemoteDownloadFailure,
@@ -1040,6 +1042,7 @@ class HostLink {
   private lastRelay: string | null = null
   /** Each path's round trips and failures, which moving to the fastest goes by. */
   private readonly times: PathTimes
+  private readonly pathLog: PathLog
   /** The round trip Settings last heard of, and when. */
   private reportedRtt: number | null = null
   private rttReportedAt = 0
@@ -1138,6 +1141,7 @@ class HostLink {
       log: client.options.log,
     })
     this.times = new PathTimes(client.options.now)
+    this.pathLog = new PathLog(client.options.log, this.times, (url) => client.relayName(url))
     this.p2pBackoff = new P2pBackoff(undefined, undefined, client.options.now ?? Date.now)
   }
 
@@ -2088,7 +2092,7 @@ class HostLink {
     const list: Candidate[] = []
     for (const address of host.addresses) {
       if ('address' in current && addressKey(address) === addressKey(current.address)) continue
-      list.push(this.addressCandidate(address))
+      list.push(addressCandidate(address, this.client.connect))
     }
     if ('relay' in current) {
       return [
@@ -2110,21 +2114,11 @@ class HostLink {
 
   /** The path at `via` once more, beside the session that is on it. */
   private sameAgain(host: KnownHost, via: Via): Candidate | null {
-    if ('address' in via) return this.addressCandidate(via.address)
+    if ('address' in via) return addressCandidate(via.address, this.client.connect)
     if (!('relay' in via)) return null
     const routes = this.client.regionRoutes(host.relay, this.id, (_, leave) => leave(), this.times)
     const same = routes.find(({ url }) => url === via.relay)
     return same ? relayCandidate(same) : null
-  }
-
-  private addressCandidate(address: DirectAddress): Candidate {
-    return {
-      key: pathKey({ address }),
-      open: async (signal) => ({
-        transport: await this.client.connect(address, signal),
-        via: { address },
-      }),
-    }
   }
 
   /**
@@ -2238,23 +2232,12 @@ class HostLink {
     )
   }
 
-  /**
-   * The host's relay regions that may carry clearly more than `current`: those known to, then
-   * those nobody knows it of, by their rank. The standby is looked at anyway.
-   */
+  /** The host's relay regions that may carry clearly more than `current`, beside the standby. */
   private carrierCandidates(host: KnownHost, current: Via): Candidate[] {
     if (this.client.resolveEffectivePolicy(host.relay, this.id).mode === 'priority') return []
-    const least = (this.times.pace(pathKey(current)) ?? 0) * CARRY_RATIO
-    const standby = this.standby ? pathKey(this.standby.via) : null
-    const paceOf = (url: string): number | null => this.times.pace(pathKey({ relay: url }))
-    return this.client
-      .regionRoutes(host.relay, this.id, (url, leave) => this.regionDrained(url, leave), this.times)
-      .filter(({ url }) => {
-        const key = pathKey({ relay: url })
-        if (key === pathKey(current) || key === standby) return false
-        return this.times.mayTry(key) || (paceOf(url) ?? 0) >= least
-      })
-      .sort((a, b) => (paceOf(b.url) ?? 0) - (paceOf(a.url) ?? 0))
+    const leave = (url: string, end: () => void): void => this.regionDrained(url, end)
+    const routes = this.client.regionRoutes(host.relay, this.id, leave, this.times)
+    return carriers(routes, this.times, current, this.standby?.via)
       .slice(0, MAX_REGION_CANDIDATES)
       .map(relayCandidate)
   }
@@ -2402,9 +2385,9 @@ class HostLink {
       resume: { token, received: this.acks.received },
       ...(keep ? { standby: 'keep' as const } : {}),
     } satisfies Hello)
-    this.logPath(`Moving to host ${this.id} over ${wayOf(via)}`, {
-      ...this.pathForLog(via),
-      from: this.pathForLog(from.via),
+    this.pathLog.say(`Moving to host ${this.id} over ${wayOf(via)}`, {
+      ...this.pathLog.path(via),
+      from: this.pathLog.path(from.via),
       behindMs: from.backlogMs,
     })
   }
@@ -2427,27 +2410,8 @@ class HostLink {
     this.session = session
     this.taking = session
     session.start(this.handlersFor(session, true), PROMOTE_TIMEOUT_MS, true)
-    this.logPath(
-      `Taking the session to host ${this.id} over on the standby`,
-      this.pathForLog(aside.via),
-    )
-  }
-
-  /** How the session gets to its host, by the kind of path; `local` is for this computer alone. */
-  private logPath(what: string, local: Record<string, unknown>): void {
-    this.client.options.log('info', what, { [LOCAL_ONLY]: local })
-  }
-
-  /** A path by the name of its relay, never its address, and how quick it is, as far as known. */
-  private pathForLog(via: Via): Record<string, unknown> {
-    const key = pathKey(via)
-    const rounded = (value: number | null): number | null => value && Math.round(value)
-    return {
-      ...('relay' in via ? { node: this.client.relayName(via.relay) } : {}),
-      ms: rounded(this.times.rtt(key)),
-      extraMs: rounded(this.times.extraWait(key)),
-      bytesPerSec: rounded(this.times.pace(key)),
-    }
+    const what = `Taking the session to host ${this.id} over on the standby`
+    this.pathLog.say(what, this.pathLog.path(aside.via))
   }
 
   /** A connection aside of the session, whose pings time its path. */
@@ -2729,8 +2693,8 @@ class HostLink {
     // Once another round trip checked the handshake's, to say how quick the path is.
     void session.pathChecked().then(() => {
       if (this.session !== session || localTunnel) return
-      const path = this.pathForLog(session.via)
-      this.logPath(`Host ${this.id}'s session is on ${wayOf(session.via)}`, path)
+      const path = this.pathLog.path(session.via)
+      this.pathLog.say(`Host ${this.id}'s session is on ${wayOf(session.via)}`, path)
     })
     this.settleAside(resumed)
     // A session on a path without a relay keeps one on standby; one on the relay tries the rest.
@@ -3438,26 +3402,6 @@ export function networkPrint(interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>): 
   } catch {
     return ''
   }
-}
-
-function relayViaOf(joined: { relay: string; own?: boolean }): Via {
-  return { relay: joined.relay, ...(joined.own !== undefined ? { own: joined.own } : {}) }
-}
-
-/** The path through the relay at `url`, to try beside the one a session is on. */
-function relayCandidate({ url, route }: { url: string; route: RelayRoute }): Candidate {
-  return {
-    key: pathKey({ relay: url }),
-    open: async (signal) => {
-      const joined = await route(signal)
-      return { transport: joined.transport, via: relayViaOf(joined) }
-    },
-  }
-}
-
-/** The kind of path `via` is, for the log. */
-function wayOf(via: Via): string {
-  return 'relay' in via ? 'the relay' : 'peer' in via ? 'peer to peer' : 'a direct address'
 }
 
 function viaOf(connection: Extract<HostConnection, { state: 'online' }>): Via {
