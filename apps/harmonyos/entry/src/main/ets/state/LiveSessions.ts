@@ -44,7 +44,7 @@ import {
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
-  parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
+  parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
   registerKettuEvent, registerSessionContinuesAt,
@@ -2361,7 +2361,8 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
 function configOptions(value: unknown): SessionConfig[] {
   return array(value ?? []).map((value: unknown): SessionConfig => {
     const option = object(value);
-    return { id: identifier(option.id), category: text(option.category), name: text(option.name),
+    const pending = parsePendingConfig(option.pending);
+    const parsed: SessionConfig = { id: identifier(option.id), category: text(option.category), name: text(option.name),
       description: text(option.description) || undefined, type: text(option.type) || undefined,
       idleOnly: option.idleOnly === true,
       defaultValue: typeof option.defaultValue === 'boolean' ? option.defaultValue : option.defaultValue === null ? null : undefined,
@@ -2372,6 +2373,8 @@ function configOptions(value: unknown): SessionConfig[] {
           description: text(item.description) || undefined, modelId: text(item.modelId) || undefined,
           nameMessage: parseHostMessage(item.nameTemplate), descriptionMessage: parseHostMessage(item.descriptionTemplate) };
       }) };
+    if (pending !== undefined) parsed.pending = pending;
+    return parsed;
   });
 }
 

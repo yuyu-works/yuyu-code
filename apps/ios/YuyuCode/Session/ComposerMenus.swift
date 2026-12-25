@@ -44,6 +44,31 @@ enum ModeIcon {
   }
 }
 
+/// Localized copy for a pending permission mode switch (banner sentence and menu hint).
+enum ModeSwitchCopy {
+  static func bannerMessage(pending: ConfigOption.Pending, modeName: String) -> String {
+    switch pending.wait {
+    case .restarting:
+      String(localized: "Switching to \(modeName)…", table: "Yuyu")
+    case .background:
+      String(localized: "Switches to \(modeName) once background work ends.", table: "Yuyu")
+    case .turn:
+      String(localized: "Switches to \(modeName) after this turn.", table: "Yuyu")
+    }
+  }
+
+  static func shortHint(pending: ConfigOption.Pending) -> String {
+    switch pending.wait {
+    case .restarting:
+      String(localized: "Switching…", table: "Yuyu")
+    case .background:
+      String(localized: "Switches after background work", table: "Yuyu")
+    case .turn:
+      String(localized: "Switches after this turn", table: "Yuyu")
+    }
+  }
+}
+
 /// The mode button: its icon and short label, or the icon alone where the row needs the room.
 struct ModeChipLabel: View {
   let mode: ConfigOption
@@ -75,22 +100,16 @@ enum ModeMenu {
     let full = choices.filter { ModeIcon.isFullAccess($0.value, name: $0.name) }
     let held = option.idleOnly == true && running
     var items = choices.filter { !ModeIcon.isFullAccess($0.value, name: $0.name) }.map { choice in
-      PopItem.row(
-        choice.shownName, icon: ModeIcon.icon(choice.value, name: choice.name), on: choice.value == option.stringValue,
-        disabled: held || isDisabled?(choice.value) == true
-      ) { pick(choice.value) }
+      row(
+        choice, in: option, title: choice.shownName, icon: ModeIcon.icon(choice.value, name: choice.name),
+        full: false, disabled: held || isDisabled?(choice.value) == true, pick: pick)
     }
     if !full.isEmpty {
       if !items.isEmpty { items.append(.line) }
       items += full.map { choice in
-        PopItem.row(
-          full.count == 1 ? String(localized: "Full access") : choice.shownName, icon: .alert,
-          on: choice.value == option.stringValue, danger: true,
-          disabled: held || isDisabled?(choice.value) == true
-        ) {
-          guard choice.value != option.stringValue else { return }
-          Task { if await AppLock.mayChooseFullAccess() { pick(choice.value) } }
-        }
+        row(
+          choice, in: option, title: full.count == 1 ? String(localized: "Full access") : choice.shownName,
+          icon: .alert, full: true, disabled: held || isDisabled?(choice.value) == true, pick: pick)
       }
     }
     if held {
@@ -99,6 +118,36 @@ enum ModeMenu {
       items += [.line, .row(limits.title, icon: .settings) { limits.open() }]
     }
     return items
+  }
+
+  private static func row(
+    _ choice: ConfigOption.Choice, in option: ConfigOption, title: String, icon: ImageResource,
+    full: Bool, disabled: Bool, pick: @escaping (String) -> Void
+  ) -> PopItem {
+    let selected = choice.value == option.stringValue
+    let pendingHint: String? =
+      if !selected, let pending = option.pending, pending.value == choice.value {
+        ModeSwitchCopy.shortHint(pending: pending)
+      } else {
+        nil
+      }
+    return PopItem.row(
+      title,
+      icon: icon,
+      value: pendingHint,
+      on: selected,
+      danger: full,
+      disabled: disabled
+    ) {
+      switch option.modePickAction(for: choice.value, isFullAccess: full) {
+      case .dismiss:
+        return
+      case .pickSelected, .pick:
+        pick(choice.value)
+      case .confirmFullAccess:
+        Task { if await AppLock.mayChooseFullAccess() { pick(choice.value) } }
+      }
+    }
   }
 }
 

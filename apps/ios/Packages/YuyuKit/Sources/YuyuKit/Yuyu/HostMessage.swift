@@ -175,6 +175,11 @@ extension NoticeEntry {
 extension ConfigOption {
   /// `valueName` in the shown language where Kettu named the value, such as a permission mode.
   public var shownValueName: String { activeChoice?.nameTemplate?.text ?? valueName }
+
+  /// `choiceName(for:)` in the shown language where Kettu named the choice.
+  public func shownChoiceName(for value: String) -> String {
+    choice(for: value)?.shownName ?? value
+  }
 }
 
 extension ConfigOption.Choice {

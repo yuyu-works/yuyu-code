@@ -67,13 +67,28 @@ function allTold(
   return isNames(told) ? told : null
 }
 
+/** What a damaged session record hangs on (parent session or worktree path), or null when unknown. */
+export function sessionUses(record: unknown): string[] | null {
+  if (!isRecord(record)) return null
+  const uses: string[] = []
+  const { parentId, worktree } = record
+  // Only `null` says that it has none.
+  if (parentId !== null) {
+    if (typeof parentId !== 'string' || parentId === '') return null
+    uses.push(parentId)
+  }
+  if (worktree !== undefined && worktree !== null) {
+    if (!isRecord(worktree) || typeof worktree.path !== 'string' || worktree.path === '') {
+      return null
+    }
+    uses.push(worktree.path)
+  }
+  return uses
+}
+
 /** What a record of each kind hangs on: what it came out of, and the worktree a session works in. */
 const USES: Record<DamagedKind, (record: Record<string, unknown>) => unknown[]> = {
-  sessions: ({ parentId, worktree }) => [
-    // Only `null` says that it has none.
-    parentId === null ? [] : parentId,
-    isRecord(worktree) ? worktree.path : (worktree ?? []),
-  ],
+  sessions: (record) => sessionUses(record) ?? [null],
   'bot-requests': ({ parentRequestId }) => [parentRequestId ?? []],
   'bot-handoffs': ({ parentHandoffId: id }) => (typeof id === 'string' ? [id] : []),
 }
@@ -82,6 +97,10 @@ export class DamagedRecords {
   private readonly state: string
   private readonly file: JsonFile<DamagedRecordsFile>
   private entries: DamagedEntry[] = []
+  /** yuyu: Entries noted this run whose backup copy has not been seen on disk yet. */
+  private readonly unseen = new Set<DamagedEntry>()
+  private openWorkCopies: string[] = []
+  private stateUnread = false
   /** Whether a copy from an earlier start may hold work that is still open, for any session. */
   openWork = false
 
@@ -102,11 +121,7 @@ export class DamagedRecords {
   }
 
   async load(): Promise<void> {
-    const names = await readdir(this.state).catch((error: NodeJS.ErrnoException) =>
-      error.code === 'ENOENT' ? [] : null,
-    )
-    const mayHold = (name: string) => OPEN_WORK.some((file) => name.startsWith(`${file}.corrupt-`))
-    this.openWork = !names || names.some(mayHold)
+    const names = await this.scanOpenWork()
     const { files } = await this.file.load()
     const kept = await Promise.all(files.map((entry) => this.isKept(entry)))
     // Whoever removes the copy has no more use for what it holds.
@@ -125,6 +140,65 @@ export class DamagedRecords {
     }
   }
 
+  /** Re-checks backup copies on disk so removing them resumes cleanup without restart. */
+  async refresh(): Promise<void> {
+    await this.scanOpenWork()
+    const entries = [...this.entries]
+    if (entries.length === 0) return
+    const states = await Promise.all(entries.map((entry) => this.probe(entry)))
+    const gone = new Set<DamagedEntry>()
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!
+      const state = states[i]!
+      if (state === 'present') {
+        this.unseen.delete(entry)
+      } else if (state === 'missing' && !this.unseen.has(entry)) {
+        gone.add(entry)
+      }
+    }
+    if (gone.size === 0) return
+    this.entries = this.entries.filter((entry) => !gone.has(entry))
+    this.save()
+  }
+
+  /** Open-work backup copies currently on disk, or the state dir if it cannot be listed. */
+  openWorkFiles(): string[] {
+    return this.stateUnread ? [this.state] : [...this.openWorkCopies]
+  }
+
+  /** Files that hold back every session (not only named ones) from idle archiving. */
+  allSessionHoldFiles(): string[] {
+    const files: string[] = []
+    if (this.file.readOnly) files.push(this.file.file)
+    for (const entry of this.entries) {
+      if (entry.kind === 'sessions' && entry.uses === null) {
+        files.push(path.join(this.state, this.unseen.has(entry) ? 'sessions.json' : entry.backup))
+      }
+    }
+    return files
+  }
+
+  /** All files or copies in this ledger pausing auto-archive across the host. */
+  holdFiles(): string[] {
+    return [...this.openWorkFiles(), ...this.allSessionHoldFiles()]
+  }
+
+  private async scanOpenWork(): Promise<string[] | null> {
+    const names = await readdir(this.state).catch((error: NodeJS.ErrnoException) =>
+      error.code === 'ENOENT' ? [] : null,
+    )
+    const mayHold = (name: string) => OPEN_WORK.some((file) => name.startsWith(`${file}.corrupt-`))
+    this.stateUnread = !names
+    this.openWorkCopies = names
+      ? names
+          .filter(mayHold)
+          .sort()
+          .map((name) => path.join(this.state, name))
+      : []
+    this.openWork = this.stateUnread || this.openWorkCopies.length > 0
+    return names
+  }
+
   flush(): Promise<void> {
     return this.file.flush()
   }
@@ -135,8 +209,9 @@ export class DamagedRecords {
    */
   note(kind: DamagedKind, { backup, records }: DamagedFile): Promise<boolean> {
     const name = path.basename(backup)
-    if (!this.entries.some((entry) => entry.kind === kind && entry.backup === name)) {
-      this.entries.push({
+    let entry = this.entries.find((item) => item.kind === kind && item.backup === name)
+    if (!entry) {
+      entry = {
         kind,
         backup: name,
         count: records === null ? null : records.length,
@@ -144,11 +219,18 @@ export class DamagedRecords {
         // Whatever is listed after a file that gave nothing is newer than what it held.
         uses: records ? allTold(records, USES[kind]) : [],
         told: false,
-      })
+      }
+      this.entries.push(entry)
+      // yuyu: Keep unwritten backups as unread until seen on disk at least once.
+      this.unseen.add(entry)
     }
     // A newer version's file is not written, and rules nothing out for as long as it is there.
     this.save()
-    return this.file.flushWritten()
+    const noted = entry
+    return Promise.all([this.probe(noted), this.file.flushWritten()]).then(([state, written]) => {
+      if (state === 'present') this.unseen.delete(noted)
+      return written
+    })
   }
 
   /** Whether records of the kind did not read. */
@@ -180,8 +262,14 @@ export class DamagedRecords {
   /** What the user was not told of yet, given once. */
   async take(): Promise<DamagedRecordsNotice[]> {
     const entries = [...this.entries]
-    const kept = await Promise.all(entries.map((entry) => this.isKept(entry)))
-    const fresh = entries.filter((entry, index) => kept[index] && !entry.told)
+    const states = await Promise.all(entries.map((entry) => this.probe(entry)))
+    const fresh: DamagedEntry[] = []
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!
+      const state = states[i]!
+      if (state === 'present') this.unseen.delete(entry)
+      if (state !== 'missing' && !entry.told) fresh.push(entry)
+    }
     if (fresh.length === 0) return []
     for (const entry of fresh) entry.told = true
     this.save()
@@ -190,12 +278,18 @@ export class DamagedRecords {
     })
   }
 
+  /** Whether the copy is present, missing, or could not be checked. */
+  private probe(entry: DamagedEntry): Promise<'present' | 'missing' | 'unknown'> {
+    return access(path.join(this.state, entry.backup)).then(
+      () => 'present' as const,
+      (error: NodeJS.ErrnoException) =>
+        error.code === 'ENOENT' ? ('missing' as const) : ('unknown' as const),
+    )
+  }
+
   /** Whether the copy is still there, as it is taken to be when that cannot be told. */
   private isKept(entry: DamagedEntry): Promise<boolean> {
-    return access(path.join(this.state, entry.backup)).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => error.code !== 'ENOENT',
-    )
+    return this.probe(entry).then((state) => state !== 'missing')
   }
 
   private save(): void {

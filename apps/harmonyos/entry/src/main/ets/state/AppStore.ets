@@ -447,8 +447,11 @@ import {
   parseSkillTerminalRows,
   parseSkillUpdatesResult,
   parseVersionFilesResult,
+  applyOptimisticConfigPick,
+  cancelPendingConfigValue,
   classifyExtensionChangeError,
   extensionChangeWaits,
+  matchesPendingConfig,
 } from '@yuyu/kit';
 import type { ExtensionChangeDecision, ExtensionChangeRpcOutcome, ThreadEntry } from '@yuyu/kit';
 import { accountSession, accountTransport, daemonRequests, refreshAccount } from './AccountState';
@@ -6799,11 +6802,11 @@ export class AppStore implements BotGrantLabelStore {
     const config = (thread.config ?? []).map((item: SessionConfig): SessionConfig => {
       const override = overrides.get(item.id);
       if (override === undefined) return item;
-      if (override.value === item.value) {
+      if ((override.value === item.value && item.pending === undefined) || matchesPendingConfig(item, override.value)) {
         overrides.delete(item.id);
         return item;
       }
-      return withSessionChanges(item, { value: override.value });
+      return applyOptimisticConfigPick(item, override.value);
     });
     this.activeThread = queuedMessages === thread.queuedMessages
       ? withSessionChanges(thread, { config })
@@ -8600,10 +8603,22 @@ export class AppStore implements BotGrantLabelStore {
     return this.sendCoordinator.canAcceptSend(id);
   }
 
+  async cancelPendingConfig(id: string, optionId: string): Promise<void> {
+    const thread = this.getThread(id);
+    const option = thread.config?.find((item: SessionConfig): boolean => item.id === optionId);
+    if (option === undefined) return;
+    const cancelValue = cancelPendingConfigValue(option);
+    if (cancelValue === undefined) return;
+    await this.setConfig(id, option.id, cancelValue);
+  }
+
   async setConfig(id: string, optionId: string, value: string | boolean): Promise<void> {
     const thread = this.getThread(id);
     const option = thread.config?.find((item: SessionConfig): boolean => item.id === optionId);
-    if (option === undefined || (option.idleOnly === true && this.running(id))) return;
+    const cancellingPending = option !== undefined && option.pending !== undefined &&
+      option.pending.wait !== 'restarting' && value === option.value;
+    if (option === undefined || (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
+    if (matchesPendingConfig(option, value)) return;
     const target = this.target(id);
     if (target === undefined || !this.isLive(id)) return;
     let overrides = this.configOverrides.get(id);

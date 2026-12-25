@@ -3276,6 +3276,8 @@ export class BotManager {
     return !this.loaded || this.storage.workUnread
   }
 
+  /** yuyu: Bot ledger source for auto-archive pause tracking. */
+  unreadWork = () => this.storage.unreadWorkSource(() => this.loaded)
   /**
    * Whether `sessionId` is a Bot's main conversation with active dispatched work, outgoing handoffs,
    * or a pending completion report debounce, used by SessionManager to hold the main agent warm
