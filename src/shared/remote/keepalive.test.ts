@@ -249,14 +249,14 @@ describe('a device whose pings time its path', () => {
   function side(timings: KeepaliveTimings) {
     const began = Date.now()
     const pinged: number[] = []
-    const seen = { hangs: false, silentAt: null as number | null, beats: 0 }
+    const seen = { hangs: false, rttMs: 50, silentAt: null as number | null, beats: 0 }
     const keepalive: Keepalive = new Keepalive({
       ...timings,
       ping: () => {
         pinged.push(Date.now() - began)
         setTimeout(() => {
           if (!seen.hangs) keepalive.heard()
-        }, 50)
+        }, seen.rttMs)
       },
       beat: () => seen.beats++,
       silent: () => (seen.silentAt = Date.now() - began),
@@ -322,5 +322,97 @@ describe('a device whose pings time its path', () => {
     setInterval(() => keepalive.heard(), DEVICE_KEEPALIVE.quietMs)
     vi.advanceTimersByTime(10 * 60_000)
     expect(pinged).toEqual([])
+  })
+
+  it('does not double-ping an idle host when round trips rise from 50 ms to 60 ms', () => {
+    const [device, plain] = [side(DEVICE_RELAY_KEEPALIVE), side(PLAIN)]
+    // An initial 50 ms reply (such as the opening handshake check) offsets heardAt from answeredAt.
+    vi.advanceTimersByTime(50)
+    device.keepalive.heard()
+    plain.keepalive.heard()
+    device.seen.rttMs = 60
+    plain.seen.rttMs = 60
+    vi.advanceTimersByTime(10 * 60_000)
+    expect(plain.pinged).toHaveLength(59)
+    expect(device.pinged).toHaveLength(59)
+    for (let i = 1; i < device.pinged.length; i++) {
+      expect(device.pinged[i]! - device.pinged[i - 1]!).toBeGreaterThanOrEqual(
+        DEVICE_RELAY_KEEPALIVE.quietMs,
+      )
+    }
+  })
+
+  it('keeps exact drop and early-compare timings when reusing an unanswered steady ping', () => {
+    // Idle drop: unanswered steady ping at 10_000 ms is reused at 10_050 ms; silent fires at 15_050 ms.
+    const [idleDevice, idlePlain] = [side(DEVICE_RELAY_KEEPALIVE), side(PLAIN)]
+    vi.advanceTimersByTime(50)
+    idleDevice.keepalive.heard()
+    idlePlain.keepalive.heard()
+    idleDevice.seen.hangs = true
+    idlePlain.seen.hangs = true
+    vi.advanceTimersByTime(14_999)
+    expect(idleDevice.pinged).toEqual([10_000])
+    expect(idleDevice.seen.silentAt).toBeNull()
+    expect(idlePlain.seen.silentAt).toBeNull()
+    vi.advanceTimersByTime(1)
+    expect(idleDevice.seen.silentAt).toBe(15_050)
+    expect(idleDevice.seen.silentAt).toBe(idlePlain.seen.silentAt)
+
+    // Waiting-request drop and early-compare: exact millisecond parity with steady: false.
+    const cases: Array<{
+      timings: KeepaliveTimings
+      expectedEarlyAt: number | null
+      expectedSilentAt: number
+    }> = [
+      { timings: DEVICE_KEEPALIVE, expectedEarlyAt: null, expectedSilentAt: 15_020 },
+      { timings: DEVICE_RELAY_KEEPALIVE, expectedEarlyAt: 15_020, expectedSilentAt: 25_020 },
+    ]
+    for (const { timings, expectedEarlyAt, expectedSilentAt } of cases) {
+      const results = [timings, { ...timings, steady: false }].map((t) => {
+        vi.clearAllTimers()
+        const began = Date.now()
+        const pinged: number[] = []
+        let earlyAt: number | null = null
+        let silentAt: number | null = null
+        const ka = new Keepalive({
+          ...t,
+          ping: () => pinged.push(Date.now() - began),
+          earlyCompare: () => (earlyAt = Date.now() - began),
+          silent: () => (silentAt = Date.now() - began),
+        })
+        vi.advanceTimersByTime(9_500)
+        ka.heard()
+        vi.advanceTimersByTime(520)
+        ka.setWaiting(true)
+        vi.advanceTimersByTime(20_000)
+        ka.stop()
+        return { pinged, earlyAt, silentAt }
+      })
+      const [steadyResult, plainResult] = results as [
+        { pinged: number[]; earlyAt: number | null; silentAt: number | null },
+        { pinged: number[]; earlyAt: number | null; silentAt: number | null },
+      ]
+      expect(steadyResult.pinged).toEqual([10_000])
+      expect(steadyResult.earlyAt).toBe(expectedEarlyAt)
+      expect(steadyResult.earlyAt).toBe(plainResult.earlyAt)
+      expect(steadyResult.silentAt).toBe(expectedSilentAt)
+      expect(steadyResult.silentAt).toBe(plainResult.silentAt)
+    }
+  })
+
+  it('still sends a fresh ping on pingNow while a steady ping is unanswered', () => {
+    const { keepalive, pinged, seen } = side(DEVICE_RELAY_KEEPALIVE)
+    vi.advanceTimersByTime(50)
+    keepalive.heard()
+    seen.hangs = true
+    vi.advanceTimersByTime(9_950)
+    expect(pinged).toEqual([10_000])
+    vi.advanceTimersByTime(20)
+    keepalive.pingNow()
+    expect(pinged).toEqual([10_000, 10_020])
+    vi.advanceTimersByTime(DEVICE_RELAY_KEEPALIVE.answerMs - 1)
+    expect(seen.silentAt).toBeNull()
+    vi.advanceTimersByTime(1)
+    expect(seen.silentAt).toBe(15_020)
   })
 })
