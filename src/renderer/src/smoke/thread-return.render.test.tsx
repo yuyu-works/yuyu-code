@@ -832,7 +832,8 @@ describe('returning to a reading position from a kept page', () => {
     revealMessage({ sessionId: SESSION, entryId: 'm30', pos: 30 })
 
     const originalRect = HTMLElement.prototype.getBoundingClientRect
-    const originalScrollTo = HTMLElement.prototype.scrollTo
+    const originalScrollTo: ((this: HTMLElement, options?: ScrollToOptions) => void) | undefined =
+      HTMLElement.prototype.scrollTo
     const scrollTo = vi.spyOn(HTMLElement.prototype, 'scrollTo').mockImplementation(function (
       this: HTMLElement,
       options?: ScrollToOptions | number,
@@ -846,7 +847,7 @@ describe('returning to a reading position from a kept page', () => {
         this.scrollTop = options.top
         return
       }
-      originalScrollTo?.call(this, options as never)
+      originalScrollTo?.call(this, options)
     })
     const layout = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
@@ -2590,7 +2591,7 @@ describe('returning to a reading position from a kept page', () => {
           preview: { kind: 'image', blob: 'green-blob', mimeType: 'image/png', pngBlob: null },
         },
       ],
-      compare: 'grid',
+      compare: 'side',
       blocking: false,
       status: 'answered',
       answer: { kind: 'pick', optionId: 'blue', answeredAt: 10 },
@@ -2998,13 +2999,15 @@ describe('returning to a reading position from a kept page', () => {
     const setupWorktree: SessionWorktree = {
       path: '/Users/me/code/app-wt',
       branch: 'feat/test',
-      baseBranch: 'main',
+      base: 'main',
+      baseOid: '0000000000000000000000000000000000000000',
       state: 'setup',
     }
     const failedWorktree: SessionWorktree = {
       path: '/Users/me/code/app-wt',
       branch: 'feat/test',
-      baseBranch: 'main',
+      base: 'main',
+      baseOid: '0000000000000000000000000000000000000000',
       state: 'setup-failed',
       failure: { stage: 'setup', exitCode: 1, message: 'pnpm install failed' },
     }
@@ -3174,7 +3177,12 @@ describe('returning to a reading position from a kept page', () => {
     const view = render(
       <TooltipProvider>
         <SessionHeader summary={summary} session={page.session} />
-        <Composer sessionId={SESSION} agentName="Claude" />
+        <Composer
+          sessionId={SESSION}
+          agentName="Claude"
+          trayAgentId="claude-code"
+          trayHostId="studio"
+        />
         <ReplyFooter
           replyKey="steady-reply"
           sessionId={SESSION}
@@ -3239,7 +3247,7 @@ describe('returning to a reading position from a kept page', () => {
         ...s,
         status: {
           ...s.status!,
-          hosts: s.status!.hosts.map((h) =>
+          hosts: (s.status!.hosts ?? []).map((h) =>
             h.id === 'studio' ? { ...h, connection: { state: 'offline' as const } } : h,
           ),
         },
@@ -3256,7 +3264,7 @@ describe('returning to a reading position from a kept page', () => {
         ...s,
         status: {
           ...s.status!,
-          hosts: s.status!.hosts.map((h) =>
+          hosts: (s.status!.hosts ?? []).map((h) =>
             h.id === 'studio'
               ? { ...h, connection: { state: 'online' as const, peer: true as const } }
               : h,
