@@ -760,6 +760,7 @@ final class AppModel {
   private func networkChanged(_ path: NWPath) {
     let cellular = Self.isCellularOnly(path)
     cellularOnly = cellular
+    DeviceNetwork.current = Self.deviceNetwork(path)
     let nowOffline = path.status == .unsatisfied
     if offline != nowOffline { offline = nowOffline }
     let cost = ThreadReadAhead.Network(isExpensive: path.isExpensive, isConstrained: path.isConstrained)
@@ -791,11 +792,24 @@ final class AppModel {
     if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) { return false }
     // iOS 上 Tailscale / WireGuard / OpenVPN / IPSec 等 VPN 隧道通常使用 `.other` 或 `utun`/`ipsec`/`ppp` 接口。
     if path.usesInterfaceType(.other) { return false }
-    let hasVPN = path.availableInterfaces.contains { interface in
-      interface.type == .other || interface.name.hasPrefix("utun") || interface.name.hasPrefix("ipsec")
-        || interface.name.hasPrefix("ppp")
-    }
-    return !hasVPN
+    return !path.availableInterfaces.contains(where: isTunnel)
+  }
+
+  private static func isTunnel(_ interface: NWInterface) -> Bool {
+    interface.type == .other || interface.name.hasPrefix("utun") || interface.name.hasPrefix("ipsec")
+      || interface.name.hasPrefix("ppp")
+  }
+
+  private static func deviceNetwork(_ path: NWPath) -> DeviceNetwork {
+    guard path.status == .satisfied else { return DeviceNetwork(link: .none) }
+    let link: DeviceNetwork.Link =
+      switch path.availableInterfaces.first(where: { !isTunnel($0) })?.type {
+      case .wifi: .wifi
+      case .cellular: .cellular
+      case .wiredEthernet: .wired
+      default: .unknown
+      }
+    return DeviceNetwork(link: link, isThroughVPN: path.availableInterfaces.contains(where: isTunnel))
   }
 
   /// Makes the hosts this device knows, which connect once the app is in front, after the local

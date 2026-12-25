@@ -1,11 +1,11 @@
 import Foundation
 
 /// A way to a computer for its desktop, the better ones first.
-enum RDViewerWay: CaseIterable, Sendable {
+enum RDViewerWay: String, CaseIterable, Sendable {
   /// The computer's own addresses.
   case direct
   /// Peer to peer, through the routers of both.
-  case punch
+  case punch = "p2p"
   /// The user's own relay, or a paid official one.
   case relay
   /// A sponsor's node marked for Remote Desktop.

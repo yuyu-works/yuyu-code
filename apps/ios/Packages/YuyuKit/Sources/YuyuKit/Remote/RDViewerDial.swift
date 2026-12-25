@@ -26,12 +26,21 @@ final class RDViewerDial: Sendable {
   enum Outcome: Sendable {
     case through(Path)
     /// `broke` says that its line went, rather than that somebody turned it away.
-    case failed(broke: Bool)
+    case failed(broke: Bool, why: TraceLine)
     /// The computer's answer to every way there is.
     case refused(any Error)
   }
 
   typealias Connect = @Sendable (RDViewerDial, Attempt) async -> Outcome
+
+  /// How the last try of a way went, for the log.
+  private struct Record {
+    let tries: Int
+    let start: Duration
+    var steps: [TraceLine] = []
+    var end: Duration?
+    var how: TraceLine = "under way"
+  }
 
   private struct Running {
     let viewerId: String
@@ -47,6 +56,7 @@ final class RDViewerDial: Sendable {
   private struct State {
     var race: RDViewerRace
     var running: [RDViewerWay: Running] = [:]
+    var records: [RDViewerWay: Record] = [:]
     var refusal: (any Error)?
     var isClosed = false
   }
@@ -90,9 +100,33 @@ final class RDViewerDial: Sendable {
   }
 
   /// The desktop did not open on `path`, as its line went when it `broke`.
-  func failed(_ path: Path, broke: Bool) {
-    end(path.way, of: path.viewerId, with: .failed(broke: broke))
+  func failed(_ path: Path, broke: Bool, why: TraceLine) {
+    end(path.way, of: path.viewerId, with: .failed(broke: broke, why: why))
     path.lane.close()
+  }
+
+  /// `attempt` got as far as `step`.
+  func reached(_ step: TraceLine, by attempt: Attempt) {
+    let now = now
+    state.withLock { state in
+      guard state.running[attempt.way]?.viewerId == attempt.viewerId, let start = state.records[attempt.way]?.start
+      else { return }
+      state.records[attempt.way]?.steps.append("\(step) \(ms: now - start)")
+    }
+  }
+
+  /// How each way went by now, for the log, and why those that are `missing` are. The others were
+  /// not tried yet.
+  func trace(missing: [RDViewerWay: TraceLine]) -> TraceLine {
+    let records = state.withLock { $0.records }
+    let lines = RDViewerWay.allCases.compactMap { way -> TraceLine? in
+      guard let record = records[way] else { return missing[way].map { "\(way) \($0)" } }
+      let notes = (record.tries > 1 ? ["try \(record.tries)"] : []) + record.steps
+      let by: TraceLine = notes.isEmpty ? "" : " (\(TraceLine(notes)))"
+      let after: TraceLine = record.end.map { " after \(ms: $0 - record.start) ms" } ?? ""
+      return "\(way) \(record.how)\(after)\(by)"
+    }
+    return TraceLine(lines)
   }
 
   /// The desktop is open on `path`, and the others are given up. Says whether that leaves a punch
@@ -141,7 +175,10 @@ final class RDViewerDial: Sendable {
         Attempt(
           way: way, viewerId: RemoteDesktopBinarySession.generateViewerId(), isAgain: state.race.tries(of: way) > 1)
       }
-      for attempt in attempts { state.running[attempt.way] = Running(viewerId: attempt.viewerId) }
+      for attempt in attempts {
+        state.running[attempt.way] = Running(viewerId: attempt.viewerId)
+        state.records[attempt.way] = Record(tries: state.race.tries(of: attempt.way), start: now)
+      }
       let path = step.use.flatMap { state.running[$0]?.path }
       return (step, path, attempts, state.race.isRelaysTurn && !wasTurn)
     }
@@ -170,14 +207,18 @@ final class RDViewerDial: Sendable {
     let now = now
     let isWanted = state.withLock { state in
       guard state.running[way]?.viewerId == viewerId else { return false }
+      state.records[way]?.end = now
       switch outcome {
       case .through(let path):
+        state.records[way]?.how = "through"
         state.running[way]?.path = path
         state.race.gotThrough(way, at: now)
-      case .failed(let broke):
+      case .failed(let broke, let why):
+        state.records[way]?.how = why
         state.running[way] = nil
         state.race.failed(way, broke: broke, at: now)
       case .refused(let refusal):
+        state.records[way]?.how = "refused"
         state.running[way] = nil
         state.refusal = refusal
       }
@@ -188,9 +229,14 @@ final class RDViewerDial: Sendable {
   }
 
   private func giveUp(but viewerId: String? = nil) {
+    let now = now
     let others = state.withLock { state in
       defer { state.running = [:] }
       state.isClosed = true
+      for way in state.running.keys where state.records[way]?.end == nil {
+        state.records[way]?.end = now
+        state.records[way]?.how = "given up"
+      }
       return state.running.values.filter { $0.viewerId != viewerId }
     }
     for other in others { other.giveUp() }
@@ -244,14 +290,19 @@ extension ClientDataLane.Stages {
     Set(ClientDataLane.DialStage.allCases.filter(has).map(RDViewerWay.init))
   }
 
+  /// Why the ways that are not there are not, for the log.
+  var missing: [RDViewerWay: TraceLine] {
+    ClientDataLane.DialStage.allCases.reduce(into: [:]) { if !has($1) { $0[RDViewerWay($1)] = why($1) } }
+  }
+
   func open(_ attempt: RDViewerDial.Attempt, onEnded: (@Sendable () -> Void)? = nil) async -> RDViewerDial.Outcome {
     do {
       guard let lane = try await open(attempt.way.stage, isAgain: attempt.isAgain, onEnded: onEnded) else {
-        return .failed(broke: false)
+        return .failed(broke: false, why: why(attempt.way.stage))
       }
       return .through(RDViewerDial.Path(way: attempt.way, viewerId: attempt.viewerId, lane: lane))
     } catch is CancellationError {
-      return .failed(broke: false)
+      return .failed(broke: false, why: "canceled")
     } catch {
       return .refused(error)
     }

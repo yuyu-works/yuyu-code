@@ -16,6 +16,8 @@ The app is SwiftUI. `Packages/YuyuKit` holds what does not draw: the session mod
 
 `DeviceCache` keeps each host's lists and latest threads on the device, which the app draws until the host answers. `ThreadReadAhead` fills it ahead of a tap: while the user waits for nothing, it reads the sessions they are likely to open next, only over `sessions.snapshot`, which starts no agent and marks nothing as seen.
 
+Every opening of a remote desktop, and every punch, leaves a line in the device's log, under the category `remote`: how each way to the computer went and how long its steps took, how many addresses of which kind each side had, which side it failed on and why, and whether the device was on Wi-Fi, on cellular or behind a VPN. `TraceLine` takes only words written in the app, numbers and the names of an enum's cases, so no address, name or account gets into it, since the user may send the log in with a problem report.
+
 ## Shared parts
 
 Every screen draws with the same parts, which take the desktop's values; a screen keeps no colors, sizes or controls of its own.

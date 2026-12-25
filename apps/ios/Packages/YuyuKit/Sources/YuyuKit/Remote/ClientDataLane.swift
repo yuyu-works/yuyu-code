@@ -84,8 +84,13 @@ public final class NoiseStreamMuxTransport: StreamMuxTransport {
 
 /// How far this device got on each path before a desktop dial failed.
 public struct DataLaneFailure: Hashable, Sendable {
-  public enum Direct: Error, Hashable, Sendable {
-    case noAddresses, cellular, localNetworkDenied, unreachable, timedOut, handshake
+  public enum Direct: String, Error, CaseIterable, Hashable, Sendable {
+    case noAddresses = "no_addresses"
+    case cellular = "skipped_on_cellular"
+    case localNetworkDenied = "local_network_denied"
+    case unreachable
+    case timedOut = "timed_out"
+    case handshake
   }
   public enum Peer: Hashable, Sendable {
     case offline, unsupported, negotiation, handshake
@@ -101,6 +106,23 @@ public struct DataLaneFailure: Hashable, Sendable {
       switch self {
       case .bandwidth, .streams: true
       default: false
+      }
+    }
+
+    /// For the log, which does not name the node.
+    var trace: TraceLine {
+      switch self {
+      case .unavailable: "unavailable"
+      case .failed: "failed"
+      case .declined: "declined"
+      case .approvalTimeout: "approval_timeout"
+      case .bandwidth: "no_bandwidth_left"
+      case .streams(let most): "no_room_for_more_than \(most)"
+      case .nodeFailed: "node_failed"
+      case .updateHost: "host_too_old"
+      case .hostSignedOut: "host_signed_out"
+      case .accountMismatch: "host_of_another_account"
+      case .disabledByHost: "disabled_by_host"
       }
     }
   }
@@ -616,7 +638,8 @@ public final class ClientDataLane: Sendable {
     mode: RelayRoutingMode,
     access: RemoteChannel.RelayAccess,
     policy: DataLaneRelayPolicy,
-    timeout: Duration
+    timeout: Duration,
+    onAnswer: (RelayDialResult) -> Void = { _ in }
   ) async throws -> (any Transport, DataLaneRouteKind) {
     let normalizedMain = Relay.origin(of: access.main) ?? access.main
     let needsToken = relays.contains(where: \.sendsToken)
@@ -647,6 +670,7 @@ public final class ClientDataLane: Sendable {
         open: access.open
       )
     }
+    onAnswer(result)
     guard case .joined(let socket, let origin) = result else {
       throw TransportError.closed
     }
@@ -1046,6 +1070,8 @@ extension ClientDataLane {
     private struct Progress {
       var failure: DataLaneFailure
       var punch: HostRequestError?
+      /// What the relays answered, for the log.
+      var relay: TraceLine?
     }
 
     private let remote: RemoteChannel
@@ -1111,6 +1137,19 @@ extension ClientDataLane {
       let (failure, punch) = progress.withLock { ($0.failure, $0.punch) }
       let unknown: P2pFailureReason = failure.peer == .negotiation ? .timeout : .unsupported
       return failure.restricted(relay, p2p: punch?.p2pReason ?? unknown)
+    }
+
+    /// Why `stage` does not lead to the host, or did not, for the log.
+    func why(_ stage: DialStage) -> TraceLine {
+      let progress = progress.withLock(\.self)
+      switch stage {
+      case .dialingDirect: return "\(progress.failure.direct)"
+      case .punchingP2p:
+        if progress.failure.peer == .handshake { return "handshake" }
+        if !context.isConnected { return "session_offline" }
+        return "\(progress.punch?.p2pReason ?? .unsupported)"
+      case .dialingRelay: return progress.relay ?? progress.failure.relay.trace
+      }
     }
 
     /// The desktop went on without its punch, which had its time and was not through.
@@ -1190,7 +1229,8 @@ extension ClientDataLane {
       progress.withLock { $0.failure.relay = .failed }
       do {
         let (transport, routeKind) = try await dialPermittedRelays(
-          relays: relays, hostRelayId: id, mode: context.rdRelayMode, access: access, policy: policy, timeout: timeout)
+          relays: relays, hostRelayId: id, mode: context.rdRelayMode, access: access, policy: policy, timeout: timeout,
+          onAnswer: { answer in progress.withLock { $0.relay = answer.trace } })
         return try await performHandshake(
           transport: transport, hostKey: context.host.publicKey, deviceKey: key, client: context.client,
           routeKind: routeKind, p2pFeature: context.hasLocalPeers, computerLive: computerLive, keepalive: keepalive,
