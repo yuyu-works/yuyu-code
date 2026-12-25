@@ -122,6 +122,7 @@ import {
   type ThemeTweak,
 } from '@shared/theme-tweaks'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
+import { isAsInstalled } from './availability'
 import { isNoPart, keepSplitParts, splitSetting, withoutSplitParts } from './split-settings'
 import { portableHostKey, type PortableHostKey } from './ssh-bookmarks'
 import type { FolderIssue } from './synced-files'
@@ -538,6 +539,8 @@ export interface PortablePluginItem {
   channelKinds?: Record<string, string[]>
   hasScript: boolean
   hasNativeBinary?: boolean
+  /** Absent from a computer with a version before it, and where there is nothing of it. */
+  agreedAccess?: string[]
   permissions: string[]
   needsCredentials: boolean
 }
@@ -860,6 +863,8 @@ export interface LocalSyncInput {
   memories?: HostSyncMemoryEntry[]
   /** The memories that are gone because they were deleted. */
   deletedMemories?: HostSyncDeletedMemory[]
+  /** The plugins that are gone because the user uninstalled them, by their synced IDs. */
+  uninstalledPlugins?: string[]
   /** The open projects, by which a memory from another computer finds its own. */
   memoryProjects?: HostSyncMemoryProject[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`), exported under `settings`. */
@@ -941,6 +946,10 @@ export interface ExportedSyncItems {
   failedThemeIds?: string[]
   /** The memories that are gone because they were deleted. */
   deletedMemories?: HostSyncDeletedMemory[]
+  /** The plugins that are gone because the user uninstalled them, by their synced IDs. */
+  uninstalledPlugins?: string[]
+  /** The plugins that are here as their installation left them, by their synced IDs. */
+  untouchedPlugins?: string[]
   /** Only in a snapshot on this computer: the items that export without their keys, as they were. */
   originals?: LocalOriginals
 }
@@ -1667,6 +1676,9 @@ export function sanitizePluginItem(
     ...(plugin.channelKinds ? { channelKinds: cloneJson(plugin.channelKinds) } : {}),
     hasScript: plugin.contents.script !== null,
     ...(hasNativeBinary ? { hasNativeBinary: true } : {}),
+    ...('agreedAccess' in plugin && plugin.agreedAccess?.length
+      ? { agreedAccess: [...plugin.agreedAccess] }
+      : {}),
     permissions: [...(plugin.contents.permissions ?? [])],
     needsCredentials,
   }
@@ -2269,6 +2281,7 @@ export function exportPortableWorkspace(
 
   // 7. plugins 域
   const plugins: Record<string, PortablePluginItem> = {}
+  const untouchedPlugins: string[] = []
   for (const plugin of input.plugins ?? []) {
     const clean = sanitizePluginItem(plugin)
     if (!clean) {
@@ -2277,6 +2290,8 @@ export function exportPortableWorkspace(
       continue
     }
     plugins[clean.id] = clean
+    const settings = declaredSettings(plugin.contents) ?? []
+    if (isAsInstalled(clean, settings)) untouchedPlugins.push(clean.id)
   }
 
   // 8. optional 域（仅当对应可选开关显式开启时导出）
@@ -2601,6 +2616,8 @@ export function exportPortableWorkspace(
     ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
     ...(input.readRanges ? { readRanges: input.readRanges } : {}),
     ...(input.deletedMemories ? { deletedMemories: input.deletedMemories } : {}),
+    ...(input.uninstalledPlugins ? { uninstalledPlugins: input.uninstalledPlugins } : {}),
+    ...(untouchedPlugins.length > 0 ? { untouchedPlugins } : {}),
   }
 
   // Second line of defense: nothing that looks like a secret leaves in a plain domain, and no
