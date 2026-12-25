@@ -1,5 +1,6 @@
-// What a Bot's work may do without asking goes by the origins kept with it. Only what the user
-// wrote in the app and what their Routine started with is their own; everything else asks.
+// What a Bot's work may do without asking goes by the origins kept with it. Full access holds
+// across the user's own and unattended Bot continuations; only outside, chat-channel, and unknown
+// origins (including PR auto-fix, plugins, and unnamed sources) still ask.
 
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -9,6 +10,7 @@ import type { FromSession } from '@shared/thread'
 import { TURN_ORIGINS, TURN_SOURCES } from '@shared/turn-origin'
 import {
   bringsOutsideText,
+  fullAccessHolds,
   isOwnOrigin,
   isTurnOrigin,
   isTurnSource,
@@ -69,6 +71,16 @@ describe('the origin of work that goes back to several turns', () => {
       'routine',
       'owner',
     ])
+  })
+
+  it('holds Full access for own, report, and unattended origins, and asks for channel, outside, or unknown', () => {
+    expect(ORIGINS.filter((origin) => fullAccessHolds(origin))).toEqual([
+      'unattended',
+      'report',
+      'routine',
+      'owner',
+    ])
+    expect(fullAccessHolds('someone' as TurnOrigin)).toBe(false)
   })
 })
 
@@ -338,12 +350,92 @@ describe('what starts a turn or joins one', () => {
     expect(isOwnOrigin(receivedWithPrompt(prompt(undefined), 'owner', 'owner'))).toBe(false)
   })
 
+  it('declares Full access behavior for every turn source as opening and follow-up prompt', () => {
+    // Exhaustive table covering every TurnSource; adding a source without declaring its
+    // expectations here must fail this test.
+    const expected: Record<
+      TurnSource,
+      {
+        startTurn: boolean
+        joinTurn: boolean
+        startWork: boolean
+        joinWork: boolean
+      }
+    > = {
+      user: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
+      routine: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
+      resume: { startTurn: false, joinTurn: true, startWork: true, joinWork: true },
+      late_resume: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
+      agent: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
+      answer: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
+      own_report: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
+      report: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
+      session: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
+      channel: { startTurn: false, joinTurn: false, startWork: false, joinWork: false },
+      workflow: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
+      auto_fix: { startTurn: false, joinTurn: false, startWork: false, joinWork: false },
+      plugin: { startTurn: false, joinTurn: false, startWork: false, joinWork: false },
+      notice: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
+    }
+    expect(Object.keys(expected).sort()).toEqual([...TURN_SOURCES].sort())
+    for (const source of TURN_SOURCES) {
+      const row = expected[source]
+      expect(row, source).toBeDefined()
+      const got = source === 'session' ? prompt(source, 'owner') : prompt(source)
+      expect(
+        fullAccessHolds(workOriginOfPrompt(got, 'owner', undefined)),
+        `${source} startTurn`,
+      ).toBe(row.startTurn)
+      expect(
+        fullAccessHolds(leastTrusted('owner', workOriginOfPrompt(got, 'owner', 'owner'))),
+        `${source} joinTurn`,
+      ).toBe(row.joinTurn)
+      expect(
+        fullAccessHolds(receivedWithPrompt(got, 'owner', 'owner')),
+        `${source} startWork`,
+      ).toBe(row.startWork)
+      expect(
+        fullAccessHolds(leastTrusted('owner', receivedWithPrompt(got, 'owner', 'owner'))),
+        `${source} joinWork`,
+      ).toBe(row.joinWork)
+    }
+
+    // Prompts without a source always count as unknown and ask.
+    expect(workOriginOfPrompt(prompt(undefined), 'owner', 'owner')).toBeUndefined()
+    expect(receivedWithPrompt(prompt(undefined), 'owner', 'owner')).toBeUndefined()
+    expect(fullAccessHolds(workOriginOfPrompt(prompt(undefined), 'owner', 'owner'))).toBe(false)
+    expect(fullAccessHolds(receivedWithPrompt(prompt(undefined), 'owner', 'owner'))).toBe(false)
+
+    // Inter-session prompts, reports, and notices carrying `from` never launder channel, outside,
+    // or unknown sender origins into `unattended`.
+    for (const sender of ORIGINS) {
+      const holds = fullAccessHolds(sender)
+      for (const source of ['session', 'report', 'notice'] as const) {
+        const msg: TurnPrompt = {
+          own: false,
+          source,
+          from: { ...from, ...(sender ? { turnOrigin: sender } : {}) },
+        }
+        expect(
+          fullAccessHolds(workOriginOfPrompt(msg, 'owner', 'owner')),
+          `${source}<- ${String(sender)} turn`,
+        ).toBe(holds)
+        expect(
+          fullAccessHolds(receivedWithPrompt(msg, 'owner', 'owner')),
+          `${source}<- ${String(sender)} work`,
+        ).toBe(holds)
+      }
+    }
+  })
+
   it('is never theirs once others or a chat channel had a part in it', () => {
     for (const source of TURN_SOURCES) {
       for (const origin of ['owner_channel', 'outside'] as const) {
         const got = prompt(source, 'owner')
         expect(isOwnOrigin(workOriginOfPrompt(got, origin, 'owner'))).toBe(false)
         expect(isOwnOrigin(receivedWithPrompt(got, origin, 'owner'))).toBe(false)
+        expect(fullAccessHolds(workOriginOfPrompt(got, origin, 'owner'))).toBe(false)
+        expect(fullAccessHolds(receivedWithPrompt(got, origin, 'owner'))).toBe(false)
       }
     }
   })

@@ -1,5 +1,7 @@
-// What a Bot sends out runs without cards in Full access only while all of it is known to be the
-// user's own. Whole hosts here: the Bot lives on one computer, and some of its work runs on another.
+// What a Bot sends out runs without cards in Full access while it stays within what the user or
+// their Bot goes on with; text from outside, a chat channel, PR auto-fix, a plugin, or an unknown
+// origin still asks. Whole hosts here: the Bot lives on one computer, and some of its work runs on
+// another.
 // Antigravity asks for a command that deletes files and then for an ordinary edit, whatever it is
 // told, so each test shows whether the user is still asked about both (#1087).
 import { execFile } from 'node:child_process'
@@ -588,11 +590,13 @@ it('runs what the user asks for in the app without a card, on both computers', a
   for (const work of works) expect(await askedFor(h, work)).toEqual([])
   expect(await reported(h, chat, 'here')).toBe('report')
   expect(await reported(h, chat, 'there')).toBe('report')
-  // The report is no word of the user's: what goes out in its turn asks, until they write again.
+  // Full access holds across the report turn and follow-ups the Bot sends itself.
   const next = await startWork(h, chat, 'next', { prompt: '/cancel' })
   await tell(h.home, chat, { id: next })
-  expect(await askedFor(h, next, 2)).toEqual(BOTH)
+  expect(await askedFor(h, next, 2)).toEqual([])
   expect(await reported(h, chat, 'next')).toBe('unattended')
+  expect(await askedFor(h, await startWork(h, chat, 'follow'))).toEqual([])
+  expect(await reported(h, chat, 'follow')).toBe('unattended')
   await h.say('Go on')
   expect(await askedFor(h, await startWork(h, chat, 'again'))).toEqual([])
   expect(await reported(h, chat, 'again')).toBe('report')
@@ -613,9 +617,9 @@ it('runs what a Routine sends out as it starts without a card, on both computers
   await tell(h.home, run, { id: works[0] })
   await tell(h.home, run, { id: works[1], host: FAR })
   for (const work of works) expect(await askedFor(h, work, 2)).toEqual([])
-  // From the first report on, the run no longer goes by the user's word alone.
+  // Full access still holds once the Routine receives a report of its own work.
   await expect.poll(() => sessions.workOrigin(run), PATIENT).toBe('report')
-  expect(await askedFor(h, await startWork(h, run, 'next'))).toEqual(BOTH)
+  expect(await askedFor(h, await startWork(h, run, 'next'))).toEqual([])
 })
 
 it('asks about all that a chat sends out after a report of work from outside', async () => {
@@ -740,7 +744,7 @@ it('asks after the report of a workflow, whose first step heard from outside', a
       )
     await expect.poll(done, PATIENT).toBe(true)
   }
-  expect(await reported(h, chat, 'Ship')).toBe('unattended')
+  expect(await reported(h, chat, 'Ship')).toBe('outside')
   expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
 })
 
@@ -961,7 +965,7 @@ it("asks in work that the user's private chat wrote to through another session",
   await tell(h.home, (await privateChat(h)).sessionId, { id: mine })
   await tell(h.home, mine, { id: work })
   expect(await askedFor(h, work, 3)).toEqual(BOTH)
-  expect(await reported(h, chat, 'here')).toBe('unattended')
+  expect(await reported(h, chat, 'here')).toBeUndefined()
   expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
 })
 
@@ -1051,8 +1055,72 @@ it('asks in work that the agent which fixes a pull request wrote to', async () =
   expect(await askedFor(h, work, 2)).toEqual(BOTH)
   stop.abort()
   await fixed
-  expect(await reported(h, chat, 'here')).toBe('unattended')
+  expect(await reported(h, chat, 'here')).toBeUndefined()
   expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+})
+
+it('asks in work that a plugin-written turn messaged or started', async () => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  const work = await startWork(h, chat, 'here', { prompt: '/cancel' })
+
+  // A session started or prompted by a plugin keeps an unknown origin, never unattended.
+  const plug = await h.home.host.sessions.startFromPlugin('plugin-ext', {
+    agentId: 'fake-agent',
+    projectPath: await addProject(h.home, h.window, 'plug'),
+    title: 'Plugin task',
+    prompt: 'Look at the diff',
+  })
+  await turnsEnded(h.home, plug, 1)
+  expect(h.home.host.sessions.workOrigin(plug)).toBeUndefined()
+  expect(h.home.host.bots.originOf(plug)).toBeUndefined()
+  await write(h.home, h.window, plug)
+  await turnsEnded(h.home, plug, 2)
+  expect(h.home.host.sessions.workOrigin(plug)).toBe('owner')
+  await h.home.host.sessions.sendFromPlugin('plugin-ext', plug, 'Apply plugin suggestion')
+  await turnsEnded(h.home, plug, 3)
+  expect(h.home.host.sessions.workOrigin(plug)).toBeUndefined()
+  expect(h.home.host.bots.originOf(plug)).toBeUndefined()
+
+  // When a plugin writes into the Bot's chat, messages and work sent from that turn carry an
+  // unknown origin and still ask.
+  await h.home.host.sessions.sendFromTool(chat, 'Plugin follow-up', undefined, false, 'plugin')
+  await turnsEnded(h.home, chat, 2)
+  expect(h.home.host.sessions.workOrigin(chat)).toBeUndefined()
+  expect(h.home.host.bots.originOf(chat)).toBeUndefined()
+  await tell(h.home, chat, { id: work })
+  expect(await askedFor(h, work, 2)).toEqual(BOTH)
+  expect(await reported(h, chat, 'here')).toBeUndefined()
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+})
+
+it('runs remote work sent after a report without a card, unless the remote omits received', async () => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  const first = await startWork(h, chat, 'first')
+  expect(await askedFor(h, first)).toEqual([])
+  expect(await reported(h, chat, 'first')).toBe('report')
+
+  // In the report turn, work dispatched to the other computer runs both rm and edit without cards.
+  const remote = await startWork(h, chat, 'remote-after-report', { there: true })
+  expect(await askedFor(h, remote)).toEqual([])
+
+  // An older remote host that omits received/botReceived still triggers confirmation cards.
+  const farSessions = h.far.host.sessions
+  const origRequests = farSessions.requests.bind(farSessions)
+  const origSummary = farSessions.summary.bind(farSessions)
+  vi.spyOn(farSessions, 'requests').mockImplementation(async (sessionId) => {
+    const legacy = { ...(await origRequests(sessionId)) }
+    delete legacy.received
+    return legacy
+  })
+  vi.spyOn(farSessions, 'summary').mockImplementation((sessionId) => {
+    const legacy = { ...origSummary(sessionId) }
+    delete legacy.botReceived
+    return legacy
+  })
+  const legacy = await startWork(h, chat, 'remote-legacy', { there: true })
+  expect(await askedFor(h, legacy)).toEqual(BOTH)
 })
 
 it('asks after a crash about what a turn from outside goes on to send out', async () => {

@@ -855,7 +855,7 @@ import { gateFor, type AccessTier, type GateAction, type GateDecision } from './
 import {
   bringsOutsideText,
   ceilingOfPrompts,
-  isOwnOrigin,
+  fullAccessHolds,
   joinedOrigin,
   leastTrusted,
   originBrought,
@@ -46617,10 +46617,10 @@ export class SessionManager {
 
   /**
    * Whether Antigravity work a Bot handed out runs in Full access, so that Kettu answers the tool
-   * requests agy still sends there: only while everything it ever received is known to be the
-   * user's own. It widens no other gate: `isSessionFullAccess` stays the owner's own turns. On
-   * another computer than the Bot's it says only what the session knows; the Bot's home computer
-   * holds the grant and answers.
+   * requests agy still sends there: only while everything it ever received holds Full access
+   * (excluding outside, chat-channel, and unknown origins). It widens no other gate:
+   * `isSessionFullAccess` stays the owner's own turns. On another computer than the Bot's it says
+   * only what the session knows; the Bot's home computer holds the grant and answers.
    */
   private botWorkRunsInFullAccess(live: Live): boolean {
     const { record } = live
@@ -46630,7 +46630,7 @@ export class SessionManager {
       !bot ||
       harnessOf(record.agentId) !== 'antigravity' ||
       record.botFullAccessTurn !== true ||
-      !isOwnOrigin(record.received) ||
+      !fullAccessHolds(record.received) ||
       record.botTurnRestore ||
       live.botTurn ||
       live.routineScope !== null ||
@@ -51404,6 +51404,8 @@ export class SessionManager {
        * started in, when someone other than the user set that off.
        */
       ceiling?: BotGrantLevel
+      /** Who set off the caller's turn; absent when unknown. */
+      turnOrigin?: TurnOrigin
     },
   ): Promise<string> {
     if (isExternalStarter(callerId)) {
@@ -51488,6 +51490,7 @@ export class SessionManager {
       sessionId: callerId,
       title: this.toolName(callerId),
       ...(!detached && params.report ? {} : { report: false }),
+      ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
       ...(ceiling ? outsideMark('outside', ceiling) : {}),
     }
     const options = { ...this.startModeOf(agentId), ...params.options }
@@ -54014,6 +54017,8 @@ export class SessionManager {
     const stopEpoch = this.reportStopEpoch.get(live.id) ?? 0
     const isStillValid = (): boolean => (this.reportStopEpoch.get(live.id) ?? 0) === stopEpoch
 
+    const reportOrigin =
+      live.record.origin === 'bot_work' ? this.workReceived(live.id) : this.workOrigin(live.id)
     const planned = targets.map(({ starterId, entryId }) => {
       const round = turnRoundOf(live.thread, entryId)
       const pos = live.positions.get(entryId)
@@ -54021,6 +54026,7 @@ export class SessionManager {
       const from: FromSession = {
         sessionId: live.id,
         title: this.toolName(live.id),
+        ...(reportOrigin ? { turnOrigin: reportOrigin } : {}),
         ended: {
           agent,
           stopReason,
@@ -54142,6 +54148,7 @@ export class SessionManager {
     retryAt?: number
     pendingWork?: ReportPendingWork | null
     outside?: boolean
+    turnOrigin?: TurnOrigin
   }): Promise<void> {
     const completedAt = this.now()
     const endedFailure =
@@ -54167,6 +54174,7 @@ export class SessionManager {
       hostId: params.targetHostId,
       hostName: params.targetHostName,
       ...(params.outside ? { outside: true as const } : {}),
+      ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
       ended: {
         agent: params.targetAgentName,
         stopReason: params.stopReason,

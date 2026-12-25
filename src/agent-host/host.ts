@@ -641,6 +641,7 @@ import { GitHubStar, gitHubStarFile } from './github-star'
 import { digestEntries } from './threads/digest'
 import type { ImageMode } from './threads/model'
 import { ThreadStore, type ThreadWorkerFactory } from './threads/store'
+import { leastTrusted } from './turn-origin'
 import { UsageManager, type UsageTimings } from './usage/manager'
 import type { LogReader } from './usage/model'
 import { consumeUpdateResume } from './update-resume'
@@ -6397,9 +6398,28 @@ export class AgentHost {
         }),
       )
       const reportText = formatWorkflowCompletionReport(view, finalSteps)
+      const stepOutside =
+        this.tasks.fromOutside(view.id) ||
+        view.rounds.some(
+          (round) =>
+            !round.hostId &&
+            round.sessionId !== null &&
+            this.sessions.actsOnOutsideText(round.sessionId),
+        )
+      const stepOrigin = stepOutside
+        ? 'outside'
+        : leastTrusted(
+            'unattended',
+            ...view.rounds.map((round) =>
+              !round.hostId && round.sessionId !== null
+                ? this.sessions.workOrigin(round.sessionId)
+                : undefined,
+            ),
+          )
       const reportFrom: FromSession = {
         ...workflowCompletionFromSession(view, finalSteps, Date.now()),
-        ...(this.tasks.fromOutside(view.id) ? { outside: true as const } : {}),
+        ...(stepOutside ? { outside: true as const } : {}),
+        ...(stepOrigin ? { turnOrigin: stepOrigin } : {}),
       }
       await this.sessions.deliverWorkflowReport(from.sessionId, reportText, reportFrom)
     } catch (error) {

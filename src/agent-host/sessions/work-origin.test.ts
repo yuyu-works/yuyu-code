@@ -1,6 +1,7 @@
 // Whose word a session goes by, kept for the work it sends out, and for a Bot's work what it has
-// received: only what the user wrote in the app and a Routine's start are the user's own. Whatever
-// counts for less is on disk before the agent gets it (#1087).
+// received: Full access holds across own, report, and unattended origins, while outside,
+// chat-channel, PR auto-fix, plugin, and unknown origins still ask. Whatever counts for less is on
+// disk before the agent gets it (#1087).
 
 import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
@@ -25,7 +26,13 @@ import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadStore } from '../threads/store'
-import { isOwnOrigin, mayReadOwnWork, type TurnOrigin, type TurnSource } from '../turn-origin'
+import {
+  fullAccessHolds,
+  isOwnOrigin,
+  mayReadOwnWork,
+  type TurnOrigin,
+  type TurnSource,
+} from '../turn-origin'
 
 vi.setConfig({ testTimeout: 30_000 })
 const PATIENT = { timeout: 10_000, interval: 5 }
@@ -331,7 +338,7 @@ describe('what a session sends out', () => {
       const h = await setup([record('own')])
       await h.turn(
         'own',
-        () => h.tell('own', from()),
+        () => h.tell('own', from('owner')),
         () => h.effect('own', starts),
       )
       for (let turns = 0; turns < 2; turns++) {
@@ -349,14 +356,14 @@ describe('what a session sends out', () => {
         () => h.say('own', 'user'),
         () => h.effect('own', starts),
       )
-      await h.turn('own', () => h.tell('own', from()))
+      await h.turn('own', () => h.tell('own', from('owner')))
       expect(h.sessions.workOrigin('own')).toBe('unattended')
     },
   )
 
   it("is nobody's own in a turn the agent began by itself, whatever woke it", async () => {
     const h = await setup([record('own')])
-    await h.turn('own', () => h.tell('own', from()))
+    await h.turn('own', () => h.tell('own', from('owner')))
     // Nothing told that the turn before had left a command running.
     await h.turn('own', () => h.say('own', 'user', 'Thanks'))
     expect(h.sessions.workOrigin('own')).toBe('owner')
@@ -496,7 +503,7 @@ describe('what a session sends out', () => {
       h.waits(false, 'activity')
       h.runs(false)
       await h.ended('own')
-      await h.tell('own', from())
+      await h.tell('own', from('owner'))
       await h.started('own')
       h.runs(true)
       h.waits(true)
@@ -567,7 +574,7 @@ describe('what a session sends out', () => {
       h.waits(true)
       h.waits(false, 'activity')
       h.waits(true)
-      await h.tell(worker, from())
+      await h.tell(worker, from('owner'))
       await h.started('worker')
       await isDone()
       await h.say('own', 'user', 'And the build?')
@@ -635,7 +642,7 @@ describe('what a session sends out', () => {
     h.untold.may = true
     await h.turn('own', () => h.say('own', 'user'))
     expect(h.sessions.workOrigin('own')).toBe('owner')
-    await h.turn('own', () => h.tell('own', from()))
+    await h.turn('own', () => h.tell('own', from('owner')))
     for (let turns = 0; turns < 2; turns++) {
       await h.turn('own', () => h.say('own', 'user', 'Thanks'))
       expect(h.sessions.workOrigin('own')).toBe('unattended')
@@ -731,6 +738,32 @@ describe("what a Bot's work has received", () => {
       if (isOwnOrigin(h.sessions.workReceived('work'))) sent.push(origin)
     }
     expect(sent).toEqual(['owner', 'routine'])
+
+    // Full access holds for own, report, and unattended sources, but asks for channel, auto_fix,
+    // plugin, unnamed sources, and messages from unknown or channel senders.
+    const holds: TurnSource[] = []
+    for (const source of TURN_SOURCES) {
+      const h = await setup([work()])
+      if (source === 'session') await h.turn('work', () => h.tell('work', from('owner')))
+      else await h.turn('work', () => h.say('work', source))
+      if (fullAccessHolds(h.sessions.workReceived('work'))) holds.push(source)
+    }
+    expect(holds).toEqual(
+      TURN_SOURCES.filter(
+        (source) => source !== 'channel' && source !== 'auto_fix' && source !== 'plugin',
+      ),
+    )
+    for (const bad of ['channel', 'auto_fix', 'plugin', undefined] as const) {
+      const h = await setup([work()])
+      await h.turn('work', () => h.say('work', bad))
+      expect(h.sessions.workReceived('work')).toBeUndefined()
+      expect(h.sessions.workOrigin('work')).toBeUndefined()
+    }
+    // A session message without a sender turnOrigin leaves both workOrigin and received unknown.
+    const unknownSender = await setup([work()])
+    await unknownSender.turn('work', () => unknownSender.tell('work', from()))
+    expect(unknownSender.sessions.workReceived('work')).toBeUndefined()
+    expect(unknownSender.sessions.workOrigin('work')).toBeUndefined()
   })
 
   it('never gets better again, also after a restart', async () => {
@@ -887,7 +920,7 @@ describe('what counts for less from now on', () => {
     await h.turn('own', () => h.say('own', 'user'))
     await h.sessions.flush()
     vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(write)
-    await h.turn('own', () => h.tell('own', from()))
+    await h.turn('own', () => h.tell('own', from('owner')))
     expect(h.sessions.workOrigin('own')).toBe('unattended')
     await h.sessions.flush()
     expect(onDisk('own').workOrigin).toBe('unattended')

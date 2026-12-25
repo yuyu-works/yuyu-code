@@ -376,6 +376,7 @@ import { routineAccessRevokedNotice } from '../routines/hooks'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import type { LogFn } from '../storage'
 import {
+  fullAccessHolds,
   isOwnOrigin,
   isTurnOrigin,
   leastTrusted,
@@ -4871,19 +4872,19 @@ export class BotManager {
   }
 
   /**
-   * The worktrees of the Bot's own work here that `sessionId` may read: those of the user's own
-   * work, and only while the session's turn is the user's own too or Kettu's report of such work
-   * set it off.
+   * The worktrees of the Bot's own work here that `sessionId` may read: in projects granted Full
+   * access, any work and turn where Full access holds; below Full access, only the user's own work
+   * while the session's turn is the user's own or Kettu's report of such work.
    */
   private workWorktrees(bot: Bot, sessionId: string): string[] {
-    if (!mayReadOwnWork(this.originOf(sessionId))) return []
+    const sessionOrigin = this.originOf(sessionId)
+    if (!fullAccessHolds(sessionOrigin)) return []
     const temporary = this.getTemporaryGrants(bot.id, sessionId)
     const dirs = new Set<string>()
     for (const request of this.requests.values()) {
       if (request.botId !== bot.id || request.targetHostId !== null || !request.sessionId) continue
       const worktree = this.deps.sessions.botWorktreeOf?.(bot.id, request.sessionId)
       if (!worktree || dirs.has(worktree.dir)) continue
-      if (!isOwnOrigin(this.originOfRequest(request))) continue
       const granted = grantLevelForTarget(
         bot.grants,
         temporary,
@@ -4894,7 +4895,13 @@ export class BotManager {
         },
         this.deps.platform,
       )
-      if (granted !== null && staysInWorktree(worktree)) dirs.add(worktree.dir)
+      if (granted === null) continue
+      const requestOrigin = this.originOfRequest(request)
+      const allowed =
+        granted === 'full'
+          ? fullAccessHolds(requestOrigin)
+          : mayReadOwnWork(sessionOrigin) && isOwnOrigin(requestOrigin)
+      if (allowed && staysInWorktree(worktree)) dirs.add(worktree.dir)
     }
     return [...dirs]
   }
@@ -15213,6 +15220,12 @@ export class BotManager {
       ]),
     )
     const reached = known.some((request) => request.turnOrigin === 'outside')
+    const turnOrigin =
+      known.length > 0 && known.length === requests.length
+        ? this.originOfWorks(known)
+        : reached
+          ? 'outside'
+          : undefined
     return {
       ...(ceiling
         ? { ceiling }
@@ -15220,7 +15233,7 @@ export class BotManager {
           ? { ceiling: null }
           : {}),
       ...(ceiling || reached ? { outside: true as const } : {}),
-      ...(reached ? { turnOrigin: 'outside' as const } : {}),
+      ...(turnOrigin ? { turnOrigin } : {}),
     }
   }
 
@@ -16896,9 +16909,9 @@ export class BotManager {
   }
 
   /**
-   * Whether a work session is the user's own work, from their chat with the Bot or a Routine that
-   * still has Full access, and the user's grant for its project is Full access at this moment.
-   * What the request was given when it was sent never stands in for the grant.
+   * Whether a work session from the user's chat with the Bot or a Routine that still has Full
+   * access holds Full access by its origin, and the user's grant for its project is Full access at
+   * this moment. What the request was given when it was sent never stands in for the grant.
    */
   workHasFullAccess(
     botId: string,
@@ -16924,7 +16937,7 @@ export class BotManager {
       effectiveBotRequestLevel(request) !== 'full' ||
       (request.source.kind !== 'main' && request.source.kind !== 'routine') ||
       this.isRequestFromHandoff(request) ||
-      !isOwnOrigin(this.originOfRequest(request)) ||
+      !fullAccessHolds(this.originOfRequest(request)) ||
       this.routineAccessRevoked(request)
     ) {
       return false

@@ -1,8 +1,8 @@
 // How a session's turn gets its origin, and how the origins of several turns come together.
 //
 // Two are kept. The turn's own origin follows its last prompt, and Kettu's confirmations ask it
-// whether someone else's text set the turn off. What a Bot sends out and lets through as the user's
-// own goes by the second, which names a prompt's source and trusts none it does not know.
+// whether someone else's text set the turn off. What a Bot sends out and lets through in Full
+// access goes by the second, which names a prompt's source and trusts none it does not know.
 
 import { lowestGrantLevel } from '@shared/bot-grants'
 import type { BotGrantLevel } from '@shared/bots'
@@ -168,13 +168,16 @@ export function joinedOrigin(running: TurnOrigin, added: TurnOrigin): TurnOrigin
 /**
  * Whose a prompt of each source is: `turn` for the turn it starts or joins, whose origin the work
  * sent out from it gets, and `work` for a Bot's work that receives it. `kept` is what that turn or
- * work was before, and `sender` the turn that wrote the message.
- *
- * Only two are the user's own: what they wrote in the app, and a Routine's run as it starts.
+ * work was before, `sender` the turn that wrote the message, and `unknown` a source whose text may
+ * come from outside the user's own session chain (PR comments, plugins, chat channels) so it leaves
+ * the origin unknown and still asks.
  */
 export const SOURCE_ORIGINS: Record<
   TurnSource,
-  { turn: TurnOrigin | 'kept'; work: TurnOrigin | 'kept' | 'sender' }
+  {
+    turn: TurnOrigin | 'kept' | 'unknown'
+    work: TurnOrigin | 'kept' | 'sender' | 'unknown'
+  }
 > = {
   user: { turn: 'owner', work: 'owner' },
   routine: { turn: 'routine', work: 'routine' },
@@ -188,28 +191,35 @@ export const SOURCE_ORIGINS: Record<
   own_report: { turn: 'report', work: 'report' },
   report: { turn: 'unattended', work: 'unattended' },
   session: { turn: 'unattended', work: 'sender' },
-  channel: { turn: 'unattended', work: 'unattended' },
+  channel: { turn: 'unknown', work: 'unknown' },
   workflow: { turn: 'unattended', work: 'unattended' },
-  auto_fix: { turn: 'unattended', work: 'unattended' },
-  plugin: { turn: 'unattended', work: 'unattended' },
+  auto_fix: { turn: 'unknown', work: 'unknown' },
+  plugin: { turn: 'unknown', work: 'unknown' },
   notice: { turn: 'unattended', work: 'unattended' },
 }
 
 /**
  * The origin that work sent out from the turn `prompt` starts gets, undefined when unknown. One
- * without a source counts as nobody's. `turnOrigin` is the prompt's own origin, which someone
- * else's text or a chat channel lowers this one to; `kept` is this one of the session's last turn.
- * A message counts as someone else's text too when that is what its sender went by, be it only in
- * what else still ran there.
+ * without a source, or from an `unknown` source, counts as unknown. `turnOrigin` is the prompt's
+ * own origin, which someone else's text or a chat channel lowers this one to; `kept` is this one
+ * of the session's last turn. A session message, or a report or notice carrying `from`, also keeps
+ * its sender's origin so unknown, channel or outside origins never turn into `unattended` in transit.
  */
 export function workOriginOfPrompt(
   prompt: TurnPrompt,
   turnOrigin: TurnOrigin,
   kept: TurnOrigin | undefined,
 ): TurnOrigin | undefined {
-  const own = (prompt.source && SOURCE_ORIGINS[prompt.source]?.turn) ?? 'unattended'
-  const sent = prompt.from?.turnOrigin === 'outside' ? 'outside' : notOwnersText(turnOrigin)
-  return leastTrusted(own === 'kept' ? kept : own, sent)
+  const own = prompt.source ? SOURCE_ORIGINS[prompt.source]?.turn : undefined
+  const resolved = own === 'kept' ? kept : own === 'unknown' ? undefined : own
+  const carried =
+    prompt.source === 'session' ||
+    (prompt.from !== undefined && (prompt.source === 'report' || prompt.source === 'notice'))
+      ? prompt.from?.turnOrigin
+      : prompt.from?.turnOrigin === 'outside'
+        ? 'outside'
+        : 'owner'
+  return leastTrusted(resolved, carried, notOwnersText(turnOrigin))
 }
 
 /**
@@ -221,9 +231,20 @@ export function receivedWithPrompt(
   turnOrigin: TurnOrigin,
   received: TurnOrigin | undefined,
 ): TurnOrigin | undefined {
-  const own = (prompt.source && SOURCE_ORIGINS[prompt.source]?.work) ?? 'unattended'
-  const added = own === 'kept' ? received : own === 'sender' ? prompt.from?.turnOrigin : own
-  return leastTrusted(received, added, notOwnersText(turnOrigin))
+  const own = prompt.source ? SOURCE_ORIGINS[prompt.source]?.work : undefined
+  const added =
+    own === 'kept'
+      ? received
+      : own === 'sender'
+        ? prompt.from?.turnOrigin
+        : own === 'unknown'
+          ? undefined
+          : own
+  const carried =
+    prompt.from !== undefined && (prompt.source === 'report' || prompt.source === 'notice')
+      ? prompt.from.turnOrigin
+      : 'owner'
+  return leastTrusted(received, added, carried, notOwnersText(turnOrigin))
 }
 
 /** A prompt's own origin, as far as it tells that others or a chat channel had a part in it. */
@@ -250,12 +271,22 @@ export function queuedSource(source: TurnSource | undefined): TurnSource | undef
 }
 
 /**
- * Whether work of that origin is the user's own, so that a Bot with Full access need not ask for
- * it: what they wrote in the app, or what their Routine started with. Everything else asks, and so
- * does work of an unknown origin.
+ * Whether work of that origin is the user's own: what they wrote in the app, or what their Routine
+ * started with. Used for own-work reports and read access below Full access.
  */
 export function isOwnOrigin(origin: TurnOrigin | undefined): boolean {
   return origin === 'owner' || origin === 'routine'
+}
+
+/**
+ * Whether Full access holds for work of that origin without asking: once Full access is granted,
+ * what the user or their Bot goes on with (`owner`, `routine`, `report`, `unattended`) runs
+ * without asking; only text from outside, from a chat channel, or of an unknown origin still asks.
+ */
+export function fullAccessHolds(origin: TurnOrigin | undefined): boolean {
+  return (
+    origin === 'owner' || origin === 'routine' || origin === 'report' || origin === 'unattended'
+  )
 }
 
 /**

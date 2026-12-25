@@ -293,6 +293,8 @@ export interface SessionToolsDeps {
       externalTitle?: string
       /** The most the new session may do, whatever the caller itself may. */
       ceiling?: BotGrantLevel
+      /** Who set off the caller's turn; absent when unknown. */
+      turnOrigin?: TurnOrigin
     },
   ): Promise<string>
   /**
@@ -5868,6 +5870,7 @@ export class SessionTools {
           ...(detach ? { detach: true } : {}),
           ...(caller.external ? { externalTitle: caller.external.label } : {}),
           ...(workCeiling ? { ceiling: workCeiling } : {}),
+          ...(turnOrigin ? { turnOrigin } : {}),
           options,
           report: reported,
         })
