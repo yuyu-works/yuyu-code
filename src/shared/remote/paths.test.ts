@@ -725,4 +725,20 @@ describe('a session whose path gets slower', () => {
       expect(seen).toEqual({ compared: 0, moved: false })
     }
   })
+
+  it('starts comparing within seconds when an idle path slows after a slight RTT rise', () => {
+    const { line, seen } = session(50, 90, 0)
+    vi.advanceTimersByTime(100)
+    line.ms = 60
+    vi.advanceTimersByTime(56_900)
+    expect(seen).toEqual({ compared: 0, moved: false })
+    line.ms = 400
+    let waitedMs = 0
+    while (seen.compared === 0 && waitedMs < 20_000) {
+      vi.advanceTimersByTime(100)
+      waitedMs += 100
+    }
+    expect(seen.compared).toBe(1)
+    expect(waitedMs).toBeLessThanOrEqual(5_000)
+  })
 })
