@@ -568,8 +568,9 @@ struct PlanCardView: View {
       if hasExpiry {
         ForEach(Array(total.wallets.enumerated()), id: \.offset) { index, wallet in
           VStack(alignment: .leading, spacing: 1) {
-            if total.wallets.count > 1, !wallet.label.isEmpty {
-              Text(verbatim: wallet.label)
+            let label = wallet.localizedLabel()
+            if (total.wallets.count > 1 || wallet.label != "Balance"), !label.isEmpty {
+              Text(verbatim: label)
                 .font(Typography.scaled(11.5, relativeTo: .caption2))
                 .foregroundStyle(Palette.ink3)
                 .lineLimit(1)

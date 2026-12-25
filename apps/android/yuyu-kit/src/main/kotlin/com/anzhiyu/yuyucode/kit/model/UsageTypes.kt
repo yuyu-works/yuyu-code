@@ -22,6 +22,7 @@ import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.double
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.str
+import java.text.NumberFormat
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -31,6 +32,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.time.temporal.WeekFields
+import java.util.Currency
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -1129,6 +1131,103 @@ private fun familyPoolFamilies(branches: List<List<String>>): Set<PlanModelFamil
 private fun matchesScopeBranches(own: Set<String>, branches: List<List<String>>): Boolean =
     branches.any { branch -> branch.isNotEmpty() && branch.all { it in own } }
 
+private val BALANCE_LABELS_ZH: Map<String, String> = mapOf(
+    "Balance" to "余额",
+    "Prepaid balance" to "预付余额",
+    "Extra usage" to "额外用量",
+    "Add-on credits" to "加购积分",
+    "Org resource pack" to "组织资源包",
+    "Dedicated credits" to "专属积分",
+    "Workspace AI Credits" to "Workspace AI 积分",
+    "Recharge balance" to "充值余额",
+    "Bonus balance" to "赠送余额",
+)
+
+private fun Locale.isChineseLocale(): Boolean =
+    language.equals("zh", ignoreCase = true)
+
+/**
+ * Translates a host-sent English balance name into [locale], matching desktop's `BALANCE_LABELS`;
+ * unknown product names stay as sent.
+ */
+fun localizedBalanceLabel(label: String, locale: Locale = Locale.getDefault()): String =
+    if (locale.isChineseLocale()) BALANCE_LABELS_ZH[label] ?: label else label
+
+/** This balance's display name in [locale]. */
+fun ProviderBalance.localizedLabel(locale: Locale = Locale.getDefault()): String =
+    localizedBalanceLabel(label, locale)
+
+/**
+ * Translates known non-currency balance units (`credits`, `requests`) to match desktop's
+ * `plan-limit-card.tsx`; other units keep their original casing.
+ */
+fun localizedBalanceUnit(unit: String, locale: Locale = Locale.getDefault()): String {
+    val trimmed = unit.trim()
+    if (trimmed.isEmpty()) return ""
+    val isZh = locale.isChineseLocale()
+    return when (trimmed.lowercase(Locale.ROOT)) {
+        "credits" -> if (isZh) "积分" else "credits"
+        "requests" -> if (isZh) "高级请求" else "premium requests"
+        else -> trimmed
+    }
+}
+
+private fun resolveIsoCurrency(raw: String): Currency? {
+    val upper = raw.uppercase(Locale.ROOT)
+    val code = when (upper) {
+        "$" -> "USD"
+        "RMB" -> "CNY"
+        else -> upper
+    }
+    if (code.length != 3 || !code.all { it in 'A'..'Z' }) return null
+    return try {
+        Currency.getInstance(code)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+private fun formatBalanceDecimal(amount: Double, locale: Locale): String {
+    val safe = if (amount.isFinite()) amount else 0.0
+    val normalized = if (safe == 0.0) 0.0 else safe
+    val formatter = NumberFormat.getNumberInstance(locale).apply {
+        minimumFractionDigits = 0
+        maximumFractionDigits = 2
+        isGroupingUsed = true
+    }
+    return formatter.format(normalized)
+}
+
+/**
+ * Formats a plan balance matching desktop's `planBalance`: ISO 4217 currency codes format as
+ * localized currency; other units format with up to 2 fraction digits (whole numbers without
+ * decimals) followed by [localizedBalanceUnit], never uppercasing unknown units.
+ */
+fun formatPlanBalance(
+    amount: Double,
+    currency: String,
+    locale: Locale = Locale.getDefault(),
+): String {
+    val safe = if (amount.isFinite()) amount else 0.0
+    val normalized = if (safe == 0.0) 0.0 else safe
+    val trimmed = currency.trim()
+    if (trimmed.isEmpty()) return formatBalanceDecimal(normalized, locale)
+    val isoCurrency = resolveIsoCurrency(trimmed)
+    if (isoCurrency != null) {
+        val formatter = NumberFormat.getCurrencyInstance(locale).apply {
+            this.currency = isoCurrency
+        }
+        return formatter.format(normalized)
+    }
+    val number = formatBalanceDecimal(normalized, locale)
+    val unit = localizedBalanceUnit(trimmed, locale)
+    return if (unit.isEmpty()) number else "$number $unit"
+}
+
+/** This balance's formatted amount in [locale]. */
+fun ProviderBalance.formattedAmount(locale: Locale = Locale.getDefault()): String =
+    formatPlanBalance(amount, currency, locale)
+
 /**
  * Localized expiry note matching the desktop (`Expires <date>` / `Expired <date>`,
  * `<date> 到期` / `已于 <date> 过期`), formatted in [locale] and [zoneId].
@@ -1142,7 +1241,7 @@ fun ProviderBalance.expiryNote(
     val expiry = expiresAt?.takeIf { it.isFinite() && it > 0.0 } ?: return null
     val localDate = Instant.ofEpochMilli(expiry.toLong()).atZone(zoneId).toLocalDate()
     val dateText = localDate.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
-    val isZh = locale.language.equals("zh", ignoreCase = true)
+    val isZh = locale.isChineseLocale()
     return if (expiry <= nowMs) {
         if (isZh) "已于 $dateText 过期" else "Expired $dateText"
     } else {

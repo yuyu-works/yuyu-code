@@ -199,9 +199,10 @@ struct UsageAccountPage: View {
     SectionTitle("Balance", count: card.balances.count > 1 ? card.balances.count : nil)
     VStack(spacing: 0) {
       ForEach(Array(card.balances.enumerated()), id: \.offset) { index, balance in
+        let label = balance.localizedLabel()
         HStack(alignment: .center, spacing: 10) {
           VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: balance.label)
+            Text(verbatim: label.isEmpty ? ProviderBalance.localizedLabel("Balance") : label)
               .font(Typography.scaled(14.5, relativeTo: .callout))
               .foregroundStyle(Palette.ink)
             if let note = balance.expiryNote(now: now) {

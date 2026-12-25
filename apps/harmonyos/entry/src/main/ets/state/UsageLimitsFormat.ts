@@ -159,13 +159,48 @@ export function usageLimitsFullestShare(
   return displayMode === 'left' ? `${percent}% left of its ${period}` : `${percent}% of its ${period}`;
 }
 
+function isChineseLanguage(language: string): boolean {
+  return language.toLowerCase().startsWith('zh');
+}
+
+export function usageLimitsBalanceLabel(label: string, language: string): string {
+  if (!isChineseLanguage(language)) return label;
+  switch (label) {
+    case 'Balance': return '余额';
+    case 'Prepaid balance': return '预付余额';
+    case 'Extra usage': return '额外用量';
+    case 'Add-on credits': return '加购积分';
+    case 'Org resource pack': return '组织资源包';
+    case 'Dedicated credits': return '专属积分';
+    case 'Workspace AI Credits': return 'Workspace AI 积分';
+    case 'Recharge balance': return '充值余额';
+    case 'Bonus balance': return '赠送余额';
+    default: return label;
+  }
+}
+
+export function usageLimitsBalanceUnit(unit: string, language: string): string {
+  const trimmed = unit.trim();
+  if (trimmed.length === 0) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower === 'credits') return isChineseLanguage(language) ? '积分' : 'credits';
+  if (lower === 'requests') return isChineseLanguage(language) ? '高级请求' : 'premium requests';
+  return trimmed;
+}
+
 export function usageLimitsMoney(balance: UsageLimitsBalance, language: string): string {
   const code = balance.currency.trim();
-  const locale = language === 'zh-CN' ? 'zh-CN' : 'en-US';
+  const locale = isChineseLanguage(language) ? 'zh-CN' : 'en-US';
   if (/^[A-Z]{3}$/.test(code)) {
-    return balance.amount.toLocaleString(locale, { style: 'currency', currency: code, maximumFractionDigits: 2 });
+    try {
+      return balance.amount.toLocaleString(locale, { style: 'currency', currency: code, maximumFractionDigits: 2 });
+    } catch {
+      return `${balance.amount.toLocaleString(locale, { maximumFractionDigits: 2 })} ${code}`;
+    }
   }
-  return `${balance.amount.toLocaleString(locale, { maximumFractionDigits: 2 })}${code ? ` ${code}` : ''}`;
+  const number = balance.amount.toLocaleString(locale, { maximumFractionDigits: 2 });
+  const unit = usageLimitsBalanceUnit(code, language);
+  return unit.length > 0 ? `${number} ${unit}` : number;
 }
 
 export function usageLimitsBalanceTotals(balances: UsageLimitsBalance[]): UsageLimitsBalance[] {

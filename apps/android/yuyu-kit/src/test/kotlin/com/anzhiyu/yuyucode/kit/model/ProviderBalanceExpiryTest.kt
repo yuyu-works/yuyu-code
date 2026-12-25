@@ -18,8 +18,8 @@ class ProviderBalanceExpiryTest {
     fun decodesOptionalExpiresAtField() {
         val raw = """
             [
-              {"label":"加油包","amount":500,"currency":"credits","expiresAt":1798740000000},
-              {"label":"组织资源包","amount":0,"currency":"credits","expiresAt":1796126400000},
+              {"label":"Add-on credits","amount":500,"currency":"credits","expiresAt":1798740000000},
+              {"label":"Org resource pack","amount":0,"currency":"credits","expiresAt":1796126400000},
               {"label":"Balance","amount":12.5,"currency":"USD"},
               {"label":"NullExpiry","amount":3,"currency":"USD","expiresAt":null}
             ]
@@ -34,21 +34,65 @@ class ProviderBalanceExpiryTest {
 
     @Test
     fun formatsActiveExpiredAndAbsentExpiryDates() {
-        val active = ProviderBalance(label = "加油包", amount = 500.0, currency = "credits", expiresAt = futureMs)
+        val active = ProviderBalance(label = "Add-on credits", amount = 500.0, currency = "credits", expiresAt = futureMs)
         assertEquals("Expires Dec 31, 2026", active.expiryNote(nowMs, Locale.US, utc))
         assertEquals("2026年12月31日 到期", active.expiryNote(nowMs, Locale.SIMPLIFIED_CHINESE, utc))
         assertEquals("2027年1月1日 到期", active.expiryNote(nowMs, Locale.SIMPLIFIED_CHINESE, shanghai))
 
-        val expired = ProviderBalance(label = "组织资源包", amount = 0.0, currency = "credits", expiresAt = pastMs)
+        val expired = ProviderBalance(label = "Org resource pack", amount = 0.0, currency = "credits", expiresAt = pastMs)
         assertEquals("Expired Dec 1, 2026", expired.expiryNote(nowMs, Locale.US, utc))
         assertEquals("已于 2026年12月1日 过期", expired.expiryNote(nowMs, Locale.SIMPLIFIED_CHINESE, utc))
 
-        val exactNow = ProviderBalance(label = "Boundary", amount = 10.0, currency = "credits", expiresAt = nowMs)
+        val exactNow = ProviderBalance(label = "Balance", amount = 10.0, currency = "credits", expiresAt = nowMs)
         assertEquals("Expired Dec 25, 2026", exactNow.expiryNote(nowMs, Locale.US, utc))
 
         val noExpiry = ProviderBalance(label = "Balance", amount = 10.0, currency = "USD")
         val zeroExpiry = ProviderBalance(label = "Balance", amount = 10.0, currency = "USD", expiresAt = 0.0)
         assertNull(noExpiry.expiryNote(nowMs, Locale.US, utc))
         assertNull(zeroExpiry.expiryNote(nowMs, Locale.SIMPLIFIED_CHINESE, utc))
+    }
+
+    @Test
+    fun translatesDesktopBalanceLabelsAndPreservesUnknownNames() {
+        val expected = listOf(
+            "Balance" to "余额",
+            "Prepaid balance" to "预付余额",
+            "Extra usage" to "额外用量",
+            "Add-on credits" to "加购积分",
+            "Org resource pack" to "组织资源包",
+            "Dedicated credits" to "专属积分",
+            "Workspace AI Credits" to "Workspace AI 积分",
+            "Recharge balance" to "充值余额",
+            "Bonus balance" to "赠送余额",
+        )
+        for ((en, zh) in expected) {
+            assertEquals(zh, localizedBalanceLabel(en, Locale.SIMPLIFIED_CHINESE))
+            assertEquals(en, localizedBalanceLabel(en, Locale.US))
+        }
+        assertEquals("G1 credits", localizedBalanceLabel("G1 credits", Locale.SIMPLIFIED_CHINESE))
+        assertEquals("G1 credits", localizedBalanceLabel("G1 credits", Locale.US))
+    }
+
+    @Test
+    fun localizesBalanceUnitsAndFormatsAmountsLikeDesktopPlanBalance() {
+        val addOn = ProviderBalance(label = "Add-on credits", amount = 500.0, currency = "credits", expiresAt = futureMs)
+        assertEquals("加购积分", addOn.localizedLabel(Locale.SIMPLIFIED_CHINESE))
+        assertEquals("500 积分", addOn.formattedAmount(Locale.SIMPLIFIED_CHINESE))
+        assertEquals("Add-on credits", addOn.localizedLabel(Locale.US))
+        assertEquals("500 credits", addOn.formattedAmount(Locale.US))
+
+        val requests = ProviderBalance(label = "Extra usage", amount = 1200.0, currency = "requests")
+        assertEquals("1,200 高级请求", requests.formattedAmount(Locale.SIMPLIFIED_CHINESE))
+        assertEquals("1,200 premium requests", requests.formattedAmount(Locale.US))
+
+        val custom = ProviderBalance(label = "G1 credits", amount = 12.5, currency = "tokens")
+        assertEquals("12.5 tokens", custom.formattedAmount(Locale.SIMPLIFIED_CHINESE))
+        assertEquals("12.5 tokens", custom.formattedAmount(Locale.US))
+
+        val threeLetterNonCurrency = ProviderBalance(label = "Custom", amount = 500.0, currency = "pts")
+        assertEquals("500 pts", threeLetterNonCurrency.formattedAmount(Locale.SIMPLIFIED_CHINESE))
+
+        val usd = ProviderBalance(label = "Balance", amount = 12.5, currency = "USD")
+        assertEquals("$12.50", usd.formattedAmount(Locale.US))
     }
 }

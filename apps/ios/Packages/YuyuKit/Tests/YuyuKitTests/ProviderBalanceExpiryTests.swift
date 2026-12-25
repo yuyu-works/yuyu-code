@@ -21,8 +21,8 @@ import Testing
 
   @Test func decodesOptionalExpiresAtFromHostBalances() throws {
     let payload: JSONValue = [
-      ["label": "加油包", "amount": 500, "currency": "credits", "expiresAt": .double(Self.futureMs)],
-      ["label": "组织资源包", "amount": 0, "currency": "credits", "expiresAt": .double(Self.pastMs)],
+      ["label": "Add-on credits", "amount": 500, "currency": "credits", "expiresAt": .double(Self.futureMs)],
+      ["label": "Org resource pack", "amount": 0, "currency": "credits", "expiresAt": .double(Self.pastMs)],
       ["label": "Balance", "amount": 12.5, "currency": "USD"],
       ["label": "NullExpiry", "amount": 3, "currency": "USD", "expiresAt": .null],
     ]
@@ -40,16 +40,16 @@ import Testing
     let enUS = Locale(identifier: "en_US")
     let zhHans = Locale(identifier: "zh-Hans")
 
-    let active = ProviderBalance(label: "加油包", amount: 500, currency: "credits", expiresAt: Self.futureMs)
+    let active = ProviderBalance(label: "Add-on credits", amount: 500, currency: "credits", expiresAt: Self.futureMs)
     #expect(active.expiryNote(now: Self.nowMs, locale: enUS, timeZone: utc) == "Expires Dec 31, 2026")
     #expect(active.expiryNote(now: Self.nowMs, locale: zhHans, timeZone: utc) == "2026年12月31日 到期")
     #expect(active.expiryNote(now: Self.nowMs, locale: zhHans, timeZone: shanghai) == "2027年1月1日 到期")
 
-    let expired = ProviderBalance(label: "组织资源包", amount: 0, currency: "credits", expiresAt: Self.pastMs)
+    let expired = ProviderBalance(label: "Org resource pack", amount: 0, currency: "credits", expiresAt: Self.pastMs)
     #expect(expired.expiryNote(now: Self.nowMs, locale: enUS, timeZone: utc) == "Expired Dec 1, 2026")
     #expect(expired.expiryNote(now: Self.nowMs, locale: zhHans, timeZone: utc) == "已于 2026年12月1日 过期")
 
-    let exactNow = ProviderBalance(label: "Boundary", amount: 10, currency: "credits", expiresAt: Self.nowMs)
+    let exactNow = ProviderBalance(label: "Balance", amount: 10, currency: "credits", expiresAt: Self.nowMs)
     #expect(exactNow.expiryNote(now: Self.nowMs, locale: enUS, timeZone: utc) == "Expired Dec 25, 2026")
 
     let noExpiry = ProviderBalance(label: "Balance", amount: 10, currency: "USD")
@@ -58,26 +58,81 @@ import Testing
     #expect(zeroExpiry.expiryNote(now: Self.nowMs, locale: zhHans, timeZone: utc) == nil)
   }
 
-  @Test func expiryNoteDefaultsToShownLanguage() async throws {
+  @Test func translatesDesktopBalanceLabelsAndPreservesUnknownNames() {
+    let enUS = Locale(identifier: "en_US")
+    let zhHans = Locale(identifier: "zh-Hans")
+    let expected: [(String, String)] = [
+      ("Balance", "余额"),
+      ("Prepaid balance", "预付余额"),
+      ("Extra usage", "额外用量"),
+      ("Add-on credits", "加购积分"),
+      ("Org resource pack", "组织资源包"),
+      ("Dedicated credits", "专属积分"),
+      ("Workspace AI Credits", "Workspace AI 积分"),
+      ("Recharge balance", "充值余额"),
+      ("Bonus balance", "赠送余额"),
+    ]
+    for (en, zh) in expected {
+      #expect(ProviderBalance.localizedLabel(en, locale: zhHans) == zh)
+      #expect(ProviderBalance.localizedLabel(en, locale: enUS) == en)
+    }
+    #expect(ProviderBalance.localizedLabel("G1 credits", locale: zhHans) == "G1 credits")
+    #expect(ProviderBalance.localizedLabel("G1 credits", locale: enUS) == "G1 credits")
+  }
+
+  @Test func localizesBalanceUnitsAndFormatsAmountsLikeDesktopPlanBalance() {
+    let enUS = Locale(identifier: "en_US")
+    let zhHans = Locale(identifier: "zh-Hans")
+
+    let addOn = ProviderBalance(label: "Add-on credits", amount: 500, currency: "credits", expiresAt: Self.futureMs)
+    #expect(addOn.localizedLabel(locale: zhHans) == "加购积分")
+    #expect(addOn.formattedAmount(locale: zhHans) == "500 积分")
+    #expect(addOn.localizedLabel(locale: enUS) == "Add-on credits")
+    #expect(addOn.formattedAmount(locale: enUS) == "500 credits")
+
+    let requests = ProviderBalance(label: "Extra usage", amount: 1200, currency: "requests")
+    #expect(requests.formattedAmount(locale: zhHans) == "1,200 高级请求")
+    #expect(requests.formattedAmount(locale: enUS) == "1,200 premium requests")
+
+    let custom = ProviderBalance(label: "G1 credits", amount: 12.5, currency: "tokens")
+    #expect(custom.formattedAmount(locale: zhHans) == "12.5 tokens")
+    #expect(custom.formattedAmount(locale: enUS) == "12.5 tokens")
+
+    let threeLetterNonCurrency = ProviderBalance(label: "Custom", amount: 500, currency: "pts")
+    #expect(threeLetterNonCurrency.formattedAmount(locale: zhHans) == "500 pts")
+
+    let usd = ProviderBalance(label: "Balance", amount: 12.5, currency: "USD")
+    #expect(usd.formattedAmount(locale: enUS) == "$12.50")
+  }
+
+  @Test func expiryNoteAndLocalizationDefaultToShownLanguage() async throws {
     let utc = try #require(TimeZone(identifier: "UTC"))
-    let active = ProviderBalance(label: "Add-on", amount: 500, currency: "credits", expiresAt: Self.futureMs)
-    let expired = ProviderBalance(label: "Org pack", amount: 0, currency: "credits", expiresAt: Self.pastMs)
+    let active = ProviderBalance(label: "Add-on credits", amount: 500, currency: "credits", expiresAt: Self.futureMs)
+    let expired = ProviderBalance(label: "Org resource pack", amount: 0, currency: "credits", expiresAt: Self.pastMs)
 
     await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      #expect(active.localizedLabel() == "加购积分")
+      #expect(active.formattedAmount() == "500 积分")
       #expect(active.expiryNote(now: Self.nowMs, timeZone: utc)?.hasSuffix(" 到期") == true)
       #expect(expired.expiryNote(now: Self.nowMs, timeZone: utc)?.hasPrefix("已于 ") == true)
     }
 
     await ShownLanguageTestGate.withLanguage("en") {
+      #expect(active.localizedLabel() == "Add-on credits")
+      #expect(active.formattedAmount() == "500 credits")
       #expect(active.expiryNote(now: Self.nowMs, timeZone: utc)?.hasPrefix("Expires ") == true)
       #expect(expired.expiryNote(now: Self.nowMs, timeZone: utc)?.hasPrefix("Expired ") == true)
     }
   }
 
-  @Test func usageViewsDisplayProviderBalanceExpiryNotes() throws {
+  @Test func usageViewsDisplayLocalizedBalanceLabelsUnitsAndExpiryNotes() throws {
     let limitsSource = try Self.iosSource("YuyuCode/Usage/UsageLimits.swift")
     let accountSource = try Self.iosSource("YuyuCode/Usage/UsageAccountPage.swift")
+    let formatSource = try Self.iosSource("YuyuCode/Usage/UsageFormat.swift")
     #expect(limitsSource.contains(".expiryNote(now: now)"))
+    #expect(limitsSource.contains(".localizedLabel()"))
     #expect(accountSource.contains(".expiryNote(now: now)"))
+    #expect(accountSource.contains(".localizedLabel()"))
+    #expect(formatSource.contains("ProviderBalance.formattedAmount"))
   }
 }

@@ -239,7 +239,7 @@ struct AgentListRow: View {
       if let window = host.planLimits(of: agent).tightest(now: context.date.timeIntervalSince1970 * 1000) {
         UsageColumns(window: window)
       } else if let balance = agent.balances?.first ?? agent.balance {
-        Text(balance.amount, format: .currency(code: balance.currency))
+        Text(verbatim: balance.formattedAmount())
           .font(Typography.scaled(13, .medium, relativeTo: .footnote))
           .foregroundStyle(Palette.ink2)
       }

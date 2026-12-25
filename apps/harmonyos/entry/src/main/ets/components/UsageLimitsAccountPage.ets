@@ -1,7 +1,7 @@
 import { formattedPlanPercent, shownPlanPercent, usageLimitsScope, usageLimitsSpendable, usageLimitsWindows } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsPlace } from '../state/UsageLimitsModel';
-import { usageLimitsBalanceExpiry, usageLimitsBalanceTotals, usageLimitsDate, usageLimitsDuration,
-  usageLimitsHasBalanceExpiry, usageLimitsMoney, usageLimitsReadAt, usageLimitsResetError, usageLimitsText,
+import { usageLimitsBalanceExpiry, usageLimitsBalanceLabel, usageLimitsDate, usageLimitsDuration,
+  usageLimitsMoney, usageLimitsReadAt, usageLimitsResetError, usageLimitsText,
   usageLimitsWindowName } from '../state/UsageLimitsFormat';
 import { formatCountForLanguage } from '../state/LanguagePreferenceSync';
 import type { ThemePalette } from '../theme/Palette';
@@ -176,32 +176,27 @@ export struct UsageLimitsAccountPage {
                 .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3).padding(14);
             }
             if (this.card.balances.length > 0) {
-              if (usageLimitsHasBalanceExpiry(this.card.balances)) {
-                Text(usageLimitsText(this.language, 'Balance', '余额'))
-                  .fontSize(scaledFont(14, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
-                Column() {
-                  ForEach(this.card.balances, (balance: UsageLimitsBalance, index: number) => {
-                    Row({ space: 10 }) {
-                      Column({ space: 2 }) {
-                        Text(balance.label.length > 0 ? balance.label : usageLimitsText(this.language, 'Balance', '余额'))
-                          .fontSize(scaledFont(14.5, this.textSizeIndex)).fontColor(this.palette.ink);
-                        if (usageLimitsBalanceExpiry(balance, this.now, this.language) !== null) {
-                          Text(usageLimitsBalanceExpiry(balance, this.now, this.language) ?? '')
-                            .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3);
-                        }
-                      }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-                      Text(usageLimitsMoney(balance, this.language))
-                        .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
-                    }
-                    .width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
-                    .alignItems(VerticalAlign.Center)
-                    .border({ width: { top: index > 0 ? 0.5 : 0 }, color: this.palette.line });
-                  }, (balance: UsageLimitsBalance, index: number): string => `${index}:${balance.label}:${balance.amount}:${balance.currency}:${balance.expiresAt ?? ''}:${this.language}`);
-                }.width('100%').backgroundColor(this.palette.card).borderRadius(16).clip(true);
-              } else {
-                Text(usageLimitsBalanceTotals(this.card.balances).map((balance: UsageLimitsBalance) => usageLimitsMoney(balance, this.language)).join(' · '))
-                  .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink);
-              }
+              Text(usageLimitsText(this.language, 'Balance', '余额'))
+                .fontSize(scaledFont(14, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+              Column() {
+                ForEach(this.card.balances, (balance: UsageLimitsBalance, index: number) => {
+                  Row({ space: 10 }) {
+                    Column({ space: 2 }) {
+                      Text(balance.label.length > 0 ? usageLimitsBalanceLabel(balance.label, this.language) : usageLimitsText(this.language, 'Balance', '余额'))
+                        .fontSize(scaledFont(14.5, this.textSizeIndex)).fontColor(this.palette.ink);
+                      if (usageLimitsBalanceExpiry(balance, this.now, this.language) !== null) {
+                        Text(usageLimitsBalanceExpiry(balance, this.now, this.language) ?? '')
+                          .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3);
+                      }
+                    }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+                    Text(usageLimitsMoney(balance, this.language))
+                      .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+                  }
+                  .width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                  .alignItems(VerticalAlign.Center)
+                  .border({ width: { top: index > 0 ? 0.5 : 0 }, color: this.palette.line });
+                }, (balance: UsageLimitsBalance, index: number): string => `${index}:${balance.label}:${balance.amount}:${balance.currency}:${balance.expiresAt ?? ''}:${this.language}`);
+              }.width('100%').backgroundColor(this.palette.card).borderRadius(16).clip(true);
             }
             if (this.card.resets !== null && (this.card.resets.count > 0 || !!this.card.resets.error)) {
               Text(usageLimitsText(this.language, 'Rate-limit resets', '额度重置'))

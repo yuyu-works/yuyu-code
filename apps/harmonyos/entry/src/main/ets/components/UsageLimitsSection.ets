@@ -1,7 +1,7 @@
 import { formattedPlanPercent, usageLimitsBalanceOnly, usageLimitsGroups, usageLimitsHeading, usageLimitsScope,
   usageLimitsSpendable, usageLimitsWide } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsGroup } from '../state/UsageLimitsModel';
-import { usageLimitsBalanceExpiry, usageLimitsBalanceSummary, usageLimitsBalanceTotals, usageLimitsClock,
+import { usageLimitsBalanceExpiry, usageLimitsBalanceLabel, usageLimitsBalanceSummary, usageLimitsBalanceTotals, usageLimitsClock,
   usageLimitsDuration, usageLimitsHasBalanceExpiry, usageLimitsMoney, usageLimitsResetError,
   usageLimitsResetShort, usageLimitsShortName, usageLimitsText } from '../state/UsageLimitsFormat';
 import type { ThemePalette } from '../theme/Palette';
@@ -280,7 +280,7 @@ struct UsageLimitsCardView {
             ForEach(this.card.balances, (balance: UsageLimitsBalance, index: number) => {
               Column({ space: 2 }) {
                 if (this.card.balances.length > 1 && balance.label.length > 0) {
-                  Text(balance.label)
+                  Text(usageLimitsBalanceLabel(balance.label, this.language))
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
                     .fontColor(this.palette.ink3)
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
@@ -329,7 +329,7 @@ struct UsageLimitsCardView {
           if (this.card.limits.length > 0 && this.card.balances.length > 0) {
             Text(usageLimitsHasBalanceExpiry(this.card.balances)
               ? this.card.balances.map((balance: UsageLimitsBalance): string =>
-                (this.card.balances.length > 1 && balance.label.length > 0 ? `${balance.label} ` : '')
+                (this.card.balances.length > 1 && balance.label.length > 0 ? `${usageLimitsBalanceLabel(balance.label, this.language)} ` : '')
                 + usageLimitsBalanceSummary(balance, this.now, this.language)).join(' · ')
               : usageLimitsBalanceTotals(this.card.balances).map((balance: UsageLimitsBalance) => usageLimitsMoney(balance, this.language)).join(' · '))
               .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink2)
