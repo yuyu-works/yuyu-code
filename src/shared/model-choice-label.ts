@@ -31,7 +31,30 @@ export interface ModelChoiceLabelInput {
 }
 
 const PROVIDER_CHOICE_PREFIX = 'kettu-provider:'
-const PROVIDER_TOKEN_RE = /kettu-provider:[^\s"',);]+/g
+
+function isChoiceTokenDelimiter(ch: string): boolean {
+  const code = ch.charCodeAt(0)
+  if (code <= 0x20 || code > 0x7f) return true
+  return (
+    ch === '"' ||
+    ch === "'" ||
+    ch === '`' ||
+    ch === '(' ||
+    ch === ')' ||
+    ch === '[' ||
+    ch === ']' ||
+    ch === '{' ||
+    ch === '}' ||
+    ch === '<' ||
+    ch === '>' ||
+    ch === ',' ||
+    ch === ';'
+  )
+}
+
+function isTrailingSentencePunctuation(ch: string): boolean {
+  return ch === '.' || ch === ':' || ch === '!' || ch === '?'
+}
 
 function findModelOption(options: ModelChoiceOptions | null | undefined): ConfigOption | undefined {
   const config = options?.config
@@ -137,19 +160,43 @@ export function formatProviderChoicesInText(
   includeProvider = true,
 ): string {
   if (!text.includes(PROVIDER_CHOICE_PREFIX)) return text
-  return text.replace(PROVIDER_TOKEN_RE, (token) => {
-    let core = token
-    let trailing = ''
-    while (core.length > PROVIDER_CHOICE_PREFIX.length && /[.,;:!?]/.test(core[core.length - 1]!)) {
-      trailing = core[core.length - 1]! + trailing
-      core = core.slice(0, -1)
+  let out = ''
+  let cursor = 0
+  while (cursor < text.length) {
+    const start = text.indexOf(PROVIDER_CHOICE_PREFIX, cursor)
+    if (start < 0) {
+      out += text.slice(cursor)
+      break
     }
-    if (!decodeProviderModelChoice(core)) return token
-    const label = formatModelChoiceLabel({
-      model: core,
-      providers,
-      includeProvider,
-    })
-    return `${label ?? core}${trailing}`
-  })
+    out += text.slice(cursor, start)
+    let end = start + PROVIDER_CHOICE_PREFIX.length
+    while (
+      end < text.length &&
+      !text.startsWith(PROVIDER_CHOICE_PREFIX, end) &&
+      !isChoiceTokenDelimiter(text.charAt(end))
+    ) {
+      end++
+    }
+    let coreEnd = end
+    while (
+      coreEnd > start + PROVIDER_CHOICE_PREFIX.length &&
+      isTrailingSentencePunctuation(text.charAt(coreEnd - 1))
+    ) {
+      coreEnd--
+    }
+    const core = text.slice(start, coreEnd)
+    const trailing = text.slice(coreEnd, end)
+    if (decodeProviderModelChoice(core)) {
+      const label = formatModelChoiceLabel({
+        model: core,
+        providers,
+        includeProvider,
+      })
+      out += `${label ?? core}${trailing}`
+    } else {
+      out += text.slice(start, end)
+    }
+    cursor = end
+  }
+  return out
 }

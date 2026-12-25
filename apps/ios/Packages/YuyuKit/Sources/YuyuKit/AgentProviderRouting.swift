@@ -536,42 +536,70 @@ public enum AgentProviderRouting {
 
   /// Replaces embedded `kettu-provider:<id>/<model>` tokens in user-facing diagnostic text with
   /// readable model names while preserving trailing punctuation.
+  private static func isChoiceTokenDelimiter(_ ch: Character) -> Bool {
+    guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else {
+      return true
+    }
+    if scalar.value <= 0x20 || scalar.value > 0x7F {
+      return true
+    }
+    switch scalar.value {
+    case 0x22, 0x27, 0x60, 0x28, 0x29, 0x5B, 0x5D, 0x7B, 0x7D, 0x3C, 0x3E, 0x2C, 0x3B:
+      return true
+    default:
+      return false
+    }
+  }
+
+  private static func isTrailingSentencePunctuation(_ ch: Character) -> Bool {
+    ch == "." || ch == ":" || ch == "!" || ch == "?"
+  }
+
   public static func formatProviderChoicesInText(
     _ text: String,
     providers: [HostModelProvider],
     includeProvider: Bool = true
   ) -> String {
     guard text.contains(providerChoicePrefix) else { return text }
-    guard let regex = try? NSRegularExpression(pattern: "kettu-provider:[^\\s\"',);]+") else {
-      return text
-    }
-    let nsText = text as NSString
-    let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-    guard !matches.isEmpty else { return text }
-    var result = text
-    for match in matches.reversed() {
-      guard let range = Range(match.range, in: result) else { continue }
-      var core = String(result[range])
-      var trailing = ""
-      while core.count > providerChoicePrefix.count,
-        let last = core.last,
-        ".,;:!?".contains(last)
-      {
-        trailing.insert(last, at: trailing.startIndex)
-        core.removeLast()
+    var out = ""
+    var cursor = text.startIndex
+    while cursor < text.endIndex {
+      guard let match = text.range(of: providerChoicePrefix, range: cursor..<text.endIndex) else {
+        out += text[cursor...]
+        break
       }
-      guard decodeProviderModelChoice(core) != nil else { continue }
-      let label =
-        formatModelChoiceLabel(
-          agentId: "",
-          rawValue: core,
-          agentOptions: [],
-          providers: providers,
-          includeProvider: includeProvider
-        ) ?? core
-      result.replaceSubrange(range, with: label + trailing)
+      out += text[cursor..<match.lowerBound]
+      var end = match.upperBound
+      while end < text.endIndex {
+        if text[end...].hasPrefix(providerChoicePrefix) || isChoiceTokenDelimiter(text[end]) {
+          break
+        }
+        end = text.index(after: end)
+      }
+      var coreEnd = end
+      while coreEnd > match.upperBound {
+        let prev = text.index(before: coreEnd)
+        guard isTrailingSentencePunctuation(text[prev]) else { break }
+        coreEnd = prev
+      }
+      let core = String(text[match.lowerBound..<coreEnd])
+      let trailing = String(text[coreEnd..<end])
+      if decodeProviderModelChoice(core) != nil {
+        let label =
+          formatModelChoiceLabel(
+            agentId: "",
+            rawValue: core,
+            agentOptions: [],
+            providers: providers,
+            includeProvider: includeProvider
+          ) ?? core
+        out += label + trailing
+      } else {
+        out += text[match.lowerBound..<end]
+      }
+      cursor = end
     }
-    return result
+    return out
   }
 
   /// Resolves bound custom providers for an agent, preserving binding order and skipping unavailable routes.

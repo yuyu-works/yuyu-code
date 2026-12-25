@@ -289,7 +289,27 @@ data class HostUpdateBadge(
 }
 
 private const val PROVIDER_CHOICE_PREFIX = "kettu-provider:"
-private val PROVIDER_CHOICE_TOKEN_REGEX = Regex("""kettu-provider:[^\s"',);]+""")
+
+private fun isChoiceTokenDelimiter(ch: Char): Boolean {
+    val code = ch.code
+    if (code <= 0x20 || code > 0x7F) return true
+    return ch == '"' ||
+        ch == '\'' ||
+        ch == '`' ||
+        ch == '(' ||
+        ch == ')' ||
+        ch == '[' ||
+        ch == ']' ||
+        ch == '{' ||
+        ch == '}' ||
+        ch == '<' ||
+        ch == '>' ||
+        ch == ',' ||
+        ch == ';'
+}
+
+private fun isTrailingSentencePunctuation(ch: Char): Boolean =
+    ch == '.' || ch == ':' || ch == '!' || ch == '?'
 
 /** 单台已配对电脑的响应式 UI 状态快照。 */
 @Immutable
@@ -661,19 +681,41 @@ data class HostUiState(
     /** Replaces embedded `kettu-provider:<id>/<model>` tokens in user-facing diagnostic text. */
     fun formatProviderChoicesInText(text: String): String {
         if (!text.contains(PROVIDER_CHOICE_PREFIX)) return text
-        return PROVIDER_CHOICE_TOKEN_REGEX.replace(text) { match ->
-            var core = match.value
-            var trailing = ""
-            while (core.length > PROVIDER_CHOICE_PREFIX.length && core.last() in ".,;:!?") {
-                trailing = core.last() + trailing
-                core = core.dropLast(1)
+        val out = StringBuilder(text.length)
+        var cursor = 0
+        while (cursor < text.length) {
+            val start = text.indexOf(PROVIDER_CHOICE_PREFIX, cursor)
+            if (start < 0) {
+                out.append(text, cursor, text.length)
+                break
             }
-            if (AgentProviderRouting.decodeProviderModelChoice(core) == null) {
-                match.value
+            out.append(text, cursor, start)
+            var end = start + PROVIDER_CHOICE_PREFIX.length
+            while (
+                end < text.length &&
+                !text.startsWith(PROVIDER_CHOICE_PREFIX, end) &&
+                !isChoiceTokenDelimiter(text[end])
+            ) {
+                end++
+            }
+            var coreEnd = end
+            while (
+                coreEnd > start + PROVIDER_CHOICE_PREFIX.length &&
+                isTrailingSentencePunctuation(text[coreEnd - 1])
+            ) {
+                coreEnd--
+            }
+            val core = text.substring(start, coreEnd)
+            val trailing = text.substring(coreEnd, end)
+            if (AgentProviderRouting.decodeProviderModelChoice(core) != null) {
+                out.append(formatModelChoiceLabel("", core) ?: core)
+                out.append(trailing)
             } else {
-                (formatModelChoiceLabel("", core) ?: core) + trailing
+                out.append(text, start, end)
             }
+            cursor = end
         }
+        return out.toString()
     }
 
     /** True when the host refused this device because its Kettu desktop version must be updated. */

@@ -578,21 +578,27 @@ const KNOWN_EFFORT_LEVELS: string[] = [
 ];
 
 function isChoiceTokenDelimiter(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  if (code <= 0x20 || code > 0x7f) return true;
   return (
-    ch === ' ' ||
-    ch === '\t' ||
-    ch === '\n' ||
-    ch === '\r' ||
     ch === '"' ||
     ch === "'" ||
-    ch === ',' ||
+    ch === '`' ||
+    ch === '(' ||
     ch === ')' ||
+    ch === '[' ||
+    ch === ']' ||
+    ch === '{' ||
+    ch === '}' ||
+    ch === '<' ||
+    ch === '>' ||
+    ch === ',' ||
     ch === ';'
   );
 }
 
 function isTrailingSentencePunctuation(ch: string): boolean {
-  return ch === '.' || ch === ',' || ch === ';' || ch === ':' || ch === '!' || ch === '?';
+  return ch === '.' || ch === ':' || ch === '!' || ch === '?';
 }
 
 function findOptionEntry(
@@ -768,7 +774,11 @@ export function formatProviderChoicesInText(
     }
     out += text.slice(cursor, start);
     let end = start + PROVIDER_CHOICE_PREFIX.length;
-    while (end < text.length && !isChoiceTokenDelimiter(text.charAt(end))) {
+    while (
+      end < text.length &&
+      !text.startsWith(PROVIDER_CHOICE_PREFIX, end) &&
+      !isChoiceTokenDelimiter(text.charAt(end))
+    ) {
       end++;
     }
     let coreEnd = end;

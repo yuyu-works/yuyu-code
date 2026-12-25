@@ -158,4 +158,55 @@ class ModelChoiceLabelTest {
         assertEquals("deepseek-reasoner", withDeleted.first().name)
         assertTrue(withDeleted.any { it.value == active })
     }
+
+    @Test
+    fun `formatProviderChoicesInText handles CJK, punctuation, brackets, backticks, model chars, and dollar names`() {
+        val dollarProvider = HostModelProvider(
+            id = "prov-dollar",
+            name = "Pay${'$'}1",
+            endpoints = ProviderEndpoints(anthropic = "https://api.example.com/anthropic"),
+            models = listOf(ProviderModel(id = "m1", name = "Model${'$'}&Pro", enabled = true)),
+        )
+        val state = hostState(providers = listOf(deepSeekProvider(), dollarProvider))
+        val active = AgentProviderRouting.encodeProviderModelChoice("prov-deepseek", "deepseek-chat")
+        val deleted = AgentProviderRouting.encodeProviderModelChoice("prov-removed", "qwen-max")
+        val complex = AgentProviderRouting.encodeProviderModelChoice(
+            "prov-removed",
+            "org/qwen2.5:7b_instruct@2026+fast",
+        )
+        val dollarToken = AgentProviderRouting.encodeProviderModelChoice("prov-dollar", "m1")
+
+        assertEquals(
+            "DeepSeek V3 · DeepSeek不在候选池中",
+            state.formatProviderChoicesInText("${active}不在候选池中"),
+        )
+        assertEquals(
+            "\u201CDeepSeek V3 · DeepSeek\u201D不在候选池中",
+            state.formatProviderChoicesInText("\u201C${active}\u201D不在候选池中"),
+        )
+        assertEquals(
+            "（可用：DeepSeek V3 · DeepSeek，qwen-max）",
+            state.formatProviderChoicesInText("（可用：${active}，${deleted}）"),
+        )
+        assertEquals(
+            "可用：DeepSeek V3 · DeepSeek、qwen-max。",
+            state.formatProviderChoicesInText("可用：${active}、${deleted}。"),
+        )
+        assertEquals(
+            "[DeepSeek V3 · DeepSeek] {qwen-max} `DeepSeek V3 · DeepSeek`",
+            state.formatProviderChoicesInText("[$active] {$deleted} `$active`"),
+        )
+        assertEquals(
+            "DeepSeek V3 · DeepSeekqwen-max",
+            state.formatProviderChoicesInText("$active$deleted"),
+        )
+        assertEquals(
+            "(org/qwen2.5:7b_instruct@2026+fast.) org/qwen2.5:7b_instruct@2026+fast: org/qwen2.5:7b_instruct@2026+fast! org/qwen2.5:7b_instruct@2026+fast?",
+            state.formatProviderChoicesInText("($complex.) $complex: $complex! $complex?"),
+        )
+        assertEquals(
+            "Using Model${'$'}&Pro · Pay${'$'}1.",
+            state.formatProviderChoicesInText("Using $dollarToken."),
+        )
+    }
 }

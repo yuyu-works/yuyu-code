@@ -224,4 +224,44 @@ describe('model-choice-label', () => {
     )
     expect(formatted).not.toContain('kettu-provider:')
   })
+
+  it('handles CJK, full-width punctuation, brackets, backticks, adjacent tokens, model chars, and $ names', () => {
+    const active = encodeProviderModelChoice('prov-deepseek', 'deepseek-chat')
+    const deleted = encodeProviderModelChoice('prov-removed', 'qwen-max')
+    const complex = encodeProviderModelChoice('prov-removed', 'org/qwen2.5:7b_instruct@2026+fast')
+    const dollarProvider = {
+      id: 'prov-dollar',
+      name: 'Pay$1',
+      models: [{ id: 'm1', name: 'Model$&Pro' }],
+    }
+    const dollarToken = encodeProviderModelChoice('prov-dollar', 'm1')
+    const providers = [deepSeekProvider, dollarProvider]
+
+    expect(formatProviderChoicesInText(`${active}不在候选池中`, providers)).toBe(
+      'DeepSeek · DeepSeek V3不在候选池中',
+    )
+    expect(formatProviderChoicesInText(`“${active}”不在候选池中`, providers)).toBe(
+      '“DeepSeek · DeepSeek V3”不在候选池中',
+    )
+    expect(formatProviderChoicesInText(`（可用：${active}，${deleted}）`, providers)).toBe(
+      '（可用：DeepSeek · DeepSeek V3，qwen-max）',
+    )
+    expect(formatProviderChoicesInText(`可用：${active}、${deleted}。`, providers)).toBe(
+      '可用：DeepSeek · DeepSeek V3、qwen-max。',
+    )
+    expect(formatProviderChoicesInText(`[${active}] {${deleted}} \`${active}\``, providers)).toBe(
+      '[DeepSeek · DeepSeek V3] {qwen-max} `DeepSeek · DeepSeek V3`',
+    )
+    expect(formatProviderChoicesInText(`${active}${deleted}`, providers)).toBe(
+      'DeepSeek · DeepSeek V3qwen-max',
+    )
+    expect(
+      formatProviderChoicesInText(`(${complex}.) ${complex}: ${complex}! ${complex}?`, providers),
+    ).toBe(
+      '(org/qwen2.5:7b_instruct@2026+fast.) org/qwen2.5:7b_instruct@2026+fast: org/qwen2.5:7b_instruct@2026+fast! org/qwen2.5:7b_instruct@2026+fast?',
+    )
+    expect(formatProviderChoicesInText(`Using ${dollarToken}.`, providers)).toBe(
+      'Using Pay$1 · Model$&Pro.',
+    )
+  })
 })

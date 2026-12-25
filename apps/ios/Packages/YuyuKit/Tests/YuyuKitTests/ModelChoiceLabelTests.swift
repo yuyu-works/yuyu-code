@@ -282,4 +282,48 @@ import Testing
     #expect(disabled.map(\.value) == [encodedDeleted, encodedActive])
     #expect(disabled.map(\.name) == ["deepseek-reasoner", "DeepSeek · DeepSeek V3"])
   }
+
+  @Test func formatProviderChoicesInTextHandlesCjkPunctuationBracketsBackticksAndDollarNames() {
+    let active = AgentProviderRouting.encodeProviderModelChoice(
+      providerId: "prov-deepseek", modelId: "deepseek-chat")
+    let deleted = AgentProviderRouting.encodeProviderModelChoice(
+      providerId: "prov-removed", modelId: "qwen-max")
+    let complex = AgentProviderRouting.encodeProviderModelChoice(
+      providerId: "prov-removed", modelId: "org/qwen2.5:7b_instruct@2026+fast")
+    let dollarProvider = HostModelProvider(
+      id: "prov-dollar",
+      name: "Pay$1",
+      endpoints: ProviderEndpoints(anthropic: "https://api.example.com/anthropic"),
+      models: [ProviderModel(id: "m1", name: "Model$&Pro", enabled: true, source: .custom)]
+    )
+    let dollarToken = AgentProviderRouting.encodeProviderModelChoice(
+      providerId: "prov-dollar", modelId: "m1")
+    let providers = [deepSeekProvider, dollarProvider]
+
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("\(active)不在候选池中", providers: providers)
+        == "DeepSeek · DeepSeek V3不在候选池中")
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("\u{201C}\(active)\u{201D}不在候选池中", providers: providers)
+        == "\u{201C}DeepSeek · DeepSeek V3\u{201D}不在候选池中")
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("（可用：\(active)，\(deleted)）", providers: providers)
+        == "（可用：DeepSeek · DeepSeek V3，qwen-max）")
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("可用：\(active)、\(deleted)。", providers: providers)
+        == "可用：DeepSeek · DeepSeek V3、qwen-max。")
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("[\(active)] {\(deleted)} `\(active)`", providers: providers)
+        == "[DeepSeek · DeepSeek V3] {qwen-max} `DeepSeek · DeepSeek V3`")
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("\(active)\(deleted)", providers: providers)
+        == "DeepSeek · DeepSeek V3qwen-max")
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText(
+        "(\(complex).) \(complex): \(complex)! \(complex)?", providers: providers)
+        == "(org/qwen2.5:7b_instruct@2026+fast.) org/qwen2.5:7b_instruct@2026+fast: org/qwen2.5:7b_instruct@2026+fast! org/qwen2.5:7b_instruct@2026+fast?")
+    #expect(
+      AgentProviderRouting.formatProviderChoicesInText("Using \(dollarToken).", providers: providers)
+        == "Using Pay$1 · Model$&Pro.")
+  }
 }

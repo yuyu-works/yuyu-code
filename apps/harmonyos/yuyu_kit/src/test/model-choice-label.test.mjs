@@ -180,3 +180,53 @@ test('selectableModelChoices lists bound provider models, skips disabled officia
     ],
   );
 });
+
+test('formatProviderChoicesInText handles CJK, full-width punctuation, brackets, backticks, adjacent tokens, model chars, and $ names', () => {
+  const active = encodeProviderModelChoice('prov-deepseek', 'deepseek-chat');
+  const deleted = encodeProviderModelChoice('prov-removed', 'qwen-max');
+  const complex = encodeProviderModelChoice('prov-removed', 'org/qwen2.5:7b_instruct@2026+fast');
+  const dollarProvider = {
+    id: 'prov-dollar',
+    name: 'Pay$1',
+    endpoints: { anthropic: 'https://api.example.com/anthropic' },
+    models: [{ id: 'm1', name: 'Model$&Pro', enabled: true }],
+  };
+  const dollarToken = encodeProviderModelChoice('prov-dollar', 'm1');
+  const providers = [deepSeekProvider, dollarProvider];
+
+  assert.equal(
+    formatProviderChoicesInText(`${active}不在候选池中`, providers),
+    'DeepSeek · DeepSeek V3不在候选池中',
+  );
+  assert.equal(
+    formatProviderChoicesInText(`“${active}”不在候选池中`, providers),
+    '“DeepSeek · DeepSeek V3”不在候选池中',
+  );
+  assert.equal(
+    formatProviderChoicesInText(`（可用：${active}，${deleted}）`, providers),
+    '（可用：DeepSeek · DeepSeek V3，qwen-max）',
+  );
+  assert.equal(
+    formatProviderChoicesInText(`可用：${active}、${deleted}。`, providers),
+    '可用：DeepSeek · DeepSeek V3、qwen-max。',
+  );
+  assert.equal(
+    formatProviderChoicesInText(`[${active}] {${deleted}} \`${active}\``, providers),
+    '[DeepSeek · DeepSeek V3] {qwen-max} `DeepSeek · DeepSeek V3`',
+  );
+  assert.equal(
+    formatProviderChoicesInText(`${active}${deleted}`, providers),
+    'DeepSeek · DeepSeek V3qwen-max',
+  );
+  assert.equal(
+    formatProviderChoicesInText(
+      `(${complex}.) ${complex}: ${complex}! ${complex}?`,
+      providers,
+    ),
+    '(org/qwen2.5:7b_instruct@2026+fast.) org/qwen2.5:7b_instruct@2026+fast: org/qwen2.5:7b_instruct@2026+fast! org/qwen2.5:7b_instruct@2026+fast?',
+  );
+  assert.equal(
+    formatProviderChoicesInText(`Using ${dollarToken}.`, providers),
+    'Using Pay$1 · Model$&Pro.',
+  );
+});
