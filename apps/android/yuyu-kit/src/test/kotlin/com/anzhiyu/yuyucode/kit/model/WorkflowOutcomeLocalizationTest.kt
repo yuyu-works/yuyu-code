@@ -123,4 +123,100 @@ class WorkflowOutcomeLocalizationTest {
         assertEquals("tasks.answer", recorded!!.method)
         assertEquals(JsonPrimitive("Fix them now"), recorded.params["outcome"])
     }
+
+    @Test
+    fun `resolves locale keys like desktop fallback order`() {
+        fun buildWorkflow(locales: Map<String, WorkflowLocale>): Workflow = Workflow(
+            name = "Own Flow",
+            description = "Own description.",
+            locales = locales,
+            steps = listOf(
+                WorkflowStep(
+                    id = "check",
+                    name = "Own Step",
+                    outcomes = listOf(WorkflowOutcome(name = "Own Outcome", end = TaskEnd.DONE)),
+                ),
+            ),
+        )
+
+        // Matches zh, zh-Hans, zh_CN, and mixed-case tags for workflow, step and outcome names.
+        for ((key, prefix) in listOf(
+            "zh" to "通用",
+            "zh-Hans" to "简体",
+            "zh_CN" to "下划线",
+            "ZH_cn" to "大小写",
+        )) {
+            val flow = buildWorkflow(
+                mapOf(
+                    key to WorkflowLocale(
+                        name = "${prefix}流",
+                        steps = mapOf("check" to "${prefix}步"),
+                        outcomes = mapOf("check" to mapOf("Own Outcome" to "${prefix}结果")),
+                    ),
+                ),
+            )
+            assertEquals("${prefix}流", flow.text("zh-CN").first)
+            assertEquals("${prefix}步", flow.stepName("check", "zh-CN"))
+            assertEquals("${prefix}结果", flow.outcomeName("check", "Own Outcome", "zh-CN"))
+        }
+
+        // Traditional Chinese (zh-TW / zh-Hant) never outranks Simplified Chinese for zh-CN.
+        for (simplifiedKey in listOf("zh", "zh-Hans", "zh_CN", "zh-SG")) {
+            val flow = buildWorkflow(
+                mapOf(
+                    "zh-TW" to WorkflowLocale(
+                        name = "繁體流",
+                        steps = mapOf("check" to "繁體步"),
+                        outcomes = mapOf("check" to mapOf("Own Outcome" to "繁體結果")),
+                    ),
+                    "zh-Hant" to WorkflowLocale(
+                        name = "繁體字流",
+                        steps = mapOf("check" to "繁體字步"),
+                        outcomes = mapOf("check" to mapOf("Own Outcome" to "繁體字結果")),
+                    ),
+                    simplifiedKey to WorkflowLocale(
+                        name = "简体流",
+                        steps = mapOf("check" to "简体步"),
+                        outcomes = mapOf("check" to mapOf("Own Outcome" to "简体结果")),
+                    ),
+                ),
+            )
+            assertEquals("简体流", flow.text("zh-CN").first)
+            assertEquals("简体步", flow.stepName("check", "zh-CN"))
+            assertEquals("简体结果", flow.outcomeName("check", "Own Outcome", "zh-CN"))
+        }
+
+        // Without Chinese, falls back to English.
+        val englishOnly = buildWorkflow(
+            mapOf(
+                "fr" to WorkflowLocale(
+                    name = "Flux FR",
+                    steps = mapOf("check" to "Étape FR"),
+                    outcomes = mapOf("check" to mapOf("Own Outcome" to "Résultat FR")),
+                ),
+                "en" to WorkflowLocale(
+                    name = "English Flow",
+                    steps = mapOf("check" to "English Step"),
+                    outcomes = mapOf("check" to mapOf("Own Outcome" to "English Outcome")),
+                ),
+            ),
+        )
+        assertEquals("English Flow", englishOnly.text("zh-CN").first)
+        assertEquals("English Step", englishOnly.stepName("check", "zh-CN"))
+        assertEquals("English Outcome", englishOnly.outcomeName("check", "Own Outcome", "zh-CN"))
+
+        // Without Chinese or English, falls back to the workflow's own names.
+        val frenchOnly = buildWorkflow(
+            mapOf(
+                "fr" to WorkflowLocale(
+                    name = "Flux FR",
+                    steps = mapOf("check" to "Étape FR"),
+                    outcomes = mapOf("check" to mapOf("Own Outcome" to "Résultat FR")),
+                ),
+            ),
+        )
+        assertEquals("Own Flow", frenchOnly.text("zh-CN").first)
+        assertEquals("Own Step", frenchOnly.stepName("check", "zh-CN"))
+        assertEquals("Own Outcome", frenchOnly.outcomeName("check", "Own Outcome", "zh-CN"))
+    }
 }

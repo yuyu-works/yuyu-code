@@ -161,10 +161,13 @@ data class Workflow(
         return outcome.to.any { (stepIndex(it) ?: Int.MAX_VALUE) <= at }
     }
 
+    private fun localeEntry(locale: String?): WorkflowLocale? {
+        if (locale == null) return null
+        return PluginText.pickLocale(locales, locale)
+    }
+
     fun stepName(stepId: String, locale: String? = null): String {
-        if (locale != null) {
-            locales[locale]?.steps?.get(stepId)?.let { return it }
-        }
+        localeEntry(locale)?.steps?.get(stepId)?.takeIf { it.isNotEmpty() }?.let { return it }
         return steps.firstOrNull { it.id == stepId }?.name ?: stepId
     }
 
@@ -173,15 +176,13 @@ data class Workflow(
      * Only for display: comparisons, keys and answers sent back to the host keep the raw name.
      */
     fun outcomeName(stepId: String, outcome: String, locale: String? = null): String {
-        if (locale != null) {
-            locales[locale]?.outcomes?.get(stepId)?.get(outcome)?.takeIf { it.isNotEmpty() }?.let { return it }
-        }
+        localeEntry(locale)?.outcomes?.get(stepId)?.get(outcome)?.takeIf { it.isNotEmpty() }?.let { return it }
         return outcome
     }
 
     fun text(locale: String? = null): Pair<String, String> {
-        val own = locale?.let { locales[it] }
-        return (own?.name ?: name) to (own?.description ?: description)
+        val own = localeEntry(locale)
+        return (own?.name?.takeIf { it.isNotEmpty() } ?: name) to (own?.description ?: description)
     }
 
     /** 构建面向 Android Canvas/Compose 渲染的流程图节点与有向边模型。 */
