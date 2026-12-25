@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotRequest } from '@shared/bots'
 import { buildRunningNowTasks } from '@shared/home-inbox'
-import type { ProjectMcpEntry } from '@shared/thread'
+import type { PendingPermission, ProjectMcpEntry, ToolEntry } from '@shared/thread'
 import type { TaskStepSummary, TaskSummary } from '@shared/workflow'
 import { botTaskLists, botTodayCount } from '@renderer/features/bots/bot-tasks'
 import { entryToInboxItem, isEntryWaiting } from './inbox-model'
@@ -138,5 +138,69 @@ describe('what Overview counts (#963)', () => {
     expect(isEntryWaiting(base)).toBe(true)
     expect(entryToInboxItem(base, summary, NOW)?.entryId).toBe('pmcp-1')
     expect(isEntryWaiting(decided)).toBe(false)
+  })
+
+  it('hides JSON rawInput values for execute and delete tools in inbox titles', () => {
+    const perm: PendingPermission = {
+      requestId: 'req-1',
+      options: [
+        { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+        { id: 'deny', name: 'Deny', kind: 'reject_once' },
+      ],
+    }
+    const summary = session('s-2', { agentId: 'claude-code' })
+    const makeTool = (overrides: Partial<ToolEntry>): ToolEntry => ({
+      kind: 'tool',
+      id: 'tool-1',
+      title: 'Run vault_lookup',
+      toolKind: 'execute',
+      status: 'pending',
+      content: [],
+      locations: [],
+      permission: perm,
+      permissionResult: null,
+      ...overrides,
+    })
+
+    const execSecret = entryToInboxItem(
+      makeTool({ rawInput: '{"secret":"top-secret"}' }),
+      summary,
+      NOW,
+    )
+    expect(execSecret?.title).toBe('vault_lookup')
+    expect(execSecret?.title).not.toContain('top-secret')
+    expect(execSecret?.monoTitle).toBe(false)
+
+    const execSummary = entryToInboxItem(
+      makeTool({
+        id: 'tool-2',
+        rawInput: '{"secret":"top-secret","toolSummary":"Check signing key"}',
+      }),
+      summary,
+      NOW,
+    )
+    expect(execSummary?.title).toBe('Check signing key')
+    expect(execSummary?.title).not.toContain('top-secret')
+
+    const deleteSecret = entryToInboxItem(
+      makeTool({
+        id: 'tool-3',
+        toolKind: 'delete',
+        title: 'delete_credential',
+        rawInput: '{"secret":"top-secret"}',
+      }),
+      summary,
+      NOW,
+    )
+    expect(deleteSecret?.title).toBe('delete_credential')
+    expect(deleteSecret?.title).not.toContain('top-secret')
+
+    const shellCmd = entryToInboxItem(
+      makeTool({ id: 'tool-4', title: 'Bash', rawInput: 'pnpm test' }),
+      summary,
+      NOW,
+    )
+    expect(shellCmd?.title).toBe('pnpm test')
+    expect(shellCmd?.monoTitle).toBe(true)
   })
 })

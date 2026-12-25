@@ -1869,6 +1869,7 @@
     "clearDismissibleHint": "仅清理失败与审批超时提醒，不会静默处理待审批卡片",
     "clearedUndo_other": "已清理 {{count}} 条可忽略提醒 · 工作记录仍保留",
     "chatWaitingDesc_other": "这个对话里有 {{count}} 项待你处理",
+    "chatWaitingMore_other": "还有 {{count}} 项待你处理",
     "kinds": {
       "waiting": "待审批",
       "interrupted": "中断待恢复",

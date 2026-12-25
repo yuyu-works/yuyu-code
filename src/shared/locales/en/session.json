@@ -1665,7 +1665,8 @@
       "title": "Pick up where you left off",
       "waiting": "Waiting for your approval",
       "working": "Working",
-      "failed": "Stopped with an error",
+      "failed": "Failed {{ago}}",
+      "interrupted": "Interrupted {{ago}}",
       "signIn": "Waiting for sign-in",
       "finished": "Finished {{ago}}"
     },
