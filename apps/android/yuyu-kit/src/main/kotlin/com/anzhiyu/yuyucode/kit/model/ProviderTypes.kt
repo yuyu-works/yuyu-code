@@ -454,7 +454,29 @@ data class ProviderPreset(
     val headers: Map<String, String>? = null,
     val balance: ProviderBalanceSpec? = null,
     val models: List<ProviderPresetModel> = emptyList(),
-)
+    val zhName: String? = null,
+    val description: String? = null,
+    val zhDescription: String? = null,
+    val modelKeywords: List<String>? = null,
+) {
+    /** Matches preset name, localized name, id, description, `modelKeywords`, or listed models. */
+    fun matchesSearch(query: String): Boolean {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) return true
+        val fields = listOf(id, name, zhName.orEmpty(), description.orEmpty(), zhDescription.orEmpty())
+        if (fields.any { it.lowercase().contains(needle) }) return true
+        if (modelKeywords.orEmpty().any { raw ->
+                val kw = raw.trim().lowercase()
+                kw.isNotEmpty() && (kw.contains(needle) || needle.contains(kw))
+            }
+        ) {
+            return true
+        }
+        return models.any { model ->
+            model.id.lowercase().contains(needle) || model.name?.lowercase()?.contains(needle) == true
+        }
+    }
+}
 
 @Serializable
 data class ProviderPresetsState(

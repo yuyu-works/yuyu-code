@@ -143,6 +143,7 @@ import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ContextBreakdown
 import com.anzhiyu.yuyucode.kit.model.ContextEstimates
 import com.anzhiyu.yuyucode.kit.model.ContextList
+import com.anzhiyu.yuyucode.kit.model.HarnessSearch
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.ModelRating
 import com.anzhiyu.yuyucode.kit.model.ModelRequestsOverview
@@ -1806,7 +1807,13 @@ fun ModelPickerSheet(
                         val filteredAgents = remember(availableAgents, searchQuery) {
                             val q = searchQuery.trim()
                             if (q.isEmpty()) availableAgents
-                            else availableAgents.filter { it.name.contains(q, ignoreCase = true) }
+                            else availableAgents.filter {
+                                HarnessSearch.matches(
+                                    harnessId = it.harnessId ?: it.id,
+                                    name = it.name,
+                                    query = q,
+                                )
+                            }
                         }
 
                         Column(
