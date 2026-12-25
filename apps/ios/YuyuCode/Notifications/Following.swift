@@ -229,10 +229,20 @@ final class Following {
   /// What the sessions of something followed left running once none of them works.
   private func background(of subject: Follow.Subject, in app: AppModel) -> SessionWork {
     if case .session(let hostId, let id) = subject { return app.host(hostId)?.summaries[id]?.work ?? .ended }
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    func snapshots() -> [BotHomeHostSnapshot] {
+      if let cachedSnapshots { return cachedSnapshots }
+      let built = app.botHomeHostSnapshots()
+      cachedSnapshots = built
+      return built
+    }
     return .together(
       app.hosts.filter { !$0.wasRemoved && $0.loaded }.flatMap { host in
-        host.summaries.values.filter { $0.archivedAt == nil && $0.prepared == nil && subject.covers($0, on: host.id) }
-          .map(\.work).filter(\.isBackground)
+        host.summaries.values.filter {
+          $0.archivedAt == nil && $0.prepared == nil
+            && subject.covers($0, on: host.id, botHomeHostSnapshots: snapshots)
+        }
+        .map(\.work).filter(\.isBackground)
       })
   }
 
@@ -240,15 +250,20 @@ final class Following {
     guard let host = app.host(subject.hostId), host.loaded else { return nil }
     let state: FollowState? =
       switch subject {
-      case .bot(_, let id): host.bot(id).map { FollowState(app.card($0, on: host, waiting: waiting)) }
+      case .bot(_, let id):
+        host.isPairedBotHomeHost ? host.bot(id).map { FollowState(app.card($0, on: host, waiting: waiting)) } : nil
       case .project(_, let path):
         app.projectCards(on: host, waiting: waiting).first { $0.path == path }.map(FollowState.init)
       case .session(_, let id):
         host.summaries[id].map { summary in
           if let row = waiting.first(where: { $0.hostId == host.id && $0.itemId == id }) { return FollowState(row) }
           if summary.waits { return FollowState(phase: .needsYou, count: 1) }
-          if summary.work == .running { return FollowState(SessionsSnapshot.Row(running: summary, on: host)) }
-          return SessionsSnapshot.Row(ended: summary, on: host).map(FollowState.init) ?? FollowState(phase: .resting)
+          let faceKey = app.botFaceKey(for: summary, on: host)
+          if summary.work == .running {
+            return FollowState(SessionsSnapshot.Row(running: summary, on: host, faceKey: faceKey))
+          }
+          return SessionsSnapshot.Row(ended: summary, on: host, faceKey: faceKey).map(FollowState.init)
+            ?? FollowState(phase: .resting)
         }
       case .task(_, let id):
         host.homeTree.first { node in if case .task(let task) = node.kind { task.id == id } else { false } }

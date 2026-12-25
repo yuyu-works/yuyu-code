@@ -83,7 +83,7 @@ import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
 import type { AppStore } from '../state/AppStore';
 import { ThreadPlace } from '../state/ThreadPlace';
 import { sessionWorktreeQuestion } from '../state/WorktreeQuestions';
-import { ThreadRefDirectory } from '../state/ThreadRefDirectory';
+import { resolveThreadRefBotChat, ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { usageLimitsBarName } from '../state/UsageLimitsFormat';
 import type { UsageLimitsCardWindow, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import { resolveLimitBackupAccount } from '../state/LimitBackupAccount';
@@ -392,15 +392,10 @@ export struct SessionDetailPage {
     this.sheetOpen = false;
     const session = record.session;
     if (session !== undefined) {
-      const bot = session.bot;
-      if (bot !== undefined && bot.role === 'main') {
-        const homeId = bot.homeHostId ?? session.hostId;
-        const owner = this.store.botById(homeId, bot.botId);
-        const chat = owner === undefined ? undefined : botChatForSessionId(owner, rawSessionIdOf(session.id));
-        if (chat !== undefined) {
-          this.onOpenBotChat(homeId, bot.botId, chat.id);
-          return;
-        }
+      const targetChat = resolveThreadRefBotChat(this.store, session);
+      if (targetChat !== undefined) {
+        this.onOpenBotChat(targetChat.hostId, targetChat.botId, targetChat.chatId);
+        return;
       }
       this.onOpenSession(session.id);
     } else if (record.request !== undefined) {

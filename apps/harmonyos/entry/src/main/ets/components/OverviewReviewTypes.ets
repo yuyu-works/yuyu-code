@@ -552,7 +552,6 @@ export function buildPanoramaLiveJobs(
   for (let i = 0; i < store.bots.length; i++) {
     const b = store.bots[i];
     botMap.set(`${b.hostId}/${b.id}`, b);
-    if (!botMap.has(b.id)) botMap.set(b.id, b);
   }
   const sessionById = new Map<string, SessionSummary>();
   for (let i = 0; i < store.sessions.length; i++) {
@@ -576,7 +575,8 @@ export function buildPanoramaLiveJobs(
       : undefined;
     if (fullSid !== undefined && seenSessionIds.has(fullSid)) continue;
     if (fullSid !== undefined) seenSessionIds.add(fullSid);
-    const bot = botMap.get(`${req.hostId}/${req.botId}`) ?? botMap.get(req.botId);
+    const pairedHome = store.hasPairedHost(req.hostId);
+    const bot = pairedHome ? botMap.get(`${req.hostId}/${req.botId}`) : undefined;
     const sess = fullSid !== undefined ? sessionById.get(fullSid) : undefined;
     const waiting = sess !== undefined &&
       (sess.phase === 'needs_you' || sess.pendingRequestCount > 0 || sess.status === 'awaiting_permission');
@@ -592,7 +592,7 @@ export function buildPanoramaLiveJobs(
       kind: 'bot',
       state,
       hostId: targetHostId,
-      botHostId: req.hostId,
+      botHostId: pairedHome ? req.hostId : undefined,
       hostName: hostDisplayNameOf(store, targetHostId),
       title,
       projectName: req.projectName,

@@ -264,4 +264,56 @@ struct BotHomeHostTests {
     #expect(BotHomeHost.pairedHomeHostId(sessionHostId: hostB, bot: unknownRef, hosts: hosts) == nil)
     #expect(BotHomeHost.pairedHomeHostId(sessionHostId: hostB, bot: crossRef, hosts: [hosts[1]]) == nil)
   }
+
+  @Test func followSubjectCoversResolvesPairedDeviceAndRejectsSameIdBotOrUnpairedHost() throws {
+    func makeSession(_ id: String, homeHostId: String?) throws -> SessionSummary {
+      var botObj: [String: JSONValue] = ["botId": .string(botId), "role": "work"]
+      if let homeHostId { botObj["homeHostId"] = .string(homeHostId) }
+      let json: JSONValue = [
+        "id": .string(id), "agentId": "claude-code", "projectPath": "/code/app", "scratch": false,
+        "title": "Work", "status": "running", "attention": "none", "permissionCount": 0,
+        "createdAt": 1, "updatedAt": 1, "origin": "bot_work", "missing": false,
+        "bot": .object(botObj),
+      ]
+      return try json.decode(as: SessionSummary.self)
+    }
+
+    let hosts = [
+      BotHomeHostSnapshot(hostId: hostA, botIds: [botId]),
+      BotHomeHostSnapshot(hostId: hostB, pairedDeviceHostIds: [deviceA: hostA], botIds: [botId]),
+    ]
+    let botOnA = Follow.Subject.bot(hostId: hostA, botId: botId)
+    let botOnB = Follow.Subject.bot(hostId: hostB, botId: botId)
+
+    // Cross-host session on B carrying A's paired device ID belongs only to A's Bot, never B's same-ID Bot.
+    let crossFromA = try makeSession("s-cross", homeHostId: deviceA)
+    #expect(botOnA.covers(crossFromA, on: hostB, botHomeHostSnapshots: { hosts }))
+    #expect(!botOnB.covers(crossFromA, on: hostB, botHomeHostSnapshots: { hosts }))
+
+    // Unrecognized sender device ID matches neither A nor B.
+    let unknownSender = try makeSession("s-unknown", homeHostId: deviceUnknown)
+    #expect(!botOnA.covers(unknownSender, on: hostB, botHomeHostSnapshots: { hosts }))
+    #expect(!botOnB.covers(unknownSender, on: hostB, botHomeHostSnapshots: { hosts }))
+
+    // Removed/unpaired host A is not covered even if homeHostId matches hostA literally.
+    let hostAUnpairedOnlyB = [hosts[1]]
+    let literalA = try makeSession("s-literal-a", homeHostId: hostA)
+    #expect(!botOnA.covers(literalA, on: hostB, botHomeHostSnapshots: { hostAUnpairedOnlyB }))
+    #expect(!botOnA.covers(crossFromA, on: hostB, botHomeHostSnapshots: { hostAUnpairedOnlyB }))
+
+    // Same-host work (nil homeHostId) skips snapshot building completely.
+    var snapshotBuilds = 0
+    let sameHostOnB = try makeSession("s-local-b", homeHostId: nil)
+    #expect(
+      botOnB.covers(sameHostOnB, on: hostB) {
+        snapshotBuilds += 1
+        return hosts
+      })
+    #expect(
+      !botOnA.covers(sameHostOnB, on: hostB) {
+        snapshotBuilds += 1
+        return hosts
+      })
+    #expect(snapshotBuilds == 0)
+  }
 }

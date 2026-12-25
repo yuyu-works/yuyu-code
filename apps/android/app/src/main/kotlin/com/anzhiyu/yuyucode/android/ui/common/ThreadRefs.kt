@@ -14,8 +14,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.kit.model.ThreadRefHost
 import com.anzhiyu.yuyucode.kit.model.ThreadRefMark
@@ -113,15 +115,17 @@ internal class ThreadRefs(
     private fun routeTo(record: ThreadRefRecord): AppRoute? {
         val session = record.session
         val bot = session?.bot
-        if (session != null && bot != null && session.isBotMain) {
-            val homeId = bot.homeHostId ?: record.hostId
-            val home = app.hostById(homeId)?.state?.value?.bot(bot.botId)
-            val chatId = home?.chatForSessionId(session.id)?.id ?: home?.defaultChat?.id
-            if (chatId != null) return AppRoute.BotChat(homeId, bot.botId, chatId)
+        val hostStatesById = if (session != null && bot != null && session.isBotMain && !bot.homeHostId.isNullOrBlank()) {
+            buildMap {
+                for (host in app.state.value.hosts) {
+                    if (host.isPairedBotHomeHost) put(host.id, host.state.value)
+                }
+            }
+        } else {
+            val singleHostId = record.requestHostId ?: record.hostId
+            app.pairedBotHomeHostById(singleHostId)?.let { mapOf(it.id to it.state.value) } ?: emptyMap()
         }
-        if (session != null) return AppRoute.Session(SessionRef(record.hostId, session.id))
-        val request = record.request ?: return null
-        return AppRoute.BotTaskDetail(record.requestHostId ?: record.hostId, request.botId, request.id)
+        return resolveThreadRefRoute(record, hostStatesById)
     }
 }
 
@@ -175,4 +179,55 @@ internal fun collectThreadRefTargets(nodes: List<InlineMdNode>): Map<InlineMdNod
     }
     visit(nodes)
     return out
+}
+
+/**
+ * Resolves the navigation route for a thread reference record. Cross-host `bot_main` sessions
+ * resolve `bot.homeHostId` (which may be a paired device ID) through [resolveBotHomeHostId] and
+ * only open `BotChat` when the owning computer is still paired; unrecognized or unpaired owners
+ * fall back to opening the session on its own computer instead of another computer's same-ID Bot.
+ */
+internal fun resolveThreadRefRoute(
+    record: ThreadRefRecord,
+    hostStatesById: Map<String, HostUiState>,
+): AppRoute? {
+    val session = record.session
+    val bot = session?.bot
+    if (session != null && bot != null && session.isBotMain) {
+        val homeId = resolveBotHomeHostId(
+            sessionHostId = record.hostId,
+            botRef = bot,
+            hostStatesById = hostStatesById,
+        )
+        val homeState = hostStatesById[homeId]?.takeIf { it.isPairedBotHomeHost }
+        val home = homeState?.bot(bot.botId)
+        val chatId = home?.chatForSessionId(session.id)?.id ?: home?.defaultChat?.id
+        if (homeState != null && chatId != null) return AppRoute.BotChat(homeId, bot.botId, chatId)
+    }
+    if (session != null) return AppRoute.Session(SessionRef(record.hostId, session.id))
+    val request = record.request ?: return null
+    val requestHostId = record.requestHostId ?: record.hostId
+    if (hostStatesById[requestHostId]?.isPairedBotHomeHost != true) return null
+    return AppRoute.BotTaskDetail(requestHostId, request.botId, request.id)
+}
+
+/**
+ * Resolves the paired computer holding the Bot metadata for a thread reference record, or null
+ * when the owning computer is unrecognized or unpaired (never falling back to the session's host).
+ */
+internal fun resolveThreadRefBotHomeHostId(
+    record: ThreadRefRecord,
+    hostStatesById: Map<String, HostUiState>,
+): String? {
+    val requestHostId = record.requestHostId
+    if (requestHostId != null) {
+        return requestHostId.takeIf { hostStatesById[it]?.isPairedBotHomeHost == true }
+    }
+    val bot = record.session?.bot ?: return null
+    val resolved = resolveBotHomeHostId(
+        sessionHostId = record.hostId,
+        botRef = bot,
+        hostStatesById = hostStatesById,
+    )
+    return resolved.takeIf { hostStatesById[it]?.isPairedBotHomeHost == true }
 }

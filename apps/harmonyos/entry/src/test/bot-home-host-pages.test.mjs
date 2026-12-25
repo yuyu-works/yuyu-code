@@ -358,3 +358,161 @@ test('ProjectPage active Bots pill renders same-ID Bots from two hosts without k
     page.aboutToDisappear?.();
   }
 });
+
+const threadRefParts = {
+  ...baseParts,
+  themeCodeFontFamily: () => 'monospace',
+  YUYU_ICON_PATHS: new Map(),
+  SESSION_ICON_PATHS: new Map(),
+  drawing: { Canvas: function() { return new Proxy({}, { get: () => () => {} }); }, Pen: function() { return new Proxy({}, { get: () => () => {} }); }, Brush: function() { return new Proxy({}, { get: () => () => {} }); }, Path: function() { return new Proxy({}, { get: () => () => {} }); }, CapStyle: { ROUND_CAP: 1 } },
+  text: {},
+  pasteboard: { MIMETYPE_TEXT_PLAIN: 'text/plain', createData: () => ({}), getSystemPasteboard: () => ({ setData: async () => {} }) },
+  image: { createPixelMapSync: () => ({}), PixelMapFormat: { RGBA_8888: 3 }, AlphaType: { PREMUL: 2 } },
+  YuyuIcon: () => {},
+  botStrings: () => ({ botWorkspace: 'Bot workspace' }),
+};
+Object.assign(threadRefParts, load('theme/ThreadRefStrings.ets', threadRefParts));
+const { ThreadRefDetailsSheet } = load('components/ThreadRefViews.ets', threadRefParts);
+const { ThreadRefDirectory } = load('state/ThreadRefDirectory.ets', {
+  ...threadRefParts,
+  ...botHelpers,
+});
+
+const overviewParts = {
+  ...baseParts,
+  botWorkAskedInChats: () => new Set(),
+  AgentBubble: () => {},
+  YuyuIcon: () => {},
+  usageLimitsFullest: () => null,
+};
+Object.assign(overviewParts, load('theme/OverviewStrings.ets', overviewParts));
+const overviewReview = load('components/OverviewReviewTypes.ets', overviewParts);
+const { OverviewPanoramaView } = load('components/OverviewPanoramaView.ets', {
+  ...overviewParts,
+  ...overviewReview,
+});
+
+test('ThreadRefDetailsSheet resolves paired device homeHostId and never picks same-ID Bot on session host', () => {
+  const store = makeStore({ withRemoteStatus: true });
+  const crossSess = makeCrossWorkSession();
+  const unknownSess = {
+    ...makeCrossWorkSession(),
+    id: `${HOST_B}/work-unknown`,
+    title: 'Unknown sender work',
+    bot: {
+      botId: BOT_ID,
+      role: 'work',
+      botName: 'Snapshot Bot',
+      homeHostId: 'dev-unpaired-host-c',
+    },
+  };
+  store.botSessions = [crossSess, unknownSess];
+  store.activeSessionId = `${HOST_B}/some-thread`;
+
+  const dir = new ThreadRefDirectory();
+  try {
+    const crossSheet = open(ThreadRefDetailsSheet, {
+      store,
+      target: { kind: 'session', hostId: undefined, id: 'work-1', link: 'kettu://session/work-1' },
+      palette: { ink: '#111111', ink2: '#444444', ink3: '#777777', attDot: '#ff0000', fox: '#ff8800', ok: '#00aa00', err: '#cc0000', subtle: '#eeeeee', lineSubtle: '#dddddd', card: '#ffffff', onFill: '#ffffff', inkFill: '#111111' },
+      language: 'en',
+      isDark: false,
+      directory: dir,
+      getUIContext: () => ({ vp2px: (v) => v, fp2px: (v) => v }),
+    });
+    const crossText = textOn(crossSheet);
+    assert.ok(crossText.includes('Studio Alpha'), `expected Studio Alpha, got: ${crossText}`);
+    assert.ok(!crossText.includes('Mini Impostor'), `must not show Mini Impostor, got: ${crossText}`);
+
+    const unknownSheet = open(ThreadRefDetailsSheet, {
+      store,
+      target: { kind: 'session', hostId: undefined, id: 'work-unknown', link: 'kettu://session/work-unknown' },
+      palette: { ink: '#111111', ink2: '#444444', ink3: '#777777', attDot: '#ff0000', fox: '#ff8800', ok: '#00aa00', err: '#cc0000', subtle: '#eeeeee', lineSubtle: '#dddddd', card: '#ffffff', onFill: '#ffffff', inkFill: '#111111' },
+      language: 'en',
+      isDark: false,
+      directory: dir,
+      getUIContext: () => ({ vp2px: (v) => v, fp2px: (v) => v }),
+    });
+    const unknownText = textOn(unknownSheet);
+    assert.ok(unknownText.includes('Snapshot Bot'), `expected Snapshot Bot, got: ${unknownText}`);
+    assert.ok(!unknownText.includes('Mini Impostor'), `must not show Mini Impostor, got: ${unknownText}`);
+  } finally {
+    dir.dispose();
+  }
+});
+
+test('OverviewPanoramaView and buildPanoramaLiveJobs do not cross-host match same-ID Bot or open unpaired Bot', () => {
+  const store = makeStore({ withRemoteStatus: false });
+  store.botSessions = [];
+  // Request belongs to an unpaired host HOST_C that shares BOT_ID with HOST_B's Mini Impostor.
+  store.botRequests = [{
+    id: 'req-unpaired-1',
+    hostId: 'host-unpaired-c',
+    botId: BOT_ID,
+    targetHostId: HOST_B,
+    title: '',
+    projectName: 'repo',
+    agentId: 'claude-code',
+    status: 'queued',
+    createdAt: 1000,
+    updatedAt: 5000,
+  }];
+
+  const jobs = overviewReview.buildPanoramaLiveJobs(store, null, 'en');
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].botHostId, undefined, 'unpaired req.hostId must not become botHostId');
+  assert.notEqual(jobs[0].title, 'Mini Impostor', 'must not fall back to same-ID Bot on another host');
+
+  store.ensureOverviewUsageLimits = () => {};
+  store.startWatchingHostLoad = () => {};
+  store.stopWatchingHostLoad = () => {};
+  const openedBots = [];
+  const panorama = open(OverviewPanoramaView, {
+    store,
+    hostScope: null,
+    counts: { all: 0, blocking: 0, delivery: 0, failure: 0 },
+    palette: {},
+    lang: 'en',
+    isDark: false,
+    onOpenBot: (hostId, botId) => openedBots.push({ hostId, botId }),
+  });
+  try {
+    const rows = controls(panorama).filter((c) => c.label.includes('repo'));
+    assert.ok(rows.length > 0, 'expected live job row in panorama');
+    for (const row of rows) row.press();
+    assert.deepEqual(openedBots, [], 'clicking an unpaired Bot job without sessionId must not open session host Bot');
+  } finally {
+    panorama.aboutToDisappear?.();
+  }
+});
+
+test('SessionDetailPage openThreadRef resolves paired device homeHostId and blocks unpaired Bot chat', () => {
+  const dirMod = load('state/ThreadRefDirectory.ets', {
+    ...threadRefParts,
+    ...botHelpers,
+  });
+  assert.equal(typeof dirMod.resolveThreadRefBotChat, 'function', 'expected resolveThreadRefBotChat helper');
+  const store = makeStore({ withRemoteStatus: true });
+  const mainOnA = {
+    id: `${HOST_B}/main-s`,
+    hostId: HOST_B,
+    title: 'Main chat',
+    agentId: 'claude-code',
+    agentName: 'Claude Code',
+    projectPath: '',
+    projectName: '',
+    phase: 'idle',
+    origin: 'bot_main',
+    updatedAt: 5000,
+    pendingRequestCount: 0,
+    bot: { botId: BOT_ID, role: 'main', botName: 'Snapshot Bot', homeHostId: DEVICE_A },
+  };
+  const resolved = dirMod.resolveThreadRefBotChat(store, mainOnA);
+  assert.deepEqual(resolved, { hostId: HOST_A, botId: BOT_ID, chatId: 'main' });
+
+  const unknownMain = {
+    ...mainOnA,
+    bot: { botId: BOT_ID, role: 'main', botName: 'Snapshot Bot', homeHostId: 'dev-unpaired-c' },
+  };
+  assert.equal(dirMod.resolveThreadRefBotChat(store, unknownMain), undefined);
+});
