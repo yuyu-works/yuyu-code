@@ -1038,7 +1038,7 @@ export struct RequestDock {
         .alignItems(VerticalAlign.Center);
 
         Column() {
-          DiffBlock({ diff: perm.diff, palette: this.palette, textSizeIndex: this.textSizeIndex });
+          DiffBlock({ diff: perm.diff, palette: this.palette, textSizeIndex: this.textSizeIndex, language: this.lang });
         }
         .width('100%')
         .constraintSize({ maxHeight: 150 })

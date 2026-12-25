@@ -18,7 +18,7 @@ export struct DiffBlock {
   @Prop @Watch('onDiffChanged') diff: DiffFile;
   @Prop palette: ThemePalette;
   @Prop textSizeIndex: number = 2;
-  @Prop language: AppLanguage = 'en';
+  @Require @Prop language: AppLanguage;
   @State private visibleLimit: number = DIFF_BATCH_LINES;
   @State private cachedLineNumWidth: number = 0;
   @State private cachedBatch: DiffLineBatch = { visible: [], remaining: 0, total: 0 };

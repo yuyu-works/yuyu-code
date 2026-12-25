@@ -1304,6 +1304,7 @@ export struct OverviewDetailPage {
           diff: perm.diff,
           palette: this.palette,
           textSizeIndex: this.textStep(),
+          language: this.lang,
         });
       }
     }

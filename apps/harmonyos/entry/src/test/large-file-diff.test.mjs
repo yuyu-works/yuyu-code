@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as kit from '@yuyu/kit';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
@@ -351,4 +352,34 @@ test('DiffBlock and diff pages cache gutter width, current batch, and resolved G
       `${rel} must cache resolved GitFileDiffView in @State instead of recomputing in a getter`,
     );
   }
+});
+
+test('every DiffBlock call site passes language explicitly so Show more stays localized', () => {
+  const etsRoot = fileURLToPath(new URL('../main/ets', import.meta.url));
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (entry.endsWith('.ets')) files.push(full);
+    }
+  };
+  walk(etsRoot);
+
+  let totalCalls = 0;
+  for (const file of files) {
+    const content = readFileSync(file, 'utf8');
+    let idx = 0;
+    while (true) {
+      const hit = content.indexOf('DiffBlock({', idx);
+      if (hit === -1) break;
+      totalCalls++;
+      const close = content.indexOf('});', hit);
+      assert.ok(close > hit, `unterminated DiffBlock call in ${relative(etsRoot, file)}`);
+      const snippet = content.slice(hit, close + 3);
+      assert.match(snippet, /\blanguage\s*:/, `DiffBlock call missing language prop in ${relative(etsRoot, file)}: ${snippet}`);
+      idx = close + 3;
+    }
+  }
+  assert.ok(totalCalls >= 10, `expected at least 10 DiffBlock call sites, found ${totalCalls}`);
 });

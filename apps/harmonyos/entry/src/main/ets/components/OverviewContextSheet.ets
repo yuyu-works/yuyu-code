@@ -203,6 +203,7 @@ export struct OverviewContextSheet {
         diff: this.inlineDiff,
         palette: this.palette,
         textSizeIndex: this.textSizeIndex,
+        language: this.lang,
       });
     } else if (this.loadingDiff) {
       Row({ space: 8 }) {
