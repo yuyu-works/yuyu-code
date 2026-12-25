@@ -12250,7 +12250,8 @@ export class AppStore implements BotGrantLabelStore {
     const client = new HostSessions(
       id,
       shownHostName(host),
-      (raw: string, upload?: Uint8Array): Promise<void> => link.send(raw, upload),
+      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void): Promise<void> =>
+        link.send(raw, upload, onRawResponse),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
       (slow: boolean): void => this.setHostSlow(id, slow),

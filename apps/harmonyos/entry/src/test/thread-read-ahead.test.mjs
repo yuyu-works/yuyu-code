@@ -1364,3 +1364,292 @@ test('AppStore resumes read-ahead on resumed connections and cancels across host
   await clock.pass(DEFAULT_READ_AHEAD_LIMITS.idleMs);
   await waitFor(() => store.deviceCache.thread('hA', 'sa1') !== undefined);
 });
+
+// 21. Part 1: streamed read-ahead bypasses UI JSON parse/deliver and decodes + writes inside background task
+test('streamed read-ahead delivers raw bytes straight to background write without JSON parsing on UI thread', async (t) => {
+  const folder = makeFolder(t);
+  const crypto = kit.currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const deviceKey = await crypto.generateX25519KeyPair();
+  const hostId = kit.encodeBase64Url(hostKey.publicKey);
+  const { deflateRawSync, inflateRawSync } = await import('node:zlib');
+
+  const wireRequests = [];
+  let serverSendJson = null;
+  let serverSendBytes = null;
+
+  const dialDirect = async () => {
+    const handshake = await kit.NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+    let frameHandler;
+    let channel = null;
+    let closed = false;
+    const incoming = [];
+    const handle = async (val) => {
+      if (val.type === 'hello') {
+        await channel.send({
+          kind: 'json',
+          value: {
+            type: 'welcome',
+            protocol: 4,
+            features: ['bytes', 'response-stream'],
+            host: { name: 'Mac', platform: 'darwin', version: '1.0.0' },
+            device: { id: 'dev-1' },
+            addresses: [{ host: '127.0.0.1', port: 1234 }],
+            resume: 'tok',
+          },
+        });
+        return;
+      }
+      if (val.type === 'request') wireRequests.push(val);
+    };
+    return {
+      onFrame(h) { frameHandler = h; },
+      onClose() {},
+      close() { closed = true; },
+      async send(frame) {
+        if (closed) throw new Error('Transport closed');
+        if (!handshake.finished) {
+          await handshake.readMessage(frame);
+          const reply = await handshake.writeMessage();
+          channel = new kit.EncryptedChannel(await handshake.split(), {
+            write(bytes) { frameHandler?.(bytes); },
+            message(msg) { if (msg.kind === 'json') incoming.push(msg.value); },
+            end() {},
+          });
+          serverSendJson = (value) => channel.send({ kind: 'json', value });
+          serverSendBytes = (stream, data) => channel.send({ kind: 'bytes', stream, data });
+          frameHandler?.(reply);
+          return;
+        }
+        await channel.receive(frame);
+        while (incoming.length > 0) await handle(incoming.shift());
+      },
+    };
+  };
+
+  let connected = false;
+  let client;
+  const uiDelivered = [];
+  const link = new kit.HostLink(
+    {
+      dialDirect: () => dialDirect(),
+      dialRelay: () => Promise.reject(new Error('No relay')),
+    },
+    {
+      device: { name: 'Phone', model: 'Harmony' },
+      appVersion: '1.0.0',
+      osVersion: 'HarmonyOS',
+    },
+    {
+      onState: (sig) => { if (sig === 'connected') connected = true; },
+      onConnected: () => { connected = true; },
+      onReceive: (raw) => {
+        uiDelivered.push(raw);
+        client.receive(JSON.parse(raw));
+      },
+      onDisconnect: () => {},
+    },
+    {
+      async inflate(bytes) { return new Uint8Array(inflateRawSync(bytes)); },
+    },
+  );
+  t.after(() => link.close());
+
+  client = new HostSessions(
+    'mac',
+    'Mac',
+    (raw, upload, onRaw) => link.send(raw, upload, onRaw),
+    () => {},
+    (reqId) => link.cancelRequest(reqId),
+  );
+  t.after(() => client.close());
+
+  const files = diskFiles();
+  const bgInputs = [];
+  const bgOps = {
+    async loadNotes(_h, tf, nf, hid) {
+      const { loadNotesFromFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return loadNotesFromFiles(files, tf, nf, hid);
+    },
+    async writeReadAhead(input) {
+      bgInputs.push(input);
+      const { writeReadAheadToFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return writeReadAheadToFiles(files, input);
+    },
+    async removeSessions(_h, tf, nf, hid, keys, known) {
+      const { removeSessionsFromFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return removeSessionsFromFiles(files, tf, nf, hid, keys, known);
+    },
+  };
+
+  const clock = new HandClock();
+  const cache = new DeviceCache(folder, files, undefined, 2000, 10000, bgOps);
+  t.after(() => cache.close());
+  const readAheadIds = [];
+  const summaries = new Map([
+    ['s-stream', listedSummary('s-stream', { updatedAt: 42 })],
+    ['s-bad', listedSummary('s-bad', { updatedAt: 41 })],
+    ['s-mismatch', listedSummary('s-mismatch', { updatedAt: 40 })],
+  ]);
+  const ahead = new ThreadReadAhead(
+    'mac',
+    cache,
+    {
+      summaries: () => summaries,
+      isInFront: () => true,
+      isAwaited: () => false,
+      network: () => ({ isExpensive: false, isConstrained: false }),
+      follows: () => false,
+      didReadAhead: (id) => readAheadIds.push(id),
+    },
+    (sid) => {
+      const h = client.startReadAhead(sid);
+      return { promise: h.promise, cancel: () => client.cancelRequest(h.requestId) };
+    },
+    DEFAULT_READ_AHEAD_LIMITS,
+    clock,
+  );
+  t.after(() => ahead.stop());
+
+  link.start({ id: hostId, hostKey: hostId, name: 'Mac', addresses: [{ host: '127.0.0.1', port: 1234 }] }, deviceKey);
+  await waitFor(() => connected);
+  ahead.connected();
+  ahead.synced();
+  await clock.pass(DEFAULT_READ_AHEAD_LIMITS.idleMs);
+
+  // 1. Valid deflated response.stream for s-stream: must bypass uiDelivered and pass rawSnapshotBytes to bgOps.
+  await waitFor(() => wireRequests.length === 1);
+  assert.equal(wireRequests[0].params.sessionId, 's-stream');
+  const validPayload = Buffer.from(JSON.stringify({
+    session: { id: 's-stream', agentId: 'codex', projectPath: '/p', status: 'ready', title: 'Streamed', updatedAt: 42 },
+    entries: [{ id: 'e:stream', kind: 'user', content: [{ type: 'text', text: 'streamed-body' }] }],
+    seq: 7,
+  }), 'utf8');
+  const deflated = new Uint8Array(deflateRawSync(validPayload));
+  await serverSendJson({ type: 'response.stream', id: wireRequests[0].id, stream: 2, size: deflated.length, encoding: 'deflate' });
+  await serverSendBytes(2, deflated);
+  await serverSendJson({ type: 'stream.end', stream: 2 });
+
+  // 2. Corrupted JSON bytes for s-bad: refused and never written.
+  await waitFor(() => wireRequests.length === 2);
+  assert.equal(wireRequests[1].params.sessionId, 's-bad');
+  const badBytes = Buffer.from('{not valid json', 'utf8');
+  await serverSendJson({ type: 'response.stream', id: wireRequests[1].id, stream: 4, size: badBytes.length });
+  await serverSendBytes(4, new Uint8Array(badBytes));
+  await serverSendJson({ type: 'stream.end', stream: 4 });
+
+  // 3. Mismatched session id for s-mismatch: refused and never written.
+  await waitFor(() => wireRequests.length === 3);
+  assert.equal(wireRequests[2].params.sessionId, 's-mismatch');
+  const wrongIdBytes = Buffer.from(JSON.stringify({
+    session: { id: 'other-session', agentId: 'codex', projectPath: '/p', status: 'ready', title: 'Wrong', updatedAt: 40 },
+    entries: [{ id: 'e:wrong', kind: 'user', content: [{ type: 'text', text: 'wrong' }] }],
+    seq: 1,
+  }), 'utf8');
+  await serverSendJson({ type: 'response.stream', id: wireRequests[2].id, stream: 6, size: wrongIdBytes.length });
+  await serverSendBytes(6, new Uint8Array(wrongIdBytes));
+  await serverSendJson({ type: 'stream.end', stream: 6 });
+
+  await ahead.finishReading();
+  assert.deepEqual(readAheadIds, ['s-stream']);
+  assert.equal(uiDelivered.length, 0, 'streamed read-ahead must never pass through UI onReceive');
+  assert.equal(bgInputs.length, 3);
+  assert.equal(bgInputs[0].thread, undefined);
+  assert.ok(bgInputs[0].rawSnapshotBytes instanceof Uint8Array);
+  assert.equal(cache.thread('mac', 's-stream')?.thread.entries[0]?.text, 'streamed-body');
+  assert.equal((await cache.notes('mac')).get('s-stream')?.updatedAt, 42);
+  assert.equal(cache.thread('mac', 's-bad'), undefined);
+  assert.equal(cache.thread('mac', 's-mismatch'), undefined);
+
+  // Refused sessions are not requested again until their summary changes.
+  ahead.update();
+  await clock.pass(DEFAULT_READ_AHEAD_LIMITS.idleMs);
+  await ahead.finishReading();
+  assert.equal(wireRequests.length, 3);
+
+  // Unregistered regular streamed request still goes through normal deliver/onReceive unchanged.
+  const regularReq = client.wire.listFiles('/p');
+  const regularPromise = client.call(regularReq);
+  await waitFor(() => wireRequests.length === 4);
+  const regularBytes = Buffer.from(JSON.stringify({ paths: ['a.ts'], truncated: false }), 'utf8');
+  await serverSendJson({ type: 'response.stream', id: wireRequests[3].id, stream: 8, size: regularBytes.length });
+  await serverSendBytes(8, new Uint8Array(regularBytes));
+  await serverSendJson({ type: 'stream.end', stream: 8 });
+  const regularRes = await regularPromise;
+  assert.deepEqual(regularRes.fileList?.paths, ['a.ts']);
+  assert.equal(uiDelivered.length, 1);
+});
+
+// 22. Part 1: LiveSessions.allSummaries() reuses mapped SessionSummary per unchanged raw object and prunes removed ones
+test('LiveSessions.allSummaries caches unchanged summary objects and drops removed entries', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const listReq = wire.listSessions();
+  wire.receive({
+    type: 'response',
+    id: listReq.id,
+    result: [
+      { id: 's1', agentId: 'codex', projectPath: '/p', title: 'One', status: 'ready', updatedAt: 10 },
+      { id: 's2', agentId: 'codex', projectPath: '/p', title: 'Two', status: 'ready', updatedAt: 20 },
+    ],
+  });
+  const first = wire.allSummaries();
+  const s1First = first.get('s1');
+  const s2First = first.get('s2');
+  assert.ok(s1First && s2First);
+
+  // Single summary event updates only s1; s2 raw object is untouched so allSummaries() reuses s2First.
+  wire.receive({
+    type: 'event',
+    event: {
+      type: 'session.summary',
+      summary: { id: 's1', agentId: 'codex', projectPath: '/p', title: 'One updated', status: 'running', updatedAt: 15 },
+    },
+  });
+  const second = wire.allSummaries();
+  assert.equal(second.get('s2'), s2First);
+  assert.notEqual(second.get('s1'), s1First);
+  assert.equal(second.get('s1')?.updatedAt, 15);
+
+  // Removing s2 drops it from the cache too.
+  wire.receive({ type: 'event', event: { type: 'session.removed', sessionId: 's2' } });
+  const third = wire.allSummaries();
+  assert.equal(third.has('s2'), false);
+  assert.equal(third.get('s1'), second.get('s1'));
+});
+
+// 23. Part 1: HostDownloads clears raw response registrations on cancelRequest, fail, and close
+test('HostDownloads clears raw response handlers on cancel, stream error, and close', async () => {
+  const { HostDownloads } = await import('../../../yuyu_kit/src/main/ets/protocol/HostDownloads.ts');
+  const delivered = [];
+  const cancelled = [];
+  const rawSeen = [];
+  const downloads = new HostDownloads(
+    (msg) => delivered.push(JSON.parse(msg)),
+    (stream) => cancelled.push(stream),
+  );
+
+  // Cancel clears handler and emits stream.cancel.
+  downloads.expectRawResponse(1, (b) => rawSeen.push([1, b]));
+  assert.equal(downloads.hasRawResponse(1), true);
+  downloads.beginResponse(1, 2, 10, false);
+  downloads.cancelRequest(1);
+  assert.equal(downloads.hasRawResponse(1), false);
+  assert.deepEqual(cancelled, [2]);
+
+  // Stream error (fail) clears handler and delivers protocol error.
+  downloads.expectRawResponse(2, (b) => rawSeen.push([2, b]));
+  downloads.beginResponse(2, 4, 10, false);
+  await downloads.end(4, false, { code: 'stream', message: 'reset' });
+  assert.equal(downloads.hasRawResponse(2), false);
+  assert.equal(delivered.at(-1)?.type, 'error');
+  assert.equal(delivered.at(-1)?.id, 2);
+
+  // Close clears both active and pending raw registrations.
+  downloads.expectRawResponse(3, (b) => rawSeen.push([3, b]));
+  downloads.expectRawResponse(4, (b) => rawSeen.push([4, b]));
+  downloads.beginResponse(3, 6, 10, false);
+  downloads.close();
+  assert.equal(downloads.hasRawResponse(3), false);
+  assert.equal(downloads.hasRawResponse(4), false);
+  assert.deepEqual(rawSeen, []);
+});

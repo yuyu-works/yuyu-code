@@ -1,5 +1,6 @@
-import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, SessionThread } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { ReadAheadPayload } from './DeviceCache';
 import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import type { PictureCache } from './PictureCache';
@@ -16,7 +17,7 @@ interface PendingCall {
 
 export interface HostReadAheadHandle {
   readonly requestId: number;
-  readonly promise: Promise<SessionThread>;
+  readonly promise: Promise<ReadAheadPayload>;
 }
 
 /** A refused request, in the app's language where this version knows its reason or the Marketplace's code. */
@@ -60,12 +61,19 @@ export class HostSessions {
   private readonly slowMonitor: SlowLineMonitor;
   private probeId: number | undefined;
 
-  private readonly send: (message: string, upload?: Uint8Array) => Promise<void>;
+  private readonly send: (
+    message: string,
+    upload?: Uint8Array,
+    onRawResponse?: (bytes: Uint8Array) => void,
+  ) => Promise<void>;
   private readonly publish: (update: LiveSessionUpdate) => void;
   private readonly cancel?: (id: number) => void;
   private readonly pictures?: PictureCache;
 
-  constructor(hostId: string, hostName: string, send: (message: string, upload?: Uint8Array) => Promise<void>,
+  constructor(
+    hostId: string,
+    hostName: string,
+    send: (message: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void) => Promise<void>,
     publish: (update: LiveSessionUpdate) => void, cancel?: (id: number) => void,
     onSlowChange?: (slow: boolean) => void, pictures?: PictureCache,
     onWaitChange?: () => void) {
@@ -115,7 +123,7 @@ export class HostSessions {
   /** Reads a session snapshot beside user-awaited requests: no slow-line wait, no 60s timer, no UI publish. */
   startReadAhead(sessionId: string): HostReadAheadHandle {
     const request = this.wire.readAheadSnapshot(sessionId);
-    const promise = new Promise<SessionThread>((resolve, reject) => {
+    const promise = new Promise<ReadAheadPayload>((resolve, reject) => {
       const call: PendingCall = {
         method: request.method,
         readAhead: true,
@@ -126,7 +134,14 @@ export class HostSessions {
         reject,
       };
       this.calls.set(request.id, call);
-      void this.send(JSON.stringify(request)).catch((error: Error) => this.fail(request.id, error));
+      void this.send(JSON.stringify(request), undefined, (bytes: Uint8Array): void => {
+        const pending = this.calls.get(request.id);
+        if (pending === undefined) return;
+        clearTimeout(pending.timer);
+        this.calls.delete(request.id);
+        this.wire.dropReadAheadRequest(request.id);
+        resolve({ rawBytes: bytes });
+      }).catch((error: Error) => this.fail(request.id, error));
     });
     return { requestId: request.id, promise };
   }

@@ -6,6 +6,7 @@
 import type {
   ArtifactSummary, BotChannelView, BotRequest, BotRoutingMode, BotView, NoProject, Project, SessionSummary, SessionThread, TaskSummary, ThreadEntry,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { decodeReadAheadSnapshotBytes } from './LiveSessions';
 import type { PictureStore } from './PictureCache';
 
 export interface CacheFileOps {
@@ -39,6 +40,17 @@ export interface CachedLists {
 export interface CachedThread {
   savedAt: number;
   thread: SessionThread;
+}
+
+/** Raw UTF-8 JSON bytes of a streamed `sessions.snapshot` result for off-UI-thread decoding. */
+export interface RawReadAheadSnapshot {
+  readonly rawBytes: Uint8Array;
+}
+
+export type ReadAheadPayload = SessionThread | RawReadAheadSnapshot;
+
+export function isRawReadAheadSnapshot(payload: ReadAheadPayload): payload is RawReadAheadSnapshot {
+  return 'rawBytes' in payload;
 }
 
 /** What tells whether a session changed on its computer since a copy came here (host clocks only). */
@@ -91,7 +103,8 @@ export interface ReadAheadWriteInput {
   key: string;
   savedAt: number;
   waitingOpenedAt: number;
-  thread: SessionThread;
+  thread?: SessionThread;
+  rawSnapshotBytes?: Uint8Array;
   listedAt: number;
   listedWaits: boolean;
   limits: ResolvedDeviceCacheLimits;
@@ -486,7 +499,14 @@ export function writeReadAheadToFiles(
   files: CacheFileOps,
   input: ReadAheadWriteInput,
 ): ReadAheadWriteResult {
-  const trimmed = trimCachedThread({ savedAt: input.savedAt, thread: input.thread }, input.limits);
+  let resolvedThread: SessionThread | undefined = input.thread;
+  if (input.rawSnapshotBytes !== undefined) {
+    resolvedThread = decodeReadAheadSnapshotBytes(input.rawSnapshotBytes, input.sessionId);
+  }
+  if (resolvedThread === undefined) {
+    return { kept: false, bytesWritten: 0 };
+  }
+  const trimmed = trimCachedThread({ savedAt: input.savedAt, thread: resolvedThread }, input.limits);
   if (trimmed === undefined) {
     return { kept: false, bytesWritten: 0 };
   }
@@ -840,11 +860,11 @@ export class DeviceCache {
     };
   }
 
-  /** Saves a read-ahead thread off the UI thread; returns whether it was kept on disk. */
+  /** Saves a read-ahead thread (or raw streamed snapshot bytes) off the UI thread; returns whether it was kept. */
   saveReadAhead(
     hostId: string,
     sessionId: string,
-    thread: SessionThread,
+    payload: ReadAheadPayload,
     reading: ThreadReading,
     listed: SessionSummary,
     savedAt: number = Date.now(),
@@ -864,21 +884,37 @@ export class DeviceCache {
           : Math.max(1, pending.queuedAt);
       }
       const existingNotes = this.notesCache.get(hostId);
-      const input: ReadAheadWriteInput = {
-        threadsFolder: this.threadsFolder(hostId),
-        notesFile: this.notesFile(hostId),
-        hostId,
-        sessionId,
-        key: reading.key,
-        savedAt,
-        waitingOpenedAt,
-        thread,
-        listedAt: listed.updatedAt,
-        listedWaits: sessionWaits(listed),
-        limits: this.limits,
-        expectedKeys: Array.from(this.expected.get(hostId) ?? []),
-        knownNotes: existingNotes !== undefined ? entriesFromNotesMap(existingNotes) : null,
-      };
+      const input: ReadAheadWriteInput = isRawReadAheadSnapshot(payload)
+        ? {
+          threadsFolder: this.threadsFolder(hostId),
+          notesFile: this.notesFile(hostId),
+          hostId,
+          sessionId,
+          key: reading.key,
+          savedAt,
+          waitingOpenedAt,
+          rawSnapshotBytes: payload.rawBytes,
+          listedAt: listed.updatedAt,
+          listedWaits: sessionWaits(listed),
+          limits: this.limits,
+          expectedKeys: Array.from(this.expected.get(hostId) ?? []),
+          knownNotes: existingNotes !== undefined ? entriesFromNotesMap(existingNotes) : null,
+        }
+        : {
+          threadsFolder: this.threadsFolder(hostId),
+          notesFile: this.notesFile(hostId),
+          hostId,
+          sessionId,
+          key: reading.key,
+          savedAt,
+          waitingOpenedAt,
+          thread: payload,
+          listedAt: listed.updatedAt,
+          listedWaits: sessionWaits(listed),
+          limits: this.limits,
+          expectedKeys: Array.from(this.expected.get(hostId) ?? []),
+          knownNotes: existingNotes !== undefined ? entriesFromNotesMap(existingNotes) : null,
+        };
       this.inFlightBackground++;
       let result: ReadAheadWriteResult;
       try {

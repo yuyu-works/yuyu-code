@@ -2,8 +2,8 @@
 // DeviceCache so that a tap draws it at once instead of after a round trip. Ported from Kettu for
 // iOS ThreadReadAhead.swift. Plain TypeScript with injected clock and reader for Node tests.
 
-import type { SessionSummary, SessionThread } from '../../../../../yuyu_kit/src/main/ets/index';
-import type { CachedThreadNote, DeviceCache } from './DeviceCache';
+import type { SessionSummary } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { CachedThreadNote, DeviceCache, ReadAheadPayload } from './DeviceCache';
 import { isNoteCurrent, sessionWaits } from './DeviceCache';
 import { HostCallError } from './HostSessions';
 
@@ -48,7 +48,7 @@ export interface ReadAheadClock {
 }
 
 export interface ReadAheadRequestHandle {
-  readonly promise: Promise<SessionThread>;
+  readonly promise: Promise<ReadAheadPayload>;
   cancel(): void;
 }
 
@@ -75,7 +75,7 @@ interface ListedState {
 }
 
 type ReadOutcome =
-  | { kind: 'read'; thread: SessionThread }
+  | { kind: 'read'; payload: ReadAheadPayload }
   | { kind: 'late' }
   | { kind: 'failed'; error: unknown };
 
@@ -462,7 +462,7 @@ export class ThreadReadAhead {
     const outcome = await this.readWithPatience(id, signal);
     if (outcome.kind === 'read') {
       if (this.stopped) return false;
-      const isKept = await this.cache.saveReadAhead(this.hostId, id, outcome.thread, place, summary);
+      const isKept = await this.cache.saveReadAhead(this.hostId, id, outcome.payload, place, summary);
       if (this.stopped) return false;
       if (isSessionArchived(id, this.source.summaries())) {
         // Archived meanwhile, maybe only as it was being written. Not refused so restore reads again.
@@ -516,7 +516,7 @@ export class ThreadReadAhead {
       });
       if (settled) return;
       handle.promise.then(
-        (thread: SessionThread): void => finish({ kind: 'read', thread }),
+        (payload: ReadAheadPayload): void => finish({ kind: 'read', payload }),
         (error: unknown): void => finish({ kind: 'failed', error }),
       );
       void this.clock.sleep(this.limits.patienceMs, timerCtrl.signal).then((elapsed: boolean): void => {
