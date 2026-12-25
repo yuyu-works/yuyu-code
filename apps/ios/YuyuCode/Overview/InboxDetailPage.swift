@@ -287,13 +287,24 @@ struct InboxDetailPage: View {
     let lastMsg = item.sessionId.flatMap {
       asks.lastAgentMessage(item.host, $0) ?? app.overview.reply(hostId: item.host.id, sessionId: $0)
     }
-    let lastMessage = lastMsg?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? lastMsg : nil
+    let lastMessage: String? = lastMsg.flatMap { raw in
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? nil : trimmed
+    }
     let reason = tool.permissionReason
-    let prose = lastMessage ?? reason
+    let showSeparateReason = lastMessage != nil && reason != nil && lastMessage != reason
     let destructive = tool.effectivePermissionRisk == .destructive
     let words = Group {
-      if let prose, !prose.isEmpty {
-        reportText(prose, host: item.host)
+      if let lastMessage {
+        reportText(lastMessage, host: item.host)
+          .foregroundStyle(Palette.ink)
+          .lineSpacing(4)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 20)
+          .padding(.top, 14)
+      } else if let reason {
+        Text(verbatim: reason)
+          .font(Typography.scaled(16, relativeTo: .body))
           .foregroundStyle(Palette.ink)
           .lineSpacing(4)
           .fixedSize(horizontal: false, vertical: true)
@@ -330,14 +341,14 @@ struct InboxDetailPage: View {
           .background(Palette.card)
           .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
           .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
-        if lastMessage != nil, let reason {
+        if showSeparateReason, let reason {
           RequestWhy(text: Text(verbatim: reason), lines: nil)
         }
       }
       .padding(.horizontal, 16)
     } else {
       let rows = permissionFacts(
-        tool: tool, folder: item.folder, destructive: destructive, proseUsedDescription: lastMessage == nil)
+        tool: tool, folder: item.folder, destructive: destructive, proseUsedDescription: !showSeparateReason)
       InboxFactsCard(rows: rows)
         .padding(.horizontal, 16)
     }
@@ -1815,7 +1826,8 @@ struct InboxDetailPage: View {
             )
 
             if let context = record.context, !context.isEmpty {
-              reportText(context, host: host)
+              Text(verbatim: context)
+                .font(Typography.scaled(16, relativeTo: .body))
                 .foregroundStyle(Palette.ink)
                 .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)

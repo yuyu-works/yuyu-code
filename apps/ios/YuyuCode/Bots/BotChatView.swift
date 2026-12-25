@@ -2122,6 +2122,18 @@ struct BotWorkApprovalDock: View {
         .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
 
+        if case .permission(let tool)? = ask, let reason = tool.permissionReason {
+          RequestScroll {
+            Text(verbatim: reason)
+              .font(Typography.scaled(13, relativeTo: .footnote))
+              .foregroundStyle(Palette.threadMuted)
+              .lineSpacing(2)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .padding(.leading, 10)
+          .overlay(alignment: .leading) { Rectangle().fill(Palette.line).frame(width: 2) }
+        }
+
         if let failure {
           Banner(tone: .bad, icon: .alert) {
             Text(verbatim: failure).fixedSize(horizontal: false, vertical: true)
