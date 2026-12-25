@@ -1,7 +1,7 @@
 // What a sync takes for deleted. An item of a project that is not found may still exist: the
 // project is archived, removed, elsewhere or not read, or its files are. So memories only count as
 // deleted once they were deleted through Kettu, which the agent host notes, and a project's
-// metadata never.
+// metadata never. A plugin only counts once it was uninstalled, as its record may be lost too.
 
 import { decodeSyncItemId, type SyncRemoteItemMeta } from '@shared/config-sync'
 import type { HostSyncDeletedMemory, HostSyncMemoryEntry } from '@shared/config-sync-bridge'
@@ -54,6 +54,23 @@ export function mayStillExist(
   // A Bot's memories go with it.
   const [layer, botId] = record.itemId.split(':')
   return layer !== 'bot' || !items[`optional\0bot-persona:${botId}`]?.record.deleted
+}
+
+/**
+ * Tells whether a plugin that is not here was lost rather than uninstalled, which the agent host
+ * notes of each one. The first one is logged.
+ */
+export function lostPlugins(warn: (message: string) => void) {
+  let isSaid = false
+  return (
+    itemId: string,
+    { uninstalledPlugins }: Pick<ExportedSyncItems, 'uninstalledPlugins'>,
+  ): boolean => {
+    if (!uninstalledPlugins || uninstalledPlugins.includes(itemId)) return false
+    if (!isSaid) warn('Config sync kept a plugin that is gone here, but was not uninstalled')
+    isSaid = true
+    return true
+  }
 }
 
 /**

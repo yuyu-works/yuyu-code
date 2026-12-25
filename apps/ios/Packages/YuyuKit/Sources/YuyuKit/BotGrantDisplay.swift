@@ -238,6 +238,27 @@ public enum BotGrantDisplay {
     }
   }
 
+  /// Single-line target label for full-access confirmation alerts that always includes the
+  /// resolved computer name alongside project or folder paths.
+  public static func dialogTarget(
+    for grant: BotGrant,
+    in context: Context,
+    entireComputerLabel: String? = nil
+  ) -> String {
+    let resolved = resolve(grant, in: context)
+    switch grant {
+    case .computer:
+      return cardTitle(for: grant, in: context, entireComputerLabel: entireComputerLabel)
+    case .project, .folder:
+      if let detail = detail(for: grant, in: context), !detail.isEmpty {
+        return "\(resolved.name) (\(detail))"
+      }
+      return resolved.name
+    case .ssh, .mcpTool:
+      return resolved.name
+    }
+  }
+
   private static func nonEmpty(_ value: String?) -> String? {
     guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
     return value

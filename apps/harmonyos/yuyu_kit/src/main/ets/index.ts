@@ -203,3 +203,4 @@ export * from './team/TeamUpkeep';
 export * from './team/TeamVerdict';
 export * from './team/TeamWork';
 export * from './model/CardCopy';
+export * from './model/NewBotFormModel';

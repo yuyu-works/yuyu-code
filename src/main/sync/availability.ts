@@ -13,6 +13,13 @@ import type {
   SyncUnavailableItem,
   SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
+import {
+  effectiveSetting,
+  sameSettingValue,
+  type PluginSetting,
+  type PluginSettingValue,
+} from '@shared/plugin-settings'
+import type { PortablePluginItem } from './provider'
 
 type CollectionDomain = Exclude<ConfigSyncDomain, 'settings'>
 
@@ -38,6 +45,24 @@ export function isUntouchedItem(domain: CollectionDomain, itemId: string, value:
     meta.pinnedAt == null &&
     meta.groupName == null &&
     (!meta.folderName || meta.folderName.toLowerCase() === meta.name?.toLowerCase())
+  )
+}
+
+/** Whether a plugin is as its installation left it: its user chose nothing for it yet. */
+export function isAsInstalled(
+  { enabled, values, toolAgents, channelKinds = {} }: PortablePluginItem,
+  settings: readonly PluginSetting[],
+): boolean {
+  // A setting nobody touched is there too, with what it holds by itself.
+  const isUntouched = ([key, value]: [string, PluginSettingValue]): boolean =>
+    settings.some(
+      (setting) => setting.key === key && sameSettingValue(effectiveSetting(setting, null), value),
+    )
+  return (
+    enabled &&
+    toolAgents === 'all' &&
+    Object.keys(channelKinds).length === 0 &&
+    Object.entries(values).every(isUntouched)
   )
 }
 

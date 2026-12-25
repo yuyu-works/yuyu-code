@@ -142,7 +142,7 @@ import {
 } from './plugin-ui'
 import { backLabelForTab } from './item-page-model'
 import { InstalledItemPart } from './item-parts'
-import { ListingFrame, ListingSkeleton, Missing } from './parts'
+import { ListingFrame, ListingSkeleton, Missing, PluginsUnread } from './parts'
 import { KindTag } from './rows'
 import { ListedPluginUpdate } from './listed-plugin-update'
 import { SourceCopyLink } from './share-link'
@@ -1297,7 +1297,13 @@ export function PluginHome({
         label={backLabel ?? backLabelForTab(tab, t)}
         preserveLabel={Boolean(backLabel)}
       >
-        {plugins === null && !error ? <ListingSkeleton /> : <Missing back={back} />}
+        {plugins !== null ? (
+          <Missing back={back} />
+        ) : error ? (
+          <PluginsUnread error={error} />
+        ) : (
+          <ListingSkeleton />
+        )}
       </ListingFrame>
     )
   }
