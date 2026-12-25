@@ -395,4 +395,37 @@ describe('unseen session failure mark across release and restart', () => {
       expect(showsFailure(look())).toBe(false)
     }
   })
+
+  it('clears unseenError on an archived session and its child when unarchived', async () => {
+    const { sessions, file, turn, id, look } = await shownSession()
+    const child = await sessions.create(
+      { agentId: 'antigravity', projectPath: '/repo', parentId: id },
+      WINDOW,
+    )
+    sessions.show([child.id], WINDOW, true, [child.id])
+    await sessions.open(child.id)
+    await turn(child.id)
+
+    sessions.show([], WINDOW)
+    await turn(id, new Error('Parent failed'))
+    await turn(child.id, new Error('Child failed'))
+    expect(look().attention).toBe('error')
+    expect(sessions.summary(child.id).attention).toBe('error')
+
+    await sessions.archive(id)
+    await sessions.unarchive(id)
+    expect(look().attention).not.toBe('error')
+    expect(showsFailure(look())).toBe(false)
+    expect(sessions.summary(child.id).attention).not.toBe('error')
+    expect(showsFailure(sessions.summary(child.id))).toBe(false)
+
+    // Persisted index must also drop unseenError for both parent and child across restart.
+    await file.flushWritten()
+    const restarted = host()
+    await restarted.sessions.load()
+    expect(restarted.sessions.summary(id).attention).not.toBe('error')
+    expect(showsFailure(restarted.sessions.summary(id))).toBe(false)
+    expect(restarted.sessions.summary(child.id).attention).not.toBe('error')
+    expect(showsFailure(restarted.sessions.summary(child.id))).toBe(false)
+  })
 })

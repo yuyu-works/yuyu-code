@@ -42572,21 +42572,27 @@ export class SessionManager {
         if (!withoutAgent) throw error
       }
       let clearedAnyInterrupted = false
-      const clearedPrefixIds: string[] = []
+      const clearedDirtyIds: string[] = []
       for (const item of all) {
         this.dropContinue(item.id)
         this.dropFromUpdateAutoResumeQueue(item.id)
         this.releaseUpdateAutoResumeSlot(item.id)
-        if (this.clearPromptPrefix(item) && item.id !== sessionId && this.records.has(item.id)) {
-          clearedPrefixIds.push(item.id)
+        let dirtyItem = this.clearPromptPrefix(item)
+        if (item.unseenError) {
+          delete item.unseenError
+          dirtyItem = true
         }
         if (item.interrupted !== undefined) {
           delete item.interrupted
           clearedAnyInterrupted = true
+          dirtyItem = true
           const live = this.live.get(item.id)
           if (live && live.thread.session.interrupted) {
             this.update(live, { interrupted: null })
           }
+        }
+        if (dirtyItem && item.id !== sessionId && this.records.has(item.id)) {
+          clearedDirtyIds.push(item.id)
         }
       }
       const leftParentId = record.parentId
@@ -42604,7 +42610,7 @@ export class SessionManager {
       this.syncRecordWaitingDecision(record)
       this.syncSessionBusy(record.id)
       this.syncRunningSnapshot()
-      if (clearedPrefixIds.length > 0) this.saveIndex(clearedPrefixIds)
+      if (clearedDirtyIds.length > 0) this.saveIndex(clearedDirtyIds)
       // Broadcast updated `Project.lastActivityAt` before `session.summary` so lazy-archive clients
       // already hold the preserved activity timestamp before evicting the archived session.
       this.deps.projects.refreshActivity?.()
