@@ -1231,6 +1231,85 @@ describe("the owner's commands", () => {
   })
 })
 
+describe("a mode the owner picks in a session of their own that a Bot's message lowered", () => {
+  const own = { origin: 'user' as const, bot: undefined, botModeChosen: undefined }
+  const fromBot = (h: Host, text: string) =>
+    h.sessions.sendFromBot(CHAT, text, {
+      sessionId: 'bot-main',
+      title: 'Dev',
+      report: false,
+      bot: { id: 'bot-1', name: 'Dev', level: 'read' },
+    })
+  const goesOnIn = async (h: Host, mode: string) => {
+    await h.type('Go on')
+    await h.reached('Go on')
+    expect([h.modeFor('Go on'), h.agent.mode]).toEqual([mode, mode])
+  }
+
+  it('stays after a restart in the middle of it', async () => {
+    const botTurnRestore = { optionId: 'mode', value: FULL, applied: ASK }
+    const h = await setup(ASK, { ...own, botTurnRestore }, EVERY_MODE)
+    await h.sessions.setConfigOption(CHAT, 'mode', ASK)
+    await goesOnIn(h, ASK)
+    expect(h.agent.modes).not.toContain(FULL)
+  })
+
+  it('stays once the message is answered', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    await fromBot(h, 'What is new?')
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe(ASK)
+    await h.sessions.setConfigOption(CHAT, 'mode', ASK)
+    h.finish()
+    await h.idle()
+    await settled()
+    await goesOnIn(h, ASK)
+  })
+
+  it('is not what a message goes out in that was on its way already', async () => {
+    const h = await setup('acceptEdits', own, EVERY_MODE)
+    await h.type('Build it')
+    await h.reached('Build it')
+    h.finish()
+    await h.idle()
+    const lower = hold(h)
+    await fromBot(h, 'What is new?')
+    await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK]))
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    lower()
+    const arrive = hold(h)
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe(ASK)
+    arrive()
+    await picked
+    h.finish()
+    await h.idle()
+    await settled()
+    await goesOnIn(h, FULL)
+  })
+
+  it('is what comes back when the message came in as the agent took it', async () => {
+    const h = await setup(FULL, own, EVERY_MODE)
+    await h.type('Build it')
+    await h.reached('Build it')
+    h.finish()
+    await h.idle()
+    const arrive = hold(h)
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', 'acceptEdits')
+    await vi.waitFor(() => expect(h.agent.modes).toEqual(['acceptEdits']))
+    await fromBot(h, 'What is new?')
+    await settled()
+    arrive()
+    await picked
+    await h.reached('What is new?')
+    expect(h.modeFor('What is new?')).toBe(ASK)
+    h.finish()
+    await h.idle()
+    await settled()
+    await goesOnIn(h, 'acceptEdits')
+  })
+})
+
 describe('a mode a stopped turn left lowered', () => {
   /** The owner's turn waits for an answer in a session whose own mode is still to come back. */
   const lowered = async () => {

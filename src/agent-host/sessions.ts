@@ -41277,13 +41277,14 @@ export class SessionManager {
         if (opts.remember) this.rememberOption(live, option, value, live.thread.session.config)
         return
       }
-      // Theirs from here on, so the mode someone else's turn replaced does not come back over it.
+      const setsMode = option.category === 'mode' && typeof value === 'string'
       const picksOwnMode =
+        setsMode &&
         !opts.fromBotLevel &&
         (live.record.origin === 'bot_main' ||
-          (live.record.origin === 'bot_work' && !this.isBotWorkReadOnly(sessionId))) &&
-        option.category === 'mode' &&
-        typeof value === 'string'
+          (live.record.origin === 'bot_work' && !this.isBotWorkReadOnly(sessionId)))
+      // Theirs from here on, so the mode someone else's turn replaced does not come back over it.
+      const dropsRestore = picksOwnMode || (setsMode && opts.byOwner === true)
       if (
         harnessOf(live.record.agentId) === 'antigravity' &&
         option.category === 'mode' &&
@@ -41312,7 +41313,7 @@ export class SessionManager {
         live.record.worktree?.removed === 'branch' &&
         !isWorktreeUnreadable(live.record.worktree)
       ) {
-        if (picksOwnMode) delete live.record.botTurnRestore
+        if (dropsRestore) delete live.record.botTurnRestore
         return this.setOptionLocally(live, option, value, opts.remember)
       }
       // 未附着的 OMP 历史会话使用 Kettu 托管权限模式时，发消息前切换模式仅在本地更新并落盘，不提前触发 attachClosed。
@@ -41339,7 +41340,7 @@ export class SessionManager {
           live.routineUserTakenOver = true
           this.syncTaskModeOverride(live, value)
         }
-        if (picksOwnMode) delete live.record.botTurnRestore
+        if (dropsRestore) delete live.record.botTurnRestore
         if (live.saved) this.persist(live)
         if (picksOwnMode) {
           live.routineScope = null
@@ -41644,15 +41645,15 @@ export class SessionManager {
           live.routineUserTakenOver = true
           this.syncTaskModeOverride(live, value)
         }
+        if (dropsRestore && live.record.botTurnRestore) {
+          delete live.record.botTurnRestore
+          this.persist(live)
+        }
         // Bot 对话或 project 协作态 Bot 工作会话由用户主动切换原生权限模式后，解除历史 routineScope/routineMode 束缚并持久化。
         if (picksOwnMode) {
           live.routineScope = null
           live.routineMode = null
           if (live.outsideTurn) live.outsideTurn.before = live.outsideTurn.applied = null
-          if (live.record.botTurnRestore) {
-            delete live.record.botTurnRestore
-            this.persist(live)
-          }
           if (live.record.botWorkPermission) delete live.record.botWorkPermission
           if (!live.record.botModeChosen) {
             live.record.botModeChosen = true
@@ -45176,6 +45177,12 @@ export class SessionManager {
         live.record.bot?.botId === bot.id &&
         this.isBotWorkReadOnly(live.id)
       )
+    // Only once it is set does the session show which mode is the user's own.
+    const setting = needsBotClamp ? this.changing(live) : null
+    if (setting) {
+      void setting.then(() => this.drainInterSessionSync(live))
+      return false
+    }
     const plan = needsBotClamp
       ? this.botTurnPlan(live, bot.level, batch[0]!.from?.outside === true)
       : null
