@@ -167,6 +167,15 @@ export function optionalStashOid(o: Fields, key: string): string | undefined {
   return value.toLowerCase()
 }
 
+export function optionalCommitOid(o: Fields, key: string): string | undefined {
+  if (o[key] === undefined) return undefined
+  const value = string(o, key, 64)
+  if (!isValidStashOid(value) || /^0+$/.test(value)) {
+    throw invalidParams(`${key} must be a full commit id`)
+  }
+  return value.toLowerCase()
+}
+
 export function optionalTagNames(o: Fields, key: string): string[] | undefined {
   if (o[key] === undefined) return undefined
   if (!Array.isArray(o[key])) throw invalidParams(`${key} must be an array`)
