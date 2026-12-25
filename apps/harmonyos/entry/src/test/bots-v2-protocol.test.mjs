@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { openApp } from './app-store.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -1093,4 +1094,55 @@ test('AppStore resolves cross-host bot_work homeHostId without confusing duplica
   store.botSessions = [crossFromA, crossNoReq, crossUnknown];
   store.globalNeedItems();
   assert.equal(snapshotBuilds, 1, 'globalNeedItems should build host snapshots at most once per pass');
+});
+
+test('AppStore excludes computer-unpaired hosts from Bot home resolution and clears remoteAccessStatusByHost', () => {
+  const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const HOST_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const DEVICE_A = '11111111111111111111111111111111';
+  const { store } = openApp(new Map(), {
+    collectWaitingBotWork, buildGlobalNeedItems, isSessionPending, pendingAskReadKey,
+    writeAppearancePref: () => {}, writeStoredStringListPref: () => {},
+    APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: 'unsent', APPEARANCE_KEY_STAR_RECORD: 'stars',
+    relayRegions: { officialPinOf: () => null, knownRegionRows: () => [] },
+    shownHostName: (h) => h.name,
+  });
+
+  const savedA = { id: HOST_A, name: 'Studio A', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  const savedB = { id: HOST_B, name: 'Laptop B', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  store.showHost(savedA, 'connected');
+  store.showHost(savedB, 'connected');
+  store.bots = [
+    parseBotView(sampleBotWire({ id: 'bot-dev', name: 'Alpha Bot', mainSessionId: 's-main-a', chats: [] }), HOST_A),
+    parseBotView(sampleBotWire({ id: 'bot-dev', name: 'Beta Bot', mainSessionId: 's-main-b', chats: [] }), HOST_B),
+  ];
+  store.receiveUpdate(HOST_B, {
+    remoteChanged: {
+      state: 'on', hostName: 'Laptop B', online: [DEVICE_A],
+      devices: [{ id: DEVICE_A, name: 'Studio A', platform: 'macOS', kind: 'desktop', twoWayHostId: HOST_A }],
+      relay: { state: 'off' },
+    },
+  });
+  const crossRef = { botId: 'bot-dev', role: 'work', homeHostId: DEVICE_A, botName: 'Snapshot A' };
+  const directHostARef = { botId: 'bot-dev', role: 'work', homeHostId: HOST_A, botName: 'Snapshot A' };
+
+  // Ordinary disconnect keeps A recognized as paired Bot home host.
+  store.showHost(savedA, 'offline', 'stopping');
+  assert.equal(store.hasPairedHost(HOST_A), true);
+  assert.equal(store.resolveBotHomeHost(HOST_B, crossRef), HOST_A);
+  assert.equal(store.resolveBotForSession(HOST_B, crossRef)?.name, 'Alpha Bot');
+
+  // Unpaired by computer (removed / rejected / other_account) excludes A even while A stays in hosts list.
+  for (const reason of ['removed', 'rejected', 'other_account']) {
+    store.showHost(savedA, 'offline', reason);
+    assert.equal(store.hasPairedHost(HOST_A), false, reason);
+    assert.equal(store.resolveBotHomeHost(HOST_B, crossRef), DEVICE_A, reason);
+    assert.equal(store.resolveBotForSession(HOST_B, crossRef), undefined, reason);
+    assert.equal(store.resolveBotForSession(HOST_B, directHostARef), undefined, reason);
+  }
+
+  // When B itself is unpaired by the computer, its cached remoteAccessStatusByHost is cleared.
+  assert.ok(store.remoteAccessStatusByHost[HOST_B]);
+  store.showHost(savedB, 'offline', 'removed');
+  assert.equal(store.remoteAccessStatusByHost[HOST_B], undefined);
 });

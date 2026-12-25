@@ -21,6 +21,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 
 class HomeNeedsYouAggregationTest {
 
@@ -493,5 +494,51 @@ class HomeNeedsYouAggregationTest {
         val pairedRow = viaPairing.single()
         assertEquals("Alpha Bot", pairedRow.title)
         assertEquals(AppRoute.BotPage(hostA, sharedBotId), pairedRow.destination)
+
+        // Ordinary offline hostA stays recognized; computer-unpaired hostA (removed/rejected/other_account) is excluded.
+        val offlineRows = HomeNeedsYouAggregator.aggregate(
+            hosts = listOf(
+                HomeNeedsYouHostData(
+                    hostId = hostA,
+                    hostName = "Studio A",
+                    bots = listOf(alphaBot),
+                    isOnline = false,
+                    closingReason = ClosingReason.STOPPING,
+                ),
+                HomeNeedsYouHostData(
+                    hostId = hostB,
+                    hostName = "Laptop B",
+                    bots = listOf(betaBot),
+                    sessions = listOf(fromA.copy(bot = fromA.bot!!.copy(requestId = null))),
+                    pairedDeviceHostIds = mapOf(deviceA to hostA),
+                ),
+            ),
+        )
+        assertEquals(AppRoute.BotPage(hostA, sharedBotId), offlineRows.single().destination)
+
+        for (reason in listOf(ClosingReason.REMOVED, ClosingReason.REJECTED, ClosingReason.OTHER_ACCOUNT)) {
+            val unpairedRows = HomeNeedsYouAggregator.aggregate(
+                hosts = listOf(
+                    HomeNeedsYouHostData(
+                        hostId = hostA,
+                        hostName = "Studio A",
+                        bots = listOf(alphaBot),
+                        isOnline = false,
+                        closingReason = reason,
+                    ),
+                    HomeNeedsYouHostData(
+                        hostId = hostB,
+                        hostName = "Laptop B",
+                        bots = listOf(betaBot),
+                        sessions = listOf(fromA.copy(bot = fromA.bot!!.copy(requestId = null))),
+                        pairedDeviceHostIds = mapOf(deviceA to hostA),
+                    ),
+                ),
+            )
+            val row = unpairedRows.single()
+            assertEquals("Snapshot A", row.title)
+            assertEquals(null, (row.kind as HomeNeedsYouItem.Kind.Session).bot)
+            assertEquals(AppRoute.Session(SessionRef(hostB, "s-work-a")), row.destination)
+        }
     }
 }

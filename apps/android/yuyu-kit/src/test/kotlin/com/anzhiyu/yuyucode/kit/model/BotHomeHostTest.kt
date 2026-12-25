@@ -2,8 +2,11 @@ package com.anzhiyu.yuyucode.kit.model
 
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import kotlinx.serialization.decodeFromString
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason as RemoteClosingReason
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class BotHomeHostTest {
@@ -212,5 +215,21 @@ class BotHomeHostTest {
         }
         assertEquals(hostA, resolved)
         assertEquals(1, buildCount)
+    }
+
+    @Test
+    fun `isPairedBotHomeHost excludes removed, rejected, and other-account hosts while keeping offline hosts`() {
+        // Connected and ordinary offline/reconnecting reasons remain paired.
+        assertTrue(isPairedBotHomeHost(closingReason = null))
+        assertTrue(isPairedBotHomeHost(closingReason = RemoteClosingReason.REMOTE_OFF))
+        assertTrue(isPairedBotHomeHost(closingReason = RemoteClosingReason.STOPPING))
+        assertTrue(isPairedBotHomeHost(closingReason = RemoteClosingReason.UNAVAILABLE))
+        assertTrue(isPairedBotHomeHost(closingReason = RemoteClosingReason.UPDATE_HOST))
+
+        // Unpaired / rejected / other-account / persisted wasRemoved are excluded.
+        assertFalse(isPairedBotHomeHost(closingReason = RemoteClosingReason.REMOVED))
+        assertFalse(isPairedBotHomeHost(closingReason = RemoteClosingReason.REJECTED))
+        assertFalse(isPairedBotHomeHost(closingReason = RemoteClosingReason.OTHER_ACCOUNT))
+        assertFalse(isPairedBotHomeHost(closingReason = null, wasRemoved = true))
     }
 }

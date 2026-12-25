@@ -1254,7 +1254,11 @@ internal fun NeedItemMark(
 ) {
     val colors = Palette.colors
     val avatarHost = bot?.let {
-        if (it.hostId == item.host.id) item.host else item.host.app?.hostById(it.hostId)
+        if (it.hostId == item.host.id) {
+            item.host.takeIf { h -> h.isPairedBotHomeHost }
+        } else {
+            item.host.app?.pairedBotHomeHostById(it.hostId)
+        }
     }
     if (bot != null && bot.bot != null && avatarHost != null) {
         BotAvatarView(

@@ -1,5 +1,19 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason as RemoteClosingReason
+
+/**
+ * Whether a host is still paired to this device and eligible to act as a Bot's home computer.
+ * Offline/reconnecting hosts remain paired; computers that removed/rejected this device or
+ * signed in to another account do not.
+ */
+fun isPairedBotHomeHost(
+    closingReason: RemoteClosingReason?,
+    wasRemoved: Boolean = false,
+): Boolean = !wasRemoved &&
+    closingReason?.forgetsDevice != true &&
+    closingReason != RemoteClosingReason.OTHER_ACCOUNT
+
 /** Per-host ownership snapshot used by [resolveBotHomeHost]. */
 data class BotHomeHostSnapshot(
     val hostId: String,

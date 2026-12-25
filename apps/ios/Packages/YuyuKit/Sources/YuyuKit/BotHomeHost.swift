@@ -37,6 +37,16 @@ public struct BotHomeHostSnapshot: Hashable, Sendable {
 /// same device ID). An unresolved ID stays as-is so another computer's Bot is never mistaken for
 /// a synced Bot with the same ID on the session's own host.
 public enum BotHomeHost {
+  /// Whether a host is still paired to this device and eligible to act as a Bot's home computer.
+  /// Offline/reconnecting hosts remain paired; computers that removed/rejected this device or
+  /// signed in to another account do not.
+  public static func isPairedBotHomeHost(
+    closing: ClosingReason?,
+    wasRemoved: Bool = false
+  ) -> Bool {
+    !wasRemoved && closing?.forgetsDevice != true && closing != .otherAccount
+  }
+
   /// Extracts confirmed two-way pairing links (`device.id -> device.twoWayHostId`) from paired devices.
   public static func pairedDeviceHostIds(from devices: [PairedDevice]) -> [String: String] {
     var out: [String: String] = [:]

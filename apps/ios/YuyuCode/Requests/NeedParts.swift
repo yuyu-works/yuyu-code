@@ -170,7 +170,7 @@ struct NeedMark: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    if let bot, let shown = bot.bot, let homeHost = app.host(bot.ref.hostId) {
+    if let bot, let shown = bot.bot, let homeHost = app.pairedBotHomeHost(bot.ref.hostId) {
       BotAvatarView(avatar: shown.avatar, size: size, host: homeHost, botId: shown.id, fallbackName: bot.name)
     } else {
       switch item.kind {

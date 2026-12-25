@@ -1469,6 +1469,7 @@ export struct SessionDetailPage {
   private activeBotName(): string {
     const botRef = this.store.activeSummary?.bot;
     if (botRef === undefined || botRef.botId.length === 0) return '';
+    if (!this.canOpenActiveBot()) return botRef.botName ?? '';
     return this.store.botById(this.activeBotHomeHostId(), botRef.botId)?.name ?? botRef.botName ?? '';
   }
 
@@ -2950,8 +2951,8 @@ export struct SessionDetailPage {
           canFork: this.canForkSession(),
           canMute: this.store.canMuteHost(this.resolvedHostId()),
           isMuted: this.store.isSessionMuted(this.sessionId),
-          hasBot: this.store.activeSummary?.bot?.botId !== undefined &&
-            this.store.botById(this.activeBotHomeHostId(), this.store.activeSummary.bot.botId) !== undefined,
+          hasBot: this.canOpenActiveBot() &&
+            this.store.botById(this.activeBotHomeHostId(), this.store.activeSummary!.bot!.botId) !== undefined,
           outlineCount: this.outlineEntries.length,
           supportsBranches: this.supportsNativeBranches(),
           palette: this.palette,

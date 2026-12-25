@@ -316,7 +316,7 @@ extension AppModel {
   ) -> BotView? {
     guard let ref = summary.bot else { return nil }
     let homeId = resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshotsProvider)
-    return self.host(homeId)?.bot(ref.botId)
+    return self.pairedBotHomeHost(homeId)?.bot(ref.botId)
   }
 
   private func botDisplayName(

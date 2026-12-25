@@ -27,6 +27,10 @@ import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.model.PairedDevice
+import com.anzhiyu.yuyucode.kit.model.RemoteAccessStatus
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import org.junit.jupiter.api.Assertions.assertNull
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
@@ -441,6 +445,58 @@ class BotV3ProtocolParityTest {
             val ctxUnknown = resolveExternalSessionContext(hostBId, "s-work-unknown", hostStatesById)
             assertEquals(deviceUnknown, ctxUnknown?.botHomeHostId)
             assertEquals(false, ctxUnknown?.botKnown)
+
+            // 4. Ordinary offline closing keeps hostA recognized, while REMOVED/REJECTED/OTHER_ACCOUNT
+            //    excludes hostA from snapshots, NeedItem, and external context.
+            val offlineStates = mapOf(
+                hostAId to stateA.copy(closingReason = ClosingReason.STOPPING),
+                hostBId to stateB,
+            )
+            assertEquals(hostAId, itemA.bot(offlineStates)?.hostId)
+            assertEquals("Alpha Bot", itemA.bot(offlineStates)?.name)
+            assertEquals(AppRoute.BotPage(hostAId, sharedBotId), itemA.openRoute(offlineStates))
+
+            for (reason in listOf(ClosingReason.REMOVED, ClosingReason.REJECTED, ClosingReason.OTHER_ACCOUNT)) {
+                val unpairedStates = mapOf(
+                    hostAId to stateA.copy(closingReason = reason),
+                    hostBId to stateB,
+                )
+                assertTrue(buildBotHomeHostSnapshots(unpairedStates).none { it.hostId == hostAId })
+                val unpairedNeedBot = itemA.bot(unpairedStates)
+                assertEquals(deviceA, unpairedNeedBot?.hostId)
+                assertNull(unpairedNeedBot?.bot)
+                assertEquals(AppRoute.Session(SessionRef(hostBId, "s-work-a")), itemA.openRoute(unpairedStates))
+                val unpairedCtx = resolveExternalSessionContext(hostBId, "s-work-a", unpairedStates)
+                assertEquals(deviceA, unpairedCtx?.botHomeHostId)
+                assertEquals(false, unpairedCtx?.botKnown)
+            }
+
+            // 5. HostModel clears pairedDeviceHostIds when closed with REMOVED/REJECTED/OTHER_ACCOUNT,
+            //    and preserves them on ordinary STOPPING disconnect.
+            val sampleStatus = RemoteAccessStatus(
+                state = "on",
+                hostName = "Laptop B",
+                systemName = "Laptop B",
+                devices = listOf(
+                    PairedDevice(
+                        id = deviceA,
+                        name = "Studio A",
+                        kind = "desktop",
+                        platform = "macOS",
+                        twoWayHostId = hostAId,
+                    ),
+                ),
+            )
+            hostBModel.applyRemoteStatus(sampleStatus)
+            assertEquals(mapOf(deviceA to hostAId), hostBModel.state.value.pairedDeviceHostIds)
+            hostBModel.handleChannelMessage(ChannelMessage.Closing(ClosingReason.STOPPING))
+            assertEquals(mapOf(deviceA to hostAId), hostBModel.state.value.pairedDeviceHostIds)
+            for (reason in listOf(ClosingReason.OTHER_ACCOUNT, ClosingReason.REJECTED, ClosingReason.REMOVED)) {
+                hostBModel.applyRemoteStatus(sampleStatus)
+                assertEquals(mapOf(deviceA to hostAId), hostBModel.state.value.pairedDeviceHostIds)
+                hostBModel.handleChannelMessage(ChannelMessage.Closing(reason))
+                assertTrue(hostBModel.state.value.pairedDeviceHostIds.isEmpty())
+            }
         } finally {
             hostBModel.stop()
         }

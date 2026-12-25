@@ -832,6 +832,10 @@ data class HostUiState(
     val canRetry: Boolean
         get() = linkVisual != HostLinkVisual.Online && closingReason?.forgetsDevice != true
 
+    /** Whether this computer is still paired to this device as a recognizable Bot home host. */
+    val isPairedBotHomeHost: Boolean
+        get() = com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(closingReason)
+
     /**
      * Produces a clear, specific explanation when the computer is offline or reconnection fails.
      */
@@ -1898,8 +1902,12 @@ class HostModel(
                 it.copy(retryAttempt = msg.attempt, retryUntilMs = msg.untilEpochMs)
             }
             is ChannelMessage.Closing -> {
+                val clearPairedLinks = !com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(msg.reason)
                 _state.update { cur ->
-                    val updated = cur.copy(closingReason = msg.reason)
+                    val updated = cur.copy(
+                        closingReason = msg.reason,
+                        pairedDeviceHostIds = if (clearPairedLinks) emptyMap() else cur.pairedDeviceHostIds,
+                    )
                     updated.copy(reachLabel = updated.displayReachLabel(currentRegionSnapshot(), currentRelayMain()))
                 }
                 if (msg.reason.forgetsDevice) {
@@ -1933,6 +1941,7 @@ class HostModel(
                             browserTabsBySession = emptyMap(),
                             sessionViewers = emptyMap(),
                             sshServers = emptyList(),
+                            pairedDeviceHostIds = emptyMap(),
                         )
                     }
                     publishCache()
@@ -3144,6 +3153,13 @@ class HostModel(
     /** True when the paired computer explicitly forgot/removed this device and local caches were wiped. */
     internal val isDeviceForgotten: Boolean
         get() = currentKnownHost.wasRemoved || _state.value.closingReason?.forgetsDevice == true
+
+    /** Whether this computer is still paired to this device as a recognizable Bot home host. */
+    internal val isPairedBotHomeHost: Boolean
+        get() = com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(
+            closingReason = _state.value.closingReason,
+            wasRemoved = currentKnownHost.wasRemoved,
+        )
 
     /** Whether the session's page is open, which shows it while the app is in front. */
     fun isShowing(sessionId: String): Boolean = sessionModels[sessionId]?.isOnScreen == true

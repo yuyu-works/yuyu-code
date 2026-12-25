@@ -554,7 +554,7 @@ struct ProjectPage: View {
     return activeSummaries.compactMap { summary -> ProjectBotWorkItem? in
       guard let ref = summary.bot else { return nil }
       let homeId = app.resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshots)
-      guard let home = app.host(homeId), let bot = home.bot(ref.botId) else { return nil }
+      guard let home = app.pairedBotHomeHost(homeId), let bot = home.bot(ref.botId) else { return nil }
       return ProjectBotWorkItem(bot: bot, home: home, summary: summary)
     }
   }

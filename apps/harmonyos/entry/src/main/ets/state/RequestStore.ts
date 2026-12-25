@@ -5,6 +5,7 @@ import {
   allBotChats,
   buildBotHomeHostSnapshots,
   buildHomeGroups,
+  isPairedBotHomeHost,
   rawSessionIdOf,
   resolveBotHomeHost,
   routineRowStatus,
@@ -340,7 +341,7 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
     if (!allowHost(bs.hostId) || !isSessionPending(bs)) continue;
     if (seenSessionIds.has(bs.id)) continue;
     const resolvedHomeHostId = resolveBotHomeHost(bs.hostId, bs.bot, homeHostSnapshots);
-    const matchedBot = bs.bot !== undefined
+    const matchedBot = bs.bot !== undefined && isPairedBotHomeHost(hostMap.get(resolvedHomeHostId))
       ? input.bots.find((b: BotView): boolean => b.hostId === resolvedHomeHostId && b.id === bs.bot?.botId)
       : undefined;
     pushSessionItem(

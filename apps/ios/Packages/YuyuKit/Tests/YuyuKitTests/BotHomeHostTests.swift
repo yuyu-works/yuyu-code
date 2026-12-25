@@ -196,4 +196,49 @@ struct BotHomeHostTests {
     #expect(resolved == hostA)
     #expect(buildCount == 1)
   }
+
+  @Test func excludesUnpairedHostsWhileKeepingOfflineHosts() {
+    // Connected and ordinary offline/reconnecting reasons remain paired.
+    #expect(BotHomeHost.isPairedBotHomeHost(closing: nil))
+    #expect(BotHomeHost.isPairedBotHomeHost(closing: .remoteOff))
+    #expect(BotHomeHost.isPairedBotHomeHost(closing: .stopping))
+    #expect(BotHomeHost.isPairedBotHomeHost(closing: .unavailable))
+    #expect(BotHomeHost.isPairedBotHomeHost(closing: .updateHost))
+
+    // Unpaired / rejected / other-account / wasRemoved are excluded.
+    #expect(!BotHomeHost.isPairedBotHomeHost(closing: .removed))
+    #expect(!BotHomeHost.isPairedBotHomeHost(closing: .rejected))
+    #expect(!BotHomeHost.isPairedBotHomeHost(closing: .otherAccount))
+    #expect(!BotHomeHost.isPairedBotHomeHost(closing: nil, wasRemoved: true))
+
+    let workRef = BotSessionRef(botId: botId, role: .work, requestId: "req-a1", homeHostId: deviceA)
+    let allHosts: [(closing: ClosingReason?, snapshot: BotHomeHostSnapshot)] = [
+      (
+        closing: .stopping,
+        snapshot: BotHomeHostSnapshot(hostId: hostA, botIds: [botId], botRequestIds: ["req-a1"])
+      ),
+      (
+        closing: nil,
+        snapshot: BotHomeHostSnapshot(
+          hostId: hostB,
+          pairedDeviceHostIds: [deviceA: hostA],
+          botIds: [botId]
+        )
+      ),
+    ]
+    let offlineSnapshots = allHosts.compactMap { entry in
+      BotHomeHost.isPairedBotHomeHost(closing: entry.closing) ? entry.snapshot : nil
+    }
+    #expect(BotHomeHost.resolve(sessionHostId: hostB, bot: workRef, hosts: offlineSnapshots) == hostA)
+
+    for reason: ClosingReason in [.removed, .rejected, .otherAccount] {
+      let filtered = [
+        (closing: Optional(reason), snapshot: allHosts[0].snapshot),
+        allHosts[1],
+      ].compactMap { entry in
+        BotHomeHost.isPairedBotHomeHost(closing: entry.closing) ? entry.snapshot : nil
+      }
+      #expect(BotHomeHost.resolve(sessionHostId: hostB, bot: workRef, hosts: filtered) == deviceA)
+    }
+  }
 }

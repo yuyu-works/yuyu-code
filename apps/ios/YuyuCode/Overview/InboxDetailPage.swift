@@ -293,7 +293,7 @@ struct InboxDetailPage: View {
             readingHeader(
               agentId: agentId,
               bot: bot?.bot,
-              botHost: bot.flatMap { app.host($0.ref.hostId) },
+              botHost: bot.flatMap { app.pairedBotHomeHost($0.ref.hostId) },
               agentName: agentName,
               host: item.host,
               tagLabel: tag.label,

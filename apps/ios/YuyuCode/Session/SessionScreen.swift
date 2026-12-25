@@ -319,7 +319,7 @@ struct SessionScreen: View {
   private var botWorkHeaderPillView: AnyView? {
     guard showsBotWorkPill else { return nil }
     let botRef = summary?.bot
-    let homeHost = botRef.flatMap { app.host(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
+    let homeHost = botRef.flatMap { app.pairedBotHomeHost(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
     let bot = botRef.flatMap { homeHost?.bot($0.botId) }
     let botName = bot?.name ?? botRef?.botName ?? String(localized: "Bot")
     let openChat: (() -> Void)? =
@@ -1794,7 +1794,7 @@ struct SessionScreen: View {
     let botTarget: BotRef? = {
       guard summary.isBotWork, let ref = summary.bot else { return nil }
       let homeId = app.resolveBotHomeHost(for: ref, on: model.host.id)
-      guard app.host(homeId)?.bot(ref.botId) != nil else { return nil }
+      guard app.pairedBotHomeHost(homeId)?.bot(ref.botId) != nil else { return nil }
       return BotRef(hostId: homeId, botId: ref.botId)
     }()
     let projectTarget =

@@ -1720,6 +1720,9 @@ class AppModel(val context: Context) {
 
     fun hostById(id: String): HostModel? = hostModels[id]
 
+    fun pairedBotHomeHostById(id: String): HostModel? =
+        hostModels[id]?.takeIf { it.isPairedBotHomeHost }
+
     fun finishWelcome() {
         _state.update { it.copy(phase = AppPhase.Main, scannerRequest = null) }
         if (teams.invitation.isOverWelcome) showInvitation()
@@ -4598,7 +4601,9 @@ internal fun resolveExternalSessionContext(
     val requestedBotId = botRef?.botId
     val (resolvedBotHomeId, resolvedBot) = when {
         !requestedBotId.isNullOrEmpty() -> {
-            val onHome = hostStatesById[requestedBotHomeId]?.bot(requestedBotId)
+            val onHome = hostStatesById[requestedBotHomeId]
+                ?.takeIf { it.isPairedBotHomeHost }
+                ?.bot(requestedBotId)
             requestedBotHomeId to onHome
         }
         origin == SessionOrigin.BOT_MAIN && matchedBotBySession != null -> hostId to matchedBotBySession
@@ -4638,7 +4643,8 @@ internal fun resolveExternalSessionContext(
 
 internal fun buildBotHomeHostSnapshots(
     hostStatesById: Map<String, HostUiState>,
-): List<BotHomeHostSnapshot> = hostStatesById.map { (id, st) ->
+): List<BotHomeHostSnapshot> = hostStatesById.mapNotNull { (id, st) ->
+    if (!st.isPairedBotHomeHost) return@mapNotNull null
     BotHomeHostSnapshot(
         hostId = id,
         pairedDeviceHostIds = st.pairedDeviceHostIds,

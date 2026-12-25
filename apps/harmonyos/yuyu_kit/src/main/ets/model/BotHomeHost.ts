@@ -26,6 +26,19 @@ export interface BotHomeHostSnapshot {
 
 export type BotHomeHostSnapshotProvider = () => ReadonlyArray<BotHomeHostSnapshot>;
 
+/**
+ * Whether a host is still paired to this device and eligible to act as a Bot's home computer.
+ * Offline/reconnecting hosts remain paired; computers that removed/rejected this device or
+ * signed in to another account do not.
+ */
+export function isPairedBotHomeHost(host: HostSummary | undefined): boolean {
+  if (host === undefined) return false;
+  if (host.signal === 'connected') return true;
+  return host.connectionReason !== 'removed' &&
+    host.connectionReason !== 'rejected' &&
+    host.connectionReason !== 'other_account';
+}
+
 function nonEmpty(value: string | null | undefined): string | null {
   if (value === undefined || value === null) return null;
   const trimmed = value.trim();
@@ -93,6 +106,7 @@ export function buildBotHomeHostSnapshots(
 
   const snapshots: BotHomeHostSnapshot[] = [];
   for (let i = 0; i < hosts.length; i++) {
+    if (!isPairedBotHomeHost(hosts[i])) continue;
     const hostId = hosts[i].id;
     const status = remoteAccessStatusByHost !== undefined ? remoteAccessStatusByHost[hostId] : undefined;
     const snap: BotHomeHostSnapshot = {

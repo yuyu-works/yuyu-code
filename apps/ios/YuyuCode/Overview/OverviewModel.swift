@@ -359,7 +359,7 @@ struct RunningNowItem: Identifiable {
   ) -> NeedBot? {
     guard summary.origin == .botMain || summary.origin == .botWork, let ref = summary.bot else { return nil }
     let homeId = app.resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshotsProvider)
-    let bot = app.host(homeId)?.bot(ref.botId)
+    let bot = app.pairedBotHomeHost(homeId)?.bot(ref.botId)
     let name = bot?.name ?? ref.botName ?? String(localized: "Bot")
     let chatId = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id)?.id : nil
     return NeedBot(ref: BotRef(hostId: homeId, botId: ref.botId), bot: bot, name: name, chatId: chatId)
@@ -385,7 +385,7 @@ struct RunningNowItem: Identifiable {
     case .task(let task):
       app.open(TaskRef(hostId: host.id, taskId: task.id))
     case .session(let summary, let bot):
-      if let bot, app.host(bot.ref.hostId) != nil {
+      if let bot, app.pairedBotHomeHost(bot.ref.hostId) != nil {
         if let chatId = bot.chatId {
           app.open(.botChat(BotChatRoute(hostId: bot.ref.hostId, botId: bot.ref.botId, chatId: chatId)))
         } else {

@@ -1128,7 +1128,7 @@ struct BotWorkReadOnlyPermissionCard: View {
 
   var body: some View {
     let resolvedRef = botRef
-    let homeHost = resolvedRef.flatMap { app.host(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
+    let homeHost = resolvedRef.flatMap { app.pairedBotHomeHost(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
     let bot = resolvedRef.flatMap { homeHost?.bot($0.botId) }
     let botName = bot?.name ?? resolvedRef?.botName ?? String(localized: "Bot")
     let workRequest = homeHost.flatMap {
@@ -1222,7 +1222,7 @@ struct BotWorkReadOnlyBar: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
     let resolvedRef = botRef
-    let homeHost = resolvedRef.flatMap { app.host(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
+    let homeHost = resolvedRef.flatMap { app.pairedBotHomeHost(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
     let bot = resolvedRef.flatMap { homeHost?.bot($0.botId) }
     let botName = bot?.name ?? resolvedRef?.botName ?? String(localized: "Bot")
     let workRequest = homeHost.flatMap {

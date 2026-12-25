@@ -144,6 +144,7 @@ import {
   BotHomeHostSnapshot,
   BotHomeHostSnapshotProvider,
   buildBotHomeHostSnapshots,
+  isPairedBotHomeHost,
   resolveBotHomeHost,
   resolveBotWorkApprovalRoute,
   selectTurnCompletionRequest,
@@ -4525,7 +4526,7 @@ export class AppStore {
 
   hasPairedHost(hostId: string): boolean {
     for (let i = 0; i < this.hosts.length; i++) {
-      if (this.hosts[i].id === hostId) return true;
+      if (this.hosts[i].id === hostId) return isPairedBotHomeHost(this.hosts[i]);
     }
     return false;
   }
@@ -4558,7 +4559,9 @@ export class AppStore {
     snapshots?: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider,
   ): BotView | undefined {
     if (botRef === undefined || botRef.botId.length === 0) return undefined;
-    return this.botById(this.resolveBotHomeHost(sessionHostId, botRef, snapshots), botRef.botId);
+    const homeHostId = this.resolveBotHomeHost(sessionHostId, botRef, snapshots);
+    if (!this.hasPairedHost(homeHostId)) return undefined;
+    return this.botById(homeHostId, botRef.botId);
   }
 
   waitingBotWorkItems(bots: BotView[]): WaitingBotWorkItem[] {
@@ -10847,7 +10850,8 @@ export class AppStore {
     if (signal !== 'connected') {
       this.setHostSlow(host.id, false);
     }
-    if (signal !== 'connected' && (reason === 'removed' || reason === 'rejected' || reason === 'other_account')) {
+    if (!isPairedBotHomeHost(next)) {
+      this.remoteAccessStatusByHost = recordDropKey(this.remoteAccessStatusByHost, host.id);
       this.botAvatars = recordDropPrefix(this.botAvatars, host.id + '/');
       this.botAvatarImages?.evictHost(host.id);
     }

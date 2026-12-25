@@ -502,6 +502,11 @@ final class HostModel: Identifiable {
   /// The host removed this device; it can be paired again or removed here too.
   var wasRemoved: Bool { closing == .removed }
 
+  /// Whether this computer is still paired to this device as a recognizable Bot home host.
+  var isPairedBotHomeHost: Bool {
+    BotHomeHost.isPairedBotHomeHost(closing: closing, wasRemoved: wasRemoved)
+  }
+
   /// One session's summary, which a view that reads it here is drawn again for only when that
   /// summary changes, where reading `summaries` draws it again on any session's change.
   func summary(_ id: String) -> SessionSummary? { summaryById[id] }
@@ -2215,6 +2220,9 @@ final class HostModel: Identifiable {
       terminalFeed?.yield(.terminalsRestarted(ids))
     case .closing(let reason):
       closing = reason
+      if !BotHomeHost.isPairedBotHomeHost(closing: reason) {
+        pairedDeviceHostIds = [:]
+      }
       cache.closed(reason)
       if reason == .otherAccount {
         cache.resetSessionsRevision()

@@ -31,6 +31,7 @@ export struct NeedSourceMark {
   private matchedBot(): BotView | undefined {
     if (this.item.botId === undefined) return undefined;
     const homeId = this.item.botHomeHostId ?? this.item.hostId;
+    if (!this.store.hasPairedHost(homeId)) return undefined;
     return this.store.botById(homeId, this.item.botId);
   }
 

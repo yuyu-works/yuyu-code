@@ -154,3 +154,67 @@ test('resolveBotHomeHost skips snapshot provider when homeHostId is absent or bl
   assert.equal(resolved, HOST_A);
   assert.equal(buildCount, 1);
 });
+
+test('isPairedBotHomeHost and buildBotHomeHostSnapshots exclude unpaired hosts while keeping offline hosts', () => {
+  assert.equal(typeof kit.isPairedBotHomeHost, 'function');
+  const hostSummary = (id, signal, connectionReason) => ({
+    id,
+    name: id,
+    version: '0.2.6',
+    platform: 'darwin',
+    connection: signal === 'connected' ? 'direct' : 'offline',
+    signal,
+    connectionReason,
+    latencyMs: null,
+    addresses: [],
+    activeSessions: 0,
+    needsYouCount: 0,
+    pairedAt: 1,
+  });
+
+  // Connected and ordinary offline/reconnecting hosts remain paired.
+  assert.equal(kit.isPairedBotHomeHost(undefined), false);
+  assert.equal(kit.isPairedBotHomeHost(hostSummary(HOST_A, 'connected', undefined)), true);
+  assert.equal(kit.isPairedBotHomeHost(hostSummary(HOST_A, 'offline', undefined)), true);
+  assert.equal(kit.isPairedBotHomeHost(hostSummary(HOST_A, 'reconnecting', 'stopping')), true);
+  assert.equal(kit.isPairedBotHomeHost(hostSummary(HOST_A, 'offline', 'remote_off')), true);
+  assert.equal(kit.isPairedBotHomeHost(hostSummary(HOST_A, 'offline', 'update_host')), true);
+
+  // Unpaired / rejected / other-account hosts are excluded.
+  for (const reason of ['removed', 'rejected', 'other_account']) {
+    assert.equal(kit.isPairedBotHomeHost(hostSummary(HOST_A, 'offline', reason)), false, reason);
+  }
+
+  const workRef = { botId: BOT_ID, role: 'work', homeHostId: DEVICE_A, requestId: 'req-a1' };
+  const bots = [
+    { id: BOT_ID, hostId: HOST_A, name: 'Alpha' },
+    { id: BOT_ID, hostId: HOST_B, name: 'Beta' },
+  ];
+  const requests = [{ id: 'req-a1', hostId: HOST_A, botId: BOT_ID }];
+  const remoteStatus = {
+    [HOST_B]: { enabled: true, devices: [{ id: DEVICE_A, name: 'Studio A', twoWayHostId: HOST_A }] },
+  };
+
+  // Ordinary offline host A still resolves via two-way pairing / requests.
+  const offlineSnapshots = kit.buildBotHomeHostSnapshots(
+    [hostSummary(HOST_A, 'offline', 'stopping'), hostSummary(HOST_B, 'connected', undefined)],
+    bots,
+    requests,
+    [],
+    remoteStatus,
+  );
+  assert.equal(kit.resolveBotHomeHost(HOST_B, workRef, offlineSnapshots), HOST_A);
+
+  // Unpaired host A (removed / rejected / other_account) is excluded from snapshots even while still listed.
+  for (const reason of ['removed', 'rejected', 'other_account']) {
+    const unpairedSnapshots = kit.buildBotHomeHostSnapshots(
+      [hostSummary(HOST_A, 'offline', reason), hostSummary(HOST_B, 'connected', undefined)],
+      bots,
+      requests,
+      [],
+      remoteStatus,
+    );
+    assert.equal(unpairedSnapshots.some((s) => s.hostId === HOST_A), false, reason);
+    assert.equal(kit.resolveBotHomeHost(HOST_B, workRef, unpairedSnapshots), DEVICE_A, reason);
+  }
+});

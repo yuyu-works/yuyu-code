@@ -128,7 +128,7 @@ struct RequestSheet: View {
   private func openWords(_ item: NeedItem) -> Text? {
     switch item.kind {
     case .session:
-      if let bot = item.bot(in: app), app.host(bot.ref.hostId) != nil { return Text("Open \(bot.name)") }
+      if let bot = item.bot(in: app), app.pairedBotHomeHost(bot.ref.hostId) != nil { return Text("Open \(bot.name)") }
       return Text("Open session")
     case .run: return Text("Open run")
     case .task: return nil

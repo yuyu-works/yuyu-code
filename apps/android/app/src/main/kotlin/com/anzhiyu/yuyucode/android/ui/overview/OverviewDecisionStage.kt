@@ -313,7 +313,7 @@ internal fun OverviewDecisionStage(
                 val label = when (item.entry.needItem.kind) {
                     is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
                     is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
-                    else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates.containsKey(it.hostId) } == true) {
+                    else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) {
                         YuyuStrings.t("Open Bot")
                     } else {
                         YuyuStrings.t("Open session")
@@ -1479,7 +1479,7 @@ private fun BlockingStageBody(
 private fun openSourceLabel(needItem: NeedItem, allHostStates: Map<String, HostUiState>): String = when (needItem.kind) {
     is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
     is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
-    else -> if (needItem.bot(allHostStates)?.let { allHostStates.containsKey(it.hostId) } == true) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
+    else -> if (needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
 }
 
 @Composable

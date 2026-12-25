@@ -166,6 +166,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.collectSessionProjectRoots
 import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
+import com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
@@ -1247,8 +1248,15 @@ fun SessionScreen(
                 hostStatesById = crossHostBotStates,
             )
         }
-        val pairedBotHomeHost = remember(botHomeHostId, host.id, crossHostBotHosts) {
-            if (botHomeHostId == host.id) host else app.hostById(botHomeHostId)
+        val pairedBotHomeHost = remember(botHomeHostId, host.id, crossHostBotHosts, crossHostBotStates) {
+            val candidate = if (botHomeHostId == host.id) host else app.hostById(botHomeHostId)
+            val candidateState = candidate?.let { crossHostBotStates[it.id] ?: it.state.value }
+            candidate?.takeIf {
+                isPairedBotHomeHost(
+                    closingReason = candidateState?.closingReason,
+                    wasRemoved = it.isDeviceForgotten,
+                )
+            }
         }
         val botHomeState = pairedBotHomeHost?.let { h ->
             crossHostBotStates[h.id] ?: h.state.value

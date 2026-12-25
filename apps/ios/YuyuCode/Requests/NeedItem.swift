@@ -228,7 +228,7 @@ extension NeedItem {
       let ref = summary.bot
     else { return nil }
     let homeId = app.resolveBotHomeHost(for: ref, on: host.id)
-    let bot = app.host(homeId)?.bot(ref.botId)
+    let bot = app.pairedBotHomeHost(homeId)?.bot(ref.botId)
     let name = bot?.name ?? ref.botName ?? String(localized: "Bot")
     let chatId = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id)?.id : nil
     return NeedBot(ref: BotRef(hostId: homeId, botId: ref.botId), bot: bot, name: name, chatId: chatId)
@@ -250,7 +250,7 @@ extension NeedItem {
   func open(in app: AppModel, regular: Bool) {
     switch kind {
     case .session(let summary):
-      if let bot = bot(in: app), app.host(bot.ref.hostId) != nil {
+      if let bot = bot(in: app), app.pairedBotHomeHost(bot.ref.hostId) != nil {
         if let chatId = bot.chatId {
           app.open(.botChat(BotChatRoute(hostId: bot.ref.hostId, botId: bot.ref.botId, chatId: chatId)))
         } else {

@@ -832,7 +832,10 @@ export struct OverviewDetailPage {
   private openSourceLabel(item: UnifiedReviewItem): string {
     const s = overviewStrings(this.lang);
     if (item.kind === 'blocking' && item.needItem?.kind === 'task') return s.detailOpenTask;
-    if (item.kind === 'blocking' && item.needItem?.kind === 'bot_work') return s.detailOpenBot;
+    if (item.kind === 'blocking' && item.needItem?.kind === 'bot_work') {
+      const homeId = item.needItem.botHomeHostId ?? item.needItem.hostId;
+      return this.store.hasPairedHost(homeId) ? s.detailOpenBot : s.detailOpenSession;
+    }
     if (item.kind === 'message' && item.inboxItem?.taskId !== undefined) return s.detailOpenTask;
     return s.detailOpenSession;
   }

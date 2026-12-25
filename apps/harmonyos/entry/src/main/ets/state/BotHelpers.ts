@@ -8,6 +8,7 @@ import {
   botDeliveryAwaitsAction,
   botWorkRequestWaits,
   buildBotHomeHostSnapshots,
+  isPairedBotHomeHost,
   resolveBotHomeHost,
   handoffJobState,
   isBotRequestAwaitingApproval,
@@ -406,6 +407,7 @@ export function collectWaitingBotWork(
 
   for (const bot of bots) {
     const homeHost = hostById.get(bot.hostId);
+    if (homeHost !== undefined && !isPairedBotHomeHost(homeHost)) continue;
     const homeHostName = homeHost?.name ?? bot.hostId;
     const requests = allRequests.filter((r: BotRequest): boolean =>
       r.hostId === bot.hostId && r.botId === bot.id && r.archivedAt === undefined);

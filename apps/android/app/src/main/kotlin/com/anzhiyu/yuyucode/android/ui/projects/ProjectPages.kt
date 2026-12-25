@@ -293,8 +293,8 @@ fun ProjectPageScreen(
             val homeId = resolveBotHomeHost(host.id, ref) {
                 homeHostSnapshots ?: buildBotHomeHostSnapshots(hostStatesById).also { homeHostSnapshots = it }
             }
-            val homeHost = hostsById[homeId] ?: return@mapNotNull null
-            val bot = hostStatesById[homeId]?.bot(ref.botId) ?: return@mapNotNull null
+            val homeHost = hostsById[homeId]?.takeIf { it.isPairedBotHomeHost } ?: return@mapNotNull null
+            val bot = hostStatesById[homeId]?.takeIf { it.isPairedBotHomeHost }?.bot(ref.botId) ?: return@mapNotNull null
             ProjectBotWorkItem(bot = bot, home = homeHost, summary = summary)
         }
     }

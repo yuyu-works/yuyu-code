@@ -48,8 +48,8 @@ export struct ProjectBotsAtWorkSheet {
       const s = this.workSessions[i];
       const homeHostId = this.store.resolveBotHomeHost(s.hostId, s.bot, getSnapshots);
       const bid = s.bot?.botId;
-      const bot = bid !== undefined && bid.length > 0 ? this.store.botById(homeHostId, bid) : undefined;
       const canOpenBot = bid !== undefined && bid.length > 0 && this.store.hasPairedHost(homeHostId);
+      const bot = canOpenBot && bid !== undefined ? this.store.botById(homeHostId, bid) : undefined;
       items.push({ session: s, homeHostId, bot, canOpenBot });
     }
     return items;

@@ -1380,6 +1380,11 @@ final class AppModel {
 
   func host(_ id: String) -> HostModel? { hosts.first { $0.info.id == id } }
 
+  /// Returns the host only if it is still paired to this device as a recognizable Bot home host.
+  func pairedBotHomeHost(_ id: String) -> HostModel? {
+    host(id).flatMap { $0.isPairedBotHomeHost ? $0 : nil }
+  }
+
   /// Bot IDs across all paired hosts whose project work sessions are hidden from project lists.
   var hiddenProjectBotIds: Set<String> {
     var ids: Set<String> = []
@@ -1393,8 +1398,9 @@ final class AppModel {
 
   /// Builds per-host ownership snapshots for `BotHomeHost.resolve`.
   func botHomeHostSnapshots() -> [BotHomeHostSnapshot] {
-    hosts.map { h in
-      BotHomeHostSnapshot(
+    hosts.compactMap { h in
+      guard h.isPairedBotHomeHost else { return nil }
+      return BotHomeHostSnapshot(
         hostId: h.id,
         pairedDeviceHostIds: h.pairedDeviceHostIds,
         botIds: Set(h.bots.map(\.id)),
@@ -1433,7 +1439,7 @@ final class AppModel {
     snapshots: [BotHomeHostSnapshot]? = nil
   ) -> (bot: BotView, host: HostModel)? {
     let homeId = resolveBotHomeHost(for: ref, on: fallbackHost.id, snapshots: snapshots)
-    guard let home = host(homeId), let bot = home.bot(ref.botId) else { return nil }
+    guard let home = pairedBotHomeHost(homeId), let bot = home.bot(ref.botId) else { return nil }
     return (bot, home)
   }
 
@@ -2022,7 +2028,7 @@ final class AppModel {
     let botId = botRef?.botId
     let resolvedBotHomeId = botRef.map { resolveBotHomeHost(for: $0, on: host.id) } ?? host.id
     let botHomeHostId = botRef != nil ? resolvedBotHomeId : nil
-    let resolvedBot = botId.flatMap { self.host(resolvedBotHomeId)?.bot($0) }
+    let resolvedBot = botId.flatMap { self.pairedBotHomeHost(resolvedBotHomeId)?.bot($0) }
     let botKnown = resolvedBot != nil
     let botChatId = origin == .botMain ? resolvedBot?.chat(forSessionId: sessionId)?.id : nil
     let routineId = sessionView?.routine?.routineId ?? routineMatch(hostId: host.id, sessionId: sessionId)?.routine.id

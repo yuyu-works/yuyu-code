@@ -355,6 +355,8 @@ fun HomeScreen(
                 workAskedInChats = st.workAskedInChats,
                 botRequests = st.botRequests,
                 pairedDeviceHostIds = st.pairedDeviceHostIds,
+                closingReason = st.closingReason,
+                wasRemoved = h.isDeviceForgotten,
             )
         }
         HomeNeedsYouAggregator.aggregate(
