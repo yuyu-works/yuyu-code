@@ -54,6 +54,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -149,10 +150,10 @@ fun SshServersScreen(
     suspend fun reload() {
         loading = snapshot == null
         error = null
-        runCatching {
+        runCatchingActive {
             snapshot = host.client.sshVaultDetails()
-            leases = runCatching { host.client.listSshLeases() }.getOrDefault(emptyList())
-            forwards = runCatching { host.client.listSshForwards() }.getOrDefault(emptyList())
+            leases = runCatchingActive { host.client.listSshLeases() }.getOrDefault(emptyList())
+            forwards = runCatchingActive { host.client.listSshForwards() }.getOrDefault(emptyList())
         }.onFailure { err ->
             error = err.message ?: YuyuStrings.t("SSH Servers are not supported by this computer.")
         }
@@ -758,7 +759,7 @@ fun SshServerDetailScreen(
                             YuyuStrings.t("Tier"),
                             if (server.tier == SshServerTier.PRODUCTION) YuyuStrings.t("Production") else YuyuStrings.t("Standard"),
                         )
-                        HostFactLine(YuyuStrings.t("Credential"), credName ?: YuyuStrings.t("None"))
+                        HostFactLine(YuyuStrings.t("Credential"), credName ?: YuyuStrings.t("None (value)"))
                         if (!jumpName.isNullOrBlank()) {
                             HostFactLine(YuyuStrings.t("Jump host"), jumpName)
                         }
@@ -1143,7 +1144,7 @@ private fun SshServerEditorSheet(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val options: List<Pair<String?, String>> = listOf(null to YuyuStrings.t("None")) +
+                    val options: List<Pair<String?, String>> = listOf(null to YuyuStrings.t("None (value)")) +
                         credentials.map { it.id to it.name }
                     options.forEach { (id, label) ->
                         val picked = credentialId == id

@@ -24,6 +24,8 @@ import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuColors
 import com.anzhiyu.yuyucode.android.theme.LightYuyuColors
 import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
+import com.anzhiyu.yuyucode.android.ui.requests.saysRequestWhole
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestLine
 import com.anzhiyu.yuyucode.kit.model.PlanItem
 import com.anzhiyu.yuyucode.kit.model.PlanProgress
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
@@ -109,10 +111,12 @@ class LiveUpdatesController(
         val activeSignature: String,
         val allowOnceSignature: String?,
         val requireBiometricForAllow: Boolean,
+        val appLockEnabled: Boolean,
         val startedAtMs: Long,
         val tapTarget: LiveTapTarget?,
         val localeTag: String,
         val isDark: Boolean,
+        val appIcon: YuyuAppIcon,
     )
 
     private val iconRasterizer = LiveUpdateIconRasterizer(context)
@@ -142,6 +146,7 @@ class LiveUpdatesController(
         state: LiveUpdateState,
         enabled: Boolean,
         hasPermission: Boolean,
+        appIcon: YuyuAppIcon,
         nowMs: Long = System.currentTimeMillis(),
     ) {
         if (!supportsPromotedLiveUpdates()) return
@@ -178,10 +183,12 @@ class LiveUpdatesController(
             activeSignature = activeSig,
             allowOnceSignature = allowOnceSig,
             requireBiometricForAllow = state.requireBiometricForAllow,
+            appLockEnabled = state.appLockEnabled,
             startedAtMs = state.startedAtMs,
             tapTarget = state.tapTarget,
             localeTag = if (YuyuStrings.isChinese()) "zh" else "en",
             isDark = isDark,
+            appIcon = appIcon,
         )
 
         val (shouldPost, maintenancePlan) = synchronized(lock) {
@@ -218,7 +225,7 @@ class LiveUpdatesController(
             } else {
                 state.expiresAtMs?.let { (it - nowMs).coerceAtLeast(1_000L) }
             }
-            val notification = buildPromotedNotification(state, content, palette, isDark, nowMs, timeoutMs)
+            val notification = buildPromotedNotification(state, content, palette, isDark, appIcon, nowMs, timeoutMs)
             // 从活跃态切换到 DONE / ERROR 瞬态前先解除前台服务挂靠，避免系统强制保留 FLAG_FOREGROUND_SERVICE 阻塞划走与自动超时退场
             if (!state.isActive) {
                 YuyuKeepAliveService.detachIfUsing(LIVE_PROMOTED_NOTIFICATION_ID)
@@ -290,6 +297,7 @@ class LiveUpdatesController(
         content: LiveUpdateRenderedContent,
         palette: YuyuColors,
         isDark: Boolean,
+        appIcon: YuyuAppIcon,
         nowMs: Long,
         timeoutAfterMs: Long?,
     ): Notification {
@@ -301,7 +309,7 @@ class LiveUpdatesController(
 
         val builder = Notification.Builder(context, CHANNEL_LIVE_PROMOTED)
             .setSmallIcon(iconRasterizer.smallIcon(state.leadAgentId, useBrandFallback))
-            .setLargeIcon(iconRasterizer.largeIcon(state.leadAgentId, useBrandFallback, isDark))
+            .setLargeIcon(iconRasterizer.largeIcon(state.leadAgentId, useBrandFallback, isDark, appIcon))
             .setContentTitle(content.title.ifBlank { YuyuStrings.t("Kettu") })
             .setContentText(content.body)
             // D5：活跃态（WAITING/RUNNING）锁定常驻以维持流体云胶囊；瞬态（DONE/ERROR）解除常驻支持随时左滑关闭
@@ -328,15 +336,15 @@ class LiveUpdatesController(
             builder.setSubText(content.subText)
         }
 
-        val timestamp = if (state.isActive) {
-            state.startedAtMs.takeIf { it > 0L } ?: nowMs
+        val timestamp = if (showsLiveClock(state)) {
+            state.startedAtMs.takeIf { it > 0L }?.coerceAtMost(nowMs) ?: nowMs
         } else {
             state.endedAtMs?.takeIf { it > 0L } ?: nowMs
         }
         builder
             .setWhen(timestamp)
             .setShowWhen(true)
-            .setUsesChronometer(state.isActive)
+            .setUsesChronometer(showsLiveClock(state))
 
         // Use ProgressStyle for single-session active cards, and promotable BigTextStyle for 2+
         // concurrent active sessions so all running/waiting sessions are visible when expanded.
@@ -351,6 +359,9 @@ class LiveUpdatesController(
             }
             if (timeoutAfterMs != null) {
                 builder.setTimeoutAfter(timeoutAfterMs)
+            }
+            if (state.phase == LiveUpdatePhase.BACKGROUND) {
+                builder.setDeleteIntent(buildDismissPendingIntent(state.leadKey))
             }
         } else {
             when (resolveTerminalProgressBarSpec(state)) {
@@ -400,7 +411,7 @@ class LiveUpdatesController(
                 .setContentIntent(contentPi)
                 .setWhen(timestamp)
                 .setShowWhen(true)
-                .setUsesChronometer(state.isActive)
+                .setUsesChronometer(showsLiveClock(state))
                 .build()
             builder
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -551,12 +562,7 @@ class LiveUpdatesController(
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
         }
-        return PendingIntent.getActivity(
-            context,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        return openAppPendingIntent(context, requestCode, intent)
     }
 
     private fun buildDismissPendingIntent(leadKey: String?): PendingIntent {
@@ -697,6 +703,7 @@ internal fun resolveLiveAccentColorArgb(phase: LiveUpdatePhase, palette: YuyuCol
     LiveUpdatePhase.RUNNING -> palette.control.toArgb()
     LiveUpdatePhase.DONE -> palette.ok.toArgb()
     LiveUpdatePhase.ERROR -> palette.dangerStrong.toArgb()
+    LiveUpdatePhase.BACKGROUND -> palette.ink3.toArgb()
     LiveUpdatePhase.IDLE -> palette.fox.toArgb()
 }
 
@@ -706,9 +713,30 @@ internal enum class LiveActiveNotificationStyle {
     BIG_TEXT,
 }
 
-/** Selects ProgressStyle for 1 active session and BigTextStyle for 2+ concurrent active sessions. */
+/** Whether the card counts the time up: only while an agent is at work or asks for something. */
+internal fun showsLiveClock(state: LiveUpdateState): Boolean =
+    state.isActive && state.phase != LiveUpdatePhase.BACKGROUND
+
+/**
+ * Selects ProgressStyle for 1 active session and BigTextStyle for 2+ concurrent active sessions, or
+ * for one that only waits on background tasks, where a moving bar would read as work. A card with
+ * Allow once is BigTextStyle too: ProgressStyle cuts its text after two lines.
+ */
 internal fun resolveLiveActiveNotificationStyle(state: LiveUpdateState): LiveActiveNotificationStyle =
-    if (state.isMultiAgent) LiveActiveNotificationStyle.BIG_TEXT else LiveActiveNotificationStyle.PROGRESS
+    if (state.isMultiAgent || state.phase == LiveUpdatePhase.BACKGROUND || offersLiveAllowOnce(state)) {
+        LiveActiveNotificationStyle.BIG_TEXT
+    } else {
+        LiveActiveNotificationStyle.PROGRESS
+    }
+
+private fun offersLiveAllowOnce(state: LiveUpdateState): Boolean =
+    (resolveLiveNotificationActions(state) as? LiveNotificationActionsSpec.Approval)?.allowOnceEnabled == true
+
+/** Whether the opened card has the whole text of the request its Allow once would answer. */
+private fun showsLeadRequestWhole(state: LiveUpdateState): Boolean {
+    val summary = state.leadApprovalSummary?.trim() ?: return false
+    return saysRequestWhole(summary) && summary in buildLiveUpdateContent(state, nowMs = 0L).expandedBody
+}
 
 /** Returns true when the notification icon should fall back to Kettu's brand mark. */
 internal fun shouldUseBrandIconFallback(state: LiveUpdateState): Boolean =
@@ -737,13 +765,30 @@ internal fun resolveLiveNotificationActions(state: LiveUpdateState): LiveNotific
             )
         state.leadAllowOnce != null &&
             !state.leadHostId.isNullOrBlank() &&
+            !state.leadSessionId.isNullOrBlank() -> {
+                val blockAllow = NotificationReplySupport.blocksExternalAllow(
+                    appLockEnabled = state.appLockEnabled,
+                    requireBiometricForAllow = state.requireBiometricForAllow,
+                )
+                LiveNotificationActionsSpec.Approval(
+                    hostId = state.leadHostId,
+                    sessionId = state.leadSessionId,
+                    requestId = state.leadAllowOnce.requestId,
+                    optionId = state.leadAllowOnce.optionId,
+                    allowOnceEnabled = !blockAllow && showsLeadRequestWhole(state),
+                    openActionEnabled = blockAllow || !showsLeadRequestWhole(state),
+                    openOverviewEnabled = state.waitingRequestCount > 1,
+                )
+            }
+        // Allow once was withheld, or this is a question: the session has the rest.
+        state.leadDenyRequestId != null &&
+            !state.leadHostId.isNullOrBlank() &&
             !state.leadSessionId.isNullOrBlank() -> LiveNotificationActionsSpec.Approval(
                 hostId = state.leadHostId,
                 sessionId = state.leadSessionId,
-                requestId = state.leadAllowOnce.requestId,
-                optionId = state.leadAllowOnce.optionId,
-                allowOnceEnabled = !state.requireBiometricForAllow,
-                openActionEnabled = state.requireBiometricForAllow,
+                requestId = "",
+                allowOnceEnabled = false,
+                openActionEnabled = true,
                 openOverviewEnabled = state.waitingRequestCount > 1,
             )
         state.waitingRequestCount > 1 || state.isMultiAgent -> LiveNotificationActionsSpec.OpenOverview
@@ -751,6 +796,7 @@ internal fun resolveLiveNotificationActions(state: LiveUpdateState): LiveNotific
     }
     LiveUpdatePhase.DONE,
     LiveUpdatePhase.ERROR,
+    LiveUpdatePhase.BACKGROUND,
     -> LiveNotificationActionsSpec.DismissTransient(leadKey = state.leadKey)
     LiveUpdatePhase.RUNNING -> if (!state.redacted && state.isMultiAgent) {
         LiveNotificationActionsSpec.OpenOverview
@@ -910,22 +956,18 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
 
     return when (state.phase) {
         LiveUpdatePhase.WAITING -> {
-            val detail = state.leadApprovalSummary?.takeIf { it.isNotBlank() }
-                ?: state.leadDescription?.takeIf { it.isNotBlank() }
+            val request = state.leadApprovalSummary?.takeIf { it.isNotBlank() }?.let(::visibleRequestLine)
+            val detail = state.leadDescription?.takeIf { it.isNotBlank() }
                 ?: state.leadPlan?.current?.text?.takeIf { it.isNotBlank() }
                 ?: state.leadUserPrompt?.takeIf { it.isNotBlank() }
                 ?: YuyuStrings.t("Waiting for approval")
-            val cleanDetail = LiveUpdateMarkdown.cleanSingleLine(detail, 140)
+            val cleanDetail = request ?: LiveUpdateMarkdown.cleanSingleLine(detail, 140)
+            // The title gives way so that the request is not the part that gets cut.
+            val shortTitle = LiveUpdateMarkdown.cleanSingleLine(sessionTitle, 56)
             if (state.isMultiAgent) {
                 val title = buildMultiSessionTitle(state)
-                val leadApprovalLine = state.leadApprovalSummary?.takeIf { it.isNotBlank() }?.let { summary ->
-                    LiveUpdateMarkdown.cleanSingleLine(
-                        "$sessionTitle · ${LiveUpdateMarkdown.cleanSingleLine(summary, 100)}",
-                        140,
-                    )
-                }
-                val fallbackBody = LiveUpdateMarkdown.cleanSingleLine("$sessionTitle · $cleanDetail", 140)
-                val body = leadApprovalLine ?: buildMultiSessionCollapsedBody(state, fallbackBody)
+                val fallbackBody = "$shortTitle · $cleanDetail"
+                val body = if (request != null) fallbackBody else buildMultiSessionCollapsedBody(state, fallbackBody)
                 val expandedBody = buildMultiSessionExpandedBody(state, fallbackBody)
                 LiveUpdateRenderedContent(
                     title = title,
@@ -943,7 +985,7 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
                     sessionTitle
                 }
                 val body = if (state.waitingRequestCount > 1) {
-                    LiveUpdateMarkdown.cleanSingleLine("$sessionTitle · $cleanDetail", 140)
+                    "$shortTitle · $cleanDetail"
                 } else {
                     cleanDetail
                 }
@@ -995,6 +1037,21 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
                     redactedBody = redactedBody,
                 )
             }
+        }
+
+        LiveUpdatePhase.BACKGROUND -> {
+            val words = BackgroundWords.card(state)
+            val reply = state.leadReplySummary?.let { LiveUpdateMarkdown.cleanSingleLine(it, 200) }
+                ?.takeIf { it.isNotBlank() }
+            LiveUpdateRenderedContent(
+                title = sessionTitle,
+                body = words,
+                expandedBody = listOfNotNull(words, reply).joinToString("\n"),
+                subText = subText,
+                chipText = chip,
+                redactedTitle = redactedTitle,
+                redactedBody = redactedBody,
+            )
         }
 
         LiveUpdatePhase.DONE -> {
@@ -1143,6 +1200,7 @@ internal fun buildLiveShortCriticalChip(state: LiveUpdateState, nowMs: Long): St
                 null
         }
     }
+    LiveUpdatePhase.BACKGROUND -> YuyuStrings.t("Replied (live chip)")
     LiveUpdatePhase.DONE -> YuyuStrings.t("Done")
     LiveUpdatePhase.ERROR -> {
         val shortCountdown = LiveUpdateReducer.formatShortLimitCountdown(state.limitResetsAtMs, nowMs)
@@ -1213,9 +1271,7 @@ private fun formatExpandedActiveItemLine(
     )
     if (item.isWaiting) {
         val leadSummary = if (item.key == state.leadKey) {
-            state.leadApprovalSummary?.takeIf { it.isNotBlank() }?.let {
-                LiveUpdateMarkdown.cleanSingleLine(it, 48)
-            }
+            state.leadApprovalSummary?.takeIf { it.isNotBlank() }?.let(::visibleRequestLine)
         } else {
             null
         }
@@ -1272,6 +1328,7 @@ private fun buildLiveRedactedTitle(state: LiveUpdateState, hostName: String): St
     }
     LiveUpdatePhase.DONE,
     LiveUpdatePhase.ERROR,
+    LiveUpdatePhase.BACKGROUND,
     LiveUpdatePhase.IDLE,
     -> hostName
 }
@@ -1283,6 +1340,7 @@ private fun buildLiveRedactedBody(state: LiveUpdateState, nowMs: Long): String =
     } else {
         YuyuStrings.t("Session running")
     }
+    LiveUpdatePhase.BACKGROUND -> BackgroundWords.card(state)
     LiveUpdatePhase.DONE -> YuyuStrings.t("Turn finished")
     LiveUpdatePhase.ERROR -> {
         val countdown = LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, nowMs)

@@ -1115,8 +1115,11 @@ fun ArtifactViewerScreen(
             }
         },
         onAnswerHostConsent = { ask, allow ->
-            hostConsentQueue.remove(ask)
-            scope.launch { runCatching { host.client.answerConsent(ask.requestId, allow = allow) } }
+            scope.launch {
+                if (allow && !host.answers.verifyAllow(allows = true)) return@launch
+                if (!hostConsentQueue.remove(ask)) return@launch
+                runCatching { host.client.answerConsent(ask.requestId, allow = allow) }
+            }
         },
         onDismissExternalLink = { pendingExternalLink = null },
         onConfirmExternalLink = { url ->
@@ -4423,10 +4426,27 @@ private fun CommentsBottomSheet(
                                     version = headVersion,
                                     threads = pendingThreads,
                                 )
-                                runCatching {
-                                    host.client.queue(selectedSession.id, listOf(UserContent.Text(promptText)))
-                                    host.client.markSent(artifactId, pendingThreads.map { it.id }, selectedSession.id)
+                                val sentThreadIds = pendingThreads.map { it.id }
+                                suspend fun arrived() {
+                                    host.client.markSent(artifactId, sentThreadIds, selectedSession.id)
                                     onRefreshComments()
+                                }
+                                runCatching {
+                                    host.sendOnce.send(
+                                        place = "comments",
+                                        to = selectedSession.id,
+                                        sent = listOf(
+                                            ArtifactComments.sent(artifactId, title, headVersion, pendingThreads),
+                                        ),
+                                        arrived = { runCatching { arrived() } },
+                                    ) { requestId ->
+                                        host.client.queue(
+                                            selectedSession.id,
+                                            listOf(UserContent.Text(promptText)),
+                                            requestId = requestId,
+                                        )
+                                    }
+                                    arrived()
                                 }.onSuccess {
                                     app.showToast(
                                         message = YuyuStrings.t("Sent to session"),
@@ -4434,7 +4454,7 @@ private fun CommentsBottomSheet(
                                         onAction = { onOpenSession(selectedSession.id) },
                                     )
                                 }.onFailure {
-                                    app.showToast(it.message ?: YuyuStrings.t("Failed"))
+                                    app.showToast(host.sendFailureWords(it) ?: YuyuStrings.t("Failed"))
                                 }
                                 sending = false
                             }

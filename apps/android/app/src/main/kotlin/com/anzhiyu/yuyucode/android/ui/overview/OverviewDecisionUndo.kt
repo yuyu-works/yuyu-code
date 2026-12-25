@@ -109,12 +109,16 @@ internal suspend fun sendOverviewUndoHoldOff(
     onShowFeedback: (String) -> Unit,
 ): Result<Unit> = sendOverviewUndoHoldOff(
     sendQueue = { sid, text ->
-        host.client.queue(
-            sessionId = sid,
-            content = listOf(UserContent.Text(text)),
-        )
+        host.sendOnce.send("undo", sid, listOf(text)) { requestId ->
+            host.client.queue(
+                sessionId = sid,
+                content = listOf(UserContent.Text(text)),
+                requestId = requestId,
+            )
+        }
     },
     sendNow = { sid, itemId -> host.client.sendNow(sid, itemId) },
+    failureWords = host::sendFailureWords,
     sessionId = sessionId,
     onShowFeedback = onShowFeedback,
 )
@@ -124,6 +128,7 @@ internal suspend fun sendOverviewUndoHoldOff(
     sendNow: suspend (sessionId: String, itemId: String) -> Unit,
     sessionId: String,
     onShowFeedback: (String) -> Unit,
+    failureWords: (Throwable) -> String? = { it.message },
 ): Result<Unit> {
     return try {
         val itemId = sendQueue(sessionId, YuyuStrings.t(OVERVIEW_UNDO_HOLD_OFF_PROMPT_KEY))
@@ -139,7 +144,7 @@ internal suspend fun sendOverviewUndoHoldOff(
     } catch (e: CancellationException) {
         throw e
     } catch (t: Throwable) {
-        onShowFeedback(t.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"))
+        onShowFeedback(failureWords(t)?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"))
         Result.failure(t)
     }
 }

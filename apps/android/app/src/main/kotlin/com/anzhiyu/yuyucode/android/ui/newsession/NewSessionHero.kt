@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuBrandIcon
@@ -41,7 +42,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
-import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
+import com.anzhiyu.yuyucode.android.ui.common.BackgroundTasksMark
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
@@ -57,6 +58,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import kotlin.random.Random
@@ -219,15 +221,24 @@ private fun PickUpSessionCard(
 
         when {
             summary.status == SessionStatus.AWAITING_PERMISSION || summary.permissionCount > 0 -> {
+                Text(
+                    text = YuyuStrings.tf("Waiting · %@", projectLabel),
+                    style = YuyuType.tag.copy(fontSize = 12.sp),
+                    color = colors.att,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            summary.waitsForTasks -> {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    AttentionDot(size = 6.dp)
+                    BackgroundTasksMark(session = summary, size = 10.dp)
                     Text(
-                        text = YuyuStrings.tf("Waiting · %@", projectLabel),
+                        text = BackgroundWords.of(summary).orEmpty(),
                         style = YuyuType.tag.copy(fontSize = 12.sp),
-                        color = colors.att,
+                        color = colors.ink3,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

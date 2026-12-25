@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -56,6 +57,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -250,9 +252,13 @@ fun BotMemoryView(
         if (searchQuery.isNotEmpty()) delay(280)
         loading = true
         loadError = null
-        runCatching { fetchEntries(overview, searchQuery) }
-            .onFailure { loadError = it.message ?: YuyuStrings.t("Failed to load memory") }
-        loading = false
+        try {
+            runCatchingActive { fetchEntries(overview, searchQuery) }
+                .onFailure { loadError = it.message ?: YuyuStrings.t("Failed to load memory") }
+        } finally {
+            // Going back to the query already shown starts no new load that would clear this.
+            loading = false
+        }
     }
 
     // Stay in sync when provider settings or plugins change on the host
@@ -288,9 +294,7 @@ fun BotMemoryView(
     val showSemanticBadge = botStatus.supportsSemanticSearch || queryMode == "semantic"
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.app),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -539,7 +543,7 @@ fun BotMemoryView(
                         onOpenedKeyChange = { openedSwipeKey = it },
                         trailingActions = trailingActions,
                         contentBackground = colors.card,
-                        idleBackground = colors.app,
+                        idleBackground = Color.Transparent,
                         modifier = Modifier.clip(cardShape),
                     ) { isRevealed, close ->
                         Box {
