@@ -204,6 +204,19 @@ describe('a computer whose list lacks a plugin', () => {
     expect(b.removed).toEqual([id])
   })
 
+  it.each([
+    ['where it was installed', 'a'],
+    ['on the other computer', 'b'],
+  ] as const)('takes away one from a link to its readme, uninstalled %s', async (_, where) => {
+    const { settle, ...both } = await pair()
+    const { id } = await both.a.host().install(`${SHIP_KIT}#readme`)
+    await settle()
+    expect(await both.b.names()).toContain('ship-kit')
+    await both[where].host().plugins.uninstall(id)
+    await settle()
+    for (const { names } of [both.a, both.b]) expect(await names()).toEqual(['review-kit'])
+  })
+
   it('takes away a plugin that came back and was uninstalled again', async () => {
     const { a, b, id, settle } = await pair()
     await a.host().plugins.uninstall(id)

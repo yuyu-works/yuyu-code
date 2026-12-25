@@ -1,6 +1,7 @@
 // Which plugins were uninstalled on this computer. Sync takes that for the reason why one is gone,
 // as a list that was lost looks the same.
 
+import { sanitizeUrlSecrets } from '@shared/left-out-values'
 import type { PluginSource } from '@shared/plugins'
 import { pluginId } from './plugin-id'
 import type { PluginsFile } from './store'
@@ -8,18 +9,14 @@ import type { PluginsFile } from './store'
 /** How many are kept, the last ones: sync takes each up within a round. */
 const KEPT = 200
 
-/** The id a plugin has in sync, as `sanitizePluginItem` in the main process makes it. */
+/**
+ * The id a plugin has in sync, as `sanitizePluginItem` in the main process makes it: of its address
+ * without what does not sync, such as a fragment.
+ */
 export function stablePluginSyncId(source: PluginSource): string | null {
   if (source.kind === 'local') return null
   if (source.kind === 'kettu') return `kettu:${source.id}`
-  try {
-    const parsed = new URL(source.url)
-    parsed.username = ''
-    parsed.password = ''
-    return `github:${parsed.toString()}`
-  } catch {
-    return `github:${source.url}`
-  }
+  return `github:${sanitizeUrlSecrets(source.url).url}`
 }
 
 export function noteUninstalled(file: PluginsFile, source: PluginSource): void {
