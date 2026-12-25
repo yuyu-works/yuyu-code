@@ -182,6 +182,93 @@ describe('FrontSessionsTracker', () => {
       }),
     ).toBe(false)
   })
+
+  it('re-sends A when switching back while B is in flight and ignores a late B reply', async () => {
+    const tracker = new FrontSessionsTracker()
+    const a1 = deferred()
+    const b1 = deferred()
+    const a2 = deferred()
+    const b2 = deferred()
+    const a3 = deferred()
+    const b3 = deferred()
+    const send = vi
+      .fn<(ids: string[]) => Promise<void>>()
+      .mockReturnValueOnce(a1.promise)
+      .mockReturnValueOnce(b1.promise)
+      .mockReturnValueOnce(a2.promise)
+      .mockReturnValueOnce(b2.promise)
+      .mockReturnValueOnce(a3.promise)
+      .mockReturnValueOnce(b3.promise)
+
+    const syncA = () => tracker.sync({ sessionIds: ['s-a'], key: 'host-a\0s-a', send })
+    const syncB = () => tracker.sync({ sessionIds: ['s-b'], key: 'host-a\0s-b', send })
+
+    expect(syncA()).toBe(true)
+    a1.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
+
+    // Switch to B, then back to A before B resolves: A must be reported again.
+    expect(syncB()).toBe(true)
+    expect(syncA()).toBe(true)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(send).toHaveBeenLastCalledWith(['s-a'])
+    // Coalesces duplicate A while A is in flight.
+    expect(syncA()).toBe(false)
+
+    // B resolves before A: stale B must not disturb in-flight A.
+    b1.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
+    a2.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
+
+    // Switch to B and back to A again, then let B resolve after A: late B must not overwrite A.
+    expect(syncB()).toBe(true)
+    expect(syncA()).toBe(true)
+    a3.resolve()
+    await Promise.resolve()
+    b2.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
+    expect(syncB()).toBe(true)
+    b3.resolve()
+    await Promise.resolve()
+  })
+
+  it('re-sends A when switching back after B fails', async () => {
+    const tracker = new FrontSessionsTracker()
+    const a1 = deferred()
+    const b1 = deferred()
+    const a2 = deferred()
+    const send = vi
+      .fn<(ids: string[]) => Promise<void>>()
+      .mockReturnValueOnce(a1.promise)
+      .mockReturnValueOnce(b1.promise)
+      .mockReturnValueOnce(a2.promise)
+
+    const syncA = () => tracker.sync({ sessionIds: ['s-a'], key: 'host-a\0s-a', send })
+    const syncB = () => tracker.sync({ sessionIds: ['s-b'], key: 'host-a\0s-b', send })
+
+    expect(syncA()).toBe(true)
+    a1.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
+
+    expect(syncB()).toBe(true)
+    b1.reject(new Error('timeout'))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // B may have reached the host before failing, so switching back to A must report A again.
+    expect(syncA()).toBe(true)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(send).toHaveBeenLastCalledWith(['s-a'])
+    a2.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
+  })
 })
 
 describe('FrontBotTracker (#7064)', () => {
@@ -309,6 +396,114 @@ describe('FrontBotTracker (#7064)', () => {
     await Promise.resolve()
     expect(calls.at(-1)).toEqual({ hostId: null, params: { botId: null } })
     expect(tracker.sync({ hostId: null, botId: null, chatSessionId: null, send })).toBe(false)
+  })
+
+  it('re-sends A when switching back while B is in flight and ignores a late B reply', async () => {
+    const tracker = new FrontBotTracker()
+    const a1 = deferred()
+    const b1 = deferred()
+    const a2 = deferred()
+    const b2 = deferred()
+    const a3 = deferred()
+    const b3 = deferred()
+    const send = vi
+      .fn<
+        (
+          hostId: string | null,
+          params: { botId: string | null; chatSessionId?: string | null },
+        ) => Promise<void>
+      >()
+      .mockReturnValueOnce(a1.promise)
+      .mockReturnValueOnce(b1.promise)
+      .mockReturnValueOnce(a2.promise)
+      .mockReturnValueOnce(b2.promise)
+      .mockReturnValueOnce(a3.promise)
+      .mockReturnValueOnce(b3.promise)
+
+    const syncA = () =>
+      tracker.sync({ hostId: 'host-a', botId: 'bot-a', chatSessionId: 'chat-a', send })
+    const syncB = () =>
+      tracker.sync({ hostId: 'host-a', botId: 'bot-b', chatSessionId: 'chat-b', send })
+
+    expect(syncA()).toBe(true)
+    a1.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
+
+    // Switch to B, then back to A before B resolves: A must be reported again.
+    expect(syncB()).toBe(true)
+    expect(syncA()).toBe(true)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(send).toHaveBeenLastCalledWith('host-a', { botId: 'bot-a', chatSessionId: 'chat-a' })
+    expect(syncA()).toBe(false)
+
+    // B resolves before A: stale B must not disturb in-flight A.
+    b1.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
+    a2.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
+
+    // Switch to B and back to A again, then let B resolve after A: late B must not overwrite A.
+    expect(syncB()).toBe(true)
+    expect(syncA()).toBe(true)
+    a3.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    b2.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
+    expect(syncB()).toBe(true)
+    b3.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+
+  it('re-sends A when switching back after B fails', async () => {
+    const tracker = new FrontBotTracker()
+    const a1 = deferred()
+    const b1 = deferred()
+    const a2 = deferred()
+    const send = vi
+      .fn<
+        (
+          hostId: string | null,
+          params: { botId: string | null; chatSessionId?: string | null },
+        ) => Promise<void>
+      >()
+      .mockReturnValueOnce(a1.promise)
+      .mockReturnValueOnce(b1.promise)
+      .mockReturnValueOnce(a2.promise)
+
+    const syncA = () =>
+      tracker.sync({ hostId: 'host-a', botId: 'bot-a', chatSessionId: 'chat-a', send })
+    const syncB = () =>
+      tracker.sync({ hostId: 'host-a', botId: 'bot-b', chatSessionId: 'chat-b', send })
+
+    expect(syncA()).toBe(true)
+    a1.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
+
+    expect(syncB()).toBe(true)
+    b1.reject(new Error('timeout'))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // B may have reached the host before failing, so switching back to A must report A again.
+    expect(syncA()).toBe(true)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(send).toHaveBeenLastCalledWith('host-a', { botId: 'bot-a', chatSessionId: 'chat-a' })
+    a2.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(syncA()).toBe(false)
   })
 })
 
