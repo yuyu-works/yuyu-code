@@ -2254,7 +2254,12 @@ export class AgentManager {
     externallyManaged: boolean
   }> {
     const none = { method: null, global: null, brewCask: null, externallyManaged: false }
-    if (detection.cliCustomLauncher) return none
+    if (
+      detection.cliCustomLauncher ||
+      (detection.cli?.problem?.kind === 'failed' && detection.cli.problem.wrongProgram)
+    ) {
+      return none
+    }
     const { platform } = this.deps
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
@@ -2384,7 +2389,12 @@ export class AgentManager {
   ): Promise<void> {
     let answer: CliVersion
     try {
-      answer = await this.askVersion(probeCommand, env, words)
+      const probeOptions = h.def.cli?.versionProbe
+        ? { strategy: h.def.cli.versionProbe }
+        : undefined
+      answer = probeOptions
+        ? await this.askVersion(probeCommand, env, words, probeOptions)
+        : await this.askVersion(probeCommand, env, words)
     } catch (error) {
       answer = { error: (error as Error).message }
     }
@@ -5597,7 +5607,9 @@ export class AgentManager {
     // Without one, what stops the harness may be its own, such as a Node.js that is missing.
     if (!cli) return detection.state === 'not-installed' ? detection.detail : null
     const { problem } = cli
-    return problem?.kind === 'failed' && !problem.inconclusive ? problem.reason : null
+    return problem?.kind === 'failed' && !problem.inconclusive && !problem.wrongProgram
+      ? problem.reason
+      : null
   }
 
   /** yuyu: How to install the user's program again, while it is there and does not run. */

@@ -9076,6 +9076,68 @@ describe('installs and updates by the package manager a program came from', () =
     expect(state).toBe('not-installed')
     expect(cli?.canReinstall).toBeUndefined()
   })
+
+  it('offers no reinstall or install method for a manually chosen foreign pi', async () => {
+    const root = await realpath(await tempFolder('yuyu-foreign-pi-'))
+    const file = path.join(root, 'lib/node_modules/@earendil-works/pi-coding-agent/bin/pi.exe')
+    const program = path.join(root, 'bin/pi')
+    await mkdir(path.dirname(file), { recursive: true })
+    await mkdir(path.dirname(program), { recursive: true })
+    await writeFile(file, '', { mode: 0o755 })
+    await symlink(file, program)
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const agents = new AgentManager({
+      catalog: [PI],
+      platform: 'linux',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'linux',
+        nodeRuntime,
+        baseEnv: { PATH: path.dirname(program), HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: process.version,
+          npmPath: '/usr/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('not launched in this test')
+        },
+      },
+      settings: () => makeSettings({ agents: { pi: { enabled: true, binaryPath: program } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: path.join(root, 'harnesses'),
+      probeCli: async () => ({
+        error: "pi exited with code 1: Unknown option '--mode'",
+        wrongProgram: true,
+      }),
+      fetchLatest: async () => ({ adapterVersion: null, cliVersion: null }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    onTestFinished(() => agents.stopAll())
+    await agents.list()
+    const { state, cli } = agents.status('pi')
+    expect(state).toBe('not-installed')
+    expect(cli?.installed?.problem).toEqual({
+      kind: 'failed',
+      reason: "pi exited with code 1: Unknown option '--mode'",
+      wrongProgram: true,
+    })
+    expect(cli?.canReinstall).toBeUndefined()
+    expect(cli?.method).toBeNull()
+  })
 })
 
 describe('the package manager that put a program on Windows (#775)', () => {

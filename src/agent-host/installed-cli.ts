@@ -727,7 +727,7 @@ export function packageCli(command: string, installedAt: readonly string[] = [])
   }
 }
 
-export type CliProbeStrategy = 'claude-code'
+export type CliProbeStrategy = 'claude-code' | 'pi'
 
 export interface CliProbeOptions {
   strategy?: CliProbeStrategy
@@ -746,6 +746,8 @@ export type CliVersion =
       error: string
       /** yuyu: It timed out or its file was busy, so it may run all the same. */
       inconclusive?: true
+      /** yuyu: It answered `--version` as another program rather than this harness's CLI. */
+      wrongProgram?: true
     }
 /** Asks `<program> <words> --version`; `words` name the script a runner such as Node.js runs. */
 export type CliProbe = (
@@ -833,7 +835,9 @@ export class CliVersions {
         const askOnce = async () => {
           const once = await (strategy === 'claude-code'
             ? this.askClaude(program, words, env)
-            : this.ask(program, words, env))
+            : strategy === 'pi'
+              ? this.askPi(program, words, env)
+              : this.ask(program, words, env))
           return { ...once, answer: await this.named(once.answer, program) }
         }
         const first = await askOnce()
@@ -893,6 +897,58 @@ export class CliVersions {
     const version = parseCliVersion(result.stdout)
     const answer = version ? { version } : { error: t('agent.program.noVersion', { name }) }
     return { answer, transient: null }
+  }
+
+  /**
+   * Probes Pi with `--mode rpc --version` so another program sharing the `pi` name is not mistaken
+   * for Pi. On a non-transient failure, a plain `--version` tells another program apart from a
+   * broken Pi.
+   */
+  private async askPi(
+    program: string,
+    words: readonly string[],
+    env: Env,
+  ): Promise<{ answer: CliVersion; transient: TransientFailure }> {
+    const timeoutMs = this.options.timeoutMs ?? 10_000
+    const name = path.basename(words.at(-1) ?? program).replace(/\.(?:exe|com)$/i, '')
+    const run = this.options.run ?? runProgram
+    const result = await run({
+      program,
+      args: [...words, '--mode', 'rpc', '--version'],
+      cwd: os.homedir(),
+      env,
+      platform: this.options.platform,
+      timeoutMs,
+      lingerMs: LINGER_MS,
+    })
+    const failure = programFailure(name, result, timeoutMs)
+    const transient = transientOf(result)
+    if (transient) return { answer: { error: failure! }, transient }
+    if (!failure) {
+      const version = parseCliVersion(result.stdout)
+      if (version) return { answer: { version }, transient: null }
+    }
+    const plain = await run({
+      program,
+      args: [...words, '--version'],
+      cwd: os.homedir(),
+      env,
+      platform: this.options.platform,
+      timeoutMs,
+      lingerMs: LINGER_MS,
+    })
+    const plainFailure = programFailure(name, plain, timeoutMs)
+    const plainTransient = transientOf(plain)
+    if (!plainFailure && parseCliVersion(plain.stdout)) {
+      return {
+        answer: { error: failure ?? t('agent.program.noVersion', { name }), wrongProgram: true },
+        transient: null,
+      }
+    }
+    return {
+      answer: { error: plainFailure ?? t('agent.program.noVersion', { name }) },
+      transient: plainTransient,
+    }
   }
 
   /**
@@ -1072,10 +1128,14 @@ function answered(
   answer: CliVersion | null,
 ): InstalledCli {
   if (answer && 'error' in answer) {
-    const { error: reason, ...inconclusive } = answer
-    return { ...found, version: null, problem: { kind: 'failed', reason, ...inconclusive } }
+    const { error: reason, ...flags } = answer
+    return { ...found, version: null, problem: { kind: 'failed', reason, ...flags } }
   }
   return { ...found, version: answer?.version ?? null, problem: null }
+}
+
+function isWrongProgram(problem: InstalledCliProblem | null): boolean {
+  return problem?.kind === 'failed' && problem.wrongProgram === true
 }
 
 function isCustomLauncher(answer: CliVersion | null): boolean {
@@ -1198,7 +1258,7 @@ export async function findInstalledCli(
     const asked = await askCli(cli, found, ctx)
     if (asked.desktopApp) desktopApps.push(found)
     if (await usable(asked.found)) return asked.found
-    first ??= asked.found
+    if (!isWrongProgram(asked.found.installed.problem)) first ??= asked.found
   }
   // 独立 CLI 均未命中时，再从被拦截的桌面应用二进制所在目录兜底推导自带 CLI（例如自定义路径的 ZCode Desktop）。
   if (cli.bundledFromDesktop) {

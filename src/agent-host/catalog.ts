@@ -75,7 +75,7 @@ import type { AdapterLookup } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, needsShell, type Env } from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
-import { t, tCatalog, type CatalogKey, type HostKey } from './i18n'
+import { t, tCatalog, tYuyu, type CatalogKey, type HostKey } from './i18n'
 import {
   CLI_FILES,
   checkCli,
@@ -992,6 +992,15 @@ function cliProblem(
         reason: { kind: 'cannot-run', why: t('detect.why.needsShell', { path: file }) },
       }
     case 'failed':
+      if (problem.wrongProgram) {
+        return {
+          detail: tYuyu('detect.cliWrongProgram', { agent, path: file }),
+          reason: {
+            kind: 'cannot-run',
+            why: tYuyu('detect.why.wrongProgram', { agent, path: file }),
+          },
+        }
+      }
       return {
         detail: t('detect.cliFailed', { agent, path: file, reason: problem.reason }),
         reason: {
@@ -1624,9 +1633,36 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         let cli: InstalledCli | undefined
         if (ctx.probeCli) {
           const probeEnv = resolvedOverride ? { ...ctx.env, ...resolvedOverride.env } : ctx.env
-          const asked = overrideRunner
-            ? await ctx.probeCli(overrideRunner, probeEnv, [...overrideRunnerArgs, targetPath])
-            : await ctx.probeCli(targetPath, probeEnv)
+          const probeOptions = def.cli?.versionProbe
+            ? { strategy: def.cli.versionProbe }
+            : undefined
+          const asked = probeOptions
+            ? overrideRunner
+              ? await ctx.probeCli(
+                  overrideRunner,
+                  probeEnv,
+                  [...overrideRunnerArgs, targetPath],
+                  probeOptions,
+                )
+              : await ctx.probeCli(targetPath, probeEnv, undefined, probeOptions)
+            : overrideRunner
+              ? await ctx.probeCli(overrideRunner, probeEnv, [...overrideRunnerArgs, targetPath])
+              : await ctx.probeCli(targetPath, probeEnv)
+          if (def.cli && 'error' in asked && asked.wrongProgram) {
+            const installed: InstalledCli = {
+              path: targetPath,
+              version: null,
+              variable: null,
+              problem: { kind: 'failed', reason: asked.error, wrongProgram: true },
+            }
+            const problem = cliProblem(def, def.cli, installed)!
+            return {
+              state: 'not-installed',
+              ...problem,
+              cli: installed,
+              ...(targetPath !== ctx.binaryOverride ? { cliLauncher: ctx.binaryOverride } : {}),
+            }
+          }
           const version = 'version' in asked ? asked.version : null
           cli = { path: targetPath, version, variable: null, problem: null }
         }
