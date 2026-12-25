@@ -415,17 +415,23 @@ class YuyuAccount(
 
         val callbackUrl = try {
             askServer(trying)?.let { return giveUp(trying, it) }
-            if (mutex.withLock { attempt !== trying }) return _status.value
-            // Kept until its callback is read, so one that comes after Android ended the app still signs in.
-            keepPending(
-                AccountStore.PendingSignIn(
-                    verifier = trying.verifier,
-                    state = trying.state,
-                    instanceKey = instanceKey,
-                    key = trying.key?.forStore(),
-                    server = trying.server,
-                ),
-            )
+            val kept = withStoredLock {
+                if (attempt !== trying) return@withStoredLock false
+                // Kept until its callback is read, so one that comes after Android ended the app still signs in.
+                runCatching {
+                    store.writePending(
+                        AccountStore.PendingSignIn(
+                            verifier = trying.verifier,
+                            state = trying.state,
+                            instanceKey = instanceKey,
+                            key = trying.key?.forStore(),
+                            server = trying.server,
+                        ),
+                    )
+                }
+                true
+            }
+            if (!kept) return _status.value
             openWeb(
                 service.signInUrl(
                     challenge = pkce.challenge,
@@ -436,12 +442,17 @@ class YuyuAccount(
                 ),
             )
         } catch (e: Throwable) {
-            // A caller that went away, as a page closed with its activity, leaves the callback to completeSignIn.
-            if (e !is CancellationException) dropPending()
             val isGivenUp = e is SignInCancelledException || e is CancellationException
-            return giveUp(trying, if (isGivenUp) null else SignInFailure.LOCAL)
+            // A caller that went away, as a page closed with its activity, leaves the callback to completeSignIn.
+            return giveUp(
+                trying = trying,
+                failure = if (isGivenUp) null else SignInFailure.LOCAL,
+                dropPending = e !is CancellationException,
+            )
         }
-        dropPending()
+        withStoredLock {
+            if (attempt === trying) runCatching { store.removePending() }
+        }
         return finishSignIn(trying, callbackUrl, isWanted)
     }
 
@@ -477,15 +488,15 @@ class YuyuAccount(
      * [signIn].
      */
     suspend fun completeSignIn(callbackUrl: String, isWanted: () -> Boolean = { true }): AccountStatus? {
-        val pending = withContext(dispatcher) { runCatching { store.readPending() }.getOrNull() } ?: return null
-        if (pending.instanceKey != null && pending.instanceKey != instanceKey) return null
-        // The answer to another sign-in, and this one still waits for its own.
-        if (parseQueryParams(callbackUrl)["state"] != pending.state) return null
-        dropPending()
-        val trying = mutex.withLock {
+        val trying = withStoredLock {
             val replaces = renewing != null
-            if (!replaces && _status.value !is AccountStatus.SignedOut) return null
-            if (!canSignIn()) return null
+            if (attempt != null || (!replaces && _status.value !is AccountStatus.SignedOut)) return@withStoredLock null
+            val pending = runCatching { store.readPending() }.getOrNull() ?: return@withStoredLock null
+            if (pending.instanceKey != null && pending.instanceKey != instanceKey) return@withStoredLock null
+            // The answer to another sign-in, and this one still waits for its own.
+            if (parseQueryParams(callbackUrl)["state"] != pending.state) return@withStoredLock null
+            runCatching { store.removePending() }
+            if (!canSignIn()) return@withStoredLock null
             Attempt(
                 verifier = pending.verifier,
                 state = pending.state,
@@ -493,7 +504,7 @@ class YuyuAccount(
                 replaces = replaces,
                 key = pending.key?.let(SessionKey::fromStore),
             ).also(::beginLocked)
-        }
+        } ?: return null
         return finishSignIn(trying, callbackUrl, isWanted)
     }
 
@@ -512,16 +523,17 @@ class YuyuAccount(
     }
 
     /** Ends a try that came to nothing, unless it was over before. */
-    private suspend fun giveUp(trying: Attempt, failure: SignInFailure?): AccountStatus = withContext(NonCancellable) {
-        mutex.withLock { if (attempt === trying) endLocked(trying, failure) else _status.value }
-    }
-
-    private suspend fun keepPending(pending: AccountStore.PendingSignIn) {
-        withContext(NonCancellable + dispatcher) { runCatching { store.writePending(pending) } }
-    }
-
-    private suspend fun dropPending() {
-        withContext(NonCancellable + dispatcher) { runCatching { store.removePending() } }
+    private suspend fun giveUp(
+        trying: Attempt,
+        failure: SignInFailure?,
+        dropPending: Boolean = false,
+    ): AccountStatus = withStoredLock {
+        if (attempt === trying) {
+            if (dropPending) runCatching { store.removePending() }
+            endLocked(trying, failure)
+        } else {
+            _status.value
+        }
     }
 
     /**
@@ -612,16 +624,16 @@ class YuyuAccount(
 
     /** 放弃进行中的登录流程，丢弃之后才到达的回调。 */
     suspend fun cancelSignIn() {
-        mutex.withLock {
+        withStoredLock {
             val isSigningIn = _status.value is AccountStatus.SigningIn
-            if (attempt == null && !isSigningIn) return
+            if (attempt == null && !isSigningIn) return@withStoredLock
             attempt = null
+            runCatching { store.removePending() }
             if (isSigningIn) {
                 advanceSession()
                 setStatusLocked(AccountStatus.PlainSignedOut)
             }
         }
-        dropPending()
     }
 
     /** 登出当前账号：立即原子清空本地登录态并递增 generation，避免与并发刷新竞态导致登出失效；旧令牌与在途新令牌均异步吊销。 */
