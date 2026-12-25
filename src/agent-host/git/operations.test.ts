@@ -2650,4 +2650,126 @@ describe('switchBranch with expectedHead (#1222)', () => {
     expect(String((fbErr as Error).message)).toContain('fix/fb-timeout')
     expect(String((fbErr as Error).message)).not.toMatch(/no branch was created|没有新建分支/i)
   })
+
+  it('keeps and verifies the new branch when symbolic-ref times out after attaching HEAD on Git < 2.46', async () => {
+    const { fixture, wt, looseHead } = await makeDetachedFixture()
+    let attachTimedOut = false
+    let deleteCalled = false
+    const fallbackExec: Exec = async (file, args, opts) => {
+      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: unknown command: symref-update HEAD\n',
+          failure: null,
+          message: 'unknown command',
+        }
+      }
+      if (file === 'git' && args[0] === 'update-ref' && args[1] === '-d') {
+        deleteCalled = true
+      }
+      if (
+        file === 'git' &&
+        args.includes('symbolic-ref') &&
+        args.includes('refs/heads/fix/fb-attach-timeout')
+      ) {
+        attachTimedOut = true
+        await fixture.exec(file, args, opts)
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          failure: 'timeout',
+          message: 'timed out',
+        }
+      }
+      return fixture.exec(file, args, opts)
+    }
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
+    cleanups.push(() => service.dispose())
+
+    const result = await service.switchBranch(wt, 'fix/fb-attach-timeout', true, looseHead)
+
+    expect(attachTimedOut).toBe(true)
+    expect(deleteCalled).toBe(false)
+    expect(result.status.head).toEqual({
+      branch: 'fix/fb-attach-timeout',
+      oid: looseHead,
+      detached: false,
+    })
+    expect(gitSync(wt, 'symbolic-ref', 'HEAD')).toBe('refs/heads/fix/fb-attach-timeout')
+    expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/fb-attach-timeout')).toBe(looseHead)
+  })
+
+  it('keeps the branch and reports conflict when symbolic-ref and follow-up HEAD check both time out on Git < 2.46', async () => {
+    const { fixture, wt, looseHead } = await makeDetachedFixture()
+    let attachTimedOut = false
+    let quietCheckTimedOut = false
+    let deleteCalled = false
+    const fallbackExec: Exec = async (file, args, opts) => {
+      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: unknown command: symref-update HEAD\n',
+          failure: null,
+          message: 'unknown command',
+        }
+      }
+      if (file === 'git' && args[0] === 'update-ref' && args[1] === '-d') {
+        deleteCalled = true
+      }
+      if (
+        file === 'git' &&
+        args.includes('symbolic-ref') &&
+        args.includes('refs/heads/fix/fb-attach-uncertain')
+      ) {
+        attachTimedOut = true
+        await fixture.exec(file, args, opts)
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          failure: 'timeout',
+          message: 'timed out',
+        }
+      }
+      if (
+        attachTimedOut &&
+        !quietCheckTimedOut &&
+        file === 'git' &&
+        args[0] === 'symbolic-ref' &&
+        args.includes('--quiet') &&
+        args.includes('HEAD')
+      ) {
+        quietCheckTimedOut = true
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          failure: 'timeout',
+          message: 'timed out',
+        }
+      }
+      return fixture.exec(file, args, opts)
+    }
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
+    cleanups.push(() => service.dispose())
+
+    const error = await service
+      .switchBranch(wt, 'fix/fb-attach-uncertain', true, looseHead)
+      .catch((err: unknown) => err)
+
+    expect(attachTimedOut).toBe(true)
+    expect(quietCheckTimedOut).toBe(true)
+    expect(deleteCalled).toBe(false)
+    expect(error).toMatchObject({
+      code: 'conflict',
+      data: { branchKept: 'fix/fb-attach-uncertain' },
+    })
+    expect(gitSync(wt, 'symbolic-ref', 'HEAD')).toBe('refs/heads/fix/fb-attach-uncertain')
+    expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/fb-attach-uncertain')).toBe(looseHead)
+  })
 })

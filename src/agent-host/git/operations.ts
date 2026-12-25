@@ -310,21 +310,34 @@ async function createBranchAtExpectedHead(
     },
   )
   if (attached.failure !== null || attached.code !== 0) {
-    const attachError = new Error(logOf(attached) || failureText(attached))
-    const afterFailedAttach = await readHeadState(exec, cwd)
-    if (afterFailedAttach.kind === 'unknown') {
-      throw attachError
+    const headRef = await exec('git', ['symbolic-ref', '--quiet', 'HEAD'], {
+      cwd,
+      timeoutMs: SWITCH_TIMEOUT_MS,
+    })
+    if (
+      headRef.failure !== null ||
+      (headRef.code !== 0 && headRef.code !== 1) ||
+      (headRef.code === 0 && headRef.stdout.trim() === '')
+    ) {
+      throw headUncertainBranchKeptError(expected, checkedBranch)
     }
-    if (isHeadDifferent(afterFailedAttach, expected)) {
-      if (await deleteCreatedBranch()) {
-        throw headChangedError(expected)
+    if (headRef.code !== 0 || headRef.stdout.trim() !== ref) {
+      const attachError = new Error(logOf(attached) || failureText(attached))
+      const afterFailedAttach = await readHeadState(exec, cwd)
+      if (afterFailedAttach.kind === 'unknown') {
+        throw attachError
       }
-      throw headChangedBranchKeptError(expected, checkedBranch)
+      if (isHeadDifferent(afterFailedAttach, expected)) {
+        if (await deleteCreatedBranch()) {
+          throw headChangedError(expected)
+        }
+        throw headChangedBranchKeptError(expected, checkedBranch)
+      }
+      if (await deleteCreatedBranch()) {
+        throw attachError
+      }
+      throw branchRollbackFailedError(checkedBranch, attachError.message)
     }
-    if (await deleteCreatedBranch()) {
-      throw attachError
-    }
-    throw branchRollbackFailedError(checkedBranch, attachError.message)
   }
 
   const verification = await verifyAttachedHead(exec, cwd, expected, reason)
