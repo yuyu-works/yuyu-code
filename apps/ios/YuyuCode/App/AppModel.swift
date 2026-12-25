@@ -1405,14 +1405,34 @@ final class AppModel {
   }
 
   /// Resolves the owning computer host ID for a Bot session running on `sessionHostId`.
-  func resolveBotHomeHost(for ref: BotSessionRef, on sessionHostId: String) -> String {
-    BotHomeHost.resolve(sessionHostId: sessionHostId, bot: ref, hosts: botHomeHostSnapshots())
+  func resolveBotHomeHost(
+    for ref: BotSessionRef,
+    on sessionHostId: String,
+    snapshots: [BotHomeHostSnapshot]? = nil
+  ) -> String {
+    BotHomeHost.resolve(sessionHostId: sessionHostId, bot: ref) {
+      snapshots ?? botHomeHostSnapshots()
+    }
+  }
+
+  /// Resolves the owning computer host ID using a caller-supplied lazy snapshot cache so loops
+  /// build host snapshots at most once per pass (and zero times when every row is same-host).
+  func resolveBotHomeHost(
+    for ref: BotSessionRef,
+    on sessionHostId: String,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> String {
+    BotHomeHost.resolve(sessionHostId: sessionHostId, bot: ref, hosts: snapshotsProvider)
   }
 
   /// Resolves the owning Bot and its home host for a session's Bot metadata without ever falling
   /// back to a synced Bot with the same ID on another computer when the sender is unrecognized.
-  func resolveBot(for ref: BotSessionRef, fallbackHost: HostModel) -> (bot: BotView, host: HostModel)? {
-    let homeId = resolveBotHomeHost(for: ref, on: fallbackHost.id)
+  func resolveBot(
+    for ref: BotSessionRef,
+    fallbackHost: HostModel,
+    snapshots: [BotHomeHostSnapshot]? = nil
+  ) -> (bot: BotView, host: HostModel)? {
+    let homeId = resolveBotHomeHost(for: ref, on: fallbackHost.id, snapshots: snapshots)
     guard let home = host(homeId), let bot = home.bot(ref.botId) else { return nil }
     return (bot, home)
   }

@@ -23,6 +23,7 @@ import type {
   AgentInboxItem,
   AgentInboxTone,
   ArtifactSummary,
+  BotHomeHostSnapshot,
   BotRequest,
   BotView,
   OverviewDecisionGroup,
@@ -512,6 +513,13 @@ export function buildPanoramaLiveJobs(
 
   // 2. Active sessions & Bot sessions
   const allSessions: SessionSummary[] = store.sessions.concat(store.botSessions);
+  let cachedBotHomeSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+  const getBotHomeSnapshots = (): ReadonlyArray<BotHomeHostSnapshot> => {
+    if (cachedBotHomeSnapshots === undefined) {
+      cachedBotHomeSnapshots = store.botHomeHostSnapshots();
+    }
+    return cachedBotHomeSnapshots;
+  };
   for (let i = 0; i < allSessions.length; i++) {
     const sess = allSessions[i];
     if (sess.archivedAt !== undefined) continue;
@@ -525,7 +533,9 @@ export function buildPanoramaLiveJobs(
 
     const isBot = sess.origin === 'bot_work' || sess.origin === 'bot_main' || sess.bot !== undefined;
     const botId = sess.bot?.botId ?? '';
-    const resolvedBot = sess.bot !== undefined ? store.resolveBotForSession(sess.hostId, sess.bot) : undefined;
+    const resolvedBot = sess.bot !== undefined
+      ? store.resolveBotForSession(sess.hostId, sess.bot, getBotHomeSnapshots)
+      : undefined;
     const botName = resolvedBot?.name ?? sess.bot?.botName ?? '';
     const baseTitle = sess.title.trim().length > 0 ? sess.title.trim() : sess.agentName;
     const title = isBot && botName.length > 0 && !baseTitle.startsWith(botName)

@@ -148,4 +148,52 @@ struct BotHomeHostTests {
       ) == deviceA
     )
   }
+
+  private struct UnexpectedSnapshotBuild: Error {}
+
+  @Test func skipsSnapshotProviderWhenHomeHostIdIsAbsentOrBlank() throws {
+    let failProvider: () throws -> [BotHomeHostSnapshot] = {
+      throw UnexpectedSnapshotBuild()
+    }
+    #expect(try BotHomeHost.resolve(sessionHostId: hostB, bot: nil, hosts: failProvider) == hostB)
+    #expect(
+      try BotHomeHost.resolve(
+        sessionHostId: hostB,
+        bot: BotSessionRef(botId: botId, role: .work, homeHostId: nil),
+        hosts: failProvider
+      ) == hostB
+    )
+    #expect(
+      try BotHomeHost.resolve(
+        sessionHostId: hostB,
+        bot: BotSessionRef(botId: botId, role: .work, homeHostId: ""),
+        hosts: failProvider
+      ) == hostB
+    )
+    #expect(
+      try BotHomeHost.resolve(
+        sessionHostId: hostB,
+        bot: BotSessionRef(botId: botId, role: .work, homeHostId: "   "),
+        hosts: failProvider
+      ) == hostB
+    )
+
+    var buildCount = 0
+    let resolved = BotHomeHost.resolve(
+      sessionHostId: hostB,
+      bot: BotSessionRef(botId: botId, role: .work, homeHostId: deviceA)
+    ) {
+      buildCount += 1
+      return [
+        BotHomeHostSnapshot(hostId: hostA, botIds: [botId]),
+        BotHomeHostSnapshot(
+          hostId: hostB,
+          pairedDeviceHostIds: [deviceA: hostA],
+          botIds: [botId]
+        ),
+      ]
+    }
+    #expect(resolved == hostA)
+    #expect(buildCount == 1)
+  }
 }

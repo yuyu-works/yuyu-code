@@ -133,3 +133,24 @@ test('resolveBotHomeHost resolves sender deviceId via two-way pairing, Bot+reque
     DEVICE_A,
   );
 });
+
+test('resolveBotHomeHost skips snapshot provider when homeHostId is absent or blank', () => {
+  const failProvider = () => {
+    throw new Error('host snapshots must not be built when homeHostId is empty');
+  };
+  assert.equal(kit.resolveBotHomeHost(HOST_B, undefined, failProvider), HOST_B);
+  assert.equal(kit.resolveBotHomeHost(HOST_B, { botId: BOT_ID, role: 'work' }, failProvider), HOST_B);
+  assert.equal(kit.resolveBotHomeHost(HOST_B, { botId: BOT_ID, role: 'work', homeHostId: '' }, failProvider), HOST_B);
+  assert.equal(kit.resolveBotHomeHost(HOST_B, { botId: BOT_ID, role: 'work', homeHostId: '   ' }, failProvider), HOST_B);
+
+  let buildCount = 0;
+  const resolved = kit.resolveBotHomeHost(HOST_B, { botId: BOT_ID, role: 'work', homeHostId: DEVICE_A }, () => {
+    buildCount++;
+    return [
+      { hostId: HOST_A, botIds: new Set([BOT_ID]) },
+      { hostId: HOST_B, pairedDeviceHostIds: new Map([[DEVICE_A, HOST_A]]), botIds: new Set([BOT_ID]) },
+    ];
+  });
+  assert.equal(resolved, HOST_A);
+  assert.equal(buildCount, 1);
+});

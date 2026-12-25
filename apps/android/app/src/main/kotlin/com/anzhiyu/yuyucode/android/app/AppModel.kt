@@ -4494,11 +4494,13 @@ internal fun resolveBotHomeHostId(
     sessionHostId: String,
     botRef: BotSessionRef?,
     hostStatesById: Map<String, HostUiState>,
+    snapshots: List<BotHomeHostSnapshot>? = null,
 ): String = resolveBotHomeHost(
     sessionHostId = sessionHostId,
     bot = botRef,
-    hosts = buildBotHomeHostSnapshots(hostStatesById),
-)
+) {
+    snapshots ?: buildBotHomeHostSnapshots(hostStatesById)
+}
 
 internal fun AppRoute.toExternalRoute(
     hostStatesById: Map<String, HostUiState> = emptyMap(),

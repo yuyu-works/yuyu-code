@@ -114,3 +114,16 @@ fun resolveBotHomeHost(
     // 4. Already a known host ID or unrecognized ID: keep as-is, never fall back to [sessionHostId].
     return rawHome
 }
+
+/**
+ * Lazy overload of [resolveBotHomeHost] that returns [sessionHostId] immediately without invoking
+ * [hostsProvider] when `bot.homeHostId` is absent or blank (same-host Bot).
+ */
+inline fun resolveBotHomeHost(
+    sessionHostId: String,
+    bot: BotSessionRef?,
+    hostsProvider: () -> List<BotHomeHostSnapshot>,
+): String {
+    if (bot?.homeHostId?.trim().isNullOrEmpty()) return sessionHostId
+    return resolveBotHomeHost(sessionHostId = sessionHostId, bot = bot, hosts = hostsProvider())
+}

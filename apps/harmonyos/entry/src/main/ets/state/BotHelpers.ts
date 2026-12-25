@@ -24,6 +24,7 @@ import type {
   BotDeliveryEntry,
   BotHandoffView,
   BotHomeHostSnapshot,
+  BotHomeHostSnapshotProvider,
   BotHostAgent,
   BotHostProject,
   BotHostTarget,
@@ -376,18 +377,27 @@ export function collectWaitingBotWork(
   allBotSessions: SessionSummary[],
   hosts: HostSummary[],
   allBots: BotView[] = [],
-  hostSnapshots?: ReadonlyArray<BotHomeHostSnapshot>,
+  hostSnapshots?: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider,
 ): WaitingBotWorkItem[] {
   const hostById = new Map<string, HostSummary>();
   for (const h of hosts) hostById.set(h.id, h);
   const summaryByFullId = new Map<string, SessionSummary>();
   for (const s of allBotSessions) summaryByFullId.set(s.id, s);
-  const snapshots = hostSnapshots ?? buildBotHomeHostSnapshots(
-    hosts,
-    allBots.length > 0 ? allBots : bots,
-    allRequests,
-    allBotSessions,
-  );
+  let builtSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+  const snapshots: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider =
+    hostSnapshots !== undefined
+      ? hostSnapshots
+      : (): ReadonlyArray<BotHomeHostSnapshot> => {
+          if (builtSnapshots === undefined) {
+            builtSnapshots = buildBotHomeHostSnapshots(
+              hosts,
+              allBots.length > 0 ? allBots : bots,
+              allRequests,
+              allBotSessions,
+            );
+          }
+          return builtSnapshots;
+        };
 
   const seen = askedElsewhere(
     (bot: BotView): boolean => bots.some((b: BotView): boolean => b.hostId === bot.hostId && b.id === bot.id),

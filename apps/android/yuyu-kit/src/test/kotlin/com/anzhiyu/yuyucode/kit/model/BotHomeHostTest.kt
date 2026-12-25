@@ -163,4 +163,54 @@ class BotHomeHostTest {
             ),
         )
     }
+
+    @Test
+    fun `resolveBotHomeHost skips snapshot provider when homeHostId is null or blank`() {
+        val failProvider: () -> List<BotHomeHostSnapshot> = {
+            throw AssertionError("host snapshots must not be built when homeHostId is empty")
+        }
+        assertEquals(hostB, resolveBotHomeHost(hostB, null, failProvider))
+        assertEquals(
+            hostB,
+            resolveBotHomeHost(
+                hostB,
+                BotSessionRef(botId = botId, role = BotSessionRef.Role.WORK, homeHostId = null),
+                failProvider,
+            ),
+        )
+        assertEquals(
+            hostB,
+            resolveBotHomeHost(
+                hostB,
+                BotSessionRef(botId = botId, role = BotSessionRef.Role.WORK, homeHostId = ""),
+                failProvider,
+            ),
+        )
+        assertEquals(
+            hostB,
+            resolveBotHomeHost(
+                hostB,
+                BotSessionRef(botId = botId, role = BotSessionRef.Role.WORK, homeHostId = "   "),
+                failProvider,
+            ),
+        )
+
+        var buildCount = 0
+        val resolved = resolveBotHomeHost(
+            sessionHostId = hostB,
+            bot = BotSessionRef(botId = botId, role = BotSessionRef.Role.WORK, homeHostId = deviceA),
+        ) {
+            buildCount++
+            listOf(
+                BotHomeHostSnapshot(hostId = hostA, botIds = setOf(botId)),
+                BotHomeHostSnapshot(
+                    hostId = hostB,
+                    pairedDeviceHostIds = mapOf(deviceA to hostA),
+                    botIds = setOf(botId),
+                ),
+            )
+        }
+        assertEquals(hostA, resolved)
+        assertEquals(1, buildCount)
+    }
 }

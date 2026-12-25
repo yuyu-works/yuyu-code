@@ -142,6 +142,7 @@ import {
   PrimaryDeliverable,
   QueuedBotShare,
   BotHomeHostSnapshot,
+  BotHomeHostSnapshotProvider,
   buildBotHomeHostSnapshots,
   resolveBotHomeHost,
   resolveBotWorkApprovalRoute,
@@ -1986,6 +1987,13 @@ export class AppStore {
 
   /** App-wide RequestStore: every pending request across all (or specified) paired hosts. */
   globalNeedItems(hostIds?: string[]): NeedItem[] {
+    let cachedSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    const getSnapshots: BotHomeHostSnapshotProvider = (): ReadonlyArray<BotHomeHostSnapshot> => {
+      if (cachedSnapshots === undefined) {
+        cachedSnapshots = this.botHomeHostSnapshots();
+      }
+      return cachedSnapshots;
+    };
     return buildGlobalNeedItems({
       hosts: this.hosts,
       hostOnline: (id: string): boolean => this.hostOnline(id),
@@ -1999,7 +2007,7 @@ export class AppStore {
       routines: this.routines,
       pendingAsks: this.pendingAsksBySession,
       hostIds,
-      botHomeHostSnapshots: this.botHomeHostSnapshots(),
+      botHomeHostSnapshots: getSnapshots,
     });
   }
 
@@ -4532,23 +4540,42 @@ export class AppStore {
     );
   }
 
-  resolveBotHomeHost(sessionHostId: string, botRef: BotSessionRef | undefined): string {
-    return resolveBotHomeHost(sessionHostId, botRef, this.botHomeHostSnapshots());
+  resolveBotHomeHost(
+    sessionHostId: string,
+    botRef: BotSessionRef | undefined,
+    snapshots?: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider,
+  ): string {
+    return resolveBotHomeHost(
+      sessionHostId,
+      botRef,
+      snapshots !== undefined ? snapshots : (): BotHomeHostSnapshot[] => this.botHomeHostSnapshots(),
+    );
   }
 
-  resolveBotForSession(sessionHostId: string, botRef: BotSessionRef | undefined): BotView | undefined {
+  resolveBotForSession(
+    sessionHostId: string,
+    botRef: BotSessionRef | undefined,
+    snapshots?: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider,
+  ): BotView | undefined {
     if (botRef === undefined || botRef.botId.length === 0) return undefined;
-    return this.botById(this.resolveBotHomeHost(sessionHostId, botRef), botRef.botId);
+    return this.botById(this.resolveBotHomeHost(sessionHostId, botRef, snapshots), botRef.botId);
   }
 
   waitingBotWorkItems(bots: BotView[]): WaitingBotWorkItem[] {
+    let cachedSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    const getSnapshots: BotHomeHostSnapshotProvider = (): ReadonlyArray<BotHomeHostSnapshot> => {
+      if (cachedSnapshots === undefined) {
+        cachedSnapshots = this.botHomeHostSnapshots();
+      }
+      return cachedSnapshots;
+    };
     return collectWaitingBotWork(
       bots,
       this.botRequests,
       this.botSessions,
       this.hosts,
       this.bots,
-      this.botHomeHostSnapshots(),
+      getSnapshots,
     );
   }
 
@@ -9109,6 +9136,13 @@ export class AppStore {
       if (prevList[i].hostId === hostId) prevById.set(prevList[i].id, prevList[i]);
     }
     const hostName = this.hostById(hostId)?.name ?? hostId;
+    let cachedBotHomeSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    const getBotHomeSnapshots: BotHomeHostSnapshotProvider = (): ReadonlyArray<BotHomeHostSnapshot> => {
+      if (cachedBotHomeSnapshots === undefined) {
+        cachedBotHomeSnapshots = this.botHomeHostSnapshots();
+      }
+      return cachedBotHomeSnapshots;
+    };
     for (let i = 0; i < nextHostList.length; i++) {
       const next = nextHostList[i];
       const prev = prevById.get(next.id);
@@ -9124,7 +9158,7 @@ export class AppStore {
         next.origin === 'bot_work' || (next.parentId !== undefined && next.parentId.length > 0);
       const isBot = next.origin === 'bot_main' || next.bot !== undefined;
       const botId = next.bot?.botId;
-      const botHomeHostId = this.resolveBotHomeHost(hostId, next.bot);
+      const botHomeHostId = this.resolveBotHomeHost(hostId, next.bot, getBotHomeSnapshots);
       const botView = botId !== undefined ? this.botById(botHomeHostId, botId) : undefined;
       const chatSessionId = rawSessionIdOf(next.id, hostId);
       const latestReq = selectTurnCompletionRequest(
@@ -10560,7 +10594,7 @@ export class AppStore {
     }
   }
 
-  private async refreshHostRemoteStatus(hostId: string): Promise<void> {
+  async refreshHostRemoteStatus(hostId: string): Promise<void> {
     if (!this.hostOnline(hostId)) return;
     try {
       const val = await this.requestHost(hostId, 'remote.status', null);

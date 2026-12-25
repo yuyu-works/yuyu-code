@@ -146,7 +146,8 @@ internal object HomeNeedsYouAggregator {
         val botsByHostAndId = hosts.associate { host ->
             host.hostId to LazyListKeyUtils.deduplicateByKey(host.bots) { it.id }.associateBy { it.id }
         }
-        val homeHostSnapshots = hosts.map { h ->
+        var cachedHomeHostSnapshots: List<BotHomeHostSnapshot>? = null
+        fun homeHostSnapshots(): List<BotHomeHostSnapshot> = cachedHomeHostSnapshots ?: hosts.map { h ->
             BotHomeHostSnapshot(
                 hostId = h.hostId,
                 pairedDeviceHostIds = h.pairedDeviceHostIds,
@@ -154,12 +155,12 @@ internal object HomeNeedsYouAggregator {
                 botRequestIds = h.botRequests.mapTo(HashSet()) { it.id },
                 workBotRefs = h.sessions.mapNotNull { s -> s.bot?.takeIf { s.isBotWork } },
             )
-        }
+        }.also { cachedHomeHostSnapshots = it }
 
         fun resolveBot(hostId: String, session: SessionSummary): Pair<String, BotView>? {
             val ref = session.bot
             if (ref != null) {
-                val homeId = resolveBotHomeHost(hostId, ref, homeHostSnapshots)
+                val homeId = resolveBotHomeHost(hostId, ref) { homeHostSnapshots() }
                 val matched = botsByHostAndId[homeId]?.get(ref.botId)
                 return if (matched != null) homeId to matched else null
             }
@@ -293,7 +294,7 @@ internal object HomeNeedsYouAggregator {
                 if (!seenSessions.add(sessionToken)) continue
 
                 val botHomeHostId = resolved?.first
-                    ?: session.bot?.let { resolveBotHomeHost(hostId, it, homeHostSnapshots) }
+                    ?: session.bot?.let { resolveBotHomeHost(hostId, it) { homeHostSnapshots() } }
                     ?: hostId
                 val botId = matchedBot?.id ?: session.bot?.botId
                 if (botId != null) {

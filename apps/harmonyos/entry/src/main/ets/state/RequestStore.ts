@@ -11,6 +11,7 @@ import {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotHomeHostSnapshot,
+  BotHomeHostSnapshotProvider,
   BotRequest,
   BotView,
   HostSummary,
@@ -76,7 +77,7 @@ export interface BuildNeedItemsInput {
   routines?: Routine[];
   pendingAsks: Record<string, PendingSessionAskState>;
   hostIds?: string[];
-  botHomeHostSnapshots?: ReadonlyArray<BotHomeHostSnapshot>;
+  botHomeHostSnapshots?: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider;
 }
 
 export function pendingAskReadKey(session: SessionSummary): string {
@@ -280,8 +281,21 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
   }
 
   // 2. Waiting bot work items (and any waiting bot_main sessions).
-  const homeHostSnapshots = input.botHomeHostSnapshots ??
-    buildBotHomeHostSnapshots(input.hosts, input.bots, input.botRequests, input.botSessions);
+  let builtHomeHostSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+  const homeHostSnapshots: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider =
+    input.botHomeHostSnapshots !== undefined
+      ? input.botHomeHostSnapshots
+      : (): ReadonlyArray<BotHomeHostSnapshot> => {
+          if (builtHomeHostSnapshots === undefined) {
+            builtHomeHostSnapshots = buildBotHomeHostSnapshots(
+              input.hosts,
+              input.bots,
+              input.botRequests,
+              input.botSessions,
+            );
+          }
+          return builtHomeHostSnapshots;
+        };
   const waitingBotItems = collectWaitingBotWork(
     input.bots,
     input.botRequests,

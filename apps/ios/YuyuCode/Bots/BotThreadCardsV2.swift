@@ -1126,30 +1126,16 @@ struct BotWorkReadOnlyPermissionCard: View {
     model.host.summary(model.id)?.bot
   }
 
-  private var homeHost: HostModel? {
-    botRef.flatMap { app.host(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
-  }
-
-  private var bot: BotView? {
-    botRef.flatMap { homeHost?.bot($0.botId) }
-  }
-
-  private var botName: String {
-    bot?.name ?? botRef?.botName ?? String(localized: "Bot")
-  }
-
-  private var workRequest: BotRequest? {
-    homeHost.flatMap {
-      BotWorkApprovalRouting.findWorkRequest(
-        in: $0.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
-    }
-  }
-
-  private var escalated: Bool {
-    forceFallbackBanner || workRequest?.status == .waitingUser || workRequest?.status == .approvalTimeout
-  }
-
   var body: some View {
+    let resolvedRef = botRef
+    let homeHost = resolvedRef.flatMap { app.host(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
+    let bot = resolvedRef.flatMap { homeHost?.bot($0.botId) }
+    let botName = bot?.name ?? resolvedRef?.botName ?? String(localized: "Bot")
+    let workRequest = homeHost.flatMap {
+      BotWorkApprovalRouting.findWorkRequest(
+        in: $0.botRequests, workSessionId: model.id, requestId: resolvedRef?.requestId)
+    }
+    let escalated = forceFallbackBanner || workRequest?.status == .waitingUser || workRequest?.status == .approvalTimeout
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 8) {
         if escalated {
@@ -1229,36 +1215,22 @@ struct BotWorkReadOnlyBar: View {
     model.host.summary(model.id)?.bot
   }
 
-  private var homeHost: HostModel? {
-    botRef.flatMap { app.host(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
-  }
-
-  private var bot: BotView? {
-    botRef.flatMap { homeHost?.bot($0.botId) }
-  }
-
-  private var botName: String {
-    bot?.name ?? botRef?.botName ?? String(localized: "Bot")
-  }
-
-  private var workRequest: BotRequest? {
-    homeHost.flatMap {
-      BotWorkApprovalRouting.findWorkRequest(
-        in: $0.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
-    }
-  }
-
-  private var executionLevel: BotGrantLevel? {
-    BotWorkApprovalRouting.executionLevel(
-      agentId: session.agentId, request: workRequest, config: model.config)
-  }
-
   private var isRunning: Bool {
     session.status == .running || session.status == .starting || session.status == .awaitingPermission
   }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    let resolvedRef = botRef
+    let homeHost = resolvedRef.flatMap { app.host(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
+    let bot = resolvedRef.flatMap { homeHost?.bot($0.botId) }
+    let botName = bot?.name ?? resolvedRef?.botName ?? String(localized: "Bot")
+    let workRequest = homeHost.flatMap {
+      BotWorkApprovalRouting.findWorkRequest(
+        in: $0.botRequests, workSessionId: model.id, requestId: resolvedRef?.requestId)
+    }
+    let executionLevel = BotWorkApprovalRouting.executionLevel(
+      agentId: session.agentId, request: workRequest, config: model.config)
     VStack(alignment: .leading, spacing: 10) {
       HStack(alignment: .top, spacing: 8) {
         if let bot, let homeHost {

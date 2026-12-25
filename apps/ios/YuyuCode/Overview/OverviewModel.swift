@@ -214,6 +214,13 @@ struct RunningNowItem: Identifiable {
   static func items(in app: AppModel) -> [RunningNowItem] {
     var out: [RunningNowItem] = []
     var seenSessions: Set<SessionRef> = []
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    func snapshots() -> [BotHomeHostSnapshot] {
+      if let cachedSnapshots { return cachedSnapshots }
+      let built = app.botHomeHostSnapshots()
+      cachedSnapshots = built
+      return built
+    }
 
     for host in app.hosts {
       // 1. Active workflow tasks & top-level sessions from Home's tree.
@@ -259,7 +266,7 @@ struct RunningNowItem: Identifiable {
           let ref = SessionRef(hostId: host.id, sessionId: summary.id)
           guard seenSessions.insert(ref).inserted else { continue }
           let group: InboxOrdering.RunningNowGroup = waiting ? .needsYou : .running
-          let botInfo = Self.resolveBot(for: summary, on: host, in: app)
+          let botInfo = Self.resolveBot(for: summary, on: host, in: app, snapshotsProvider: snapshots)
           let (ring, stepText) = Self.sessionProgress(summary: summary, waiting: waiting)
           let subject =
             botInfo?.name
@@ -291,7 +298,7 @@ struct RunningNowItem: Identifiable {
         guard waiting || running else { continue }
         let ref = SessionRef(hostId: host.id, sessionId: summary.id)
         guard seenSessions.insert(ref).inserted else { continue }
-        let botInfo = Self.resolveBot(for: summary, on: host, in: app)
+        let botInfo = Self.resolveBot(for: summary, on: host, in: app, snapshotsProvider: snapshots)
         if let bot = botInfo?.bot, bot.chat(forSessionId: summary.id)?.archived == true { continue }
         let group: InboxOrdering.RunningNowGroup = waiting ? .needsYou : .running
         let (ring, stepText) = Self.sessionProgress(summary: summary, waiting: waiting)
@@ -344,9 +351,14 @@ struct RunningNowItem: Identifiable {
   }
 
   @MainActor
-  private static func resolveBot(for summary: SessionSummary, on host: HostModel, in app: AppModel) -> NeedBot? {
+  private static func resolveBot(
+    for summary: SessionSummary,
+    on host: HostModel,
+    in app: AppModel,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> NeedBot? {
     guard summary.origin == .botMain || summary.origin == .botWork, let ref = summary.bot else { return nil }
-    let homeId = app.resolveBotHomeHost(for: ref, on: host.id)
+    let homeId = app.resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshotsProvider)
     let bot = app.host(homeId)?.bot(ref.botId)
     let name = bot?.name ?? ref.botName ?? String(localized: "Bot")
     let chatId = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id)?.id : nil

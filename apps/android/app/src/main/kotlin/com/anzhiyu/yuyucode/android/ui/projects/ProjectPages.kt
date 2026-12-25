@@ -114,7 +114,9 @@ import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
 import com.anzhiyu.yuyucode.android.ui.common.TypingDotsCapsule
 import com.anzhiyu.yuyucode.android.ui.common.WorkflowSegmentedRing
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
-import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
+import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
+import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.copyResumeCommandToClipboard
@@ -285,9 +287,12 @@ fun ProjectPageScreen(
             put(host.id, host)
             for (h in allHosts) put(h.id, h)
         }
+        var homeHostSnapshots: List<BotHomeHostSnapshot>? = null
         activeBotSessions.mapNotNull { summary ->
             val ref = summary.bot ?: return@mapNotNull null
-            val homeId = resolveBotHomeHostId(host.id, ref, hostStatesById)
+            val homeId = resolveBotHomeHost(host.id, ref) {
+                homeHostSnapshots ?: buildBotHomeHostSnapshots(hostStatesById).also { homeHostSnapshots = it }
+            }
             val homeHost = hostsById[homeId] ?: return@mapNotNull null
             val bot = hostStatesById[homeId]?.bot(ref.botId) ?: return@mapNotNull null
             ProjectBotWorkItem(bot = bot, home = homeHost, summary = summary)

@@ -24,6 +24,8 @@ export interface BotHomeHostSnapshot {
   workBotRefs?: ReadonlyArray<BotSessionRef>;
 }
 
+export type BotHomeHostSnapshotProvider = () => ReadonlyArray<BotHomeHostSnapshot>;
+
 function nonEmpty(value: string | null | undefined): string | null {
   if (value === undefined || value === null) return null;
   const trimmed = value.trim();
@@ -134,15 +136,18 @@ function learnHostFromBotAndRequest(
 export function resolveBotHomeHost(
   sessionHostId: string,
   bot: BotSessionRef | undefined,
-  hosts: ReadonlyArray<BotHomeHostSnapshot>,
+  hosts: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider,
 ): string {
   const rawHome = nonEmpty(bot?.homeHostId);
   if (rawHome === null) return sessionHostId;
 
+  const resolvedHosts: ReadonlyArray<BotHomeHostSnapshot> =
+    typeof hosts === 'function' ? hosts() : hosts;
+
   const knownHostIds = new Set<string>();
   let sessionHost: BotHomeHostSnapshot | undefined = undefined;
-  for (let i = 0; i < hosts.length; i++) {
-    const h = hosts[i];
+  for (let i = 0; i < resolvedHosts.length; i++) {
+    const h = resolvedHosts[i];
     knownHostIds.add(h.hostId);
     if (h.hostId === sessionHostId) sessionHost = h;
   }
@@ -153,8 +158,8 @@ export function resolveBotHomeHost(
   if (onSessionHost !== null && knownHostIds.has(onSessionHost)) {
     return onSessionHost;
   }
-  for (let i = 0; i < hosts.length; i++) {
-    const h = hosts[i];
+  for (let i = 0; i < resolvedHosts.length; i++) {
+    const h = resolvedHosts[i];
     if (h.hostId === sessionHostId) continue;
     const mapped = nonEmpty(h.pairedDeviceHostIds?.get(rawHome));
     if (mapped !== null && knownHostIds.has(mapped)) {
@@ -169,24 +174,24 @@ export function resolveBotHomeHost(
       sessionHostId,
       nonEmpty(bot.botId),
       nonEmpty(bot.requestId),
-      hosts,
+      resolvedHosts,
     );
     if (direct !== null) return direct;
 
     // 3. Sibling `bot_work` sessions sharing the same sender device ID (when this session's own
     //    requestId is absent or already pruned).
-    for (let i = 0; i < hosts.length; i++) {
-      const refs = hosts[i].workBotRefs;
+    for (let i = 0; i < resolvedHosts.length; i++) {
+      const refs = resolvedHosts[i].workBotRefs;
       if (refs === undefined) continue;
       for (let j = 0; j < refs.length; j++) {
         const ref = refs[j];
         if (ref.role === 'main' || nonEmpty(ref.homeHostId) !== rawHome) continue;
         const learned = learnHostFromBotAndRequest(
           rawHome,
-          hosts[i].hostId,
+          resolvedHosts[i].hostId,
           nonEmpty(ref.botId),
           nonEmpty(ref.requestId),
-          hosts,
+          resolvedHosts,
         );
         if (learned !== null) return learned;
       }

@@ -1060,4 +1060,37 @@ test('AppStore resolves cross-host bot_work homeHostId without confusing duplica
   assert.ok(needUnknown);
   assert.equal(needUnknown.botHomeHostId, DEVICE_UNKNOWN);
   assert.equal(needUnknown.botName, 'Third Bot');
+
+  // 5. Same-host refs (absent/blank homeHostId) never build host snapshots, and batch callers
+  //    (waitingBotWorkItems / globalNeedItems) build snapshots at most once per pass.
+  const origSnapshots = store.botHomeHostSnapshots.bind(store);
+  let snapshotBuilds = 0;
+  store.botHomeHostSnapshots = () => {
+    snapshotBuilds++;
+    return origSnapshots();
+  };
+  assert.equal(store.resolveBotHomeHost(HOST_B, undefined), HOST_B);
+  assert.equal(store.resolveBotHomeHost(HOST_B, { botId: 'bot-dev', role: 'work' }), HOST_B);
+  assert.equal(store.resolveBotHomeHost(HOST_B, { botId: 'bot-dev', role: 'work', homeHostId: '  ' }), HOST_B);
+  assert.equal(store.resolveBotForSession(HOST_B, { botId: 'bot-dev', role: 'work' })?.name, 'Beta Bot');
+  assert.equal(snapshotBuilds, 0, 'empty homeHostId must skip botHomeHostSnapshots');
+
+  // Batch helpers skip building completely when all sessions are same-host.
+  const sameHostWork = {
+    id: `${HOST_B}/s-work-local`, hostId: HOST_B, agentId: 'claude-code', agentName: 'Claude',
+    title: 'Local work', projectPath: '/repo', projectName: 'repo', origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', botName: 'Beta Bot' },
+    phase: 'needs_you', status: 'running', updatedAt: 4, unread: false, pendingRequestCount: 1,
+  };
+  store.sessions = [sameHostWork];
+  store.botSessions = [sameHostWork];
+  store.waitingBotWorkItems(store.bots);
+  store.globalNeedItems();
+  assert.equal(snapshotBuilds, 0, 'same-host batch aggregation must not build host snapshots');
+
+  // Batch helpers build snapshots only once when multiple cross-host sessions are resolved in one pass.
+  store.sessions = [crossFromA, crossNoReq, crossUnknown];
+  store.botSessions = [crossFromA, crossNoReq, crossUnknown];
+  store.globalNeedItems();
+  assert.equal(snapshotBuilds, 1, 'globalNeedItems should build host snapshots at most once per pass');
 });

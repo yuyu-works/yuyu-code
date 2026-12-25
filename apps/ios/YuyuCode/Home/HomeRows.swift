@@ -460,7 +460,7 @@ struct SessionNodeRow: View, Equatable {
   private var titleBadge: AnyView? {
     let visibleSubagents = nonSwarmSubagents
     guard isWorktree || summary.isBotWork || !visibleSubagents.isEmpty else { return nil }
-    let resolvedBot = summary.bot.flatMap { app.resolveBot(for: $0, fallbackHost: host) }
+    let resolvedBot = summary.isBotWork ? summary.bot.flatMap { app.resolveBot(for: $0, fallbackHost: host) } : nil
     return AnyView(
       HStack(spacing: 5) {
         if isWorktree {

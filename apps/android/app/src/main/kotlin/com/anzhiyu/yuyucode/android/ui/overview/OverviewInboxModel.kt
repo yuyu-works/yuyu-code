@@ -9,7 +9,7 @@ import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
-import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
+import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
@@ -25,6 +25,8 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
+import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -791,6 +793,7 @@ internal fun buildOverviewLiveJobs(
     val out = mutableListOf<OverviewLiveJob>()
     val seenSessions = HashSet<String>()
     val hostStatesById = scopedHosts.associate { (h, st) -> h.id to st }
+    var homeHostSnapshots: List<BotHomeHostSnapshot>? = null
 
     for ((host, state) in scopedHosts) {
         // 1. Active Bot dispatches
@@ -892,7 +895,9 @@ internal fun buildOverviewLiveJobs(
             seenSessions.add(composite)
             val isBot = summary.isBotMain || summary.isBotWork
             val bot = summary.bot?.let { ref ->
-                val homeId = resolveBotHomeHostId(host.id, ref, hostStatesById)
+                val homeId = resolveBotHomeHost(host.id, ref) {
+                    homeHostSnapshots ?: buildBotHomeHostSnapshots(hostStatesById).also { homeHostSnapshots = it }
+                }
                 hostStatesById[homeId]?.bot(ref.botId)
             }
             val jobState = when {

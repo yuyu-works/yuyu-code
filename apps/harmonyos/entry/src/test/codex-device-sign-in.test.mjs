@@ -592,7 +592,7 @@ function createAppStoreSignInHarness() {
     'refreshHostAgents', 'refreshHostProjects', 'refreshHostModelProviders', 'syncRelayPrefer',
     'loadHostList', 'refreshTasks', 'refreshRoutines', 'refreshWorkflows', 'refreshBots',
     'refreshSshServers', 'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings',
-    'refreshStarState', 'reconcileHostUpdateOnConnect', 'refreshDevices',
+    'refreshHostRemoteStatus', 'refreshStarState', 'reconcileHostUpdateOnConnect', 'refreshDevices',
   ]) {
     store[method] = async () => {};
   }

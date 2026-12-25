@@ -111,6 +111,17 @@ public enum BotHomeHost {
     return rawHome
   }
 
+  /// Lazy overload of `resolve` that returns `sessionHostId` immediately without invoking
+  /// `hostsProvider` when `bot.homeHostId` is absent or blank (same-host Bot).
+  public static func resolve(
+    sessionHostId: String,
+    bot: BotSessionRef?,
+    hosts hostsProvider: () throws -> [BotHomeHostSnapshot]
+  ) rethrows -> String {
+    guard nonEmpty(bot?.homeHostId) != nil else { return sessionHostId }
+    return resolve(sessionHostId: sessionHostId, bot: bot, hosts: try hostsProvider())
+  }
+
   private static func nonEmpty(_ value: String?) -> String? {
     guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
       return nil

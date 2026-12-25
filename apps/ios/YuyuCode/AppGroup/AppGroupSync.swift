@@ -136,7 +136,14 @@ extension AppModel {
       await asks.refresh(sources)
       let loadedHosts = hosts.filter { !$0.wasRemoved && $0.loaded }
       let nodes = loadedHosts.flatMap(\.homeTree)
-      let botWaiting = waitingBotMainSessions(on: loadedHosts)
+      var cachedSnapshots: [BotHomeHostSnapshot]?
+      func snapshots() -> [BotHomeHostSnapshot] {
+        if let cachedSnapshots { return cachedSnapshots }
+        let built = botHomeHostSnapshots()
+        cachedSnapshots = built
+        return built
+      }
+      let botWaiting = waitingBotMainSessions(on: loadedHosts, snapshotsProvider: snapshots)
       let needs = NeedItem.items(nodes.filter(\.needsYou), botWaiting: botWaiting, asks: asks)
       let activeHosts = hosts.filter { !$0.wasRemoved }
       let onlineHosts = activeHosts.count { host in
@@ -157,7 +164,7 @@ extension AppModel {
       var runningBotRows: [SessionsSnapshot.Row] = []
       var runningBotCount = 0
       var finishedBotToday = 0
-      for (host, summary) in activeBotSessions(on: loadedHosts) {
+      for (host, summary) in activeBotSessions(on: loadedHosts, snapshotsProvider: snapshots) {
         guard let bucket = SessionsSnapshot.classifyBotSession(summary, startOfDayMs: startOfDay) else { continue }
         switch bucket {
         case .waiting:
@@ -166,8 +173,8 @@ extension AppModel {
           let ref = SessionRef(hostId: host.id, sessionId: summary.id)
           guard !waitingSessionRefs.contains(ref) else { continue }
           runningBotCount += 1
-          let botName = botDisplayName(for: summary, on: host)
-          let title = botSessionTitle(for: summary, on: host, botName: botName)
+          let botName = botDisplayName(for: summary, on: host, snapshotsProvider: snapshots)
+          let title = botSessionTitle(for: summary, on: host, botName: botName, snapshotsProvider: snapshots)
           runningBotRows.append(
             SessionsSnapshot.Row(running: summary, on: host, title: title, isBot: true, botName: botName))
         case .finishedToday:
@@ -184,8 +191,8 @@ extension AppModel {
       let runningCount = nodes.count(where: \.running) + runningBotCount
       let waitingRows = needs.map { item -> SessionsSnapshot.Row in
         if case .session(let summary) = item.kind, summary.origin == .botMain || summary.origin == .botWork {
-          let botName = botDisplayName(for: summary, on: item.host)
-          let title = botSessionTitle(for: summary, on: item.host, botName: botName)
+          let botName = botDisplayName(for: summary, on: item.host, snapshotsProvider: snapshots)
+          let title = botSessionTitle(for: summary, on: item.host, botName: botName, snapshotsProvider: snapshots)
           return SessionsSnapshot.Row(
             item, asks: asks, signingHostId: signingIds[item.host.id], requireFaceIDToAllow: requireFaceIDToAllow,
             titleOverride: title, isBot: true, botName: botName)
@@ -239,7 +246,10 @@ extension AppModel {
 
   /// Active (non-archived, non-prepared) Bot main and work sessions on loaded hosts, excluding
   /// archived Bot chats.
-  private func activeBotSessions(on loadedHosts: [HostModel]) -> [(host: HostModel, summary: SessionSummary)] {
+  private func activeBotSessions(
+    on loadedHosts: [HostModel],
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> [(host: HostModel, summary: SessionSummary)] {
     var result: [(host: HostModel, summary: SessionSummary)] = []
     for host in loadedHosts {
       for summary in host.summaries.values {
@@ -247,7 +257,7 @@ extension AppModel {
           summary.origin == .botMain || summary.origin == .botWork
         else { continue }
         if summary.origin == .botMain,
-          let bot = resolvedBot(for: summary, on: host),
+          let bot = resolvedBot(for: summary, on: host, snapshotsProvider: snapshotsProvider),
           bot.chat(forSessionId: summary.id)?.archived == true
         {
           continue
@@ -261,11 +271,26 @@ extension AppModel {
   /// Waiting Bot main sessions on loaded hosts eligible for widget approval rows (excluding
   /// read-only `bot_work` sessions and archived Bot chats).
   private func waitingBotMainSessions(on loadedHosts: [HostModel]) -> [(host: HostModel, summary: SessionSummary)] {
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    func snapshots() -> [BotHomeHostSnapshot] {
+      if let cachedSnapshots { return cachedSnapshots }
+      let built = botHomeHostSnapshots()
+      cachedSnapshots = built
+      return built
+    }
+    return waitingBotMainSessions(on: loadedHosts, snapshotsProvider: snapshots)
+  }
+
+  private func waitingBotMainSessions(
+    on loadedHosts: [HostModel],
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> [(host: HostModel, summary: SessionSummary)] {
     loadedHosts.flatMap { host in
       host.waitingBotMainSessions
         .filter { summary in
           summary.prepared == nil && !host.isArchived(summary.id)
-            && resolvedBot(for: summary, on: host)?.chat(forSessionId: summary.id)?.archived != true
+            && resolvedBot(for: summary, on: host, snapshotsProvider: snapshotsProvider)?
+              .chat(forSessionId: summary.id)?.archived != true
         }
         .map { (host: host, summary: $0) }
     }
@@ -284,20 +309,33 @@ extension AppModel {
       }
   }
 
-  private func resolvedBot(for summary: SessionSummary, on host: HostModel) -> BotView? {
+  private func resolvedBot(
+    for summary: SessionSummary,
+    on host: HostModel,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> BotView? {
     guard let ref = summary.bot else { return nil }
-    let homeId = resolveBotHomeHost(for: ref, on: host.id)
+    let homeId = resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshotsProvider)
     return self.host(homeId)?.bot(ref.botId)
   }
 
-  private func botDisplayName(for summary: SessionSummary, on host: HostModel) -> String? {
-    let candidate = resolvedBot(for: summary, on: host)?.name ?? summary.bot?.botName
+  private func botDisplayName(
+    for summary: SessionSummary,
+    on host: HostModel,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> String? {
+    let candidate = resolvedBot(for: summary, on: host, snapshotsProvider: snapshotsProvider)?.name ?? summary.bot?.botName
     let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines)
     return (trimmed?.isEmpty == false) ? trimmed : nil
   }
 
-  private func botSessionTitle(for summary: SessionSummary, on host: HostModel, botName: String?) -> String {
-    let bot = resolvedBot(for: summary, on: host)
+  private func botSessionTitle(
+    for summary: SessionSummary,
+    on host: HostModel,
+    botName: String?,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> String {
+    let bot = resolvedBot(for: summary, on: host, snapshotsProvider: snapshotsProvider)
     let chat = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id) : nil
     let sessionTitle: String? =
       if let channelTitle = chat?.channel?.chatTitle, !channelTitle.isEmpty {

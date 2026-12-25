@@ -544,9 +544,16 @@ struct ProjectPage: View {
           && $0.projectPath == activePath
       }
       .sorted { $0.updatedAt > $1.updatedAt }
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    func snapshots() -> [BotHomeHostSnapshot] {
+      if let cachedSnapshots { return cachedSnapshots }
+      let built = app.botHomeHostSnapshots()
+      cachedSnapshots = built
+      return built
+    }
     return activeSummaries.compactMap { summary -> ProjectBotWorkItem? in
       guard let ref = summary.bot else { return nil }
-      let homeId = app.resolveBotHomeHost(for: ref, on: host.id)
+      let homeId = app.resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshots)
       guard let home = app.host(homeId), let bot = home.bot(ref.botId) else { return nil }
       return ProjectBotWorkItem(bot: bot, home: home, summary: summary)
     }

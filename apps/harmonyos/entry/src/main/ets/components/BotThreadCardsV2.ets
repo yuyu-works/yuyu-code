@@ -1879,6 +1879,14 @@ export struct BotWorkRequestCard {
 
 // MARK: 9. BotWorkReadOnlyBar (SessionDetailPage bottom bar for session.origin === 'bot_work')
 
+interface BotWorkBarState {
+  homeHostId: string;
+  bot?: BotView;
+  botName: string;
+  canOpenBot: boolean;
+  executionLevel?: BotGrantLevel;
+}
+
 @Component
 export struct BotWorkReadOnlyBar {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -1965,22 +1973,24 @@ export struct BotWorkReadOnlyBar {
     return this.store.resolveBotHomeHost(this.sessionHostId(), this.botRef());
   }
 
-  private canOpenBot(): boolean {
-    return this.store.hasPairedHost(this.homeHostId());
-  }
-
-  private bot(): BotView | undefined {
-    const id = this.botRef()?.botId;
-    if (id === undefined || id.length === 0) return undefined;
-    return this.store.botById(this.homeHostId(), id);
-  }
-
-  private botName(): string {
-    const b = this.bot();
-    if (b !== undefined) return b.name;
-    const refName = this.botRef()?.botName;
-    if (refName !== undefined && refName.length > 0) return refName;
-    return 'Bot';
+  private resolveBarState(): BotWorkBarState {
+    const ref = this.botRef();
+    const homeHostId = this.store.resolveBotHomeHost(this.sessionHostId(), ref);
+    const bot = ref !== undefined && ref.botId.length > 0
+      ? this.store.botById(homeHostId, ref.botId)
+      : undefined;
+    const botName = bot !== undefined
+      ? bot.name
+      : (ref?.botName !== undefined && ref.botName.length > 0 ? ref.botName : 'Bot');
+    const canOpenBot = this.store.hasPairedHost(homeHostId);
+    const bid = ref?.botId;
+    const reqs: BotRequest[] = bid !== undefined && bid.length > 0
+      ? this.store.requestsForBot(homeHostId, bid)
+      : this.store.botRequests.filter((r: BotRequest): boolean => r.hostId === homeHostId);
+    const matchedReq = findBotWorkRequest(reqs, this.rawSessionId(), ref?.requestId);
+    const agentId = this.summary?.agentId ?? this.thread.agentId ?? '';
+    const executionLevel = resolveBotWorkExecutionLevel(agentId, matchedReq, this.thread.config);
+    return { homeHostId, bot, botName, canOpenBot, executionLevel };
   }
 
   private isRunning(): boolean {
@@ -1988,23 +1998,13 @@ export struct BotWorkReadOnlyBar {
     return st === 'running' || st === 'awaiting_permission' || this.summary?.phase === 'running';
   }
 
-  private executionLevel(): BotGrantLevel | undefined {
-    const bid = this.botRef()?.botId;
-    const reqs: BotRequest[] = bid !== undefined && bid.length > 0
-      ? this.store.requestsForBot(this.homeHostId(), bid)
-      : this.store.botRequests.filter((r: BotRequest): boolean => r.hostId === this.homeHostId());
-    const matchedReq = findBotWorkRequest(reqs, this.rawSessionId(), this.botRef()?.requestId);
-    const agentId = this.summary?.agentId ?? this.thread.agentId ?? '';
-    return resolveBotWorkExecutionLevel(agentId, matchedReq, this.thread.config);
-  }
-
-  private resolveSourceChatId(botId: string): string {
-    const b = this.store.botById(this.homeHostId(), botId);
+  private resolveSourceChatId(botId: string, homeHostId: string): string {
+    const b = this.store.botById(homeHostId, botId);
     if (b === undefined) return 'main';
     const reqId = this.botRef()?.requestId;
     if (reqId !== undefined && reqId.length > 0) {
       const req = this.store.botRequests.find((r: BotRequest): boolean =>
-        r.hostId === this.homeHostId() && r.id === reqId);
+        r.hostId === homeHostId && r.id === reqId);
       if (req?.source.sessionId !== undefined) {
         const matched = botChatForSessionId(b, req.source.sessionId);
         if (matched !== undefined && !matched.archived) return matched.id;
@@ -2013,10 +2013,10 @@ export struct BotWorkReadOnlyBar {
     return defaultBotChat(b)?.id ?? 'main';
   }
 
-  private confirmCopyAsMine(): void {
+  private confirmCopyAsMine(botName: string): void {
     const s = botV2Strings(this.lang);
     const body = (this.isRunning() ? s.copyAsMineBodyRunning : s.copyAsMineBodyIdle)
-      .replace('{name}', this.botName());
+      .replace('{name}', botName);
     this.getUIContext().showAlertDialog({
       title: s.copyAsMineTitle,
       message: body,
@@ -2055,21 +2055,22 @@ export struct BotWorkReadOnlyBar {
     );
   }
 
-  build() {
+  @Builder
+  private BarContent(bar: BotWorkBarState) {
     Column() {
       Column({ space: 10 }) {
         Row({ space: 8 }) {
-          if (this.bot() !== undefined) {
+          if (bar.bot !== undefined) {
             BotAvatarView({
-              avatar: this.bot()!.avatar,
+              avatar: bar.bot.avatar,
               avatarSize: 22,
-              status: this.bot()!.status,
-              fallbackName: this.bot()!.name,
+              status: bar.bot.status,
+              fallbackName: bar.bot.name,
               ground: this.palette.card,
-              botHostId: this.homeHostId(),
-              botId: this.bot()!.id,
-              botUpdatedAt: this.bot()!.updatedAt,
-              customImageUrl: this.store.botAvatars[`${this.homeHostId()}/${this.bot()!.id}`] ?? '',
+              botHostId: bar.homeHostId,
+              botId: bar.bot.id,
+              botUpdatedAt: bar.bot.updatedAt,
+              customImageUrl: this.store.botAvatars[`${bar.homeHostId}/${bar.bot.id}`] ?? '',
               palette: this.palette,
               isDark: this.isDark,
               quiet: true,
@@ -2078,16 +2079,16 @@ export struct BotWorkReadOnlyBar {
           } else {
             YuyuIcon({ icon: 'bot', iconSize: 16, tint: this.palette.ink2 });
           }
-          Text(botV2Strings(this.lang).watchOnlyManagedBy.replace('{name}', this.botName()))
+          Text(botV2Strings(this.lang).watchOnlyManagedBy.replace('{name}', bar.botName))
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink2)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
-          if (this.executionLevel() !== undefined) {
+          if (bar.executionLevel !== undefined) {
             BotGrantLevelPill({
-              level: this.executionLevel()!,
+              level: bar.executionLevel,
               compact: true,
               palette: this.palette,
               lang: this.lang,
@@ -2139,10 +2140,10 @@ export struct BotWorkReadOnlyBar {
             .onClick((): void => { if (this.online && !this.isStopping()) void this.performStop(); });
           }
 
-          if (this.botRef()?.botId !== undefined && this.botRef()!.botId.length > 0 && this.canOpenBot()) {
+          if (this.botRef()?.botId !== undefined && this.botRef()!.botId.length > 0 && bar.canOpenBot) {
             Row({ space: 6 }) {
               YuyuIcon({ icon: 'chat', iconSize: 14, tint: this.palette.primaryInk });
-              Text(botV2Strings(this.lang).tellBot.replace('{name}', this.botName()))
+              Text(botV2Strings(this.lang).tellBot.replace('{name}', bar.botName))
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.primaryInk)
@@ -2159,7 +2160,8 @@ export struct BotWorkReadOnlyBar {
               const bid = this.botRef()!.botId;
               const title = this.summary?.title ?? this.thread.title ?? this.rawSessionId();
               const quote = this.lang === 'zh-CN' ? `关于“${title}”：` : `Regarding "${title}": `;
-              this.onTellBot(this.homeHostId(), bid, this.resolveSourceChatId(bid), quote);
+              const hid = this.homeHostId();
+              this.onTellBot(hid, bid, this.resolveSourceChatId(bid, hid), quote);
             });
           }
 
@@ -2186,7 +2188,7 @@ export struct BotWorkReadOnlyBar {
           .backgroundColor(this.palette.subtle)
           .opacity(!this.isCopying() && this.online ? 1 : 0.45)
           .onClick((): void => {
-            if (!this.isCopying() && this.online) this.confirmCopyAsMine();
+            if (!this.isCopying() && this.online) this.confirmCopyAsMine(this.resolveBarState().botName);
           });
         }
         .width('100%')
@@ -2205,5 +2207,9 @@ export struct BotWorkReadOnlyBar {
     }
     .width('100%')
     .padding({ left: 12, right: 12, top: 4, bottom: 10 + this.bottomInset });
+  }
+
+  build() {
+    this.BarContent(this.resolveBarState());
   }
 }

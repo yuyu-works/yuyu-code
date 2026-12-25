@@ -16,6 +16,7 @@ import {
   waitingPermissionCountElsewhere,
 } from '@yuyu/kit';
 import type {
+  BotHomeHostSnapshot,
   BotView,
   HomeNode,
   Project,
@@ -279,8 +280,15 @@ export struct ProjectPage {
     const work = this.activeBotWorkSessions();
     const out: BotView[] = [];
     const seen = new Set<string>();
+    let cachedSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    const getSnapshots = (): ReadonlyArray<BotHomeHostSnapshot> => {
+      if (cachedSnapshots === undefined) {
+        cachedSnapshots = this.store.botHomeHostSnapshots();
+      }
+      return cachedSnapshots;
+    };
     for (let i = 0; i < work.length; i++) {
-      const found = this.store.resolveBotForSession(work[i].hostId, work[i].bot);
+      const found = this.store.resolveBotForSession(work[i].hostId, work[i].bot, getSnapshots);
       if (found === undefined) continue;
       const key = `${found.hostId}/${found.id}`;
       if (seen.has(key)) continue;
