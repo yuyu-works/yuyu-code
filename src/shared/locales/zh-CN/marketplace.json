@@ -2491,7 +2491,9 @@
       "instructionsOnly": "仅包含提示指令",
       "instructionsOnlyDetail": "不运行代码，也不请求工具权限。",
       "runsInSandbox": "运行在 Kettu 沙箱中",
-      "sandboxDomains": "仅可访问 {{domains}}，无法连接其他地址。"
+      "sandboxDomains": "仅可访问 {{domains}}，无法连接其他地址。",
+      "sandboxDomainsAndCustom": "仅可访问 {{domains}}，以及你给它填的地址。",
+      "sandboxCustomOnly": "仅可访问你给它填的地址。"
     },
     "skill": {
       "textOnly": "纯文本，无代码",
