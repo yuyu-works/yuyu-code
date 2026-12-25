@@ -6,7 +6,7 @@ import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as artifactsProtocol from '../main/ets/state/ArtifactsProtocol.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as mobileDeviceProtocol from '../main/ets/state/MobileDeviceProtocol.ts';
@@ -130,14 +130,25 @@ const PROVIDER = {
   models: [{ id: 'm1', name: 'Model One', enabled: true }],
 };
 
-function paired(handlers = {}) {
+function paired(handlers = {}, { online = true } = {}) {
   const { store } = openApp(new Map(), {
     rpcFailureWords: serverCopy.rpcFailureWords,
     ...artifactsProtocol,
     ...mobileDeviceProtocol,
   });
-  store.hosts = [{ id: 'h1', name: 'Studio Mac', platform: 'macos', connection: 'direct', signal: 'connected' }];
-  const mac = { store, asked: [], handlers: { ...handlers } };
+  let connected = online;
+  const setOnline = (next) => {
+    connected = next;
+    store.hosts = [{
+      id: 'h1',
+      name: 'Studio Mac',
+      platform: 'macos',
+      connection: next ? 'direct' : 'offline',
+      signal: next ? 'connected' : 'offline',
+    }];
+  };
+  setOnline(online);
+  const mac = { store, asked: [], handlers: { ...handlers }, setOnline };
   const client = new HostSessions('h1', 'Studio Mac', async (raw) => {
     const { id, method } = JSON.parse(raw);
     mac.asked.push(method);
@@ -146,14 +157,15 @@ function paired(handlers = {}) {
     if (handler === undefined) {
       return reply({ type: 'error', error: { code: 'unknown_method', message: `Unknown method "${method}"` } });
     }
-    const outcome = typeof handler === 'function' ? handler() : handler;
+    const outcome = typeof handler === 'function' ? await handler() : handler;
     if (outcome && outcome.__error !== undefined) {
       return reply({ type: 'error', error: outcome.__error });
     }
     return reply({ type: 'response', result: outcome });
   }, (changed) => store.receiveUpdate('h1', changed));
   store.clients.set('h1', client);
-  store.hostOnline = () => true;
+  store.hostOnline = () => connected;
+  store.isHostConnected = () => connected;
   store.retainDeviceListWatch = () => {};
   store.releaseDeviceListWatch = () => {};
   return mac;
@@ -391,9 +403,15 @@ test('SshServersPage shows error + Retry instead of empty list, keeps prior list
 
   const mac = paired({ 'sshVault.get': rpcError('internal', REASON) });
   const page = await openPage(SshServersPage, mac, 'en');
-  assert.ok(textOn(page).includes(title), textOn(page));
-  assert.ok(textOn(page).includes(REASON), textOn(page));
-  assert.ok(!textOn(page).includes(pt.sshEmptyServers), textOn(page));
+  const firstFailText = textOn(page);
+  assert.ok(firstFailText.includes(title), firstFailText);
+  assert.ok(firstFailText.includes(REASON), firstFailText);
+  assert.ok(!firstFailText.includes(pt.sshEmptyServers), firstFailText);
+  assert.equal(all(page, 'Toggle').length, 0, 'first load failure must not render master toggle');
+  assert.ok(!firstFailText.includes(pt.sshEnableTitle), firstFailText);
+  assert.ok(!firstFailText.includes(pt.sshCredentialsRow), firstFailText);
+  assert.ok(!firstFailText.includes(pt.sshAuditRow), firstFailText);
+  assert.ok(!controls(page).some((c) => c.label.includes(pt.add)), 'first load failure must hide Add button');
 
   mac.handlers['sshVault.get'] = SSH_VAULT;
   mac.handlers['sshVault.leases'] = [];
@@ -401,19 +419,27 @@ test('SshServersPage shows error + Retry instead of empty list, keeps prior list
   await press(page, admin.retry);
   assert.ok(textOn(page).includes('prod-box'), textOn(page));
   assert.ok(!textOn(page).includes(REASON), textOn(page));
+  assert.equal(all(page, 'Toggle').length, 1, 'loaded vault should render master toggle');
+  assert.ok(controls(page).some((c) => c.label.includes(pt.add)), 'loaded vault should show Add button');
 
-  // Refresh failure keeps previously loaded servers visible alongside the error and Retry.
+  // Refresh failure keeps previously loaded vault (including toggle and servers) alongside error and Retry.
   mac.handlers['sshVault.get'] = rpcError('internal', REASON);
   await page.reloadAll();
   await settled();
   assert.ok(textOn(page).includes('prod-box'), `prior server must stay: ${textOn(page)}`);
+  assert.equal(all(page, 'Toggle').length, 1, 'prior vault master toggle must stay on refresh failure');
   assert.ok(textOn(page).includes(REASON), textOn(page));
   assert.ok(controls(page).some((c) => c.label === admin.retry));
 
   const oldMac = paired({ 'sshVault.get': rpcError('unknown_method', 'Unknown method') });
   const oldPage = await openPage(SshServersPage, oldMac, 'en');
-  assert.ok(textOn(oldPage).includes(admin.olderHostNotice), textOn(oldPage));
-  assert.ok(!textOn(oldPage).includes(pt.sshEmptyServers), textOn(oldPage));
+  const oldText = textOn(oldPage);
+  assert.ok(oldText.includes(admin.olderHostNotice), oldText);
+  assert.ok(!oldText.includes(pt.sshEmptyServers), oldText);
+  assert.equal(all(oldPage, 'Toggle').length, 0, 'older host must not render master toggle');
+  assert.ok(!oldText.includes(pt.sshCredentialsRow), oldText);
+  assert.ok(!oldText.includes(pt.sshAuditRow), oldText);
+  assert.ok(!controls(oldPage).some((c) => c.label.includes(pt.add)), 'older host must hide Add button');
 
   const emptyMac = paired({
     'sshVault.get': { enabled: true, servers: [], credentials: [], mismatchServerIds: [] },
@@ -455,6 +481,7 @@ test('ModelProvidersPage shows error + Retry without empty card, keeps prior lis
   const oldPage = await openPage(ModelProvidersPage, oldMac, 'en');
   assert.ok(textOn(oldPage).includes(admin.olderHostNotice), textOn(oldPage));
   assert.ok(!textOn(oldPage).includes(pt.providersEmptyTitle), textOn(oldPage));
+  assert.ok(!controls(oldPage).some((c) => c.label.includes(pt.add)), 'older host must hide Add button');
 
   const emptyMac = paired({
     'providers.list': [],
@@ -464,4 +491,118 @@ test('ModelProvidersPage shows error + Retry without empty card, keeps prior lis
   });
   const emptyPage = await openPage(ModelProvidersPage, emptyMac, 'en');
   assert.ok(textOn(emptyPage).includes(pt.providersEmptyTitle), textOn(emptyPage));
+});
+
+test('SshServersPage and ModelProvidersPage disable top-bar refresh while loading and hide SSH defaults', async () => {
+  const pt = parts.providersThemesStrings('en');
+
+  let releaseSsh;
+  const sshMac = paired({ 'sshVault.get': () => new Promise((done) => { releaseSsh = () => done(SSH_VAULT); }), 'sshVault.leases': [], 'sshVault.forwards': [] });
+  const sshPage = open(SshServersPage, {
+    store: sshMac.store, hostId: 'h1', palette: {}, strings: { language: 'en' }, language: 'en', lang: 'en',
+  });
+  await Promise.resolve();
+  assert.equal(all(sshPage, 'Toggle').length, 0, 'loading SSH page must not render master toggle');
+  assert.ok(!textOn(sshPage).includes(pt.sshCredentialsRow), 'loading SSH page must not render credentials row');
+  assert.ok(!controls(sshPage).some((c) => c.label.includes(pt.add)), 'loading SSH page must hide Add button');
+  assert.ok(
+    all(sshPage, 'Button').some((set) => set.enabled?.[0] === false),
+    'top-bar refresh button must be disabled while SshServersPage is loading',
+  );
+  releaseSsh();
+  await settled();
+  assert.ok(textOn(sshPage).includes('prod-box'), textOn(sshPage));
+
+  let releaseProv;
+  const provMac = paired({
+    'providers.list': () => new Promise((done) => { releaseProv = () => done([PROVIDER]); }),
+    'providers.presets': [], 'providers.discover': [], 'providers.bindings': [],
+  });
+  const provPage = open(ModelProvidersPage, {
+    store: provMac.store, hostId: 'h1', palette: {}, strings: { language: 'en' }, language: 'en', lang: 'en',
+  });
+  await Promise.resolve();
+  assert.ok(
+    all(provPage, 'Button').some((set) => set.enabled?.[0] === false),
+    'top-bar refresh button must be disabled while ModelProvidersPage is loading',
+  );
+  releaseProv();
+  await settled();
+  assert.ok(textOn(provPage).includes('OpenRouter'), textOn(provPage));
+});
+
+test('SshServersPage and ModelProvidersPage opened offline load once when the computer reconnects', async () => {
+  const pt = parts.providersThemesStrings('en');
+
+  // SshServersPage: open offline -> reconnect -> loads once (never shows empty before read).
+  const sshMac = paired({ 'sshVault.get': SSH_VAULT, 'sshVault.leases': [], 'sshVault.forwards': [] }, { online: false });
+  const sshPage = await openPage(SshServersPage, sshMac, 'en');
+  assert.ok(textOn(sshPage).includes(pt.offlineHint), textOn(sshPage));
+  assert.equal(sshMac.asked.length, 0);
+
+  let releaseSsh;
+  sshMac.handlers['sshVault.get'] = () => new Promise((done) => { releaseSsh = () => done(SSH_VAULT); });
+  sshMac.setOnline(true);
+  // First draw after reconnecting must not fall into empty state or render master toggle before data arrives.
+  const sshMid = textOn(sshPage);
+  assert.ok(!sshMid.includes(pt.sshEmptyServers), `must not show empty before first read: ${sshMid}`);
+  assert.equal(all(sshPage, 'Toggle').length, 0, 'must not show master toggle before first read');
+  await settled();
+  assert.deepEqual(sshMac.asked, ['sshVault.get'], 'reconnecting must trigger one sshVault.get load');
+  releaseSsh();
+  await settled();
+  assert.ok(textOn(sshPage).includes('prod-box'), textOn(sshPage));
+  assert.equal(sshMac.asked.filter((m) => m === 'sshVault.get').length, 1);
+
+  // ModelProvidersPage: open offline -> reconnect -> loads once (never shows empty before read).
+  const provMac = paired({
+    'providers.list': [PROVIDER], 'providers.presets': [], 'providers.discover': [], 'providers.bindings': [],
+  }, { online: false });
+  const provPage = await openPage(ModelProvidersPage, provMac, 'en');
+  assert.ok(textOn(provPage).includes(pt.offlineHint), textOn(provPage));
+  assert.equal(provMac.asked.length, 0);
+
+  let releaseProv;
+  provMac.handlers['providers.list'] = () => new Promise((done) => { releaseProv = () => done([PROVIDER]); });
+  provMac.setOnline(true);
+  const provMid = textOn(provPage);
+  assert.ok(!provMid.includes(pt.providersEmptyTitle), `must not show empty before first read: ${provMid}`);
+  await settled();
+  assert.deepEqual(provMac.asked, ['providers.list'], 'reconnecting must trigger one providers.list load');
+  releaseProv();
+  await settled();
+  assert.ok(textOn(provPage).includes('OpenRouter'), textOn(provPage));
+  assert.equal(provMac.asked.filter((m) => m === 'providers.list').length, 1);
+});
+
+test('HostSharingSettingsPage keeps explicit host message on code unavailable instead of saying host did not answer', async () => {
+  for (const [lang, hostMsg] of [
+    ['zh-CN', '这台电脑不支持发布'],
+    ['en', 'This host does not publish'],
+  ]) {
+    const genericUnavailable = serverCopy.sharingFailureCodeText('unavailable', lang);
+    const mac = paired({ 'sharing.status': rpcError('unavailable', hostMsg) });
+    const page = await openPage(HostSharingSettingsPage, mac, lang);
+    const shown = textOn(page);
+    assert.ok(shown.includes(hostMsg), `[${lang}] expected host message "${hostMsg}" in: ${shown}`);
+    assert.ok(!shown.includes(genericUnavailable), `[${lang}] must not overwrite with "${genericUnavailable}": ${shown}`);
+  }
+
+  // Generic / empty unavailable or explicit reason === 'unavailable' still maps to the localized fallback.
+  for (const [lang, expected] of [
+    ['zh-CN', serverCopy.sharingFailureCodeText('unavailable', 'zh-CN')],
+    ['en', serverCopy.sharingFailureCodeText('unavailable', 'en')],
+  ]) {
+    const emptyMac = paired({ 'sharing.status': rpcError('unavailable', '') });
+    const emptyPage = await openPage(HostSharingSettingsPage, emptyMac, lang);
+    assert.ok(textOn(emptyPage).includes(expected), `[${lang}] blank unavailable should show fallback: ${textOn(emptyPage)}`);
+
+    const genericMac = paired({ 'sharing.status': rpcError('unavailable', 'The agent host did not answer.') });
+    const genericPage = await openPage(HostSharingSettingsPage, genericMac, lang);
+    assert.ok(textOn(genericPage).includes(expected), `[${lang}] generic unavailable should show fallback: ${textOn(genericPage)}`);
+
+    const reasonMac = paired({ 'sharing.status': { __error: { code: 'internal', message: 'Custom text', data: { reason: 'unavailable' } } } });
+    const reasonPage = await openPage(HostSharingSettingsPage, reasonMac, lang);
+    assert.ok(textOn(reasonPage).includes(expected), `[${lang}] reason=unavailable should map to fallback: ${textOn(reasonPage)}`);
+  }
 });

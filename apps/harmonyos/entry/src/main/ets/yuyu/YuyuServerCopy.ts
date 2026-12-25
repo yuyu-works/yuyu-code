@@ -336,6 +336,32 @@ function extractErrorField(error: unknown, key: string): string | undefined {
   return typeof val === 'string' && val.length > 0 ? val : undefined;
 }
 
+const GENERIC_UNAVAILABLE_MESSAGES: ReadonlyArray<string> = [
+  '',
+  'unavailable',
+  'host request failed',
+  'the agent host did not answer.',
+  'the agent host did not answer',
+  'the host did not answer.',
+  'the host did not answer',
+];
+
+function isGenericUnavailableMessage(message: string | undefined): boolean {
+  return GENERIC_UNAVAILABLE_MESSAGES.includes((message ?? '').trim().toLowerCase());
+}
+
+function mapSharingCode(
+  code: string | undefined,
+  message: string | undefined,
+  language: string,
+): string | null {
+  if (code === undefined || code.length === 0) return null;
+  if (code === 'unavailable' && !isGenericUnavailableMessage(message)) {
+    return null;
+  }
+  return sharingFailureCodeText(code, language);
+}
+
 /** Formats an error caught from a Page Sharing RPC call. */
 export function sharingErrorWords(
   error: unknown,
@@ -346,7 +372,7 @@ export function sharingErrorWords(
   if (error instanceof HostCallError) {
     const byReason = error.reason !== undefined ? sharingFailureCodeText(error.reason, language) : null;
     if (byReason !== null) return byReason;
-    const byCode = sharingFailureCodeText(error.code, language);
+    const byCode = mapSharingCode(error.code, error.textIn(language), language);
     if (byCode !== null) return byCode;
     const byMsg = sharingFailureCodeText(error.message.trim(), language);
     if (byMsg !== null) return byMsg;
@@ -358,8 +384,9 @@ export function sharingErrorWords(
     if (byReason !== null) return byReason;
   }
   const objCode = extractErrorField(error, 'code');
+  const objMsg = error instanceof Error ? error.message : extractErrorField(error, 'message');
   if (objCode !== undefined) {
-    const byCode = sharingFailureCodeText(objCode, language);
+    const byCode = mapSharingCode(objCode, objMsg, language);
     if (byCode !== null) return byCode;
   }
   if (error instanceof Error) {
@@ -629,7 +656,7 @@ export function sharingLoadFailureReason(
     if (byReason !== null) return byReason;
   }
   if (failure.code.length > 0) {
-    const byCode = sharingFailureCodeText(failure.code, language);
+    const byCode = mapSharingCode(failure.code, failure.message, language);
     if (byCode !== null) return byCode;
   }
   if (failure.message.trim().length > 0) {
