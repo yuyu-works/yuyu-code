@@ -161,7 +161,7 @@ export class HostPool {
       pool.connect(id, host, paired?.relayId === host.relay.id ? paired.paired : undefined)
     })
     document.addEventListener('visibilitychange', pool.onVisibility)
-    window.addEventListener('online', pool.wake)
+    window.addEventListener('online', pool.onOnline)
     // The page's own computer is `self` there, as its link says.
     useWebHostStore.subscribe((state, previous) => {
       if (state.host !== previous.host || state.relayNodes !== previous.relayNodes) pool.changed()
@@ -216,7 +216,7 @@ export class HostPool {
   stop(): void {
     this.stopped = true
     document.removeEventListener('visibilitychange', this.onVisibility)
-    window.removeEventListener('online', this.wake)
+    window.removeEventListener('online', this.onOnline)
     for (const entry of this.entries.values()) {
       entry.dataLane.close()
       entry.link.stop()
@@ -611,9 +611,13 @@ export class HostPool {
     for (const listener of [...this.changeListeners]) listener(status)
   }
 
-  private readonly wake = (): void => {
-    for (const entry of this.entries.values()) if (!entry.disconnected) entry.link.wake()
+  private wake(networkChanged = false): void {
+    for (const { link, disconnected } of this.entries.values()) {
+      if (!disconnected) link.wake(networkChanged)
+    }
   }
+
+  private readonly onOnline = (): void => this.wake(true)
 
   private readonly onVisibility = (): void => {
     const shown = inView()
