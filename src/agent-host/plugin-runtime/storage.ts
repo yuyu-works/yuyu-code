@@ -4,7 +4,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { PluginCallError } from '@shared/plugin-host'
-import { PLUGIN_STORAGE_LIMITS } from '@shared/plugins'
+import { PLUGIN_STORAGE_KEY_CHARS } from '@shared/plugins'
 import { notifyStorageWrite, renameWithRetry, type LogFn } from '../storage'
 
 type Entries = Record<string, unknown>
@@ -23,6 +23,7 @@ export class PluginStorage {
   constructor(
     private readonly folder: (pluginId: string) => string,
     private readonly log: LogFn,
+    private readonly name = STORAGE_FILE,
   ) {}
 
   async get(pluginId: string, key: string): Promise<unknown> {
@@ -36,26 +37,13 @@ export class PluginStorage {
 
   set(pluginId: string, key: string, value: unknown): Promise<null> {
     return this.write(pluginId, (entries) => {
-      if (key.length === 0 || key.length > PLUGIN_STORAGE_LIMITS.keyChars) {
+      if (key.length === 0 || key.length > PLUGIN_STORAGE_KEY_CHARS) {
         throw new PluginCallError(
           'invalid_params',
-          `A storage key takes 1 to ${PLUGIN_STORAGE_LIMITS.keyChars} characters`,
+          `A storage key takes 1 to ${PLUGIN_STORAGE_KEY_CHARS} characters`,
         )
       }
-      const next = { ...entries, [key]: value ?? null }
-      if (Object.keys(next).length > PLUGIN_STORAGE_LIMITS.keys) {
-        throw new PluginCallError(
-          'too_large',
-          `Storage holds at most ${PLUGIN_STORAGE_LIMITS.keys} keys`,
-        )
-      }
-      if (Buffer.byteLength(JSON.stringify(next)) > PLUGIN_STORAGE_LIMITS.bytes) {
-        throw new PluginCallError(
-          'too_large',
-          `Storage is full: it holds at most ${PLUGIN_STORAGE_LIMITS.bytes} bytes`,
-        )
-      }
-      return next
+      return { ...entries, [key]: value ?? null }
     })
   }
 
@@ -72,7 +60,7 @@ export class PluginStorage {
   }
 
   private file(pluginId: string): string {
-    return path.join(this.folder(pluginId), STORAGE_FILE)
+    return path.join(this.folder(pluginId), this.name)
   }
 
   private read(pluginId: string): Promise<Entries> {
@@ -109,7 +97,7 @@ export class PluginStorage {
       const tmp = `${file}.tmp`
       // The folder is the plugin's own: a write after it was removed fails instead of making it.
       try {
-        await writeFile(tmp, JSON.stringify(next))
+        await writeFile(tmp, JSON.stringify(next), { mode: 0o600 })
         await renameWithRetry(tmp, file)
         notifyStorageWrite(file, true)
       } catch (error) {

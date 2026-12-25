@@ -46,6 +46,7 @@ import {
   removeEmptiedFile,
   reservePluginClearRevision,
 } from './sync/synced-files'
+import { noteUnread } from './unread-files'
 import type { IdentityCipher } from './remote-identity'
 import { canProtectSecrets, openSecretJson } from './secret-storage'
 import { MAX_MARKET_SERVERS } from './settings-schema'
@@ -498,14 +499,16 @@ function parseOAuth(raw: unknown): Map<string, string> | null {
 function parseContents(
   raw: unknown,
   version: 1 | 2 | 3,
-  servers: readonly MarketServer[],
+  servers: readonly MarketServer[] | null,
 ): Contents | null {
+  // Without the servers nothing tells what a value from before the lists was for, so it gets none.
+  const first = (keys: Keys): Targets => (servers ? firstTargets(keys, servers) : new Map())
   if (version === 1) {
     const keys = parseValues(raw)
     return (
       keys && {
         keys,
-        targets: firstTargets(keys, servers),
+        targets: first(keys),
         oauth: new Map(),
         agentEnv: new Map(),
         pluginSecrets: new Map(),
@@ -546,10 +549,7 @@ function parseContents(
     providerKeys &&
     providerQueries && {
       keys,
-      targets:
-        raw.keyTargets === undefined
-          ? firstTargets(keys, servers)
-          : parseTargets(raw.keyTargets, keys),
+      targets: raw.keyTargets === undefined ? first(keys) : parseTargets(raw.keyTargets, keys),
       oauth,
       agentEnv,
       pluginSecrets,
@@ -758,8 +758,8 @@ export interface MarketKeysOptions {
   cipher: IdentityCipher
   /** Keeps keys in the file alone where the system cannot encrypt them: the daemon's way. */
   plainTextAllowed: boolean
-  /** The servers the settings keep now. */
-  servers(): readonly MarketServer[]
+  /** The servers the settings keep now; null while the settings could not be read. */
+  servers(): readonly MarketServer[] | null
   /** The contents changed, for the agent host, which is sent them whole. */
   changed(contents: MarketKeysPush): void
   log: Logger
@@ -813,7 +813,7 @@ export class MarketKeys {
     private readonly options: MarketKeysOptions,
     private contents: Contents,
     /** Why the file is not written this run, as when this system cannot decrypt it now. */
-    private readonly readOnly: ReadOnly | null,
+    private readOnly: ReadOnly | null,
     private storedPlainText: boolean,
     /** The settings that had the servers were lost, so a key without its server is kept. */
     private awaitsServers: boolean,
@@ -844,7 +844,7 @@ export class MarketKeys {
       if (parsed && version === VERSION && isRecord(raw)) {
         storedClears = raw.clearedPlugins
         // Written down at once: a later start would take a changed address for the one they had.
-        resave = parsed.keys.size > 0 && raw.keyTargets === undefined
+        resave = parsed.targets.size > 0 && raw.keyTargets === undefined
       }
       return parsed
     }
@@ -859,7 +859,10 @@ export class MarketKeys {
     }
     // The parser's message quotes the text, which holds keys.
     if (read.kind === 'unreadable') {
-      await quarantine(read.reason.startsWith('Invalid JSON') ? 'not JSON' : read.reason)
+      await quarantine('not JSON')
+    } else if (read.kind === 'failed') {
+      log.error(`Could not read ${file}: ${read.reason}; it stays as it is, its keys not used`)
+      readOnly = 'unreadable'
     } else if (read.kind === 'ok') {
       const raw = read.value
       const version = isRecord(raw) ? raw.version : undefined
@@ -929,8 +932,29 @@ export class MarketKeys {
           log.error(`Could not write ${file}`, error)
         })
     }
+    if (read.kind === 'failed') noteUnread(file, () => store.retry())
     store.prune()
     return store
+  }
+
+  /** Reads the file again after it could not be read, and uses its keys once it does. */
+  private async retry(): Promise<boolean> {
+    const read = await MarketKeys.load(this.options)
+    if (read.readOnly === 'unreadable') return false
+    // What that store writes by itself must land before this one writes, not over it.
+    await read.flush()
+    await this.run(async () => {
+      this.contents = read.contents
+      this.readOnly = read.readOnly
+      this.storedPlainText = read.storedPlainText
+      this.clearedPlugins = read.clearedPlugins
+      this.clearRevision = read.clearRevision
+      // As after a start, nothing tells yet what the servers were when the keys were saved.
+      this.known = null
+      this.options.changed(this.contentsForHost())
+    })
+    this.prune()
+    return true
   }
 
   /** Which inputs of each server have a value it is sent; never the values. */
@@ -938,7 +962,7 @@ export class MarketKeys {
     const servers = this.options.servers()
     return Object.fromEntries(
       [...this.contents.keys].map(([id, inputs]) => {
-        const server = servers.find((each) => each.id === id)
+        const server = servers?.find((each) => each.id === id)
         const held = server
           ? heldKeys(server, givenKeys(inputs, this.contents.targets.get(id)))
           : []
@@ -1249,8 +1273,9 @@ export class MarketKeys {
     const patch = parsePatch(raw)
     return this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
-      const server = this.options.servers().find((each) => each.id === patch.serverId)
-      if (!server) throw invalid(t('marketKeys.noServer'))
+      const servers = this.options.servers()
+      const server = servers?.find((each) => each.id === patch.serverId)
+      if (!servers || !server) throw invalid(t('marketKeys.noServer'))
       const { spec } = server
       const inputs = changedInputs(server, this.contents.keys.get(server.id), patch.values)
       const move = this.moves.get(server.id)
@@ -1275,7 +1300,6 @@ export class MarketKeys {
       put(keys, server.id, inputs)
       put(targets, server.id, lists)
       const next = { ...this.contents, keys, targets }
-      const servers = this.options.servers()
       await this.commit(this.awaitsServers ? next : pruned(next, servers, this.known), true)
       if (movedInputs(server, spec, before, inputs).length > 0) this.move(server.id, true, from)
       return this.state()
@@ -1308,7 +1332,7 @@ export class MarketKeys {
     confirmOwn: (target: string) => void,
   ): Promise<void> {
     await this.run(async () => {
-      const server = this.options.servers().find((each) => each.id === serverId)
+      const server = this.options.servers()?.find((each) => each.id === serverId)
       if (!server) throw invalid(t('marketKeys.noServer'))
       const { keys, targets } = this.contents
       const shown = shownTarget(server, givenKeys(keys.get(serverId), targets.get(serverId)))
@@ -1328,7 +1352,7 @@ export class MarketKeys {
     const lists = this.contents.targets.get(serverId)
     if (!lists) return
     if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
-    const server = this.options.servers().find((each) => each.id === serverId)
+    const server = this.options.servers()?.find((each) => each.id === serverId)
     const declared = server ? inputsOf(server.spec) : new Map<string, boolean>()
     const values = this.contents.keys.get(serverId)
     // Its user read nothing of a value that the server has no input for yet.
@@ -1394,7 +1418,7 @@ export class MarketKeys {
       if (typeof serverId !== 'string' || (state !== null && !isOAuthState(state))) {
         return refused('the message is not one')
       }
-      const server = this.options.servers().find((each) => each.id === serverId)
+      const server = this.options.servers()?.find((each) => each.id === serverId)
       if (!server || !signsIn(server)) {
         return refused(`"${serverId}" is no server that signs in with OAuth`)
       }
@@ -1591,7 +1615,7 @@ export class MarketKeys {
       for (const id of Object.keys(patch.mcpValues ?? {})) {
         const before = { keys: this.contents.keys.get(id), targets: targets.get(id) }
         const synced = patch.mcpTargets?.[id]
-        const server = this.options.servers().find((each) => each.id === id)
+        const server = this.options.servers()?.find((each) => each.id === id)
         const names = Object.keys(patch.mcpValues?.[id] ?? {})
         const inputs = keys.get(id) ?? new Map<string, string>()
         const lists = listsFrom(server, names, (name) =>
@@ -1696,10 +1720,16 @@ export class MarketKeys {
     const by = this.editor
     void this.run(async () => {
       const servers = this.options.servers()
+      if (!servers) return
+      const stored = this.contents
+      // From before the lists, and read while the settings could not tell what each value was for.
+      if (stored.keys.size > 0 && stored.targets.size === 0) {
+        this.contents = { ...stored, targets: firstTargets(stored.keys, servers) }
+      }
       this.noteMoves(servers, by)
       const next = pruned(this.withHeld(servers), servers, this.known)
       this.hold(servers)
-      if (!sameContents(next, this.contents)) await this.commit(next, false)
+      if (!sameContents(next, stored)) await this.commit(next, false)
     }).catch((error: unknown) => {
       this.options.log.error(`Could not write ${this.options.file}`, error)
     })

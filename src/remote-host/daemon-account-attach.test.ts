@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-write'
 import { AccountApi } from '@shared/account-api'
 import type { DaemonGrantAnswer, DaemonTarget } from '@shared/host-control'
 import type { AccountAttachResult } from '@shared/remote/host-admin'
@@ -32,6 +33,8 @@ const POLL = { timeout: 10_000 }
 
 const log = (): void => {}
 const cleanups: (() => Promise<void> | void)[] = []
+
+afterEach(clearBlockedFileWrites)
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
@@ -1023,8 +1026,7 @@ describe('daemon pairing completion', () => {
     async (kind) => {
       const h = await createDaemonHarness({ ssh: kind === 'ssh', prePair: kind === 'existing' })
       const rollback = vi.spyOn(h.server, 'rollbackPairing')
-      const blocked = path.join(h.clientDir, 'remote', 'hosts.json.tmp')
-      mkdirSync(blocked, { recursive: true })
+      const unblock = blockFileWrites(path.join(h.clientDir, 'remote', 'hosts.json'))
       try {
         pair(h, kind === 'ssh')
         const result = await terminal(h)
@@ -1034,7 +1036,7 @@ describe('daemon pairing completion', () => {
         expect((await HostStore.load(h.clientDir, log)).get(h.targetId)?.account ?? null).toBeNull()
         expect(h.hosts.get(h.targetId)?.account ?? null).toBeNull()
       } finally {
-        rmSync(blocked, { recursive: true, force: true })
+        unblock()
       }
       await h.hosts.flush()
       expect((await HostStore.load(h.clientDir, log)).get(h.targetId)?.account).toBe('acc_alice')
@@ -1045,14 +1047,13 @@ describe('daemon pairing completion', () => {
 
   it('respects a local removal while the failed write is pending', async () => {
     const h = await createDaemonHarness({ prePair: true })
-    const blocked = path.join(h.clientDir, 'remote', 'hosts.json.tmp')
-    mkdirSync(blocked, { recursive: true })
+    const unblock = blockFileWrites(path.join(h.clientDir, 'remote', 'hosts.json'))
     try {
       pair(h)
       expect(await terminal(h)).toMatchObject({ state: 'failed', reason: 'save_failed' })
       await h.hosts.remove(h.targetId)
     } finally {
-      rmSync(blocked, { recursive: true, force: true })
+      unblock()
     }
     await h.hosts.flush()
     expect((await HostStore.load(h.clientDir, log)).get(h.targetId)).toBeNull()

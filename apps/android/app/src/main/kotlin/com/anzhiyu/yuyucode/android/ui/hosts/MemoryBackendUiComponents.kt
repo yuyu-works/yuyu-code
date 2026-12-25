@@ -143,7 +143,6 @@ internal fun MemorySourcePill(
     val colors = Palette.colors
     val name = memoryBackendDisplayName(status.backendId, backends, memoryBuiltinDisplayName())
     val stateNote = memoryBackendStateAnnotation(status.state)
-    val dotColor = memoryBackendStatusColor(status.state)
 
     Surface(
         modifier = modifier
@@ -158,12 +157,6 @@ internal fun MemorySourcePill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
             Text(
                 text = if (stateNote != null) "$name · $stateNote" else name,
                 style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),

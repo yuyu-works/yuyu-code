@@ -2,6 +2,7 @@ import CoreText
 import SwiftUI
 import Synchronization
 import UIKit
+import YuyuKit
 
 /// The kit's type: the system font everywhere, SF Mono for code, paths and commands, and Frost
 /// UI Serif only for New session's greeting, the first run and an artifact's documents. Chinese
@@ -29,18 +30,11 @@ enum Typography {
   }
 
   /// Active theme font family overrides per role (nil means built-in default; text size is never overridden).
-  nonisolated private struct ThemeFontFamilies: Hashable, Sendable {
-    var ui: String?
-    var prose: String?
-    var code: String?
-    var heading: String?
-  }
-
-  nonisolated private static let themeFontFamilies = Mutex<ThemeFontFamilies>(ThemeFontFamilies())
+  nonisolated private static let themeFontFamilies = Mutex<YuyuProtectedThemePolicy.FontFamilies>(.builtIn)
 
   /// Applies optional theme font family overrides without altering user-configured text size.
   nonisolated static func applyThemeFonts(ui: String?, prose: String?, code: String?, heading: String?) {
-    let next = ThemeFontFamilies(ui: ui, prose: prose, code: code, heading: heading)
+    let next = YuyuProtectedThemePolicy.FontFamilies(ui: ui, prose: prose, code: code, heading: heading)
     let changed = themeFontFamilies.withLock { current -> Bool in
       guard current != next else { return false }
       current = next
@@ -61,11 +55,12 @@ enum Typography {
     let mono: Bool
     let icon: Bool
     let heading: Bool
+    let protected: Bool
     let style: UIFont.TextStyle
     let maximum: CGFloat?
   }
 
-  nonisolated private struct ScaledFont: @unchecked Sendable {
+  fileprivate nonisolated struct ScaledFont: @unchecked Sendable {
     let ui: UIFont
     let font: Font
   }
@@ -91,15 +86,16 @@ enum Typography {
     return nil
   }
 
-  private static func scaledFont(
+  fileprivate static func scaledFont(
     _ size: CGFloat, _ weight: UIFont.Weight, mono: Bool = false, icon: Bool = false, heading: Bool = false,
-    like style: UIFont.TextStyle, maximumPointSize: CGFloat? = nil
+    protected: Bool = false, like style: UIFont.TextStyle, maximumPointSize: CGFloat? = nil
   ) -> ScaledFont {
     let key = FontKey(
-      size: size, weight: weight.rawValue, mono: mono, icon: icon, heading: heading, style: style,
-      maximum: maximumPointSize)
+      size: size, weight: weight.rawValue, mono: mono, icon: icon, heading: heading, protected: protected,
+      style: style, maximum: maximumPointSize)
     if let known = scaledFonts.withLock({ $0[key] }) { return known }
-    let families = themeFontFamilies.withLock { $0 }
+    let families = YuyuProtectedThemePolicy.resolveFontFamilies(
+      themeFontFamilies.withLock { $0 }, protected: protected)
     let base: UIFont
     if icon {
       base = .systemFont(ofSize: size, weight: weight)
@@ -126,9 +122,10 @@ enum Typography {
   /// The system font at `size` and `weight` scaled like `style`, up to `largest` times its size, as
   /// UIKit text takes it.
   static func system(
-    _ size: CGFloat, _ weight: UIFont.Weight = .regular, like style: UIFont.TextStyle, largest: CGFloat? = nil
+    _ size: CGFloat, _ weight: UIFont.Weight = .regular, like style: UIFont.TextStyle, largest: CGFloat? = nil,
+    protected: Bool = false
   ) -> UIFont {
-    scaledFont(size, weight, like: style, maximumPointSize: largest.map { size * $0 }).ui
+    scaledFont(size, weight, protected: protected, like: style, maximumPointSize: largest.map { size * $0 }).ui
   }
 
   /// The system font of `style` at Kettu's text size.
@@ -160,11 +157,14 @@ enum Typography {
   static var tag: Font { scaled(11, .medium, relativeTo: .caption2) }
 
   /// The serif of the greeting and the first run, or the active theme's prose font.
-  static func prose(_ size: CGFloat = 17, relativeTo style: Font.TextStyle = .body) -> Font {
-    let families = themeFontFamilies.withLock { $0 }
+  static func prose(
+    _ size: CGFloat = 17, relativeTo style: Font.TextStyle = .body, protected: Bool = false
+  ) -> Font {
+    let families = YuyuProtectedThemePolicy.resolveFontFamilies(
+      themeFontFamilies.withLock { $0 }, protected: protected)
     if let proseFamily = families.prose {
       if proseFamily == "__system__" {
-        return scaledFont(size, .regular, like: style.uiStyle).font
+        return scaledFont(size, .regular, protected: protected, like: style.uiStyle).font
       }
       if let custom = customUIFont(family: proseFamily, size: size, weight: .regular) {
         return Font(scale(custom, like: style.uiStyle))
@@ -177,9 +177,12 @@ enum Typography {
   /// for more.
   static func mono(
     _ size: CGFloat = 14, relativeTo style: Font.TextStyle = .callout, weight: UIFont.Weight = .regular,
-    largest: CGFloat? = nil
+    largest: CGFloat? = nil, protected: Bool = false
   ) -> Font {
-    scaledFont(size, weight, mono: true, like: style.uiStyle, maximumPointSize: largest.map { size * $0 }).font
+    scaledFont(
+      size, weight, mono: true, protected: protected, like: style.uiStyle,
+      maximumPointSize: largest.map { size * $0 }
+    ).font
   }
 
   /// A command or a path inside a card or a step.
@@ -188,9 +191,11 @@ enum Typography {
   /// The system font at a size the text styles do not have, scaled like `style`, up to `largest` times
   /// its size where there is no room for more.
   static func scaled(
-    _ size: CGFloat, _ weight: UIFont.Weight = .regular, relativeTo style: Font.TextStyle, largest: CGFloat? = nil
+    _ size: CGFloat, _ weight: UIFont.Weight = .regular, relativeTo style: Font.TextStyle, largest: CGFloat? = nil,
+    protected: Bool = false
   ) -> Font {
-    scaledFont(size, weight, like: style.uiStyle, maximumPointSize: largest.map { size * $0 }).font
+    scaledFont(size, weight, protected: protected, like: style.uiStyle, maximumPointSize: largest.map { size * $0 })
+      .font
   }
 
   // MARK: Icons
@@ -204,6 +209,73 @@ enum Typography {
   static func iconSpace(_ length: CGFloat) -> CGFloat {
     let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: length, compatibleWith: sizeTraits)
     return min(scaled, length * IconGrowth.largest)
+  }
+}
+
+extension Typography {
+  /// A typography role that automatically ignores third-party theme font overrides whenever the
+  /// view renders inside `.yuyuProtectedSurface()`.
+  enum Role {
+    case navTitle
+    case body
+    case bodyMedium
+    case facts
+    case buttonSmall
+    case button
+    case buttonLarge
+    case pill
+    case tag
+    case code
+    case scaled(CGFloat, UIFont.Weight = .regular, relativeTo: Font.TextStyle, largest: CGFloat? = nil)
+    case mono(
+      CGFloat = 14, relativeTo: Font.TextStyle = .callout, weight: UIFont.Weight = .regular,
+      largest: CGFloat? = nil)
+
+    func font(protected: Bool) -> Font {
+      switch self {
+      case .navTitle:
+        return Typography.scaledFont(17, .semibold, heading: true, protected: protected, like: .headline).font
+      case .body:
+        return Typography.scaledFont(16, .regular, protected: protected, like: .callout).font
+      case .bodyMedium:
+        return Typography.scaledFont(16, .medium, protected: protected, like: .callout).font
+      case .facts:
+        return Typography.scaledFont(13, .regular, protected: protected, like: .footnote).font
+      case .buttonSmall:
+        return Typography.scaled(13.5, .medium, relativeTo: .footnote, protected: protected)
+      case .button:
+        return Typography.scaled(15, .medium, relativeTo: .subheadline, protected: protected)
+      case .buttonLarge:
+        return Typography.scaled(16, .semibold, relativeTo: .callout, protected: protected)
+      case .pill:
+        return Typography.scaled(12.5, .medium, relativeTo: .caption, protected: protected)
+      case .tag:
+        return Typography.scaled(11, .medium, relativeTo: .caption2, protected: protected)
+      case .code:
+        return Typography.mono(13, relativeTo: .footnote, protected: protected)
+      case .scaled(let size, let weight, let style, let largest):
+        return Typography.scaled(size, weight, relativeTo: style, largest: largest, protected: protected)
+      case .mono(let size, let style, let weight, let largest):
+        return Typography.mono(size, relativeTo: style, weight: weight, largest: largest, protected: protected)
+      }
+    }
+  }
+}
+
+private struct YuyuFontModifier: ViewModifier {
+  let role: Typography.Role
+  @Environment(\.yuyuProtectedSurface) private var protectedSurface
+
+  func body(content: Content) -> some View {
+    content.font(role.font(protected: protectedSurface))
+  }
+}
+
+extension View {
+  /// Applies a typography role that automatically drops third-party theme font overrides inside
+  /// `.yuyuProtectedSurface()`.
+  func yuyuFont(_ role: Typography.Role) -> some View {
+    modifier(YuyuFontModifier(role: role))
   }
 }
 

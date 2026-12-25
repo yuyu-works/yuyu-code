@@ -9,7 +9,7 @@ import type { BotView } from '@shared/bots'
 import type { RoutineView } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 import { shownLevel } from '@renderer/features/session/composer/levels'
-import { useOptionNames } from '@renderer/features/session/composer/option-names'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { startConfig } from '@renderer/features/session/new-session/start-options'
 import { useModelText } from '@renderer/features/tasks/model'
@@ -79,7 +79,7 @@ export function useRunAgent(
   const follows = bot !== null && routine.inheritBotAgent === true
   const agentId = follows ? bot.agentId : routine.agentId
   const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[agentId])
-  const optionNames = useOptionNames()
+  const levelName = useLevelName()
   const { values, model, effort } = useMemo(() => {
     const values = runValues(routine, bot, agentId, entry)
     const own = modelIn(values, entry)
@@ -101,11 +101,7 @@ export function useRunAgent(
   return {
     agentId,
     values,
-    words: [
-      agentName(agentId, hostId),
-      names.model,
-      effort && optionNames.level({ value: effort, name: names.effort ?? effort }),
-    ]
+    words: [agentName(agentId, hostId), names.model, effort && levelName(effort, names.effort)]
       .filter(Boolean)
       .join(' '),
     follows,

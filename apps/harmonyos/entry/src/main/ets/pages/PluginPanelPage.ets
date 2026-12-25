@@ -51,6 +51,7 @@ import { MarkdownText } from '../components/MarkdownText';
 import { PluginPanelMark } from '../components/PluginPanelMark';
 import { TurnDots } from '../components/TurnDots';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { BackArrow } from '../components/BackStep';
 
 interface PluginViewNavEntry {
   viewId: string;
@@ -481,6 +482,7 @@ export struct PluginPanelPage {
           .width('100%')
           .padding({ left: 14, right: 14, top: 6, bottom: 24 });
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .width('100%');
       }
@@ -545,6 +547,7 @@ export struct PluginPanelPage {
         .padding({ left: 16, right: 16, top: 12, bottom: detail.actions.length > 0 ? 84 : 24 })
         .alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .width('100%')
       .height('100%');
 
@@ -661,6 +664,7 @@ export struct PluginPanelPage {
       .width('100%')
       .padding(16);
     }
+    .align(Alignment.Top)
     .layoutWeight(1)
     .width('100%');
   }
@@ -702,6 +706,7 @@ export struct PluginPanelPage {
       .width('100%')
       .padding(16);
     }
+    .align(Alignment.Top)
     .layoutWeight(1)
     .width('100%');
   }
@@ -758,7 +763,7 @@ export struct PluginPanelPage {
       if (!this.embedded || this.navStack.length > 1) {
         Row({ space: 10 }) {
           if (this.navStack.length > 1 || this.onClose !== undefined) {
-            Row() { YuyuIcon({ icon: 'back', iconSize: 17, tint: this.palette.ink }); }
+            Row() { BackArrow({ iconSize: 17, tint: this.palette.ink, onBack: (): void => this.popSubView() }); }
               .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
               .justifyContent(FlexAlign.Center)
               .onClick((): void => this.popSubView());
@@ -1002,6 +1007,7 @@ export struct AddPluginPanelSheet {
           .width('100%')
           .padding(16);
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .width('100%');
       }

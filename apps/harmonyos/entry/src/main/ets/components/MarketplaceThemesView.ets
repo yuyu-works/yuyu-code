@@ -1617,6 +1617,7 @@ export struct InstalledThemesSection {
           .width('100%')
           .padding({ left: 18, right: 18, top: 4, bottom: 28 });
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .width('100%')
         .scrollBar(BarState.Off);

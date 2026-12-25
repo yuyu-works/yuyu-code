@@ -26,7 +26,7 @@ import {
   EmptyTitle,
 } from '@renderer/components/ui/empty'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { CopyButton } from '@renderer/features/git/branch-popover'
+import { CopyButton } from '@renderer/features/git/copy-button'
 import { CodexSignIn } from '@renderer/features/agents/codex-sign-in'
 import { hasCodexSignIn, usesModelProviders } from '@renderer/features/agents/readiness'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
@@ -42,6 +42,7 @@ import {
   useAgentsStore,
   useStartedSignIn,
 } from '@renderer/stores/agents'
+import { signInAtHome } from '@renderer/stores/sign-in-terminal'
 import { hostWslDistroById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 
 const NO_METHODS: AgentAuthMethod[] = []
@@ -56,7 +57,10 @@ export function SignIn({
   agentId: AgentId
   /** The host the agent is on, null for this computer. */
   hostId: string | null
-  /** The side panel Sign in in terminal opens in; null before a No project session has a folder. */
+  /**
+   * The side panel Sign in in terminal opens in; null before a No project session has a folder,
+   * when it runs in the sign-in dialog instead.
+   */
   panel: string | null
   onRetry: () => void
 }) {
@@ -110,11 +114,11 @@ export function SignIn({
         status: agentStatus,
         methods,
         remote,
-        canRunTerminal: panel !== null,
+        canRunTerminal: true,
         keyOnly,
         modelProviders,
       }),
-    [agentStatus, methods, remote, panel, keyOnly, modelProviders],
+    [agentStatus, methods, remote, keyOnly, modelProviders],
   )
   const hasDirectAgentMethods = listed.some(
     (method) => method.type === 'agent' && (!remote || method.delegated),
@@ -133,6 +137,11 @@ export function SignIn({
       }),
     [agentId, hostId, onRetry],
   )
+
+  const runInTerminal = (command: string) => {
+    if (panel === null) void signInAtHome(hostId, agentId, command)
+    else emitAppEvent({ kind: 'sign-in-terminal', panel, command, agentId })
+  }
 
   const authenticate = async (method: AgentAuthMethod) => {
     setBusy(method.id)
@@ -155,13 +164,8 @@ export function SignIn({
       setClearedTarget(targetKey)
       if (recovery.postClearAction.kind === 'authenticate') {
         await authenticate(recovery.postClearAction.method)
-      } else if (recovery.postClearAction.kind === 'terminal' && panel !== null) {
-        emitAppEvent({
-          kind: 'sign-in-terminal',
-          panel,
-          command: recovery.postClearAction.command,
-          agentId,
-        })
+      } else if (recovery.postClearAction.kind === 'terminal') {
+        runInTerminal(recovery.postClearAction.command)
       }
     } catch (e) {
       setError(errorMessage(e))
@@ -204,7 +208,7 @@ export function SignIn({
             )}
           </EmptyDescription>
         </EmptyHeader>
-        <EmptyContent className="max-w-[440px] gap-3">
+        <EmptyContent className="max-w-[calc(440px*var(--ui-scale))] gap-3">
           {credentialsCleared && page === null && (
             <p className="text-xs text-muted-foreground">
               {t('signIn.credentialsClearedHint', { agent: name })}
@@ -285,33 +289,21 @@ export function SignIn({
                   <CopyButton text={method.command} label={t('signIn.copyCommand')} />
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {panel !== null && (
-                    <Button
-                      size="compact"
-                      onClick={() =>
-                        emitAppEvent({
-                          kind: 'sign-in-terminal',
-                          panel,
-                          command: method.command!,
-                          agentId,
-                        })
-                      }
-                    >
-                      <HugeiconsIcon
-                        icon={ComputerTerminal01Icon}
-                        strokeWidth={1.9}
-                        aria-hidden
-                        data-icon="inline-start"
-                      />
-                      {t(
-                        modelProviders
-                          ? 'signIn.configureInTerminal'
-                          : recovery.credentialExpired
-                            ? 'signIn.reSignInInTerminal'
-                            : 'signIn.inTerminal',
-                      )}
-                    </Button>
-                  )}
+                  <Button size="compact" onClick={() => runInTerminal(method.command!)}>
+                    <HugeiconsIcon
+                      icon={ComputerTerminal01Icon}
+                      strokeWidth={1.9}
+                      aria-hidden
+                      data-icon="inline-start"
+                    />
+                    {t(
+                      modelProviders
+                        ? 'signIn.configureInTerminal'
+                        : recovery.credentialExpired
+                          ? 'signIn.reSignInInTerminal'
+                          : 'signIn.inTerminal',
+                    )}
+                  </Button>
                   <Button variant="outline" size="compact" onClick={onRetry}>
                     <HugeiconsIcon
                       icon={RefreshIcon}

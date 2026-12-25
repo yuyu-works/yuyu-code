@@ -25,13 +25,15 @@ public struct CachedLists: Codable, Hashable, Sendable {
   /// Nil in what a version from before it saved, and for a host that does not keep one.
   public var botOrder: [String]?
   public var noProject: NoProject?
+  /// The lists it had read; nil in what a version before it saved, which had read them all.
+  public var known: Set<HostList>?
 
   public init(
     savedAt: Date, sessions: [SessionSummary], projects: [Project], agents: [AgentStatus],
     agentOptions: [AgentOptions], tasks: [TaskSummary] = [], bots: [BotView] = [],
     botRequests: [BotRequest] = [], botChannels: [BotChannelView] = [],
     personalBotId: String? = nil, botRoutingMode: BotRoutingMode? = nil, personalAgent: Bool? = nil,
-    botOrder: [String]? = nil, noProject: NoProject? = nil
+    botOrder: [String]? = nil, noProject: NoProject? = nil, known: Set<HostList>? = nil
   ) {
     self.savedAt = savedAt
     self.sessions = sessions
@@ -47,6 +49,7 @@ public struct CachedLists: Codable, Hashable, Sendable {
     self.personalAgent = personalAgent
     self.botOrder = botOrder
     self.noProject = noProject
+    self.known = known
   }
 }
 
@@ -102,7 +105,7 @@ extension HostCache {
       agentOptions: agentOptions, tasks: Array(tasks.values), bots: Array(bots.values),
       botRequests: Array(botRequests.values), botChannels: botChannels,
       personalBotId: personalBotId, botRoutingMode: botRoutingMode, personalAgent: personalAgent,
-      botOrder: botOrder, noProject: noProject)
+      botOrder: botOrder, noProject: noProject, known: known)
   }
 
   /// Starts from the lists this device saved, before the host sends its own.
@@ -114,6 +117,7 @@ extension HostCache {
         bots: cached.bots ?? [], requests: cached.botRequests ?? [], channels: cached.botChannels ?? [],
         personalBotId: cached.personalBotId, routingMode: cached.botRoutingMode, order: cached.botOrder))
     load(noProject: cached.noProject)
+    known = cached.known ?? Set(HostList.allCases)
     // Disk cache does not persist the host's live revision, so the first live sync fetches a full baseline (since=0).
     resetSessionsRevision()
   }

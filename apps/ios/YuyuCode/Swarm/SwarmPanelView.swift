@@ -88,7 +88,8 @@ struct SwarmPanelView: View {
   private func liveContent(_ snapshot: SwarmSnapshot) -> some View {
     let approvals = swarm.pendingApprovals
     let turnStarts = swarm.memberTurnStartedAt
-    let probeNow = Date.now.timeIntervalSince1970 * 1000
+    let clock = session.host.clock
+    let probeNow = clock.hostTime(.now).timeIntervalSince1970 * 1000
     let probeLanes = deriveSwarmLanes(
       snapshot: snapshot, pendingApprovals: approvals, now: probeNow, memberTurnStartedAt: turnStarts)
     let hasOpenBlock =
@@ -102,7 +103,7 @@ struct SwarmPanelView: View {
           snapshot: snapshot,
           approvals: approvals,
           turnStarts: turnStarts,
-          clockMs: context.date.timeIntervalSince1970 * 1000,
+          clockMs: clock.hostTime(context.date).timeIntervalSince1970 * 1000,
           hasOpenBlock: true)
       }
     } else {

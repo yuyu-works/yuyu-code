@@ -27,8 +27,10 @@ export default defineConfig({
         add('LICENSE', join(root, 'LICENSE'))
         for (const name of [
           'index.d.ts',
+          'files.d.ts',
           'v2.d.ts',
           'testing.d.ts',
+          'testing-fixtures.d.ts',
           'plugin.schema.json',
           'contract.json',
           'LICENSE',

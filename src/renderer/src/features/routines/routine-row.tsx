@@ -275,6 +275,19 @@ function Time({ routine, away, now }: { routine: RoutineView; away: boolean; now
         </>
       )
     }
+    case 'owed': {
+      const resets = state.pause?.resetsAt ?? null
+      return (
+        <>
+          <Chip tone="hold">{t(`owed.${state.for}.title`)}</Chip>
+          <small>
+            {resets !== null
+              ? t('rows.resets', { when: whenWords(resets, now, true) })
+              : plainWords(schedule)}
+          </small>
+        </>
+      )
+    }
     case 'done':
       return (
         <>

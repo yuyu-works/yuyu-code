@@ -397,7 +397,7 @@ struct DiscoveryVectors: Decodable {
 /// handshake, the nonce for the commit, the code once the device reveals, then the hello; it adds
 /// the device once its owner says add and the device has confirmed the code.
 private final class DiscoveringHost: Sendable {
-  enum Owner: Equatable { case add, reject, otherAccount, closeAfterConfirm(String?) }
+  enum Owner: Equatable { case add, reject, otherAccount, closeAfterConfirm(String?), vanish }
 
   let key = NoiseKeyPair()
   let received = Mutex<[JSONValue]>([])
@@ -438,6 +438,10 @@ private final class DiscoveringHost: Sendable {
     }
     let hello = try await next()
     #expect(hello["type"]?.stringValue == "hello")
+    if owner == .vanish {
+      transport.close()
+      return
+    }
     if owner == .reject || owner == .otherAccount {
       try send(["type": "closing", "reason": owner == .reject ? "rejected" : "other_account"])
       transport.close()
@@ -480,9 +484,9 @@ private final class DiscoveringHost: Sendable {
 
   private static func pairing(
     _ host: DiscoveringHost, owner: DiscoveringHost.Owner, store: KnownHostStore?, account: String? = nil,
-    group: PairGroup? = nil
+    group: PairGroup? = nil, ends: (MemoryTransport, MemoryTransport) = MemoryTransport.pair()
   ) -> (AccountPairing, Task<Void, any Error>) {
-    let (device, hostEnd) = MemoryTransport.pair()
+    let (device, hostEnd) = ends
     let serving = Task { try await host.serve(hostEnd, owner: owner) }
     let key = NoiseKeyPair()
     let pairing = AccountPairing(
@@ -633,6 +637,38 @@ private final class DiscoveringHost: Sendable {
     serving.cancel()
     #expect(last == .failed(.void))
     #expect(!host.received.withLock { $0 }.contains(["type": "pair-confirm"]))
+  }
+
+  @Test func closesTheConnectionOnceItsStepsAreNoLongerRead() async throws {
+    let ends = MemoryTransport.pair()
+    let (pairing, serving) = Self.pairing(DiscoveringHost(), owner: .add, store: nil, ends: ends)
+    defer { serving.cancel() }
+    let (compared, comparing) = AsyncStream.makeStream(of: Void.self)
+    let reading = Task {
+      for await step in pairing.steps() {
+        if case .compare = step { comparing.yield() }
+      }
+    }
+    var shown = compared.makeAsyncIterator()
+    await shown.next()
+    #expect(!ends.0.isClosed)
+
+    reading.cancel()
+
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !ends.0.isClosed, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(ends.0.isClosed)
+  }
+
+  @Test func saysVoidWhenTheHostLeavesWithoutAReason() async throws {
+    let host = DiscoveringHost()
+    let (pairing, serving) = Self.pairing(host, owner: .vanish, store: nil)
+    var last: AccountPairing.Step?
+    for await step in pairing.steps() { last = step }
+    try await serving.value
+    #expect(last == .failed(.void))
   }
 
   @Test func wordsTheHostsClosingReasons() {

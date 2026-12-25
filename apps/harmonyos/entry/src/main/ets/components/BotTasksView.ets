@@ -39,6 +39,7 @@ import type {
 import type { AppStore } from '../state/AppStore';
 import { botHandoffAskedIn, botHandoffTodayCount, isBotHandoffCutOff } from '../state/BotHelpers';
 import type { BotHandoffTasks } from '../state/BotHelpers';
+import { discardQuestion } from '../state/WorktreeQuestions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -70,6 +71,9 @@ import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
+import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
+import { askWorktreeRemoval } from './WorktreeRemovalSheet';
+import { Scrim } from './Scrim';
 
 // MARK: Task Detail Modal Sheet
 
@@ -87,6 +91,7 @@ export struct BotTaskDetailSheet {
   @State private pendingTick: number = 0;
   @State actionError: string = '';
   @State showMoveSheet: boolean = false;
+  private alive: boolean = true;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
@@ -95,6 +100,7 @@ export struct BotTaskDetailSheet {
   onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToDisappear(): void {
+    this.alive = false;
     this.pendingActions.dispose();
   }
 
@@ -139,10 +145,50 @@ export struct BotTaskDetailSheet {
   private async runDeliveryAction(action: BotDeliveryAction): Promise<void> {
     if (!this.online) return;
     this.actionError = '';
+    const req = this.liveReq();
+    const uiContext = this.getUIContext();
     await this.pendingActions.run(
       `td:delivery:${action}`,
       async (): Promise<void> => {
-        await this.store.botDeliveryAction(this.hostId, this.liveReq().id, action);
+        if (action === 'discard') {
+          const question = await discardQuestion(this.store, {
+            hostId: this.hostId, requestId: req.id, targetHostId: req.targetHostId, sessionId: req.sessionId,
+            branch: req.branch, summary: req.delivery?.summary || req.title,
+          }, this.lang);
+          if (question !== undefined) {
+            question.onRemoved = (text: string): void => {
+              if (text.length > 0) this.store.showToast(text);
+            };
+            askWorktreeRemoval(question);
+            return;
+          }
+          if (this.alive) {
+            confirmBotDiscard(uiContext, this.palette, this.lang, (): void => {
+              void this.runConfirmedDiscard(req.id);
+            });
+          }
+          return;
+        }
+        await this.store.botDeliveryAction(this.hostId, req.id, action);
+      },
+      {
+        groupKey: 'task_detail',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
+  }
+
+  private async runConfirmedDiscard(requestId: string): Promise<void> {
+    if (!this.online) return;
+    this.actionError = '';
+    await this.pendingActions.run(
+      'td:delivery:discard',
+      async (): Promise<void> => {
+        await this.store.botDeliveryAction(this.hostId, requestId, 'discard');
       },
       {
         groupKey: 'task_detail',
@@ -335,11 +381,7 @@ export struct BotTaskDetailSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 0 }) {
         Column()
@@ -465,6 +507,7 @@ export struct BotTaskDetailSheet {
                 lang: this.lang,
                 textSizeIndex: this.store.textSizeIndex,
                 reduceMotion: this.store.reduceMotion,
+                confirmsDiscard: false,
                 onAction: (action: BotDeliveryAction): void => { void this.runDeliveryAction(action); },
               });
             }
@@ -749,11 +792,7 @@ export struct BotMoveRequestSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 10 }) {
         Column()
@@ -927,11 +966,7 @@ struct BotNotDoneSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 10 }) {
         Column()
@@ -975,7 +1010,7 @@ struct BotNotDoneSheet {
             ForEach(this.requests, (req: BotRequest) => {
               Column({ space: 7 }) {
                 Row({ space: 8 }) {
-                  BotNotDoneStatusDot({ status: req.status, palette: this.palette });
+                  BotNotDoneStatusDot({ status: req.status, palette: this.palette, lang: this.lang, textSizeIndex: this.store.textSizeIndex });
                   Column({ space: 2 }) {
                     Text(req.title.length > 0 ? req.title : req.projectName)
                       .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -1101,11 +1136,7 @@ struct BotDoneIssuesSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 10 }) {
         Column()
@@ -1313,6 +1344,9 @@ export struct BotTasksView {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  /** The job to show at once; empty for none. */
+  @Prop openRequestId: string = '';
+  onRequestShown: () => void = () => {};
 
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
@@ -1343,6 +1377,13 @@ export struct BotTasksView {
     const _t = this.pendingTick;
     void _t;
     return this.pendingActions.isShowingSpinner(key);
+  }
+
+  aboutToAppear(): void {
+    if (this.openRequestId.length === 0) return;
+    this.inspectingRequest = this.allBotRequests()
+      .find((r: BotRequest): boolean => r.id === this.openRequestId) ?? null;
+    this.onRequestShown();
   }
 
   private hostOnline(): boolean {
@@ -1765,7 +1806,7 @@ export struct BotTasksView {
       Column() {
         Column({ space: 8 }) {
           Row({ space: 8 }) {
-            BotNotDoneStatusDot({ status: this.sections().notDone[0].status, palette: this.palette });
+            BotNotDoneStatusDot({ status: this.sections().notDone[0].status, palette: this.palette, lang: this.lang, textSizeIndex: this.store.textSizeIndex });
             Column({ space: 2 }) {
               Text(this.sections().notDone[0].title.length > 0
                 ? this.sections().notDone[0].title : this.sections().notDone[0].projectName)

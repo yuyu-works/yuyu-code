@@ -360,7 +360,17 @@ struct BotTypesV2Tests {
     #expect(synthetic.status == .pending)
     #expect(synthetic.locations.first?.path == "apps/android/LynkTheme.kt")
     #expect(synthetic.rawInput == "LynkTheme.kt")
-    #expect(synthetic.description == "First write outside grant")
+    // Why it came to the Bot's chat is a reason to ask, not the agent's words about the call.
+    #expect(synthetic.description == nil)
+    #expect(synthetic.permission?.reason == "First write outside grant")
+    let subject = AskedSubject(synthetic)
+    #expect(subject.reason == "First write outside grant")
+    #expect(subject.agentWords.isEmpty)
+    var explained = work
+    explained.permission?.reason = "It writes a file"
+    #expect(AskedSubject(explained.syntheticToolEntry).reason == "It writes a file\nFirst write outside grant")
+    explained.permission?.reason = explained.reason
+    #expect(AskedSubject(explained.syntheticToolEntry).reason == "First write outside grant")
     #expect(synthetic.permission?.requestId == "perm-1")
     #expect(synthetic.planVersion == 1)
 

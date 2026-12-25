@@ -10,7 +10,6 @@ import {
 import type { CommunityDirectory, CommunityItem } from '@shared/market-community'
 import {
   DYNAMIC_ISLAND_PLUGIN_ID,
-  REMOTE_DESKTOP_PLUGIN_ID,
   type NativePluginId,
   type NativePluginRecord,
 } from '@shared/native-plugins'
@@ -143,7 +142,7 @@ function nativePlugin(id: NativePluginId, enTitle: string, zhTitle: string): Nat
 
 const NATIVE_PLUGINS: NativePluginRecord[] = [
   nativePlugin(DYNAMIC_ISLAND_PLUGIN_ID, 'Dynamic Island', '灵动岛'),
-  nativePlugin(REMOTE_DESKTOP_PLUGIN_ID, 'Remote Desktop', '远程桌面'),
+  nativePlugin('com.example.remote-desktop', 'Remote Desktop', '远程桌面'),
 ]
 
 const COMMUNITY_ITEMS: CommunityItem[] = [

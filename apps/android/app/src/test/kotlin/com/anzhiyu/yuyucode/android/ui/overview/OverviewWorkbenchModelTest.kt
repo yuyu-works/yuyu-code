@@ -128,6 +128,7 @@ class OverviewWorkbenchModelTest {
             id = "tool-$entryId",
             title = "Read file",
             toolKind = ToolEntry.Kind.READ,
+            locations = listOf(ToolEntry.Location("src/App.kt")),
             status = ToolEntry.Status.PENDING,
         )
         val perm = PendingPermission(
@@ -499,7 +500,7 @@ class OverviewWorkbenchModelTest {
     }
 
     @Test
-    fun `runningOverviewLiveJobs counts only actively running jobs, excluding waiting paused interrupted and queued`() {
+    fun `runningLiveJobs counts only actively running jobs, excluding waiting paused interrupted and queued`() {
         val host = testHost("Mini", 16)
         val runningSession = SessionSummary(
             id = "s-run",
@@ -589,7 +590,7 @@ class OverviewWorkbenchModelTest {
         assertEquals(OverviewLiveJobState.NeedsYou, jobs.first { it.id == "session:${host.id}/s-wait" }.state)
         assertEquals(OverviewLiveJobState.Queued, jobs.first { it.id == "routine:${host.id}/rt-q:run-q" }.state)
 
-        val running = runningOverviewLiveJobs(jobs)
+        val running = runningLiveJobs(jobs)
         assertEquals(listOf("session:${host.id}/s-run"), running.map { it.id })
         host.stop()
     }
@@ -908,13 +909,16 @@ class OverviewWorkbenchModelTest {
 
         val script = (1..99).joinToString("\n") { "printf 'line $it\\n'" } + "\nprintf 'the last line\\n'"
         val long = asking("\n$script\n")
-        assertTrue(row(long).batchEligible)
-        assertEquals("printf 'line 1\\n' …", row(long).title)
-        assertEquals(script, row(long).wholeTitle)
+        assertFalse(row(long).batchEligible)
+        assertTrue(row(long).title.startsWith("printf 'line 1\\n' ↵"))
+        assertTrue(row(long).title.endsWith("…"))
+        assertEquals(row(long).title, row(long).wholeTitle)
         assertEquals(script, permissionDetail(long))
 
         val short = asking("npm test\n")
+        assertTrue(row(short).batchEligible)
         assertEquals("npm test", row(short).title)
+        assertEquals("npm test", row(short).wholeTitle)
         assertEquals("npm test", permissionDetail(short))
     }
 
@@ -963,7 +967,7 @@ class OverviewWorkbenchModelTest {
             hostFilter = null,
         )
         assertEquals(1, allJobs.size)
-        assertEquals(1, runningOverviewLiveJobs(allJobs).size)
+        assertEquals(1, runningLiveJobs(allJobs).size)
         assertEquals(hostB.id, allJobs[0].host.id)
         assertEquals(hostA.id, allJobs[0].botHost.id)
         assertEquals("s-remote", allJobs[0].sessionId)
@@ -1001,7 +1005,7 @@ class OverviewWorkbenchModelTest {
         )
         assertEquals(1, waitingJobs.size)
         assertEquals(OverviewLiveJobState.NeedsYou, waitingJobs[0].state)
-        assertEquals(0, runningOverviewLiveJobs(waitingJobs).size)
+        assertEquals(0, runningLiveJobs(waitingJobs).size)
         assertFalse(waitingJobs[0].canStop)
     }
 

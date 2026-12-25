@@ -9,8 +9,12 @@ import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/et
 import { hostModule } from '../../../yuyu_kit/src/test/host-source.mjs';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import { parseBotRequest, parseBotView } from '../main/ets/state/BotProtocol.ts';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
-import { NotificationButtons } from '../main/ets/state/NotificationActions.ts';
+import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
+import { settingsBack } from '../main/ets/state/SettingsTrail.ts';
+import { notificationPermissionOption } from '../main/ets/state/NotificationActions.ts';
+import * as noticeAnswers from '../main/ets/state/NotificationAnswers.ts';
 import { movedBotChatsText } from '../main/ets/yuyu/YuyuBotMoveText.ts';
 import { botActionErrorWords, shareRefusal } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
 import { personalAgentCopy, shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
@@ -106,9 +110,10 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
 
 const parts = {
   ...kit, ...botHelpers, personalAgentCopy, botActionErrorWords, scaledFont: (size) => size,
+  BackStep: () => {},
   ListScroller: class { scrollToIndex() {} }, Scroller: class {}, setTimeout() {}, clearTimeout() {},
 };
-for (const path of ['theme/BotStrings.ets', 'theme/BotV2Strings.ets']) Object.assign(parts, load(path, parts));
+for (const path of ['theme/BotStrings.ets', 'theme/BotV2Strings.ets', 'components/Scrim.ets']) Object.assign(parts, load(path, parts));
 const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
 
 const labels = (page) => controls(page).map(({ label }) => label);
@@ -241,7 +246,7 @@ function phone(mac) {
   const published = [];
   const muted = [];
   const system = {
-    ...parts, NotificationButtons, canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
+    ...parts, ...noticeAnswers, notificationPermissionOption, canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
     NOTIFICATION_STATE_KEY: 'n', NOTIFICATION_INLINE_REPLY_KEY: 'r',
     preferences: { getPreferencesSync: () => ({ getSync: (_, or) => or, putSync() {}, flush: async () => {} }) },
     util: { generateRandomUUID: () => `button-${published.length}` },
@@ -250,7 +255,7 @@ function phone(mac) {
       addSlot: async () => {}, isNotificationEnabledSync: () => true, SlotType: {}, ContentType: {},
       publish: async (request) => published.push(request),
     },
-    themeSoundPlayer: { hasSound: () => false }, resolveNotificationPermission: async () => false,
+    themeSoundPlayer: { hasSound: () => false },
     systemTabletStrings: () => ({ notifActionOpen: 'Open', notifActionMute: 'Mute' }),
   };
   const { NotificationController } = load('state/NotificationController.ets', system);
@@ -258,6 +263,7 @@ function phone(mac) {
   controller.initialize({});
   const { Index } = load('pages/Index.ets', {
     ...system, teamForPage, teamInFront, teamOverviewRows, notificationController: controller,
+    backSteps: new BackSteps(), SettingsScroll, settingsBack,
     resolveLanguage: () => 'en', deviceCache: () => undefined, artifactTitles: undefined,
     botAvatarImageStore: undefined, instanceStore: { activePolicy: () => ({}), markServerChosen() {} },
     themeStore: { attachUIContext() {}, initialize() {}, refresh: async () => {} },
@@ -275,9 +281,12 @@ function phone(mac) {
   index.getUIContext = () => ({ setKeyboardAvoidMode() {}, getFont: () => ({ registerFont() {} }) });
   index.aboutToAppear();
   const tap = async (want) => {
-    const link = controller.buttons.receive(want.uri, want.parameters);
-    if (link.kind === 'notification_action') await index.handleNotificationActionLink(link);
-    else index.routeExternalDeepLink(link);
+    const press = controller.takePress(want.parameters ?? {});
+    if (press !== null) await index.handleNoticePress(press);
+    else {
+      const link = kit.parseExternalDeepLink(want.uri ?? '');
+      if (link !== null) index.routeExternalDeepLink(link);
+    }
     await settled();
     return index.navStack.at(-1);
   };

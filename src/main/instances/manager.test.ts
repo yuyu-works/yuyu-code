@@ -659,6 +659,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
             channel: 'stable',
             source: 'auto',
             autoUpdateSafeExtensions: true,
+            checkAgents: true,
           },
           cloud: { enabled: true, marketplaceCatalog: false },
         }),

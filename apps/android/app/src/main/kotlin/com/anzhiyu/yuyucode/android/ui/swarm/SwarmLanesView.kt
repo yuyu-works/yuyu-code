@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -59,13 +58,27 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.anzhiyu.yuyucode.android.ui.common.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.AnnounceItemByItself
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseScope
+import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
+import com.anzhiyu.yuyucode.android.ui.common.answerPauseAlpha
+import com.anzhiyu.yuyucode.android.ui.common.answersPaused
+import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
+import com.anzhiyu.yuyucode.android.ui.common.view
+import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
+import com.anzhiyu.yuyucode.android.ui.requests.PermissionDiffsSection
+import com.anzhiyu.yuyucode.android.ui.requests.PermissionRequestDetails
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFolds
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
+import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.RequestCodePreviewBox
 import com.anzhiyu.yuyucode.android.ui.requests.RequestReasonQuote
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneAgent
@@ -73,6 +86,7 @@ import com.anzhiyu.yuyucode.kit.model.SwarmLaneTask
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneTaskStatus
 import com.anzhiyu.yuyucode.kit.model.SwarmLanesResult
 import com.anzhiyu.yuyucode.kit.model.SwarmPendingApproval
+import com.anzhiyu.yuyucode.kit.model.ToolContent
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -153,15 +167,6 @@ internal fun SwarmLanesCard(
     }
 
     val pulseTransition = rememberInfiniteTransition(label = "swarmLanesLive")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "swarmPulseAlpha",
-    )
     val shimmerPhase by pulseTransition.animateFloat(
         initialValue = -0.35f,
         targetValue = 1.35f,
@@ -209,7 +214,6 @@ internal fun SwarmLanesCard(
                 workingCount = lanes.workingCount,
                 needsYouCount = lanes.needsYouCount,
                 windowBadge = windowBadgeText,
-                pulseAlpha = pulseAlpha,
                 compact = compactHeader,
                 tokens = tokens,
             )
@@ -510,7 +514,6 @@ private fun SwarmLanesHeader(
     workingCount: Int,
     needsYouCount: Int,
     windowBadge: String,
-    pulseAlpha: Float,
     compact: Boolean,
     tokens: SwarmVisualTokens,
 ) {
@@ -523,62 +526,28 @@ private fun SwarmLanesHeader(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (workingCount == 0 && needsYouCount == 0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(colors.ok),
-                    )
+                Text(
+                    text = YuyuStrings.t("Done"),
+                    style = YuyuType.tag.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                    color = colors.ink2,
+                    maxLines = 1,
+                )
+            } else {
+                if (workingCount > 0) {
                     Text(
-                        text = YuyuStrings.t("Done"),
-                        style = YuyuType.tag.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                        color = colors.ink2,
+                        text = YuyuStrings.tf("%d running (swarm)", workingCount),
+                        style = YuyuType.tag.tabular.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        color = colors.ink,
                         maxLines = 1,
                     )
                 }
-            } else {
-                if (workingCount > 0) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(tokens.runningFg),
-                        )
-                        Text(
-                            text = YuyuStrings.tf("%d running (swarm)", workingCount),
-                            style = YuyuType.tag.tabular.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                            color = colors.ink,
-                            maxLines = 1,
-                        )
-                    }
-                }
                 if (needsYouCount > 0) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .alpha(pulseAlpha)
-                                .clip(CircleShape)
-                                .background(tokens.waitingDot),
-                        )
-                        Text(
-                            text = formatSwarmNeedsYou(needsYouCount),
-                            style = YuyuType.tag.tabular.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                            color = tokens.waitingFg,
-                            maxLines = 1,
-                        )
-                    }
+                    Text(
+                        text = formatSwarmNeedsYou(needsYouCount),
+                        style = YuyuType.tag.tabular.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        color = tokens.waitingFg,
+                        maxLines = 1,
+                    )
                 }
             }
         }
@@ -972,6 +941,13 @@ private fun SwarmTaskTooltipDialog(
     }
 }
 
+/**
+ * What the dialog of [task] shows, by the request it waits on: a block keeps its id while the entry
+ * behind it moves on to another request, and the dialog then stays open.
+ */
+internal fun swarmAnswerable(task: SwarmLaneTask, approval: SwarmPendingApproval): AnswerableItem =
+    AnswerableItem(id = approval.requestId ?: approval.entryId, group = task.id)
+
 @Composable
 private fun SwarmApprovalPopoverDialog(
     agent: SwarmLaneAgent,
@@ -983,11 +959,22 @@ private fun SwarmApprovalPopoverDialog(
     onReject: () -> Unit,
 ) {
     val colors = Palette.colors
+    val presentation = remember(approval.permission) {
+        approval.permission?.let(::buildPermissionRequestPresentation)
+    }
+    val title = presentation?.let { YuyuStrings.t(it.actionTagKey) } ?: approval.title.ifBlank { task.title }
+
+    val pause = remember(task.id) { AnswerPause() }
+    val shown = swarmAnswerable(task, approval)
+    pause.show(item = shown, waiting = listOf(shown.id))
+    val pauseView = pause.view()
+    val folds = remember(shown.id) { RequestFolds() }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        AnnounceItemByItself(pauseView, title)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1037,6 +1024,7 @@ private fun SwarmApprovalPopoverDialog(
                     }
                 }
 
+                RequestFoldsScope(folds) {
                 // The words scroll on their own, so that the answers under them stay on the screen.
                 Column(
                     modifier = Modifier
@@ -1044,56 +1032,89 @@ private fun SwarmApprovalPopoverDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val command = approval.command
-                    val heading = if (command != null) approval.heading else approval.title.ifBlank { task.title }
-                    if (heading != null) {
+                    if (presentation != null) {
+                        val permTool = approval.permission?.tool
+                        val diffs = remember(permTool) { permTool?.content?.filterIsInstance<ToolContent.Diff>().orEmpty() }
+                        val diffPaths = remember(diffs) { diffs.map { it.path }.toSet() }
                         Text(
-                            text = heading,
+                            text = title,
                             style = YuyuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                             color = colors.ink,
                         )
+                        PermissionDiffsSection(diffs = diffs, maxLines = 6)
+                        PermissionRequestDetails(presentation = presentation, diffPaths = diffPaths)
+                        if (permTool != null) AskedAccessRows(permTool)
+                    } else {
+                        val command = approval.command
+                        val heading = if (command != null) approval.heading else approval.title.ifBlank { task.title }
+                        if (heading != null) {
+                            Text(
+                                text = heading,
+                                style = YuyuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                                color = colors.ink,
+                            )
+                        }
+                        if (command != null) RequestCodePreviewBox(text = command, maxLines = 6)
+                        approval.ask?.takeIf { it.isNotBlank() }?.let { RequestReasonQuote(it) }
                     }
-                    if (command != null) RequestCodePreviewBox(text = command, maxLines = 6)
-                    approval.ask?.takeIf { it.isNotBlank() }?.let { RequestReasonQuote(it) }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                ) {
-                    Box(
+                AnswerPauseScope(pauseView) {
+                    val showingAll = approval.approveOptionId != null && folds.any
+                    Row(
                         modifier = Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.subtle)
-                            .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
-                            .clickable(onClick = onReject)
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center,
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .dropsPausedTaps(pause),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     ) {
-                        Text(
-                            text = YuyuStrings.t("Reject"),
-                            style = YuyuType.buttonSmall,
-                            color = colors.ink,
-                        )
+                        if (approval.rejectOptionId != null) {
+                            Box(
+                                modifier = Modifier
+                                    .alpha(answerPauseAlpha())
+                                    .heightIn(min = 34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.subtle)
+                                    .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !answersPaused(), onClick = onReject)
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = YuyuStrings.t("Reject"),
+                                    style = YuyuType.buttonSmall,
+                                    color = colors.ink,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .alpha(answerPauseAlpha())
+                                .heightIn(min = 34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.control)
+                                .clickable(enabled = !answersPaused()) {
+                                    if (approval.approveOptionId != null && folds.interceptAllow(true)) return@clickable
+                                    onApprove()
+                                }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                // Without the request itself there is nothing to approve here: the session has it.
+                                text = YuyuStrings.t(
+                                    when {
+                                        approval.approveOptionId == null -> "Open session"
+                                        showingAll -> "Show all"
+                                        else -> "Approve"
+                                    },
+                                ),
+                                style = YuyuType.buttonSmall,
+                                color = Color.White,
+                            )
+                        }
                     }
-                    Box(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.control)
-                            .clickable(onClick = onApprove)
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = YuyuStrings.t("Approve"),
-                            style = YuyuType.buttonSmall,
-                            color = Color.White,
-                        )
-                    }
+                }
                 }
             }
         }

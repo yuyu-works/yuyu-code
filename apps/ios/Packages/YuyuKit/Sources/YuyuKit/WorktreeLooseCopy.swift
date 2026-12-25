@@ -13,34 +13,6 @@ public struct LooseCommits: Codable, Hashable, Sendable {
   }
 }
 
-/// Per-repository inspection details for a task-folder worktree.
-public struct WorktreeRepositoryInspection: Codable, Hashable, Sendable {
-  public var repo: String
-  public var path: String
-  public var exists: Bool
-  public var branchExists: Bool
-  public var head: String?
-  public var uncommitted: Int
-  public var unpushed: Int
-  public var merged: Bool
-  public var loose: LooseCommits?
-
-  public init(
-    repo: String, path: String, exists: Bool, branchExists: Bool, head: String?, uncommitted: Int,
-    unpushed: Int, merged: Bool, loose: LooseCommits? = nil
-  ) {
-    self.repo = repo
-    self.path = path
-    self.exists = exists
-    self.branchExists = branchExists
-    self.head = head
-    self.uncommitted = uncommitted
-    self.unpushed = unpushed
-    self.merged = merged
-    self.loose = loose
-  }
-}
-
 /// Commits on no branch, with the folder git has them checked out in.
 public struct LooseWorktreeCommits: Hashable, Sendable, Identifiable {
   public var path: String
@@ -67,15 +39,15 @@ public struct LooseWorktreeCommits: Hashable, Sendable, Identifiable {
 extension WorktreeInspection {
   /// Whether any part of the worktree has commits checked out on no branch, tag or remote branch.
   public var hasLoose: Bool {
-    if let repositories {
+    if let repositories, !repositories.isEmpty {
       return repositories.contains { ($0.loose?.count ?? 0) > 0 }
     }
-    return (loose?.count ?? 0) > 0
+    return (state.loose?.count ?? 0) > 0
   }
 
   /// Where the worktree has commits on no branch: in its folder, or in repositories of a task folder.
   public func looseEntries(worktreePath: String) -> [LooseWorktreeCommits] {
-    if let repositories {
+    if let repositories, !repositories.isEmpty {
       return repositories.compactMap { part in
         guard let loose = part.loose, loose.count > 0 else { return nil }
         let name = Self.looseFolderName(part.path.isEmpty ? part.repo : part.path)
@@ -83,25 +55,22 @@ extension WorktreeInspection {
           path: part.path, count: loose.count, head: loose.head, repoName: name.isEmpty ? nil : name)
       }
     }
-    guard let loose, loose.count > 0 else { return [] }
+    guard let loose = state.loose, loose.count > 0 else { return [] }
     return [LooseWorktreeCommits(path: worktreePath, count: loose.count, head: loose.head, repoName: nil)]
   }
 
   /// Unpushed commits that stay on a branch, excluding loose commits that are on no branch.
   public var onBranchUnpushed: Int {
-    let looseCount: Int
-    if let repositories {
-      looseCount = repositories.reduce(0) { $0 + max(0, $1.loose?.count ?? 0) }
-    } else {
-      looseCount = max(0, loose?.count ?? 0)
-    }
-    return max(0, unpushed - looseCount)
+    commits(droppingBranch: false, blocksLoose: true).onBranch
   }
 
-  /// Whether removal can proceed now: never while loose commits exist, on conflict, while busy,
-  /// or while other sessions still work in it without confirmation.
-  public func canRemove(conflict: Bool, busy: Bool, stopOthers: Bool) -> Bool {
-    !hasLoose && !conflict && !busy && (others.isEmpty || stopOthers)
+  /// Whether removal can proceed now: never while loose commits block removal (when keeping the
+  /// branch), when unreachable without discarding, on conflict, while busy, or while other sessions
+  /// still work in it without confirmation.
+  public func canRemove(conflict: Bool, busy: Bool, stopOthers: Bool, droppingBranch: Bool = false) -> Bool {
+    let blockedByLoose = !droppingBranch && hasLoose
+    let blockedByUnreachable = !droppingBranch && isUnreachable
+    return !blockedByLoose && !blockedByUnreachable && !conflict && !busy && (others.isEmpty || stopOthers)
   }
 
   static func looseFolderName(_ path: String) -> String {

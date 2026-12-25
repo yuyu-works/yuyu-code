@@ -142,11 +142,13 @@ describe('createWorktreeGit', () => {
     expect(dirty.uncommitted).toBe(2)
     git(project, 'worktree', 'lock', record.path)
     await expect(
-      worktrees.remove(project, record, { branch: 'keep', expected: dirty }),
+      worktrees.remove(project, record, { branch: 'keep', expected: dirty, confirmed: true }),
     ).rejects.toMatchObject({ code: 'git_error' })
     expect(await isThere(path.join(record.path, 'new.txt'))).toBe(true)
     git(project, 'worktree', 'unlock', record.path)
-    expect(await worktrees.remove(project, record, { branch: 'keep', expected: dirty })).toEqual({
+    expect(
+      await worktrees.remove(project, record, { branch: 'keep', expected: dirty, confirmed: true }),
+    ).toEqual({
       branchDeleted: false,
     })
     expect(await isThere(record.path)).toBe(false)
@@ -177,9 +179,13 @@ describe('createWorktreeGit', () => {
     await commit(record.path, 'd.txt', 'd\n')
     const state = await worktrees.inspect(project, record)
     expect(state).toMatchObject({ merged: false, unpushed: 1 })
-    expect(await worktrees.remove(project, record, { branch: 'discard', expected: state })).toEqual(
-      { branchDeleted: true },
-    )
+    expect(
+      await worktrees.remove(project, record, {
+        branch: 'discard',
+        expected: state,
+        confirmed: true,
+      }),
+    ).toMatchObject({ branchDeleted: true, saved: [{ count: 1 }] })
     expect(await isThere(record.path)).toBe(false)
     expect(git(project, 'branch', '--list', record.branch)).toBe('')
   })
@@ -240,7 +246,11 @@ describe('createWorktreeGit', () => {
 
     // Cleanup with branch: 'delete' must preserve the branch ref while unique merge changes remain unmerged.
     expect(
-      await worktrees.remove(project, record, { branch: 'delete', expected: unmerged }),
+      await worktrees.remove(project, record, {
+        branch: 'delete',
+        expected: unmerged,
+        confirmed: true,
+      }),
     ).toEqual({ branchDeleted: false })
     expect(git(project, 'branch', '--list', record.branch).trim()).not.toBe('')
     expect(await isThere(path.join(project, 'fix.txt'))).toBe(false)
@@ -264,7 +274,9 @@ describe('createWorktreeGit', () => {
         branchExists: true,
         head: record.baseOid,
         uncommitted: 0,
-        unpushed: 1,
+        unpushed: 0,
+        unsavedHead: true,
+        unsaved: { branch: 'fix/switched-away', count: 1 },
         merged: false,
       })
 
@@ -294,7 +306,12 @@ describe('createWorktreeGit', () => {
 
       git(record.path, 'switch', '-q', '-c', 'fix/on-top', record.branch)
       await commit(record.path, 'on-top.txt', 'x\n')
-      expect(await worktrees.inspect(project, record)).toMatchObject({ unpushed: 2, merged: false })
+      expect(await worktrees.inspect(project, record)).toMatchObject({
+        unpushed: 1,
+        unsavedHead: true,
+        unsaved: { branch: 'fix/on-top', count: 1 },
+        merged: false,
+      })
     })
 
     it('keeps commits that only a detached HEAD holds, unless they are discarded', async () => {
@@ -303,17 +320,29 @@ describe('createWorktreeGit', () => {
       await commit(record.path, 'loose.txt', 'x\n')
       const loose = git(record.path, 'rev-parse', 'HEAD').trim()
       const state = await worktrees.inspect(project, record)
-      expect(state).toMatchObject({ uncommitted: 0, unpushed: 1, merged: false })
+      expect(state).toMatchObject({
+        uncommitted: 0,
+        unpushed: 0,
+        unsavedHead: true,
+        unsaved: { branch: null, count: 1 },
+        merged: false,
+      })
       for (const branch of ['keep', 'delete'] as const) {
         await expect(
-          worktrees.remove(project, record, { branch, expected: state }),
+          worktrees.remove(project, record, { branch, expected: state, confirmed: true }),
         ).rejects.toMatchObject({ code: 'restricted' })
       }
       expect(git(record.path, 'rev-parse', 'HEAD').trim()).toBe(loose)
 
       // A branch keeps them once the folder is gone.
       git(record.path, 'branch', 'fix/loose')
-      expect(await worktrees.remove(project, record, { branch: 'keep', expected: state })).toEqual({
+      expect(
+        await worktrees.remove(project, record, {
+          branch: 'keep',
+          expected: state,
+          confirmed: true,
+        }),
+      ).toEqual({
         branchDeleted: false,
       })
       expect(await isThere(record.path)).toBe(false)
@@ -325,8 +354,9 @@ describe('createWorktreeGit', () => {
         await worktrees.remove(project, thrownAway, {
           branch: 'discard',
           expected: await worktrees.inspect(project, thrownAway),
+          confirmed: true,
         }),
-      ).toEqual({ branchDeleted: true })
+      ).toMatchObject({ branchDeleted: true, saved: [{ count: 1 }] })
       expect(await isThere(thrownAway.path)).toBe(false)
     })
 
@@ -341,9 +371,14 @@ describe('createWorktreeGit', () => {
       await commit(record.path, 'loose.txt', 'y\n')
       const head = git(record.path, 'rev-parse', 'HEAD').trim()
       const state = await worktrees.inspect(project, record)
-      expect(state).toMatchObject({ unpushed: 3, loose: { count: 2, head } })
+      expect(state).toMatchObject({
+        unpushed: 1,
+        unsavedHead: true,
+        unsaved: { branch: null, count: 2 },
+        loose: { count: 2, head },
+      })
       await expect(
-        worktrees.remove(project, record, { branch: 'keep', expected: state }),
+        worktrees.remove(project, record, { branch: 'keep', expected: state, confirmed: true }),
       ).rejects.toMatchObject({ code: 'restricted' })
 
       // A tag keeps them as a branch does.
@@ -353,9 +388,19 @@ describe('createWorktreeGit', () => {
 
       git(record.path, 'switch', '-q', '--create', 'fix/loose-commits')
       const kept = await worktrees.inspect(project, record)
-      expect(kept).toMatchObject({ unpushed: 3 })
+      expect(kept).toMatchObject({
+        unpushed: 1,
+        unsavedHead: true,
+        unsaved: { branch: 'fix/loose-commits', count: 2 },
+      })
       expect(kept).not.toHaveProperty('loose')
-      expect(await worktrees.remove(project, record, { branch: 'keep', expected: kept })).toEqual({
+      expect(
+        await worktrees.remove(project, record, {
+          branch: 'keep',
+          expected: kept,
+          confirmed: true,
+        }),
+      ).toEqual({
         branchDeleted: false,
       })
     })
@@ -375,15 +420,20 @@ describe('createWorktreeGit', () => {
       })
     })
 
-    it('has nothing to count on a branch without a commit', async () => {
+    it('holds a worktree on a branch without a commit as unsaved', async () => {
       const record = await create('unborn one')
       git(record.path, 'switch', '-q', '--orphan', 'fresh-start')
-      expect(await worktrees.inspect(project, record)).toMatchObject({
+      const state = await worktrees.inspect(project, record)
+      expect(state).toMatchObject({
         head: record.baseOid,
         uncommitted: 0,
         unpushed: 0,
-        merged: true,
+        unsavedHead: true,
+        merged: false,
       })
+      await expect(
+        worktrees.remove(project, record, { branch: 'delete', expected: state }),
+      ).rejects.toMatchObject({ code: 'conflict' })
     })
   })
 
@@ -496,7 +546,9 @@ describe('createWorktreeGit', () => {
       // As for a workflow's branch step, whose work is merged where this base does not show it.
       const state = await trees.inspect(repo, record)
       expect(state).toMatchObject({ uncommitted: 0, unpushed: 1, merged: false })
-      expect(await trees.remove(repo, record, { branch: 'delete', expected: state })).toEqual({
+      expect(
+        await trees.remove(repo, record, { branch: 'delete', expected: state, confirmed: true }),
+      ).toEqual({
         branchDeleted: false,
       })
       expect(await isThere(record.path)).toBe(false)
@@ -540,7 +592,7 @@ describe('createWorktreeGit', () => {
           trees.remove(repo, record, { ...settled, expected: state }),
         ).rejects.toMatchObject({ code: 'conflict' })
         await expect(
-          trees.remove(repo, record, { branch: 'delete', expected: state }),
+          trees.remove(repo, record, { branch: 'delete', expected: state, confirmed: true }),
         ).rejects.toMatchObject({ code: 'restricted' })
         expect(await readFile(path.join(record.path, 'b.txt'), 'utf8')).toBe('kept\n')
       })
@@ -1777,10 +1829,12 @@ describe('createWorktreeGit', () => {
         uncommitted: 0,
         unpushed: 0,
         merged: false,
+        unreachable: true,
       })
       const removed = await worktrees.remove(ephemeral, record, {
         branch: 'discard',
         expected: state,
+        confirmed: true,
       })
       expect(removed).toEqual({ branchDeleted: true })
     })
@@ -1798,7 +1852,11 @@ describe('createWorktreeGit', () => {
     const state = await worktrees.inspect(project, record)
     expect(state).toMatchObject({ exists: true, branchExists: false, uncommitted: 1 })
 
-    const removed = await worktrees.remove(project, record, { branch: 'delete', expected: state })
+    const removed = await worktrees.remove(project, record, {
+      branch: 'delete',
+      expected: state,
+      confirmed: true,
+    })
     expect(removed).toEqual({ branchDeleted: true })
     expect(await isThere(savedPath)).toBe(false)
 
@@ -2231,7 +2289,11 @@ describe('createWorktreeGit', () => {
 
       // Recreating after removing the folder (keeping branch) also copies .env into record.cwd.
       const inspected = await manager.inspect(subReal, record)
-      await manager.remove(subReal, record, { branch: 'keep', expected: inspected })
+      await manager.remove(subReal, record, {
+        branch: 'keep',
+        expected: inspected,
+        confirmed: true,
+      })
       expect(await isThere(record.path)).toBe(false)
       await manager.recreate(subReal, record)
       expect(await readFile(path.join(record.cwd!, '.env'), 'utf8')).toBe('WEB_ENV=1\n')
@@ -2262,7 +2324,11 @@ describe('createWorktreeGit', () => {
       const leftoverState = await worktrees.inspect(subReal, record)
       expect(leftoverState).toMatchObject({ exists: true, branchExists: false, uncommitted: 1 })
       expect(
-        await worktrees.remove(subReal, record, { branch: 'delete', expected: leftoverState }),
+        await worktrees.remove(subReal, record, {
+          branch: 'delete',
+          expected: leftoverState,
+          confirmed: true,
+        }),
       ).toEqual({ branchDeleted: true })
       expect(await isThere(record.path)).toBe(false)
 

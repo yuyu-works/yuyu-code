@@ -49,6 +49,16 @@ import java.nio.file.Files
 class RelayColdStartAndNetworkTransitionAppTest {
 
     @Test
+    fun `read ahead foreground eligibility pauses while app lock or privacy cover is active`() {
+        assertTrue(readAheadForegroundEligible(inForeground = true, locked = false, obscured = false))
+        assertFalse(readAheadForegroundEligible(inForeground = true, locked = true, obscured = false))
+        assertFalse(readAheadForegroundEligible(inForeground = true, locked = false, obscured = true))
+        assertFalse(readAheadForegroundEligible(inForeground = true, locked = true, obscured = true))
+        assertFalse(readAheadForegroundEligible(inForeground = false, locked = false, obscured = false))
+        assertFalse(readAheadForegroundEligible(inForeground = false, locked = true, obscured = true))
+    }
+
+    @Test
     fun `read ahead network classification maps raw android capabilities and data saver status`() {
         val wifi = readAheadNetworkState(
             hasNotMetered = true,

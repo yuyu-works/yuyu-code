@@ -42,11 +42,10 @@ final class RunLines {
       guard let snapshot = try? await host.client.snapshot(summary.id),
         let thread = try? await ThreadState.reading(snapshot)
       else { continue }
-      let earlierPlan = snapshot.plan.flatMap { try? JSONValue.object($0).decode(as: PlanEntry.self) }
-      found[SessionRef(hostId: host.id, sessionId: summary.id)] = RunLine(
-        thread: thread, earlierPlan: earlierPlan)
+      found[SessionRef(hostId: host.id, sessionId: summary.id)] = RunLine(thread: thread)
     }
-    lines = found
+    // Only when one changed, as a new value draws every row that reads a line.
+    if lines != found { lines = found }
   }
 
   /// The sessions whose line is read from their pages: those on hosts whose summaries do not say it.
@@ -55,22 +54,15 @@ final class RunLines {
   }
 }
 
-/// What Home shows of a running turn beside its time: the plan, while it has steps left, and
+/// What Home shows of a running turn beside its time: its own plan, while it has steps left, and
 /// since when the turn runs.
 struct RunLine: Equatable {
   var plan: PlanStep?
   var startedAt: Double?
 
-  init(thread: ThreadState, earlierPlan: PlanEntry?) {
+  init(thread: ThreadState) {
     startedAt = thread.session.turnStartedAt
-    var plan = earlierPlan
-    for entry in thread.entries.reversed() {
-      if case .plan(let latest) = entry {
-        plan = latest
-        break
-      }
-    }
-    if let plan, plan.items.contains(where: { $0.status != .completed }) {
+    if let plan = TurnPlan.ofLatestTurn(thread.entries), plan.items.contains(where: { $0.status != .completed }) {
       self.plan = PlanStep(
         done: plan.items.count { $0.status == .completed }, total: plan.items.count, number: plan.stepNumber)
     }

@@ -6,6 +6,7 @@ import { AGENT_NAMES, agentName } from '@renderer/stores/agents'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { listingTitle } from '@renderer/features/marketplace/model'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
+import { pluginPlace } from '@renderer/features/slots/place'
 import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
 import { taskText } from '@renderer/features/team/tasks/text'
 import { teamText, teamWorkspaceText } from '@renderer/features/team/team-i18n'
@@ -105,6 +106,12 @@ export function placeTitle(place: HistoryPlace): string {
         : t('history.places.settings', { section })
     }
     case 'plugin-page': {
+      if (place.viewId !== undefined) {
+        return (
+          pluginPlace(usePluginSurfacesStore.getState(), place, i18n.language).title ??
+          t('history.places.pluginPage')
+        )
+      }
       const surfaces = usePluginSurfacesStore.getState().byHost[place.hostId ?? '']?.pages ?? []
       const surface = surfaces.find((s) => s.pluginId === place.pluginId)
       const decl = surface?.pages.find((p) => p.id === place.pageId)
@@ -136,6 +143,7 @@ export function usePlaceTitle(place: HistoryPlace): string {
       ? (s.byHost['']?.providers.find((p) => p.id === place.item)?.name ?? null)
       : null,
   )
+  usePluginSurfacesStore((s) => (place.kind === 'plugin-page' ? s.byHost : null))
   const market = useMarketplaceScope(place.kind === 'marketplace' ? place.hostId : undefined)
   market.useMarketplaceStore((s) => (place.kind === 'marketplace' && place.item ? s.catalog : null))
   market.useMarketplaceStore((s) => (place.kind === 'marketplace' && place.item ? s.plugins : null))

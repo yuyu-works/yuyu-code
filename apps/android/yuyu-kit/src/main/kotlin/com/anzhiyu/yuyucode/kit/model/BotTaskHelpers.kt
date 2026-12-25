@@ -190,7 +190,7 @@ val BotRequest.endTimestampMs: Double
 
 /** True when a delivered change still waits for the user to pick an action or finish steps. */
 val BotRequest.awaitsDeliveryAction: Boolean
-    get() = delivery?.waitsForUser == true
+    get() = delivery?.waits == true
 
 /**
  * True while work a restart interrupted waits for the user to resume it: it waits on them, with no card

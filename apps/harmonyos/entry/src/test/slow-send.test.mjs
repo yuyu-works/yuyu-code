@@ -9,6 +9,8 @@ import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
+import * as sends from '../main/ets/state/PendingSend.ts';
 import {
   handoverMessageOf,
   isDraftEmpty,
@@ -102,11 +104,29 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, o
     .replace(/^export /gm, '');
 
   const persisted = new Map(Object.entries(initialDrafts));
+  class PreferencesDraftStorage {
+    read(id) {
+      const saved = persisted.get(id);
+      return saved === undefined ? '' : (typeof saved === 'string' ? saved : JSON.stringify(saved));
+    }
+    async write(id, encoded) {
+      const parsed = encoded === null ? { text: '', held: [] } : JSON.parse(encoded);
+      if (onWriteDraft) await onWriteDraft(id, parsed);
+      const clean = serializeDraftForStorage(parsed);
+      if (encoded === null || isDraftEmpty(clean)) persisted.delete(id);
+      else persisted.set(id, JSON.parse(JSON.stringify(clean)));
+    }
+  }
   const deps = {
     ...kit,
+    ...drafts,
+    ...sends,
     ...botHelpers,
     ...requestStore,
     ...swarmProtocol,
+    PreferencesDraftStorage,
+    currentHostStorageScope: () => 'official',
+    sessionStrings: () => ({ maybeArrived: '{host}' }),
     AttachmentDraft,
     restoredTile,
     withSessionChanges,
@@ -1038,14 +1058,14 @@ test('AppStore: sending with attachments clears persisted draft attachments, rel
     box.replaceRecords([att]);
     box.items[0].localUri = 'file://temp/shot.png';
     h.store.setDraft(h.fullSessionId, 'Check screenshot');
-    assert.equal(h.store.drafts.get(h.fullSessionId)?.attachments?.length, 1);
+    assert.equal(h.store.loadDraft(h.fullSessionId)?.attachments?.length, 1);
 
     const ok = await h.store.sendMessage(h.fullSessionId, 'Check screenshot', 'send', [], true);
     assert.equal(ok, true);
     await flushMicrotasks(20);
 
     assert.equal(box.items.length, 0);
-    assert.equal(h.store.drafts.get(h.fullSessionId)?.attachments?.length ?? 0, 0, 'in-memory draft must not retain sent attachments');
+    assert.equal(h.store.loadDraft(h.fullSessionId)?.attachments?.length ?? 0, 0, 'in-memory draft must not retain sent attachments');
     assert.equal(h.persisted.get(h.fullSessionId), undefined, 'persisted draft must be cleared after send');
     assert.deepEqual(releasedUris, ['file://temp/shot.png'], 'taken attachment tiles must be released after send');
   }
@@ -1150,15 +1170,15 @@ test('AppStore: deleting a session or removing a host clears persisted switchTo,
     h.client.receive({ type: 'event', event: { type: 'session.removed', sessionId: h.rawSessionId } });
     await flushMicrotasks(15);
 
-    assert.equal(h.store.drafts.has(h.fullSessionId), false, 'in-memory draft must be cleared on session.removed');
+    assert.equal(drafts.draftHasContent(h.store.loadDraft(h.fullSessionId)), false, 'in-memory draft must be cleared on session.removed');
     assert.equal(h.persisted.get(h.fullSessionId), undefined, 'persisted switchTo/draft must be deleted on session.removed');
-    assert.equal(h.store.draftTimers.has(h.fullSessionId), false, 'pending draft write timer must be cancelled');
+    assert.equal(h.store.drafts.timers.has(h.fullSessionId), false, 'pending draft write timer must be cancelled');
 
     // Late response for the removed session must not resurrect switchTo or mark switchedSessions.
     switchGate.resolve();
     await inFlight;
     await flushMicrotasks(15);
-    assert.equal(h.store.drafts.has(h.fullSessionId), false);
+    assert.equal(drafts.draftHasContent(h.store.loadDraft(h.fullSessionId)), false);
     assert.equal(h.persisted.get(h.fullSessionId), undefined);
     assert.equal(h.store.sendCoordinator.isSwitched(h.fullSessionId), false);
   }
@@ -1179,8 +1199,8 @@ test('AppStore: deleting a session or removing a host clears persisted switchTo,
     await h.store.removeHost(h.hostId);
     await flushMicrotasks(15);
 
-    assert.equal(h.store.drafts.has(h.fullSessionId), false);
-    assert.equal(h.store.drafts.has(otherSessionId), false);
+    assert.equal(drafts.draftHasContent(h.store.loadDraft(h.fullSessionId)), false);
+    assert.equal(drafts.draftHasContent(h.store.loadDraft(otherSessionId)), false);
     assert.equal(h.persisted.get(h.fullSessionId), undefined);
     assert.equal(h.persisted.get(otherSessionId), undefined);
   }

@@ -15,7 +15,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { isMac, isWeb, platform } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, showShortcuts, useViewStore } from '@renderer/stores/view'
-import { keyCaps, shortcutList, type Shortcut, type ShortcutGroupName } from './shortcuts'
+import {
+  keyCaps,
+  shortcutList,
+  shortcutMatches,
+  type Shortcut,
+  type ShortcutGroupName,
+} from './shortcuts'
 import { Glyph } from './glyph'
 
 /** The shortcut table over the screen, from the account menu or Mod+/ anywhere. */
@@ -26,16 +32,15 @@ export function ShortcutsDialog() {
   const runningSend = useSettingsStore((s) => s.settings.general.runningSend)
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
   const toggleWindow = useSettingsStore((s) => s.settings.shortcuts?.toggleWindow ?? '')
+  const captureArea = useSettingsStore((s) =>
+    isMac ? (s.settings.shortcuts?.captureArea ?? '') : '',
+  )
   const [query, setQuery] = useState('')
   const rows = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    return shortcutList(sendKey, runningSend, !isWeb, overrides, toggleWindow).filter(
-      (row) =>
-        needle === '' ||
-        t(`shortcuts.${row.action}`).toLowerCase().includes(needle) ||
-        keyCaps(row.keys).join(' ').toLowerCase().includes(needle),
+    return shortcutList(sendKey, runningSend, !isWeb, overrides, toggleWindow, captureArea).filter(
+      (row) => shortcutMatches(query, row.keys, t(`shortcuts.${row.action}`)),
     )
-  }, [overrides, query, runningSend, sendKey, t, toggleWindow])
+  }, [captureArea, overrides, query, runningSend, sendKey, t, toggleWindow])
 
   return (
     <Dialog
@@ -48,7 +53,7 @@ export function ShortcutsDialog() {
       <DialogContent
         size="wide"
         showCloseButton
-        className="flex max-h-[min(640px,85svh,var(--dialog-room))] flex-col"
+        className="flex max-h-[min(640px*var(--ui-scale),85svh,var(--dialog-room))] flex-col"
       >
         <DialogHeader>
           <DialogTitle>{t('shortcuts.title')}</DialogTitle>
@@ -111,7 +116,10 @@ function ShortcutGroup({ group, rows }: { group: ShortcutGroupName; rows: Shortc
       </h3>
       <dl className="flex flex-col">
         {mine.map((row) => {
-          const editable = isCustomizableShortcutId(row.action) || row.action === 'toggleWindow'
+          const editable =
+            isCustomizableShortcutId(row.action) ||
+            row.action === 'toggleWindow' ||
+            row.action === 'captureArea'
           const customized =
             isCustomizableShortcutId(row.action) &&
             isCustomizedShortcut(row.action, overrides, platform)

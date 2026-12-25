@@ -107,7 +107,7 @@ public enum InboxRequestFormatter {
   }
 
   private static func stripListPrefix(_ line: String) -> String {
-    if let match = line.firstMatch(of: /^(?:\d{1,3}[.)]|[-*+])\s+(?:\[[ xX]\]\s+)?(.+)$/) {
+    if let match = line.firstMatch(of: #/^(?:\d{1,3}[.)]|[-*+])\s+(?:\[[ xX]\]\s+)?(.+)$/#) {
       return String(match.1).trimmingCharacters(in: .whitespacesAndNewlines)
     }
     return line
@@ -194,7 +194,7 @@ public struct InboxRequestRow: Equatable, Sendable {
   private static func map(
     entry: ThreadEntry, askedAt: [String: Double]?, fallbackAskedAt: Double
   ) -> InboxRequestRow? {
-    func mapTool(_ tool: ToolEntry, timestampKey: String) -> InboxRequestRow? {
+    func mapTool(_ tool: ToolEntry, timestampKey: String, allowBatch: Bool = true) -> InboxRequestRow? {
       guard let permission = tool.permission, tool.permissionResult == nil else { return nil }
       let at = askedAt?[timestampKey] ?? fallbackAskedAt
       if permission.elicitation != nil {
@@ -213,10 +213,11 @@ public struct InboxRequestRow: Equatable, Sendable {
       let risk = tool.effectivePermissionRisk
       let command =
         tool.toolKind == .execute
-        ? InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.displayTitle)
+        ? AskedSubject(tool).line
         : nil
       return InboxRequestRow(
-        entryId: tool.id, kind: .permission(risk), askedAt: at, isBatchEligible: tool.isBatchSafePermission,
+        entryId: tool.id, kind: .permission(risk), askedAt: at,
+        isBatchEligible: allowBatch && tool.isBatchSafePermission(),
         commandTitle: command)
     }
 
@@ -224,7 +225,7 @@ public struct InboxRequestRow: Equatable, Sendable {
     case .tool(let tool):
       return mapTool(tool, timestampKey: tool.id)
     case .botWorkRequest(let work) where work.waits:
-      return mapTool(work.syntheticToolEntry, timestampKey: work.id)
+      return mapTool(work.syntheticToolEntry, timestampKey: work.id, allowBatch: !work.lacksEditChanges)
     case .decision(let e) where e.isBlockingWaiting:
       return InboxRequestRow(
         entryId: e.id, kind: .decision, askedAt: askedAt?[e.id] ?? e.at ?? fallbackAskedAt, isBatchEligible: false,
@@ -241,10 +242,10 @@ public struct InboxRequestRow: Equatable, Sendable {
     case .deviceAccess(let e) where e.decision == nil:
       return InboxRequestRow(
         entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)
-    case .extensionChange(let e) where e.waits:
+    case .mcpChange(let e) where e.outcome == nil:
       return InboxRequestRow(
         entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)
-    case .mcpChange(let e) where e.outcome == nil:
+    case .extensionChange(let e) where e.waits:
       return InboxRequestRow(
         entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)
     case .botChange(let e) where e.outcome == nil:

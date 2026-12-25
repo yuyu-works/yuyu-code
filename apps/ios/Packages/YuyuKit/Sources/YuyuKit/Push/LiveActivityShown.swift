@@ -1,12 +1,13 @@
 import Foundation
 
 /// What the Live Activity shows of a state its host sealed: the requests that wait, which always
-/// come first, else the running session the device follows, its ended turn, a used-up limit, a
+/// come first, else the running session the device follows, its ended turn, with or without tasks
+/// left in the background, a used-up limit, a
 /// brief local optimistic feedback confirmation, a paused/stale sync notice, or a neutral
 /// unavailable state when the payload could not be opened or carries zero waiting requests.
 public struct LiveActivityShown: Hashable, Sendable {
   public enum Kind: Hashable, Sendable {
-    case requests, error, running, ended, limit, feedback, paused, unavailable
+    case requests, error, running, background, ended, limit, feedback, paused, unavailable
   }
 
   public var kind: Kind
@@ -44,24 +45,32 @@ public struct LiveActivityShown: Hashable, Sendable {
       facts = content.facts
       sessionId = content.sessionId
       if let sessionId, let requestId = facts.requestId {
-        if facts.risk == .destructive {
-          // Destructive permissions only offer Deny and Open on the Lock Screen and Dynamic Island.
-          let denyId = facts.denyOnly?.optionId ?? facts.actions?.deny?.optionId
-          answer = PushNotice(
-            host: content.host, hostName: content.hostName, tag: content.tag, kind: .permission,
-            sessionId: sessionId, requestId: requestId, allow: nil, deny: denyId)
-        } else if let actions = facts.actions {
-          answer = PushNotice(
-            host: content.host, hostName: content.hostName, tag: content.tag, kind: .permission,
-            sessionId: sessionId, requestId: requestId, allow: actions.allow.optionId, deny: actions.deny?.optionId)
+        let denyId = facts.denyOnly?.optionId ?? facts.actions?.deny?.optionId
+        let canQuickAllow =
+          facts.risk != .destructive
+          && !facts.redacted
+          && !facts.requireFaceIDToAllow
+          && facts.actionKind == "execute"
+          && PushNotice.allowsRemoteQuickApproval(content.body)
+        if let actions = facts.actions {
+          let allowId = canQuickAllow ? actions.allow.optionId : nil
+          if allowId != nil || denyId != nil {
+            answer = PushNotice(
+              host: content.host, hostName: content.hostName, tag: content.tag, kind: .permission,
+              sessionId: sessionId, requestId: requestId, allow: allowId, deny: denyId)
+          }
         } else if let denyOnly = facts.denyOnly {
-          // Face ID approval lock hides Allow while keeping Deny available without unlocking.
+          // App Lock or Face ID approval lock hides Allow while keeping Deny available without unlocking.
           answer = PushNotice(
             host: content.host, hostName: content.hostName, tag: content.tag, kind: .permission,
             sessionId: sessionId, requestId: requestId, allow: nil, deny: denyOnly.optionId)
-        } else if facts.quickOptions != nil {
-          // Question quick options or requests without binary actions still need session and
-          // request identifiers so LiveActivityIntent can respond to the host.
+        } else if facts.risk == .destructive {
+          // Destructive permissions only offer Deny and Open on the Lock Screen and Dynamic Island.
+          answer = PushNotice(
+            host: content.host, hostName: content.hostName, tag: content.tag, kind: .permission,
+            sessionId: sessionId, requestId: requestId, allow: nil, deny: denyId)
+        } else if facts.quickOptions != nil, !facts.redacted, !facts.requireFaceIDToAllow {
+          // Question quick options still need session and request identifiers unless redacted or locked.
           answer = PushNotice(
             host: content.host, hostName: content.hostName, tag: content.tag, kind: .permission,
             sessionId: sessionId, requestId: requestId)
@@ -80,7 +89,7 @@ public struct LiveActivityShown: Hashable, Sendable {
       facts = content.facts
       sessionId = content.sessionId
     case .turnEnded:
-      kind = .ended
+      kind = content.facts.waitsOnBackground ? .background : .ended
       title = content.title
       text = content.body
       facts = content.facts
@@ -104,13 +113,29 @@ public struct LiveActivityShown: Hashable, Sendable {
     }
   }
 
+  /// Whether a local waiting permission tool may offer one-tap Allow once on the Lock Screen or
+  /// Dynamic Island. Excludes extra access requests, destructive permissions, file edits/deletes/
+  /// moves (whose diffs are not shown on the Lock Screen), any command not shown in full on one
+  /// line, and any permission lacking an explicit `.allowOnce` option.
+  public static func allowsLocalInlineApproval(for tool: ToolEntry, folder: String?) -> Bool {
+    guard let perm = tool.permission,
+      tool.permissionResult == nil,
+      !tool.asksForAccess,
+      tool.effectivePermissionRisk != .destructive,
+      tool.toolKind == .execute,
+      tool.fileDiffs(folder: folder).isEmpty,
+      AskedSubject(tool, folder: folder).isWholeInLine
+    else { return false }
+    return perm.options.contains { $0.kind == .allowOnce }
+  }
+
   /// Whether the state has something to show: requests that wait, or the session or limit it
   /// follows. An activity whose state has nothing is ended rather than left on screen.
   public var hasContent: Bool {
     switch kind {
     case .requests: count.map { $0 > 0 } ?? false
     case .error: sessionId != nil || text != nil
-    case .running, .ended: sessionId != nil
+    case .running, .background, .ended: sessionId != nil
     case .limit: facts.resetsAt != nil || facts.window != nil
     case .feedback: title != nil || text != nil
     case .paused, .unavailable: false

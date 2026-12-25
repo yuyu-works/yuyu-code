@@ -3,7 +3,10 @@
 import { useCallback, useMemo } from 'react'
 import { create } from 'zustand'
 import type { ProviderImportLink } from '@shared/provider-links'
-import { applyProviderPatchOptimistic } from '@shared/provider-mutation-queue'
+import {
+  applyProviderModelAdd,
+  applyProviderPatchOptimistic,
+} from '@shared/provider-mutation-queue'
 import {
   withProviderModels,
   type ModelProvider,
@@ -245,6 +248,8 @@ export interface ProvidersScopeActions {
     transform: (models: readonly ProviderModel[]) => ProviderModel[],
     fallbackProvider?: ModelProvider,
   ): Promise<ModelProvider>
+  /** Adds a model, and fails when the newest list has its id already. */
+  addProviderModel(provider: ModelProvider, model: ProviderModel): Promise<ModelProvider>
   setKey(providerId: string, apiKey: string): Promise<ModelProvider>
   /** Uses the saved key with the provider's addresses as this client shows them. */
   confirmKey(provider: ModelProvider): Promise<ModelProvider>
@@ -274,7 +279,12 @@ export function useProvidersActions(): ProvidersScopeActions {
       },
       updateProvider: (providerId, patch) => {
         const mHostKey = providerMutationHostKey(hostId)
-        const shouldProject = patch.models !== undefined || patch.followPresetUpdates !== undefined
+        const shouldProject =
+          patch.models !== undefined ||
+          patch.followPresetUpdates !== undefined ||
+          patch.name !== undefined ||
+          patch.disabled !== undefined ||
+          patch.newModels !== undefined
         return providerMutationQueue.enqueue(mHostKey, providerId, {
           ...(shouldProject
             ? { applyOptimistic: (base) => applyProviderPatchOptimistic(base, patch) }
@@ -298,6 +308,25 @@ export function useProvidersActions(): ProvidersScopeActions {
           },
         })
       },
+      addProviderModel: (provider, model) =>
+        providerMutationQueue.enqueue(providerMutationHostKey(hostId), provider.id, {
+          initialBaseline: provider,
+          applyOptimistic: (base) =>
+            withProviderModels(base, applyProviderModelAdd(base.models, model)),
+          execute: (base = provider) => {
+            // An older host replaces the model instead of refusing it.
+            if (base.models.some((item) => item.id === model.id)) {
+              return Promise.reject(new Error(`Model ID "${model.id}" is already in the list.`))
+            }
+            return request('providers.update', {
+              providerId: provider.id,
+              patch: {
+                models: applyProviderModelAdd(base.models, model),
+                addedModelIds: [model.id],
+              },
+            })
+          },
+        }),
       setKey: (providerId, apiKey) => {
         const mHostKey = providerMutationHostKey(hostId)
         return providerMutationQueue.enqueue(mHostKey, providerId, {

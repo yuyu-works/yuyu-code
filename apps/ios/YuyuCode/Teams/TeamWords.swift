@@ -5,10 +5,10 @@ import YuyuKit
 // What people are called is the server's word. Without one they are called by what the record says they are, and
 // nobody's account ID is ever shown.
 
-/// What a list says of a team in one line, and the dot at the start of it.
+/// What a list says of a team in one line, and the pill tone when it needs attention or stopped.
 struct TeamStatus: Equatable {
   let text: String
-  var dot: Color?
+  var tone: Tone?
 }
 
 extension TeamDetail {
@@ -29,18 +29,18 @@ extension TeamDetail {
     case .signInNeeded: return TeamStatus(text: yuyuText("company.status.signInAgain"))
     case .ended:
       switch ending?.why {
-      case .suspended: return TeamStatus(text: yuyuText("Suspended"), dot: Palette.dangerStrong)
-      case .revoked: return TeamStatus(text: yuyuText("Phone not approved yet"), dot: Palette.attDot)
-      case .removed, nil: return TeamStatus(text: yuyuText("Removed"), dot: Palette.dangerStrong)
+      case .suspended: return TeamStatus(text: yuyuText("Suspended"), tone: .bad)
+      case .revoked: return TeamStatus(text: yuyuText("Phone not approved yet"), tone: .fox)
+      case .removed, nil: return TeamStatus(text: yuyuText("Removed"), tone: .bad)
       }
-    case .paused: return TeamStatus(text: yuyuText("Paused for safety"), dot: Palette.dangerStrong)
+    case .paused: return TeamStatus(text: yuyuText("Paused for safety"), tone: .bad)
     case .unapproved where joining?.request != nil:
       // Nothing is asked of the user as long as nobody sees to it.
       return TeamStatus(
-        text: yuyuText("Waiting for approval"), dot: joining?.step == .waiting ? nil : Palette.attDot)
+        text: yuyuText("Waiting for approval"), tone: joining?.step == .waiting ? nil : .fox)
     case _ where people.isEmpty: return nil
-    case .unapproved: return TeamStatus(text: yuyuText("Phone not approved yet"), dot: Palette.attDot)
-    case .devicesWaiting(let count): return TeamStatus(text: yuyuText("\(count) waiting"), dot: Palette.attDot)
+    case .unapproved: return TeamStatus(text: yuyuText("Phone not approved yet"), tone: .fox)
+    case .devicesWaiting(let count): return TeamStatus(text: yuyuText("\(count) waiting"), tone: .fox)
     case .normal: return TeamStatus(text: String(localized: "\(projectCount) projects"))
     }
   }

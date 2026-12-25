@@ -7,6 +7,7 @@ import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
   Delete02Icon,
+  Download04Icon,
   File01Icon,
   File02Icon,
   Folder01Icon,
@@ -18,6 +19,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isForChosenBots } from '@shared/bot-tools'
 import { BUILTIN_SKILL_GROUP, builtinSkillName, type YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import type {
   BuiltinSkill,
@@ -31,7 +33,7 @@ import {
   isAgentCardPicked,
   toggleAgentCardChoice,
 } from '@shared/marketplace-item'
-import { displayTitle } from '@shared/marketplace'
+import { LARGE_SKILL_BYTES, displayTitle, skillTitle } from '@shared/marketplace'
 import { thingKey } from '@shared/marketplace-computers'
 import { guessLanguage } from '@shared/listing-locale'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -44,7 +46,7 @@ import {
   useCloudOffHere,
   useMarketplaceCatalogOffHere,
 } from '@renderer/features/settings/use-cloud-off-here'
-import { bytes } from '@renderer/lib/format'
+import { bytes, storageBytes } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { resolveHostLabel } from '@renderer/stores/hosts'
@@ -55,6 +57,7 @@ import { useHostAway } from '@renderer/stores/window-host'
 import {
   openBuiltinMcpGroup,
   reloadKeptSkill,
+  cancelSkillInstall,
   removeSkill,
   setBuiltinSkillOn,
   setSkillAgents,
@@ -62,11 +65,15 @@ import {
   updateManagedSkill,
 } from './actions'
 import { ConfirmDialog, SkillAgentsDialog } from './dialogs'
+import { WhoCanUseMenu } from './bot-access'
+import { useBotRow, useWhoCanUse } from './bots-here'
 import { RemovesList } from './uninstall-parts'
 import { checkInstalledSkillUpdate } from './detail-update-check'
 import { ComputerRail } from './computer-rail'
+import { syncLocalSkills } from './local-skill-sync'
+import { LocalSkillSyncDialog } from './local-skill-sync-dialog'
 import { DiscoverEntryItem } from './discover-views'
-import { useAgentName, useBusy, useChoosableAgents, useKeptSkill } from './hooks'
+import { useAgentName, useBusy, useChoosableAgents, useKeptSkill, useSkillProgress } from './hooks'
 import { backLabelForTab, skillExamplePrompts, type NeedItem } from './item-page-model'
 import {
   InstalledStatePill,
@@ -127,7 +134,9 @@ export function SkillRow({
           label={t('get.verb.install')}
           state={busy ? 'busy' : kept ? 'on' : 'off'}
           onOpen={open}
-          onAdd={() => (taken ? open() : void getSkill(scope, catalogSkillGet(skill)))}
+          onAdd={() =>
+            taken || skill.blocked ? open() : void getSkill(scope, catalogSkillGet(skill))
+          }
         />
       }
     />
@@ -424,17 +433,14 @@ function SkillInstructionsSection({ id }: { id: string }) {
     <ListingReadme
       heading="SKILL.md"
       original={{ lang: guessLanguage(body), text: body }}
-      render={(text) => (
-        <Markdown markdown={text} className="markdown-compact" hardBreaks={false} />
-      )}
       foot={foot}
     />
   )
 }
 
-/** Right-rail per-agent switch list for an installed skill. */
+/** Who can use an installed skill: every session or chosen Bots, then a switch per agent. */
 function SkillAgentsRailCard({ skill }: { skill: MarketSkill }) {
-  const { t } = useTranslation('marketplace')
+  const { t } = useTranslation(['marketplace', 'bots'])
   const scope = useHostScope()
   const agents = useChoosableAgents()
   const eligible = agents.filter((agent) => agent.skills !== false)
@@ -445,44 +451,50 @@ function SkillAgentsRailCard({ skill }: { skill: MarketSkill }) {
       ? new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(summary.excludedNames)
       : ''
 
-  if (eligible.length === 0) return null
+  const chosen = isForChosenBots(skill)
+  if (eligible.length === 0 && !chosen) return null
 
   return (
     <section className="mx-side-group">
-      <h3>{t('redesign.install.whoCanUse')}</h3>
-      <div className="mx-cardlist">
-        {eligible.map((agent) => {
-          const on = isAgentCardPicked(skill.agents, agent.id, eligibleIds)
-          return (
-            <div key={agent.id} className="mx-cardli mx-cardli--center">
-              <span className="mx-cardli__ic" aria-hidden="true">
-                <AgentMark agent={agent.id} size={15} hostId={scope.hostId} dot={null} />
-              </span>
-              <div className="mx-cardli__body">
-                <div className="mx-cardli__title">{agent.name}</div>
-              </div>
-              <div className="mx-cardli__end">
-                <SettingSwitch
-                  label={agent.name}
-                  checked={on}
-                  onChange={() =>
-                    void setSkillAgents(
-                      scope,
-                      skill.id,
-                      toggleAgentCardChoice(skill.agents, agent.id, eligibleIds),
-                    )
-                  }
-                />
-              </div>
-            </div>
-          )
-        })}
-      </div>
-      <p className="mx-side-caption">
-        {summary.allSelected
-          ? t('itemPage.skill.newAgentsGetIt')
-          : t('itemPage.skill.excludedAgentsNote', { agents: excludedText })}
-      </p>
+      <h3>{t('bots:tools.who.label')}</h3>
+      <WhoCanUseMenu kind="skill" item={skill} />
+      {!chosen && (
+        <>
+          <div className="mx-cardlist">
+            {eligible.map((agent) => {
+              const on = isAgentCardPicked(skill.agents, agent.id, eligibleIds)
+              return (
+                <div key={agent.id} className="mx-cardli mx-cardli--center">
+                  <span className="mx-cardli__ic" aria-hidden="true">
+                    <AgentMark agent={agent.id} size={15} hostId={scope.hostId} dot={null} />
+                  </span>
+                  <div className="mx-cardli__body">
+                    <div className="mx-cardli__title">{agent.name}</div>
+                  </div>
+                  <div className="mx-cardli__end">
+                    <SettingSwitch
+                      label={agent.name}
+                      checked={on}
+                      onChange={() =>
+                        void setSkillAgents(
+                          scope,
+                          skill.id,
+                          toggleAgentCardChoice(skill.agents, agent.id, eligibleIds),
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+          <p className="mx-side-caption">
+            {summary.allSelected
+              ? t('itemPage.skill.newAgentsGetIt')
+              : t('itemPage.skill.excludedAgentsNote', { agents: excludedText })}
+          </p>
+        </>
+      )}
     </section>
   )
 }
@@ -496,7 +508,7 @@ function ManagedSkillListing({
   tab: MarketplaceTab
   back: () => void
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const offline = useHostAway(scope.hostId) !== null
   const { hasMultipleComputers, allHosts, selectHost } = useMarketplaceScopeInfo()
@@ -505,11 +517,24 @@ function ManagedSkillListing({
   const loading = useMarketplaceStore((s) => s.skillsLoading)
   const kept = useSettingsStore((s) => s.settings.marketplace.skills.find((x) => x.id === id))
   const updateInfo = useMarketplaceStore((s) => s.skillUpdates[id])
+  const source = useMarketplaceStore((s) => s.localSkillSources[id])
   const entry = loaded ? catalogSkill(scope, id) : null
   const showComputerRail = hasMultipleComputers && Boolean(entry)
   const multi = useMultiHostSkillStatus(id, entry?.name, showComputerRail)
   const busy = useBusy(busyKey('skill', id))
+  const progress = useSkillProgress(id)
   const backLabel = backLabelForTab(tab, t)
+
+  // The host reads the rest of the folder now, so installing it from here has no more to wait for.
+  const unread = entry !== null && !kept && !offline
+  useEffect(() => {
+    if (unread) scope.request('market.skillFiles', { id }).catch(() => {})
+  }, [scope, id, unread])
+
+  const local = kept?.source === 'local'
+  useEffect(() => {
+    if (local && !offline) void useMarketplaceStore.getState().loadLocalSkillSources([id])
+  }, [useMarketplaceStore, id, local, offline])
 
   if (!entry && !kept) {
     return (
@@ -520,7 +545,7 @@ function ManagedSkillListing({
   }
 
   const name = kept?.name ?? entry!.name
-  const title = displayTitle(name)
+  const title = kept ? skillTitle(kept) : displayTitle(name)
   const description = entry?.description ?? kept?.description ?? null
   const publisher = entry?.publisher ?? null
   const official = entry?.official ?? false
@@ -569,6 +594,13 @@ function ManagedSkillListing({
     t,
   )
   const prompts = skillExamplePrompts(title, t)
+  const large =
+    entry?.size &&
+    entry.size.bytes >= LARGE_SKILL_BYTES &&
+    !entry.blocked &&
+    (!kept || updateInfo?.hasUpdate)
+      ? entry.size
+      : null
 
   const needs: NeedItem[] = [
     {
@@ -604,6 +636,7 @@ function ManagedSkillListing({
   return (
     <ListingFrame back={back} label={backLabel} crumb={title} rise>
       <ItemHero
+        kind="skill"
         tile={<ItemTile subject={skillSubject(name)} size="big" />}
         name={title}
         publisher={publisher ?? (kept?.source === 'local' ? t('listing.addedByYou') : null)}
@@ -612,6 +645,16 @@ function ManagedSkillListing({
         description={description}
         actions={
           <>
+            {busy && progress && (
+              <>
+                <span className="mx-mono" role="status">
+                  {t('skill.filesRead', progress)}
+                </span>
+                <Button size="md" variant="ghost" onClick={() => cancelSkillInstall(scope, id)}>
+                  {t('common:actions.cancel')}
+                </Button>
+              </>
+            )}
             {kept && updateInfo?.hasUpdate && (
               <Button
                 size="md"
@@ -625,13 +668,15 @@ function ManagedSkillListing({
             {kept?.source === 'local' && (
               <Button
                 size="md"
-                variant="secondary"
+                variant={source?.state === 'changed' ? 'primary' : 'secondary'}
                 disabled={offline}
                 loading={busy}
                 icon={<Icon icon={RefreshIcon} size={14} />}
-                onClick={() => void reloadKeptSkill(scope, kept)}
+                onClick={() =>
+                  void (source ? syncLocalSkills(scope, [kept]) : reloadKeptSkill(scope, kept))
+                }
               >
-                {t('skills.reload')}
+                {t(source ? 'skills.source.sync' : 'skills.reload')}
               </Button>
             )}
             {kept ? (
@@ -642,7 +687,7 @@ function ManagedSkillListing({
                   size="md"
                   variant="primary"
                   loading={busy}
-                  disabled={Boolean(sameName) || offline}
+                  disabled={Boolean(sameName) || offline || Boolean(entry.blocked)}
                   onClick={() => installSkillOnHost(scope.hostId)}
                 >
                   {busy ? t('install.installing') : t('get.verb.install')}
@@ -665,9 +710,29 @@ function ManagedSkillListing({
         </div>
       )}
 
+      {entry?.blocked && (
+        <div className="mx-note" data-tone="warn" role="status">
+          <Icon icon={Alert02Icon} size={15} />
+          <span className="mx-note__text">
+            {t(kept ? 'skill.updateBlocked' : 'skill.blocked', { reason: entry.blocked })}
+          </span>
+        </div>
+      )}
+
+      {large && (
+        <div className="mx-note">
+          <Icon icon={Download04Icon} size={15} />
+          <span className="mx-note__text">
+            {t('skill.large', { size: storageBytes(large.bytes), count: large.files })}
+          </span>
+        </div>
+      )}
+
       <ItemFactsStrip facts={facts} />
 
       <div className="mx-cols">
+        {kept && <SkillAgentsRailCard skill={kept} />}
+
         <WhatHappensSection items={needs} />
 
         <TryAskingSection prompts={prompts} installed={Boolean(kept)} />
@@ -677,12 +742,9 @@ function ManagedSkillListing({
         ) : (
           <ListingReadme
             original={{ lang: guessLanguage(description ?? ''), text: description ?? '' }}
-            render={(text) => <p className="mx-prose">{text}</p>}
             foot={<span>{t('skill.howItWorks')}</span>}
           />
         )}
-
-        {kept && <SkillAgentsRailCard skill={kept} />}
 
         {kept?.source === 'local' && (
           <section className="mx-side-group">
@@ -691,6 +753,23 @@ function ManagedSkillListing({
               <p className="mx-mono" data-selectable="" style={{ margin: 0 }}>
                 {kept.origin}
               </p>
+              {source && source.state !== 'same' && (
+                <p className="mx-prose" role="status" data-selectable="" style={{ margin: 0 }}>
+                  {t(
+                    source.state === 'changed'
+                      ? source.problem
+                        ? 'skills.source.blockedNote'
+                        : 'skills.source.changedNote'
+                      : `skills.source.${source.state}Note`,
+                    { reason: source.problem },
+                  )}
+                </p>
+              )}
+              {kept.displayName && (
+                <p className="mx-prose" data-selectable="" style={{ margin: 0 }}>
+                  {t('skill.side.knownAs', { name: kept.name })}
+                </p>
+              )}
             </div>
           </section>
         )}
@@ -706,6 +785,7 @@ function ManagedSkillListing({
             conflicts={
               new Map(
                 allHosts.flatMap((host): [string | null, string][] => {
+                  if (entry?.blocked) return [[host.id, entry.blocked]]
                   const clash = multi.conflictNameForHost(host.id)
                   return clash ? [[host.id, t('multiHost.detail.nameTaken', { name: clash })]] : []
                 }),
@@ -718,6 +798,7 @@ function ManagedSkillListing({
             }}
           />
         )}
+        {local && <LocalSkillSyncDialog />}
 
         {!kept && related.length > 0 && (
           <SingleColumnMoreSection heading={t('itemPage.moreSkills')}>
@@ -758,6 +839,7 @@ export function KeptSkillControls({
   const agentName = useAgentName()
   const cloudOff = useCloudOffHere()
   const catalogOff = useMarketplaceCatalogOffHere()
+  const botRow = useBotRow('skill', skill)
   const [dialog, setDialog] = useState<'agents' | 'remove' | null>(null)
   const publishing = useCanPublishNow() && !cloudOff
   const [checkingUpdates, setCheckingUpdates] = useState(false)
@@ -765,13 +847,16 @@ export function KeptSkillControls({
   const pluginOff = usePluginItemOff(skill.id)
   const canPublish =
     publishing && !isWeb && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
+  const whoCanUse = useWhoCanUse('skill', skill)
   const stateLabel = !skill.on
     ? t('itemPage.state.off')
     : skill.agents === 'all'
       ? t('itemPage.state.onForAllAgents')
-      : skill.agents.length === 1
-        ? t('itemPage.state.onForOneAgent', { agent: agentName(skill.agents[0]!) })
-        : t('itemPage.state.onForAgents', { count: skill.agents.length })
+      : skill.agents.length === 0
+        ? whoCanUse
+        : skill.agents.length === 1
+          ? t('itemPage.state.onForOneAgent', { agent: agentName(skill.agents[0]!) })
+          : t('itemPage.state.onForAgents', { count: skill.agents.length })
   const handleCheckUpdates = async () => {
     if (checkingUpdates) return
     setCheckingUpdates(true)
@@ -779,7 +864,7 @@ export function KeptSkillControls({
       await checkInstalledSkillUpdate({
         scope,
         skill,
-        name: displayTitle(skill.name),
+        name: skillTitle(skill),
         cloudOff: catalogOff,
       })
     } finally {
@@ -791,7 +876,7 @@ export function KeptSkillControls({
       {!compact && <InstalledStatePill label={stateLabel} tone={skill.on ? 'ok' : 'off'} />}
       {fromPlugin && <FromPlugin itemId={skill.id} />}
       <SettingSwitch
-        label={t('listing.switch', { name: skill.name })}
+        label={t('listing.switch', { name: skill.displayName ?? skill.name })}
         checked={skill.on}
         disabled={pluginOff}
         onChange={(on) => void setSkillOn(scope, skill.id, on)}
@@ -840,7 +925,7 @@ export function KeptSkillControls({
           <button
             type="button"
             className="k-mkt-icon-btn"
-            aria-label={t('listing.more', { name: skill.name })}
+            aria-label={t('listing.more', { name: skill.displayName ?? skill.name })}
             aria-haspopup="menu"
             aria-expanded={open}
             onClick={toggle}
@@ -857,7 +942,7 @@ export function KeptSkillControls({
       <ConfirmDialog
         open={dialog === 'remove'}
         onOpenChange={(open) => !open && setDialog(null)}
-        title={t('get.uninstall.title', { name: displayTitle(skill.name) })}
+        title={t('get.uninstall.title', { name: skillTitle(skill) })}
         body={t('get.uninstall.byline', {
           kind: t('kind.skill'),
           host: resolveHostLabel(scope.hostId),
@@ -871,6 +956,7 @@ export function KeptSkillControls({
                 title: t('get.uninstall.skillFiles'),
                 note: t('get.uninstall.skillFilesNote'),
               },
+              ...botRow,
             ]}
             undoNote={t('get.uninstall.undoNote')}
           />

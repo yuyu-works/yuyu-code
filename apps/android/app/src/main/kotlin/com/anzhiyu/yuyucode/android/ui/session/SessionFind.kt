@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -28,6 +29,7 @@ import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.find
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.plainText
+import com.anzhiyu.yuyucode.kit.model.visibleUserText
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
 
@@ -59,7 +61,7 @@ internal suspend fun searchSessionFind(
         return SessionFindOutcome(matchIds = emptyList(), usingLocalFallback = false)
     }
     val remoteIds = if (isOnline) {
-        runCatching { client.find(sessionId, q).matches.map { it.entryId }.distinct() }
+        runCatchingActive { client.find(sessionId, q).matches.map { it.entryId }.distinct() }
             .getOrDefault(emptyList())
     } else {
         emptyList()
@@ -174,7 +176,7 @@ internal fun SessionFindBar(
 
 internal fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
     return when (entry) {
-        is ThreadEntry.User -> entry.entry.content.plainText().contains(query, ignoreCase = true)
+        is ThreadEntry.User -> visibleUserText(entry.entry.content.plainText().trim()).contains(query, ignoreCase = true)
         is ThreadEntry.Agent -> entry.entry.markdown.contains(query, ignoreCase = true)
         is ThreadEntry.Thought -> entry.entry.markdown.contains(query, ignoreCase = true)
         is ThreadEntry.Tool -> entry.entry.displayTitle.contains(query, ignoreCase = true) ||

@@ -192,7 +192,10 @@ it.each([
   await devbox.request('bots.moveHome', { botId: bot.id, hostId: LAPTOP.id })
   expect(await readFile(path.join(space, 'thesis.docx'), 'utf8')).toBe('first draft')
   expect(await readFile(path.join(mine, 'thesis.docx'), 'utf8')).toBe('second draft')
-  expect((await archivedOf(window)).map((summary) => summary.id)).toEqual(ids)
+  const home = await window.request('bots.get', { botId: bot.id })
+  expect(home.mainSessionId).toBe(chats[0]!.sessionId)
+  expect((home.chats ?? []).map((chat) => chat.sessionId).sort()).toEqual(ids)
+  expect(await archivedOf(window)).toEqual([])
 })
 
 it('lets nobody go on with a chat the Bot left behind', async () => {
@@ -204,7 +207,10 @@ it('lets nobody go on with a chat the Bot left behind', async () => {
   const first = window.entries(sessionId).find((entry) => entry.kind === 'user')!
   await window.request('bots.moveHome', { botId: bot.id, hostId: DEVBOX.id })
 
-  const refused = { code: 'restricted', message: expect.stringContaining(DEVBOX.name) as string }
+  const refused = {
+    code: 'restricted',
+    message: expect.stringContaining('moved to another computer') as string,
+  }
   const again = { sessionId, content: [{ type: 'text' as const, text: 'And now?' }] }
   await expect(window.request('sessions.unarchive', { sessionId })).rejects.toMatchObject(refused)
   await expect(window.request('sessions.prompt', again)).rejects.toMatchObject(refused)
@@ -221,7 +227,7 @@ it('lets nobody go on with a chat the Bot left behind', async () => {
   await expect.poll(folders, { timeout: 10_000 }).not.toContain(bot.id)
 })
 
-it('shows each chat once when the Bot comes back, and none as its main chat', async () => {
+it('shows each chat once when the Bot comes back, restoring its main chat and open chats', async () => {
   const devbox = await start(DEVBOX, LAPTOP)
   let window = await start(LAPTOP, DEVBOX)
   const { bot, chats, ids } = await botWithThreeChats(window)
@@ -231,21 +237,37 @@ it('shows each chat once when the Bot comes back, and none as its main chat', as
   for (const again of [false, true]) {
     if (again) window = await start(LAPTOP, DEVBOX)
     const home = await window.request('bots.get', { botId: bot.id })
-    expect(home.mainSessionId).toBeNull()
-    expect((home.chats ?? []).map((chat) => chat.sessionId)).toEqual([null])
-    const archived = await archivedOf(window)
-    expect(archived.map((summary) => summary.id)).toEqual(ids)
-    // Its home is this computer again.
-    for (const summary of archived) expect(summary.bot?.homeHostId).toBeNull()
+    expect(home.mainSessionId).toBe(chats[0]!.sessionId)
+    const openIds = (home.chats ?? [])
+      .map((chat) => chat.sessionId)
+      .filter((id): id is string => id !== null)
+    expect(openIds).toHaveLength(ids.length)
+    expect([...openIds].sort()).toEqual(ids)
+    expect(await archivedOf(window)).toEqual([])
+    // Its home is this computer again and every chat keeps its content.
+    for (const { sessionId, text } of chats) {
+      const { summary } = await window.request('sessions.summary', { sessionId })
+      expect(summary?.bot?.homeHostId).toBeNull()
+      await window.open(sessionId)
+      expect(JSON.stringify(window.entries(sessionId))).toContain(text)
+    }
   }
 
-  // A second move leaves them as they were, beside the chat the Bot had since.
-  const next = await window.request('bots.sendMain', { botId: bot.id, text: 'needle-third' })
+  // A second move leaves them as they were, beside a new chat the Bot had since.
+  const { chatId } = await window.request('bots.newChat', { botId: bot.id })
+  const next = await window.request('bots.sendChat', {
+    botId: bot.id,
+    chatId,
+    text: 'needle-third',
+  })
   await window.untilStatus(next.sessionId, 'ready')
   await window.request('bots.moveHome', { botId: bot.id, hostId: DEVBOX.id })
   const archived = await archivedOf(window)
   expect(archived.map((summary) => summary.id)).toEqual([...ids, next.sessionId].sort())
-  for (const { sessionId, text } of chats) {
+  for (const { sessionId, text } of [
+    ...chats,
+    { sessionId: next.sessionId, text: 'needle-third' },
+  ]) {
     await window.open(sessionId)
     expect(JSON.stringify(window.entries(sessionId))).toContain(text)
   }

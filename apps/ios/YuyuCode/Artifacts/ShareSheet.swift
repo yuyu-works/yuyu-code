@@ -32,9 +32,8 @@ struct ShareSheet: View {
   }
 
   var body: some View {
-    FittedSheet {
-      SheetHeader(title: Text("Share"), note: Text(model.title))
-    } content: {
+    VStack(spacing: 0) {
+      DrawerBar(title: Text("Share"))
       VStack(alignment: .leading, spacing: 0) {
         if let page, page.takenDown {
           takenDown(page)
@@ -50,6 +49,7 @@ struct ShareSheet: View {
       .padding(.bottom, 12)
     }
     .task { await model.refreshSharing() }
+    .drawerHeight(.fit, fill: Palette.card)
     .task(id: "\(page?.id ?? ""):\(page?.access.rawValue ?? ""):\(host.cloudEnabled)") { await followVisitors() }
     .onAppear { editCode = page?.code ?? "" }
     .onChange(of: page?.code) { _, next in editCode = next ?? "" }
@@ -90,28 +90,27 @@ struct ShareSheet: View {
       .padding(.top, 12)
   }
 
-  private static func name(_ target: SharingTarget) -> Text {
-    target == .cloudflare ? Text(verbatim: "Cloudflare") : Text(verbatim: YuyuBrand.shownName)
+  private static func name(_ target: SharingTarget) -> String {
+    target == .cloudflare ? "Cloudflare" : YuyuBrand.shownName
   }
 
   /// Where it is published, a choice only while there is one to make.
   private func publishTo(_ current: SharingTarget, choosing: Bool) -> some View {
     row(Text("Publish to")) {
       let value = HStack(spacing: 6) {
-        Self.name(current).font(Typography.scaled(15, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.ink)
+        Text(verbatim: Self.name(current)).font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
         if choosing { Image(icon: .upDown).font(Typography.icon(14)).foregroundStyle(Palette.ink2) }
       }
       if choosing {
-        Menu {
-          Picker("Publish to", selection: Binding(get: { current }, set: { target = $0 })) {
-            ForEach(targets, id: \.self) { Self.name($0).tag($0) }
-          }
+        PopButton {
+          targets.map { next in .row(Self.name(next), on: next == current) { target = next } }
         } label: {
           value.frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Publish to"))
-        .accessibilityValue(Self.name(current))
+        .accessibilityValue(Text(verbatim: Self.name(current)))
       } else {
         value
       }
@@ -345,7 +344,7 @@ struct ShareSheet: View {
   @ViewBuilder private func publishedCodeSection(_ code: String, locked: Bool) -> some View {
     let normalized = ShareAccessCode.normalize(editCode)
     let parsed = ShareAccessCode.parse(editCode)
-    let dirty = normalized != code
+    let dirty = normalized != ShareAccessCode.normalize(code)
     let invalid = dirty && parsed == nil
 
     HStack {

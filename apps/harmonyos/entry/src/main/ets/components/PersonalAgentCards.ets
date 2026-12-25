@@ -451,9 +451,7 @@ struct PersonalAgentReceiptRow {
                     dotGridSize: 11,
                     reduceMotion: this.store.reduceMotion,
                   });
-                } else if (this.job.status === 'waiting_user') {
-                  Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
-                } else if (this.stateIcon().length > 0) {
+                } else if (this.job.status !== 'waiting_user' && this.stateIcon().length > 0) {
                   YuyuIcon({ icon: this.stateIcon(), iconSize: 13, tint: this.stateInk() });
                 }
                 Text(this.stateText())

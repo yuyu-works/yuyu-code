@@ -235,6 +235,8 @@ export interface ProjectMcpEntry {
   items?: ProjectMcpItem[];
   files?: string[];
   selfRun?: string[];
+  instructions?: boolean;
+  folderTrust?: boolean;
   notice?: boolean;
   decision?: ProjectMcpAnswer;
   device?: FromDevice;

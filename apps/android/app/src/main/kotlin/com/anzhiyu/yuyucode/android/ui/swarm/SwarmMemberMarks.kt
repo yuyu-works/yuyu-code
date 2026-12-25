@@ -164,7 +164,7 @@ fun swarmMemberBaseColor(key: SwarmMemberColorKey): Color = when (key) {
 
 /** Formats `"%d needs you"` / `"%d need you"` consistently across header chip and lanes header. */
 internal fun formatSwarmNeedsYou(count: Int): String =
-    if (count == 1) YuyuStrings.tf("%d needs you (swarm)", count) else YuyuStrings.tf("%d need you (swarm)", count)
+    YuyuStrings.tf("%d need you (swarm)", count)
 
 /**
  * Rounded-square initial badge shared across member lanes (`24.dp`), board (`16.dp`),

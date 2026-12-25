@@ -59,6 +59,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
@@ -203,7 +204,6 @@ fun BotAVProfileHeader(
                     )
                 }
                 waitingCount > 0 -> {
-                    AttentionDot(size = 7.dp)
                     Text(
                         text = waitingLabel,
                         style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
@@ -219,12 +219,6 @@ fun BotAVProfileHeader(
                     )
                 }
                 else -> {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(colors.online),
-                    )
                     Text(
                         text = YuyuStrings.t("Ready"),
                         style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
@@ -270,19 +264,22 @@ fun BotAVSegmentedBar(
     waitingTasksCount: Int,
     memoryProposalsCount: Int,
     modifier: Modifier = Modifier,
+    /** Opens the terminals of the chat on a page of their own; null where there are none to open. */
+    onOpenTerminal: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val containerShape = RoundedCornerShape(12.dp)
     val itemShape = RoundedCornerShape(9.5.dp)
 
-    Row(
+    // Each name keeps the room it needs, on a second row where large text leaves none.
+    AnswerRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(containerShape)
             .background(colors.subtle)
             .border(0.5.dp, colors.lineSubtle, containerShape)
             .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        spacing = 3.dp,
     ) {
         BotPanelSection.entries.forEach { section ->
             val isSelected = selected == section
@@ -294,6 +291,7 @@ fun BotAVSegmentedBar(
             Row(
                 modifier = Modifier
                     .weight(1f)
+                    .then(if (section == BotPanelSection.Tasks) Modifier.mainAnswer() else Modifier)
                     .clip(itemShape)
                     .background(if (isSelected) colors.card else Color.Transparent)
                     .then(
@@ -337,6 +335,25 @@ fun BotAVSegmentedBar(
                         )
                     }
                 }
+            }
+        }
+        if (onOpenTerminal != null) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(itemShape)
+                    .clickable(onClick = onOpenTerminal)
+                    .padding(horizontal = 6.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = YuyuStrings.t("Terminal"),
+                    style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -736,7 +753,7 @@ internal fun BotAVSegmentPreview(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AnswerRow {
                                         val busy = answeringProposalId == prop.id
                                         YuyuButton(
                                             text = YuyuStrings.t("Remember"),
@@ -752,6 +769,7 @@ internal fun BotAVSegmentPreview(
                                                     answeringProposalId = null
                                                 }
                                             },
+                                            modifier = Modifier.mainAnswer(),
                                         )
                                         YuyuButton(
                                             text = YuyuStrings.t("Don’t"),
@@ -1061,9 +1079,7 @@ fun BotStatusCapsuleButton(
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    AttentionDot(size = 7.dp)
                     Text(
                         text = YuyuStrings.tf("Waiting · %lld", state.count.toLong()),
                         style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
@@ -1466,6 +1482,7 @@ fun BotColumnSheet(
     activeCount: Int,
     onOpenSettings: () -> Unit,
     onOpenPanel: (BotPanelSection) -> Unit,
+    onOpenTerminal: (() -> Unit)?,
     onOpenWorkRecord: () -> Unit,
     onOpenTask: (String) -> Unit,
     onOpenChat: (String) -> Unit,
@@ -1594,6 +1611,12 @@ fun BotColumnSheet(
                 onSelect = { selectedSegment = it },
                 waitingTasksCount = waitingCount,
                 memoryProposalsCount = memoryProposals.size,
+                onOpenTerminal = onOpenTerminal?.let { open ->
+                    {
+                        onDismiss()
+                        open()
+                    }
+                },
             )
 
             BotAVSegmentPreview(

@@ -8,6 +8,7 @@
 // - Import from local agent files via MemoryImportSheet
 
 import {
+  botFaceKey,
   botMemoryScope,
   buildDefaultMemoryProviderUpdate,
   buildLayerMemoryOverrideUpdate,
@@ -60,7 +61,8 @@ import {
   MemorySemanticBadge,
   MemorySourcePill,
   memoryStateSuffix,
-  memoryStatusDotColor,
+  memoryStatusInk,
+  memoryStatusTint,
 } from '../components/MemoryProviderParts';
 import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
@@ -412,8 +414,7 @@ export struct HostMemoryPage {
       });
       for (let i = 0; i < backends.length; i++) {
         const b = backends[i];
-        const stateSuffix = b.state !== 'ready' ? memoryStateSuffix(b.state, s) : '';
-        const label = stateSuffix.length > 0 ? `${b.name} (${stateSuffix})` : b.name;
+        const label = b.name;
         const layersText = formatMemoryLayerList(
           b.layers,
           s.memoryProviderLayerGlobal,
@@ -464,8 +465,7 @@ export struct HostMemoryPage {
     const compatible = memoryBackendsForLayer(backends, layer);
     for (let i = 0; i < compatible.length; i++) {
       const b = compatible[i];
-      const stateSuffix = b.state !== 'ready' ? memoryStateSuffix(b.state, s) : '';
-      const label = stateSuffix.length > 0 ? `${b.name} (${stateSuffix})` : b.name;
+      const label = b.name;
       out.push({
         key: `${layer}-${b.id}`,
         value: b.id,
@@ -537,21 +537,23 @@ export struct HostMemoryPage {
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink);
-          Row({ space: 6 }) {
-            if (isMemoryLayerExternal(this.layerStatus(layer))) {
-              Column()
-                .width(6)
-                .height(6)
-                .borderRadius(3)
-                .backgroundColor(memoryStatusDotColor(this.layerStatus(layer).state, this.palette));
-            }
+          if (isMemoryLayerExternal(this.layerStatus(layer))) {
+            Text(this.perLayerRowSummary(layer))
+              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(memoryStatusInk(this.layerStatus(layer).state, this.palette))
+              .padding({ left: 7, right: 7, top: 1.5, bottom: 1.5 })
+              .backgroundColor(memoryStatusTint(this.layerStatus(layer).state, this.palette))
+              .borderRadius(999)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          } else {
             Text(this.perLayerRowSummary(layer))
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink3)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
-          .alignItems(VerticalAlign.Center);
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1);
@@ -608,20 +610,27 @@ export struct HostMemoryPage {
             Row({ space: 10 }) {
               Column({ space: 2 }) {
                 Row({ space: 6 }) {
-                  if (opt.state !== null) {
-                    Column()
-                      .width(6)
-                      .height(6)
-                      .borderRadius(3)
-                      .backgroundColor(memoryStatusDotColor(opt.state, this.palette));
-                  }
                   Text(opt.label)
                     .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                     .fontWeight(opt.selected ? FontWeight.Medium : FontWeight.Normal)
                     .fontColor(this.palette.ink)
                     .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1);
+                  if (opt.state !== null) {
+                    Text(opt.state === 'ready'
+                      ? hostAdminStrings(this.strings.language).enabled
+                      : memoryStateSuffix(opt.state, hostAdminStrings(this.strings.language)))
+                      .fontSize(scaledFont(11, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(memoryStatusInk(opt.state, this.palette))
+                      .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
+                      .backgroundColor(memoryStatusTint(opt.state, this.palette))
+                      .borderRadius(999)
+                      .maxLines(1);
+                  }
                 }
+                .width('100%')
                 .alignItems(VerticalAlign.Center);
 
                 if (opt.subtitle.length > 0) {
@@ -777,17 +786,12 @@ export struct HostMemoryPage {
                   .width('100%');
 
                   Row({ space: 8 }) {
-                    if (this.defaultProviderState() !== null) {
-                      Column()
-                        .width(6)
-                        .height(6)
-                        .borderRadius(3)
-                        .backgroundColor(memoryStatusDotColor(this.defaultProviderState() as MemoryLayerBackendState, this.palette));
-                    }
                     Text(this.defaultProviderSummary())
                       .fontSize(scaledFont(14, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.ink)
+                      .fontColor(this.defaultProviderState() !== null
+                        ? memoryStatusInk(this.defaultProviderState() as MemoryLayerBackendState, this.palette)
+                        : this.palette.ink)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .layoutWeight(1);
@@ -956,7 +960,7 @@ export struct HostMemoryPage {
                         this.selectedBotId = bot.id;
                         void this.loadScopeEntries(false);
                       });
-                  }, (bot: BotView): string => bot.id);
+                  }, (bot: BotView): string => `${bot.id}:${botFaceKey(bot)}`);
                 }
               }
               .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
@@ -1117,6 +1121,7 @@ export struct HostMemoryPage {
           .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
           .width('100%');
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .scrollBar(BarState.Off);
 

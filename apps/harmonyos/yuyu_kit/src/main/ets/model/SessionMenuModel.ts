@@ -8,10 +8,9 @@ import type {
   SessionThread,
   SessionWorktree,
   ThreadEntry,
-  LooseWorktreeCommits,
-  WorktreeInspection,
-  WorktreeRemoveChoice,
 } from './DomainModels';
+import { isWindowsPath, quoteForFolder } from './ShellQuote';
+import { isSessionAtWork } from './SessionWork';
 
 export type SessionMenuLanguage = 'en' | 'zh-CN';
 
@@ -50,18 +49,6 @@ export interface GitHubPrRef {
   number: number;
 }
 
-function isWindowsPath(folder: string): boolean {
-  return /^[a-zA-Z]:[\\/]/.test(folder) || folder.startsWith('\\\\');
-}
-
-function quotePosix(arg: string): string {
-  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`;
-}
-
-function quoteWindows(arg: string): string {
-  return /^[\w@%+=:,./\\-]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '""')}"`;
-}
-
 /** Working folder for a session: its live worktree path when set, otherwise its project path. */
 export function sessionFolderOf(summary?: SessionSummary, thread?: SessionThread): string {
   if (isWorktreeLive(summary?.worktree) && summary?.worktree !== undefined) {
@@ -88,8 +75,8 @@ export function resumeCommandOf(summary: SessionSummary): string | null {
     return null;
   }
   const windows = isWindowsPath(folder);
-  const quotedFolder = windows ? quoteWindows(folder) : quotePosix(folder);
-  const quotedId = windows ? quoteWindows(acpId) : quotePosix(acpId);
+  const quotedFolder = quoteForFolder(folder, folder);
+  const quotedId = quoteForFolder(acpId, folder);
   const cd = `${windows ? 'pushd' : 'cd'} ${quotedFolder} && `;
   if (summary.agentId === 'claude-code') {
     return `${cd}claude --resume ${quotedId}`;
@@ -179,100 +166,6 @@ export function canRemoveWorktree(worktree?: SessionWorktree): boolean {
   return worktree.state === 'ready' || worktree.state === 'setup-failed' || worktree.state === 'missing';
 }
 
-function looseFolderName(path: string): string {
-  const trimmed = path.replace(/[\\/]+$/, '');
-  if (trimmed.length === 0) {
-    return '';
-  }
-  const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-  return slash >= 0 ? trimmed.substring(slash + 1) : trimmed;
-}
-
-/** True when any repository in the worktree has commits checked out on no branch. */
-export function hasLooseWorktreeCommits(inspected: WorktreeInspection): boolean {
-  if (inspected.repositories !== undefined) {
-    for (const part of inspected.repositories) {
-      if (part.loose !== undefined && part.loose.count > 0) {
-        return true;
-      }
-    }
-    return false;
-  }
-  return inspected.loose !== undefined && inspected.loose.count > 0;
-}
-
-/** Loose commits per repository for a task folder, or for the single worktree folder. */
-export function looseWorktreeEntries(inspected: WorktreeInspection, worktreePath: string): LooseWorktreeCommits[] {
-  const out: LooseWorktreeCommits[] = [];
-  if (inspected.repositories !== undefined) {
-    for (const part of inspected.repositories) {
-      if (part.loose !== undefined && part.loose.count > 0) {
-        const folder = looseFolderName(part.path.length > 0 ? part.path : part.repo);
-        const item: LooseWorktreeCommits = {
-          path: part.path,
-          count: part.loose.count,
-          head: part.loose.head,
-        };
-        if (folder.length > 0) {
-          item.repoName = folder;
-        }
-        out.push(item);
-      }
-    }
-    return out;
-  }
-  if (inspected.loose !== undefined && inspected.loose.count > 0) {
-    out.push({
-      path: worktreePath,
-      count: inspected.loose.count,
-      head: inspected.loose.head,
-    });
-  }
-  return out;
-}
-
-/** Unpushed commits that stay on a branch, excluding loose commits that have no branch. */
-export function onBranchUnpushedCommits(inspected: WorktreeInspection): number {
-  let looseCount = 0;
-  if (inspected.repositories !== undefined) {
-    for (const part of inspected.repositories) {
-      if (part.loose !== undefined && part.loose.count > 0) {
-        looseCount += part.loose.count;
-      }
-    }
-  } else if (inspected.loose !== undefined && inspected.loose.count > 0) {
-    looseCount = inspected.loose.count;
-  }
-  return Math.max(0, inspected.unpushed - looseCount);
-}
-
-/** Short commit hash for the new-branch prompt, falling back to `HEAD`. */
-export function shortLooseCommitHead(head: string): string {
-  return head.length === 0 ? 'HEAD' : head.slice(0, 7);
-}
-
-/** Whether removal can proceed now: never while loose commits exist. */
-export function canRemoveWorktreeNow(
-  inspected: WorktreeInspection | undefined,
-  conflict: boolean,
-  busy: boolean,
-  stopOthers: boolean,
-): boolean {
-  if (inspected === undefined || conflict || busy || hasLooseWorktreeCommits(inspected)) {
-    return false;
-  }
-  return inspected.others.length === 0 || stopOthers;
-}
-
-/** Mirrors iOS `WorktreeInspection.choice`. */
-export function worktreeRemoveChoice(inspected: WorktreeInspection): WorktreeRemoveChoice {
-  const clean = inspected.uncommitted === 0 && (inspected.unpushed === 0 || inspected.merged);
-  if (!clean || hasLooseWorktreeCommits(inspected)) {
-    return 'atStake';
-  }
-  return inspected.merged && inspected.branchExists ? 'branch' : 'worktree';
-}
-
 /** Raw session ID without `<hostId>/` prefix. */
 export function rawSessionIdOf(fullOrRawId: string, hostId?: string): string {
   if (hostId && hostId.length > 0 && fullOrRawId.startsWith(hostId + '/')) {
@@ -282,7 +175,7 @@ export function rawSessionIdOf(fullOrRawId: string, hostId?: string): string {
   return slash > 0 ? fullOrRawId.substring(slash + 1) : fullOrRawId;
 }
 
-/** True when a session is actively running or starting. */
+/** True when a session has a turn open, also one that only waits on background tasks; `isSessionAtWork` counts those out. */
 export function isSessionRunning(summary: SessionSummary): boolean {
   if (summary.status !== undefined) {
     return summary.status === 'running' || summary.status === 'awaiting_permission' || summary.status === 'starting';
@@ -404,7 +297,7 @@ export function panelSubSessionsDisplay(
     const s = subSessions[i];
     if (sessionNeedsAnswer(s)) {
       waiting++;
-    } else if (isSessionRunning(s)) {
+    } else if (isSessionAtWork(s)) {
       running++;
     }
   }
@@ -471,7 +364,7 @@ export function panelBoardRunningCount(
   const agents = directSubagentsOf(sessions, sessionId);
   let count = 0;
   for (let i = 0; i < agents.length; i++) {
-    if (!sessionNeedsAnswer(agents[i]) && isSessionRunning(agents[i])) {
+    if (!sessionNeedsAnswer(agents[i]) && isSessionAtWork(agents[i])) {
       count++;
     }
   }

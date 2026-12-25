@@ -170,11 +170,13 @@ export struct ArtifactCommentsSheet {
         rawSid,
         pending.map((t: ArtifactCommentThreadFull): string => t.id),
         prompt,
+        buildArtifactCommentsPrompt(this.art.id, this.art.title, this.headVersion, pending, ''),
+        (): void => { void this.reload(); },
       );
       this.store.showToast(this.zh() ? '已将批注发送给智能体' : 'Sent comments to agent');
       await this.reload();
     } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
+      this.store.showToast(this.store.sendFailureWords(this.art.hostId, err as Error, this.zh() ? 'zh-CN' : 'en'));
     } finally {
       this.busy = false;
     }
@@ -291,7 +293,7 @@ export struct ArtifactCommentsSheet {
                 .onClick((): void => { void this.submitComment(); });
             }.width('100%').margin({ top: 6 });
           }.padding(16);
-        }.layoutWeight(1).width('100%');
+        }.align(Alignment.Top).layoutWeight(1).width('100%');
 
         if (this.pendingUnsentThreads().length > 0 && this.sendTargets().length > 0) {
           Divider().color(this.palette.lineSubtle);
@@ -448,7 +450,7 @@ export struct ArtifactVersionsSheet {
               .onClick((): void => this.onSelectVersion(v.version));
             }, (v: ArtifactVersionSummary): string => `ver-${v.version}`);
           }.padding(14);
-        }.layoutWeight(1).width('100%');
+        }.align(Alignment.Top).layoutWeight(1).width('100%');
 
         Divider().color(this.palette.lineSubtle);
         Column({ space: 8 }) {
@@ -660,7 +662,7 @@ export struct ArtifactShareSheet {
               }.width('100%');
             }
           }.padding(16);
-        }.layoutWeight(1).width('100%');
+        }.align(Alignment.Top).layoutWeight(1).width('100%');
       }
     }
     .width('100%').height('100%').backgroundColor(this.palette.card);

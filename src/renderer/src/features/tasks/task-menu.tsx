@@ -1,13 +1,12 @@
 import { useRef, useState, type CSSProperties } from 'react'
 import {
-  Archive01Icon,
+  Archive03Icon,
   Delete02Icon,
   LinkSquare02Icon,
   PencilEdit02Icon,
   PinIcon,
   PinOffIcon,
   StopCircleIcon,
-  ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { HostParams } from '@shared/agent-host'
@@ -22,7 +21,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -30,10 +28,10 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { UnreadMenuItem } from '@renderer/features/sidebar/unread-menu-item'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
-import { useHostKeepsUnreadMarks } from '@renderer/stores/hosts'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openTask, useViewStore } from '@renderer/stores/view'
 import { archiveTask, updateTask } from './actions'
@@ -59,8 +57,6 @@ export function TaskMenuItems({
   const inFront = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )
-  // An older host drops the mark of a task in view at once.
-  const canMarkShown = useHostKeepsUnreadMarks(taskHost(task.id))
   const running = task.status === 'running'
   return (
     <>
@@ -77,13 +73,11 @@ export function TaskMenuItems({
           <MenuGlyph icon={task.pinnedAt ? PinOffIcon : PinIcon} />
           {task.pinnedAt ? t('sidebar:row.unpin') : t('sidebar:row.pin')}
         </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={inFront && !canMarkShown}
-          onClick={() => void updateTask(task.id, { unread: !task.unread }).catch(() => {})}
-        >
-          <MenuGlyph icon={ViewIcon} />
-          {task.unread ? t('sidebar:row.markRead') : t('sidebar:row.markUnread')}
-        </DropdownMenuItem>
+        <UnreadMenuItem
+          targets={[{ hostId: taskHost(task.id), shown: inFront }]}
+          unread={!task.unread}
+          onMark={() => void updateTask(task.id, { unread: !task.unread }).catch(() => {})}
+        />
         {onRename && (
           <DropdownMenuItem onClick={onRename}>
             <MenuGlyph icon={PencilEdit02Icon} />
@@ -101,7 +95,7 @@ export function TaskMenuItems({
         ) : (
           <>
             <DropdownMenuItem onClick={() => archiveTask(task)}>
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               {t('sidebar:row.archive')}
             </DropdownMenuItem>
             <DropdownMenuItem variant="destructive" onClick={onDelete}>
@@ -182,65 +176,6 @@ export function CancelTaskDialog({
           <AlertDialogCancel>{t('menu.keepRunning')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void cancel()}>
             {t('menu.cancelConfirm')}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  )
-}
-
-/** Deletes an ended task with its steps' sessions, after a confirmation. */
-export function DeleteTaskDialog({
-  task,
-  open,
-  onOpenChange,
-  onDeleted,
-}: {
-  task: TaskSummary
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  onDeleted?: () => void
-}) {
-  const { t } = useTranslation(['tasks', 'sidebar', 'common'])
-  const remove = async () => {
-    onOpenChange(false)
-    try {
-      await host('tasks.delete', { taskId: task.id })
-      useTasksStore.getState().removed(task.id)
-      onDeleted?.()
-    } catch (error) {
-      toast(errorMessage(error))
-    }
-  }
-  return (
-    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t('menu.deleteTitle', { title: task.title })}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {task.branch
-              ? t('menu.deleteBodyBranch', { branch: task.branch })
-              : t('menu.deleteBody')}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          {task.archivedAt === null && (
-            <Button
-              type="button"
-              variant="outline"
-              size="md"
-              className="sm:mr-auto"
-              onClick={() => {
-                onOpenChange(false)
-                archiveTask(task)
-              }}
-            >
-              {t('sidebar:row.archiveInstead')}
-            </Button>
-          )}
-          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => void remove()}>
-            {t('sidebar:row.delete')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -21,7 +21,7 @@ import {
   type ThreadState,
 } from '@shared/thread'
 import { HostError } from '../errors'
-import type { BotWorkPermissionSnapshot } from '../sessions'
+import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import { BotManager, type BotSessionBridge } from './manager'
 
 function makeHostSettings(bots: BotGlobalSettings): HostSettings {

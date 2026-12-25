@@ -8,6 +8,7 @@ import {
   ArrowRight01Icon,
   Cancel01Icon,
   Clock01Icon,
+  FolderSyncIcon,
   InformationCircleIcon,
   Search01Icon,
 } from '@hugeicons/core-free-icons'
@@ -36,6 +37,8 @@ import {
   formatSourceList,
   type ExternalSkillCandidate,
 } from './import-model'
+import { isForChosenBots } from '@shared/bot-tools'
+import { BotsWhoUse } from './bot-access'
 import { InstalledRow, InstalledTable, RowStatus, WhoCanUse } from './installed-rows'
 import {
   SKILL_USE_DOT_VAR,
@@ -44,7 +47,13 @@ import {
   type InstalledSkillUseGroup,
   type SkillGroupBy,
 } from './installed-skills-model'
-import { SkillConflictDialog, type SkillConflictState } from './local-skill-dialog'
+import {
+  LocalSkillPreviewDialog,
+  SkillConflictDialog,
+  type SkillConflictState,
+} from './local-skill-dialog'
+import { syncLocalSkills } from './local-skill-sync'
+import { LocalSkillSyncDialog } from './local-skill-sync-dialog'
 import { PublisherField } from './market-card'
 import { keptItemKey, matchesText } from './model'
 import { usePluginItemOff } from './plugin-hooks'
@@ -114,7 +123,12 @@ function SkillRow({ item, now }: { item: EnrichedInstalledSkill; now: number }) 
       ? updateCommunitySkill(scope, item.skill)
       : updateManagedSkill(scope, item.skill))
 
-  const status = !item.skill.on ? (
+  const sourceChanged = item.source?.state === 'changed'
+  const status = sourceChanged ? (
+    <RowStatus tone={item.source?.problem ? 'warn' : 'update'}>
+      {t(item.source?.problem ? 'skills.source.blocked' : 'skills.source.changed')}
+    </RowStatus>
+  ) : !item.skill.on ? (
     <RowStatus tone="off">
       {item.usage.kind === 'off' && item.usage.disabledAt !== null
         ? t('installedView.skillsTab.offSince', {
@@ -128,6 +142,8 @@ function SkillRow({ item, now }: { item: EnrichedInstalledSkill; now: number }) 
           })
         : t('installedView.off')}
     </RowStatus>
+  ) : item.source?.state === 'missing' || item.source?.state === 'unreadable' ? (
+    <RowStatus tone="warn">{t(`skills.source.${item.source.state}`)}</RowStatus>
   ) : item.hasUpdate || item.updating ? (
     <RowStatus tone="update">{t('v5.installed.updateAvailable')}</RowStatus>
   ) : (
@@ -136,6 +152,12 @@ function SkillRow({ item, now }: { item: EnrichedInstalledSkill; now: number }) 
 
   return (
     <InstalledRow
+      item={{
+        kind: 'skill',
+        name: item.title,
+        publisher: item.publisherName,
+        verified: item.publisherVerified,
+      }}
       onOpen={open}
       off={!item.skill.on}
       tile={<ItemTile subject={item.tileSubject} />}
@@ -154,10 +176,26 @@ function SkillRow({ item, now }: { item: EnrichedInstalledSkill; now: number }) 
           <PublisherField name={item.publisherName} verified={item.publisherVerified} size={11} />
         )
       }
-      middle={<WhoCanUse agents={item.skill.agents} />}
+      middle={
+        isForChosenBots(item.skill) ? (
+          <BotsWhoUse kind="skill" item={item.skill} />
+        ) : (
+          <WhoCanUse agents={item.skill.agents} />
+        )
+      }
       status={status}
       step={
-        item.hasUpdate || item.updating ? (
+        sourceChanged ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            loading={item.updating}
+            disabled={offline}
+            onClick={() => void syncLocalSkills(scope, [item.skill])}
+          >
+            {t('skills.source.sync')}
+          </Button>
+        ) : item.hasUpdate || item.updating ? (
           <Button
             size="sm"
             variant="ghost"
@@ -200,6 +238,7 @@ function FoundElsewhere({
   const [conflict, setConflict] = useState<SkillConflictState | null>(null)
   const [conflictFolder, setConflictFolder] = useState<string | null>(null)
   const [busyFolder, setBusyFolder] = useState<string | null>(null)
+  const [previewFolders, setPreviewFolders] = useState<readonly string[]>([])
 
   const found = useMemo(() => collectExternalSkills(skillsData?.own, kept), [skillsData, kept])
 
@@ -207,6 +246,11 @@ function FoundElsewhere({
 
   const importOne = async (item: ExternalSkillCandidate) => {
     if (busyFolder) return
+    if (item.installName !== item.name) {
+      // It goes in under another name than the one shown, which the preview says first.
+      setPreviewFolders([item.folder])
+      return
+    }
     setBusyFolder(item.folder)
     try {
       const res = await importExternalSkillAction(scope, { path: item.folder, conflict: 'check' })
@@ -240,6 +284,7 @@ function FoundElsewhere({
           return (
             <InstalledRow
               key={item.path}
+              item={{ kind: 'skill', name: item.name, publisher: item.folderShort }}
               onOpen={() => void scope.api.showItem(item.path)}
               tile={<ItemTile subject={skillSubject(item.name)} />}
               name={item.name}
@@ -270,6 +315,7 @@ function FoundElsewhere({
           )
         })}
       </InstalledTable>
+      <LocalSkillPreviewDialog folders={previewFolders} onClose={() => setPreviewFolders([])} />
       <SkillConflictDialog
         conflict={conflict}
         onClose={() => {
@@ -301,6 +347,7 @@ export function InstalledSkillsTab({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const [search, setSearch] = useState('')
   const [publisherFilter, setPublisherFilter] = useState('all')
   const [groupBy, setGroupBy] = useState<SkillGroupBy>('none')
@@ -480,6 +527,7 @@ export function InstalledSkillsTab({
     )
   }
 
+  const changed = items.filter((item) => item.source?.state === 'changed')
   const showUnusedHint = !unusedOnly && unusedCount > 0 && !q && effectivePublisher === 'all'
 
   return (
@@ -575,6 +623,30 @@ export function InstalledSkillsTab({
           )}
         />
       </div>
+
+      {changed.length > 0 && (
+        <div className="mk4-hint" role="status">
+          <Icon icon={FolderSyncIcon} size={16} />
+          <span className="mk4-hint__tx">
+            <b>{t('skills.source.hintLead', { count: changed.length })}</b>{' '}
+            {t('skills.source.hintBody')}
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            loading={changed.every((item) => item.updating)}
+            disabled={offline}
+            onClick={() =>
+              void syncLocalSkills(
+                scope,
+                changed.map((item) => item.skill),
+              )
+            }
+          >
+            {t('skills.source.syncAll')}
+          </Button>
+        </div>
+      )}
 
       {showUnusedHint && (
         <div className="mk4-hint" role="status">
@@ -690,6 +762,7 @@ export function InstalledSkillsTab({
         </div>
       )}
       {found}
+      <LocalSkillSyncDialog />
     </div>
   )
 }

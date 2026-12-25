@@ -35,7 +35,6 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
-import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
 import com.anzhiyu.yuyucode.android.ui.common.DashedFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
@@ -485,7 +484,6 @@ private fun SessionTitleLabel(
         ) {
             when (subtitle) {
                 is SessionTitleSubtitle.LinkNotice -> {
-                    ConnectionStatusDot(state = subtitle.visual, size = 6.dp)
                     Text(
                         text = subtitle.label,
                         style = YuyuType.tag.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),

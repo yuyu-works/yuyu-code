@@ -539,6 +539,14 @@ class InstancePolicyAndIsolationTest {
         assertEquals(3, setOf(layoutOfficial.knownHostsFile.absolutePath, layoutA.knownHostsFile.absolutePath, layoutB.knownHostsFile.absolutePath).size)
         assertEquals(3, setOf(layoutOfficial.avatarsDir.absolutePath, layoutA.avatarsDir.absolutePath, layoutB.avatarsDir.absolutePath).size)
         assertEquals(3, setOf(layoutOfficial.draftsDir.absolutePath, layoutA.draftsDir.absolutePath, layoutB.draftsDir.absolutePath).size)
+        assertEquals(
+            3,
+            setOf(
+                layoutOfficial.newSessionDraftsDir.absolutePath,
+                layoutA.newSessionDraftsDir.absolutePath,
+                layoutB.newSessionDraftsDir.absolutePath,
+            ).size,
+        )
 
         // Accounts backed by per-instance stores cannot see each other's credentials or OAuth callbacks.
         val secretsA = MemorySecretStore()

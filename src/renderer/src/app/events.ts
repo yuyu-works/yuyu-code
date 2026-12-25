@@ -1,6 +1,8 @@
 // In-app events between parts of the interface that do not share a store.
 
 import type { UserContent } from '@shared/thread'
+/** What a composer did with a captured area of the screen, or why it could not take it. */
+export type CaptureAnswer = { kind: 'attached' } | { kind: 'refused'; reason: string }
 
 export type AppEvent =
   | { kind: 'focus-composer'; sessionId?: string | null; paneId?: string | null }
@@ -69,7 +71,11 @@ export type AppEvent =
   | { kind: 'draft-written'; draft: string; focus?: true }
   // The user edited the text in its composer, and left it `empty` or not.
   | { kind: 'draft-edited'; draft: string; empty: boolean }
+  // The draft's message had arrived after all, though no answer to it came in time.
+  | { kind: 'send-arrived'; draft: string }
   | { kind: 'add-attachments' } // Mod+U: the composer's Add files or photos…
+  // A captured area of the screen: the composer in use passes `take` what it does with it.
+  | { kind: 'attach-capture'; file: File; take: (decide: () => CaptureAnswer) => void }
   | { kind: 'open-add-menu' } // Mod+Shift+A: the composer's plus menu
   | { kind: 'stash-prompt' } // Alt+Shift+S: stash focused draft or toggle its composer's stash tray
   | {
@@ -82,6 +88,7 @@ export type AppEvent =
   | { kind: 'find-in-terminal'; terminalId?: string } // Cmd+F / Ctrl+Shift+F: the find bar of the focused terminal
   | { kind: 'find-in-browser'; sessionId?: string | null } // Mod+F: the find bar of the built-in browser
   | { kind: 'find-in-file'; target: string } // Mod+F: the find bar of the active Markdown preview in Files
+  | { kind: 'find-in-code'; target: string } // Mod+F: the find row of a long text in a code block
   | { kind: 'toggle-browser-devtools'; sessionId?: string | null } // Alt+Cmd+I / Ctrl+Shift+I: built-in browser DevTools
   | { kind: 'focus-files-search'; panel: string } // Mod+P: expand and focus search in the active Files workspace
   | { kind: 'toggle-outline' } // Mod+Shift+J: the message outline's list of the session in focus
@@ -93,6 +100,8 @@ export type AppEvent =
   | { kind: 'sign-in-terminal'; panel: string; command: string; agentId: string }
   // The sign-in command's terminal exited, on the host `hostId` (null for this computer).
   | { kind: 'sign-in-finished'; agentId: string; hostId: string | null }
+  // The account was read again after it, or could not be.
+  | { kind: 'sign-in-checked'; agentId: string; hostId: string | null }
 
 const listeners = new Set<(event: AppEvent) => void>()
 

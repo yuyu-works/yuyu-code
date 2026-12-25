@@ -8,6 +8,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import * as swarmProtocol from '../main/ets/state/SwarmProtocol.ts';
+import { firstMessageDraftId } from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText } from '../main/ets/state/DraftTypes.ts';
 import { ThreadPlace } from '../main/ets/state/ThreadPlace.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
@@ -30,8 +31,10 @@ function loadHarness() {
   const parts = {
     ...kit,
     ...botHelpers,
+    firstMessageDraftId,
     joinDraftText,
     ThreadPlace,
+    ThreadRefDirectory: class { sync() {} find() { return null; } dispose() {} },
     PendingActionTracker,
     pendingErrorMessage,
     personalAgentCopy,
@@ -127,6 +130,7 @@ function loadHarness() {
     TranscriptRowCard: noop,
     QueuedMessagesStrip: noop,
     SwarmPanelSheet: noop,
+    ThreadRefDetailsSheet: noop,
     SessionDetailPage: (props) => { lastSessionProps = props; },
   };
   for (const path of [

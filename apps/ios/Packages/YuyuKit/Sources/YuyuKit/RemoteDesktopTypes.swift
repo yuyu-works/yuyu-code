@@ -710,11 +710,94 @@ public struct RemoteDesktopFrame: Hashable, Sendable {
 /// Non-blocking host notice codes emitted during a remote desktop session.
 public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   case uipiBlocked = "uipi_blocked"
+  case uipiCleared = "uipi_cleared"
   case permissionLost = "permission_lost"
   case encoderFallback = "encoder_fallback"
+  case screenSaverViewOnly = "screen_saver_view_only"
+  case screenSaverProtected = "screen_saver_protected"
+  case screenSaverActive = "screen_saver_active"
+  case screenSaverCleared = "screen_saver_cleared"
+  case screenLocked = "screen_locked"
+  case screenUnlocked = "screen_unlocked"
+  case displayWaiting = "display_waiting"
+  case displayReady = "display_ready"
   case displayAsleep = "display_asleep"
   case noActiveDisplay = "no_active_display"
   case unknown
+
+  /// How long a notice this version does not know stays: it cannot tell which later one ends it.
+  public static let unknownStays: Duration = .seconds(10)
+
+  /// The earlier notices this one ends. Nil for a notice that says something itself.
+  private var ends: [RemoteDesktopNoticeCode]? {
+    switch self {
+    case .uipiCleared: [.uipiBlocked]
+    case .screenSaverCleared: [.screenSaverViewOnly, .screenSaverProtected, .screenSaverActive]
+    case .screenUnlocked: [.screenLocked]
+    case .displayReady: [.displayWaiting]
+    default: nil
+    }
+  }
+
+  /// Whether a picture shown after it ends it too, as the notice that ends it may never come.
+  public var endsWithPicture: Bool { self == .displayWaiting }
+
+  /// What a viewer does with the notice it shows once this one arrives.
+  public enum Effect: Hashable, Sendable {
+    case show
+    /// Shown in general words, and taken away after `unknownStays`.
+    case showBriefly
+    case clear, keep
+  }
+
+  public func effect(on shown: RemoteDesktopNoticeCode?, message: String) -> Effect {
+    if let ends { return shown.map(ends.contains) == true ? .clear : .keep }
+    guard self == .unknown else { return .show }
+    // Without a message it most likely ends another. With one it says something, but not more than a
+    // notice the user can read.
+    let isBlank = message.allSatisfy(\.isWhitespace)
+    return isBlank || (shown != nil && shown != .unknown) ? .keep : .showBriefly
+  }
+
+  /// Whether it still says something once the screen has ended: a permission taken away can be why
+  /// it did. The rest are about a picture that is gone.
+  public var staysAfterEnd: Bool { self == .permissionLost }
+}
+
+/// Whether the pointer is drawn on this device rather than in the picture, as the user chose here
+/// for every computer.
+public enum RemoteDesktopPointerPreference {
+  static let key = "remoteDesktopDrawsPointer"
+
+  public static func current(in defaults: UserDefaults = .standard) -> Bool {
+    defaults.object(forKey: key) as? Bool ?? true
+  }
+
+  public static func store(_ drawsHere: Bool, in defaults: UserDefaults = .standard) {
+    defaults.set(drawsHere, forKey: key)
+  }
+}
+
+/// The line under the computer's name: how fast its screen comes.
+public enum RemoteDesktopMetricsLine {
+  /// Nil when there is nothing to say of the speed, as once the screen has ended. `connecting`
+  /// stands in for the frame rate until there is one.
+  public static func text(
+    ended: Bool, rttMs: Double?, decodeMs: Double?, fps: Double?, connecting: String? = nil, jpeg: Bool = false
+  ) -> String? {
+    guard !ended else { return nil }
+    var parts: [String] = []
+    if let ms = rttMs ?? decodeMs {
+      parts.append(String(format: "%.0f ms", max(1, ms.rounded())))
+    }
+    if let fps, fps > 0 {
+      parts.append(String(format: "%.0f fps", fps.rounded()))
+    } else if let connecting {
+      parts.append(connecting)
+    }
+    if jpeg { parts.append("JPEG") }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
 }
 
 /// Reasons a host closed an active remote desktop viewer session.
@@ -1608,7 +1691,7 @@ public struct RemoteDesktopViewport: Hashable, Sendable {
 }
 
 /// Buffers viewer-scoped `remoteDesktop.*` events that arrive while `remoteDesktop.open` is still
-/// in flight, then replays matching events synchronously once `open` resolves with its `viewerId`.
+/// in flight, then hands back the matching ones once `open` resolves with its `viewerId`.
 public struct RemoteDesktopOpenEventBuffer: Sendable {
   public static let defaultMaxBuffered = 64
 
@@ -1621,51 +1704,34 @@ public struct RemoteDesktopOpenEventBuffer: Sendable {
     self.maxBuffered = max(0, maxBuffered)
   }
 
-  /// Number of viewer-scoped events currently queued awaiting `resolve(viewerId:dispatch:)`.
+  /// Number of viewer-scoped events currently queued awaiting `resolve(viewerId:)`.
   public var pendingCount: Int {
     buffered.count
   }
 
-  /// Accepts an incoming event: forwards host-wide events immediately, queues viewer-scoped events
-  /// while opening, or forwards matching viewer events once resolved.
-  public mutating func push(
-    _ event: RemoteDesktopEvent,
-    dispatch: (RemoteDesktopEvent) -> Void
-  ) {
-    guard let eventViewerId = event.viewerId else {
-      dispatch(event)
-      return
-    }
+  /// Takes an incoming event and returns it when it is to be handled now: a host-wide event always,
+  /// a viewer-scoped one once resolved for that viewer. While opening, viewer-scoped events wait.
+  ///
+  /// Events are returned rather than passed to a closure because handling one may end the screen,
+  /// which clears this buffer; from inside a mutating call that is an exclusivity violation.
+  public mutating func push(_ event: RemoteDesktopEvent) -> RemoteDesktopEvent? {
+    guard let eventViewerId = event.viewerId else { return event }
     if !settled && viewerId == nil {
       if buffered.count < maxBuffered {
         buffered.append(event)
       }
-      return
+      return nil
     }
-    if let activeViewerId = viewerId, eventViewerId == activeViewerId {
-      dispatch(event)
-    }
+    return eventViewerId == viewerId ? event : nil
   }
 
-  /// Binds the buffer to `viewerId` and replays buffered events matching that viewer synchronously.
-  @discardableResult
-  public mutating func resolve(
-    viewerId: String,
-    dispatch: (RemoteDesktopEvent) -> Void
-  ) -> Int {
+  /// Binds the buffer to `viewerId` and returns the buffered events of that viewer, in order.
+  public mutating func resolve(viewerId: String) -> [RemoteDesktopEvent] {
     settled = true
     self.viewerId = viewerId
     let queued = buffered
     buffered.removeAll(keepingCapacity: false)
-    var replayed = 0
-    for event in queued {
-      guard self.viewerId == viewerId else { break }
-      if event.viewerId == viewerId {
-        dispatch(event)
-        replayed += 1
-      }
-    }
-    return replayed
+    return queued.filter { $0.viewerId == viewerId }
   }
 
   /// Drops any pending events and stops forwarding viewer-scoped events until `reset()`.

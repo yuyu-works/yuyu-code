@@ -81,30 +81,25 @@ struct McpTerminalRowView: View {
       }
       .labelsHidden()
       .disabled(row.switchDisabled)
-      Menu {
-        Button {
-          UIPasteboard.general.string = row.file
-          model.show(String(localized: "Copied the path"))
-        } label: {
-          Label("Copy path", image: .copy)
-        }
-        Button {
-          sheet = .terminalRestore(row)
-        } label: {
-          Label("Restore a backup…", image: .history)
-        }
-        .disabled(row.backedUpAt == nil)
+      PopButton {
+        var items: [PopItem] = [
+          .row(String(localized: "Copy path"), icon: .copy) {
+            UIPasteboard.general.string = row.file
+            model.show(String(localized: "Copied the path"))
+          },
+          .row(String(localized: "Restore a backup…"), icon: .history, disabled: row.backedUpAt == nil) {
+            sheet = .terminalRestore(row)
+          },
+        ]
         if row.on {
-          Button {
-            sheet = .terminalOff(row)
-          } label: {
-            Label("Turn off", image: .power)
-          }
+          items.append(.row(String(localized: "Turn off"), icon: .power) { sheet = .terminalOff(row) })
         }
+        return items
       } label: {
         Image(icon: .more).font(Typography.icon(18)).foregroundStyle(Palette.ink3)
           .frame(width: 24, height: 30).contentShape(Rectangle())
       }
+      .buttonStyle(.plain)
       .padding(.trailing, -4)
       .accessibilityLabel(Text("More for \(name)"))
     }
@@ -163,6 +158,7 @@ private struct TerminalHead: View {
   let target: String
   let title: Text
   var note: Text?
+  let close: () -> Void
 
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
@@ -175,7 +171,7 @@ private struct TerminalHead: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .fixedSize(horizontal: false, vertical: true)
-      SheetCloseButton()
+      GlassButton(.close, label: "Close", action: close)
     }
     .padding(.horizontal, 20)
     .padding(.top, 20)
@@ -321,7 +317,7 @@ struct McpTerminalOnSheet: View {
         target: target,
         title: Text(
           app == nil ? "Use Kettu’s MCP servers in \(name)’s terminal" : "Use Kettu’s MCP servers in \(name)"),
-        note: plan.map { Text("Kettu changes \($0.files.count) files:") })
+        note: plan.map { Text("Kettu changes \($0.files.count) files:") }, close: { dismiss() })
       ScrollView {
         VStack(spacing: 0) {
           if let error { SheetError(text: error) }
@@ -466,7 +462,7 @@ struct McpTerminalOnSheet: View {
 
   private func tileArt(_ name: String) -> MarketTileArt {
     if let server = kept(name) { return model.art(.kept(server)) }
-    return .tinted(MarketTileArt.server, MarketHue.of(name))
+    return .glyph(MarketTileArt.server)
   }
 
   private func read() async {
@@ -561,7 +557,7 @@ struct McpTerminalOffSheet: View {
         target: row.target,
         title: Text(
           app == nil ? "Stop using Kettu’s servers in \(name)’s terminal?" : "Stop using Kettu’s servers in \(name)?"),
-        note: Text("Kettu puts \(McpWords.short(row.file)) back as \(name) had it."))
+        note: Text("Kettu puts \(McpWords.short(row.file)) back as \(name) had it."), close: { dismiss() })
       ScrollView {
         VStack(spacing: 0) {
           if let error { SheetError(text: error) }
@@ -638,12 +634,11 @@ struct McpTerminalOffSheet: View {
 struct McpTerminalDriftSheet: View {
   let model: MarketplaceModel
   let row: McpTerminalRow
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
   @State private var drifts: [McpTerminalDrift]?
   @State private var choices: [String: String] = [:]
   @State private var error: String?
   @State private var working = false
-  @State private var fit = McpFit()
 
   private var host: HostModel { model.host }
   private var name: String { McpWords.target(row.target, host: host) }
@@ -656,41 +651,22 @@ struct McpTerminalDriftSheet: View {
         target: row.target, title: Text("\(name)’s file changed"),
         note: Text(
           "In \(file), \(row.changed) entries Kettu wrote were changed outside Kettu. Kettu won’t change them back on its own."
-        )
-      )
-      .onGeometryChange(for: CGFloat.self) {
-        GeometrySafety.nonNegativeFinite($0.size.height)
-      } action: { measured in
-        if GeometrySafety.valueChangedMeaningfully(from: fit.head, to: measured) { fit.head = measured }
-      }
-      ScrollView {
-        VStack(spacing: 10) {
-          if let error { SheetError(text: error) }
-          if drifts == nil && error == nil {
-            DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).padding(.vertical, 40)
-          }
-          ForEach(drifts ?? []) { drift in entry(drift) }
+        ), close: { putAway() })
+      VStack(spacing: 10) {
+        if let error { SheetError(text: error) }
+        if drifts == nil && error == nil {
+          DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).padding(.vertical, 40)
         }
-        .padding(.bottom, 24)
-        .onGeometryChange(for: CGFloat.self) {
-          GeometrySafety.nonNegativeFinite($0.size.height)
-        } action: { measured in
-          if GeometrySafety.valueChangedMeaningfully(from: fit.content, to: measured) { fit.content = measured }
-        }
+        ForEach(drifts ?? []) { drift in entry(drift) }
       }
-      .scrollBounceBehavior(.basedOnSize)
+      .padding(.bottom, 24)
       McpSheetFoot(
         note: Text("Kettu backs up the file again before it writes."), cancel: Text("Decide later"),
-        confirm: Text("Apply"), busy: working, disabled: drifts == nil, onCancel: { dismiss() },
+        confirm: Text("Apply"), busy: working, disabled: drifts == nil, onCancel: { putAway() },
         onConfirm: { Task { await apply() } }
       )
-      .onGeometryChange(for: CGFloat.self) {
-        GeometrySafety.nonNegativeFinite($0.size.height)
-      } action: { measured in
-        if GeometrySafety.valueChangedMeaningfully(from: fit.foot, to: measured) { fit.foot = measured }
-      }
     }
-    .modifier(McpFitted(fit: fit))
+    .drawerHeight(.fit)
     .task {
       do {
         let read = try await host.client.mcpTerminalDrift(row.target)
@@ -744,7 +720,7 @@ struct McpTerminalDriftSheet: View {
       async let a: Void = library.loadTerminal()
       async let b: Void = library.loadDiscovery()
       _ = await (a, b)
-      dismiss()
+      putAway()
     } catch {
       self.error = error.localizedDescription
       working = false
@@ -756,11 +732,10 @@ struct McpTerminalDriftSheet: View {
 struct McpTerminalRestoreSheet: View {
   let model: MarketplaceModel
   let row: McpTerminalRow
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
   @State private var backups: [McpTerminalBackup]?
   @State private var error: String?
   @State private var working: String?
-  @State private var fit = McpFit()
 
   private var host: HostModel { model.host }
 
@@ -771,71 +746,57 @@ struct McpTerminalRestoreSheet: View {
         title: Text(
           "Restore \(Text(verbatim: McpWords.short(row.file)).font(Typography.mono(16, relativeTo: .headline, weight: .semibold)))"
         ),
-        note: Text("Kettu backed up the file before each change it made.")
-      )
-      .onGeometryChange(for: CGFloat.self) {
-        GeometrySafety.nonNegativeFinite($0.size.height)
-      } action: { measured in
-        if GeometrySafety.valueChangedMeaningfully(from: fit.head, to: measured) { fit.head = measured }
-      }
-      ScrollView {
-        VStack(alignment: .leading, spacing: 0) {
-          if let error { SheetError(text: error) }
-          if backups == nil && error == nil {
-            DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).frame(maxWidth: .infinity).padding(.vertical, 40)
-          }
-          if let backups {
-            McpSheetGroup {
-              ForEach(backups) { backup in
-                HStack(spacing: 12) {
-                  VStack(alignment: .leading, spacing: 2) {
-                    Text(title(backup)).font(Typography.scaled(15.5, .medium, relativeTo: .callout))
-                      .foregroundStyle(Palette.ink)
-                    Text(
-                      backup.first
-                        ? String(localized: "Its own servers, as you had them. Restoring this turns it off.")
-                        : String(localized: "\(backup.servers) servers through Kettu")
-                    )
-                    .font(Typography.scaled(12.5, relativeTo: .caption))
-                    .foregroundStyle(backup.first ? Palette.warning : Palette.ink3)
-                  }
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                  Button {
-                    Task { await restore(backup) }
-                  } label: {
-                    if working == backup.id {
-                      DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
-                    } else {
-                      Text("Restore")
-                    }
-                  }
-                  .buttonStyle(.secondary(.small))
-                  .disabled(working != nil)
+        note: Text("Kettu backed up the file before each change it made."), close: { putAway() })
+      VStack(alignment: .leading, spacing: 0) {
+        if let error { SheetError(text: error) }
+        if backups == nil && error == nil {
+          DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).frame(maxWidth: .infinity).padding(.vertical, 40)
+        }
+        if let backups {
+          McpSheetGroup {
+            ForEach(backups) { backup in
+              HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(title(backup)).font(Typography.scaled(15.5, .medium, relativeTo: .callout))
+                    .foregroundStyle(Palette.ink)
+                  Text(
+                    backup.first
+                      ? String(localized: "Its own servers, as you had them. Restoring this turns it off.")
+                      : String(localized: "\(backup.servers) servers through Kettu")
+                  )
+                  .font(Typography.scaled(12.5, relativeTo: .caption))
+                  .foregroundStyle(backup.first ? Palette.warning : Palette.ink3)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                  Task { await restore(backup) }
+                } label: {
+                  if working == backup.id {
+                    DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
+                  } else {
+                    Text("Restore")
+                  }
+                }
+                .buttonStyle(.secondary(.small))
+                .disabled(working != nil)
               }
+              .padding(.horizontal, 14).padding(.vertical, 11)
             }
-            Text("Changes made to the file since then are lost.")
-              .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.warning)
-              .padding(.horizontal, 32).padding(.top, 8)
-            HStack(spacing: 6) {
-              Image(icon: .lock).font(Typography.icon(13))
-              Text("Every backup is encrypted, its key kept in the keychain.")
-            }
-            .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
-            .padding(.horizontal, 32).padding(.top, 6)
           }
-        }
-        .padding(.bottom, 24)
-        .onGeometryChange(for: CGFloat.self) {
-          GeometrySafety.nonNegativeFinite($0.size.height)
-        } action: { measured in
-          if GeometrySafety.valueChangedMeaningfully(from: fit.content, to: measured) { fit.content = measured }
+          Text("Changes made to the file since then are lost.")
+            .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.warning)
+            .padding(.horizontal, 32).padding(.top, 8)
+          HStack(spacing: 6) {
+            Image(icon: .lock).font(Typography.icon(13))
+            Text("Every backup is encrypted, its key kept in the keychain.")
+          }
+          .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+          .padding(.horizontal, 32).padding(.top, 6)
         }
       }
-      .scrollBounceBehavior(.basedOnSize)
+      .padding(.bottom, 24)
     }
-    .modifier(McpFitted(fit: fit))
+    .drawerHeight(.fit)
     .task {
       do {
         backups = try await host.client.mcpTerminalBackups(row.target)
@@ -863,38 +824,10 @@ struct McpTerminalRestoreSheet: View {
       try await host.client.mcpTerminalRestore(row.target, backupId: backup.id)
       model.show(String(localized: "\(McpWords.short(row.file)) restored"))
       await McpLibrary.of(host).loadTerminal()
-      dismiss()
+      putAway()
     } catch {
       self.error = error.localizedDescription
       working = nil
     }
-  }
-}
-
-/// The heights a sheet measures so it opens as tall as what it holds.
-struct McpFit: Equatable {
-  var head: CGFloat = 0
-  var content: CGFloat = 0
-  var foot: CGFloat = 0
-}
-
-/// Opens a sheet as tall as its head, content and foot, up to the whole height, as `FittedSheet`.
-private struct McpFitted: ViewModifier {
-  let fit: McpFit
-  @State private var detent = PresentationDetent.medium
-
-  private var height: PresentationDetent {
-    if let total = GeometrySafety.fittedDetentHeight(
-      content: fit.content, extras: [fit.head, fit.foot], padding: 8
-    ) {
-      return .height(total)
-    }
-    return .medium
-  }
-
-  func body(content: Content) -> some View {
-    content
-      .presentationDetents([height, .large], selection: $detent)
-      .onChange(of: height) { if detent != .large { detent = height } }
   }
 }

@@ -52,6 +52,7 @@ vi.mock('@renderer/stores/git', async () => {
   git.store = create<GitState>(() => ({
     status: {},
     paneTab: {},
+    leftOut: {},
     repositories: {},
     repositoriesLoading: {},
     selectedRepo: {},
@@ -64,6 +65,7 @@ vi.mock('@renderer/stores/git', async () => {
     glabStateOf: () => null,
     refreshGitProject: () => {},
     loadProjectRepositories: async () => {},
+    setLeftOut: () => {},
   }
 })
 vi.mock('@renderer/stores/project-repos', () => ({

@@ -3,6 +3,7 @@
 // Ported 1:1 from Kettu for iOS BotRoutes.swift, BotPanelView.swift, BotTasksView.swift, and BotPage.swift.
 
 import { common } from '@kit.AbilityKit';
+import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import {
@@ -37,11 +38,12 @@ import {
   sshLevelTone,
 } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
-import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
+import { worktreeStrings } from '../theme/WorktreeStrings';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from './Scrim';
 
 /** Copies plain text to the HarmonyOS pasteboard and optionally shows a toast. */
 export function copyPlainText(text: string, toastMessage: string = ''): void {
@@ -148,20 +150,37 @@ export struct BotSshLevelPill {
 export struct BotNotDoneStatusDot {
   @Prop status: BotRequestStatus = 'failed';
   @Prop palette: ThemePalette;
-  @Prop dotSize: number = 6.5;
+  @Prop lang: AppLanguage = 'en';
+  @Prop textSizeIndex: number = 2;
 
-  private fill(): string {
+  private label(): string {
+    const zh = this.lang === 'zh-CN';
+    if (this.status === 'failed') return zh ? '失败' : 'Failed';
+    if (this.status === 'approval_timeout') return zh ? '已超时' : 'Timed out';
+    return zh ? '已停止' : 'Stopped';
+  }
+
+  private ink(): string {
     if (this.status === 'failed') return this.palette.dangerStrong;
     if (this.status === 'approval_timeout') return this.palette.warning;
-    return this.palette.ink3;
+    return this.palette.ink2;
+  }
+
+  private tint(): string {
+    if (this.status === 'failed') return this.palette.dangerTint;
+    if (this.status === 'approval_timeout') return this.palette.warningTint;
+    return this.palette.subtle;
   }
 
   build() {
-    Column()
-      .width(this.dotSize)
-      .height(this.dotSize)
-      .borderRadius(this.dotSize / 2)
-      .backgroundColor(this.fill());
+    Text(this.label())
+      .fontSize(scaledFont(11, this.textSizeIndex))
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.ink())
+      .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+      .borderRadius(999)
+      .backgroundColor(this.tint())
+      .maxLines(1);
   }
 }
 
@@ -260,14 +279,21 @@ export struct BotDeliveryDetailBlock {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop reduceMotion: boolean = false;
+  @Prop confirmsDiscard: boolean = true;
   onAction: (action: BotDeliveryAction) => void = () => {};
+
+  private requestDiscard(): void {
+    if (!this.confirmsDiscard) {
+      this.onAction('discard');
+      return;
+    }
+    confirmBotDiscard(this.getUIContext(), this.palette, this.lang, (): void => {
+      this.onAction('discard');
+    });
+  }
 
   private s() {
     return botV2Strings(this.lang);
-  }
-
-  private confirmDiscard(): void {
-    confirmBotDiscard(this.getUIContext(), this.palette, this.lang, (): void => this.onAction('discard'));
   }
 
   private stepColor(state: BotDeliveryStepState): string {
@@ -283,10 +309,7 @@ export struct BotDeliveryDetailBlock {
     if (this.delivery.choice === 'merge') {
       return this.s().mergedInto.replace('{base}', this.delivery.base ?? 'base');
     }
-    if (this.delivery.choice === 'push_pr') {
-      return this.s().pushedBranchForPr;
-    }
-    return this.s().changesDiscarded;
+    return this.s().pushedBranchForPr;
   }
 
   build() {
@@ -396,12 +419,18 @@ export struct BotDeliveryDetailBlock {
           .fontSize(scaledFont(12.5, this.textSizeIndex))
           .fontColor(this.palette.ink3)
           .width('100%');
+      } else if (this.delivery.choice === 'discard') {
+        Text(this.delivery.cleanedAt === undefined
+          ? worktreeStrings(this.lang).discardedKept : worktreeStrings(this.lang).discardedCleaned)
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .width('100%');
       } else if (this.delivery.cleanedAt !== undefined) {
         Text(this.s().worktreeCleanedUp)
           .fontSize(scaledFont(12.5, this.textSizeIndex))
           .fontColor(this.palette.ink3)
           .width('100%');
-      } else if (botDeliveryIsUnfinished(this.delivery)) {
+      } else if (botDeliveryIsUnfinished(this.delivery) && this.delivery.choice === undefined) {
         Column({ space: 8 }) {
           Text(this.s().deliveryUnfinishedNotice)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
@@ -441,12 +470,19 @@ export struct BotDeliveryDetailBlock {
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
               .enabled(!this.busy && !this.disabledState)
-              .onClick((): void => this.confirmDiscard());
+              .onClick((): void => this.requestDiscard());
           }
           .width('100%');
         }
         .width('100%');
-      } else if (botDeliveryAwaitsChoice(this.delivery)) {
+      } else if (botDeliveryAwaitsChoice(this.delivery) || botDeliveryIsUnfinished(this.delivery)) {
+        if (botDeliveryIsUnfinished(this.delivery)) {
+          Text(this.s().deliveryUnfinishedNotice)
+            .fontSize(scaledFont(12.5, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.att)
+            .width('100%');
+        }
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 5 }) {
@@ -497,7 +533,7 @@ export struct BotDeliveryDetailBlock {
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
             .enabled(!this.busy && !this.disabledState)
-            .onClick((): void => this.confirmDiscard());
+            .onClick((): void => this.requestDiscard());
         }
         .width('100%');
       } else if (botDeliveryCanHold(this.delivery)) {
@@ -569,11 +605,7 @@ export struct BotPausedCallsSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: this.palette.scrim, onBack: (): void => this.onDismiss() });
 
       Column({ space: 0 }) {
         Row() {

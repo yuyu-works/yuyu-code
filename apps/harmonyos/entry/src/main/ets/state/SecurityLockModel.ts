@@ -222,3 +222,78 @@ export function mapUserAuthResultCode(code: number): AuthAttemptOutcome {
       return 'error';
   }
 }
+
+export interface GuardedPrefsChange {
+  prefs: SecurityLockPrefs;
+  changed: boolean;
+  outcome: AuthAttemptOutcome;
+}
+
+export async function applyGuardedTimeoutChange(
+  current: SecurityLockPrefs,
+  nextMs: number,
+  locked: boolean,
+  cap: BiometricCapability,
+  authenticate: (allowPinFallback: boolean) => Promise<AuthAttemptOutcome>,
+): Promise<GuardedPrefsChange> {
+  const normalized = normalizeTimeoutMs(nextMs);
+  if (current.timeoutMs === normalized) {
+    return { prefs: current, changed: false, outcome: 'success' };
+  }
+  if (current.enabled) {
+    if (locked) {
+      return { prefs: current, changed: false, outcome: 'canceled' };
+    }
+    if (!hasAnyEnrolledAuth(cap)) {
+      return { prefs: current, changed: false, outcome: 'notEnrolled' };
+    }
+    const outcome = await authenticate(current.allowPinFallback);
+    if (outcome !== 'success') {
+      return { prefs: current, changed: false, outcome };
+    }
+  }
+  return {
+    prefs: {
+      enabled: current.enabled,
+      timeoutMs: normalized,
+      allowPinFallback: current.allowPinFallback,
+      hideInRecents: current.hideInRecents,
+    },
+    changed: true,
+    outcome: 'success',
+  };
+}
+
+export async function applyGuardedPinFallbackChange(
+  current: SecurityLockPrefs,
+  nextAllow: boolean,
+  locked: boolean,
+  cap: BiometricCapability,
+  authenticate: (allowPinFallback: boolean) => Promise<AuthAttemptOutcome>,
+): Promise<GuardedPrefsChange> {
+  if (current.allowPinFallback === nextAllow) {
+    return { prefs: current, changed: false, outcome: 'success' };
+  }
+  if (current.enabled) {
+    if (locked) {
+      return { prefs: current, changed: false, outcome: 'canceled' };
+    }
+    if (!hasAnyEnrolledAuth(cap)) {
+      return { prefs: current, changed: false, outcome: 'notEnrolled' };
+    }
+    const outcome = await authenticate(current.allowPinFallback);
+    if (outcome !== 'success') {
+      return { prefs: current, changed: false, outcome };
+    }
+  }
+  return {
+    prefs: {
+      enabled: current.enabled,
+      timeoutMs: current.timeoutMs,
+      allowPinFallback: nextAllow,
+      hideInRecents: current.hideInRecents,
+    },
+    changed: true,
+    outcome: 'success',
+  };
+}

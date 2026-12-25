@@ -19,7 +19,7 @@ extension AppRoute {
   var sampleAnswer: SampleAnswer? {
     switch self {
     case .session, .hosts, .host, .hostProjects, .hostSessions, .project, .noProject, .archivedSessions, .usage,
-      .planLimits, .overview, .inboxDetail, .search, .settings, .you(.servers):
+      .overview, .inboxDetail, .search, .settings, .you(.servers):
       nil
     case .addComputer, .ownRelayDiscovery: .leave(.addComputer)
     case .you(.account): .leave(.signIn)
@@ -34,7 +34,7 @@ extension AppModel {
   var sampleToastInset: CGFloat? {
     guard isSample else { return nil }
     if selection == nil {
-      guard case .session = paths[.sessions]?.last else { return nil }
+      guard case .session = paths[.home]?.last else { return nil }
     }
     return sampleDockHeight + 12
   }

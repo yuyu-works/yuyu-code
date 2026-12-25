@@ -307,7 +307,7 @@ internal fun OverviewPanoramaView(
                 }
                 val liveTile: @Composable (Modifier) -> Unit = { m ->
                     PulseLiveCard(
-                        liveJobs = liveJobs,
+                        liveJobs = remember(liveJobs) { runningLiveJobs(liveJobs) },
                         onClick = { scope.launch { listState.animateScrollToItem(1) } },
                         modifier = m,
                     )
@@ -728,15 +728,14 @@ private fun PulseLiveCard(
 ) {
     val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
-    val atWork = remember(liveJobs) { runningOverviewLiveJobs(liveJobs) }
-    val breakdown = remember(atWork, langVersion) {
-        if (atWork.isEmpty()) {
+    val breakdown = remember(liveJobs, langVersion) {
+        if (liveJobs.isEmpty()) {
             YuyuStrings.t("All agents are idle")
         } else {
-            val wf = atWork.count { it.kind == OverviewLiveJobKind.Workflow }
-            val bot = atWork.count { it.kind == OverviewLiveJobKind.Bot }
-            val sess = atWork.count { it.kind == OverviewLiveJobKind.Session }
-            val rt = atWork.count { it.kind == OverviewLiveJobKind.Routine }
+            val wf = liveJobs.count { it.kind == OverviewLiveJobKind.Workflow }
+            val bot = liveJobs.count { it.kind == OverviewLiveJobKind.Bot }
+            val sess = liveJobs.count { it.kind == OverviewLiveJobKind.Session }
+            val rt = liveJobs.count { it.kind == OverviewLiveJobKind.Routine }
             buildList {
                 if (wf > 0) add(YuyuStrings.tf("%lld workflow", wf.toLong()))
                 if (bot > 0) add(YuyuStrings.tf("%lld Bot", bot.toLong()))
@@ -758,7 +757,7 @@ private fun PulseLiveCard(
                 color = colors.ink3,
                 maxLines = 1,
             )
-            if (atWork.isNotEmpty()) {
+            if (liveJobs.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .size(7.dp)
@@ -772,12 +771,12 @@ private fun PulseLiveCard(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "${atWork.size}",
+                text = "${liveJobs.size}",
                 style = YuyuType.navTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.SemiBold).tabular,
                 color = colors.ink,
             )
             Text(
-                text = YuyuStrings.t("jobs (overview)"),
+                text = YuyuStrings.t(if (liveJobs.size == 1) "job (overview)" else "jobs (overview)"),
                 style = YuyuType.tag,
                 color = colors.ink3,
                 modifier = Modifier.padding(bottom = 2.dp),
@@ -1178,7 +1177,7 @@ private fun PanoramaLiveJobRow(
     val dotColor = when (job.state) {
         OverviewLiveJobState.NeedsYou -> colors.attDot
         OverviewLiveJobState.Running -> colors.ok
-        OverviewLiveJobState.Queued, OverviewLiveJobState.Paused -> colors.faint
+        OverviewLiveJobState.Background, OverviewLiveJobState.Queued, OverviewLiveJobState.Paused -> colors.faint
     }
     val elapsed = if (job.startedAtMs > 0L) formatElapsedSince(job.startedAtMs.toDouble()) else ""
 
@@ -1522,10 +1521,10 @@ private fun PanoramaBotsSection(
                     nowMs = nowMs.toDouble(),
                 )
                 val needsYou = state.waitingBotWorkCount(bot.id) > 0
-                val (statusLabel, statusDot) = when {
-                    needsYou -> YuyuStrings.t("Needs you") to colors.attDot
-                    activeJobs > 0 -> YuyuStrings.t("Busy") to colors.ok
-                    else -> YuyuStrings.t("Idle") to colors.faint
+                val statusLabel = when {
+                    needsYou -> YuyuStrings.t("Needs you")
+                    activeJobs > 0 -> YuyuStrings.t("Busy")
+                    else -> YuyuStrings.t("Idle")
                 }
                 Row(
                     modifier = Modifier
@@ -1562,22 +1561,11 @@ private fun PanoramaBotsSection(
                             maxLines = 1,
                         )
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(statusDot),
-                        )
-                        Text(
-                            text = statusLabel,
-                            style = YuyuType.tag,
-                            color = colors.ink2,
-                        )
-                    }
+                    Text(
+                        text = statusLabel,
+                        style = YuyuType.tag,
+                        color = colors.ink2,
+                    )
                 }
             }
         }

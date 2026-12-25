@@ -296,21 +296,18 @@ const removals: {
   {
     what: 'deleting it, which its agent cannot do',
     options: { agentEnv: { FAKE_AGENT_WITHOUT: 'delete' } },
-    remove: ({ window }, sessionId) => window.request('sessions.delete', { sessionId }),
+    remove: async ({ window }, sessionId) => {
+      await window.request('sessions.delete', { sessionId })
+    },
   },
   {
-    what: 'the days that archived work stays',
+    what: 'deleting a Bot job, which its agent cannot do',
+    options: { agentEnv: { FAKE_AGENT_WITHOUT: 'delete' } },
     session: async ({ botWithJob }) => (await botWithJob()).work,
-    remove: async ({ host, window }, sessionId) => {
-      // One a window shows would stay.
-      await window.request('sessions.show', { sessionIds: [] })
-      await window.request('sessions.unwatch', { sessionId })
-      await window.request('sessions.archive', { sessionId })
-      vi.setSystemTime(Date.now() + 8 * DAY_MS)
-      const pass = () => host.host.sessions.pruneArchivedBotWork({ retentionDays: 7 })
-      await expect
-        .poll(async () => (await pass()).prunedSessionIds, { timeout: 10_000 })
-        .toEqual([sessionId])
+    remove: async ({ window }, sessionId) => {
+      const { requests } = await window.request('bots.list', undefined)
+      const request = requests.find((item) => item.sessionId === sessionId)!
+      await window.request('bots.deleteRequests', { requestIds: [request.id] })
     },
   },
 ]

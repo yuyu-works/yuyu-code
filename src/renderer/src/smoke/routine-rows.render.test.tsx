@@ -4,7 +4,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { RoutineChanges, RoutineView } from '@shared/routines'
+import type { RoutineDelivery } from '@shared/routine-delivery'
+import type { RoutineChanges, RoutineView, RunView } from '@shared/routines'
 import { Root } from '@renderer/app/root'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -234,5 +235,150 @@ describe.each([
     })
     await settle()
     expect(document.activeElement).toBe(inRow(next, '[data-routine-row]'))
+  })
+})
+
+describe('Existing routine delivery, hold notice and run delivery', () => {
+  const id = 'r-000000000001'
+  const botId = 'release-bot'
+  const target: RoutineDelivery = {
+    botId,
+    channelKey: 'telegram',
+    chatId: 'chat-1',
+    direct: true,
+    channelTitle: 'Telegram',
+    chatTitle: 'Alice',
+  }
+
+  it('shows and updates delivery chat, shows hold notice, and renders run delivery lines', async () => {
+    seed('en')
+    const setDeliveryCalls: Array<{ routineId: string; to: unknown }> = []
+    let seededRuns: RunView[] = []
+    const api = window.kettu as unknown as Record<string, unknown>
+    const request = (method: string, params: Record<string, unknown>) => {
+      if (method === 'routines.deliveryTargets') {
+        return Promise.resolve({ targets: [target], blocked: [] })
+      }
+      if (method === 'routines.setDelivery') {
+        setDeliveryCalls.push({
+          routineId: String(params.routineId),
+          to: params.to,
+        })
+        const current = useRoutinesStore.getState().byId[id]!
+        return Promise.resolve({
+          ...current,
+          deliverTo: params.to ? target : undefined,
+        })
+      }
+      if (method === 'routines.runs') {
+        return Promise.resolve({ runs: seededRuns, total: seededRuns.length, older: null })
+      }
+      return Promise.resolve(undefined)
+    }
+    api.agents = new Proxy({} as Record<PropertyKey, unknown>, {
+      get: (_target, key) => (key === 'request' ? request : () => () => {}),
+    })
+
+    const sentRun: RunView = {
+      id: 'run-sent',
+      routineId: id,
+      trigger: 'schedule',
+      count: 1,
+      status: 'succeeded',
+      reason: null,
+      scheduledFor: Date.now() - 120_000,
+      startedAt: Date.now() - 120_000,
+      endedAt: Date.now() - 100_000,
+      workingMs: 20_000,
+      stopReason: 'end_turn',
+      error: null,
+      sessionId: null,
+      session: null,
+      output: 'All green',
+      usage: null,
+      changedFiles: [],
+      seen: true,
+      delivery: {
+        direct: true,
+        channelTitle: 'Telegram',
+        chatTitle: 'Alice',
+        state: 'sent',
+        at: Date.now() - 99_000,
+      },
+    }
+    const failedRun: RunView = {
+      ...sentRun,
+      id: 'run-failed',
+      scheduledFor: Date.now() - 240_000,
+      startedAt: Date.now() - 240_000,
+      endedAt: Date.now() - 220_000,
+      output: 'Checked build',
+      delivery: {
+        direct: false,
+        channelTitle: 'Telegram',
+        chatTitle: 'Release group',
+        state: 'failed',
+        error: 'Bot was kicked',
+        at: Date.now() - 219_000,
+      },
+    }
+
+    seededRuns = [sentRun, failedRun]
+    act(() => {
+      useRoutinesStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          [id]: {
+            ...s.byId[id]!,
+            botId,
+            hold: { level: 'read', outside: true },
+          },
+        },
+        runs: {
+          ...s.runs,
+          [id]: {
+            items: [sentRun, failedRun],
+            older: null,
+            loading: false,
+            error: null,
+          },
+        },
+      }))
+      openRoutine(id)
+    })
+
+    render(<Root />)
+    await settle()
+
+    // Hold notice is visible on the detail page.
+    expect(document.body.textContent).toContain(
+      'Someone outside Yuyu Code asked for this routine or for a change to it.',
+    )
+
+    // Run delivery status lines are rendered with data-delivery states.
+    const deliveries = [...document.querySelectorAll<HTMLElement>('[data-delivery]')]
+    expect(deliveries.map((el) => el.dataset.delivery)).toEqual(['sent', 'failed'])
+    expect(deliveries[0]!.textContent).toContain('Sent to Telegram · Private chat.')
+    expect(deliveries[1]!.textContent).toContain(
+      'Not sent to Telegram · Release group. Bot was kicked',
+    )
+
+    // DeliveryField is present in RoutineSettings and saves via routines.setDelivery.
+    const deliveryLine = [...document.querySelectorAll<HTMLElement>('.k-set__line')].find(
+      (item) => item.querySelector('span')?.textContent === 'When a run ends, send to',
+    )!
+    expect(deliveryLine).toBeTruthy()
+    fireEvent.click(deliveryLine)
+    await settle()
+    fireEvent.click(
+      screen.getByRole('menuitemradio', { name: /Telegram · Private chat with Alice/ }),
+    )
+    await settle()
+    expect(setDeliveryCalls).toEqual([
+      {
+        routineId: id,
+        to: { botId, channelKey: 'telegram', chatId: 'chat-1' },
+      },
+    ])
   })
 })

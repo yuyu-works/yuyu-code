@@ -85,6 +85,8 @@ import { TaskStepsCard, WorkflowSheet } from '../components/WorkflowSheet';
 import { resolveNewWorktree } from '../components/WorktreeSheet';
 import type { WorktreeDraftChoice } from '../components/WorktreeSheet';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 type NewSessionModeTab = 'session' | 'workflow';
 
@@ -93,6 +95,8 @@ interface RawGitStatusChanges {
   unstaged?: number;
   untracked?: number;
   conflicted?: number;
+  /** Each changed file once; absent on older computers. */
+  changed?: number;
 }
 
 interface RawGitStatusHead {
@@ -131,7 +135,7 @@ export struct NewSessionPage {
   onOpenArtifactsTab?: () => void;
   onAddComputer?: () => void;
 
-  @State modeTab: NewSessionModeTab = 'session';
+  @State @Watch('keepOptions') modeTab: NewSessionModeTab = 'session';
   @State browsingFolders: boolean = false;
   @State showComputerSheet: boolean = false;
   @State showProjectSheet: boolean = false;
@@ -139,29 +143,29 @@ export struct NewSessionPage {
   @State showImportSheet: boolean = false;
   @State showWorktreeSheet: boolean = false;
   @State worktreeSettingsOpen: boolean = false;
-  @State worktreeChoice: WorktreeDraftChoice = { mode: 'local', base: '', branch: '' };
+  @State @Watch('keepOptions') worktreeChoice: WorktreeDraftChoice = { mode: 'local', base: '', branch: '' };
   @State showWorkflowSheet: boolean = false;
-  @State selectedWorkflowId: string = '';
-  @State taskPace: WorkflowPace = 'balanced';
-  @State taskPins: Record<string, StepPick> = {};
+  @State @Watch('keepOptions') selectedWorkflowId: string = '';
+  @State @Watch('keepOptions') taskPace: WorkflowPace = 'balanced';
+  @State @Watch('keepOptions') taskPins: Record<string, StepPick> = {};
   @State pickingStep: WorkflowStep | undefined = undefined;
   @State previewArtifact: ArtifactSummary | null = null;
   @State prompt: string = '';
   @State hostId: string = '';
   @State agents: LiveAgent[] = [];
-  @State agentId: string = '';
+  @State @Watch('keepOptions') agentId: string = '';
   @State projects: LiveProject[] = [];
-  @State projectPath: string | null = null;
-  @State noProject: boolean = false;
+  @State @Watch('keepOptions') projectPath: string | null = null;
+  @State @Watch('keepOptions') noProject: boolean = false;
   @State projectMissingOnSwitch: boolean = false;
   @State projectSwitchNote: string = '';
   @State agentSwitchNote: string = '';
   @State gitBranch: string = '';
   @State gitChangeCount: number = 0;
-  @State picks: Map<string, string | boolean> = new Map();
+  @State @Watch('keepOptions') picks: Map<string, string | boolean> = new Map();
   @State preparedId: string = '';
-  @State draftProviderSet: boolean = false;
-  @State draftProvider: SessionProviderView | null = null;
+  @State @Watch('keepOptions') draftProviderSet: boolean = false;
+  @State @Watch('keepOptions') draftProvider: SessionProviderView | null = null;
   @State loading: boolean = false;
   @State starting: boolean = false;
   @State failed: boolean = false;
@@ -177,6 +181,8 @@ export struct NewSessionPage {
   private mentionGen: number = 0;
 
   private visible: boolean = false;
+  // False while a computer's agents and projects load: what the page shows then was not chosen.
+  private optionsReady: boolean = false;
   private hostOnline: boolean = false;
   private generation: number = 0;
 
@@ -194,9 +200,10 @@ export struct NewSessionPage {
       this.selectedWorkflowId = this.initialWorkflowId;
       this.modeTab = 'workflow';
     }
-    const owner = this.store.newSessionDraftHost();
+    const draftHost = this.store.newSessionDraftHost();
+    const owner = this.hosts.some((h: HostSummary): boolean => h.id === draftHost) ? draftHost : undefined;
     const selected = (this.initialHostId.length > 0 ? this.initialHostId : undefined)
-      ?? this.store.selectedHostId ?? owner ?? this.onlineHosts()[0]?.id ?? this.hosts[0]?.id;
+      ?? owner ?? this.store.selectedHostId ?? this.onlineHosts()[0]?.id ?? this.hosts[0]?.id;
     if (selected !== undefined) void this.chooseHost(selected, false);
   }
 
@@ -210,7 +217,8 @@ export struct NewSessionPage {
 
   aboutToDisappear(): void {
     this.visible = false;
-    this.store.flushNewDraft();
+    this.keepOptions();
+    this.store.flushDraft(NEW_SESSION_DRAFT);
     this.generation++;
     this.mentionGen++;
     this.discardCurrentPrepared(this.hostId);
@@ -218,6 +226,59 @@ export struct NewSessionPage {
 
   private lang(): AppLanguage {
     return this.strings.language;
+  }
+
+  keepOptions(): void {
+    if (!this.optionsReady) return;
+    const picks: Record<string, string | boolean> = {};
+    this.picks.forEach((value: string | boolean, key: string): void => { picks[key] = value; });
+    this.store.setDraftOptions(NEW_SESSION_DRAFT, {
+      hostId: this.hostId,
+      agentId: this.agentId,
+      projectPath: this.project()?.path,
+      noProject: this.noProject,
+      picks,
+      provider: this.draftProviderSet ? this.draftProvider : undefined,
+      worktree: {
+        mode: this.worktreeChoice.mode, base: this.worktreeChoice.base, branch: this.worktreeChoice.branch,
+      },
+      workflowId: this.modeTab === 'workflow' ? this.selectedWorkflowId : undefined,
+      pace: this.taskPace,
+      pins: this.taskPins,
+    });
+  }
+
+  /** Puts back what was chosen for the draft, as far as this computer still offers it. */
+  private restoreOptions(): void {
+    const saved = this.initialPrompt.length > 0 ? undefined : this.store.draftOptions(NEW_SESSION_DRAFT);
+    if (saved === undefined || saved.hostId !== this.hostId) return;
+    if (!this.initialNoProject && this.initialProjectPath.length === 0) {
+      if (saved.noProject === true) {
+        this.noProject = true;
+        this.projectPath = null;
+      } else if (this.projects.some((p: LiveProject): boolean => p.path === saved.projectPath)) {
+        this.noProject = false;
+        this.projectPath = saved.projectPath ?? null;
+      }
+    }
+    if (saved.worktree !== undefined && saved.projectPath !== undefined && saved.projectPath === this.project()?.path) {
+      this.worktreeChoice = { mode: saved.worktree.mode, base: saved.worktree.base, branch: saved.worktree.branch };
+    }
+    if (this.initialWorkflowId.length === 0 && saved.workflowId !== undefined) {
+      this.selectedWorkflowId = saved.workflowId;
+      this.taskPace = saved.pace ?? this.taskPace;
+      this.taskPins = saved.pins ?? {};
+      this.modeTab = 'workflow';
+    }
+    if (saved.agentId === undefined || !this.agents.some((a: LiveAgent): boolean => a.id === saved.agentId)) return;
+    this.agentId = saved.agentId;
+    this.picks = new Map<string, string | boolean>(Object.entries(saved.picks ?? {}));
+    const provider = saved.provider;
+    if (provider === null || (provider !== undefined &&
+      this.store.providerForHost(this.hostId, provider.providerId) !== undefined)) {
+      this.draftProviderSet = true;
+      this.draftProvider = provider;
+    }
   }
 
   private onlineHosts(): HostSummary[] {
@@ -438,6 +499,7 @@ export struct NewSessionPage {
 
     this.generation++;
     const generation = this.generation;
+    this.optionsReady = false;
     this.browsingFolders = false;
     this.hostId = id;
     this.hostOnline = this.host() !== undefined;
@@ -524,9 +586,12 @@ export struct NewSessionPage {
         if (!this.noProject && this.projectPath === null && activeProjects.length > 0) {
           this.projectPath = activeProjects[0].path;
         }
+        this.restoreOptions();
       }
 
       this.loading = false;
+      this.optionsReady = true;
+      this.keepOptions();
       void this.prepare();
       void this.refreshGitSummary();
     } catch {
@@ -552,7 +617,7 @@ export struct NewSessionPage {
         this.gitBranch = data.head?.branch ?? '';
         if (data.changes !== undefined) {
           const c = data.changes;
-          this.gitChangeCount = (c.staged ?? 0) + (c.unstaged ?? 0) + (c.untracked ?? 0) + (c.conflicted ?? 0);
+          this.gitChangeCount = c.changed ?? (c.staged ?? 0) + (c.unstaged ?? 0) + (c.untracked ?? 0) + (c.conflicted ?? 0);
         }
       }
     } catch {
@@ -917,7 +982,7 @@ export struct NewSessionPage {
             colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
             inactiveColor: this.palette.card,
           });
-        YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+        BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
       }
       .width(38)
       .height(38)
@@ -1493,11 +1558,7 @@ export struct NewSessionPage {
       // Inline Artifact preview overlay when parent does not wire onOpenArtifact
       if (this.previewArtifact !== null) {
         Stack({ alignContent: Alignment.Bottom }) {
-          Column()
-            .width('100%')
-            .height('100%')
-            .backgroundColor('#55000000')
-            .onClick((): void => { this.previewArtifact = null; });
+          Scrim({ tint: '#55000000', onBack: (): void => { this.previewArtifact = null; } });
           Column({ space: 10 }) {
             Row() {
               Text(this.previewArtifact.title)

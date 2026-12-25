@@ -16,6 +16,7 @@ import androidx.core.graphics.withClip
 import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.LightYuyuColors
+import com.anzhiyu.yuyucode.android.theme.previewDrawableRes
 import com.anzhiyu.yuyucode.android.theme.rasterizeAgentMarkBitmap
 import java.util.concurrent.ConcurrentHashMap
 
@@ -68,15 +69,20 @@ internal class LiveUpdateIconRasterizer(private val context: Context) {
 
     /**
      * Circular badge large icon for expanded Live Update cards: renders the official colored
-     * harness mark or Kettu's Fox brand icon for heterogeneous / redacted cards.
+     * harness mark or the chosen Kettu app icon for heterogeneous / redacted cards.
      */
-    fun largeIcon(agentId: String?, useBrandFallback: Boolean, isDark: Boolean): Bitmap {
+    fun largeIcon(
+        agentId: String?,
+        useBrandFallback: Boolean,
+        isDark: Boolean,
+        appIcon: YuyuAppIcon,
+    ): Bitmap {
         val harness = if (useBrandFallback || agentId.isNullOrBlank()) {
             "__kettu__"
         } else {
             agentId.substringBefore("~")
         }
-        val key = "$harness|$isDark"
+        val key = "$harness|$isDark|${appIcon.key}"
         return largeBitmapCache.getOrPut(key) {
             val palette = if (isDark) DarkYuyuColors else LightYuyuColors
             if (harness != "__kettu__") {
@@ -98,7 +104,7 @@ internal class LiveUpdateIconRasterizer(private val context: Context) {
                     )
                 }
             }
-            renderBrandCircle(LARGE_ICON_PX, fallbackFillColor = palette.fox.toArgb())
+            renderBrandCircle(LARGE_ICON_PX, appIcon, fallbackFillColor = palette.fox.toArgb())
         }
     }
 
@@ -110,13 +116,14 @@ internal class LiveUpdateIconRasterizer(private val context: Context) {
         useBrandFallback: Boolean,
         accentColor: Int,
         isDark: Boolean,
+        appIcon: YuyuAppIcon,
     ): Icon {
         val harness = if (useBrandFallback || agentId.isNullOrBlank()) {
             "__kettu__"
         } else {
             agentId.substringBefore("~")
         }
-        val key = "$harness|$accentColor|$isDark"
+        val key = "$harness|$accentColor|$isDark|${appIcon.key}"
         val bitmap = trackerBitmapCache.getOrPut(key) {
             val palette = if (isDark) DarkYuyuColors else LightYuyuColors
             if (harness != "__kettu__") {
@@ -140,6 +147,7 @@ internal class LiveUpdateIconRasterizer(private val context: Context) {
             }
             renderBrandCircle(
                 sizePx = TRACKER_ICON_PX,
+                appIcon = appIcon,
                 ringColor = accentColor,
                 ringStrokePx = 2.5f,
                 fallbackFillColor = palette.fox.toArgb(),
@@ -183,6 +191,7 @@ internal class LiveUpdateIconRasterizer(private val context: Context) {
 
     private fun renderBrandCircle(
         sizePx: Int,
+        appIcon: YuyuAppIcon,
         ringColor: Int = 0,
         ringStrokePx: Float = 0f,
         fallbackFillColor: Int,
@@ -194,7 +203,7 @@ internal class LiveUpdateIconRasterizer(private val context: Context) {
             addCircle(radius, radius, radius - ringStrokePx / 2f, Path.Direction.CW)
         }
         canvas.withClip(clipPath) {
-            val drawable = ContextCompat.getDrawable(context, R.drawable.app_icon_preview_yuyu)
+            val drawable = ContextCompat.getDrawable(context, appIcon.previewDrawableRes())
                 ?: ContextCompat.getDrawable(context, R.mipmap.ic_launcher)
             if (drawable != null) {
                 drawable.bounds = Rect(0, 0, sizePx, sizePx)

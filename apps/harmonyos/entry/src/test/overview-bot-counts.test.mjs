@@ -204,6 +204,7 @@ const makeStore = (overrides = {}) => ({
   botById(hostId, botId) {
     return this.bots.find((b) => b.hostId === hostId && b.id === botId);
   },
+  botAvatarUrl: () => '',
   pendingBotDeliveries: () => [],
   sessionById: () => undefined,
   unreadOpenAgentInboxCount: () => 0,

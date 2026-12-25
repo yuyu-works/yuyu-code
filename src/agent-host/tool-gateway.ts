@@ -73,8 +73,7 @@ export const STEP_CORE_TOOLS: ReadonlySet<string> = new Set([
 
 export const GATEWAY: Tool = {
   name: GATEWAY_TOOL,
-  description:
-    'Runs a Kettu tool not in your function list; leave out arguments to read its arguments.',
+  description: 'Runs a Kettu tool not listed here; omit arguments to read its arguments.',
   inputSchema: {
     type: 'object',
     properties: { tool: { type: 'string' }, arguments: { type: 'object' } },
@@ -289,13 +288,26 @@ export function withTextFallback(result: CallToolResult): CallToolResult {
   return { ...result, content: [...result.content, { type: 'text', text }] }
 }
 
+/** The most tool names an unknown-tool error lists. */
+const UNKNOWN_LISTED = 50
+
 /** A gateway call that names no tool the session can use, with the names it can. */
 export function unknownTool(name: string, tools: readonly Tool[]): CallToolResult {
   const names = tools.map((tool) => tool.name).filter((tool) => tool !== GATEWAY_TOOL)
-  const text =
-    names.length === 0
-      ? `${name} is not a ${PRODUCT_NAME} tool this session can use. This session has no ${PRODUCT_NAME} tools enabled.`
-      : `${name} is not a ${PRODUCT_NAME} tool this session can use. Its tools: ${names.join(', ')}.`
+  if (names.length === 0) {
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `${name} is not a ${PRODUCT_NAME} tool this session can use. This session has no ${PRODUCT_NAME} tools enabled.`,
+        },
+      ],
+      isError: true,
+    }
+  }
+  const shown = names.slice(0, UNKNOWN_LISTED)
+  const more = names.length > UNKNOWN_LISTED ? `, and ${names.length - UNKNOWN_LISTED} more` : ''
+  const text = `${name} is not a ${PRODUCT_NAME} tool this session can use. Its tools: ${shown.join(', ')}${more}.`
   return { content: [{ type: 'text', text }], isError: true }
 }
 

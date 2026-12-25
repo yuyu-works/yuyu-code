@@ -1815,6 +1815,11 @@ data class PluginSetting(
 
     val id: String get() = key
     val isSecret: Boolean get() = type == "secret"
+    val isSelect: Boolean get() = type == "select"
+
+    /** Whether [value] can be set: a choice takes only what it lists. */
+    fun offers(value: String): Boolean = !isSelect || options.orEmpty().any { it.value == value }
+
     val defaultValue: PluginSettingValue? get() = PluginSettingValue.fromJson(default)
 
     fun shownTitle(locale: String): String =
@@ -2221,6 +2226,101 @@ data class PluginTag(
     }
 }
 
+/** What a plugin's skill or command lets an agent do without asking. */
+@Serializable
+data class PluginAllowance(
+    val item: String = "skill",
+    val name: String = "",
+    val kind: String = "tool",
+    val what: String = "",
+    val high: Boolean = false,
+    val digest: String? = null,
+) {
+    val shownItem: String get() = if (item == "command") "/$name" else name
+
+    companion object {
+        /** Groups allowances by kind/what and places high-risk entries first. */
+        fun listed(allowances: List<PluginAllowance>): List<PluginAllowanceRow> {
+            val grouped = linkedMapOf<String, MutableAllowanceRow>()
+            for (a in allowances) {
+                val key = "${a.kind}:${a.what}"
+                val row = grouped.getOrPut(key) {
+                    MutableAllowanceRow(kind = a.kind, what = a.what, high = a.high, items = mutableListOf())
+                }
+                if (a.high) row.high = true
+                val shown = a.shownItem
+                if (shown.isNotBlank() && shown !in row.items) row.items.add(shown)
+            }
+            return grouped.values
+                .map { PluginAllowanceRow(kind = it.kind, what = it.what, high = it.high, items = it.items.toList()) }
+                .sortedWith(compareByDescending<PluginAllowanceRow> { it.high })
+        }
+    }
+
+    private class MutableAllowanceRow(
+        val kind: String,
+        val what: String,
+        var high: Boolean,
+        val items: MutableList<String>,
+    )
+}
+
+/** Deduplicated row displayed for plugin auto-allowances. */
+data class PluginAllowanceRow(
+    val kind: String,
+    val what: String,
+    val high: Boolean,
+    val items: List<String>,
+) {
+    val displayText: String
+        get() = what.ifBlank {
+            if (items.isNotEmpty()) "${items.joinToString(", ")} (?)" else "(?)"
+        }
+}
+
+/** One bundled native program entry declared by a plugin. */
+@Serializable
+data class PluginProgram(
+    val platform: String = "",
+    val arch: String = "",
+    val run: String? = null,
+    val url: String? = null,
+    val path: String? = null,
+    val size: Long? = null,
+) {
+    val displayName: String
+        get() {
+            val raw = run ?: path ?: url ?: ""
+            val tail = raw.substringAfterLast('/')
+            return tail.ifBlank { listOf(platform, arch).filter { it.isNotBlank() }.joinToString(" ") }
+        }
+}
+
+/** Bundled native programs declared under `contents.programs`. */
+@Serializable
+data class PluginNative(
+    val source: String = "",
+    val start: String = "demand",
+    val headless: Boolean = false,
+    val programs: List<PluginProgram> = emptyList(),
+)
+
+/** Host-selected bundled program summary attached to a [PluginPlan]. */
+@Serializable
+data class PlannedProgram(
+    val bar: String? = null,
+    val own: PluginProgram? = null,
+)
+
+/** MCP server added or modified by a held plugin update. */
+@Serializable
+data class PluginHeldServer(
+    val name: String,
+    val type: String = "stdio",
+    val runs: String = "",
+    val change: String = "added",
+)
+
 /** 静态检查解析出的插件包内容清单。 */
 @Serializable
 data class PluginContents(
@@ -2243,6 +2343,9 @@ data class PluginContents(
     val workflows: List<PluginItem> = emptyList(),
     val themes: List<PluginItem> = emptyList(),
     val templates: List<PluginItem> = emptyList(),
+    val allows: List<PluginAllowance> = emptyList(),
+    val native: Boolean? = null,
+    val programs: PluginNative? = null,
     val script: Script? = null,
     val permissions: List<String> = emptyList(),
     val events: List<String> = emptyList(),
@@ -2264,6 +2367,9 @@ data class PluginContents(
     val hooks: Boolean = false,
     val warnings: List<String> = emptyList(),
 ) {
+    val hasNativeProgram: Boolean
+        get() = native == true || programs != null
+
     @Serializable
     data class Script(
         val entry: String,
@@ -2302,6 +2408,9 @@ data class PluginHeldUpdate(
     val script: Boolean = false,
     val permissions: List<String> = emptyList(),
     val declared: List<String>? = null,
+    val servers: List<PluginHeldServer> = emptyList(),
+    val native: Boolean? = null,
+    val allows: List<PluginAllowance> = emptyList(),
     val foundAt: Double = 0.0,
 ) {
     val unchanged: List<String> get() = (declared ?: emptyList()).filter { it !in permissions }
@@ -2406,7 +2515,11 @@ data class PluginPlan(
     val blocked: String? = null,
     /** 因同名被跳过的技能列表；旧宿主省略时为 null。 */
     val skipped: List<PluginSkippedSkill>? = null,
-)
+    val program: PlannedProgram? = null,
+) {
+    val hasNativeProgram: Boolean
+        get() = contents.hasNativeProgram || program != null
+}
 
 /** 插件脚本权限的风险等级。 */
 enum class PluginRisk(val level: Int) {
@@ -2445,15 +2558,10 @@ data class PluginPermission(
 
     val risk: PluginRisk
         get() = when (kind) {
+            Kind.SESSIONS_SUMMARY, Kind.TOOLS -> PluginRisk.NORMAL
             Kind.PROMPT_ATTACH, Kind.REQUESTS_CHECK -> PluginRisk.CAUTION
-            Kind.SESSIONS_CONTENT,
-            Kind.REQUESTS_ANSWER,
-            Kind.SESSIONS_START,
-            Kind.BOTS_BRIDGE,
-            Kind.NETWORK_CUSTOM,
-            Kind.KETTU_CONNECTOR,
-            -> PluginRisk.HIGH
-            else -> PluginRisk.NORMAL
+            Kind.NETWORK -> if (domain.isNullOrBlank() || domain == "*") PluginRisk.HIGH else PluginRisk.NORMAL
+            else -> PluginRisk.HIGH
         }
 
     companion object {

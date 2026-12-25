@@ -304,17 +304,11 @@ export struct RequestWaitingFooter {
 
   build() {
     Row({ space: 8 }) {
-      Row({ space: 6 }) {
-        Column()
-          .width(7)
-          .height(7)
-          .borderRadius(3.5)
-          .backgroundColor(this.palette.attDot);
-        Text(this.text.length > 0 ? this.text : requestStrings(this.lang).waitingForYou)
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontColor(this.palette.ink3);
-      }
-      .layoutWeight(1);
+      Text(this.text.length > 0 ? this.text : requestStrings(this.lang).waitingForYou)
+        .fontSize(scaledFont(12.5, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.att)
+        .layoutWeight(1);
 
       if (this.expiresAt > 0) {
         RequestCountdown({

@@ -10,6 +10,7 @@ describe('bot settings pages', () => {
     expect(BOT_SETTINGS_PAGES).toEqual([
       'role',
       'agent',
+      'tools',
       'projects',
       'ssh',
       'space',
@@ -17,7 +18,6 @@ describe('bot settings pages', () => {
       'webhooks',
       'routines',
       'bots',
-      'fences',
       'notifications',
       'limits',
       'computer',
@@ -40,6 +40,7 @@ describe('bot settings pages', () => {
     expect(resolveBotSettingsPage('triggers')).toBe('channels')
     expect(resolveBotSettingsPage('entries')).toBe('channels')
     expect(resolveBotSettingsPage('callers')).toBe('channels')
+    expect(resolveBotSettingsPage('fences')).toBe('channels')
     expect(resolveBotSettingsPage('collab')).toBe('bots')
     expect(resolveBotSettingsPage('notifications')).toBe('notifications')
     expect(resolveBotSettingsPage('system')).toBe('computer')

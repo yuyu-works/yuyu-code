@@ -1235,6 +1235,102 @@ class RemoteDesktopSessionControllerTest {
         )
     }
 
+    // ==================== Host Notices ====================
+
+    private fun TestScope.notify(h: ControllerHarness, code: String, message: String = "") {
+        h.transport!!.openedSessions[0].emit(
+            RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.Notice(code = code, message = message)),
+        )
+        runCurrent()
+    }
+
+    @Test
+    fun `an unknown notice shows none of the sent text and leaves by itself`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.DIRECT)
+
+            notify(h, "from_a_newer_host", "Sent by the program.")
+            val shown = h.controller.uiState.value.noticeMessage
+            assertFalse(shown.isNullOrBlank())
+            assertFalse(shown!!.contains("Sent by the program.") || shown.contains("from_a_newer_host"))
+
+            advanceTimeBy(9_999L)
+            runCurrent()
+            assertEquals("from_a_newer_host", h.controller.uiState.value.noticeCode)
+            advanceTimeBy(1L)
+            runCurrent()
+            assertNull(h.controller.uiState.value.noticeCode)
+            assertNull(h.controller.uiState.value.noticeMessage)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `the end of an unknown notice leaves later notices alone`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.DIRECT)
+
+            // A known one takes its place and stays until it is ended.
+            notify(h, "from_a_newer_host", "Sent by the program.")
+            notify(h, "display_waiting", "Sent by the program.")
+            advanceTimeBy(30_000L)
+            runCurrent()
+            assertEquals("display_waiting", h.controller.uiState.value.noticeCode)
+            notify(h, "from_a_newer_host", "Sent by the program.")
+            assertEquals("display_waiting", h.controller.uiState.value.noticeCode)
+            notify(h, "display_ready")
+            assertNull(h.controller.uiState.value.noticeCode)
+
+            // Closed by hand and sent again, it has its whole time.
+            notify(h, "from_a_newer_host", "Sent by the program.")
+            advanceTimeBy(6_000L)
+            h.controller.dismissNotice()
+            notify(h, "from_a_newer_host", "Sent by the program.")
+            advanceTimeBy(6_000L)
+            runCurrent()
+            assertEquals("from_a_newer_host", h.controller.uiState.value.noticeCode)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `a picture takes away the wait for it and nothing else`() {
+        val live = RemoteDesktopSessionUiState(hasRenderedVideo = true)
+        // The computer says no end of the wait, and the picture was there before it.
+        val shown = live.copy(noticeCode = "display_waiting", noticeMessage = "Waiting").withPicture()
+        assertNull(shown.noticeCode)
+        assertNull(shown.noticeMessage)
+        val locked = live.copy(noticeCode = "screen_locked", noticeMessage = "Locked")
+        assertEquals(locked, locked.withPicture())
+        // A computer that sends no notices: a picture changes nothing.
+        assertEquals(live, live.withPicture())
+        assertEquals(live, RemoteDesktopSessionUiState().withPicture())
+    }
+
+    @Test
+    fun `a computer that sends no notice of a wait shows none`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.DIRECT)
+            advanceTimeBy(30_000L)
+            runCurrent()
+            assertNull(h.controller.uiState.value.noticeCode)
+            assertNull(h.controller.uiState.value.noticeMessage)
+        } finally {
+            h.tearDown()
+        }
+    }
+
     // ==================== Legacy RPC Lifecycle Parity ====================
 
     @Test

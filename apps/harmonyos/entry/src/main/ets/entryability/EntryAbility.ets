@@ -18,6 +18,7 @@ import {
   normalizeIncomingShareRecords,
   registerHarmonyCrypto,
   resolveAdaptiveLayout,
+  parseExternalDeepLink,
 } from '@yuyu/kit';
 import type {
   AccountViewState,
@@ -41,6 +42,8 @@ import { readManagedDevicePolicy } from '../state/ManagedPolicySource';
 import { inlineMathStore } from '../state/InlineMathStore';
 import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
 import { NOTIFICATION_INLINE_REPLY_KEY, notificationController } from '../state/NotificationController';
+import { PENDING_NOTIFICATION_ACTION_KEY as PENDING_NOTIFICATION_ACTION_STORAGE_KEY } from '../state/NotificationAnswers';
+import type { NoticePress, PendingPressEnvelope } from '../state/NotificationAnswers';
 import { securityLock } from '../state/SecurityLockStore';
 import { relayRegions } from '../state/RelayRegionStore';
 import { themeStore } from '../state/ThemeStore';
@@ -49,7 +52,7 @@ import { setSystemFontScale } from '../theme/Typography';
 
 export const PENDING_PAIRING_LINK_KEY = 'kettu_pending_pairing_link';
 export const PENDING_DEEP_LINK_KEY = 'kettu_pending_deep_link';
-export const PENDING_NOTIFICATION_ACTION_KEY = 'kettu_pending_notification_action';
+export const PENDING_NOTIFICATION_ACTION_KEY = PENDING_NOTIFICATION_ACTION_STORAGE_KEY;
 export const PENDING_SYSTEM_SHARE_KEY = 'kettu_pending_system_share';
 export const SYSTEM_DARK_MODE_KEY = 'kettu_system_dark_mode';
 export const SYSTEM_LANGUAGE_KEY = 'kettu_system_language';
@@ -149,6 +152,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    securityLock.lockIfDue();
     this.completeSignInFrom(want);
     this.captureDemoLaunch(want);
     this.captureIncomingWant(want);
@@ -491,7 +495,7 @@ export default class EntryAbility extends UIAbility {
   /**
    * Routes incoming pairing data, custom-scheme deep links
    * (`com.anzhiyu.yuyucode.harmonyos://...`), system share Wants (`ohos.want.action.sendData`),
-   * and interactive notification action buttons / inline replies.
+   * and interactive notification buttons (persisted one-time NoticeSubjects tokens only).
    */
   private captureIncomingWant(want: Want): void {
     if (want.action === SYSTEM_SHARE_ACTION) {
@@ -499,28 +503,51 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     const extraParams = this.extractWantStringParams(want);
-    const parsed = notificationController.buttons.receive(want.uri, extraParams);
-    if (parsed === null) {
+    // Interactive notification buttons carry a persisted one-time NoticeSubjects token (`kettuNotice`).
+    const press = notificationController.takePress(extraParams);
+    if (press !== null) {
+      this.deepLinkSeq += 1;
+      const locked = securityLock.snapshot().locked;
+      const pressed: PendingPressEnvelope = locked
+        ? { seq: this.deepLinkSeq, press, queuedAt: securityLock.nowMs(), queuedLocked: true }
+        : { seq: this.deepLinkSeq, press, queuedAt: securityLock.nowMs() };
+      AppStorage.setOrCreate<string>(PENDING_NOTIFICATION_ACTION_KEY, JSON.stringify(pressed));
       return;
+    }
+    // Without a valid NoticeSubjects token, external URIs and pre-upgrade legacy buttons can only navigate.
+    const incoming = want.uri ?? '';
+    let parsed: ExternalDeepLink | null = incoming.length > 0
+      ? parseExternalDeepLink(incoming)
+      : null;
+    if (parsed === null) {
+      const legacySession = (extraParams['kettuSessionId'] ?? '').trim();
+      if (legacySession.length > 0) {
+        parsed = {
+          kind: 'session',
+          hostId: extraParams['kettuHostId'] ?? '',
+          sessionId: legacySession,
+          entryId: extraParams['kettuEntryId'] ?? '',
+        };
+      } else {
+        return;
+      }
     }
     if (parsed.kind === 'pairing_link' && parsed.rawUri !== undefined) {
       AppStorage.setOrCreate<string>(PENDING_PAIRING_LINK_KEY, parsed.rawUri);
       return;
     }
-    if (parsed.notificationId !== undefined) {
-      void notificationController.cancelNotificationId(parsed.notificationId);
+    if (parsed.kind === 'notification_action') {
+      const rawSessionId = (parsed.sessionId ?? '').trim();
+      parsed = rawSessionId.length > 0
+        ? { kind: 'session', hostId: parsed.hostId, sessionId: rawSessionId, entryId: parsed.entryId }
+        : { kind: 'overview' };
     }
     this.deepLinkSeq += 1;
     const envelope: PendingDeepLinkEnvelope = {
       seq: this.deepLinkSeq,
       link: parsed,
     };
-    const serialized = JSON.stringify(envelope);
-    if (parsed.kind === 'notification_action') {
-      AppStorage.setOrCreate<string>(PENDING_NOTIFICATION_ACTION_KEY, serialized);
-    } else {
-      AppStorage.setOrCreate<string>(PENDING_DEEP_LINK_KEY, serialized);
-    }
+    AppStorage.setOrCreate<string>(PENDING_DEEP_LINK_KEY, JSON.stringify(envelope));
   }
 
   /** Of a record that names anything else only its text is taken. */

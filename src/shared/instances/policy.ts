@@ -72,6 +72,8 @@ export interface EvaluatePolicyInput {
   managedPolicy: ManagedDevicePolicy | null
   /** True when a managed policy file exists on disk but could not be parsed/validated. */
   managedPolicyUnreadable?: boolean
+  /** True when a saved company server registry exists on disk but could not be read temporarily. */
+  registryUnreadable?: boolean
   /** Current running client version (e.g. `0.2.5`). */
   clientVersion: string
   /** Current timestamp in Unix ms (defaults to `Date.now()`). */
@@ -100,8 +102,8 @@ export function evaluateEffectivePolicy(input: EvaluatePolicyInput): EffectiveIn
   const isInternal = target?.egress === 'internal' || target?.mode === 'self-hosted'
   const serverPolicy: InstancePolicyDocument | null = target?.policy ?? null
 
-  // Fail-closed if a managed policy exists on disk but is corrupted or unreadable.
-  if (input.managedPolicyUnreadable) {
+  // Fail-closed if a managed policy or saved server registry exists on disk but cannot be read.
+  if (input.managedPolicyUnreadable || input.registryUnreadable) {
     return {
       allowPersonalSpace: false,
       allowPublicEgress: false,
@@ -117,10 +119,12 @@ export function evaluateEffectivePolicy(input: EvaluatePolicyInput): EffectiveIn
       allowedModelEndpoints: [],
       allowedGitHosts: [],
       retentionDays: null,
-      managedLocked: true,
+      managedLocked: input.managedPolicyUnreadable === true,
       lockedInstanceOrigin: null,
       lockedInstanceId: null,
-      blockedReason: 'managed-policy-unreadable',
+      blockedReason: input.managedPolicyUnreadable
+        ? 'managed-policy-unreadable'
+        : 'registry-unreadable',
       unsupportedCapabilities: [],
       requiredMinimumVersion: null,
     }

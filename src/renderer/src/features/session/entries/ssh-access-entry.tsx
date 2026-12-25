@@ -15,7 +15,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { resolveSshLeaseHostId, revokeSshAccessLease } from '@shared/ssh-lease-revoke'
-import type { SshLeaseDurationMinutes } from '@shared/ssh-vault'
+import { sshServerDisplayName, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import type { SshAccessEntry as Entry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
@@ -127,7 +127,7 @@ export function SshAccessCard({
                 </span>
                 <span
                   className={cn(
-                    'rounded-md px-1.5 py-0.5 text-[11px] font-medium',
+                    'rounded-md px-1.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium',
                     entry.requestedLevel === 'exec'
                       ? 'bg-(--warning-tint) text-(--warning)'
                       : 'bg-(--success-tint) text-(--success)',
@@ -136,24 +136,24 @@ export function SshAccessCard({
                   {entry.requestedLevel === 'exec' ? t('ssh.level.exec') : t('ssh.level.read')}
                 </span>
                 {entry.groupLabel && (
-                  <span className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-secondary">
+                  <span className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-[calc(11px*var(--ui-scale))] text-secondary">
                     {entry.groupLabel}
                   </span>
                 )}
                 {hasProduction && (
-                  <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-(--danger)">
+                  <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold tracking-wide text-(--danger)">
                     {t('ssh.targets.prodBadge')}
                   </span>
                 )}
               </div>
-              <p className="text-[12px] text-secondary">
+              <p className="text-[calc(12px*var(--ui-scale))] text-secondary">
                 {t('ssh.access.subtitle', {
                   count: entry.targets.length,
                   host: hostLabel ?? 'localhost',
                 })}
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[11px] font-medium text-(--attention)">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
               <span className="size-1.5 rounded-full bg-(--attention-dot)" />
               {t('status.needsApproval')}
             </span>
@@ -177,13 +177,15 @@ export function SshAccessCard({
                   <span
                     key={target.id}
                     className={cn(
-                      'inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px]',
+                      'inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[calc(11px*var(--ui-scale))]',
                       target.tier === 'production'
                         ? 'border-(--danger-border) bg-(--danger-tint) text-foreground'
                         : 'border-border-subtle bg-surface text-foreground',
                     )}
                   >
-                    <span className="font-semibold">{serverName(target.id, target.alias)}</span>
+                    <span className="font-semibold">
+                      {serverName(target.id, sshServerDisplayName(target))}
+                    </span>
                     <span className="text-tertiary">{target.endpoint}</span>
                     {target.jumpAlias && (
                       <span className="text-tertiary">
@@ -191,7 +193,7 @@ export function SshAccessCard({
                       </span>
                     )}
                     {target.tier === 'production' && (
-                      <span className="font-sans text-[10px] font-semibold text-(--danger)">
+                      <span className="font-sans text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
                         {t('ssh.targets.prodBadge')}
                       </span>
                     )}
@@ -202,7 +204,7 @@ export function SshAccessCard({
                 <button
                   type="button"
                   onClick={() => setExpanded((prev) => !prev)}
-                  className="inline-flex w-fit items-center gap-1 text-[12px] font-medium text-secondary hover:text-foreground"
+                  className="inline-flex w-fit items-center gap-1 text-[calc(12px*var(--ui-scale))] font-medium text-secondary hover:text-foreground"
                 >
                   <HugeiconsIcon
                     icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
@@ -219,7 +221,7 @@ export function SshAccessCard({
             </div>
 
             {hasProduction && (
-              <div className="flex items-start gap-2 rounded-xl border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-[12px] text-(--danger)">
+              <div className="flex items-start gap-2 rounded-xl border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-[calc(12px*var(--ui-scale))] text-(--danger)">
                 <HugeiconsIcon
                   icon={Shield01Icon}
                   size={15}
@@ -236,7 +238,7 @@ export function SshAccessCard({
             <div
               role="radiogroup"
               aria-label={t('ssh.access.durationLabel')}
-              className="inline-flex items-center rounded-lg bg-surface p-0.5 text-[12px] shadow-xs"
+              className="inline-flex items-center rounded-lg bg-surface p-0.5 text-[calc(12px*var(--ui-scale))] shadow-xs"
             >
               {DURATIONS.map((opt) => {
                 const active = duration === opt
@@ -393,7 +395,7 @@ function SshAccessLine({
           />
           <span className="truncate">{summary}</span>
           {entry.device && (
-            <span className="text-[11px] text-tertiary">
+            <span className="text-[calc(11px*var(--ui-scale))] text-tertiary">
               · {t('ssh.approvedFrom', { device: entry.device.name })}
             </span>
           )}
@@ -424,9 +426,9 @@ function SshAccessLine({
           {entry.targets.map((target) => (
             <span
               key={target.id}
-              className="rounded-md bg-subtle px-2 py-0.5 font-mono text-[11px] text-secondary"
+              className="rounded-md bg-subtle px-2 py-0.5 font-mono text-[calc(11px*var(--ui-scale))] text-secondary"
             >
-              {serverName(target.id, target.alias)} ({target.endpoint})
+              {serverName(target.id, sshServerDisplayName(target))} ({target.endpoint})
             </span>
           ))}
         </div>

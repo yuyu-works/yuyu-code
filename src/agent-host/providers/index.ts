@@ -8,6 +8,7 @@ import type {
   ProviderEndpoints,
   ProviderPreset,
   ProviderPresetsState,
+  ProviderRefreshBalancesInput,
   ProviderRefreshModelsInput,
   ProviderRefreshModelsResult,
   ProviderSyncApplyInput,
@@ -53,6 +54,8 @@ export interface ProviderLibraryService {
   remove(providerId: string): Promise<void>
   test(input: ProviderTestInput): Promise<ProviderTestResult>
   refreshBalance(providerId: string): Promise<ProviderBalance | null>
+  /** Reads the balances due by the host's own limit, for all or the given providers. */
+  refreshBalances(input?: ProviderRefreshBalancesInput): Promise<void>
   syncModels(providerId: string): Promise<ProviderSyncModelsResult>
   applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider>
   refreshModels(input?: ProviderRefreshModelsInput): Promise<ProviderRefreshModelsResult>

@@ -25,6 +25,7 @@ import {
   memoryBackendDisplayName,
   memoryBackendPluginId,
   resolveMemoryLayerStatus,
+  visibleText,
 } from '@yuyu/kit';
 import type {
   BotChannelReplyWait,
@@ -60,6 +61,7 @@ import {
 } from '../theme/BotV2Strings';
 import type { BotPanelTab, BotSettingsTab } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { BackgroundDots } from './BackgroundWait';
 import { BotAvatarView } from './BotAvatarView';
 import {
   BotSourceBadge,
@@ -73,6 +75,7 @@ import { TurnDots } from './TurnDots';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from './Scrim';
 
 const BOT_COLUMN_LAST_SEGMENT_KEY: string = 'botColumnLastSegment';
 
@@ -147,7 +150,7 @@ export struct BotAVProfileHeader {
             botHostId: this.hostId,
             botId: this.bot.id,
             botUpdatedAt: this.bot.updatedAt,
-            customImageUrl: this.store.botAvatars[`${this.hostId}/${this.bot.id}`] ?? '',
+            customImageUrl: this.store.botAvatarUrl(this.hostId, this.bot.id),
             palette: this.palette,
             isDark: this.isDark,
             interactive: true,
@@ -188,20 +191,29 @@ export struct BotAVProfileHeader {
               YuyuIcon({ icon: 'wifi-off', iconSize: 12, tint: this.palette.warning });
             } else if (this.statusInfo().kind === 'paused') {
               YuyuIcon({ icon: 'pause', iconSize: 11, tint: this.palette.warning });
-            } else if (this.statusInfo().kind === 'waiting') {
-              Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
-            } else {
-              Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.online);
             }
 
-            Text(this.statusInfo().text)
-              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontWeight(this.statusInfo().kind === 'waiting' || this.statusInfo().kind === 'working'
-                ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.statusInk(this.statusInfo().kind))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1);
+            if (this.statusInfo().kind === 'waiting' || this.statusInfo().kind === 'idle') {
+              Text(this.statusInfo().text)
+                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.statusInk(this.statusInfo().kind))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                .borderRadius(999)
+                .backgroundColor(this.statusInfo().kind === 'waiting'
+                  ? this.palette.attTint : this.palette.successTint);
+            } else {
+              Text(this.statusInfo().text)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontWeight(this.statusInfo().kind === 'working'
+                  ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.statusInk(this.statusInfo().kind))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1);
+            }
           }
           .width('100%')
           .alignItems(VerticalAlign.Center);
@@ -401,7 +413,7 @@ export struct BotAVSegmentPreview {
   }
 
   private async answerProposal(prop: BotMemoryProposal, remember: boolean): Promise<void> {
-    if (!this.hostOnline() || this.busyProposalId.length > 0) return;
+    if (!this.hostOnline() || this.busyProposalId.length > 0 || remember) return;
     this.busyProposalId = prop.id;
     try {
       await this.store.answerBotMemoryProposal(this.hostId, this.bot.id, prop.sessionId, prop.entryId, remember);
@@ -717,7 +729,7 @@ export struct BotAVSegmentPreview {
         this.SubHeader(botV2Strings(this.lang).waitingForYourOk, true);
         ForEach(this.proposals().slice(0, 2), (prop: BotMemoryProposal) => {
           Column({ space: 6 }) {
-            Text(prop.title)
+            Text(visibleText(prop.title))
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink)
@@ -725,7 +737,7 @@ export struct BotAVSegmentPreview {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%');
             if (prop.description.length > 0) {
-              Text(prop.description)
+              Text(visibleText(prop.description))
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.ink2)
                 .maxLines(2)
@@ -743,7 +755,7 @@ export struct BotAVSegmentPreview {
                 .borderRadius(9)
                 .enabled(this.hostOnline() && this.busyProposalId.length === 0)
                 .onClick((): void => { void this.answerProposal(prop, false); });
-              Button(botV2Strings(this.lang).rememberAction, { type: ButtonType.Normal })
+              Button(botV2Strings(this.lang).reviewAction, { type: ButtonType.Normal })
                 .layoutWeight(1)
                 .height(32)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -751,8 +763,8 @@ export struct BotAVSegmentPreview {
                 .fontColor(this.palette.primaryInk)
                 .backgroundColor(this.palette.primaryBg)
                 .borderRadius(9)
-                .enabled(this.hostOnline() && this.busyProposalId.length === 0)
-                .onClick((): void => { void this.answerProposal(prop, true); });
+                .enabled(prop.sessionId.length > 0)
+                .onClick((): void => { this.onOpenSession(`${this.hostId}/${prop.sessionId}`); });
             }
             .width('100%');
           }
@@ -1095,11 +1107,7 @@ export struct BotArchivedChatsView {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 10 }) {
         Column()
@@ -1314,6 +1322,8 @@ export struct BotChatSwitcherSheet {
             dotGridSize: 12,
             reduceMotion: this.store.reduceMotion,
           });
+        } else if (this.sessionFor(chat)?.phase === 'background') {
+          BackgroundDots({ palette: this.palette });
         } else if (this.sessionFor(chat)?.phase === 'needs_you' || (this.sessionFor(chat)?.pendingRequestCount ?? 0) > 0) {
           Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
         } else if (chat.kind === 'channel') {
@@ -1384,11 +1394,7 @@ export struct BotChatSwitcherSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 10 }) {
         Column()
@@ -1681,11 +1687,7 @@ export struct BotColumnSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 10 }) {
         Column()

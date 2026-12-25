@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { addLogSecretSource } from '@shared/log/process-log'
 import { createRedactor, cutMasked, maskableSecrets } from '@shared/log/redact'
+import { isPluginAsked } from '@shared/plugin-asked'
 import {
   isPluginId,
   pluginCallWaitMs,
@@ -32,6 +33,8 @@ import { hasPermission } from '@shared/plugins'
 import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import { isHostError } from '../errors'
+import type { PluginActivitySink } from './activity'
+import { askedNow, whileAsked } from './asked'
 import {
   madeInAction,
   missingPermission,
@@ -65,6 +68,8 @@ export interface PluginHostClientOptions {
   askPermission?(pluginId: string, permission: string): Promise<boolean | null>
   /** Whether the page the user took an action on is still open. */
   pageOpen?(action: PluginInvocationContext): boolean
+  /** Where what a plugin's calls reached is kept. */
+  activity?: PluginActivitySink
   log(level: 'info' | 'warn', message: string): void
   /**
    * Called with every plugin's status whenever one changes, plus plugin ids that just dropped out
@@ -132,6 +137,8 @@ export class PluginHostClient {
   private statuses = new Map<string, PluginStatus>()
   /** When the plugin host hung in each plugin's script, of which the next process knows nothing. */
   private readonly hangs = new Map<string, number[]>()
+  /** Who hears of each event, kept because some are asked about for every word an agent writes. */
+  private readonly heard = new Map<string, { id: string; permissions: readonly string[] }[]>()
   private readonly logBuffers = new Map<string, PluginLogEntry[]>()
   private nextLogId = 1
   /** The secrets each loaded script holds, by what it asked for, which both hosts' logs mask. */
@@ -161,6 +168,7 @@ export class PluginHostClient {
     this.bumpGeneration(plugin.id)
     this.plugins.set(plugin.id, { ...plugin, activation: [...plugin.activation] })
     this.grants.set(plugin.id, [...permissions])
+    this.heard.clear()
   }
 
   /** Forgets a plugin, as when it is removed or turned off, and unloads its script. */
@@ -170,6 +178,7 @@ export class PluginHostClient {
     this.grants.delete(pluginId)
     this.optional.delete(pluginId)
     this.hangs.delete(pluginId)
+    this.heard.clear()
     const needsDeactivate = this.holdsScript(pluginId)
     try {
       if (this.port && needsDeactivate) {
@@ -304,7 +313,7 @@ export class PluginHostClient {
     }
   }
 
-  /** Calls a function an active plugin exported, which an agent does for a tool. */
+  /** Calls a function an active plugin exported, for the sessions the caller works for. */
   call(
     pluginId: string,
     name: string,
@@ -312,7 +321,15 @@ export class PluginHostClient {
     deadline: PluginDeadline = 'call',
   ): Promise<unknown> {
     this.refusals.delete(pluginId)
-    return this.request({ type: 'call', pluginId, name, args, deadline })
+    const asked = askedNow()
+    return this.request({
+      type: 'call',
+      pluginId,
+      name,
+      args,
+      deadline,
+      ...(asked.length > 0 ? { asked } : {}),
+    })
   }
 
   /** Delivers an event to an active plugin's listeners. */
@@ -386,17 +403,25 @@ export class PluginHostClient {
   }
 
   /**
-   * The plugins an event may be sent to: those whose manifests name it and that hold the
-   * permission it needs, but for one that crashed too often.
+   * The plugins an event may be sent to: those whose manifests name it and that hold one of the
+   * permissions it needs, but for one that crashed too often.
    */
-  subscribers(event: string, permission: string): { id: string; permissions: readonly string[] }[] {
+  subscribers(
+    event: string,
+    needed: readonly string[],
+  ): readonly { id: string; permissions: readonly string[] }[] {
+    const key = `${event} ${needed.join(' ')}`
+    const known = this.heard.get(key)
+    if (known) return known
     const out: { id: string; permissions: readonly string[] }[] = []
     for (const [id, plugin] of this.plugins) {
       const permissions = this.grants.get(id) ?? []
-      if (!plugin.activation.includes(event) || !hasPermission(permissions, permission)) continue
+      if (!plugin.activation.includes(event)) continue
+      if (!needed.some((permission) => hasPermission(permissions, permission))) continue
       if (this.statuses.get(id)?.state === 'disabled') continue
       out.push({ id, permissions })
     }
+    this.heard.set(key, out)
     return out
   }
 
@@ -473,6 +498,26 @@ export class PluginHostClient {
   /** Every plugin that was woken since the agent host started, with why one is disabled. */
   status(): PluginStatus[] {
     return [...this.statuses.values()]
+  }
+
+  /** Whether the plugin's script is loaded. */
+  loaded(pluginId: string): boolean {
+    return this.statuses.get(pluginId)?.state === 'active'
+  }
+
+  /** Whether the plugin's script is being loaded, and already makes calls. */
+  loading(pluginId: string): boolean {
+    return (this.inFlightActivations.get(pluginId) ?? 0) > 0
+  }
+
+  /** The plugins whose script is loaded and that hold the permission. */
+  holders(permission: string): string[] {
+    return [...this.statuses.values()]
+      .filter(
+        ({ id, state }) =>
+          state === 'active' && hasPermission(this.grants.get(id) ?? [], permission),
+      )
+      .map(({ id }) => id)
   }
 
   /**
@@ -684,7 +729,7 @@ export class PluginHostClient {
     port: PortChannel<AgentToPluginHost>,
     message: Extract<PluginHostToAgent, { type: 'function-call' }>,
   ): void {
-    const { callId, pluginId, name, args } = message
+    const { callId, pluginId, name, args, asked = [] } = message
     if (!Number.isSafeInteger(callId)) return
     const fail = (error: PluginCallFailure): void =>
       port.send({ type: 'function-result', callId, error })
@@ -695,6 +740,8 @@ export class PluginHostClient {
       !plugin ||
       typeof name !== 'string' ||
       !Array.isArray(args) ||
+      !Array.isArray(asked) ||
+      !asked.every(isPluginAsked) ||
       !Object.hasOwn(functions, name)
     ) {
       fail({ code: 'unknown_function', message: `No host function "${String(name)}"` })
@@ -757,7 +804,10 @@ export class PluginHostClient {
             return
           }
           const current = this.grants.get(pluginId) ?? []
-          if (!current.includes(requested)) this.grants.set(pluginId, [...current, requested])
+          if (!current.includes(requested)) {
+            this.grants.set(pluginId, [...current, requested])
+            this.heard.clear()
+          }
           this.answerFunction(port, message)
         })
       return
@@ -778,14 +828,17 @@ export class PluginHostClient {
     Promise.race([
       Promise.resolve().then(() => {
         if (stale()) throw new PluginCallError(STALE_CALL.code, STALE_CALL.message)
-        return call.run(
-          {
-            pluginId,
-            permissions,
-            ...(syncBackend ? { syncBackend: true } : {}),
-            ...(verifiedInvocation ? { invocation: verifiedInvocation } : {}),
-          },
-          args,
+        return whileAsked(asked, () =>
+          call.run(
+            {
+              pluginId,
+              permissions,
+              ...(syncBackend ? { syncBackend: true } : {}),
+              ...(verifiedInvocation ? { invocation: verifiedInvocation } : {}),
+              record: (fact) => this.options.activity?.record(pluginId, fact),
+            },
+            args,
+          ),
         )
       }),
       new Promise<never>((_, reject) => {
@@ -869,7 +922,10 @@ export class PluginHostClient {
     )
       return false
     const current = this.grants.get(pluginId) ?? []
-    if (!current.includes(name)) this.grants.set(pluginId, [...current, name])
+    if (!current.includes(name)) {
+      this.grants.set(pluginId, [...current, name])
+      this.heard.clear()
+    }
     return true
   }
 
@@ -898,6 +954,7 @@ export class PluginHostClient {
   }
 
   private changed(dropped: readonly string[] = []): void {
+    this.heard.clear()
     this.options.onStatus?.(this.status(), dropped)
   }
 }

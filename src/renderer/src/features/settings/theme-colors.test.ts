@@ -17,6 +17,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isWeb: false,
   isHosted: false,
   platform: 'darwin',
+  TITLE_ROW: 44,
 }))
 
 const initialLocale = currentLocale()
