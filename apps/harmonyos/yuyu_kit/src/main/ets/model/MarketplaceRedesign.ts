@@ -842,16 +842,16 @@ export function buildBeforeYouInstallFacts(
       let subtitle: string;
       if (domains.length > 0 && hasCustomNetwork) {
         subtitle = zh
-          ? `仅可访问 ${domains.join(', ')}，以及你在它的设置里填写的地址。`
-          : `It can reach ${domains.join(', ')}, and the addresses you enter in its settings.`;
+          ? `仅可访问 ${domains.join(', ')}，以及你给它填的地址。`
+          : `It can reach ${domains.join(', ')}, and the addresses you enter for it.`;
       } else if (domains.length > 0) {
         subtitle = zh
           ? `仅可访问 ${domains.join(', ')}。`
           : `It can reach ${domains.join(', ')} and nothing else.`;
       } else if (hasCustomNetwork) {
         subtitle = zh
-          ? '仅可访问你在它的设置里填写的地址。'
-          : 'It can reach only the addresses you enter in its settings.';
+          ? '仅可访问你给它填的地址。'
+          : 'It can reach only the addresses you enter for it.';
       } else {
         subtitle = zh
           ? '仅能访问声明的权限范围。'

@@ -231,7 +231,9 @@ function localeText(catalog: unknown, key: string, domains?: string): string | u
 }
 
 describe('pluginSandboxDetail', () => {
-  it('mentions custom settings addresses when fixed domains and network.custom are both declared', () => {
+  // network.custom allows addresses entered in Bot channel connections as well as plugin settings,
+  // so the copy intentionally avoids narrowing this to plugin settings alone.
+  it('mentions addresses entered for the plugin when fixed domains and network.custom are both declared', () => {
     const result = pluginSandboxDetail([
       'tools',
       'network:api.example.com',
@@ -244,20 +246,20 @@ describe('pluginSandboxDetail', () => {
     })
     const domains = 'domains' in result ? result.domains : undefined
     expect(localeText(enMarketplace, result.key, domains)).toBe(
-      'It can reach api.example.com, *.cdn.example.com, and the addresses you enter in its settings.',
+      'It can reach api.example.com, *.cdn.example.com, and the addresses you enter for it.',
     )
     expect(localeText(zhMarketplace, result.key, domains)).toBe(
-      '仅可访问 api.example.com, *.cdn.example.com，以及你在它的设置里填写的地址。',
+      '仅可访问 api.example.com, *.cdn.example.com，以及你给它填的地址。',
     )
   })
 
-  it('describes custom settings addresses when only network.custom is declared', () => {
+  it('describes addresses entered for the plugin when only network.custom is declared', () => {
     const result = pluginSandboxDetail(['tools', 'network.custom'])
     expect(result).toEqual({ key: 'redesign.needs.sandboxCustomOnly' })
     expect(localeText(enMarketplace, result.key)).toBe(
-      'It can reach only the addresses you enter in its settings.',
+      'It can reach only the addresses you enter for it.',
     )
-    expect(localeText(zhMarketplace, result.key)).toBe('仅可访问你在它的设置里填写的地址。')
+    expect(localeText(zhMarketplace, result.key)).toBe('仅可访问你给它填的地址。')
   })
 
   it('keeps existing sandbox copy when network.custom is not declared', () => {

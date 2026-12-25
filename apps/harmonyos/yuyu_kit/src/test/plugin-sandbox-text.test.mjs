@@ -57,27 +57,29 @@ function sandboxSubtitle(permissions, language) {
   return sandbox.subtitle;
 }
 
-test('mentions custom settings addresses when fixed domains and network.custom are both declared', () => {
+// network.custom allows addresses entered in Bot channel connections as well as plugin settings,
+// so the copy intentionally avoids narrowing this to plugin settings alone.
+test('mentions addresses entered for the plugin when fixed domains and network.custom are both declared', () => {
   const perms = ['tools', 'network:api.example.com', 'network:*.cdn.example.com', 'network.custom'];
   assert.equal(
     sandboxSubtitle(perms, 'zh-CN'),
-    '仅可访问 api.example.com, *.cdn.example.com，以及你在它的设置里填写的地址。',
+    '仅可访问 api.example.com, *.cdn.example.com，以及你给它填的地址。',
   );
   assert.equal(
     sandboxSubtitle(perms, 'en'),
-    'It can reach api.example.com, *.cdn.example.com, and the addresses you enter in its settings.',
+    'It can reach api.example.com, *.cdn.example.com, and the addresses you enter for it.',
   );
 });
 
-test('describes custom settings addresses when only network.custom is declared', () => {
+test('describes addresses entered for the plugin when only network.custom is declared', () => {
   const perms = ['tools', 'network.custom'];
   assert.equal(
     sandboxSubtitle(perms, 'zh-CN'),
-    '仅可访问你在它的设置里填写的地址。',
+    '仅可访问你给它填的地址。',
   );
   assert.equal(
     sandboxSubtitle(perms, 'en'),
-    'It can reach only the addresses you enter in its settings.',
+    'It can reach only the addresses you enter for it.',
   );
 });
 
