@@ -248,10 +248,12 @@ final class Following {
 
   private func state(of subject: Follow.Subject, in app: AppModel) -> FollowState? {
     guard let host = app.host(subject.hostId), host.loaded else { return nil }
+    // A computer that signed in to another account tells this phone nothing more about its Bots. The
+    // card keeps what it last showed, since that work is not known to be done.
+    if case .bot = subject, !host.isPairedBotHomeHost { return nil }
     let state: FollowState? =
       switch subject {
-      case .bot(_, let id):
-        host.isPairedBotHomeHost ? host.bot(id).map { FollowState(app.card($0, on: host, waiting: waiting)) } : nil
+      case .bot(_, let id): host.bot(id).map { FollowState(app.card($0, on: host, waiting: waiting)) }
       case .project(_, let path):
         app.projectCards(on: host, waiting: waiting).first { $0.path == path }.map(FollowState.init)
       case .session(_, let id):
