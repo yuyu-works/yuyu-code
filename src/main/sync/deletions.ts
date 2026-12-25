@@ -56,19 +56,22 @@ export function mayStillExist(
   return layer !== 'bot' || !items[`optional\0bot-persona:${botId}`]?.record.deleted
 }
 
-export const PLUGINS_LOST =
-  'Config sync found no plugin, though not all of them were uninstalled here: the others keep theirs'
-
 /**
- * Whether a plugin that is not here was lost rather than uninstalled: there is none left at all,
- * and nobody uninstalled this one, which the agent host notes.
+ * Tells whether a plugin that is not here was lost rather than uninstalled: there is none left at
+ * all, and nobody uninstalled this one, which the agent host notes. The first one is logged.
  */
-export function isPluginLost(
-  itemId: string,
-  { plugins, uninstalledPlugins }: Pick<ExportedSyncItems, 'plugins' | 'uninstalledPlugins'>,
-): boolean {
-  if (!uninstalledPlugins || Object.keys(plugins).length > 0) return false
-  return !uninstalledPlugins.includes(itemId)
+export function lostPlugins(warn: (message: string) => void) {
+  let isSaid = false
+  return (
+    itemId: string,
+    { plugins, uninstalledPlugins }: Pick<ExportedSyncItems, 'plugins' | 'uninstalledPlugins'>,
+  ): boolean => {
+    if (!uninstalledPlugins || Object.keys(plugins).length > 0) return false
+    if (uninstalledPlugins.includes(itemId)) return false
+    if (!isSaid) warn('Config sync found no plugin here, but some were not uninstalled: kept')
+    isSaid = true
+    return true
+  }
 }
 
 /**

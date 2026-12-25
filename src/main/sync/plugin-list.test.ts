@@ -4,77 +4,21 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import {
-  pluginRepos,
-  pluginsOf,
-  REVIEW_KIT,
-  SHIP_KIT,
-  type PluginRepos,
-} from '../../agent-host/plugins/sync-fixture'
-import { AgentHostSyncBridge, type AgentHostSyncBridgeDeps } from '../../agent-host/sync-bridge'
+import { pluginRepos, REVIEW_KIT, SHIP_KIT } from '../../agent-host/plugins/sync-fixture'
 import { FakeSyncGateway } from './fake-gateway'
-import { DesktopLocalSyncAdapter } from './local-adapter'
-import { noteLostFiles } from './synced-files'
-import { device, manager, removeDevices, type TestDevice } from './test-devices'
+import { removeDevices } from './test-devices'
+import { pluginComputer } from './test-plugins'
 
 afterEach(removeDevices)
 
-const LIST = join('state', 'kettu-plugins.json')
 const NOTES = 'What the plugin keeps.'
-
-async function computer(
-  gateway: FakeSyncGateway,
-  repos: PluginRepos,
-  deviceId: string,
-  first?: { keys: TestDevice['keys'] },
-) {
-  const base = await device()
-  /** The plugins whose keys and data went. */
-  const removed: string[] = []
-  const start = () => pluginsOf(base.dir, repos, { onRemoved: (id) => removed.push(id) })
-  let host = start()
-  const none = async () => []
-  const bridge = new AgentHostSyncBridge({
-    get plugins() {
-      return host.plugins
-    },
-    marketSkills: { exportCustomSkillsForSync: none },
-    bots: { exportPersonasForSync: none },
-    routines: { listRawForSync: none },
-    providers: { listForSync: none },
-    listProjects: () => [],
-    flush: () => host.plugins.flushWritten(),
-  } as unknown as AgentHostSyncBridgeDeps)
-  const adapter = new DesktopLocalSyncAdapter({
-    userDataPath: base.dir,
-    settings: base.settings,
-    agentHost: bridge,
-  })
-  if (first) await base.keys.saveKey('acc', (await first.keys.loadKey('acc'))!.masterKey)
-  const sync = manager({ ...base, adapter }, gateway, deviceId, { enabledDomains: ['plugins'] })
-  if (!first) await sync.initializeNewKey()
-  return {
-    keys: base.keys,
-    list: join(base.dir, LIST),
-    removed,
-    sync,
-    host: () => host,
-    /** Starts the app again on what is on the disk. */
-    restart: async () => {
-      await host.plugins.flush()
-      await noteLostFiles(base.dir)
-      host = start()
-    },
-    names: async () => (await host.plugins.list()).map(({ contents }) => contents.name),
-  }
-}
 
 /** Two computers with the review kit, which keeps something on the second. */
 async function pair() {
   const gateway = new FakeSyncGateway()
   const repos = pluginRepos()
-  const a = await computer(gateway, repos, 'dev-a')
-  const b = await computer(gateway, repos, 'dev-b', a)
+  const a = await pluginComputer(gateway, repos, 'dev-a')
+  const b = await pluginComputer(gateway, repos, 'dev-b', a)
   const settle = async (): Promise<void> => {
     for (const { sync } of [a, b, a, b]) expect(await sync.sync()).toMatchObject({ status: 'ok' })
   }
