@@ -81,7 +81,9 @@ struct TaskDocumentScreen: View {
   @ViewBuilder
   private func notePage(_ view: TaskView, _ round: RoundView) -> some View {
     let agent = round.by.map { model.host.agentName($0.agentId) } ?? String(localized: "You")
-    let outcome = Text(round.outcome ?? String(localized: "Done")).fontWeight(.medium).foregroundStyle(Palette.ink)
+    let outcome = Text(
+      round.outcome.map { TaskWords.outcome(view, round.stepId, $0) } ?? String(localized: "Done")
+    ).fontWeight(.medium).foregroundStyle(Palette.ink)
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
         Text(verbatim: TaskWords.step(view, round.stepId))
