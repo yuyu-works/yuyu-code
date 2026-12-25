@@ -359,6 +359,11 @@ public let deviceListWatchFeature = "device-list-watch"
 /// Welcome feature advertised by a host that accepts independent binary Data Lanes (`role: "data"`).
 public let dataLaneFeature = "data-lane"
 
+/// A host names this when it reads which viewer one that opens a desktop takes the place of. It then
+/// gives that one what the desktop's owner allows, and no viewer that came by itself asks it for the
+/// control on top, which would undo their "Read-only".
+public let desktopReplacesFeature = "remote-desktop-replaces"
+
 /// Negotiated on both the paired control connection and the independent window stream.
 public let computerLiveFeature = RDViewerPurpose.computerLive.rawValue
 

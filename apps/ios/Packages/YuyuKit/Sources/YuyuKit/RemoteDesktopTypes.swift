@@ -37,7 +37,7 @@ public enum RemoteDesktopVia: String, Codable, Hashable, Sendable {
 }
 
 /// Effective viewer transport route classification for telemetry and diagnostics HUD.
-public enum RemoteDesktopRouteKind: String, Codable, Hashable, Sendable {
+public enum RemoteDesktopRouteKind: String, CaseIterable, Codable, Hashable, Sendable {
   case lanDirect = "lan-direct"
   case direct
   case p2p
@@ -718,12 +718,19 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
 }
 
 /// Reasons a host closed an active remote desktop viewer session.
-public enum RemoteDesktopCloseReason: String, Codable, Hashable, Sendable {
+public enum RemoteDesktopCloseReason: String, CaseIterable, Codable, Hashable, Sendable {
   case hostDisconnected = "host_disconnected"
   case kickedByOwner = "kicked_by_owner"
   case pluginStopped = "plugin_stopped"
   case disabled
   case unknown
+
+  /// What a computer closed the streams of a picture for, or nil when it named nothing. Its goodbye
+  /// says the same, but on a line full of the picture that is lost with its stream.
+  init?(closing error: HostRequestError?) {
+    guard let word = error?.message.wholeMatch(of: /Closed: (\w+)/)?.1 else { return nil }
+    self = Self(rawValue: String(word)) ?? .unknown
+  }
 }
 
 /// Server-pushed `remoteDesktop.*` events on the host channel.

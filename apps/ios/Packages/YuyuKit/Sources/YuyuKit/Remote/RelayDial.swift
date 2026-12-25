@@ -15,6 +15,18 @@ public enum RelayDialResult: Sendable {
   /// No relay answered.
   case unreachable
 
+  /// For the log.
+  var trace: TraceLine {
+    switch self {
+    case .joined: "handshake"
+    case .offline: "host_offline"
+    case .forbidden: "account_refused"
+    case .unauthorized: "token_refused"
+    case .refused(let reason): "\(reason)"
+    case .unreachable: "unreachable"
+    }
+  }
+
   /// Whether an official Kettu relay rejected the caller's token (`4401` or `4403`).
   var isOfficialAuthRefusal: Bool {
     switch self {
