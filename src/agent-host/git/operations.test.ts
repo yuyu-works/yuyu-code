@@ -17,7 +17,14 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createExec, type Exec } from './exec'
-import { commitFiles, discardFiles, pull, push, resolveChangeTargets } from './operations'
+import {
+  commitFiles,
+  discardFiles,
+  pull,
+  push,
+  resolveChangeTargets,
+  switchBranch,
+} from './operations'
 import { parsePorcelainFiles } from './parse'
 import { createGitService } from './service'
 
@@ -2300,5 +2307,253 @@ describe('switchBranch with expectedHead (#1222)', () => {
 
     const normal = await service.switchBranch(wt, 'fix/normal', true)
     expect(normal.status.head).toEqual({ branch: 'fix/normal', oid: looseHead, detached: false })
+  })
+
+  it('keeps a new commit made between branch creation and HEAD attach on Git < 2.46 fallback', async () => {
+    const { fixture, wt, looseHead } = await makeDetachedFixture()
+    let committed: string | null = null
+    const fallbackExec: Exec = async (file, args, opts) => {
+      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: unknown command: symref-update HEAD\n',
+          failure: null,
+          message: 'unknown command',
+        }
+      }
+      if (
+        committed === null &&
+        file === 'git' &&
+        (args[0] === 'switch' || args.includes('symbolic-ref'))
+      ) {
+        await writeFile(path.join(wt, 'a'), 'agent-c3\n')
+        gitSync(wt, 'add', 'a')
+        gitSync(wt, 'commit', '-q', '-m', 'agent c3')
+        committed = gitSync(wt, 'rev-parse', 'HEAD')
+      }
+      return fixture.exec(file, args, opts)
+    }
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
+    cleanups.push(() => service.dispose())
+
+    await expect(service.switchBranch(wt, 'fix/fb-c3', true, looseHead)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+
+    expect(committed).not.toBeNull()
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(committed)
+    expect(await readFile(path.join(wt, 'a'), 'utf8')).toBe('agent-c3\n')
+    expect(gitSync(wt, 'branch', '--list', 'fix/fb-c3')).toBe('')
+  })
+
+  it('does not overwrite a newer commit when restoring HEAD and refuses uncertain HEAD@{1} on Git < 2.46', async () => {
+    const { fixture, wt, looseHead } = await makeDetachedFixture()
+    let c3: string | null = null
+    let c4: string | null = null
+    let mode: 'c4-race' | 'unreadable-reflog' = 'c4-race'
+    const fallbackExec: Exec = async (file, args, opts) => {
+      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: unknown command: symref-update HEAD\n',
+          failure: null,
+          message: 'unknown command',
+        }
+      }
+      if (mode === 'c4-race' && file === 'git' && args.includes('symbolic-ref') && c3 === null) {
+        await writeFile(path.join(wt, 'a'), 'agent-c3\n')
+        gitSync(wt, 'add', 'a')
+        gitSync(wt, 'commit', '-q', '-m', 'agent c3')
+        c3 = gitSync(wt, 'rev-parse', 'HEAD')
+      }
+      if (
+        mode === 'c4-race' &&
+        file === 'git' &&
+        args[0] === 'update-ref' &&
+        args.includes('--no-deref') &&
+        args.includes('HEAD') &&
+        c4 === null
+      ) {
+        await writeFile(path.join(wt, 'b'), 'agent-c4\n')
+        gitSync(wt, 'add', 'b')
+        gitSync(wt, 'commit', '-q', '-m', 'agent c4')
+        c4 = gitSync(wt, 'rev-parse', 'HEAD')
+      }
+      if (mode === 'unreadable-reflog' && file === 'git' && args.includes('HEAD@{1}')) {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: no reflog\n',
+          failure: null,
+          message: 'no reflog',
+        }
+      }
+      return fixture.exec(file, args, opts)
+    }
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
+    cleanups.push(() => service.dispose())
+
+    const c4Error = await service
+      .switchBranch(wt, 'fix/fb-c4', true, looseHead)
+      .catch((error: unknown) => error)
+    expect(c4Error).toMatchObject({ code: 'conflict', data: { branchKept: 'fix/fb-c4' } })
+    expect(c4).not.toBeNull()
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(c4)
+    expect(String((c4Error as Error).message)).toContain('fix/fb-c4')
+    expect(String((c4Error as Error).message)).not.toMatch(/no branch was created|没有新建分支/i)
+
+    gitSync(wt, 'checkout', '-q', '--detach', looseHead)
+    mode = 'unreadable-reflog'
+    const uncertainError = await service
+      .switchBranch(wt, 'fix/fb-uncertain', true, looseHead)
+      .catch((error: unknown) => error)
+    expect(uncertainError).toMatchObject({
+      code: 'conflict',
+      data: { branchKept: 'fix/fb-uncertain' },
+    })
+    expect(String((uncertainError as Error).message)).toContain('fix/fb-uncertain')
+  })
+
+  it('reports the kept branch instead of claiming no branch was created when rollback fails', async () => {
+    const { fixture, wt, baseHead, looseHead } = await makeDetachedFixture()
+    let created = false
+    let moved = false
+    const fallbackExec: Exec = async (file, args, opts) => {
+      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: unknown command: symref-update HEAD\n',
+          failure: null,
+          message: 'unknown command',
+        }
+      }
+      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('verify HEAD')) {
+        created = true
+      }
+      if (created && !moved && file === 'git' && args[0] === 'rev-parse' && args.includes('HEAD')) {
+        moved = true
+        gitSync(wt, 'checkout', '-q', '--detach', baseHead)
+      }
+      if (file === 'git' && args[0] === 'update-ref' && args[1] === '-d') {
+        return {
+          code: 1,
+          stdout: '',
+          stderr: 'error: cannot lock ref\n',
+          failure: null,
+          message: 'cannot lock ref',
+        }
+      }
+      return fixture.exec(file, args, opts)
+    }
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
+    cleanups.push(() => service.dispose())
+
+    const error = await service
+      .switchBranch(wt, 'fix/fb-kept', true, looseHead)
+      .catch((err: unknown) => err)
+    expect(error).toMatchObject({ code: 'conflict', data: { branchKept: 'fix/fb-kept' } })
+    expect(String((error as Error).message)).toContain('fix/fb-kept')
+    expect(String((error as Error).message)).not.toMatch(/no branch was created|没有新建分支/i)
+    expect(gitSync(wt, 'branch', '--list', 'fix/fb-kept').trim()).toBe('fix/fb-kept')
+  })
+
+  it('preserves the original error when rev-parse fails with timeout or exit 128 and keeps branch on unknown HEAD', async () => {
+    const { fixture, wt, looseHead } = await makeDetachedFixture()
+
+    // 1. update-ref exits 128 for a non-HEAD reason and rev-parse also exits 128 -> keep original error.
+    const exit128Exec: Exec = async (file, args) => {
+      if (file === 'git' && args[0] === 'update-ref') {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: not a git repository (or any of the parent directories): .git\n',
+          failure: null,
+          message: 'not a git repository',
+        }
+      }
+      if (file === 'git' && args[0] === 'rev-parse') {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: not a git repository\n',
+          failure: null,
+          message: 'not a git repository',
+        }
+      }
+      throw new Error(`unexpected call: ${file} ${args.join(' ')}`)
+    }
+    const err128 = await switchBranch(exit128Exec, wt, 'fix/err-128', true, looseHead).catch(
+      (err: unknown) => err,
+    )
+    expect((err128 as { code?: unknown }).code).not.toBe('conflict')
+    expect(String((err128 as Error).message)).toMatch(/not a git repository/i)
+
+    // 2. update-ref fails (branch exists) and follow-up rev-parse times out -> keep original error.
+    const timeoutExec: Exec = async (file, args) => {
+      if (file === 'git' && args[0] === 'update-ref') {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: cannot lock ref refs/heads/existing: reference already exists\n',
+          failure: null,
+          message: 'reference already exists',
+        }
+      }
+      if (file === 'git' && args[0] === 'rev-parse') {
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          failure: 'timeout',
+          message: 'timed out',
+        }
+      }
+      throw new Error(`unexpected call: ${file} ${args.join(' ')}`)
+    }
+    const errTimeout = await switchBranch(timeoutExec, wt, 'existing', true, looseHead).catch(
+      (err: unknown) => err,
+    )
+    expect((errTimeout as { code?: unknown }).code).not.toBe('conflict')
+    expect(String((errTimeout as Error).message)).toMatch(/reference already exists/i)
+
+    // 3. Git < 2.46 fallback: verify+create succeeds, then rev-parse times out -> do NOT delete created branch.
+    let deleteCalled = false
+    const fbTimeoutExec: Exec = async (file, args, opts) => {
+      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: unknown command: symref-update HEAD\n',
+          failure: null,
+          message: 'unknown command',
+        }
+      }
+      if (file === 'git' && args[0] === 'rev-parse') {
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          failure: 'timeout',
+          message: 'timed out',
+        }
+      }
+      if (file === 'git' && args[0] === 'update-ref' && args[1] === '-d') {
+        deleteCalled = true
+      }
+      return fixture.exec(file, args, opts)
+    }
+    const fbErr = await switchBranch(fbTimeoutExec, wt, 'fix/fb-timeout', true, looseHead).catch(
+      (err: unknown) => err,
+    )
+    expect(deleteCalled).toBe(false)
+    expect(gitSync(wt, 'branch', '--list', 'fix/fb-timeout').trim()).toBe('fix/fb-timeout')
+    expect(String((fbErr as Error).message)).toContain('fix/fb-timeout')
+    expect(String((fbErr as Error).message)).not.toMatch(/no branch was created|没有新建分支/i)
   })
 })

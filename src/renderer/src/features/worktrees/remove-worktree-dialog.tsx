@@ -61,6 +61,7 @@ export function RemoveWorktreeDialog() {
 type Failure =
   | { kind: 'conflict' }
   | { kind: 'headChanged'; commit: string }
+  | { kind: 'branchKept'; commit: string; branch: string }
   | { kind: 'git'; message: string }
   | { kind: 'other'; message: string }
 
@@ -150,12 +151,10 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
   const onBranch = (inspected?.unpushed ?? 0) - loose.reduce((sum, at) => sum + at.count, 0)
   const shared = others.length > 0
   const busy = doing !== null
+  const branchBlocked = failure?.kind === 'headChanged' || failure?.kind === 'branchKept'
   // A conflict needs a fresh look before anything is removed.
   const ready =
-    inspected !== null &&
-    failure?.kind !== 'conflict' &&
-    failure?.kind !== 'headChanged' &&
-    (!shared || stopOthers)
+    inspected !== null && failure?.kind !== 'conflict' && !branchBlocked && (!shared || stopOthers)
   const spinner = (branch: 'keep' | 'delete') =>
     doing === branch && <Spinner data-icon="inline-start" />
 
@@ -270,6 +269,11 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
           {t('worktree.branchHeadChanged', { commit: failure.commit })}
         </DialogNote>
       )}
+      {failure?.kind === 'branchKept' && (
+        <DialogNote tone="danger">
+          {t('worktree.branchKeptOnMove', { commit: failure.commit, branch: failure.branch })}
+        </DialogNote>
+      )}
       {failure?.kind === 'git' && (
         <DialogNote tone="danger">
           <div>
@@ -284,7 +288,7 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
       {failure?.kind === 'other' && <DialogNote tone="danger">{failure.message}</DialogNote>}
 
       <AlertDialogFooter className="sm:flex-wrap">
-        {choice === 'branch' && failure?.kind !== 'conflict' && failure?.kind !== 'headChanged' && (
+        {choice === 'branch' && failure?.kind !== 'conflict' && !branchBlocked && (
           <Button
             variant="outline"
             size="md"
@@ -301,7 +305,7 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
         </AlertDialogCancel>
         {(readError !== null ||
           failure?.kind === 'conflict' ||
-          (failure?.kind === 'headChanged' && inspected !== null && loose.length === 0)) && (
+          (branchBlocked && inspected !== null && loose.length === 0)) && (
           <Button size="md" variant="outline" onClick={() => checkAgain()}>
             {t('worktree.checkAgain')}
           </Button>
@@ -319,7 +323,7 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
           </Button>
         )}
         {failure?.kind !== 'conflict' &&
-          failure?.kind !== 'headChanged' &&
+          !branchBlocked &&
           readError === null &&
           loose.length === 0 && (
             <Button
@@ -347,9 +351,17 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
                 head: { branch: null, oid: start.head, detached: true },
               }}
               expectedHead={start.head}
-              onConflict={() => {
+              onConflict={(info) => {
                 setBranching(false)
-                checkAgain({ kind: 'headChanged', commit: start.head.slice(0, 7) })
+                checkAgain(
+                  info?.branchKept
+                    ? {
+                        kind: 'branchKept',
+                        commit: start.head.slice(0, 7),
+                        branch: info.branchKept,
+                      }
+                    : { kind: 'headChanged', commit: start.head.slice(0, 7) },
+                )
               }}
               onClose={() => {
                 setBranching(false)

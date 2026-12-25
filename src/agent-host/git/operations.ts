@@ -130,14 +130,91 @@ export function headChangedError(expected: string): HostError {
   return new HostError('conflict', t('git.headChanged', { commit: expected.slice(0, 7) }))
 }
 
-async function readHeadOid(exec: Exec, cwd: string): Promise<string | null> {
+function headChangedBranchKeptError(expected: string, branch: string): HostError {
+  return new HostError(
+    'conflict',
+    t('git.headChangedBranchKept', { commit: expected.slice(0, 7), branch }),
+    { branchKept: branch },
+  )
+}
+
+function headUncertainBranchKeptError(expected: string, branch: string): HostError {
+  return new HostError(
+    'conflict',
+    t('git.headUncertainBranchKept', { commit: expected.slice(0, 7), branch }),
+    { branchKept: branch },
+  )
+}
+
+function branchRollbackFailedError(branch: string, reason: string): HostError {
+  return new HostError('conflict', t('git.branchRollbackFailed', { branch, reason }), {
+    branchKept: branch,
+  })
+}
+
+type HeadRead = { kind: 'oid'; oid: string } | { kind: 'unborn' } | { kind: 'unknown' }
+
+async function readHeadState(exec: Exec, cwd: string): Promise<HeadRead> {
   const result = await exec('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], {
     cwd,
     timeoutMs: SWITCH_TIMEOUT_MS,
   })
-  if (result.failure !== null || result.code !== 0) return null
-  const oid = result.stdout.trim().toLowerCase()
-  return isValidStashOid(oid) ? oid : null
+  if (result.failure !== null) return { kind: 'unknown' }
+  if (result.code === 0) {
+    const oid = result.stdout.trim().toLowerCase()
+    return isValidStashOid(oid) && !/^0+$/.test(oid) ? { kind: 'oid', oid } : { kind: 'unknown' }
+  }
+  if (result.code === 1 && result.stderr.trim() === '') {
+    const sym = await exec('git', ['symbolic-ref', '--quiet', 'HEAD'], {
+      cwd,
+      timeoutMs: SWITCH_TIMEOUT_MS,
+    })
+    if (sym.failure === null && sym.code === 0 && sym.stdout.trim() !== '') {
+      return { kind: 'unborn' }
+    }
+  }
+  return { kind: 'unknown' }
+}
+
+function isHeadDifferent(head: HeadRead, expected: string): boolean {
+  return head.kind === 'unborn' || (head.kind === 'oid' && head.oid !== expected)
+}
+
+type AttachVerification =
+  { kind: 'matched' } | { kind: 'moved'; previousOid: string } | { kind: 'uncertain' }
+
+async function verifyAttachedHead(
+  exec: Exec,
+  cwd: string,
+  expected: string,
+  reason: string,
+): Promise<AttachVerification> {
+  const latest = await exec(
+    'git',
+    ['-c', 'log.showSignature=false', 'log', '-g', '-n', '1', '--format=%H%n%gs', 'HEAD'],
+    {
+      cwd,
+      timeoutMs: SWITCH_TIMEOUT_MS,
+    },
+  )
+  if (latest.failure !== null || latest.code !== 0) return { kind: 'uncertain' }
+  const lines = latest.stdout.replace(/\r?\n$/, '').split(/\r?\n/)
+  const latestOid = lines[0]?.trim().toLowerCase() ?? ''
+  const latestSubject = lines.slice(1).join('\n')
+  if (latestOid !== expected || latestSubject !== reason) {
+    return { kind: 'uncertain' }
+  }
+
+  const prev = await exec('git', ['rev-parse', '--verify', '--quiet', 'HEAD@{1}'], {
+    cwd,
+    timeoutMs: SWITCH_TIMEOUT_MS,
+  })
+  if (prev.failure !== null || prev.code !== 0) return { kind: 'uncertain' }
+  const prevOid = prev.stdout.trim().toLowerCase()
+  if (!isValidStashOid(prevOid) || /^0+$/.test(prevOid)) {
+    return { kind: 'uncertain' }
+  }
+  return prevOid === expected ? { kind: 'matched' } : { kind: 'moved', previousOid: prevOid }
 }
 
 async function createBranchAtExpectedHead(
@@ -153,12 +230,20 @@ async function createBranchAtExpectedHead(
   const ref = `refs/heads/${checkedBranch}`
   const reason = `checkout: moving from ${expected} to ${checkedBranch}`
 
-  const runUpdateRef = (input: string) =>
-    exec('git', ['update-ref', '--create-reflog', '-m', reason, '-z', '--stdin'], {
+  const runUpdateRef = (input: string, extraArgs: readonly string[] = []) =>
+    exec('git', ['update-ref', ...extraArgs, '--create-reflog', '-m', reason, '-z', '--stdin'], {
       cwd,
       timeoutMs: SWITCH_TIMEOUT_MS,
       input,
     })
+
+  const deleteCreatedBranch = async (): Promise<boolean> => {
+    const deleted = await exec('git', ['update-ref', '-d', ref, expected], {
+      cwd,
+      timeoutMs: SWITCH_TIMEOUT_MS,
+    })
+    return deleted.failure === null && deleted.code === 0
+  }
 
   const throwUpdateFailure = async (result: ExecResult): Promise<never> => {
     const log = logOf(result)
@@ -173,7 +258,7 @@ async function createBranchAtExpectedHead(
     if (HEAD_LOCK_MISMATCH_RE.test(log)) {
       throw headChangedError(expected)
     }
-    if ((await readHeadOid(exec, cwd)) !== expected) {
+    if (isHeadDifferent(await readHeadState(exec, cwd), expected)) {
       throw headChangedError(expected)
     }
     if (MULTIPLE_UPDATES_RE.test(log)) {
@@ -193,30 +278,73 @@ async function createBranchAtExpectedHead(
     await throwUpdateFailure(atomic)
   }
 
-  // Git < 2.46 fallback: atomically verify HEAD and create the branch, then attach HEAD safely.
-  const created = await runUpdateRef(`verify HEAD\0${expected}\0create ${ref}\0${expected}\0`)
+  // Git < 2.46 fallback: atomically verify HEAD and create the branch, attach HEAD without
+  // touching the index or working tree, then verify via HEAD's reflog that HEAD did not move.
+  const created = await runUpdateRef(`verify HEAD\0${expected}\0create ${ref}\0${expected}\0`, [
+    '--no-deref',
+  ])
   if (created.failure !== null || created.code !== 0) {
     await throwUpdateFailure(created)
   }
-  if ((await readHeadOid(exec, cwd)) !== expected) {
-    await exec('git', ['update-ref', '-d', ref, expected], {
-      cwd,
-      timeoutMs: SWITCH_TIMEOUT_MS,
-    })
-    throw headChangedError(expected)
-  }
-  try {
-    return await run(exec, cwd, 'git', ['switch', '--no-guess', checkedBranch], SWITCH_TIMEOUT_MS)
-  } catch (error) {
-    await exec('git', ['update-ref', '-d', ref, expected], {
-      cwd,
-      timeoutMs: SWITCH_TIMEOUT_MS,
-    })
-    if ((await readHeadOid(exec, cwd)) !== expected) {
+
+  const beforeAttach = await readHeadState(exec, cwd)
+  if (isHeadDifferent(beforeAttach, expected)) {
+    if (await deleteCreatedBranch()) {
       throw headChangedError(expected)
     }
-    throw error
+    throw headChangedBranchKeptError(expected, checkedBranch)
   }
+  if (beforeAttach.kind === 'unknown') {
+    throw headUncertainBranchKeptError(expected, checkedBranch)
+  }
+
+  const attached = await exec(
+    'git',
+    ['-c', 'core.logAllRefUpdates=always', 'symbolic-ref', '-m', reason, 'HEAD', ref],
+    {
+      cwd,
+      timeoutMs: SWITCH_TIMEOUT_MS,
+    },
+  )
+  if (attached.failure !== null || attached.code !== 0) {
+    const attachError = new Error(logOf(attached) || failureText(attached))
+    const afterFailedAttach = await readHeadState(exec, cwd)
+    if (afterFailedAttach.kind === 'unknown') {
+      throw attachError
+    }
+    if (isHeadDifferent(afterFailedAttach, expected)) {
+      if (await deleteCreatedBranch()) {
+        throw headChangedError(expected)
+      }
+      throw headChangedBranchKeptError(expected, checkedBranch)
+    }
+    if (await deleteCreatedBranch()) {
+      throw attachError
+    }
+    throw branchRollbackFailedError(checkedBranch, attachError.message)
+  }
+
+  const verification = await verifyAttachedHead(exec, cwd, expected, reason)
+  if (verification.kind === 'matched') {
+    return logOf(attached)
+  }
+  if (verification.kind === 'moved') {
+    const restored = await exec(
+      'git',
+      ['update-ref', '--no-deref', 'HEAD', verification.previousOid, expected],
+      {
+        cwd,
+        timeoutMs: SWITCH_TIMEOUT_MS,
+      },
+    )
+    if (restored.failure === null && restored.code === 0) {
+      if (await deleteCreatedBranch()) {
+        throw headChangedError(expected)
+      }
+    }
+    throw headChangedBranchKeptError(expected, checkedBranch)
+  }
+  throw headUncertainBranchKeptError(expected, checkedBranch)
 }
 
 /** Switches to a local branch, never one made from a remote's, or creates one from HEAD. */

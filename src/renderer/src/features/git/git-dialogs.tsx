@@ -783,7 +783,7 @@ export function NewBranchForm({
 }: {
   status: Pick<GitStatus, 'projectPath' | 'head'>
   expectedHead?: string
-  onConflict?: () => void
+  onConflict?: (info?: { branchKept?: string }) => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['git', 'common'])
@@ -815,7 +815,14 @@ export function NewBranchForm({
     }
     const failed = useGitStore.getState().failed[status.projectPath]
     if (failed?.code === 'conflict' && onConflict) {
-      onConflict()
+      const branchKept =
+        typeof failed.data === 'object' &&
+        failed.data !== null &&
+        'branchKept' in failed.data &&
+        typeof (failed.data as { branchKept?: unknown }).branchKept === 'string'
+          ? (failed.data as { branchKept: string }).branchKept
+          : undefined
+      onConflict(branchKept ? { branchKept } : undefined)
       return
     }
     setError(gitFailureText(failed, t('failure.busy')))
