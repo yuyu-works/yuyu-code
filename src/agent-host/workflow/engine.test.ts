@@ -7988,6 +7988,10 @@ steps:
   })
 
   describe('what is left of nested multi-repository branch steps (#1233)', () => {
+    // Each test runs hundreds of git commands: about 15 s, and longer on a busy machine.
+    const GIT_WAIT_MS = 60_000
+    const TEST_TIMEOUT_MS = 180_000
+
     const NESTED_AGENT_JOIN = `format: 1
 name: Nested agent join
 steps:
@@ -8115,7 +8119,7 @@ steps:
             )
           }
           return round?.state === 'working'
-        }, 15_000)
+        }, GIT_WAIT_MS)
       const report = (stepId: string) =>
         h.engine.report(h.sessionOf(task.id, stepId), {
           outcome: 'Done',
@@ -8185,7 +8189,7 @@ steps:
             .lanes.filter(
               (lane) => lane.id !== 'main' && lane.state !== 'removed' && !lane.kept?.length,
             )
-        await waitFor(() => pending().length === 0, 15_000)
+        await waitFor(() => pending().length === 0, GIT_WAIT_MS)
         lastKept = h.engine.get(task.id).keptWorktrees ?? []
         h.engine.close()
         return {
@@ -8233,7 +8237,7 @@ steps:
           expect(fixture.runGit(repo, 'show', `${main.branch}:inner-b.txt`)).toBe('inner-b')
         }
       },
-      30_000,
+      TEST_TIMEOUT_MS,
     )
 
     it('cleans inner branches cut from a detached commit in one repository', async () => {
@@ -8248,7 +8252,7 @@ steps:
       })
       expect(fixture.runGit(first, 'show', `${main.branch}:inner-a.txt`)).toBe('inner-a')
       expect(fixture.runGit(second, 'show', `${main.branch}:inner-a.txt`)).toBe('inner-a')
-    }, 30_000)
+    }, TEST_TIMEOUT_MS)
 
     it('cleans both repositories when one repository has no changes', async () => {
       const { fixture, first, main, finish } = await joined({ commitSecond: false })
@@ -8260,7 +8264,7 @@ steps:
       expect(fixture.runGit(first, 'show', `${main.branch}:inner-a.txt`)).toBe('inner-a')
       expect(fixture.runGit(first, 'show', `${main.branch}:inner-b.txt`)).toBe('inner-b')
       expect(fixture.runGit(first, 'show', `${main.branch}:outer-b.txt`)).toBe('outer-b')
-    }, 30_000)
+    }, TEST_TIMEOUT_MS)
 
     it.each([
       ['git 2.39', true],
@@ -8278,7 +8282,7 @@ steps:
         expect(result.warnings).toEqual([])
         expect(fixture.runGit(first, 'show', `${innerA.branch}:late.txt`)).toBe('late')
       },
-      30_000,
+      TEST_TIMEOUT_MS,
     )
 
     it('keeps branches holding the work when the task left its own branch', async () => {
@@ -8302,7 +8306,7 @@ steps:
       expect(fixture.runGit(first, 'show', `${outerA.branch}:inner-b.txt`)).toBe('inner-b')
       expect(fixture.runGit(first, 'show', `${outerB.branch}:outer-b.txt`)).toBe('outer-b')
       expect(result.warnings).toEqual([])
-    }, 30_000)
+    }, TEST_TIMEOUT_MS)
 
     it('keeps a detached outer commit when cancelled after inner steps with no new commits', async () => {
       const { fixture, first, second, outerA, branchesContaining, kept, cancel } = await joined({
@@ -8332,7 +8336,7 @@ steps:
         }),
       )
       expect(result.warnings).toEqual([])
-    }, 30_000)
+    }, TEST_TIMEOUT_MS)
 
     it('keeps an outer branch with no inner commits when the task branch was reset', async () => {
       const { fixture, first, main, outerA, branchesContaining, kept, finish } = await joined({
@@ -8359,7 +8363,7 @@ steps:
         }),
       )
       expect(result.warnings).toEqual([])
-    }, 30_000)
+    }, TEST_TIMEOUT_MS)
 
     it('keeps an outer branch with no inner commits when the task left its own branch', async () => {
       const { fixture, first, main, outerA, outerB, branchesContaining, kept, finish } =
@@ -8396,7 +8400,7 @@ steps:
         }),
       )
       expect(result.warnings).toEqual([])
-    }, 30_000)
+    }, TEST_TIMEOUT_MS)
 
     it('cleans outer and inner branches when inner steps have no new commits', async () => {
       const { fixture, first, second, main, outerA, innerA, branchesContaining, kept, finish } =
@@ -8415,7 +8419,7 @@ steps:
       expect(kept()).toEqual([])
       expect(branchesContaining(first, outerFirstOid)).toEqual([main.branch])
       expect(branchesContaining(second, outerSecondOid)).toEqual([main.branch])
-    }, 30_000)
+    }, TEST_TIMEOUT_MS)
   })
 
   it('#6014: relocates branch worktree file deliverables to the retained main worktree before cleanup', async () => {
