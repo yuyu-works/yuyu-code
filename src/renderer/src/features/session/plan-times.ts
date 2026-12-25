@@ -1,4 +1,5 @@
 import type { PlanItem, ThreadState } from '@shared/thread'
+import { pageIsKept } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 
 // When this window saw each step of a session's plan start and finish, for the times its steps
@@ -62,7 +63,7 @@ useThreadsStore.subscribe((s, prev) => {
   for (const [sessionId, replica] of Object.entries(s.replicas)) {
     const before = prev.replicas[sessionId]
     if (before && before.state === replica.state && before.plan === replica.plan) continue
-    if (replica.kept) continue
+    if (pageIsKept(sessionId)) continue
     const items = replica.state
       ? (latestPlan(replica.state, replica.gap?.beforeEntryId) ?? replica.plan?.items)
       : null

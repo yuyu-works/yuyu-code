@@ -38,6 +38,7 @@ import { isOptimisticSendingId } from '@shared/thread'
 import { useFindStore } from '@renderer/stores/find'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { isThreadWidthDragging, onThreadWidthDragEnd } from '@renderer/stores/thread-width'
 import {
   collapseHistoryGap,
@@ -801,7 +802,7 @@ export const Thread = memo(function Thread({
   const allSignature = useThreadsStore((s) => signatureOf(s.replicas[sessionId]?.state, assistant))
   const gapBeforeId = useThreadsStore((s) => s.replicas[sessionId]?.gap?.beforeEntryId ?? null)
   const hasHistoryGap = gapBeforeId !== null
-  const keptPage = useThreadsStore((s) => s.replicas[sessionId]?.kept === true)
+  const keptPage = useKeptPage(sessionId)
   const [shownKeptPageFor, setShownKeptPageFor] = useState<string | null>(null)
   if (keptPage && shownKeptPageFor !== sessionId) setShownKeptPageFor(sessionId)
   const showedKeptPage = keptPage || shownKeptPageFor === sessionId
@@ -828,9 +829,12 @@ export const Thread = memo(function Thread({
   const [returning] = useState(() =>
     hasPendingReveal(sessionId) ? null : readingPosition(sessionId),
   )
+  const lastReadingPosition = useRef<ReadingPosition | null>(returning)
   const [returnTo, setReturnTo] = useState(returning)
   const [returnPositioned, setReturnPositioned] = useState(() => returning === null)
   const [followBottom, setFollowBottom] = useState(() => returning === null)
+  const [returnFailure, setReturnFailure] = useState<{ kept: boolean } | null>(null)
+  const [returnAttempt, setReturnAttempt] = useState(0)
   const detachedRef = useRef(returning !== null)
   const userScrolledRef = useRef(false)
   const returnAt = useMemo(() => (returnTo ? itemOf(items, returnTo) : -1), [items, returnTo])
@@ -890,6 +894,7 @@ export const Thread = memo(function Thread({
     end: number
   }>({ gap: null, start: -1, end: -1 })
   const returnToRef = useRef(returnTo)
+  const wasKeptPage = useRef(keptPage)
   const followBottomRef = useRef(followBottom)
   useLayoutEffect(() => {
     gapOpenRef.current = gapOpen
@@ -897,6 +902,25 @@ export const Thread = memo(function Thread({
     returnToRef.current = returnTo
     followBottomRef.current = followBottom
   }, [gap, gapOpen, gapStart, gapEnd, returnTo, followBottom])
+  useLayoutEffect(() => {
+    const wasKept = wasKeptPage.current
+    wasKeptPage.current = keptPage
+    if (!wasKept || keptPage) return
+    if (userScrolledRef.current) {
+      returnToRef.current = null
+      setReturnTo(null)
+      setReturnFailure(null)
+      setReturnPositioned(true)
+      return
+    }
+    if (!followBottomRef.current && returnToRef.current === null) {
+      const position = lastReadingPosition.current
+      if (position) {
+        returnToRef.current = position
+        setReturnTo(position)
+      }
+    }
+  }, [keptPage, setReturnFailure])
   const returnFailureToast = useRef<ToastId | null>(null)
   const dismissReturnFailure = useCallback(() => {
     if (returnFailureToast.current !== null) {
@@ -909,9 +933,7 @@ export const Thread = memo(function Thread({
     if (returnTo === null) dismissReturnFailure()
   }, [returnTo, dismissReturnFailure])
   const [pagesLoaded, setPagesLoaded] = useState(false)
-  const [returnFailure, setReturnFailure] = useState<{ kept: boolean } | null>(null)
   const returnFailed = returnFailure !== null && (!returnFailure.kept || keptPage)
-  const [returnAttempt, setReturnAttempt] = useState(0)
   // 不再在后台无条件连续展开整个离屏 gap：仅当用户滚动接近 gap 时按需展开，
   // 避免切回长会话或大纲跳转后在视口外一口气挂载数百条消息导致 CPU 暴涨。
   const jumps = useMemo<ThreadJumps>(
@@ -945,7 +967,7 @@ export const Thread = memo(function Thread({
         }
       },
     }),
-    [dismissReturnFailure],
+    [dismissReturnFailure, setReturnFailure],
   )
   const older = useThreadsStore((s) => s.replicas[sessionId]?.older ?? null)
   const hasOlder = older !== null
@@ -969,7 +991,7 @@ export const Thread = memo(function Thread({
         setPagesLoaded(true)
         return
       }
-      setReturnFailure({ kept: useThreadsStore.getState().replicas[sessionId]?.kept === true })
+      setReturnFailure({ kept: pageIsKept(sessionId) })
       if (loaded.error) {
         returnFailureToast.current = showToast(
           t('thread.outline.jumpFailed'),
@@ -998,6 +1020,7 @@ export const Thread = memo(function Thread({
     returnAttempt,
     dismissReturnFailure,
     t,
+    setReturnFailure,
   ])
   const prepareReturnWindow = useCallback(
     (position: ReadingPosition, at: number) => {
@@ -1019,12 +1042,16 @@ export const Thread = memo(function Thread({
   const isGapSettling = useCallback(() => false, [])
   const markReturnPositioned = useCallback(() => setReturnPositioned(true), [])
   const finishReturn = useCallback(() => {
+    if (pageIsKept(sessionId)) {
+      setReturnPositioned(true)
+      return
+    }
     returnToRef.current = null
     setReturnFailure(null)
     dismissReturnFailure()
     setReturnTo(null)
     setReturnPositioned(true)
-  }, [dismissReturnFailure])
+  }, [sessionId, dismissReturnFailure, setReturnFailure])
   const resumeFollowBottom = useCallback(() => {
     collapseHistoryGap(sessionId)
     detachedRef.current = false
@@ -1036,11 +1063,12 @@ export const Thread = memo(function Thread({
     setReturnTo(null)
     setReturnPositioned(true)
     setFollowBottom(true)
-  }, [sessionId, dismissReturnFailure])
+  }, [sessionId, dismissReturnFailure, setReturnFailure])
   const viewport = useRef<HTMLDivElement | null>(null)
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
   useEffect(() => {
+    if (selected) userScrolledRef.current = true
     if (returnTo !== null && (selected || userScrolledRef.current)) finishReturn()
   }, [returnTo, returnAt, selected, finishReturn])
   const findActive = useFindStore((s) => Boolean(s.shown[sessionId]))
@@ -1856,13 +1884,13 @@ export const Thread = memo(function Thread({
   const onViewportWheel = useCallback(
     (event: ReactWheelEvent<HTMLDivElement>) => {
       const wasStalled = stalledWithoutScrollRef.current || stalledGapRef.current
+      userScrolledRef.current = true
       if (returnToRef.current !== null) finishReturn()
       stalledWithoutScrollRef.current = false
       lastAutoLoadRef.current = null
       stalledGapRef.current = false
       lastGapAutoLoadRef.current = null
       if (event.deltaY < 0 && stepOlderAtNonScrollableTop()) return
-      userScrolledRef.current = true
       restingAutoLoadsRef.current = 0
       if (wasStalled) scheduleScrollSync()
     },
@@ -1872,8 +1900,8 @@ export const Thread = memo(function Thread({
   const onViewportPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       if (event.button === 0 && event.target === event.currentTarget) {
-        if (returnToRef.current !== null) finishReturn()
         userScrolledRef.current = true
+        if (returnToRef.current !== null) finishReturn()
         restingAutoLoadsRef.current = 0
         stalledWithoutScrollRef.current = false
         lastAutoLoadRef.current = null
@@ -1888,6 +1916,7 @@ export const Thread = memo(function Thread({
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (!SCROLL_INTENT_KEYS.has(event.key)) return
       const wasStalled = stalledWithoutScrollRef.current || stalledGapRef.current
+      userScrolledRef.current = true
       if (returnToRef.current !== null) finishReturn()
       stalledWithoutScrollRef.current = false
       lastAutoLoadRef.current = null
@@ -1895,7 +1924,6 @@ export const Thread = memo(function Thread({
       lastGapAutoLoadRef.current = null
       const upward = event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home'
       if (upward && stepOlderAtNonScrollableTop()) return
-      userScrolledRef.current = true
       restingAutoLoadsRef.current = 0
       if (wasStalled) scheduleScrollSync()
     },
@@ -1919,6 +1947,22 @@ export const Thread = memo(function Thread({
     const reattach = syncViewportScrollFollow(viewport.current, content.current, state)
     detachedRef.current = state.detached
     userScrolledRef.current = state.userScrolled
+    if (viewport.current && content.current && (keptPage || state.detached || state.userScrolled)) {
+      const top = itemAtTop(viewport.current, content.current, {
+        edgeThreshold: STICK_TO_BOTTOM_THRESHOLD,
+        detached: state.detached,
+      })
+      if (top) {
+        const item = items.find((each) => each.key === top.item)
+        const older = useThreadsStore.getState().replicas[sessionId]?.older ?? null
+        lastReadingPosition.current = {
+          ...top,
+          entry: firstEntryOf(item ?? undefined),
+          from: entryFrom(items, shownFrom),
+          older,
+        }
+      }
+    }
     if (reattach) {
       followBottomRef.current = true
       setFollowBottom(true)
@@ -1930,7 +1974,7 @@ export const Thread = memo(function Thread({
       return
     }
     scheduleScrollSync()
-  }, [needsWindowSync, scheduleScrollSync])
+  }, [needsWindowSync, scheduleScrollSync, keptPage, items, shownFrom, sessionId])
 
   useEffect(() => {
     scheduleScrollSync()

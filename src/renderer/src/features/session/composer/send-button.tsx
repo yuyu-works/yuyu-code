@@ -62,9 +62,11 @@ function ArrowUpGlyph() {
 export function StopButton({
   onStop,
   stopping = false,
+  disabled = false,
 }: {
   onStop: () => void
   stopping?: boolean
+  disabled?: boolean
 }) {
   const { t } = useTranslation(['composer', 'session'])
   const stoppingLabel = t('session:status.stopping')
@@ -79,9 +81,9 @@ export function StopButton({
           aria-busy={stopping || undefined}
           data-stop=""
           data-stopping={stopping ? '' : undefined}
-          disabled={stopping}
+          disabled={stopping || disabled}
           onClick={() => {
-            if (stopping || isStopGuarded()) return
+            if (stopping || disabled || isStopGuarded()) return
             onStop()
           }}
           className="ui-ccc__send kettu-send"

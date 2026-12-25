@@ -27,6 +27,7 @@ import { openProvidersSettings } from '@renderer/stores/agent-providers'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { dismissTurnFailedNotice, useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { BotWorkRetryActions } from '../bot-work-retry-actions'
 import { ConfirmedLink } from '../link-confirm'
 import { ProviderSettingsButton } from '../provider-settings-button'
@@ -34,15 +35,16 @@ import { FailedActions } from '../session-states'
 import { splitLinks } from './text-links'
 
 function useFailedTurnRetry(sessionId: string, entryId: string) {
+  const kept = useKeptPage(sessionId)
   const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
   const readOnly = useSessionsStore((s) => isLeftBotChat(s.byId[sessionId]))
   const content = useThreadsStore((s) =>
-    readOnly ? null : failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
+    kept || readOnly ? null : failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
   )
   const [retrying, setRetrying] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const retry = (switchAgent?: RetrySwitchAgentParams) => {
-    if (!content || retrying) return
+    if (pageIsKept(sessionId) || !content || retrying) return
     setRetrying(true)
     setFailed(null)
     // Hold after success until the turn starts and the replica removes these actions.

@@ -262,7 +262,13 @@ describe('kept session pages', () => {
       status: 'pending',
       permission,
     } as unknown as ThreadEntry
-    const card = { kind: 'file_access', id: 'f1', outcome: null } as unknown as ThreadEntry
+    const card = {
+      kind: 'file_access',
+      id: 'f1',
+      source: 'fallback',
+      outcome: null,
+      dismissed: false,
+    } as unknown as ThreadEntry
     const decision = { kind: 'decision', id: 'd1', status: 'waiting' } as unknown as ThreadEntry
     const page = snapshot('s1', 5, [say('a'), tool, card, decision], {
       status: 'awaiting_permission',
@@ -279,6 +285,60 @@ describe('kept session pages', () => {
     asked[0]!.answer(page)
     await settle()
     expect(app.replica('s1')!.state!.byId.t1).toMatchObject({ permission })
+  })
+
+  it('keeps every waiting entry kind off a kept page and restores it with the snapshot', async () => {
+    const app = await launch([listed('s1')])
+    const waiting = [
+      { kind: 'tool', id: 'tool', permission: {} },
+      { kind: 'decision', id: 'decision', blocking: true, status: 'waiting', answer: null },
+      { kind: 'notice', id: 'stopped', cause: 'agent_stopped' },
+      { kind: 'notice', id: 'credit', cause: 'out_of_credit' },
+      { kind: 'notice', id: 'failed', cause: 'turn_failed' },
+      { kind: 'notice', id: 'conversion', cause: 'protocol_conversion_failed' },
+      { kind: 'notice', id: 'resume', cause: 'update_resume_blocked' },
+      { kind: 'notice', id: 'error', severity: 'error', cause: 'imported_replica' },
+      { kind: 'browser_origin', id: 'browser', decision: null },
+      { kind: 'control_ask', id: 'control', outcome: null },
+      { kind: 'device_access', id: 'device', decision: null },
+      { kind: 'surface_access', id: 'surface', decision: null },
+      { kind: 'computer_app', id: 'app', decision: null },
+      { kind: 'computer_setup', id: 'setup', outcome: null },
+      { kind: 'file_access', id: 'file', source: 'tool', outcome: null },
+      { kind: 'file_access', id: 'fallback', source: 'fallback', outcome: null, dismissed: false },
+      { kind: 'project_mcp', id: 'mcp', decision: null },
+      { kind: 'project_hooks', id: 'hooks', decision: null },
+      { kind: 'problem_report', id: 'report', outcome: null },
+      { kind: 'market_publish', id: 'publish', outcome: null },
+      { kind: 'settings_change', id: 'settings', asked: true, outcome: null },
+      { kind: 'routine_change', id: 'routine', outcome: null },
+      { kind: 'mcp_change', id: 'mcp-change', outcome: null },
+      { kind: 'extension_change', id: 'extension', outcome: null },
+      { kind: 'bot_change', id: 'bot', outcome: null },
+      { kind: 'bot_target_access', id: 'target', outcome: null },
+      { kind: 'bot_work_request', id: 'work', permission: {} },
+      { kind: 'bot_channel_reply', id: 'reply', state: 'waiting' },
+      { kind: 'bot_ssh_access', id: 'ssh', outcome: null },
+      { kind: 'ssh_access', id: 'ssh-access', outcome: null },
+      { kind: 'ssh_exec', id: 'ssh-exec', phase: 'pending_exec', outcome: null },
+      { kind: 'memory', id: 'memory', status: 'proposed' },
+      { kind: 'genui', id: 'genui', status: 'active' },
+    ] as unknown as ThreadEntry[]
+    const page = snapshot('s1', 5, waiting)
+
+    const shown = app.shownPage(page, listed('s1'))
+    expect(shown.entries).toHaveLength(1)
+    expect(shown.entries[0]).toMatchObject({ kind: 'tool', id: 'tool', permission: null })
+    expect(page.entries).toHaveLength(waiting.length)
+
+    await keptBefore(page)
+    const reopened = await launch([listed('s1')])
+    void reopened.focusSession('s1')
+    await settle()
+    expect(reopened.replica('s1')!.state!.order).toEqual(['tool'])
+    asked[0]!.answer(page)
+    await settle()
+    expect(reopened.replica('s1')!.state!.order).toEqual(waiting.map((entry) => entry.id))
   })
 
   it('hides host-only queue and ephemeral state from a kept page', async () => {

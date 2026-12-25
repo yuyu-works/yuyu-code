@@ -412,6 +412,7 @@ export class RemoteHost {
   private platform = ''
   private launchRead: Promise<void> | null = null
   private known = false
+  private hostsReadFailed = false
   private hostList: HostStatus[] | null = null
   private relayNodesState: ClientRelayNodes | undefined = undefined
   /**
@@ -584,7 +585,7 @@ export class RemoteHost {
    */
   get hosts(): HostStatus[] | null {
     if (this.hostList) return this.hostList.filter((host) => !folded(host))
-    return this.host || this.known ? null : []
+    return this.host || this.known || this.hostsReadFailed ? null : []
   }
 
   /** Every known host, folded ones included, as the remote host last reported them. */
@@ -1807,8 +1808,11 @@ export class RemoteHost {
       .hostsKnown()
       .then((known) => {
         this.known ||= known
+        this.hostsReadFailed = false
       })
-      .catch(() => {})
+      .catch(() => {
+        this.hostsReadFailed = true
+      })
     await this.launchRead
     // A key that would not decrypt is remote access's failure, which ends with the setting.
     if (!this.enabled) this.failed = false

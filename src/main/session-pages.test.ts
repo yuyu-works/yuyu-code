@@ -185,6 +185,17 @@ describe('SessionPages', () => {
     expect(await files()).toEqual([])
   })
 
+  it('deletes a leftover temporary page file with its page', async () => {
+    const pages = await open()
+    await pages.save(HOST, page('s1'))
+    const file = join(dir, HOST, `${Buffer.from('s1').toString('hex')}.page`)
+    await writeFile(`${file}.tmp`, 'incomplete')
+
+    await pages.remove(HOST, ['s1'])
+
+    expect(await files()).toEqual([])
+  })
+
   it('deletes the pages of an account signed out of, and keeps none until it is back', async () => {
     const hosts = [known(HOST, { account: 'me' }), known(OTHER)]
     const pages = await open({ hosts })

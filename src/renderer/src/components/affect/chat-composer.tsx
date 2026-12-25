@@ -108,6 +108,8 @@ export type ChatComposerProps = {
   onAttach?: (item: string) => void;
   /** The approval mode to start with */
   approval?: string;
+  /** Keep the permission control visible while the session's current state is unavailable. */
+  approvalDisabled?: boolean;
   onApprovalChange?: (mode: string) => void;
   /** Called when Shift+Tab is pressed while the approval menu is open; return true to keep it open */
   onApprovalCycle?: () => boolean;
@@ -232,6 +234,7 @@ export function ChatComposer({
   onModelChange,
   onAttach,
   approval: firstApproval = "ask",
+  approvalDisabled = false,
   onApprovalChange,
   onApprovalCycle,
   approvalModes: ownModes,
@@ -583,12 +586,13 @@ export function ChatComposer({
                 ref={approvalButton}
                 type="button"
                 className="ui-ccc__approval"
+                disabled={approvalDisabled}
                 data-tone={mode.tone}
                 title={mode.label}
                 aria-haspopup="listbox"
                 aria-expanded={menu === "approval"}
-                onClick={() => toggleMenu("approval")}
-                onKeyDown={openOnArrow("approval")}
+                onClick={() => !approvalDisabled && toggleMenu("approval")}
+                onKeyDown={approvalDisabled ? undefined : openOnArrow("approval")}
               >
                 {/* A new key per mode replays the morph-in of icon and label */}
                 <span className="ui-ccc__approval-face" key={mode.id} data-morph={approvalMorph || undefined}>

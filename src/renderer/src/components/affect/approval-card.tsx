@@ -73,6 +73,7 @@ export type ApprovalCardProps = {
   note?: ReactNode;
   /** Approve shows but cannot be pressed yet */
   approveDisabled?: boolean;
+  actionsDisabled?: boolean;
   /** No buttons and no shortcuts, e.g. while the approved action runs elsewhere */
   hideActions?: boolean;
   className?: string;
@@ -106,6 +107,7 @@ export function ApprovalCard({
   actions = "card",
   note,
   approveDisabled = false,
+  actionsDisabled = false,
   hideActions = false,
   className,
 }: ApprovalCardProps) {
@@ -185,7 +187,7 @@ export function ApprovalCard({
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const action = resolveApprovalCardKey(e, {
-      disabled: resolved || busy || hideActions,
+      disabled: resolved || busy || hideActions || actionsDisabled,
       imeGuard,
     });
     if (action === "approve") {
@@ -336,8 +338,9 @@ export function ApprovalCard({
           <button
             type="button"
             className="ui-apc__btn ui-apc__btn--ghost"
-            aria-disabled={busy || undefined}
-            onClick={() => !busy && onEdit()}
+            disabled={busy || actionsDisabled}
+            aria-disabled={busy || actionsDisabled || undefined}
+            onClick={() => !busy && !actionsDisabled && onEdit()}
           >
             {editLabel}
           </button>
@@ -345,9 +348,10 @@ export function ApprovalCard({
         <button
           type="button"
           className="ui-apc__btn ui-apc__btn--quiet ui-apc__deny"
+          disabled={actionsDisabled}
           aria-keyshortcuts="Escape"
-          aria-disabled={busy || undefined}
-          onClick={() => deny("user")}
+          aria-disabled={busy || actionsDisabled || undefined}
+          onClick={() => !actionsDisabled && deny("user")}
         >
           {denyLabel}
           {shortcuts && (
@@ -360,10 +364,11 @@ export function ApprovalCard({
           ref={approveBtn}
           type="button"
           className="ui-apc__btn ui-apc__btn--primary ui-apc__approve"
+          disabled={actionsDisabled}
           aria-keyshortcuts="Meta+Enter Control+Enter"
-          aria-disabled={busy || approveDisabled || undefined}
+          aria-disabled={busy || approveDisabled || actionsDisabled || undefined}
           data-off={approveDisabled || undefined}
-          onClick={() => void approve()}
+          onClick={() => !actionsDisabled && void approve()}
         >
           {approveLabel}
           {busy ? (

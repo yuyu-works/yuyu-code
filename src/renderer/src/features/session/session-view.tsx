@@ -58,6 +58,7 @@ import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stor
 import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { focusSession, reloadSession, useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import {
   isFloatingBoardOpen,
   openAgentSettings,
@@ -243,9 +244,10 @@ function SessionBody({
   const sessionId = summary.id
   const replicaStatus = useThreadsStore((s) => s.replicas[sessionId]?.status ?? 'loading')
   const replicaError = useThreadsStore((s) => s.replicas[sessionId]?.error ?? null)
+  const keptPage = useKeptPage(sessionId)
   // What this computer kept shows until the host answers, and only a failure to is told.
   const showsKept = useThreadsStore(
-    (s) => s.replicas[sessionId]?.kept === true && s.replicas[sessionId]?.status === 'loading',
+    (s) => pageIsKept(sessionId, s) && s.replicas[sessionId]?.status === 'loading',
   )
   const empty = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) === 0)
   const session = useSessionView(sessionId)
@@ -369,6 +371,7 @@ function SessionBody({
       ? null
       : (summary.interrupted ?? null)
   const retry = () => {
+    if (pageIsKept(sessionId)) return
     setActionError(null)
     retrySession(sessionId).catch(fail)
   }
@@ -443,7 +446,7 @@ function SessionBody({
   })
   const [switchingWork, setSwitchingWork] = useState(false)
   const switchAction =
-    summary.origin === 'bot_work' && !lockedBar ? (
+    summary.origin === 'bot_work' && !lockedBar && !keptPage ? (
       <BotWorkRetryActions
         sessionId={sessionId}
         tray
@@ -475,7 +478,7 @@ function SessionBody({
         message={session.error?.message ?? t('view.couldNotContinue', { agent: name })}
         error={actionError}
         switchAction={switchAction}
-        onRetry={isSubagent || isBotWork || agentRemoved ? undefined : retry}
+        onRetry={isSubagent || isBotWork || agentRemoved || keptPage ? undefined : retry}
         onOpen={() => {
           openHostSettings(hostId)
           openHarnessSettings(movedTo)
@@ -488,7 +491,7 @@ function SessionBody({
         detail={session.error?.detail}
         error={actionError}
         switchAction={switchAction}
-        onRetry={isSubagent || isBotWork || agentRemoved ? undefined : retry}
+        onRetry={isSubagent || isBotWork || agentRemoved || keptPage ? undefined : retry}
         missingCopy={missingCopy}
         harness={harnessAtFault(agentStatus) ? { status: agentStatus, hostId } : null}
         report={{ hostId: otherHost?.id ?? null, sessionId, agentId: summary.agentId }}
@@ -502,7 +505,7 @@ function SessionBody({
         credentialExpired={agentStatus?.credentialExpired === true}
         error={actionError}
         switchAction={switchAction}
-        onRetry={isSubagent || isBotWork ? undefined : retry}
+        onRetry={isSubagent || isBotWork || keptPage ? undefined : retry}
         onSignIn={() => openAgents(summary.agentId)}
       />
     ) : agentRemoved || agentOff ? (
@@ -841,8 +844,9 @@ function usePermissionKeys(
   focused: boolean,
   containerRef: RefObject<HTMLElement | null>,
 ): void {
+  const kept = useKeptPage(sessionId)
   useEffect(() => {
-    if (!focused) return
+    if (!focused || kept) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.altKey || event.shiftKey || event.repeat) return
       const confirm = event.key === 'Enter' && (isMac ? event.metaKey : event.ctrlKey)
@@ -859,13 +863,16 @@ function usePermissionKeys(
       ) {
         return
       }
-      if (pressWaitingCard(sessionId, confirm ? 'confirm' : enter ? 'enter' : n)) {
+      if (
+        !pageIsKept(sessionId) &&
+        pressWaitingCard(sessionId, confirm ? 'confirm' : enter ? 'enter' : n)
+      ) {
         event.preventDefault()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [sessionId, focused, containerRef])
+  }, [sessionId, focused, containerRef, kept])
 }
 
 /**
@@ -891,9 +898,11 @@ function useEscapeToCancel({
   onError: (error: unknown) => void
   containerRef: RefObject<HTMLElement | null>
 }): void {
+  const kept = useKeptPage(sessionId)
   useEffect(() => {
-    if (!running || !focused) return
+    if (!running || !focused || kept) return
     const onKeyDown = (event: KeyboardEvent) => {
+      if (pageIsKept(sessionId)) return
       if (event.key !== 'Escape' || event.defaultPrevented) return
       // 处于视频等 HTML 全屏态时，首次按 Esc 仅用于退出全屏，不取消会话或拒绝审批卡。
       if (document.fullscreenElement) return
@@ -919,5 +928,5 @@ function useEscapeToCancel({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [sessionId, running, focused, hostId, projectPath, allowRestore, onError, containerRef])
+  }, [sessionId, running, focused, hostId, projectPath, allowRestore, onError, containerRef, kept])
 }

@@ -1,4 +1,5 @@
 import type { ThreadState, ToolEntry } from '@shared/thread'
+import { pageIsKept } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 
 // When this window saw each tool call start and finish, for the time its card shows. The thread
@@ -50,7 +51,7 @@ function observe(sessionId: string, state: ThreadState): void {
 
 useThreadsStore.subscribe((s) => {
   for (const [sessionId, replica] of Object.entries(s.replicas)) {
-    if (replica.state && !replica.kept) observe(sessionId, replica.state)
+    if (replica.state && !pageIsKept(sessionId)) observe(sessionId, replica.state)
   }
   // A session no longer watched starts over when it comes back, as if loaded for the first time.
   for (const sessionId of bySession.keys()) {

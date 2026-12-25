@@ -1209,6 +1209,23 @@ describe('RemoteHost host names in sync', () => {
       expect(await host.hostsWritten()).toBeNull()
     }
   })
+
+  it('keeps hosts unknown when the first hosts read fails until the process reports them', async () => {
+    const { host } = createRemoteHost({
+      hostsKnown: async () => {
+        throw new Error('remote/hosts.json cannot be read')
+      },
+    })
+
+    await host.setEnabled(false)
+    expect(host.hosts).toBeNull()
+
+    await host.setEnabled(true)
+    const child = fakeHosts.instances.at(-1)!
+    expect(host.hosts).toBeNull()
+    child.emit({ type: 'remote-host:hosts', hosts: [] })
+    expect(host.hosts).toEqual([])
+  })
 })
 
 describe('RemoteHost openRemoteDesktopViewer error port handoff (#6929)', () => {

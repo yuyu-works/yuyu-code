@@ -265,7 +265,8 @@ export class SessionPages {
   }
 
   private async drop(hostId: string, sessionId: string): Promise<void> {
-    await unlinkIfThere(this.path(hostId, sessionId))
+    const page = this.path(hostId, sessionId)
+    await Promise.all([unlinkIfThere(page), unlinkIfThere(`${page}.tmp`)])
     this.kept.get(hostId)?.delete(sessionId)
   }
 

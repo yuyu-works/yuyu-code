@@ -122,6 +122,7 @@ import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/side
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { artifactShown, isBotBoardPanel, openBotManage, useViewStore } from '@renderer/stores/view'
 import { isSwarmBoardCommand, resolveSwarmModelLabel } from '@renderer/features/swarm/swarm-model'
 import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-bar'
@@ -1163,6 +1164,7 @@ function ComposerInner({
   const { t: tBots } = useTranslation('bots')
   const { t: own } = useTranslation('yuyu')
   const sessionId = session.id
+  const keptPage = useKeptPage(sessionId)
   const isBotMain = session.origin === 'bot_main'
   const isSwarmWorker = Boolean(swarmWorker)
   const coordinatorConfig = useThreadsStore((s) =>
@@ -1466,7 +1468,7 @@ function ComposerInner({
   const [crossHostOpen, setCrossHostOpen] = useState(false)
   const [crossHostInitialTask, setCrossHostInitialTask] = useState('')
   const openCrossHostDialog = () => {
-    if (starting) return
+    if (starting || pageIsKept(sessionId)) return
     const raw = box.editor.current?.text() ?? box.source.text
     setCrossHostInitialTask(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     setCrossHostOpen(true)
@@ -1474,9 +1476,16 @@ function ComposerInner({
   /** Whether a message can go now, as it is or into the queue. */
   const can = (holds: boolean, blocked: AttachmentsBlock | null) => ({
     canDelegateSend:
-      activeDelegate !== null && !starting && !heldOutside && !delegating && holds && !blocked,
+      !keptPage &&
+      activeDelegate !== null &&
+      !starting &&
+      !heldOutside &&
+      !delegating &&
+      holds &&
+      !blocked,
     // 在 auth_required / failed 停滞态下仍禁止直接向失效智能体发送消息，但已暂存换智能体或跨服务商交接时放行发送。
     canSend:
+      (!keptPage || (pending === null && providerSwitch?.mode !== 'handoff')) &&
       (idle
         ? !mustSwitch || pending !== null
         : canSwitchAgent &&
@@ -1730,6 +1739,7 @@ function ComposerInner({
   const rightOthers = others.filter((o) => o.category !== 'other')
 
   const setLiveOption: Select = (optionId, value) => {
+    if (pageIsKept(sessionId)) return Promise.resolve(false)
     setConfigError(null)
     setGeminiTrustPrompt(null)
     return host('sessions.setConfigOption', { sessionId, optionId, value }).then(
@@ -1747,6 +1757,7 @@ function ComposerInner({
   }
 
   const handleTrustGeminiFolder = async (): Promise<void> => {
+    if (pageIsKept(sessionId)) return
     const prompt = geminiTrustPrompt
     if (!prompt || trustingGeminiFolder) return
     setTrustingGeminiFolder(true)
@@ -1777,6 +1788,7 @@ function ComposerInner({
   }
 
   const set: Select = (optionId, value) => {
+    if (pageIsKept(sessionId)) return Promise.resolve(false)
     setConfigError(null)
     if (pending) {
       updatePendingSwitch(sessionId, { values: { ...pending.values, [optionId]: value } })
@@ -1835,7 +1847,7 @@ function ComposerInner({
   ])
   const modeControl = useModeControl(mode, set, {
     ...(botModeOptions ?? {}),
-    ...(handover ? { isDisabled: () => true } : {}),
+    isDisabled: (choice) => Boolean(keptPage || handover || botModeOptions?.isDisabled?.(choice)),
     scopeKey: optionScopeKey,
   })
 
@@ -2142,6 +2154,7 @@ function ComposerInner({
     target: Omit<HostParams<'sessions.switchAgent'>, 'sessionId' | 'content' | 'language'>,
     passed: () => void,
   ) => {
+    if (pageIsKept(sessionId)) return
     const { taken, sent, content, commentIds } = takeContent()
     const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
     useSuggestionsStore.getState().stopEditing(sessionId)
@@ -2245,6 +2258,7 @@ function ComposerInner({
   }
 
   const handleSelectProvider = (selection: ProviderModelSelection): void => {
+    if (pageIsKept(sessionId)) return
     setConfigError(null)
     setProviderDown(null)
     const currentView = session.provider ?? null
@@ -2402,6 +2416,7 @@ function ComposerInner({
   }
 
   const handleUndoProviderSwitch = (): void => {
+    if (pageIsKept(sessionId)) return
     if (session.pendingProvider) {
       const reqSeq = ++providerReqSeq.current
       const prevView = session.provider ?? null
@@ -2454,7 +2469,7 @@ function ComposerInner({
 
   // Spawns a delegated child session directly on the host, bypassing the current session's agent.
   const delegateNow = () => {
-    if (!activeDelegate || delegating) return
+    if (pageIsKept(sessionId) || !activeDelegate || delegating) return
     const { taken, sent, content, commentIds } = takeContent()
     const target = taken.delegateTarget
     if (!target) return
@@ -2493,6 +2508,7 @@ function ComposerInner({
   }
 
   const handleClearRole = () => {
+    if (pageIsKept(sessionId)) return
     if (!rolesEnabled || (!canSwitchAgent && !mustSwitch)) return
     setDraftDelegateTarget(sessionId, null)
     if (!currentRole) {
@@ -2525,6 +2541,7 @@ function ComposerInner({
   }
 
   const handleChooseRole = (picked: YuyuRole, suggested: AgentId | null) => {
+    if (pageIsKept(sessionId)) return
     if (!rolesEnabled || (!canSwitchAgent && !mustSwitch)) return
     if (picked.ref === effectiveRoleRef) {
       handleClearRole()
@@ -2576,6 +2593,7 @@ function ComposerInner({
     modelOptionId,
     pendingOptions,
   }: UnifiedModelPick) => {
+    if (pageIsKept(sessionId)) return
     setDraftDelegateTarget(sessionId, null)
     if (targetAgentId === session.agentId && !mustSwitch) {
       if (pending?.role !== undefined) {
@@ -2625,6 +2643,7 @@ function ComposerInner({
     selection: ProviderModelSelection,
     pendingOptions: Record<string, string | boolean>,
   ): void => {
+    if (pageIsKept(sessionId)) return
     setDraftDelegateTarget(sessionId, null)
     const nextView: SessionProviderView | null =
       selection.provider && selection.protocol
@@ -2746,6 +2765,7 @@ function ComposerInner({
   }
 
   const cancel = () => {
+    if (pageIsKept(sessionId)) return
     cancelTurnWithRestore({
       sessionId,
       hostId,
@@ -2795,6 +2815,7 @@ function ComposerInner({
   }, [effort, effortReported])
   // Shift+Tab steps through the permission modes and Alt+E through the effort levels.
   const cycle = (category: 'mode' | 'thought_level') => {
+    if (pageIsKept(sessionId)) return true
     if (handover) return true
     if (category === 'mode') {
       if (!mode) return false
@@ -2830,7 +2851,7 @@ function ComposerInner({
       useSuggestionsStore.getState().stopEditing(sessionId, editingSuggestion.card.id)
       return
     }
-    if (event.key === 'Escape' && effectiveEscapeCancels) {
+    if (event.key === 'Escape' && effectiveEscapeCancels && !pageIsKept(sessionId)) {
       event.preventDefault()
       // A card waiting for the user takes Esc as its Deny, as its button shows, and the turn goes on;
       // with a message being written, Esc answers nothing, as Enter and the number keys do.
@@ -2846,6 +2867,7 @@ function ComposerInner({
     const waitingCard = firstWaiting(sessionId)
     const cardKey = isMod(event) ? 'confirm' : event.metaKey || event.ctrlKey ? null : 'enter'
     if (
+      !keptPage &&
       !editingSuggestion &&
       !now.holds &&
       !event.shiftKey &&
@@ -3013,7 +3035,7 @@ function ComposerInner({
       />
     )
   ) : effectiveShowStopWhenEmpty && !holdsMessage ? (
-    <StopButton stopping={stopping} onStop={cancel} />
+    <StopButton stopping={stopping} disabled={keptPage} onStop={cancel} />
   ) : activeRunning && canQueue ? (
     <QueueButton
       steering={steering && !hasPendingModelSwitch}
@@ -3085,6 +3107,7 @@ function ComposerInner({
       ? observedProviderDown
       : null)
   const handleRetryProviderDown = async (): Promise<void> => {
+    if (pageIsKept(sessionId)) return
     if (!activeProviderDown || retryingDown) return
     setRetryingDown(true)
     try {
@@ -3510,6 +3533,7 @@ function ComposerInner({
         addDisabled={add.disabled}
         addRequest={box.addRequest}
         {...modeControl}
+        approvalDisabled={keptPage}
         start={
           controls && (
             <>
@@ -3519,6 +3543,7 @@ function ComposerInner({
                   option={o}
                   onSelect={stableChangeOption}
                   scopeKey={optionScopeKey}
+                  disabled={keptPage}
                 />
               ))}
             </>
@@ -3538,6 +3563,7 @@ function ComposerInner({
                   onSelect={stableChangeOption}
                   scopeKey={optionScopeKey}
                   align="end"
+                  disabled={keptPage}
                 />
               ))}
             <LetterCredit hostId={hostId} providerId={shownProviderId} running={activeRunning} />
@@ -3571,6 +3597,7 @@ function ComposerInner({
                   : null
               }
               running={activeRunning}
+              disabled={keptPage}
               switchLocked={!canSwitchAgent && !mustSwitch}
               lockedAgentId={pending?.agentId ?? session.agentId}
               pendingSwitch={pending !== null}
@@ -3613,12 +3640,13 @@ function ComposerInner({
         work={switchWork}
         agentName={agentName}
         currentName={ownName}
+        disabled={keptPage}
         onAnswer={(go) => {
           setSwitchWork(null)
           if (go) switchNow()
         }}
       />
-      {crossHostOpen && (
+      {crossHostOpen && !keptPage && (
         <CrossHostDelegateModal
           onOpenChange={setCrossHostOpen}
           sessionId={sessionId}

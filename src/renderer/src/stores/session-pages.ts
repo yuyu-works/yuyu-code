@@ -3,6 +3,7 @@ import { MAX_PAGE_CHARS, type PageReadState, type SessionPagesApi } from '@share
 import type { SessionSnapshot, SessionStatus, ThreadEntry } from '@shared/thread'
 import { sessionHost } from '@renderer/lib/host'
 import { sessionArchived, useSessionsStore } from './sessions'
+import { pageIsKept } from './kept-page'
 import { followKeptPages, latestPage, useThreadsStore } from './threads'
 
 // The latest page of each other host's session the window showed or read ahead, kept on this
@@ -45,16 +46,87 @@ export function parsePage(sessionId: string, text: string): SessionSnapshot | nu
   return { session, entries, seq, older, plan }
 }
 
-/** Whether the entry is a card that waits for the user, who may have answered it elsewhere. */
+/** Whether an entry still offers an action whose current state only its host can confirm. */
 function asks(entry: ThreadEntry): boolean {
-  const { permission, decision, outcome, status, state } = entry as Partial<Record<string, unknown>>
-  return (
-    (entry.kind !== 'tool' && Boolean(permission)) ||
-    decision === null ||
-    outcome === null ||
-    status === 'waiting' ||
-    state === 'waiting'
-  )
+  switch (entry.kind) {
+    case 'tool':
+      return false
+    case 'notice':
+      return (
+        entry.severity === 'error' ||
+        entry.cause === 'agent_stopped' ||
+        entry.cause === 'out_of_credit' ||
+        entry.cause === 'turn_failed' ||
+        entry.cause === 'protocol_conversion_failed' ||
+        entry.cause === 'update_resume_blocked'
+      )
+    case 'decision':
+      return entry.status === 'waiting'
+    case 'browser_origin':
+    case 'device_access':
+    case 'surface_access':
+    case 'computer_app':
+    case 'project_hooks':
+      return entry.decision === null
+    case 'control_ask':
+    case 'computer_setup':
+    case 'problem_report':
+    case 'routine_change':
+    case 'mcp_change':
+    case 'extension_change':
+    case 'bot_change':
+    case 'bot_target_access':
+    case 'bot_ssh_access':
+    case 'ssh_access':
+      return entry.outcome === null
+    case 'file_access':
+      return entry.outcome === null && !entry.dismissed
+    case 'project_mcp':
+      return !entry.notice && entry.decision === null
+    case 'market_publish':
+      return !entry.auto && entry.outcome === null
+    case 'settings_change':
+      return entry.asked && entry.outcome === null
+    case 'bot_work_request':
+      return entry.permission !== null
+    case 'bot_channel_reply':
+      return entry.state === 'waiting'
+    case 'ssh_exec':
+      return entry.outcome === null
+    case 'memory':
+      return entry.status === 'proposed'
+    case 'genui':
+      return entry.status === 'active'
+    case 'user':
+    case 'agent':
+    case 'thought':
+    case 'subagent':
+    case 'session_started':
+    case 'session_message':
+    case 'plan':
+    case 'compaction':
+    case 'turn_end':
+    case 'takeover':
+    case 'git':
+    case 'artifact':
+    case 'control_note':
+      return false
+    case 'task_delivery':
+    case 'remote_delegation':
+    case 'plugin_denial':
+    case 'bot_dispatch':
+    case 'bot_handoff':
+    case 'bot_receipt':
+    case 'bot_notice':
+    case 'bot_event':
+    case 'bot_delivery':
+    case 'ssh_alert':
+      return false
+    default: {
+      const exhaustive: never = entry
+      return exhaustive
+    }
+  }
 }
 
 /**
@@ -230,7 +302,12 @@ export function keepSessionPages(
     if (replicas === before) return
     for (const [sessionId, replica] of Object.entries(replicas)) {
       const previous = before[sessionId]
-      if (replica === previous || replica.status !== 'ready' || replica.kept || !replica.state) {
+      if (
+        replica === previous ||
+        replica.status !== 'ready' ||
+        pageIsKept(sessionId) ||
+        !replica.state
+      ) {
         continue
       }
       if (previous?.state === replica.state || sessionHost(sessionId) === null) continue

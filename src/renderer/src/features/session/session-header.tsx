@@ -65,6 +65,7 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openRoutine } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
@@ -172,6 +173,7 @@ export const SessionHeader = memo(function SessionHeader({
 }) {
   const { t: ts } = useTranslation('session')
   const { t: tt } = useTranslation('tasks')
+  const keptPage = useKeptPage(summary.id)
   const sessionHostId = hostOfSession(summary)
   const activeWorkspace = useActiveHostWorkspace()
   const windowHostList = useWindowHosts()
@@ -465,7 +467,7 @@ export const SessionHeader = memo(function SessionHeader({
             {stepTitleParts.prefix}
           </span>
         )}
-        {rename.renaming && !botWork ? (
+        {rename.renaming && !botWork && !keptPage ? (
           <SessionTitleField
             summary={summary}
             caretAt={rename.caretAt}
@@ -482,10 +484,12 @@ export const SessionHeader = memo(function SessionHeader({
             regenerating={regeneratingTitle}
             description={titleDescription}
             focused={pane?.focused ?? true}
+            disabled={keptPage}
             onRename={
               botWork
                 ? undefined
                 : (press) => {
+                    if (pageIsKept(summary.id)) return
                     measureTitle()
                     rename.start(press)
                   }
@@ -542,6 +546,7 @@ export const SessionHeader = memo(function SessionHeader({
                 session={session}
                 archived={archived}
                 state={branchState}
+                disabled={keptPage}
               />
             )}
             {visibleChipSet.has('viewers') && (
@@ -608,6 +613,7 @@ function TitleButton({
   regenerating = false,
   description,
   focused,
+  disabled = false,
   onRename,
 }: {
   buttonRef: React.RefObject<HTMLButtonElement | null>
@@ -617,6 +623,7 @@ function TitleButton({
   regenerating?: boolean
   description: string
   focused: boolean
+  disabled?: boolean
   onRename?: (press: MouseEvent) => void
 }) {
   const { t } = useTranslation('sidebar')
@@ -647,8 +654,9 @@ function TitleButton({
       data-unfocused={focused ? undefined : ''}
       data-regenerating-title={regenerating ? '' : undefined}
       aria-busy={regenerating || undefined}
+      disabled={disabled}
       className={cn(TITLE_NAME, regenerating && 'gap-1.5 text-tertiary')}
-      onClick={regenerating ? undefined : onRename}
+      onClick={regenerating || disabled ? undefined : onRename}
     >
       {regenerating && <TurnDots phase="working" className="size-3 shrink-0" />}
       <span className="truncate">{label}</span>

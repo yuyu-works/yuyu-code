@@ -16,6 +16,7 @@ import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useReplyHover } from '../reply-hover'
 import { lastUserEntryId } from '../turn-phase'
@@ -196,6 +197,7 @@ export const ReplyFooter = memo(
     latest: boolean
   }) {
     const { t } = useTranslation('session')
+    const keptPage = useKeptPage(sessionId)
     const lastId = agentIds.at(-1)!
     const end = useEntry(sessionId, endId ?? '', 'turn_end')
     const animation = useEntryAnimation(sessionId, endId ?? lastId)
@@ -251,6 +253,7 @@ export const ReplyFooter = memo(
       navigator.clipboard?.writeText(text).catch(() => {})
     }
     const fork = async () => {
+      if (pageIsKept(sessionId)) return
       setForking(true)
       setError(null)
       try {
@@ -340,7 +343,7 @@ export const ReplyFooter = memo(
                         tip: forkLabel,
                         label: forkLabel,
                         icon: forking ? <Spinner /> : <ForkIcon />,
-                        disabled: forking || blocked,
+                        disabled: forking || blocked || keptPage,
                         onClick: () => void fork(),
                       },
                     ]

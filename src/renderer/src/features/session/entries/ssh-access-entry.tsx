@@ -24,6 +24,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host, hostAt, sessionHost } from '@renderer/lib/host'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { loadHostSshLeases, useHostSshState, useSshServerName } from '@renderer/stores/ssh-vault'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
@@ -320,6 +321,7 @@ function SshAccessLine({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const { hostId: summaryHostId } = useSessionHost(sessionId)
   const hostId = resolveSshLeaseHostId(summaryHostId, sessionHost(sessionId))
   const { leases } = useHostSshState(hostId)
@@ -333,7 +335,7 @@ function SshAccessLine({
   const leaseStillActive = leaseId !== null && leases.some((l) => l.id === leaseId)
 
   const handleRevoke = async (): Promise<void> => {
-    if (!leaseId || revokingRef.current) return
+    if (pageIsKept(sessionId) || !leaseId || revokingRef.current) return
     revokingRef.current = true
     setRevoking(true)
     try {
@@ -408,7 +410,7 @@ function SshAccessLine({
             type="button"
             variant="ghost"
             size="xs"
-            disabled={revoking}
+            disabled={kept || revoking}
             className="ml-auto text-(--danger) hover:bg-(--danger-tint) hover:text-(--danger)"
             onClick={() => void handleRevoke()}
           >
