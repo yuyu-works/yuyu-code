@@ -332,7 +332,7 @@ function useUsageItems(
   return [
     usageRow('devices', LaptopPhoneSyncIcon, devices),
     usageRow('storage', CloudIcon, storage),
-    ...(ACCOUNT_POINTS
+    ...(ACCOUNT_POINTS && (points !== null || (status.plan === null && status.usage === null))
       ? [
           row(
             'points',

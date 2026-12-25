@@ -18,12 +18,13 @@ import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
 import { antigravityTokenFile } from '../antigravity-token'
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
-import type { AgentConnection, ConnectionHooks, SessionTarget } from '../connection'
+import type { AgentConnection, ConnectionHooks, LiveUsage, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { ProcessDriver } from '../driver'
 import { EnvironmentService } from '../shell-env'
 import { TextRing } from '../ring'
 import { newTurnScope } from '../session-updates'
+import type { AgentsFile } from '../storage'
 import { tempFolder } from '../testing/temp'
 import { AcpConnection, inProcessTransport } from './connection'
 
@@ -200,7 +201,7 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
       },
     ]
 
-    const first = await mock.connection.readLiveLimits!(existing)
+    const first = (await mock.connection.readLiveLimits!(existing))?.limits
     expect(first).toHaveLength(2)
     expect(first?.find((l) => l.window === 'five_hour_gemini_models')).toMatchObject({
       usedPercent: 25,
@@ -209,7 +210,7 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
     })
 
     // Second read reuses the exact same guest session without another session/new call.
-    const second = await mock.connection.readLiveLimits!(existing)
+    const second = (await mock.connection.readLiveLimits!(existing))?.limits
     expect(second?.find((l) => l.window === 'five_hour_gemini_models')?.usedPercent).toBe(30)
     expect(mock.newSessionParams).toHaveLength(2)
     expect((mock.newSessionParams[1] as { _meta?: Record<string, unknown> })._meta).toEqual({
@@ -251,7 +252,7 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
     mock.connection.register(main.sessionId, target)
 
     // Session-only reply without a Quota heading reports an explicit empty quota list.
-    expect(await mock.connection.readLiveLimits!()).toEqual([])
+    expect(await mock.connection.readLiveLimits!()).toMatchObject({ limits: [], balances: [] })
     // Quota heading with unavailable rows and non-usage text both return null as transient/unreadable.
     expect(await mock.connection.readLiveLimits!()).toBeNull()
     expect(await mock.connection.readLiveLimits!()).toBeNull()
@@ -260,7 +261,7 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
     mock.connection.close()
   })
 
-  it('returns empty limits for prose-only Workspace Team quota and forwards Workspace AI Credits balances from ACP /usage (#7264)', async () => {
+  it('returns Workspace quota and credits without publishing them before the identity check (#7264, #1415)', async () => {
     const teamReply = [
       '### Session',
       '- Context: 2,048 / 1,048,576 tokens (0%)',
@@ -285,20 +286,21 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
     const main = await mock.connection.newSession('/repo', {})
     mock.connection.register(main.sessionId, target)
 
-    const teamLimits = await mock.connection.readLiveLimits!()
-    expect(teamLimits).toEqual([])
-    expect(mock.observedAdminManaged).toHaveLength(1)
-
-    const creditLimits = await mock.connection.readLiveLimits!()
-    expect(creditLimits).toEqual([])
-    expect(mock.observedBalances).toEqual([
-      [{ label: 'Workspace AI Credits', amount: 500, currency: 'credits' }],
-    ])
+    expect(await mock.connection.readLiveLimits!()).toMatchObject({
+      limits: [],
+      adminManaged: true,
+    })
+    expect(await mock.connection.readLiveLimits!()).toMatchObject({
+      limits: [],
+      balances: [{ label: 'Workspace AI Credits', amount: 500, currency: 'credits' }],
+    })
+    expect(mock.observedAdminManaged).toHaveLength(0)
+    expect(mock.observedBalances).toHaveLength(0)
 
     mock.connection.close()
   })
 
-  it('notifies limitsAdminManaged for live Workspace Team Standard ACP /usage in both readLiveLimits and passive /usage (#7411)', async () => {
+  it('returns managed status for live Workspace reads and notifies for passive /usage (#7411)', async () => {
     const liveWorkspaceReply = [
       '### Session',
       '- Context: 2,048 / 1,048,576 tokens (0%)',
@@ -317,13 +319,16 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
     const main = await mock.connection.newSession('/repo', {})
     mock.connection.register(main.sessionId, target)
 
-    expect(await mock.connection.readLiveLimits!()).toEqual([])
+    expect(await mock.connection.readLiveLimits!()).toMatchObject({
+      limits: [],
+      adminManaged: true,
+    })
     expect(mock.observedLimits).toEqual([])
-    expect(mock.observedAdminManaged).toHaveLength(1)
+    expect(mock.observedAdminManaged).toHaveLength(0)
 
     await mock.connection.prompt(main.sessionId, [{ type: 'text', text: '/usage' }])
     expect(mock.observedLimits).toEqual([])
-    expect(mock.observedAdminManaged).toHaveLength(2)
+    expect(mock.observedAdminManaged).toHaveLength(1)
 
     mock.connection.close()
   })
@@ -404,7 +409,7 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
       connection.register(main.sessionId, target)
 
       const startedAt = Date.now()
-      const limits = await connection.readLiveLimits!()
+      const limits = (await connection.readLiveLimits!())?.limits
       const elapsedMs = Date.now() - startedAt
       expect(elapsedMs).toBeLessThan(3_000)
       expect(limits).toHaveLength(2)
@@ -427,9 +432,10 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     signInShown?: string | null
     authStateMethod?: string
     timings?: { limitsMs?: number; limitsBackgroundMs?: number }
-    readLiveLimits?: (existing?: readonly PlanLimit[]) => Promise<PlanLimit[] | null>
+    readLiveLimits?: (existing?: readonly PlanLimit[]) => Promise<LiveUsage | null>
     onHooks?: (hooks: ConnectionHooks) => void
     runProgram?: (opts: ProgramOptions) => Promise<ProgramRun>
+    remember?: (file: AgentsFile) => void
   }) {
     const root = await tempFolder('kettu-agy-refresh-')
     const program = path.join(root, 'agy')
@@ -555,6 +561,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       },
       probeCli: async () => ({ version: options.version }),
       runProgram: options.runProgram,
+      remember: options.remember,
       timings: {
         limitsMs: options.timings?.limitsMs ?? 60_000,
         limitsBackgroundMs: options.timings?.limitsBackgroundMs ?? 5 * 60_000,
@@ -587,16 +594,19 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     const busyRef = { count: 1 }
     const liveRef = { count: 1 }
     const runProgram = vi.fn<(_: ProgramOptions) => Promise<ProgramRun>>()
-    const readLiveLimits = vi.fn(async () => [
-      {
-        window: 'five_hour_gemini_models',
-        label: '5-hour · Gemini Models',
-        usedPercent: 42,
-        resetsAt: Date.now() + 3600_000,
-        state: 'ok' as const,
-        observedAt: Date.now(),
-      },
-    ])
+    const readLiveLimits = vi.fn(async () => ({
+      balances: [],
+      limits: [
+        {
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 42,
+          resetsAt: Date.now() + 3600_000,
+          state: 'ok' as const,
+          observedAt: Date.now(),
+        },
+      ],
+    }))
 
     const agents = await createAgyManager({
       version: '1.5.31',
@@ -613,15 +623,12 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     await agents.stopAll()
   })
 
-  it('clears stale limits and marks administrator-managed when busy ACP /usage triggers limitsAdminManaged (#7411)', async () => {
+  it('clears stale limits and marks administrator-managed when busy ACP /usage reports a managed plan (#7411)', async () => {
     const busyRef = { count: 1 }
     const liveRef = { count: 1 }
     const runProgram = vi.fn<(_: ProgramOptions) => Promise<ProgramRun>>()
     let connectionHooks: ConnectionHooks | undefined
-    const readLiveLimits = vi.fn(async () => {
-      connectionHooks?.limitsAdminManaged?.(Date.now())
-      return []
-    })
+    const readLiveLimits = vi.fn(async () => ({ limits: [], balances: [], adminManaged: true }))
 
     const agents = await createAgyManager({
       version: '1.6.0',
@@ -636,7 +643,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       runProgram,
     })
 
-    // Seed an earlier cached limit to verify limitsAdminManaged drops it cleanly.
+    // Seed an earlier cached limit to verify the managed plan drops it cleanly.
     connectionHooks?.limitsObserved?.(
       [
         {
@@ -1057,7 +1064,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
         },
       },
     })
-    const readLiveLimits = vi.fn(async (): Promise<PlanLimit[] | null> => null)
+    const readLiveLimits = vi.fn(async (): Promise<LiveUsage | null> => null)
     const runProgram = vi.fn(async (): Promise<ProgramRun> => {
       const output = new TextRing(4096)
       output.push(usageJson)
@@ -1144,10 +1151,10 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
         },
       },
     })
-    let finishLiveRead!: (value: PlanLimit[] | null) => void
+    let finishLiveRead!: (value: LiveUsage | null) => void
     const readLiveLimits = vi.fn(
       () =>
-        new Promise<PlanLimit[] | null>((resolve) => {
+        new Promise<LiveUsage | null>((resolve) => {
           finishLiveRead = resolve
         }),
     )
@@ -1197,7 +1204,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     const activeTurnRef = { count: 1 }
     const liveRef = { count: 1 }
     const gatewayDiagnostics = new Diagnostics()
-    const gatewayLiveRead = vi.fn(async (): Promise<PlanLimit[] | null> => null)
+    const gatewayLiveRead = vi.fn(async (): Promise<LiveUsage | null> => null)
     const gatewayRunProgram = vi.fn<(_: ProgramOptions) => Promise<ProgramRun>>()
 
     const gatewayAgents = await createAgyManager({
@@ -1259,7 +1266,10 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
         },
       },
     })
-    const staleLiveRead = vi.fn(async (): Promise<PlanLimit[] | null> => [])
+    const staleLiveRead = vi.fn(async (): Promise<LiveUsage | null> => ({
+      limits: [],
+      balances: [],
+    }))
     const staleRunProgram = vi.fn(async (): Promise<ProgramRun> => {
       const output = new TextRing(4096)
       output.push(staleUsageJson)
@@ -1340,7 +1350,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
         },
       },
     })
-    const readLiveLimits = vi.fn(async (): Promise<PlanLimit[] | null> => null)
+    const readLiveLimits = vi.fn(async (): Promise<LiveUsage | null> => null)
     const runProgram = vi.fn(async (): Promise<ProgramRun> => {
       const output = new TextRing(4096)
       output.push(usageJson)
@@ -1375,19 +1385,22 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     const liveRef = { count: 1 }
     let clock = 1_765_100_000_000
     let attempt = 0
-    const readLiveLimits = vi.fn(async (): Promise<PlanLimit[] | null> => {
+    const readLiveLimits = vi.fn(async (): Promise<LiveUsage | null> => {
       attempt++
       if (attempt === 1) return null
-      return [
-        {
-          window: 'five_hour_gemini_models',
-          label: '5-hour · Gemini Models',
-          usedPercent: 14,
-          resetsAt: clock + 4 * 3_600_000,
-          state: 'ok',
-          observedAt: clock,
-        },
-      ]
+      return {
+        balances: [],
+        limits: [
+          {
+            window: 'five_hour_gemini_models',
+            label: '5-hour · Gemini Models',
+            usedPercent: 14,
+            resetsAt: clock + 4 * 3_600_000,
+            state: 'ok',
+            observedAt: clock,
+          },
+        ],
+      }
     })
     const runProgram = vi.fn(async (): Promise<ProgramRun> => {
       const output = new TextRing(4096)
@@ -1427,6 +1440,243 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       nowSpy.mockRestore()
     }
   })
+
+  const WORK = 'antigravity~work'
+
+  async function signInWork(folder: string, email: string): Promise<void> {
+    const file = antigravityTokenFile(
+      folder,
+      process.platform === 'win32' ? 'win32' : process.platform,
+    )
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(
+      file,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.work',
+          refresh_token: '1//work',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: email,
+      }),
+      'utf8',
+    )
+  }
+
+  /** An added account whose `agy usage` Google refuses for its region, while its sessions run. */
+  async function createRefusedWork(options: {
+    folder: string
+    liveRef: { count: number }
+    readLiveLimits: () => Promise<LiveUsage | null>
+    timings?: { limitsBackgroundMs?: number }
+    remember?: (file: AgentsFile) => void
+  }) {
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(
+        'Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.\n',
+      )
+      return { code: 1, signal: null, timedOut: false, aborted: false, output, stdout: '' }
+    })
+    const agents = await createAgyManager({
+      version: '1.6.4',
+      busyRef: { count: 0 },
+      liveRef: options.liveRef,
+      addedAgents: [{ id: WORK, name: 'Work', configDir: options.folder, created: true }],
+      // Keeps the default account, which shares the hooks, from reading limits of its own.
+      signInShown: null,
+      timings: options.timings,
+      readLiveLimits: options.readLiveLimits,
+      runProgram,
+      remember: options.remember,
+    })
+    await agents.ensureReady(WORK)
+    return { agents, runProgram }
+  }
+
+  const fiveHour = (usedPercent: number): PlanLimit => ({
+    window: 'five_hour_gemini_models',
+    label: '5-hour \u00b7 Gemini Models',
+    usedPercent,
+    resetsAt: Date.now() + 4 * 3_600_000,
+    state: 'ok',
+    observedAt: Date.now(),
+  })
+
+  const shown = (agents: AgentManager) => {
+    const status = agents.status(WORK)
+    return {
+      used: status.limits.map((limit) => limit.usedPercent),
+      reason: status.limitsReason,
+      error: status.limitsError,
+    }
+  }
+
+  it('reads usage from the open session after a region refusal (#1415)', async () => {
+    let clock = 1_765_200_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const folder = await tempFolder('kettu-agy-region-')
+      await signInWork(folder, 'work@example.com')
+      let used: number | null = 42
+      const { agents, runProgram } = await createRefusedWork({
+        folder,
+        liveRef: { count: 1 },
+        readLiveLimits: async () =>
+          used === null ? null : { limits: [fiveHour(used)], balances: [] },
+      })
+
+      await agents.refreshLimits(WORK, { force: true })
+      expect(shown(agents)).toEqual({ used: [42], reason: undefined, error: undefined })
+      expect(agents.cachedUsageLimits(WORK)[0]?.limitsUnsupported).toBe(false)
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      used = 55
+      clock += 2 * 60_000
+      await agents.refreshLimits(WORK)
+      expect(shown(agents)).toEqual({ used: [55], reason: undefined, error: undefined })
+      const lastRead = clock
+      used = null
+      clock += 2 * 60_000
+      await agents.refreshLimits(WORK)
+      expect(agents.cachedUsageLimits(WORK)[0]?.limitsReadAt).toBe(lastRead)
+      expect(shown(agents).used).toEqual([55])
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      await agents.stopAll()
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it.each([
+    ['a turn ends', (agents: AgentManager) => agents.sessionActivityChanged(WORK)],
+    ['the background read is due', (agents: AgentManager) => agents.startLimitReads()],
+  ])('asks a session opened after the region refusal once %s (#1415)', async (_when, trigger) => {
+    let clock = 1_765_200_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const folder = await tempFolder('kettu-agy-region-')
+      await signInWork(folder, 'work@example.com')
+      const liveRef = { count: 0 }
+      const { agents, runProgram } = await createRefusedWork({
+        folder,
+        liveRef,
+        readLiveLimits: async () => ({ limits: [fiveHour(42)], balances: [] }),
+        timings: { limitsBackgroundMs: 20 },
+      })
+
+      await agents.refreshLimits(WORK)
+      expect(shown(agents)).toEqual({
+        used: [],
+        reason: 'region-unavailable',
+        error: expect.stringContaining('not available in your region'),
+      })
+
+      liveRef.count = 1
+      clock += 2 * 60_000
+      trigger(agents)
+      await vi.waitFor(() =>
+        expect(shown(agents)).toEqual({ used: [42], reason: undefined, error: undefined }),
+      )
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      await agents.stopAll()
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('keeps session limits and their timestamp across restarts and region refusals (#1415)', async () => {
+    let clock = 1_765_200_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const folder = await tempFolder('kettu-agy-region-')
+      await signInWork(folder, 'work@example.com')
+      const liveRef = { count: 1 }
+      const readLiveLimits = async () => ({ limits: [fiveHour(42)], balances: [] })
+      const saved: AgentsFile[] = []
+      const first = await createRefusedWork({
+        folder,
+        liveRef,
+        readLiveLimits,
+        remember: (file) => saved.push(file),
+      })
+      await first.agents.refreshLimits(WORK, { force: true })
+      const lastRead = clock
+      liveRef.count = 0
+      clock += 20 * 60_000
+      await first.agents.refreshLimits(WORK)
+      expect(shown(first.agents)).toEqual({ used: [42], reason: undefined, error: undefined })
+      expect(first.runProgram).toHaveBeenCalledTimes(1)
+      await first.agents.stopAll()
+      const persisted = saved.at(-1)!
+
+      const { agents, runProgram } = await createRefusedWork({
+        folder,
+        liveRef,
+        readLiveLimits,
+        remember: (file) => saved.push(file),
+      })
+      agents.restore(persisted)
+      await agents.refreshLimits(WORK)
+      expect(shown(agents)).toEqual({ used: [42], reason: undefined, error: undefined })
+      expect(runProgram).not.toHaveBeenCalled()
+
+      // Retry the CLI after six hours without treating another refusal as a new reading.
+      clock += 6 * 3_600_000
+      await agents.refreshLimits(WORK)
+      expect(runProgram).toHaveBeenCalledTimes(1)
+      expect(shown(agents)).toEqual({ used: [42], reason: undefined, error: undefined })
+
+      expect(saved.at(-1)?.agents[WORK]?.usageRefusedAt).toBe(clock)
+      expect(agents.cachedUsageLimits(WORK)[0]?.limitsReadAt).toBe(lastRead)
+
+      // A read the user asks for says why it brings nothing new.
+      await expect(agents.refreshLimits(WORK, { force: true })).rejects.toThrow(
+        'not available in your region',
+      )
+      expect(shown(agents).used).toEqual([42])
+
+      await agents.stopAll()
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it.each(['before', 'during'])(
+    'discards session usage if the account changes %s the read (#1415)',
+    async (when) => {
+      const folder = await tempFolder('kettu-agy-region-')
+      await signInWork(folder, 'work@example.com')
+      let switching = false
+      const { agents } = await createRefusedWork({
+        folder,
+        liveRef: { count: 1 },
+        readLiveLimits: async () => {
+          if (switching && when === 'during') await signInWork(folder, 'other@example.com')
+          return {
+            limits: [fiveHour(42)],
+            balances: [{ label: 'Credits', amount: 500, currency: 'credits' }],
+          }
+        },
+      })
+      await agents.refreshLimits(WORK, { force: true })
+      expect(agents.status(WORK).account?.email).toBe('work@example.com')
+      expect(shown(agents).used).toEqual([42])
+
+      expect(agents.status(WORK).balances?.[0]?.amount).toBe(500)
+      switching = true
+      if (when === 'before') await signInWork(folder, 'other@example.com')
+      await agents.refreshLimits(WORK, { force: true })
+      expect(agents.status(WORK).account?.email).toBe('other@example.com')
+      expect(shown(agents).used).toEqual([])
+      expect(agents.status(WORK).balances ?? []).toEqual([])
+
+      await agents.stopAll()
+    },
+  )
 })
 
 describe('AgentOptionsStore agy 1.5.31+ model-family default effort preservation', () => {
@@ -1853,7 +2103,7 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
       attempt: number,
     ) => { sessionId: string; config: ConfigOption[] }
     runProgram?: (opts: ProgramOptions) => Promise<ProgramRun>
-    readLiveLimits?: (existing?: readonly PlanLimit[]) => Promise<PlanLimit[] | null>
+    readLiveLimits?: (existing?: readonly PlanLimit[]) => Promise<LiveUsage | null>
     liveRef?: { count: number }
     activeTurnRef?: { count: number }
     logEmail?: string | null
@@ -2149,24 +2399,27 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
   it('defers model re-probe while an active Antigravity turn runs and flushes automatically once idle', async () => {
     const liveRef = { count: 1 }
     const activeTurnRef = { count: 1 }
-    const readLiveLimits = vi.fn(async () => [
-      {
-        window: 'five_hour_gemini_models',
-        label: '5-hour · Gemini Models',
-        usedPercent: 10,
-        resetsAt: Date.parse('2099-01-01T05:00:00Z'),
-        state: 'ok' as const,
-        observedAt: Date.now(),
-      },
-      {
-        window: 'five_hour_claude_and_gpt_models',
-        label: '5-hour · Claude and GPT models',
-        usedPercent: 0,
-        resetsAt: Date.parse('2099-01-01T05:00:00Z'),
-        state: 'ok' as const,
-        observedAt: Date.now(),
-      },
-    ])
+    const readLiveLimits = vi.fn(async () => ({
+      balances: [],
+      limits: [
+        {
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 10,
+          resetsAt: Date.parse('2099-01-01T05:00:00Z'),
+          state: 'ok' as const,
+          observedAt: Date.now(),
+        },
+        {
+          window: 'five_hour_claude_and_gpt_models',
+          label: '5-hour · Claude and GPT models',
+          usedPercent: 0,
+          resetsAt: Date.parse('2099-01-01T05:00:00Z'),
+          state: 'ok' as const,
+          observedAt: Date.now(),
+        },
+      ],
+    }))
 
     const ctx = await createUpgradeAgyHarness({
       liveRef,

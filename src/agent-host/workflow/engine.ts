@@ -278,7 +278,12 @@ export interface TaskWorktrees {
     first?: Pick<TaskStart, 'agentId' | 'options'>,
   ): Promise<WorktreeRecord>
   /** Removes a worktree that is done with, never one with changes not committed. */
-  remove(projectPath: string, record: WorktreeRecord, branch: 'keep' | 'delete'): Promise<void>
+  remove(
+    projectPath: string,
+    record: WorktreeRecord,
+    branch: 'keep' | 'delete',
+    options?: { checkHiddenWork?: true },
+  ): Promise<void>
 }
 
 export type WrittenDocument =
@@ -6899,7 +6904,9 @@ export class TaskEngine implements TaskSessionHooks {
     try {
       for (const item of candidates) {
         try {
-          await worktrees.remove(task.projectPath, item.worktree, item.branch)
+          await worktrees.remove(task.projectPath, item.worktree, item.branch, {
+            checkHiddenWork: true,
+          })
           removed.push(item.lane)
         } catch (error) {
           this.deps.log(
