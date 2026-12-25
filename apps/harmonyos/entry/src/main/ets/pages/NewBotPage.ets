@@ -191,6 +191,7 @@ export struct NewBotPage {
   }
 
   private selectHomeHost(h: HostSummary): void {
+    if (this.creating) return;
     const previous = this.hostId;
     this.homeSwitchedNotice = '';
     this.hostId = h.id;
@@ -389,42 +390,54 @@ export struct NewBotPage {
 
   private async submitCreate(): Promise<void> {
     if (!this.canCreate()) return;
+    const targetHostId = this.hostId;
+    const targetHostName = this.store.hostById(targetHostId)?.name;
+    const originHostId = this.originHostId;
+    const prefill = this.prefill;
+    const setAsPersonal = this.setAsPersonal;
+    const trimmedName = this.name.trim();
+    const needsAuth = this.hasUnverifiedFullAccess();
+    const draft: BotDraft = {
+      name: trimmedName,
+      handle: sanitizeBotHandleInput(this.handle.length > 0 ? this.handle : deriveBotHandle(this.name)),
+      description: this.description.trim(),
+      avatar: this.avatar,
+      agentId: this.agentId,
+      model: this.model.length > 0 ? this.model : undefined,
+      effort: this.effort.length > 0 && this.effortChoices().length > 0 ? this.effort : undefined,
+      grants: this.grants.slice(),
+      limits: {
+        maxConcurrent: this.limits.maxConcurrent,
+        maxDaily: this.limits.maxDaily,
+        timeLimitMinutes: this.limits.timeLimitMinutes,
+        maxUnattendedRounds: this.limits.maxUnattendedRounds,
+      },
+      roleMarkdown: this.roleMarkdown,
+      chatLevel: this.chatLevel,
+    };
     this.creating = true;
     this.createError = '';
     try {
-      if (this.hasUnverifiedFullAccess()) {
+      if (needsAuth) {
         const ok = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.lang()));
-        if (!ok) {
+        if (!ok || this.hostId !== targetHostId) {
           return;
         }
       }
-      const draft: BotDraft = {
-        name: this.name.trim(),
-        handle: sanitizeBotHandleInput(this.handle.length > 0 ? this.handle : deriveBotHandle(this.name)),
-        description: this.description.trim(),
-        avatar: this.avatar,
-        agentId: this.agentId,
-        model: this.model.length > 0 ? this.model : undefined,
-        effort: this.effort.length > 0 && this.effortChoices().length > 0 ? this.effort : undefined,
-        grants: this.grants,
-        limits: this.limits,
-        roleMarkdown: this.roleMarkdown,
-        chatLevel: this.chatLevel,
-      };
-      const created: BotView = await this.store.createBot(this.hostId, draft);
-      if (shouldSetCreatedBotAsPersonal(this.setAsPersonal, this.store.hostSupportsPersonalAgent(this.hostId))) {
+      const created: BotView = await this.store.createBot(targetHostId, draft);
+      if (shouldSetCreatedBotAsPersonal(setAsPersonal, this.store.hostSupportsPersonalAgent(targetHostId))) {
         try {
-          await this.store.setPersonalBot(this.hostId, created.id);
+          await this.store.setPersonalBot(targetHostId, created.id);
         } catch {
           this.store.showToast(personalAgentCopy(this.lang()).personalSetupSetPersonalFailed, '', undefined, 'alert');
         }
       }
-      if (this.prefill !== null) {
+      if (prefill !== null) {
         const originAnswer = resolveBotChangeOriginAnswer(
-          this.prefill.sourceSessionId,
-          this.prefill.sourceEntryId,
-          this.originHostId,
-          this.hostId,
+          prefill.sourceSessionId,
+          prefill.sourceEntryId,
+          originHostId,
+          targetHostId,
           created.id,
         );
         if (originAnswer !== null) {
@@ -439,11 +452,11 @@ export struct NewBotPage {
           } catch { /* host may have already settled */ }
         }
       }
-      this.onCreated(this.hostId, created.id);
+      this.onCreated(targetHostId, created.id);
     } catch (error) {
-      this.createError = this.setAsPersonal
-        ? botActionErrorWords(error as Error, this.name.trim(), personalAgentCopy(this.lang()).jobActionFailed,
-          this.lang(), this.store.hostById(this.hostId)?.name)
+      this.createError = setAsPersonal
+        ? botActionErrorWords(error as Error, trimmedName, personalAgentCopy(this.lang()).jobActionFailed,
+          this.lang(), targetHostName)
         : (error as Error).message;
     } finally {
       this.creating = false;
@@ -604,6 +617,7 @@ export struct NewBotPage {
               .backgroundColor(this.palette.card)
               .borderRadius(15)
               .border({ width: 0.5, color: this.palette.line })
+              .enabled(!this.creating)
               .bindMenu(this.HostMenu);
             }
 
@@ -827,6 +841,7 @@ export struct NewBotPage {
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+              .enabled(!this.creating)
               .bindMenu(this.HostMenu);
 
               Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });

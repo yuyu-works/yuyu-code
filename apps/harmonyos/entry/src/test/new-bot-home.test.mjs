@@ -447,3 +447,93 @@ test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer
   assert.equal(answeredCalls[0].decision, 'confirm');
   assert.equal(answeredCalls[0].createdBotId, 'bot-created-on-b');
 });
+
+test('HarmonyOS NewBotPage locks home computer and snapshots draft while creating', async () => {
+  const createdCalls = [];
+  const personalCalls = [];
+  const answeredCalls = [];
+  const onCreatedCalls = [];
+  let resolveCreate;
+  const { NewBotPage } = loadNewBotPage();
+  const store = makeStore(
+    [
+      { id: 'host-a', name: 'Office Mac', online: true },
+      { id: 'host-b', name: 'Linux Box', online: true },
+    ],
+    {
+      'host-a': [{ id: 'claude-code', name: 'Claude Code' }],
+      'host-b': [{ id: 'claude-code', name: 'Claude Code' }],
+    },
+  );
+  store.hostSupportsPersonalAgent = () => true;
+  store.createBot = (hostId, draft) => {
+    createdCalls.push({ hostId, draft });
+    return new Promise((resolve) => {
+      resolveCreate = () => resolve({ id: 'bot-b-1', name: draft.name });
+    });
+  };
+  store.setPersonalBot = async (hostId, botId) => {
+    personalCalls.push({ hostId, botId });
+  };
+  store.answerBotChange = async (fullSessionId, entryId, decision, keepSessions, createdBotId) => {
+    answeredCalls.push({ fullSessionId, entryId, decision, keepSessions, createdBotId });
+  };
+
+  const page = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: {
+      name: 'Build Bot',
+      handle: 'build-bot',
+      description: 'Runs builds',
+      avatar: kit.defaultBotAvatar(),
+      agentId: 'claude-code',
+      grants: [],
+      roleMarkdown: 'Build things',
+      limits: kit.standardBotLimits(),
+      sourceSessionId: 'sess-origin-a',
+      sourceEntryId: 'entry-origin-a',
+    },
+    setAsPersonal: true,
+    palette,
+    strings: { language: 'zh-CN' },
+    isDark: false,
+    topInset: 0,
+    bottomInset: 0,
+    onBack: () => {},
+    onCreated: (hostId, botId) => {
+      onCreatedCalls.push({ hostId, botId });
+    },
+    getUIContext: () => ({ showAlertDialog() {} }),
+  });
+
+  // Switch to host-b before tapping Create.
+  controls(page).find((c) => c.label.includes('Linux Box')).press();
+  assert.equal(page.hostId, 'host-b');
+
+  // Start creating on host-b; request stays in flight.
+  const pending = page.submitCreate();
+  assert.equal(page.creating, true);
+
+  // Attempting to switch home computer manually while creating MUST be ignored.
+  const officeBtn = controls(page).find((c) => c.label.includes('Office Mac'));
+  if (officeBtn) officeBtn.press();
+  assert.equal(page.hostId, 'host-b', 'must not allow switching home computer while creating');
+
+  // Even if host-b disappears from store.hosts mid-flight, completion still uses captured host-b.
+  store.setHosts([{ id: 'host-a', name: 'Office Mac', online: true }]);
+  textOn(page);
+
+  resolveCreate();
+  await pending;
+
+  assert.equal(createdCalls.length, 1);
+  assert.equal(createdCalls[0].hostId, 'host-b');
+  assert.equal(personalCalls.length, 1);
+  assert.equal(personalCalls[0].hostId, 'host-b', 'setPersonalBot must target captured host-b');
+  assert.equal(answeredCalls.length, 1);
+  assert.equal(answeredCalls[0].fullSessionId, 'host-a/sess-origin-a');
+  assert.equal(answeredCalls[0].decision, 'decline', 'origin card must still know Bot was created on captured host-b');
+  assert.equal(answeredCalls[0].createdBotId, undefined);
+  assert.deepEqual(onCreatedCalls, [{ hostId: 'host-b', botId: 'bot-b-1' }], 'onCreated must open Bot on captured host-b');
+});
