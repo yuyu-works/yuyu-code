@@ -667,6 +667,31 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     expect(requestRestart).not.toHaveBeenCalled()
   })
 
+  it('offers the update again when cancelled while the whole package is still being checked', async () => {
+    const { updater, requestRestart } = createUpdater()
+    const auto = mockState.autoUpdater!
+
+    // electron-updater no longer heeds a cancel here and goes on to report the update.
+    let checked!: () => void
+    auto.downloadUpdate.mockImplementationOnce(async () => {
+      auto.emit('download-progress', { total: 1000, transferred: 1000, delta: 1000, percent: 100 })
+      await new Promise<void>((resolve) => (checked = resolve))
+      auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+      return ['pending/Kettu-0.1.82-x64-setup.exe']
+    })
+
+    await updater.check()
+    const download = updater.download()
+    await flushMicrotasks()
+    updater.cancel('local')
+    checked()
+    await download
+
+    expect(updater.getStatus().state.kind).toBe('available')
+    expect(updater.getStatus().outcome?.kind).toBe('cancelled')
+    expect(requestRestart).not.toHaveBeenCalled()
+  })
+
   it('still reports genuine Squirrel.Mac errors while preparing a ready macOS update', async () => {
     const { updater } = createUpdater({ platform: 'darwin' })
     const auto = mockState.autoUpdater!

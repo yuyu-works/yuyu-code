@@ -3552,6 +3552,8 @@ export class Updater {
           (error: unknown) => finishReject(error),
         )
       })
+      // electron-updater goes through with checking a whole package, but its event was ignored.
+      if (attempt?.cancelled && !downloaded) throw new Error('Download cancelled')
       return { ok: true }
     } catch (error) {
       return { ok: false, error, stalled, downloaded }
