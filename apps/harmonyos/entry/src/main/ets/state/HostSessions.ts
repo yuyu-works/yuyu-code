@@ -4,7 +4,7 @@ import type { ReadAheadPayload } from './DeviceCache';
 import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import type { PictureCache } from './PictureCache';
-import { SlowLineMonitor, isSlowWatchedMethod } from '../yuyu/YuyuPendingActions';
+import { SlowLineMonitor, isReadAheadYieldMethod, isSlowWatchedMethod } from '../yuyu/YuyuPendingActions';
 
 interface PendingCall {
   method: string;
@@ -59,6 +59,8 @@ export class HostSessions {
   private frame: ReturnType<typeof setTimeout> | undefined;
   private updates = new Map<string, LiveSessionUpdate>();
   private readonly slowMonitor: SlowLineMonitor;
+  private readonly onWaitChange?: () => void;
+  private readAheadWaits: number = 0;
   private probeId: number | undefined;
 
   private readonly send: (
@@ -81,6 +83,7 @@ export class HostSessions {
     this.publish = publish;
     this.cancel = cancel;
     this.pictures = pictures;
+    this.onWaitChange = onWaitChange;
     this.wire = new LiveSessions(hostId, hostName);
     this.slowMonitor = new SlowLineMonitor(
       (): Promise<void> => {
@@ -102,7 +105,7 @@ export class HostSessions {
   }
 
   get isAwaited(): boolean {
-    return this.slowMonitor.waitingCount > 0;
+    return this.slowMonitor.waitingCount > 0 || this.readAheadWaits > 0;
   }
 
   setConnected(connected: boolean): void {
@@ -146,15 +149,37 @@ export class HostSessions {
     return { requestId: request.id, promise };
   }
 
-  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
-    if (!isSlowWatchedMethod(request.method)) {
-      return this.rawCall(request, upload);
+  private beginReadAheadWait(): () => void {
+    const wasAwaited = this.isAwaited;
+    this.readAheadWaits += 1;
+    if (!wasAwaited && this.onWaitChange !== undefined) {
+      this.onWaitChange();
     }
-    const finishSlow = this.slowMonitor.begin();
-    return this.rawCall(request, upload, (): void => {
-      finishSlow();
-      if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
-    });
+    let ended = false;
+    return (): void => {
+      if (ended) return;
+      ended = true;
+      if (this.readAheadWaits > 0) {
+        this.readAheadWaits -= 1;
+      }
+      if (!this.isAwaited && this.onWaitChange !== undefined) {
+        this.onWaitChange();
+      }
+    };
+  }
+
+  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
+    if (isSlowWatchedMethod(request.method)) {
+      const finishSlow = this.slowMonitor.begin();
+      return this.rawCall(request, upload, (): void => {
+        finishSlow();
+        if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
+      });
+    }
+    if (isReadAheadYieldMethod(request.method)) {
+      return this.rawCall(request, upload, this.beginReadAheadWait());
+    }
+    return this.rawCall(request, upload);
   }
 
   private rawCall(
@@ -261,6 +286,12 @@ export class HostSessions {
     this.slowMonitor.reset();
     // The link says `offline` for a call it never sent; for the rest nobody knows.
     for (const id of this.calls.keys()) this.fail(id, new Error('host_restarted'));
+    if (this.readAheadWaits > 0) {
+      this.readAheadWaits = 0;
+      if (!this.isAwaited && this.onWaitChange !== undefined) {
+        this.onWaitChange();
+      }
+    }
     this.wire.reset();
   }
 

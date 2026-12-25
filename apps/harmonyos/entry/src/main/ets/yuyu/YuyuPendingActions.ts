@@ -122,6 +122,58 @@ export function isSlowWatchedMethod(method: string): boolean {
   return SLOW_WATCHED_METHODS.has(method);
 }
 
+/**
+ * User-awaited reads and lightweight actions that make read-ahead yield without triggering
+ * slow-line detection. Excludes background or event-driven RPCs (tasks.sessions, artifacts.list,
+ * artifacts.comments, git.status, git.changes, sessions.list) so read-ahead is not starved.
+ */
+const READ_AHEAD_YIELD_METHODS: Set<string> = new Set<string>([
+  // Load older history & expand digested tool entry
+  'sessions.page',
+  'sessions.entry',
+  // View full-resolution image / media
+  'sessions.blob',
+  'media.read',
+  // Open and export artifacts / deliverables
+  'artifacts.read',
+  'artifacts.file',
+  'artifacts.versions',
+  'artifacts.openFrame',
+  'artifacts.export',
+  'artifacts.printPdf',
+  'file.read',
+  // View project files and diffs
+  'files.list',
+  'files.read',
+  'files.search',
+  'git.fileDiff',
+  'git.pullRequest',
+  'git.currentPullRequest',
+  // Prepare new session
+  'sessions.prepare',
+  // Retry empty reply
+  'sessions.retryEmpty',
+  // Search
+  'sessions.search',
+  'sessions.find',
+  // Pin & mark unread
+  'sessions.pin',
+  'projects.pin',
+  'tasks.pin',
+  'workflows.pin',
+  'sessions.markUnread',
+  // Task detail
+  'tasks.get',
+  // Run routine now
+  'routines.runNow',
+]);
+
+/** Returns true when an RPC method should make ThreadReadAhead yield without counting as slow-watched. */
+export function isReadAheadYieldMethod(method: string): boolean {
+  if (method === SLOW_PROBE_METHOD) return false;
+  return READ_AHEAD_YIELD_METHODS.has(method);
+}
+
 /** Error raised when a tracked button action exceeds its wait deadline. */
 export class PendingActionTimeoutError extends Error {
   readonly actionKey: string;

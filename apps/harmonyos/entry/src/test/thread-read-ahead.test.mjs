@@ -12,6 +12,7 @@ import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { isSessionPending } from '../main/ets/state/RequestStore.ts';
+import { isSlowWatchedMethod } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import {
   classifyNetworkCost,
   DEFAULT_READ_AHEAD_LIMITS,
@@ -1840,4 +1841,246 @@ test('a session archived or removed mid-read is rejected before writing to disk'
     assert.equal(phone.cache.bytesWritten, 0, 'removed mid-read session must never be written to disk');
     assert.deepEqual(phone.saved('vanished'), []);
   }
+});
+
+// 26. Part 4: user-awaited reads make read-ahead yield and cancel in-flight reads without tripping SlowLineMonitor
+test('user-awaited reads yield read-ahead and cancel in-flight reads without tripping SlowLineMonitor', async (t) => {
+  const yieldMethods = [
+    'sessions.page',
+    'sessions.entry',
+    'sessions.blob',
+    'media.read',
+    'artifacts.read',
+    'artifacts.file',
+    'artifacts.versions',
+    'artifacts.openFrame',
+    'artifacts.export',
+    'artifacts.printPdf',
+    'file.read',
+    'files.list',
+    'files.read',
+    'files.search',
+    'git.fileDiff',
+    'git.pullRequest',
+    'git.currentPullRequest',
+    'sessions.prepare',
+    'sessions.retryEmpty',
+    'sessions.search',
+    'sessions.find',
+    'sessions.pin',
+    'projects.pin',
+    'tasks.pin',
+    'workflows.pin',
+    'sessions.markUnread',
+    'tasks.get',
+    'routines.runNow',
+  ];
+
+  // 26a. Every read-ahead yield method flips isAwaited + fires onWaitChange without entering SLOW_WATCHED_METHODS.
+  {
+    const sent = [];
+    let waitChanges = 0;
+    let slowChanges = 0;
+    const client = new HostSessions(
+      'h1',
+      'Mac',
+      async (raw) => { sent.push(JSON.parse(raw)); },
+      () => {},
+      () => {},
+      () => { slowChanges++; },
+      undefined,
+      () => { waitChanges++; },
+    );
+    client.setConnected(true);
+    t.after(() => client.close());
+
+    for (const method of yieldMethods) {
+      assert.equal(isSlowWatchedMethod(method), false, `${method} must NOT be added to SLOW_WATCHED_METHODS`);
+      const beforeChanges = waitChanges;
+      const req = client.wire.request(method, null);
+      const pending = client.call(req).catch(() => null);
+      assert.equal(client.isAwaited, true, `${method} must flip client.isAwaited to true`);
+      assert.equal(waitChanges, beforeChanges + 1, `${method} must fire onWaitChange on wait enter`);
+      assert.equal(client.isSlow, false);
+      client.receive({ type: 'response', id: req.id, result: {} });
+      await pending;
+      assert.equal(client.isAwaited, false, `${method} must clear client.isAwaited on reply`);
+      assert.equal(waitChanges, beforeChanges + 2, `${method} must fire onWaitChange on wait exit`);
+    }
+    assert.equal(slowChanges, 0);
+    assert.equal(sent.some((r) => r.method === 'projects.noProject'), false, 'yield reads must never trigger slow probe');
+
+    // Overlapping slow-watched and read-ahead-yield calls keep isAwaited true until BOTH finish.
+    const yieldReq = client.wire.request('sessions.page', { sessionId: 's1', before: 5 });
+    const slowReq = client.wire.request('sessions.open', { sessionId: 's1' });
+    const pYield = client.call(yieldReq).catch(() => null);
+    const pSlow = client.call(slowReq).catch(() => null);
+    assert.equal(client.isAwaited, true);
+    client.receive({ type: 'response', id: slowReq.id, result: {} });
+    await pSlow;
+    assert.equal(client.isAwaited, true, 'isAwaited stays true while yield read is still in flight');
+    client.receive({ type: 'response', id: yieldReq.id, result: {} });
+    await pYield;
+    assert.equal(client.isAwaited, false);
+
+    // Closing the client while a yield read is in flight clears isAwaited cleanly.
+    const dangling = client.wire.request('files.read', { projectPath: '/p', path: 'a.ts' });
+    const pDangling = client.call(dangling).catch(() => null);
+    assert.equal(client.isAwaited, true);
+    client.close();
+    await pDangling;
+    assert.equal(client.isAwaited, false);
+  }
+
+  // 26b. End-to-end: an in-flight read-ahead snapshot is cancelled on the wire when user triggers a yield read,
+  // and resumes automatically once the user read finishes.
+  {
+    const folder = makeFolder(t);
+    const clock = new HandClock();
+    const cache = new DeviceCache(folder, diskFiles());
+    const sent = [];
+    const cancelled = [];
+    let ahead = null;
+    const client = new HostSessions(
+      'h1',
+      'Mac',
+      async (raw) => { sent.push(JSON.parse(raw)); },
+      () => {},
+      (reqId) => { cancelled.push(reqId); },
+      () => {},
+      undefined,
+      () => { ahead?.update(); },
+    );
+    client.setConnected(true);
+    const summaries = new Map([['s1', listedSummary('s1', { hostId: 'h1', updatedAt: 10 })]]);
+    ahead = new ThreadReadAhead(
+      'h1',
+      cache,
+      {
+        summaries: () => summaries,
+        isInFront: () => true,
+        isAwaited: () => client.isAwaited,
+        network: () => ({ isExpensive: false, isConstrained: false }),
+        follows: () => false,
+        didReadAhead: () => {},
+      },
+      (sid) => {
+        const active = client.startReadAhead(sid);
+        return { promise: active.promise, cancel: () => client.cancelRequest(active.requestId) };
+      },
+      DEFAULT_READ_AHEAD_LIMITS,
+      clock,
+    );
+    t.after(() => { ahead.stop(); client.close(); cache.close(); });
+
+    ahead.connected();
+    ahead.synced();
+    await clock.pass(DEFAULT_READ_AHEAD_LIMITS.idleMs);
+    await waitFor(() => sent.some((r) => r.method === 'sessions.snapshot'));
+    const firstSnap = sent.find((r) => r.method === 'sessions.snapshot');
+
+    // User loads older history (`sessions.page`) while read-ahead snapshot is in flight.
+    const pageReq = client.wire.page('s1', 5);
+    const pagePromise = client.call(pageReq).catch(() => null);
+    assert.ok(cancelled.includes(firstSnap.id), 'in-flight read-ahead must be cancelled on the wire when user awaits sessions.page');
+    assert.equal(ahead.isReading, false);
+
+    // User read finishes -> read-ahead resumes after idleMs and caches s1.
+    client.receive({ type: 'response', id: pageReq.id, result: { entries: [], hasMore: false } });
+    await pagePromise;
+    await clock.pass(DEFAULT_READ_AHEAD_LIMITS.idleMs);
+    await waitFor(() => sent.filter((r) => r.method === 'sessions.snapshot').length === 2);
+    const secondSnap = sent.filter((r) => r.method === 'sessions.snapshot')[1];
+    client.receive({
+      type: 'response',
+      id: secondSnap.id,
+      result: {
+        session: { id: 's1', agentId: 'codex', projectPath: '/tmp/project', title: 'S1', status: 'ready', origin: 'user', updatedAt: 10 },
+        entries: [{ id: 'e:1', kind: 'user', content: [{ type: 'text', text: 'resumed' }] }],
+        seq: 1,
+      },
+    });
+    await ahead.finishReading();
+    assert.notEqual(cache.thread('h1', 's1'), undefined);
+  }
+});
+
+// 27. Part 4: background and event-driven RPCs must NOT make read-ahead yield
+test('background and event-driven RPCs do not make read-ahead yield', async (t) => {
+  const backgroundMethods = [
+    'sessions.list',
+    'tasks.sessions',
+    'artifacts.list',
+    'artifacts.comments',
+    'git.status',
+    'git.changes',
+    'agents.list',
+    'projects.noProject',
+  ];
+  const folder = makeFolder(t);
+  const clock = new HandClock();
+  const cache = new DeviceCache(folder, diskFiles());
+  const sent = [];
+  const cancelled = [];
+  let waitChanges = 0;
+  let ahead = null;
+  const client = new HostSessions(
+    'h1',
+    'Mac',
+    async (raw) => { sent.push(JSON.parse(raw)); },
+    () => {},
+    (reqId) => { cancelled.push(reqId); },
+    () => {},
+    undefined,
+    () => { waitChanges++; ahead?.update(); },
+  );
+  client.setConnected(true);
+  const summaries = new Map([['s1', listedSummary('s1', { hostId: 'h1', updatedAt: 10 })]]);
+  ahead = new ThreadReadAhead(
+    'h1',
+    cache,
+    {
+      summaries: () => summaries,
+      isInFront: () => true,
+      isAwaited: () => client.isAwaited,
+      network: () => ({ isExpensive: false, isConstrained: false }),
+      follows: () => false,
+      didReadAhead: () => {},
+    },
+    (sid) => {
+      const active = client.startReadAhead(sid);
+      return { promise: active.promise, cancel: () => client.cancelRequest(active.requestId) };
+    },
+    DEFAULT_READ_AHEAD_LIMITS,
+    clock,
+  );
+  t.after(() => { ahead.stop(); client.close(); cache.close(); });
+
+  ahead.connected();
+  ahead.synced();
+  await clock.pass(DEFAULT_READ_AHEAD_LIMITS.idleMs);
+  await waitFor(() => sent.some((r) => r.method === 'sessions.snapshot'));
+  const snap = sent.find((r) => r.method === 'sessions.snapshot');
+
+  for (const method of backgroundMethods) {
+    const req = client.wire.request(method, null);
+    const p = client.call(req).catch(() => null);
+    assert.equal(client.isAwaited, false, `background/event method ${method} must NOT flip isAwaited`);
+    assert.equal(waitChanges, 0, `background/event method ${method} must NOT fire onWaitChange`);
+    assert.deepEqual(cancelled, [], `background/event method ${method} must NOT cancel in-flight read-ahead`);
+    client.receive({ type: 'response', id: req.id, result: {} });
+    await p;
+  }
+
+  client.receive({
+    type: 'response',
+    id: snap.id,
+    result: {
+      session: { id: 's1', agentId: 'codex', projectPath: '/tmp/project', title: 'S1', status: 'ready', origin: 'user', updatedAt: 10 },
+      entries: [{ id: 'e:1', kind: 'user', content: [{ type: 'text', text: 'uninterrupted' }] }],
+      seq: 1,
+    },
+  });
+  await ahead.finishReading();
+  assert.notEqual(cache.thread('h1', 's1'), undefined);
 });
