@@ -9,11 +9,12 @@ import {
   extractPlanSteps,
   extractPlanTitle,
   extractQuestionPrompt,
+  folderTrustTitleText,
+  handoffTitleText,
   inferFileAccessHomeDir,
   isDestructivePermission,
   mcpChangeTurnsOn,
-  permissionSubject,
-  permissionTarget,
+  permissionHeadline,
   permissionTitle,
   projectMcpIsWhole,
 } from '@yuyu/kit';
@@ -42,16 +43,7 @@ export function openRequestHeadline(
     case 'permission': {
       const perm = req.entry?.permission;
       if (perm === undefined) return '';
-      const subj = permissionSubject(perm, folder, lang);
-      // A title the computer wrote says it all, so no verb goes before it.
-      if (perm.titleMessage !== undefined && permissionTarget(perm, folder) === undefined) return subj;
-      if (perm.toolKind === 'execute') return lang === 'zh-CN' ? `运行 ${subj}` : `Run ${subj}`;
-      if (perm.toolKind === 'edit') return lang === 'zh-CN' ? `编辑 ${subj}` : `Edit ${subj}`;
-      if (perm.toolKind === 'delete') return lang === 'zh-CN' ? `删除 ${subj}` : `Delete ${subj}`;
-      if (perm.toolKind === 'move') return lang === 'zh-CN' ? `移动 ${subj}` : `Move ${subj}`;
-      if (perm.toolKind === 'read') return lang === 'zh-CN' ? `读取 ${subj}` : `Read ${subj}`;
-      if (perm.toolKind === 'fetch') return lang === 'zh-CN' ? `访问 ${subj}` : `Fetch ${subj}`;
-      return subj;
+      return permissionHeadline(perm, folder, lang === 'zh-CN');
     }
     case 'plan': {
       const md = req.entry?.permission?.plan?.markdown ?? '';
@@ -112,6 +104,7 @@ export function openRequestHeadline(
     case 'project_mcp': {
       const e = req.entry?.projectMcp;
       if (e === undefined) return '';
+      if (e.folderTrust === true) return folderTrustTitleText('', lang);
       return projectMcpIsWhole(e) ? s.projectSettingsTitle : s.projectMcpTitle.replace('{n}', String(e.servers.length));
     }
     case 'extension_change': {
@@ -137,6 +130,7 @@ export function openRequestHeadline(
     case 'bot_target_access': {
       const e = req.entry?.botTargetAccess;
       if (e === undefined) return '';
+      if (e.handoff !== undefined) return handoffTitleText(e.handoff, lang);
       const target = e.requestedProjectName ?? e.hostName;
       return lang === 'zh-CN' ? `放行 ${e.botName} 访问 ${target}` : `Allow ${e.botName} access to ${target}`;
     }
@@ -320,7 +314,7 @@ export function inboxRequestRowTitle(
   const req = named ? item.request : item.request?.asks ?? item.request;
   if (req !== undefined) {
     if (req.kind === 'permission' && req.entry?.permission !== undefined) {
-      const cmd = extractPermissionCommand(req.entry.permission, item.folder, lang);
+      const cmd = extractPermissionCommand(req.entry.permission, lang === 'zh-CN');
       if (cmd.length > 0) {
         return { text: cmd, mono: true };
       }

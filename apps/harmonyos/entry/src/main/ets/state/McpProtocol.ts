@@ -838,7 +838,7 @@ export function parseMcpTerminalDrifts(raw: unknown): McpTerminalDrift[] {
     if (name.length === 0) continue;
     out.push({
       name,
-      kind: o.kind === 'removed' ? 'removed' : 'changed',
+      kind: o.kind === 'removed' || o.kind === 'changed' ? o.kind : 'unknown',
       command: optStr(o.command),
       keys: o.keys === true,
     });

@@ -1,0 +1,119 @@
+// Whether a session works, waits on what it left running in the background, or has ended, and what
+// the app's own notification says when that changes.
+
+import type { SessionPhase, SessionStatus, SessionSummary } from './DomainModels';
+
+/** What a session left running, as its summary counts it. */
+export interface StillRunning {
+  commands: number;
+  subagents: number;
+  monitors: number;
+  workflows: number;
+  /** Scheduled wake-ups. A recurring one never ends, so they are no task to wait for. */
+  scheduled: number;
+  /** Background work the host knows of but cannot name or count. */
+  unnamed: boolean;
+}
+
+export type SessionWorkKind = 'running' | 'background' | 'ended';
+
+export interface SessionWork {
+  kind: SessionWorkKind;
+  /** The background tasks left; absent when the host cannot count them. */
+  tasks?: number;
+}
+
+export interface SessionWorkFacts {
+  status?: SessionStatus;
+  /** The turn is still open, but only waits on background work. */
+  holdsTurn: boolean;
+  /** The last turn failed or met a limit, so there is no reply. */
+  failed: boolean;
+  /** Undefined from a host too old to tell, null when nothing is left. */
+  still?: StillRunning | null;
+}
+
+/** The tasks that end by themselves. */
+export function backgroundTaskCount(still: StillRunning): number {
+  return Math.max(0, still.commands) + Math.max(0, still.subagents) +
+    Math.max(0, still.monitors) + Math.max(0, still.workflows);
+}
+
+/** A host that says nothing about background work leaves only the status to go by. */
+export function sessionWork(facts: SessionWorkFacts): SessionWork {
+  const running = facts.status === 'running' || facts.status === 'starting' || facts.status === 'awaiting_permission';
+  if (facts.still === undefined) return { kind: running ? 'running' : 'ended' };
+  const holdsTurn = facts.status === 'running' && facts.holdsTurn;
+  if (running && !holdsTurn) return { kind: 'running' };
+  if (facts.failed) return { kind: 'ended' };
+  const count = facts.still === null ? 0 : backgroundTaskCount(facts.still);
+  if (count > 0) return { kind: 'background', tasks: count };
+  if (!holdsTurn) return { kind: 'ended' };
+  if (facts.still !== null && facts.still.unnamed) return { kind: 'background' };
+  // With nothing left to wait for the open turn goes on; only a wake-up set for later ends it here.
+  return { kind: facts.still !== null && facts.still.scheduled > 0 ? 'ended' : 'running' };
+}
+
+/** The phase a list shows for a session that neither asks for something nor failed. */
+export function sessionWorkPhase(work: SessionWork): SessionPhase {
+  return work.kind === 'ended' ? 'idle' : work.kind;
+}
+
+/** Whether a session counts as running. One that only waits on background tasks does not. */
+export function isSessionAtWork(session: SessionSummary): boolean {
+  if (session.phase === 'background') return false;
+  return session.phase === 'running' || session.status === 'starting' || session.status === 'awaiting_permission' ||
+    (session.status === 'running' && session.waitsOnBackground !== true);
+}
+
+/** Whether a turn is open that can be stopped, also one that only waits on background tasks. */
+export function hasOpenTurn(session: SessionSummary): boolean {
+  return session.phase === 'running' || (session.phase === 'background' && session.status === 'running');
+}
+
+// MARK: - Notification
+
+/**
+ * What a change of a session is worth saying:
+ * - `replied`: its turn ended and background tasks still run
+ * - `finished`, `failed`: its turn ended and nothing is left
+ * - `left`: fewer or more tasks are left than its notification says
+ * - `allDone`: the last task ended without waking the agent
+ * - `resumed`: a task woke the agent
+ */
+export type TurnNoticeKind = 'replied' | 'finished' | 'failed' | 'left' | 'allDone' | 'resumed';
+
+/** A reply alerts once: these only correct the notification that is still there. */
+export function isQuietTurnNotice(kind: TurnNoticeKind): boolean {
+  return kind === 'left' || kind === 'allDone' || kind === 'resumed';
+}
+
+/** What to say when a session went from `prev` to `next`; null for nothing. */
+export function turnNotice(prev: SessionSummary, next: SessionSummary): TurnNoticeKind | null {
+  if (hasOpenTurn(prev)) {
+    // A turn held open for its tasks has not replied for good yet.
+    if (hasOpenTurn(next) || next.phase === 'needs_you') return null;
+    if (next.lastTurnReason === 'cancelled' || next.lastTurnReason === 'stopped') return null;
+    if (next.phase === 'error' || next.lastTurnReason === 'error') return 'failed';
+    return next.phase === 'background' ? 'replied' : 'finished';
+  }
+  if (prev.phase !== 'background') return null;
+  if (next.phase === 'background') {
+    return hasOpenTurn(next) ? 'resumed' : next.backgroundTasks !== prev.backgroundTasks ? 'left' : null;
+  }
+  return next.phase === 'idle' ? 'allDone' : 'resumed';
+}
+
+/** "Replied, 2 background tasks still running", as on the desktop and iPhone. */
+export function repliedText(tasks: number | undefined, language: 'en' | 'zh-CN'): string {
+  const zh = language === 'zh-CN';
+  if (tasks === undefined || tasks <= 0) {
+    return zh ? '本轮已回复，还在等后台任务' : 'Replied, still waiting on background tasks';
+  }
+  if (zh) return `本轮已回复，还有 ${tasks} 个后台任务`;
+  return tasks === 1 ? 'Replied, 1 background task still running' : `Replied, ${tasks} background tasks still running`;
+}
+
+export function waitingOnBackgroundText(language: 'en' | 'zh-CN'): string {
+  return language === 'zh-CN' ? '等待后台任务' : 'Waiting on background tasks';
+}

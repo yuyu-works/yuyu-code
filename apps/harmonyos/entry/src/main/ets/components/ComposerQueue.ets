@@ -34,7 +34,7 @@ import type {
   QueueSendingPartition,
 } from '@yuyu/kit';
 import { loadStoredStringPref, writeAppearancePref } from '../state/AppearancePrefs';
-import type { HeldMessage } from '../state/DraftStore';
+import type { HeldMessage } from '../state/ComposerDrafts';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -800,17 +800,23 @@ export struct ComposerQueue {
       } else {
         YuyuIcon({ icon: 'clock', iconSize: 14, tint: this.palette.attDot });
       }
-      Column({ space: 1 }) {
+      Column({ space: 2 }) {
         Text(this.heldText(item))
           .fontColor(this.palette.ink2)
           .fontSize(scaledFont(13, this.textSizeIndex))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        Text(this.heldSubtitle(item))
-          .fontColor(this.palette.ink3)
-          .fontSize(scaledFont(11.5, this.textSizeIndex))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        if (item.send?.unsure === true) {
+          Text(sessionStrings(this.language).notSureArrived)
+            .fontColor(this.palette.warning)
+            .fontSize(scaledFont(12, this.textSizeIndex));
+        } else {
+          Text(this.heldSubtitle(item))
+            .fontColor(this.palette.ink3)
+            .fontSize(scaledFont(11.5, this.textSizeIndex))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1);
@@ -1022,7 +1028,7 @@ export struct ComposerQueue {
                   ListItem() {
                     this.HeldRow(item);
                   }
-                }, (item: HeldMessage): string => `${item.id}:${item.sending === true ? '1' : '0'}:${item.switchTo?.agentId ?? ''}`);
+                }, (item: HeldMessage): string => `${item.id}:${item.sending === true ? '1' : '0'}:${item.switchTo?.agentId ?? ''}:${item.send?.unsure === true ? '1' : '0'}`);
               }
               .width('100%')
               .constraintSize({ maxHeight: 196 })
@@ -1182,7 +1188,7 @@ export struct ComposerQueue {
                   ListItem() {
                     this.HeldRow(item);
                   }
-                }, (item: HeldMessage): string => `${item.id}:${item.sending === true ? '1' : '0'}:${item.switchTo?.agentId ?? ''}`);
+                }, (item: HeldMessage): string => `${item.id}:${item.sending === true ? '1' : '0'}:${item.switchTo?.agentId ?? ''}:${item.send?.unsure === true ? '1' : '0'}`);
               }
               .width('100%')
               .constraintSize({ maxHeight: 196 })

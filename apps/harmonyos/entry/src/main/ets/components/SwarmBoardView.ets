@@ -412,20 +412,13 @@ export struct SwarmBoardView {
           .layoutWeight(1);
 
           if (this.live) {
-            Row({ space: 5 }) {
-              Column()
-                .width(6)
-                .height(6)
-                .borderRadius(3)
-                .backgroundColor(this.palette.control);
-              Text(this.copy().swarmBoardLive)
-                .fontSize(12)
-                .fontColor(this.palette.ink3)
-                .maxLines(1);
-            }
-            .padding({ left: 6 })
-            .alignItems(VerticalAlign.Center)
-            .flexShrink(0);
+            Text(this.copy().swarmBoardLive)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.control)
+              .maxLines(1)
+              .padding({ left: 6 })
+              .flexShrink(0);
           }
         }
         .width('100%')

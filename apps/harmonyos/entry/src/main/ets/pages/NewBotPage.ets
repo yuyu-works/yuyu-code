@@ -9,7 +9,7 @@
 import {
   BOT_DEFAULT_CHAT_LEVEL,
   BOT_EXAMPLE_SPECS,
-  botGrantDisplayName,
+  botGrantDisplayLabel,
   botGrantId,
   defaultBotAvatar,
   mergeBotGrants,
@@ -53,6 +53,7 @@ import { BotGrantLevelPill, BotSshLevelPill } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow } from '../components/BackStep';
 
 @Component
 export struct NewBotPage {
@@ -338,6 +339,10 @@ export struct NewBotPage {
     }
   }
 
+  private grantLabel(g: BotGrant): string {
+    return botGrantDisplayLabel(g, this.store, this.hostId, this.lang());
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column({ space: 0 }) {
@@ -345,7 +350,7 @@ export struct NewBotPage {
         Row({ space: 10 }) {
           if (this.step === 'form' && this.prefill === null) {
             Row({ space: 4 }) {
-              YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink });
+              BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => { this.step = 'pick'; } });
               Text(botV2Strings(this.lang()).templatesBackLabel)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
@@ -359,7 +364,7 @@ export struct NewBotPage {
             .onClick((): void => { this.step = 'pick'; });
           } else {
             Button() {
-              YuyuIcon({ icon: 'back', iconSize: 19, tint: this.palette.ink });
+              BackArrow({ iconSize: 19, tint: this.palette.ink, onBack: (): void => this.onBack() });
             }
             .type(ButtonType.Circle)
             .width(38)
@@ -699,11 +704,10 @@ export struct NewBotPage {
                       iconSize: 14,
                       tint: this.palette.ink2,
                     });
-                    Text(botGrantDisplayName(g))
+                    Text(this.grantLabel(g))
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                       .fontColor(this.palette.ink)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .wordBreak(WordBreak.BREAK_ALL)
                       .layoutWeight(1);
                     if (g.kind === 'mcp_tool') {
                       Text(botV2Strings(this.lang()).alwaysAllowedBadge)

@@ -41,6 +41,10 @@ export interface ProvidersThemesCopy {
   providersEnabledModels: string;
   providersKeySet: string;
   providersKeyMissing: string;
+  providersKeyNotUsed: string;
+  providersKeyUnconfirmed: string;
+  providersKeyUnconfirmedBody: string;
+  providersKeyUseSaved: string;
   providersTestConnection: string;
   providersTesting: string;
   providersTestOk: string;
@@ -54,7 +58,6 @@ export interface ProvidersThemesCopy {
   providersAnthropicEndpoint: string;
   providersChatEndpoint: string;
   providersResponsesEndpoint: string;
-  providersCodexResponsesHint: string;
   providersFollowPreset: string;
   providersFollowPresetSub: string;
   providersBalanceSection: string;
@@ -64,13 +67,32 @@ export interface ProvidersThemesCopy {
   providersSyncDiffTitle: string;
   providersSyncApply: string;
   providersSyncNone: string;
+  providersSyncNew: string;
+  providersSyncGone: string;
+  providersSyncGoneHint: string;
+  providersSyncByHand: string;
   providersAddModel: string;
   providersModelIdPlaceholder: string;
   providersModelNamePlaceholder: string;
   providersContextTitle: string;
+  providersSaveUnread: string;
+  providersSaveFailed: string;
+  providersSaveModelGone: string;
+  providersSaveModelExists: string;
+  providersSaveProviderGone: string;
+  providersSaveAddressesChanged: string;
   providersUsedInSection: string;
   providersUsedInFooter: string;
-  providersUsedInNone: string;
+  providersTurnOnAll: string;
+  providersTurnOffAll: string;
+  providersTurnOnFailed: string;
+  providersTurnOffFailed: string;
+  providersNeedsAddress: string;
+  providersAgentsUnread: string;
+  providersTryAgain: string;
+  providersSelectAll: string;
+  providersSelectNone: string;
+  providersPicksFooter: string;
   providersRemoveConfirmTitle: string;
   providersRemoveConfirmBody: string;
   providersWizardTitle: string;
@@ -352,6 +374,10 @@ const EN: ProvidersThemesCopy = {
   providersEnabledModels: '{n} enabled',
   providersKeySet: 'API key saved',
   providersKeyMissing: 'No API key',
+  providersKeyNotUsed: 'Saved key not used',
+  providersKeyUnconfirmed: 'The address changed, so the saved key is not used',
+  providersKeyUnconfirmedBody: 'Use it only if the key belongs to the addresses below. Otherwise enter another key.',
+  providersKeyUseSaved: 'Use saved key',
   providersTestConnection: 'Test connection',
   providersTesting: 'Testing…',
   providersTestOk: 'Connected ({ms} ms)',
@@ -365,7 +391,6 @@ const EN: ProvidersThemesCopy = {
   providersAnthropicEndpoint: 'Anthropic Messages URL',
   providersChatEndpoint: 'OpenAI Chat Completions URL',
   providersResponsesEndpoint: 'OpenAI Responses URL',
-  providersCodexResponsesHint: 'Codex requires an OpenAI Responses endpoint when using custom providers.',
   providersFollowPreset: 'Follow preset updates',
   providersFollowPresetSub: 'Automatically pick up updated default models and URLs from Yuyu Code presets.',
   providersBalanceSection: 'Account Balance',
@@ -375,19 +400,38 @@ const EN: ProvidersThemesCopy = {
   providersSyncDiffTitle: 'Model Catalog Diff',
   providersSyncApply: 'Apply changes',
   providersSyncNone: 'Models are already up to date.',
+  providersSyncNew: 'New',
+  providersSyncGone: 'No longer listed',
+  providersSyncGoneHint: 'Pick the ones to remove.',
+  providersSyncByHand: 'Added by hand',
   providersAddModel: 'Add model',
   providersModelIdPlaceholder: 'Model ID (e.g. gpt-5.2)',
   providersModelNamePlaceholder: 'Display name (optional)',
   providersContextTitle: 'Context window',
-  providersUsedInSection: 'Used in agents',
-  providersUsedInFooter: 'Providers supply endpoints and models only. Choose which providers an agent uses inside that agent’s settings.',
-  providersUsedInNone: 'No agents currently select this provider.',
+  providersSaveUnread: 'Nothing was saved, because the provider couldn’t be read from the computer: {error}',
+  providersSaveFailed: 'Couldn’t save the change: {error}',
+  providersSaveModelGone: 'Nothing was saved. {model} is no longer on this provider.',
+  providersSaveModelExists: 'Nothing was added. {model} is already on this provider.',
+  providersSaveProviderGone: 'Nothing was saved. {name} is no longer on this computer.',
+  providersSaveAddressesChanged: 'The saved key is still not used, because the addresses changed on the computer. Check them first.',
+  providersUsedInSection: 'Agents that use it',
+  providersUsedInFooter: 'Turned on, its models join that agent’s model menu.',
+  providersTurnOnAll: 'Turn on for all',
+  providersTurnOffAll: 'Turn off for all',
+  providersTurnOnFailed: 'Couldn’t turn it on for {agents}: {error}',
+  providersTurnOffFailed: 'Couldn’t turn it off for {agents}: {error}',
+  providersNeedsAddress: 'Needs an address for {protocol}',
+  providersAgentsUnread: 'Couldn’t read which agents use it.',
+  providersTryAgain: 'Try again',
+  providersSelectAll: 'Select all',
+  providersSelectNone: 'Select none',
+  providersPicksFooter: 'Optional. You can change it any time on the provider’s page.',
   providersRemoveConfirmTitle: 'Remove model provider?',
   providersRemoveConfirmBody: 'Removes {name} and its saved API key from this computer.',
   providersWizardTitle: 'Add Model Provider',
   providersWizardStep1: 'Choose preset',
   providersWizardStep2: 'Endpoint & API key',
-  providersWizardStep3: 'Select models',
+  providersWizardStep3: 'Agents and models',
   providersCategoryBuiltin: 'Official',
   providersCategoryAggregator: 'Gateways & Aggregators',
   providersCategoryLocal: 'Local & Self-Hosted',
@@ -657,6 +701,10 @@ const ZH: ProvidersThemesCopy = {
   providersEnabledModels: '已启用 {n} 个模型',
   providersKeySet: '已保存 API 密钥',
   providersKeyMissing: '未配置密钥',
+  providersKeyNotUsed: '已保存的密钥未使用',
+  providersKeyUnconfirmed: '地址变了，已保存的密钥暂不使用',
+  providersKeyUnconfirmedBody: '确认这个密钥属于下面的地址再使用，否则请重新输入密钥。',
+  providersKeyUseSaved: '使用已保存的密钥',
   providersTestConnection: '测试连接',
   providersTesting: '测试中…',
   providersTestOk: '连接正常（{ms} ms）',
@@ -670,7 +718,6 @@ const ZH: ProvidersThemesCopy = {
   providersAnthropicEndpoint: 'Anthropic Messages 地址',
   providersChatEndpoint: 'OpenAI Chat Completions 地址',
   providersResponsesEndpoint: 'OpenAI Responses 地址',
-  providersCodexResponsesHint: 'Codex 使用自定义模型服务商时需要配置 OpenAI Responses 接口地址。',
   providersFollowPreset: '跟随预设更新',
   providersFollowPresetSub: '自动同步鱼鱼 Code 官方预设中的默认模型列表与端点更新。',
   providersBalanceSection: '账户余额',
@@ -680,19 +727,38 @@ const ZH: ProvidersThemesCopy = {
   providersSyncDiffTitle: '模型目录差异',
   providersSyncApply: '应用变更',
   providersSyncNone: '模型列表已是最新。',
+  providersSyncNew: '新增',
+  providersSyncGone: '已不在列表中',
+  providersSyncGoneHint: '选择要移除的模型。',
+  providersSyncByHand: '手动添加',
   providersAddModel: '添加模型',
   providersModelIdPlaceholder: '模型 ID（如 gpt-5.2）',
   providersModelNamePlaceholder: '显示名称（可选）',
   providersContextTitle: '上下文窗口',
+  providersSaveUnread: '没有保存：没能从电脑上读到这个服务商（{error}）',
+  providersSaveFailed: '没能保存这次修改：{error}',
+  providersSaveModelGone: '没有保存：这个服务商里已经没有 {model}。',
+  providersSaveModelExists: '没有添加：这个服务商里已经有 {model}。',
+  providersSaveProviderGone: '没有保存：这台电脑上已经没有「{name}」。',
+  providersSaveAddressesChanged: '仍未使用已保存的密钥：电脑上的地址又变了，请先核对。',
   providersUsedInSection: '正在使用此服务商的智能体',
-  providersUsedInFooter: '模型服务商只负责提供端点、密钥与模型目录；请在各智能体详情页选择要使用的服务商。',
-  providersUsedInNone: '当前没有智能体选择此服务商。',
+  providersUsedInFooter: '打开后，它的模型会加入该智能体的模型菜单。',
+  providersTurnOnAll: '全部打开',
+  providersTurnOffAll: '全部关闭',
+  providersTurnOnFailed: '没能在 {agents} 里打开：{error}',
+  providersTurnOffFailed: '没能在 {agents} 里关闭：{error}',
+  providersNeedsAddress: '需要 {protocol} 格式的地址',
+  providersAgentsUnread: '没能读到哪些智能体在用它。',
+  providersTryAgain: '重试',
+  providersSelectAll: '全选',
+  providersSelectNone: '全不选',
+  providersPicksFooter: '可以不选，之后随时能在它的页面上改。',
   providersRemoveConfirmTitle: '移除模型服务商？',
   providersRemoveConfirmBody: '将从此电脑移除「{name}」及其保存的 API 密钥。',
   providersWizardTitle: '添加模型服务商',
   providersWizardStep1: '选择预设',
   providersWizardStep2: '端点与密钥',
-  providersWizardStep3: '选择模型',
+  providersWizardStep3: '智能体与模型',
   providersCategoryBuiltin: '官方直连',
   providersCategoryAggregator: '网关与聚合',
   providersCategoryLocal: '本地与自建',

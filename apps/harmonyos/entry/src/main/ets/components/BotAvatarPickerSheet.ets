@@ -41,6 +41,7 @@ import { BotAvatarView, BotFigureCanvas } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from './Scrim';
 
 type AvatarPickerTab = 'animal' | 'monogram' | 'photo';
 
@@ -94,6 +95,7 @@ export struct BotAvatarPickerSheet {
       this.monogramText = (init.text ?? '').slice(0, 2);
       this.selectedPalette = init.palette ?? 'fox';
     } else if (init.kind === 'image') {
+      // Shows the current picture until another one is chosen.
       this.activeTab = 'photo';
       this.photoPreviewDataUrl = this.currentCustomImageUrl;
       if (init.crop !== undefined) {
@@ -104,6 +106,7 @@ export struct BotAvatarPickerSheet {
     } else if (init.kind === 'pack') {
       this.activeTab = this.botId.length > 0 ? 'photo' : 'animal';
       this.keepsPack = true;
+      this.photoPreviewDataUrl = this.currentCustomImageUrl;
       this.selectedPalette = init.palette ?? 'fox';
     } else {
       this.activeTab = 'animal';
@@ -461,11 +464,7 @@ export struct BotAvatarPickerSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => { if (!this.uploading) this.onDismiss(); });
+      Scrim({ tint: '#55000000', onBack: (): void => { if (!this.uploading) this.onDismiss(); } });
 
       Column({ space: 12 }) {
         Column({ space: 12 }) {

@@ -186,6 +186,13 @@ test('buildNotificationDeepLinkUri and parseExternalDeepLink round-trip navigati
   assert.equal(parseExternalDeepLink('com.anzhiyu.yuyucode.harmonyos://usage?hostId=h1')?.hostId, 'h1');
   assert.equal(parseExternalDeepLink('com.anzhiyu.yuyucode.harmonyos://pairing-requests')?.kind, 'pairing_requests');
   assert.equal(parseExternalDeepLink('https://example.com/unrelated'), null);
+
+  // A button opens its page too, also one an earlier version of the app posted.
+  const page = { kind: 'session', rawUri: sessUri, hostId: 'h1', sessionId: 'h1/s1', entryId: 'e-3' };
+  assert.deepEqual(parseExternalDeepLink(sessUri, { kettuNotifAction: 'mute', kettuReplyText: 'yes' }), page);
+  const earlier = sessUri.replace('://session', '://notification-action');
+  assert.deepEqual(parseExternalDeepLink(earlier), { ...page, rawUri: earlier });
+  assert.equal(parseExternalDeepLink(earlier.split('?')[0])?.kind, 'overview');
 });
 
 test('parseExternalDeepLink routes team, invite, org, and project links to team_unsupported without keeping secrets', () => {
