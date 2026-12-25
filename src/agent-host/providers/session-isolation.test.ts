@@ -228,6 +228,7 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     seedSessions?: (repoDir: string) => SessionRecord[]
     newSessionConfig?: ConfigOption[]
     seedNativeOptions?: ConfigOption[]
+    promptError?: Error
   }) {
     const agentId = params?.agentId ?? 'claude-code'
     const dir = await makeTempDir('kettu-session-iso-')
@@ -331,7 +332,10 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
         setConfigCalls.push({ optionId, value })
         return [{ ...modelOption, value: String(value) }]
       },
-      prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+      prompt: async () => {
+        if (params?.promptError) throw params.promptError
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
       register: () => {},
       unregister: () => {},
       reopen: () => {},
@@ -829,6 +833,57 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
       expect(resumedOptions).toHaveLength(2)
     })
     expect(resumedOptions[1].officialProviderIsolation).toBeUndefined()
+  })
+
+  it('keeps an unseen failure when disconnecting the last provider resets the session', async () => {
+    const failedId = 'failed-explicit-official-session'
+    const { sessions, agentProviders, store, closedSessions } = await createHarness({
+      promptError: new Error('The model refused the request'),
+      claudeSettings: {
+        env: {
+          ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+          ANTHROPIC_AUTH_TOKEN: 'kettu-terminal-token',
+        },
+      },
+      agentProvidersConfig: {
+        'claude-code': {
+          bindings: [
+            {
+              providerId: 'deepseek',
+              mainModel: 'deepseek-chat',
+              terminal: { enabled: true },
+            },
+          ],
+        },
+      },
+      seedSessions: (repoDir) => [
+        {
+          id: failedId,
+          agentId: 'claude-code',
+          acpSessionId: 'acp-failed-1',
+          projectPath: repoDir,
+          title: 'Failed official session',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          explicitOfficial: true,
+        },
+      ],
+    })
+    await sessions.prompt(failedId, [{ type: 'text', text: 'hello' }])
+    await vi.waitFor(() => expect(sessions.summary(failedId).attention).toBe('error'))
+
+    await agentProviders.disconnectProvider('claude-code', 'deepseek')
+    await vi.waitFor(() => expect(closedSessions).toContain('acp-failed-1'))
+    await vi.waitFor(() => expect(sessions.summary(failedId).status).toBe('closed'))
+    expect(sessions.summary(failedId).attention).toBe('error')
+    await sessions.flush()
+    const saved = await store.load()
+    expect(saved.sessions.find((s) => s.id === failedId)?.unseenError).toBe(true)
   })
 
   it('旧版遗留 explicitOfficial: true 会话在原生 apiKeyHelper + 非官方端点下恢复时自动自愈', async () => {

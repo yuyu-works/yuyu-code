@@ -10944,7 +10944,8 @@ export class SessionManager {
     }
   }
 
-  private update(live: Live, changes: Partial<SessionView>): void {
+  /** `keepUnseen` leaves a failure the user has not seen marked, for resets they did not ask for. */
+  private update(live: Live, changes: Partial<SessionView>, keepUnseen = false): void {
     const selected = live.sendNext
     if (selected && changes.queue && !changes.queue.some((item) => item.id === selected)) {
       live.sendNext = null
@@ -10958,6 +10959,7 @@ export class SessionManager {
       if (live.replaying) live.errorSeen = this.inFront(live.id)
       else this.noteError(live, changes.updatedAt)
     } else if (
+      !keepUnseen &&
       !live.replaying &&
       (changes.status === 'auth_required' ||
         (changes.error === null &&
@@ -13202,7 +13204,7 @@ export class SessionManager {
             if (live.closing || this.live.get(live.id) !== live) return
             live.failure = null
             if (live.thread.session.status !== 'closed' || live.thread.session.error !== null) {
-              this.update(live, { status: 'closed', error: null })
+              this.update(live, { status: 'closed', error: null }, true)
             }
           })
           .catch(() => {})
@@ -13211,7 +13213,7 @@ export class SessionManager {
         live.thread.session.status === 'auth_required'
       ) {
         live.failure = null
-        this.update(live, { status: 'closed', error: null })
+        this.update(live, { status: 'closed', error: null }, true)
       }
     }
     if (!defaultSelectionOnly) {
