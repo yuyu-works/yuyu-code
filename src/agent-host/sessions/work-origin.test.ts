@@ -18,7 +18,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import { Diagnostics } from '../diagnostics'
-import type { OutsideReader } from '../outside-sessions'
+import type { OutsideReader, SessionHolder } from '../outside-sessions'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import type { MapperEffect } from '../session-updates'
@@ -138,6 +138,8 @@ async function setup(
     outcome: 'injected' as 'injected' | 'promptRequired',
     meanwhile: (): void => {},
   }
+  /** Whether a switch to another branch fails once the thread is empty. */
+  const branching = { fails: false }
   const connection = {
     mayRunUntoldSubagents: () => untold.may,
     isClosed: false,
@@ -163,6 +165,7 @@ async function setup(
     },
     cancel: async () => {},
     closeSession: async () => {},
+    newSession: async () => ({ sessionId: 'acp-new', config: [], commands: [] }),
     rewindSession: async (acpId: string) => ({ sessionId: acpId }),
     switchBranch: async (
       _acpId: string,
@@ -172,6 +175,7 @@ async function setup(
       reset: () => void,
     ) => {
       reset()
+      if (branching.fails) throw new Error('Lost the connection')
       const branches = { activeLeafId, branchCount: 2, hasBranches: true, nodes: [] }
       return { setup: { config: [], commands: [] }, branches }
     },
@@ -284,7 +288,7 @@ async function setup(
   }
   return {
     ...{ sessions, file, got, running, untold, say, tell, started, end, ended, turn, effect },
-    ...{ patch, asks, steering },
+    ...{ patch, asks, steering, branching },
   }
 }
 
@@ -345,6 +349,20 @@ describe('what a session sends out', () => {
     await h.turn('own', () => h.say('own', 'user'))
     await h.turn('own', () => h.tell('own', from('owner')))
     expect(h.sessions.workOrigin('own')).toBe('continued')
+  })
+
+  it('asks after the first turn of a new session that was not theirs', async () => {
+    const h = await setup([record('peer')])
+    const prompt = [{ type: 'text' as const, text: 'Look at this' }]
+    const made = { agentId: 'claude-code' as const, projectPath: repo, prompt }
+    const { id } = await h.sessions.create({ ...made, source: 'plugin' })
+    await h.started('new')
+    h.end('new')
+    await h.say(id, 'own_report')
+    await h.started('new')
+    expect(h.sessions.turnWorkOrigin(id)).toBe('report')
+    expect(h.sessions.workOrigin(id)).toBe('unattended')
+    h.end('new')
   })
 
   it('asks once a resume had to wait for another turn', async () => {
@@ -910,11 +928,75 @@ describe('what a session sends out', () => {
         },
       ],
       ['went to another branch', (h) => h.sessions.switchBranch('own', 'other')],
+      [
+        'went halfway to another branch',
+        async (h) => {
+          h.branching.fails = true
+          await expect(h.sessions.switchBranch('own', 'other')).rejects.toThrow()
+        },
+      ],
     ])('but asks once the user %s, until they write again', async (_what, leaves) => {
       const h = await setup([record('own')])
       await h.turn('own', () => h.tell('own', outside))
       await h.turn('own', () => h.say('own', 'user', 'Thanks'))
       await leaves(h)
+      // Kettu goes on by itself, as to compact.
+      await h.turn('own', () => h.say('own', 'resume'))
+      expect(await goesOnAs(h)).toEqual(asks)
+      await h.turn('own', () => h.say('own', 'user'))
+      expect(await goesOnAs(h)).toEqual(held)
+    })
+
+    it.each(['claude-code', 'codex', 'pi'] as const)(
+      'but asks once a program outside Kettu wrote to it, in %s, until the user writes here',
+      async (agentId) => {
+        let uuid = 'before'
+        const reader: OutsideReader = {
+          lastRequest: async () => null,
+          holder: async () => null,
+          tail: async () => ({ uuid, outside: true }),
+        }
+        const h = await setup([record('own', { agentId, outsideTail: uuid })], { outside: reader })
+        await h.turn('own', () => h.say('own', 'user'))
+        expect(await goesOnAs(h)).toEqual(held)
+        uuid = 'after'
+        expect(await goesOnAs(h)).toEqual(asks)
+        await h.turn('own', () => h.say('own', 'user'))
+        expect(await goesOnAs(h)).toEqual(held)
+      },
+    )
+
+    it('but asks once a terminal had it open, whatever that did next', async () => {
+      const file = path.join(dir, 'state', 'threads.db')
+      threads = new ThreadStore({ file, createWorker: inThreadWorker, log: () => {} })
+      let holder: SessionHolder | null = null
+      const reader: OutsideReader = {
+        lastRequest: async () => null,
+        holder: async () => holder,
+        tail: async () => null,
+      }
+      const h = await setup([record('own')], { outside: reader, threads })
+      await h.turn('own', () => h.say('own', 'user'))
+      await h.sessions.close('own')
+      holder = { pid: 1, entrypoint: 'cli', busy: true }
+      expect((await h.sessions.open('own')).session.heldOutside).toBe(true)
+      holder = null
+      expect(await goesOnAs(h)).toEqual(asks)
+      await h.turn('own', () => h.say('own', 'user'))
+      expect(await goesOnAs(h)).toEqual(held)
+    })
+
+    it('but asks once another session took it back to an agent it had before', async () => {
+      const h = await setup([record('own')])
+      const content = [{ type: 'text' as const, text: 'Go on here' }]
+      await h.turn('own', () => h.say('own', 'user'))
+      const other = { sessionId: 'own', agentId: 'codex' as const, content }
+      await h.sessions.switchAgent(other, undefined, undefined, 'user')
+      await h.started('new')
+      h.end('new')
+      await vi.waitFor(() => expect(h.sessions.summary('own').status).toBe('ready'), PATIENT)
+      const back = { agentId: 'claude-code' as const, text: 'Go on', from: from('owner') }
+      await h.turn('own', () => h.sessions.switchAgentFromTool('own', back))
       expect(await goesOnAs(h)).toEqual(asks)
       await h.turn('own', () => h.say('own', 'user'))
       expect(await goesOnAs(h)).toEqual(held)

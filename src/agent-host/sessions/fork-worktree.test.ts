@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -862,7 +862,9 @@ it.each([
       ? await h.sessions.fork('src', undefined, 'same')
       : await h.sessions.copyBotWorkSession('src')
   await h.sessions.flush()
-  const { sessions } = await sessionsFile(dir, () => {}).load()
+  // As it was written: one that is read back has no `stillOwn` without an origin.
+  const written = await readFile(path.join(dir, 'state', 'sessions.json'), 'utf8')
+  const { sessions } = JSON.parse(written) as { sessions: SessionRecord[] }
   const copy = sessions.find((item) => item.id === id)
   expect(copy).toMatchObject({ origin: 'user' })
   for (const key of ['workOrigin', 'stillOwn', 'received']) expect(copy).not.toHaveProperty(key)

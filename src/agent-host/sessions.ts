@@ -14256,7 +14256,9 @@ export class SessionManager {
     const joins = options?.joins || record !== live.record || this.earlierWorkRuns(live)
     if (!joins) live.workOriginBefore = kept
     const holds = fullAccessHolds(added)
-    const stillOwn = holds && (record.stillOwn === true || (!joins && isOwnOrigin(added)))
+    // A resume only goes on with a turn, which the user may have taken out of the thread since.
+    const begins = !joins && prompts.every(({ source }) => source !== 'resume')
+    const stillOwn = holds && (record.stillOwn === true || (begins && isOwnOrigin(added)))
     const root = this.live.get(record.id) ?? live
     const asked = root === live && !options?.joins ? null : root.workOriginAsked
     root.workOriginAsked = asked && {
@@ -30260,7 +30262,16 @@ export class SessionManager {
     const holder = await this.deps
       .outside!.holder(record.agentId, record.acpSessionId, record.configDir ?? null)
       .catch(() => null)
-    return holder !== null
+    if (holder === null) return false
+    this.mayHoldOthersWords(record)
+    return true
+  }
+
+  /** Nothing tells whose words a program outside Kettu writes to the session. */
+  private mayHoldOthersWords(record: SessionRecord): void {
+    if (!record.stillOwn) return
+    delete record.stillOwn
+    this.saveIndex(record.id)
   }
 
   /** Whether a program outside Kettu wrote to the session since its thread last took that. */
@@ -30272,18 +30283,17 @@ export class SessionManager {
       .outside!.tail(record.agentId, workDir(record), record.acpSessionId, record.configDir ?? null)
       .catch(() => null)
     if (!tail?.outside) return false
-    if (this.usesTailBaseline(harnessOf(record.agentId))) {
+    if (this.usesTailBaseline(harnessOf(record.agentId)) && record.outsideTail === undefined) {
       // For pre-existing cached Codex/Pi sessions without a recorded baseline, replay only when
       // the transcript file mtime is newer than the session's last updatedAt; otherwise backfill.
-      if (record.outsideTail === undefined) {
-        if (tail.updatedAt !== undefined && tail.updatedAt > record.updatedAt) return true
+      if (tail.updatedAt === undefined || tail.updatedAt <= record.updatedAt) {
         record.outsideTail = tail.uuid
         this.saveIndex(record.id)
         return false
       }
-      return tail.uuid !== record.outsideTail
-    }
-    return tail.uuid !== record.outsideTail
+    } else if (tail.uuid === record.outsideTail) return false
+    this.mayHoldOthersWords(record)
+    return true
   }
 
   /**
@@ -34390,6 +34400,8 @@ export class SessionManager {
       if (back) {
         fromTurn = turnsBefore(live.thread, back.endedAt) + 1
         record.acpSessionId = back.acpSessionId
+        // A program outside Kettu may have gone on with that one since: nothing compares its tail.
+        if (record.origin === 'user') delete record.stillOwn
         if (back.configDir) record.configDir = back.configDir
         else delete record.configDir
       } else {
@@ -44061,6 +44073,8 @@ export class SessionManager {
         throw busyError(live.thread.session.status)
       }
       if (live.connection !== connection) this.attach(live, connection)
+      // The other branch may end with a turn of someone else, also when this fails halfway.
+      delete live.record.stillOwn
       const { setup, branches } = await connection.switchBranch(
         live.record.acpSessionId,
         cwd,
@@ -44087,8 +44101,6 @@ export class SessionManager {
       live.record.branchLeafId = branches.activeLeafId
       live.historyGeneration++
       delete live.record.lastTurn
-      // The other branch may end with a turn of someone else.
-      delete live.record.stillOwn
       delete live.record.memorySentTo
       delete live.record.memorySentAt
       live.lastCacheSample = null
