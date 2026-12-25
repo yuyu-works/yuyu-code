@@ -421,7 +421,7 @@ describe('unseen session failure mark across release and restart', () => {
     } else if (action === 'setProvider') {
       await sessions.setProviderNow(
         id,
-        { providerId: 'custom-p', model: 'custom-model', protocol: 'openai' },
+        { providerId: 'custom-p', model: 'custom-model', protocol: 'chat' },
         true,
       )
       expect(look().attention).not.toBe('error')
