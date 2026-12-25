@@ -55,11 +55,12 @@ export function useOutline(sessionId: string): {
   )
   const bot = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.bot)
   const origin = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.origin)
+  const title = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.title)
   const opening = useMemo(() => {
     if (!first || !origin || !bot) return null
-    const message = outlineMessage(first, { origin, bot })
+    const message = outlineMessage(first, { origin, bot, title })
     return message?.title ? { label: message.title, text: message.text, titled: true } : null
-  }, [first, origin, bot])
+  }, [first, origin, bot, title])
   // A user message stays one, so the kinds are read when the order changes, not on every patch.
   const userIds = useMemo(() => {
     const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId

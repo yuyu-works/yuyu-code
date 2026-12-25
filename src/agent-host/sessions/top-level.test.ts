@@ -205,7 +205,7 @@ async function start(options: { records?: SessionRecord[]; topLevel?: boolean } 
   }
   /** Sends the user's message and waits until its turn runs. */
   const ask = async (id: string, message: string): Promise<SentPrompt> => {
-    await sessions.prompt(id, text(message))
+    await sessions.prompt(id, text(message), undefined, undefined, undefined, 'user')
     await vi.waitFor(() => expect(lastPrompt(id)?.text).toContain(message))
     return lastPrompt(id)!
   }

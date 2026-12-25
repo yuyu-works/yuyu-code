@@ -558,6 +558,7 @@ export type {
   TeamToolConfirmationRequest,
   TeamWorktreeInspection,
 } from './team-isolation'
+import type { TurnOrigin } from './turn-origin'
 import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -1878,6 +1879,9 @@ export interface SessionSummary {
   // When the user last sent a Bot's work session for another computer on, by that computer's clock,
   // so the Bot counts its work as running again; absent otherwise and from older hosts
   botResumedAt?: number
+  // The least trusted of all that a Bot's work session for another computer ever received, by which
+  // that computer tells whether the work is the user's own; absent when unknown and otherwise
+  botReceived?: TurnOrigin
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
@@ -3905,10 +3909,16 @@ export interface HostContract {
   // `suggestions`: the workflow suggestions that wait for Start or Do it here, which the count
   // includes, until answered or the session's next turn starts; `workflows.answerSuggestion`
   // answers them, and one a turn passed too. Absent from older hosts.
+  // `fullAccess`: the permission requests of a Bot's work here that its home computer may allow
+  // at once, as the session runs in Full access now; whether the grant still says so is for that
+  // computer to check. Absent when there are none and from older hosts.
+  // `received`: the summary's `botReceived`, read with the requests.
   'sessions.requests': {
     params: { sessionId: string }
     result: {
       entries: ThreadEntry[]
+      fullAccess?: string[]
+      received?: TurnOrigin
       askedAt?: Record<string, number>
       suggestions?: WorkflowSuggestion[]
     }

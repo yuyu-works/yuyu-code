@@ -114,6 +114,7 @@ import { isBotChannelReplyLength, type BotChannelReplyLength } from '@shared/plu
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
+import { isTurnOrigin } from '@shared/turn-origin'
 import type { DamagedKind } from '../damaged-records'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
@@ -1502,6 +1503,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.parentRequestId === 'string' && o.parentRequestId.length > 0
       ? { parentRequestId: o.parentRequestId }
       : {}),
+    ...(isTurnOrigin(o.turnOrigin) ? { turnOrigin: o.turnOrigin } : {}),
     ...(o.handedOff === true ? { handedOff: true as const } : {}),
     ...(Array.isArray(o.handoffChain) && o.handoffChain.length > 0
       ? { handoffChain: parseChain(o.handoffChain, null, o.botId) }

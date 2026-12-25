@@ -53,6 +53,7 @@ import {
   type SessionEndedFailure,
   type SessionFailureReason,
 } from './session-failure'
+import { isTurnOrigin, type TurnOrigin, type TurnSource } from './turn-origin'
 import { isTurnUsage, type TurnModelUsage, type TurnUsage } from './turn-usage'
 import { isThreadNoticeCopy, type ThreadNoticeCopy } from './yuyu/thread-notices'
 
@@ -648,6 +649,8 @@ export interface QueuedPrompt {
    * `'directive'` for active follow-up task instructions (e.g. `send_message`).
    */
   interSessionKind?: InterSessionKind
+  /** What sent it, as the host's code that did says; only the host uses it. */
+  source?: TurnSource
 }
 
 /** How a message of comments reads in the queue: how many, and the text or else the first one. */
@@ -731,6 +734,11 @@ export interface FromSession {
   ceiling?: BotGrantLevel | null
   /** The sender's turn was set off by someone else's text, so the receiver's is too. */
   outside?: true
+  /**
+   * Who set off the turn it was written in, which a Bot's work that receives it goes by. Absent
+   * when unknown, as from an older computer, which counts as not the user's own.
+   */
+  turnOrigin?: TurnOrigin
 }
 
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
@@ -1124,6 +1132,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
       ? { ceiling: raw.ceiling }
       : {}),
     ...(raw.outside === true ? { outside: true as const } : {}),
+    ...(isTurnOrigin(raw.turnOrigin) ? { turnOrigin: raw.turnOrigin } : {}),
   }
 }
 

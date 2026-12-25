@@ -127,6 +127,10 @@ export const UserEntry = memo(function UserEntry({
     const summary = s.byId[sessionId]
     return summary?.origin === 'routine' ? summary.bot : undefined
   })
+  const routineTitle = useSessionsStore((s) => {
+    const summary = s.byId[sessionId]
+    return summary?.origin === 'routine' ? summary.title : null
+  })
   // The prompt of a routine's run is the thread's very first entry, once its first page is here.
   const first = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
@@ -140,7 +144,9 @@ export const UserEntry = memo(function UserEntry({
   const only = rest.length === 1 ? rest[0] : undefined
   const command = rest.flatMap((c) => (c.type === 'text' && c.command ? [c.command] : []))[0]
   const runNotice = only?.type === 'text' ? parseReplyRunNotice(only.text) : null
-  const owner = routineBot ? { origin: 'routine' as const, bot: routineBot } : botWorkSummary
+  const owner = routineBot
+    ? { origin: 'routine' as const, bot: routineBot, title: routineTitle }
+    : botWorkSummary
   const opening = first && owner ? botOpeningPrompt(entry, owner) : null
   const genuiNotice = !runNotice && only?.type === 'text' ? parseGenUiActionNotice(only.text) : null
   // Kettu's report of a turn another session ended is an event, not a message.

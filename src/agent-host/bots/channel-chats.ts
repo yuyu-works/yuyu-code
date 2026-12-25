@@ -90,7 +90,8 @@ export function channelReplyText(
   return `${clean.slice(0, room).trimEnd()}…\n\n${more}`
 }
 
-function attribute(value: string): string {
+/** A value for an attribute of a block's opening tag, which it cannot end. */
+export function attribute(value: string): string {
   return value.replace(/[&"<>\r\n]/g, (ch) =>
     ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ' ',
   )

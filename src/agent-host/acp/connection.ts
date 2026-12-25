@@ -1024,6 +1024,8 @@ export class AcpConnection implements AgentConnection {
   private removal: Removal | null = null
   /** Hidden sessions an agent keeps once prompted: open to read, never to prompt. */
   private readonly unprompted = new Set<string>()
+  /** Every session that got a prompt from this process, open or not. */
+  private readonly prompted = new Set<string>()
   /** agy 会话各权限模式下自动放行的 MCP 工具集合。 */
   private readonly autoAllowed = new Map<string, AgyAutoAllow>()
   /** The version the agent named in `initialize`. */
@@ -3050,6 +3052,12 @@ export class AcpConnection implements AgentConnection {
     return this.agy
   }
 
+  /** ACP does not let an agent say whether it tells of its subagents. These are known to. */
+  mayRunUntoldSubagents(sessionId: string): boolean {
+    const tells = this.agy || this.omp || this.hooks.agentId === 'fake-agent'
+    return !tells && this.prompted.has(sessionId)
+  }
+
   close(): void {
     this.configQueues.clear()
     this.rejectAllPendingPrompts()
@@ -3564,7 +3572,7 @@ export class AcpConnection implements AgentConnection {
               }
               target.apply({
                 patches: [],
-                effects: [{ kind: 'waitingBackground', waiting }],
+                effects: [{ kind: 'waitingBackground', waiting, reason }],
               })
               const rootId = this.agyRootOf(sessionId)
               if (this.agySwarm?.snapshotOf(rootId)) {
@@ -3615,7 +3623,7 @@ export class AcpConnection implements AgentConnection {
               ],
             })
           },
-          onWaitingChange: (sessionId, waiting) => {
+          onWaitingChange: (sessionId, waiting, reason) => {
             const target = this.targets.get(sessionId)
             if (!target) return
             const effects: MapperEffect[] = []
@@ -3635,7 +3643,7 @@ export class AcpConnection implements AgentConnection {
                 },
               )
             }
-            effects.push({ kind: 'waitingBackground', waiting })
+            effects.push({ kind: 'waitingBackground', waiting, reason })
             target.apply({ patches: [], effects })
           },
         })
@@ -4822,6 +4830,7 @@ export class AcpConnection implements AgentConnection {
       }
     }
     const promptToken = Symbol('prompt')
+    this.prompted.add(sessionId)
     this.prompting.set(sessionId, promptToken)
     this.agySwarm?.onPromptStart(sessionId)
     const agyRetry = this.agy
@@ -4913,7 +4922,7 @@ export class AcpConnection implements AgentConnection {
                 nextRetryAt: observedAt + delay,
                 observedAt,
               })
-              this.agyWait?.onSteered(sessionId)
+              this.agyWait?.onSteered(sessionId, undefined, { retry: true })
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
                 if (agyRetry.cancelled) {
@@ -4962,7 +4971,7 @@ export class AcpConnection implements AgentConnection {
                 nextRetryAt: observedAt + delay,
                 observedAt,
               })
-              this.agyWait?.onSteered(sessionId)
+              this.agyWait?.onSteered(sessionId, undefined, { retry: true })
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
                 if (agyRetry.cancelled) {

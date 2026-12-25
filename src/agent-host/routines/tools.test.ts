@@ -72,6 +72,57 @@ function makeRoutine(overrides: Partial<RoutineView> = {}): RoutineView {
 }
 
 describe('RoutineTools directApply vs Strict permissions', () => {
+  it.each([
+    ['only once it is to be made', true],
+    ['only as the call comes in', false],
+  ])('asks for a change that would need no card %s (#1087)', async (_name, later) => {
+    // The user writes in the chat, or their turn ends, while the tool looks things up.
+    let direct = !later
+    const routine = makeRoutine()
+    const changed = vi.fn()
+    const rules = {
+      gate: () => (direct ? ('allow' as const) : ('default' as const)),
+      directApply: () => direct,
+    }
+    for (const [name, input] of [
+      [CREATE_ROUTINE, { prompt: 'Check', schedule: { kind: 'every', minutes: 60 } }],
+      [UPDATE_ROUTINE, { routine: routine.id, name: 'Nightly check' }],
+      [RUN_ROUTINE, { routine: routine.id }],
+    ] as const) {
+      for (const rule of ['gate', 'directApply'] as const) {
+        direct = !later
+        const asked = vi.fn(() => ({
+          entryId: 'card-1',
+          answer: Promise.resolve<RoutineAnswer>({ decision: 'decline' }),
+        }))
+        const tools = new RoutineTools({
+          list: async () => ({ routines: [routine], problem: null }),
+          create: changed,
+          update: changed,
+          delete: async () => {},
+          runNow: changed,
+          agents: () => [makeAgent('claude-code')],
+          agentOptions: () => null,
+          optionsStale: async () => false,
+          readOptions: async () => {},
+          sessionAgent: () => 'claude-code',
+          sessionProject: () => '/repo/app',
+          listBots: async () => {
+            direct = later
+            return []
+          },
+          project: async (value) => value,
+          ask: asked,
+          settle: () => {},
+          [rule]: rules[rule],
+        })
+        await tools.call({ sessionId: 'chat-1', project: '/repo/app' }, name, input)
+        expect(asked, `${name} by ${rule}`).toHaveBeenCalledTimes(1)
+      }
+    }
+    expect(changed).not.toHaveBeenCalled()
+  })
+
   it('applies create, update, and run directly with receipt when directApply is true, while delete_routine always asks', async () => {
     let routine = makeRoutine()
     let direct = true
@@ -528,7 +579,7 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
         ask,
         settle: () => {},
         directApply: () => true,
-        gate: (_sessionId, action) => gateFor(tier, action),
+        gate: (_sessionId, action) => gateFor(tier, action, true),
         recordApplied,
       })
 

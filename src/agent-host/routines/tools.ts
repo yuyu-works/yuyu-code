@@ -2,7 +2,7 @@
 // so it always needs confirmation, even when other changes apply directly.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
-import type { GateAction, GateDecision } from '../permission-gates'
+import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
 import type { AgentOptions, AgentStatus, RoutineList } from '@shared/agent-host'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import type { BotGrantLevel } from '@shared/bots'
@@ -703,6 +703,7 @@ export class RoutineTools {
       const key = `${name}:${stable(input ?? {})}`
       const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
       if (waiting) return await this.follow(caller.sessionId, waiting, deadline)
+      const direct = heldSinceCall(() => this.appliesDirectly(caller.sessionId))
       const plan =
         name === CREATE_ROUTINE
           ? await this.planCreate(caller, input)
@@ -712,11 +713,7 @@ export class RoutineTools {
               ? await this.planDelete(input)
               : await this.planRun(input)
       if ('result' in plan) return plan.result
-      const gate = this.deps.gate?.(caller.sessionId, 'routine.change') ?? 'default'
-      if (
-        plan.ask.action !== 'delete' &&
-        (gate === 'allow' || (gate === 'default' && this.deps.directApply?.(caller.sessionId)))
-      ) {
+      if (plan.ask.action !== 'delete' && direct()) {
         return await this.applyDirectly(caller.sessionId, plan)
       }
       return await this.open(caller.sessionId, key, plan)
@@ -724,6 +721,12 @@ export class RoutineTools {
       if (error instanceof Refusal) return failed(error.message)
       throw error
     }
+  }
+
+  /** Whether the session creates, changes and runs a Routine without a card now. */
+  private appliesDirectly(sessionId: string): boolean {
+    const gate = this.deps.gate?.(sessionId, 'routine.change') ?? 'default'
+    return gate === 'allow' || (gate === 'default' && this.deps.directApply?.(sessionId) === true)
   }
 
   private async botsById(): Promise<Map<string, RoutineBotInfo>> {
